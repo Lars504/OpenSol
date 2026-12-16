@@ -97,6 +97,13 @@ class _RandomStrip:
                 self.array(0.5, 1.5), self.array(), DTYPE(0.05),   # the fused heating slot (gruneisen, q, scale)
                 *self.ints, *(np.int32(flag) for flag in periodic))
 
+    def monoclinic_stress(self, periodic):
+        fields = [self.array() for _ in range(6)]   # sxx, syy, sxy and the three strain rates
+        shear_coupled = self.rng.random(self.shape) > 0.3   # cells without c16 / c26 too
+        coupling = [np.where(shear_coupled, self.array(-0.3, 0.3), np.float32(0.0)) for _ in range(2)]
+        corner_shear = np.where(self.rng.random(self.shape) > 0.3, self.array(0.3, 1.0), np.float32(0.0))
+        return (*fields, *coupling, corner_shear, DTYPE(0.1), *self.ints[:2], *(np.int32(flag) for flag in periodic))
+
 
 def _check_updates_numba(results_by_name):
     """numba vs numpy velocity / stress update twins (single) on random inputs; ms per call of both at 512 x 512."""
@@ -116,9 +123,11 @@ def _check_updates_numba(results_by_name):
             comparisons[f'{key}:{tag}'] = (*twins[key], grid.velocity(axisymmetric, periodic))
         for key, flags in _NUMBA_STRESS_VARIANTS.items():
             comparisons[f'{key}:{tag}'] = (*twins[key], grid.stress(*flags, periodic))
+        comparisons[f'monoclinic_stress:{tag}'] = (*twins['monoclinic_stress'], grid.monoclinic_stress(periodic))
     speed = _RandomStrip(np.random.default_rng(1), _NUMBA_SPEED_SHAPE)
     timings = {'velocity': (*twins['velocity'], speed.velocity(False, (0, 0)), 5, 10),
-               'stress': (*twins['stress'], speed.stress(False, False, False, (0, 0)), 5, 10)}
+               'stress': (*twins['stress'], speed.stress(False, False, False, (0, 0)), 5, 10),
+               'monoclinic_stress': (*twins['monoclinic_stress'], speed.monoclinic_stress((0, 0)), 5, 10)}
     result = numba_twin_result(comparisons, timings, _NUMBA_TOLERANCE, numba)
     result['details']['speed_shape'] = list(_NUMBA_SPEED_SHAPE)
     result['details']['registered_host_kinds'] = {key: kernels.field_kernels('single')[key].host_kind
@@ -130,7 +139,7 @@ _UPDATES_NUMBA_CASE = SelfTestCase(
     name='elastic_waves_kernels_numba', label='Elastic waves: numba vs numpy velocity / stress updates (CPU)',
     description=('The numba twins of the elastic_waves single-precision velocity and stress updates (planar, '
                  'axisymmetric, lossless velocity (no va arrays), strain-accumulating and monoclinic variants) '
-                 'against their numpy twins on random '
+                 'and of the c16 / c26 stress against their numpy twins on random '
                  f'{_NUMBA_SHAPE[0]} x {_NUMBA_SHAPE[1]} inputs with x / y absorbing slabs and corners without shear, '
                  'for every periodic set; measured = error = the worst max |numba - numpy| over every written array '
                  f'relative to its peak, tolerance {_NUMBA_TOLERANCE:g}. Details: ms per call of both on a '
@@ -152,6 +161,6 @@ BACKEND_SELFTEST_CASES = (
         ('elastic_axisymmetric_cylinder', 'elastic_axisymmetric_hoop_stress', 'elastic_monoclinic_plane_waves'),
         'the axisymmetric velocity / stress updates with the hoop stress and axisymmetric pressure, the hoop '
         'thermoelastic stress, the strain-accumulating monoclinic stress update and the c16 / c26 stress', 1800.0,
-        heavy=True),
+        heavy=False),
     _UPDATES_NUMBA_CASE,
 )

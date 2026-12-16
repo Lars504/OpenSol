@@ -314,7 +314,12 @@ def _check_wave(results_by_name):
 # ---- em_fdfd_bor_loss_budget_microdisk: the microdisk_bor_eigenmodes template with a loss_budget ----
 # Lossless silicon: the identity's absorption is round-off and the whole decay is out-flow (radiation, no ports on
 # em_fdfd_bor); the budget's linewidth is 2 frequency_imag of the resonance table of the same solve.
+# Lighter than the template (20 nm, 3.0 x 1.2 um, 4 resonances): the items are identities of the solve on any mesh. The
+# 120 nm half disk is 4 cells; 15 cells per wavelength in silicon.
 _BOR_PHYSICS, _BOR_TABLE = 'em', 'resonances'   # = selftests_bor _PHYSICS / _TABLE (the template's names)
+_BOR_CELL = 30e-9                             # m
+_BOR_DOMAIN = (2.4e-6, 0.9e-6)                # m, (r, z)
+_BOR_RESONANCES = 2
 _BOR_TOLERANCES = {
     'budget_residual': 1e-3,                  # the conservation tolerance: ARPACK vectors x 2 Q of a WGM (Q up to ~1e6)
     'linewidth wiring': 1e-12,                # the same solved omega
@@ -324,6 +329,9 @@ _BOR_TOLERANCES = {
 
 def _bor_specs():
     spec = microdisk_bor_eigenmodes_spec()
+    spec.mesh.dx = _BOR_CELL
+    spec.domain.size_x, spec.domain.size_y = _BOR_DOMAIN
+    spec.study.settings['n_resonances'] = _BOR_RESONANCES
     spec.physics_by_name(_BOR_PHYSICS).features.append(FeatureSpec(_BUDGET, 'loss_budget'))
     return cpu_specs({'microdisk': spec})
 
@@ -351,7 +359,10 @@ def _check_bor(results_by_name):
 # ---- em_modes_ring_loss_budget: the strip_waveguide_modes template, lossy core, ring form ----
 # A guided mode loses only by absorption (bend-free: no radiation into the PML beyond its ~1e-8 leakage): the power
 # theorem's absorption must match kappa_0 = -2 Im(beta) c / n_group of the eigenvalue; the external_linewidth is
-# added as port 'external'.
+# added as port 'external'. Only the first mode (group_index re-solves per mode) and a tighter window than the template:
+# its cladding field has decayed by exp(-5) (y) / exp(-7) (x) at the CPML.
+_MODES_DOMAIN = (2.3e-6, 1.5e-6)              # m
+_MODES_CORE = {'x0': 0.90e-6, 'y0': 0.64e-6, 'x1': 1.40e-6, 'y1': 0.86e-6}   # m, the template's 500 x 220 nm
 _MODES_PHYSICS, _MODES_TABLE = 'modes', 'mode_table'   # = selftests_em_modes _PHYSICS and the template's table
 _MODES_SIGMA_E = 10.0                         # S/m in the silicon core: Im n_eff ~ -1e-4
 _MODES_EXTERNAL = 1e9                         # Hz, external_linewidth
@@ -366,8 +377,10 @@ _MODES_TOLERANCES = {
 
 def _modes_specs():
     spec = strip_waveguide_modes_spec()
+    spec.domain.size_x, spec.domain.size_y = _MODES_DOMAIN
+    next(item for item in spec.geometry if item.name == 'core').params.update(_MODES_CORE)
     physics = spec.physics_by_name(_MODES_PHYSICS)
-    physics.settings['group_index'] = True
+    physics.settings.update(group_index=True, n_modes=1)
     physics.features.append(FeatureSpec(_BUDGET, 'loss_budget', params={'external_linewidth': _MODES_EXTERNAL,
                                                                         'max_resonances': 1}))
     next(material for material in spec.materials if material.name == 'silicon').properties['sigma_e'] = _MODES_SIGMA_E
@@ -509,9 +522,10 @@ def _check_kerr_box(results_by_name):
     return tolerance_units_result(errors, {item: _NONLINEAR_TOLERANCES[item] for item in errors}, details)
 
 
-def _chi2_box_spec(extra_params=None):
+def _chi2_box_spec():
+    """The chi2 box with the linewidth overrides of the threshold identity."""
     params = {'process': 'chi2_degenerate', 'optical_mode': 1, 'partner_physics': _PUMP, 'partner_mode': 1,
-              'd33': _CHI2_BOX_D33, 'length': _BOX_LENGTH, **(extra_params or {})}
+              'd33': _CHI2_BOX_D33, 'length': _BOX_LENGTH, **_THRESHOLD_LINEWIDTHS}
     feature = FeatureSpec(_NONLINEAR_FEATURE, 'nonlinear_mode_coupling', selection=['all'], params=params)
     cells = _CHI2_BOX_CELLS
     return _box_spec('em_fdfd_ez nonlinear coupling: chi2 rate of two PEC box modes', cells, 1.0,
@@ -535,14 +549,18 @@ def _check_chi2_box(results_by_name):
     errors['frequency_mismatch wiring'] = (abs(float(row['frequency_mismatch']) - (float(row['partner_frequency'])
                                                                                    - 2.0 * float(row['frequency'])))
                                            / float(row['partner_frequency']))
+    tolerances = {item: _NONLINEAR_TOLERANCES[item] for item in errors}
     details = {'coupling_rate': float(row['coupling_rate']), 'expected': coupling / (2.0 * math.pi),
                'coupling_phase': float(row['coupling_phase']), 'frequency_mismatch': float(row['frequency_mismatch']),
                'columns': list(row)}
-    return tolerance_units_result(errors, {item: _NONLINEAR_TOLERANCES[item] for item in errors}, details)
+    threshold_errors, details['threshold'] = _threshold_errors(row)
+    errors.update(threshold_errors)
+    tolerances.update(dict.fromkeys(threshold_errors, _THRESHOLD_TOLERANCE))
+    return tolerance_units_result(errors, tolerances, details)
 
 
-def _check_threshold(results_by_name):
-    row = _rows(results_by_name['threshold'], _FUND, _NONLINEAR_FEATURE)[0]
+def _threshold_errors(row):
+    """(errors, details) of threshold_power and shg_efficiency of a coupling table row vs their formulas."""
     for column in ('threshold_power', 'shg_efficiency'):
         if column not in row:
             raise ValueError(f"threshold: column '{column}' missing from the table (columns {list(row)})")
@@ -557,7 +575,7 @@ def _check_threshold(results_by_name):
               'eta_SHG x P_th identity': abs(product / identity - 1.0)}
     details = {'threshold_power': float(row['threshold_power']), 'shg_efficiency': float(row['shg_efficiency']),
                'product': product, 'identity': identity}
-    return tolerance_units_result(errors, dict.fromkeys(errors, _THRESHOLD_TOLERANCE), details)
+    return errors, details
 
 
 # ---- squeezing_transfer through a lossy section of a y-periodic strip (plane wave, ez) ----
@@ -687,7 +705,7 @@ def _slab_source_spec():
 
 def _box_source_spec():
     """The chi2 box (threshold linewidths) with a degenerate pump_power source on its coupling (external port)."""
-    spec = _source_spec(_chi2_box_spec(_THRESHOLD_LINEWIDTHS), [FeatureSpec(_SOURCE, 'parametric_source', params={
+    spec = _source_spec(_chi2_box_spec(), [FeatureSpec(_SOURCE, 'parametric_source', params={
         'process': 'degenerate', 'pump': 'pump_power', 'coupling': _NONLINEAR_FEATURE,
         'pump_power': _SOURCE_PUMP_POWER, 'optical_mode': 1, 'port': '',
         'linewidth': _THRESHOLD_LINEWIDTHS['linewidth'],
@@ -849,9 +867,11 @@ QUANTUM_EM_SELFTEST_CASES = (
     SelfTestCase(
         name='em_fdfd_bor_loss_budget_microdisk',
         label='EM BOR: loss budget of the microdisk whispering-gallery modes',
-        description='The microdisk_bor_eigenmodes template (em_fdfd_bor, m = 15, 4 resonances) with a loss_budget, '
-                    'cpu: per row budget_residual <= 1e-3 (the conservation tolerance; ~ ARPACK vector error x 2 Q), '
-                    'linewidth = 2 frequency_imag of the resonance_table row of the same solve to 1e-12 (wiring and '
+        description=f'The microdisk_bor_eigenmodes template (em_fdfd_bor, m = 15) at {_BOR_CELL * 1e9:g} nm cells on '
+                    f'{_BOR_DOMAIN[0] * 1e6:g} x {_BOR_DOMAIN[1] * 1e6:g} um, {_BOR_RESONANCES} resonances, with a '
+                    'loss_budget, cpu: per row budget_residual <= 1e-3 (the conservation tolerance; ~ ARPACK vector '
+                    'error x 2 Q), linewidth = 2 frequency_imag of the resonance_table row of the same solve '
+                    'to 1e-12 (wiring and '
                     'the merged numbering), |linewidth_absorption| / linewidth <= 1e-6 (lossless silicon: the '
                     'identity gives round-off; all decay is radiation into the PML). measured = error = the worst '
                     'item in tolerance units, tolerance 1.',
@@ -860,7 +880,8 @@ QUANTUM_EM_SELFTEST_CASES = (
     SelfTestCase(
         name='em_modes_ring_loss_budget',
         label='EM modes: ring loss budget of a lossy strip',
-        description='The strip_waveguide_modes template (em_modes, mode_analysis) with group_index on, sigma_e '
+        description='The strip_waveguide_modes template (em_modes, mode_analysis) with one mode on a '
+                    f'{_MODES_DOMAIN[0] * 1e6:g} x {_MODES_DOMAIN[1] * 1e6:g} um window, group_index on, sigma_e '
                     f'{_MODES_SIGMA_E:g} S/m in the silicon core and a loss_budget (external_linewidth '
                     f'{_MODES_EXTERNAL:g} Hz, first mode): linewidth - external = -2 n_eff_imag f / n_group of the '
                     'mode_table row to 1e-9 (kappa_0 = -2 Im(beta) c / n_group, wiring), linewidth_ports = '
@@ -891,7 +912,7 @@ QUANTUM_EM_SELFTEST_CASES = (
         check=_check_kerr_box),
     SelfTestCase(
         name='em_fdfd_nonlinear_chi2_box',
-        label='EM FDFD: chi2 coupling of two PEC box modes',
+        label='EM FDFD: chi2 coupling, threshold and SHG efficiency of two PEC box modes',
         description='eigenfrequency study of two em_fdfd_ez physics on one vacuum PEC box (no PML), '
                     f'{_CHI2_BOX_CELLS[0]} x {_CHI2_BOX_CELLS[1]} cells of {_BOX_CELL * 1e9:g} nm (b / a = 0.7): '
                     "'fund' targets the (1, 1) sine mode, 'pump' the (3, 1) mode (5 % from 2 x (1, 1)); a "
@@ -902,23 +923,18 @@ QUANTUM_EM_SELFTEST_CASES = (
                     '4/3 over (0, pi), up to the discrete-sum corrections ~(pi / 2N)^4) to 1e-8 relative; '
                     'coupling_phase 0 or 180 deg (real overlap) to 1e-6 deg; both frequencies vs the closed form to '
                     '1e-8; frequency_mismatch = partner_frequency - 2 frequency to 1e-12 of the pump frequency. '
-                    'measured = error = the worst item in tolerance units, tolerance 1.',
-        specs=lambda: cpu_specs({'chi2': _chi2_box_spec()}),
-        check=_check_chi2_box),
-    SelfTestCase(
-        name='em_fdfd_nonlinear_threshold_identity',
-        label='EM FDFD: parametric threshold and SHG efficiency of the chi2 box',
-        description='The em_fdfd_nonlinear_chi2_box model with linewidth overrides (linewidth 1 GHz, '
-                    'external_linewidth 0.6 GHz, partner_linewidth 2 GHz, partner_external_linewidth 1.5 GHz: the '
-                    'lossless box has no decay of its own). threshold_power must equal hbar omega_p kappa_p^2 '
+                    'With linewidth overrides (linewidth 1 GHz, external_linewidth 0.6 GHz, partner_linewidth 2 GHz, '
+                    'partner_external_linewidth 1.5 GHz: the lossless box has no decay of its own) '
+                    'threshold_power must equal hbar omega_p kappa_p^2 '
                     'kappa_s^2 / (64 |g|^2 kappa_pe) from the table\'s own coupling_rate and frequencies, and '
                     'shg_efficiency x threshold_power = (omega_p kappa_se / (omega_s kappa_s))^2 (doubly resonant SHG '
-                    'with the same g, the quantum convention H = hbar g (a_p a_s^dag^2 + h.c.) seen from the classical side), both to '
-                    f'{_THRESHOLD_TOLERANCE:g} relative (arithmetic on the table: any factor-2, Hz / rad/s or '
+                    'with the same g, the quantum convention H = hbar g (a_p a_s^dag^2 + h.c.) seen from the '
+                    f'classical side), both to {_THRESHOLD_TOLERANCE:g} relative (arithmetic on the table: any '
+                    'factor-2, Hz / rad/s or '
                     'external / total mix-up is O(1)). measured = error = the worst item in tolerance units, '
                     'tolerance 1.',
-        specs=lambda: cpu_specs({'threshold': _chi2_box_spec(_THRESHOLD_LINEWIDTHS)}),
-        check=_check_threshold),
+        specs=lambda: cpu_specs({'chi2': _chi2_box_spec()}),
+        check=_check_chi2_box),
     SelfTestCase(
         name='em_fdfd_squeezing_transfer_lossy_section',
         label='EM FDFD: squeezing transfer through a lossy section',
@@ -947,7 +963,7 @@ QUANTUM_EM_SELFTEST_CASES = (
                     'model is exact, round-off only), S_min at 1 MHz vs 1 - 4 eta sigma / (1 + sigma)^2 (1e-9: (2 f / '
                     'linewidth)^2 ~ 1e-12), optimal angle +-90 deg (the squeezed P quadrature of the gain frame, '
                     '1e-6 deg), the readout result equal to the source minimum and naming it, the summary entry, '
-                    'conservation numbers. Run box: the chi2 box of em_fdfd_nonlinear_threshold_identity (its '
+                    'conservation numbers. Run box: the chi2 box of em_fdfd_nonlinear_chi2_box (its '
                     f'linewidth overrides) with a pump_power source ({_SOURCE_PUMP_POWER:g} W, external port of '
                     'the same linewidths): threshold_power = the table threshold_power and pump_parameter = sqrt(P / '
                     'P_th) to 1e-12 (arithmetic on the same rates), the spectra vs the closed form at escape 0.6 '

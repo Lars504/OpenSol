@@ -27,10 +27,11 @@ from ..model.session import VOLUME_MAX_BYTES, analysis_data, display_data
 from ..model.study import LogEvent, release_session
 from ..model.study_sectors import ordered_sector_specs
 from ..viz.common import line_profile
-from ..viz.result_plots import far_field_wavelengths, save_field_figure, save_line_profile_figure, save_result_figure
+from ..viz.result_plots import (VECTOR_STYLES, far_field_wavelengths, save_field_figure, save_line_profile_figure,
+                                save_result_figure)
 from .common import (_dft_intensity_stack, _dft_max_intensity, _error_text, _host_field_record, _log_line,
                      _save_scene_figure)
-from .pages import ResultsPages
+from .pages import ResultsPages, flow_label, flow_plan, flow_vectors
 
 _BUILD_SEQUENCE = itertools.count(1)   # build order of live Results (leak check on close)
 _LIVE_RESULTS = weakref.WeakSet()      # Results whose GPU session is still open
@@ -346,12 +347,17 @@ class Results(ResultsPages):
             raise KeyError('the run has no parameter sweep')
         return sweep
 
-    def _figure_jobs(self, series=None):
+    def _figure_jobs(self, series=None, vectors=None):
         """[(figure stem, render(path))] of every figure of a run (api.run figures=True, CLI show --figures): saved
         fields and feature results, derived_series, the sweep overlays, derived_<plot> per derived curve plot,
         <key>_vs_<x> per table curve, curve_<name> per line curve, a 3D run's scene_3d; series (CLI --series): only
-        that series of the xy results and sweep overlays that have it."""
+        that series of the xy results and sweep overlays that have it; vectors (CLI --vectors): 'streamlines' /
+        'arrows' over every field figure with an in-plane vector (api.pages.flow_plan), the others plain."""
         data = self._data
+        available = set(data.fields)
+        field_vectors = {key: vectors if vectors is not None
+                         and flow_plan(self.spec, key, available, any_type=True) is not None else None
+                         for key in data.fields}
         curves = [] if self.spec is None else self.spec.analytic_curves
         line_curves = [curve for curve in curves if curve.target == 'line'
                        and (self.session is not None or curve.snapshot is not None)]
@@ -362,7 +368,8 @@ class Results(ResultsPages):
         derived_series = data.summary.get('derived_series')
         xy_with_series = {key for key, result in data.results.items()
                           if series and result.get('kind') == 'xy' and series in result.get('series', {})}
-        return ([(key, lambda path, key=key: self._field_figure(key, path)) for key in data.fields]
+        return ([(key, lambda path, key=key: self._field_figure(key, path, vectors=field_vectors[key]))
+                 for key in data.fields]
                 + [(key, lambda path, key=key: self._result_figure(
                     key, path, series=series if key in xy_with_series else None)) for key in data.results]
                 + ([('derived_series', lambda path, xy=derived_series: save_result_figure(
@@ -426,17 +433,22 @@ class Results(ResultsPages):
             return []
         return derived_curve_plots(self.spec.derived_curves, self._cached_result, self._built_parameters())
 
-    def figure(self, what, path, title='', freq_index=None, series=None) -> str:
+    def figure(self, what, path, title='', freq_index=None, series=None, vectors=None) -> str:
         """PNG (viz.result_plots) of a field ('physics.component' or a unique component; fields win) or a feature
         result 'physics.feature' (freq_index: DFT frequency, default the brightest; series: only that series of an xy
-        result); returns the path. Sweep overlays: sweep_figure."""
+        result); returns the path. vectors (2D Cartesian field figures): 'streamlines' or 'arrows' of the field's
+        in-plane vector over the map (the components of its own base, '<base>_x' / '_y', or of the vector the web
+        page's flow follows: api.pages.flow_plan; heat: -grad T scaled to the heat flux), on the same state;
+        ValueError when the field has none. Sweep overlays: sweep_figure."""
         matches = self._field_matches(what, None)
         if len(matches) > 1:
             raise self._field_lookup_error(what, None, matches)
         if matches:
             if freq_index is not None or series is not None:
                 raise ValueError(f'freq_index and series apply to feature results, not to the field {matches[0]!r}')
-            return self._field_figure(matches[0], path, title)
+            return self._field_figure(matches[0], path, title, vectors)
+        if vectors is not None:
+            raise ValueError(f'vectors applies to field figures, not to the result {what!r}')
         if what in self.result_names():
             return self._result_figure(what, path, title, freq_index, series)
         raise KeyError(f"no field or feature result {what!r}; fields: {', '.join(self.field_names()) or 'none'}; "
@@ -642,15 +654,32 @@ class Results(ResultsPages):
             return self.session.snapshots
         return self._data.snapshots
 
-    def _field_figure(self, key, path, title=''):
+    def _field_figure(self, key, path, title='', vectors=None):
         """Field PNG from the host cache (else fetched live); default title the field label and time label, as the
-        GUI."""
-        record = self._data.fields.get(key)
-        if record is None:
-            physics, _, component = key.partition('.')
-            record = _host_field_record(self.session, physics, component)
+        GUI; vectors: 'streamlines' / 'arrows' of the field's in-plane vector (figure)."""
+        def field_data(field_key):
+            record = self._data.fields.get(field_key)
+            if record is None:
+                physics, _, component = field_key.partition('.')
+                record = _host_field_record(self.session, physics, component)
+            return record.field_data()
+
         several_meshes = self.spec is not None and len(self.spec.used_meshes()) > 1   # S7.2: name the field's mesh
-        return save_field_figure(record.field_data(), path, title=title, show_mesh=several_meshes)
+        shown = field_data(key)
+        if vectors is None:
+            return save_field_figure(shown, path, title=title, show_mesh=several_meshes)
+        if vectors not in VECTOR_STYLES:
+            raise ValueError(f'vectors must be one of {VECTOR_STYLES} or None, got {vectors!r}')
+        plan = flow_plan(self.spec, key, set(self.field_names()), any_type=True)
+        if plan is None:
+            raise ValueError(f'field {key!r} has no in-plane vector to draw as {vectors} (2D Cartesian models only: '
+                             "components '<base>_x' / '<base>_y' of its base or of its physics' flow vector)")
+        flow, _infos = flow_label(plan, field_data)
+        arrows = flow_vectors(plan, field_data)
+        if np.shape(arrows.x) != np.shape(shown.values) and plan[0] == 'pair':
+            raise ValueError(f'{plan[1]} lies on other samples than {key!r}: no vector overlay')
+        return save_field_figure(shown, path, title=title, show_mesh=several_meshes, vectors=arrows,
+                                 vector_style=vectors, vector_label=flow.label)
 
     def _built_parameters(self):
         """Parameters of the session the results come from (summary 'parameters'; an older summary: from the spec)."""

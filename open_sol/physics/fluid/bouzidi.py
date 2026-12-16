@@ -1,9 +1,11 @@
-"""Wall links of the interpolated (Bouzidi, linear) bounce-back of laminar_flow (host numpy): per
-fluid window cell next to a solid cell, the wall position along each lattice link from the drawn geometry."""
+"""Wall links of the interpolated (Bouzidi, linear) bounce-back of laminar_flow and fluid_flow_3d (host numpy): per
+fluid window cell next to a solid cell, the wall position along each lattice link from the drawn geometry (D2Q9:
+wall_link_fractions; D3Q19: wall_links_3d, which also lists the wall cells of the momentum-exchange force)."""
 import numpy as np
 
-from ...core.cut_cells import crossing_fractions
+from ...core.cut_cells import crossing_fractions, segment_crossings
 from .lattice import DIRECTION_X, DIRECTION_Y, N_DIRECTIONS
+from .lattice3d import DIRECTIONS_3D, N_DIRECTIONS_3D
 
 HALFWAY = 0.5   # link fraction of the plain halfway bounce-back (links without a located wall keep it)
 
@@ -70,3 +72,72 @@ def wall_link_fractions(fluid, x_centres, y_centres, solid, periodic_spans=(None
     fractions = np.full((owners.size, N_DIRECTIONS - 1), HALFWAY, dtype=np.float32)
     fractions[rows.ravel()[cell], direction - 1] = np.clip(delta, 0.0, 1.0)
     return rows, fractions
+
+
+N_LINKS_3D = N_DIRECTIONS_3D - 1   # fractions per wall row of fluid_flow_3d (directions q = 1..18)
+
+
+def _solid_source_3d(fluid, link, periodic):
+    """bool window: the source n - link of the cell lies in the window (periodic axes wrap) and is solid."""
+    shifted = np.roll(~fluid, tuple(int(value) for value in link), axis=(0, 1, 2))   # shifted[r] = solid[r - link]
+    for axis in range(3):
+        if link[axis] and not periodic[axis]:
+            index = [slice(None)] * 3
+            index[axis] = slice(0, int(link[axis])) if link[axis] > 0 else slice(int(link[axis]), None)
+            shifted[tuple(index)] = False
+    return shifted
+
+
+def wall_links_3d(fluid, centres=None, solid=None, periodic_spans=(None, None, None)):
+    """D3Q19 wall links of a host bool window fluid mask: (int32 window rows, -1 without a solid link; int32 (n_rows,)
+    flat window index (C order, the kernels' n) of each row, ascending; float32 (n_rows, N_LINKS_3D) wall fraction delta
+    of links q = 1..18, the wall distance from the fluid centre toward its solid source n - c_q over the link length,
+    HALFWAY on links without a solid in-window source or without a located crossing). centres: per axis float64 window
+    cell centres; solid(x, y, z) -> bool the drawn solid region (None: every fraction HALFWAY, the rows alone serve the
+    momentum-exchange force of halfway walls); periodic_spans: per axis the window (lo, hi) edges of a periodic axis
+    (links wrap across it, as the kernels), else None. Links leaving the window across a non-periodic face are face
+    links (outer faces), never rows."""
+    fluid = np.asarray(fluid, dtype=bool)
+    shape = fluid.shape
+    periodic = tuple(span is not None for span in periodic_spans)
+    links = [DIRECTIONS_3D[q] for q in range(1, N_DIRECTIONS_3D)]
+    walled = np.zeros(shape, dtype=bool)
+    for link in links:
+        walled |= _solid_source_3d(fluid, link, periodic)
+    walled &= fluid
+    cells = np.flatnonzero(walled).astype(np.int32)
+    del walled
+    rows = np.full(shape, -1, dtype=np.int32)
+    rows.ravel()[cells] = np.arange(cells.size, dtype=np.int32)
+    fractions = np.full((cells.size, N_LINKS_3D), HALFWAY, dtype=np.float32)
+    if solid is None or cells.size == 0:
+        return rows, cells, fractions
+    solid = _wrapped_test(solid, periodic_spans)
+    index = np.unravel_index(cells.astype(np.int64), shape)
+    starts = tuple(np.asarray(axis_centres, dtype=np.float64)[axis_index]
+                   for axis_centres, axis_index in zip(centres, index))
+    start_solid = np.asarray(solid(*starts), dtype=bool)
+    for q, link in enumerate(links, start=1):
+        selected = np.flatnonzero(_solid_source_3d(fluid, link, periodic).ravel()[cells])
+        if selected.size == 0:
+            continue
+        ends = []
+        for axis in range(3):
+            source = index[axis][selected] - int(link[axis])
+            axis_centres = np.asarray(centres[axis], dtype=np.float64)
+            span = periodic_spans[axis]
+            if span is None:
+                ends.append(axis_centres[source])   # in the window: a row link never crosses a non-periodic face
+            else:
+                size = shape[axis]
+                ends.append(axis_centres[np.mod(source, size)]
+                            + np.floor_divide(source, size) * (span[1] - span[0]))
+        link_starts = tuple(start[selected] for start in starts)
+        link_start_solid = start_solid[selected]
+        straddles = ~link_start_solid & np.asarray(solid(*ends), dtype=bool)
+        delta = np.full(selected.size, HALFWAY)
+        if straddles.any():
+            delta[straddles] = segment_crossings(solid, tuple(start[straddles] for start in link_starts),
+                                                 tuple(end[straddles] for end in ends), link_start_solid[straddles])
+        fractions[selected, q - 1] = np.clip(delta, 0.0, 1.0)
+    return rows, cells, fractions

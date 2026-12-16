@@ -518,8 +518,7 @@ QUANTUM_NOISE_SELFTEST_CASES = (
                     "summary 'quantum' of a run without quantum features (optical em mode 1, mechanical solid). "
                     'error = number of failed sub-checks, tolerance 0.',
         specs=_parity_specs,
-        check=_check_parity,
-        heavy=True),
+        check=_check_parity),
     SelfTestCase(
         name='quantum_noise_validation',
         label='Quantum noise study validation',
@@ -557,8 +556,7 @@ QUANTUM_NOISE_SELFTEST_CASES = (
                     f'{_MARGIN_FLOOR:g}; the bath table carries the quantum columns. error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=_drive_specs,
-        check=_check_drive,
-        heavy=True),
+        check=_check_drive),
     SelfTestCase(
         name='quantum_noise_seam_cavity',
         label='Quantum noise seam: detuning sign, stability, optical-only readout',

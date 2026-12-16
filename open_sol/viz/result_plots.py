@@ -7,8 +7,8 @@ import numpy as np
 
 from ..core.wavelengths import wavelength_label
 from .common import color_limits, length_unit, normalised_db, time_unit
-from .visualization import (_STYLE, WAVELENGTH_UNIT, _ascii_unit, _blank, _draw_far_field_panel, _draw_flux_panel,
-                            _draw_map, _draw_timeseries, _extent_length_unit, _field_label, _new_figure, _with_unit,
+from .visualization import (_STYLE, WAVELENGTH_UNIT, _ascii_unit, _blank, _contour_color, _draw_far_field_panel,
+                            _draw_flux_panel, _draw_map, _draw_timeseries, _extent_length_unit, _field_label, _new_figure, _with_unit,
                             dft_map_edges, field_data_axes, field_data_edges)
 
 # result kind -> figure size (inches); xy: one unit panel (+3 inches per further panel); table: minimum (rows add height)
@@ -23,11 +23,59 @@ _PREFIXABLE_UNITS = frozenset({'Hz', 'W', 'V', 'A', 'J', 'N', 'Pa', 'F', 'S', 'C
 _UNLABELLED = re.compile(r'_child\d+|')   # matplotlib's default label of an unlabelled line (or none)
 
 
-def save_field_figure(field_data, path, title='', show_mesh=False, contours=0):
+VECTOR_STYLES = ('streamlines', 'arrows')
+STREAMLINE_SIDE = 120   # uniform resampling samples along the longer side for streamplot (field_viewer._uniform_flow)
+ARROW_SIDE = 28         # arrows along the longer side
+
+
+def _draw_vectors(ax, vectors, extent, scale, style, color):
+    """In-plane vectors (field_viewer.ViewerVectors over the map's extent [m]) as matplotlib streamlines (line width
+    with the local magnitude, arrows along them) or quiver arrows (length with the magnitude, the largest one cell
+    long) over the map axes in the length unit scale; the vectors are first resampled on a uniform grid by the
+    field viewer's flow rule (`_uniform_flow`: cell means of the source samples, NaN = no flow), so the page's flow
+    arrows and the figure follow the same field."""
+    from .field_viewer import _uniform_flow
+    if style not in VECTOR_STYLES:
+        raise ValueError(f'vector style must be one of {VECTOR_STYLES}, got {style!r}')
+    u0, u1, v0, v1 = (float(edge) for edge in extent)
+    side = STREAMLINE_SIDE if style == 'streamlines' else ARROW_SIDE
+    width, height = u1 - u0, v1 - v0
+    if not (width > 0.0 and height > 0.0):
+        raise ValueError(f'vectors need a map extent with area, got {extent}')
+    short = max(2, int(round(side * min(width, height) / max(width, height))))
+    shape = (side, short) if width >= height else (short, side)
+    grid = _uniform_flow(vectors, (u0, u1, v0, v1), shape)
+    gu, gv = shape
+    u = (u0 + (np.arange(gu) + 0.5) * width / gu) / scale
+    v = (v0 + (np.arange(gv) + 0.5) * height / gv) / scale
+    x_part, y_part = grid[..., 0].T, grid[..., 1].T   # (gv, gu): rows along v for matplotlib
+    magnitude = np.hypot(x_part, y_part)
+    finite = np.isfinite(magnitude)
+    peak = float(np.max(magnitude[finite])) if finite.any() else 0.0
+    if peak <= 0.0:
+        return False
+    if style == 'streamlines':
+        x_masked = np.ma.masked_invalid(x_part)
+        y_masked = np.ma.masked_invalid(y_part)
+        widths = 0.4 + 1.6 * np.nan_to_num(magnitude / peak)
+        ax.streamplot(u, v, x_masked, y_masked, density=1.4, color=color, linewidth=widths, arrowsize=0.8,
+                      broken_streamlines=True)
+    else:
+        cell = max(width / gu, height / gv) / scale
+        ax.quiver(u, v, np.where(finite, x_part, np.nan), np.where(finite, y_part, np.nan), color=color,
+                  angles='xy', scale_units='xy', scale=peak / cell, width=0.003, pivot='middle')
+    ax.set_xlim(u0 / scale, u1 / scale)
+    ax.set_ylim(v0 / scale, v1 / scale)
+    return True
+
+
+def save_field_figure(field_data, path, title='', show_mesh=False, contours=0, vectors=None,
+                      vector_style='streamlines', vector_label=''):
     """PNG of a FieldData styled by its FieldInfo (as plot_field_array); non-uniform native cells (x_centers /
     y_centers) draw over their exact cell edges, a triangle-mesh field (triangulation) by tripcolor with `contours`
-    lines; show_mesh: the default title names the field's mesh (models with several meshes). Creates the parent
-    directory; returns str(path)."""
+    lines; show_mesh: the default title names the field's mesh (models with several meshes). vectors: an in-plane
+    field_viewer.ViewerVectors over the same extent drawn as `vector_style` ('streamlines' or 'arrows', see
+    _draw_vectors), vector_label naming it in the title. Creates the parent directory; returns str(path)."""
     info = field_data.info
     axes = field_data_axes(field_data)
     extent = tuple(float(edge) for edge in field_data.extent)
@@ -39,13 +87,20 @@ def save_field_figure(field_data, path, title='', show_mesh=False, contours=0):
               color_limits(field_data.values, info.signed), _field_label(info), title or '  |  '.join(parts),
               *field_data_edges(field_data), triangulation=getattr(field_data, 'triangulation', None),
               contours=contours, axes=axes)
+    if vectors is not None:
+        ax = fig.axes[0]
+        drawn = _draw_vectors(ax, vectors, extent, _extent_length_unit(extent)[0], vector_style,
+                              _contour_color(info.cmap))
+        if drawn and vector_label:
+            ax.set_title(f'{ax.get_title()}  |  {vector_style} of {vector_label}')
     return _save_png(fig, path)
 
 
 def save_result_figure(result, path, title='', freq_index=None, curves=()):
     """PNG of a feature-result dict: timeseries, flux spectrum, far-field polar plot, DFT intensity map (freq_index
-    picks a frequency of 'intensity_all'), xy curves, table or the frequency table of a mode_shapes result (the shapes
-    animate in viz.mode_player); curves [(label, abscissa in the result's units, values, series)] are drawn dashed (far
+    picks a frequency of 'intensity_all'), xy curves, table (a frame_shape table, extras figure 'frame': its line
+    drawing, viz.frame_figure) or the frequency table of a mode_shapes result (the shapes animate in viz.mode_player);
+    curves [(label, abscissa in the result's units, values, series)] are drawn dashed (far
     field: normalised, curve k in the colour of far_field_wavelengths(result)[k % n]; a table draws none: plot
     analytic.table_xy of it instead). Creates the parent directory; returns str(path)."""
     if not isinstance(result, dict):
@@ -58,6 +113,11 @@ def save_result_figure(result, path, title='', freq_index=None, curves=()):
         raise ValueError(f"cannot plot result kind {kind!r}; supported kinds: {', '.join(_RESULT_FIGURE_SIZES)}")
     if freq_index is not None and kind != 'dft_fields':
         raise ValueError(f'freq_index applies to dft_fields results only, not to {kind}')
+    if kind == 'table' and result.get('figure') == 'frame':   # frame_shape: the line drawing, not its node table
+        from .frame_figure import draw_frame_figure
+        fig = _new_figure(_STYLE['figsize_single'])
+        draw_frame_figure(fig, result, title)
+        return _save_png(fig, path)
     fig = _new_figure(_figure_size(result, kind))
     if kind == 'timeseries':
         ax = fig.add_subplot()

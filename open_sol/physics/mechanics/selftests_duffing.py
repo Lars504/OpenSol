@@ -198,12 +198,18 @@ def _check_unit(_):
 # deflection (3D: anticlastic curvature lifts the width edges ~0.5 %, and alpha ~ norm^4), so the check uses
 # alpha (m_ref / m)^2, invariant to the mode's scale (m ~ norm^2, alpha ~ norm^4; rotary inertia moves m by
 # ~(h / L)^2 / 10 only). Left: Timoshenko shear and continuum terms of the shape, ~(h / L)^2 x a few (~1 % in 3D at
-# L / h = 20, ~0.3 % in 2D at 40), and P2 with two elements over h. Tolerances: that alpha 3e-2, m 2e-2 against
-# rho A int phi^2 (it carries the normalisation, ~1 % in 3D), the closed-form items 1e-9.
+# L / h = 20, ~0.3 % in 2D at 40), and P2 with two elements over h (2D) / one (3D). Tolerances: that alpha 3e-2, m 2e-2
+# against rho A int phi^2 (it carries the normalisation, ~1 % in 3D), the closed-form items 1e-9.
+# The 3D beam also has kerr_coefficients of mode 1: the perturbative kappa (own mode dynamic, the complement statically
+# condensed) is the implicit condensation's backbone 3 alpha / (8 k) - 5 beta^2 / (12 k^2) of the same mode and
+# normalisation; the fit (q^4, q^5 nuisance terms over samples at nonlinear share 0.1) leaves ~1e-3: tolerance 5e-3.
+# modal_mass equals the Duffing table's (the same mode, M and normalisation) and shift_per_energy = 2 kappa / (omega m)
+# to round-off.
 _BEAM_2D = (4.0 * UM, 0.1 * UM)
 _BEAM_3D = (2.0 * UM, 0.2 * UM, 0.1 * UM)   # L, w (y), h (z): mode 1 bends along z
 _BEAM_THICKNESS = 0.2 * UM
 _BEAM_CELL = 0.05 * UM
+_BEAM_3D_CELL = 0.1 * UM
 _BEAM_MATERIAL = (250e9, 0.23, 3100.0)
 _BEAM_ROOT = 4.730040744862704   # b L of the first clamped-clamped mode
 _QUALITY = 1e4
@@ -214,6 +220,9 @@ _EXACT_TOLERANCE = 1e-9
 _LINEAR_STIFFNESS_TOLERANCE = 1e-5   # the pinned k = omega0^2 m against the small-load pair
 _RESIDUAL_TOLERANCE = 1e-3
 _QUADRATIC_SHARE_TOLERANCE = 5e-2    # |beta| / (|alpha| q_max) of a point-symmetric beam
+_KERR_BACKBONE_TOLERANCE = 5e-3      # perturbative kappa against the fitted backbone
+_KERR_MASS_TOLERANCE = 1e-9          # the same mode, M and normalisation
+_KERR_SHIFT_TOLERANCE = 1e-12        # identity of the table's own columns
 _NONLINEAR_SETTINGS = {'geometric_nonlinearity': True, 'nonlinear_tolerance': 1e-10, 'nonlinear_max_iterations': 30,
                        'discretization': 'quadratic'}
 
@@ -298,9 +307,10 @@ def _beam_3d_specs():
     youngs_modulus, poisson_ratio, density = _BEAM_MATERIAL
     _, stiffness, cubic = _beam_3d_reference()
     material = {'youngs_modulus': youngs_modulus, 'poisson_ratio': poisson_ratio, 'rho': density}
-    return {'beam': _solid_spec('Self-test: Duffing coefficients of a clamped-clamped beam on tetrahedra', _BEAM_3D,
-                                [MaterialSpec('beam', properties=material, selection=['all'])],
-                                _beam_features(_drive_force(stiffness, cubic)), cell=_BEAM_CELL,
+    kerr = FeatureSpec('kerr', 'kerr_coefficients', [], {'mode_numbers': [1.0], 'cross_terms': False})
+    return {'beam': _solid_spec('Self-test: Duffing and Kerr coefficients of a clamped-clamped beam on tetrahedra',
+                                _BEAM_3D, [MaterialSpec('beam', properties=material, selection=['all'])],
+                                _beam_features(_drive_force(stiffness, cubic)) + [kerr], cell=_BEAM_3D_CELL,
                                 study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2}),
                                 settings=dict(_NONLINEAR_SETTINGS))}
 
@@ -357,9 +367,30 @@ def _check_beam_2d(results_by_name):
     return scaled_worst_result(errors, tolerances, **details)
 
 
+def _add_kerr_errors(results, duffing_row, errors, tolerances, details):
+    """Adds the kerr_coefficients self row of mode 1 against the Duffing table's row and its own identities."""
+    table = results.result(_SOLID, 'kerr')
+    row = dict(zip(table['columns'], table['rows'][0]))
+    omega = 2.0 * math.pi * row['frequency']
+    self_row = row['resonance_number'] == 1 and row['partner'] == 1
+    units = list(table['units'][5:10]) == ['1/m^2', 'rad/(s J)', '1/(W m)', 'kg', 'J/m^2']
+    errors.update({
+        'Kerr kappa vs ICE backbone': abs(row['kerr_coefficient'] / duffing_row['backbone_coefficient'] - 1.0),
+        'Kerr modal mass vs Duffing table': abs(row['modal_mass'] / duffing_row['modal_mass'] - 1.0),
+        'shift_per_energy = 2 kappa / (omega m)': abs(row['shift_per_energy'] * omega * row['modal_mass']
+                                                      / (2.0 * row['kerr_coefficient']) - 1.0),
+        'Kerr self row': 0.0 if self_row else math.inf, 'Kerr units': 0.0 if units else math.inf})
+    tolerances.update({
+        'Kerr kappa vs ICE backbone': _KERR_BACKBONE_TOLERANCE,
+        'Kerr modal mass vs Duffing table': _KERR_MASS_TOLERANCE,
+        'shift_per_energy = 2 kappa / (omega m)': _KERR_SHIFT_TOLERANCE, 'Kerr self row': 1.0, 'Kerr units': 1.0})
+    details.update(kerr=row, kerr_warnings=table.get('warnings'))
+
+
 def _check_beam_3d(results_by_name):
-    errors, tolerances, details = _beam_errors(results_by_name['beam'], _beam_3d_reference(),
-                                               ['kg', 'N/m', 'N/m^2', 'N/m^3'])
+    results = results_by_name['beam']
+    errors, tolerances, details = _beam_errors(results, _beam_3d_reference(), ['kg', 'N/m', 'N/m^2', 'N/m^3'])
+    _add_kerr_errors(results, details['row'], errors, tolerances, details)
     return scaled_worst_result(errors, tolerances, **details)
 
 
@@ -447,16 +478,19 @@ DUFFING_CASES = (
 DUFFING_3D_CASES = (
     SelfTestCase(
         name='solid_fem3d_duffing_beam',
-        label='Solid mechanics 3D on tetrahedra: Duffing coefficients of a clamped-clamped beam (implicit '
-              'condensation)',
+        label='Solid mechanics 3D on tetrahedra: Duffing and Kerr coefficients of a clamped-clamped beam',
         description=('A stress-free clamped-clamped beam (L 2 um, 200 x 100 nm, E 250 GPa, nu 0.23, rho 3100; Fixed '
-                     'end faces; builtin P2 tetrahedra of 50 nm, CPU), eigenfrequency study with geometric_nonlinearity '
+                     'end faces; builtin P2 tetrahedra of 100 nm, CPU), eigenfrequency study with geometric_nonlinearity '
                      'and duffing_coefficients of mode 1 (bending across the 100 nm, Q 1e4) plus a duffing_response '
                      f'at {_DRIVE_OVER_CRITICAL:g} x the critical drive: alpha renormalised by (m_ref / m)^2 against '
                      f"the single-mode Galerkin E A (int phi'^2)^2 / (2 L) (A = w h) within {_ALPHA_TOLERANCE:g} (the "
                      'renormalisation removes the anticlastic lift of the peak node, ~0.5 % in scale, ~2 % in alpha; '
                      'Timoshenko shear and continuum terms leave ~1 % at L / h = 20), the modal mass within '
                      f'{_MASS_TOLERANCE:g} (it carries that scale), and the items of solid_fem_duffing_beam. '
-                     'measured = error in tolerance units, tolerance 1.'),
-        specs=_beam_3d_specs, check=_check_beam_3d, heavy=True),
+                     'kerr_coefficients of the same mode: the perturbative kappa (Green-Lagrange cubic / quartic forms, '
+                     'own mode dynamic, complement statically condensed) against the fitted backbone within '
+                     f'{_KERR_BACKBONE_TOLERANCE:g}, modal_mass against the Duffing table within '
+                     f'{_KERR_MASS_TOLERANCE:g}, shift_per_energy = 2 kappa / (omega m) within '
+                     f'{_KERR_SHIFT_TOLERANCE:g}, the units. measured = error in tolerance units, tolerance 1.'),
+        specs=_beam_3d_specs, check=_check_beam_3d),
 )

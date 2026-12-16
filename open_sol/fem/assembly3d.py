@@ -1,6 +1,7 @@
 """Assembly on a TetrahedronMesh: the Nedelec curl-curl and vector mass matrices with
 diagonal-tensor coefficients at quadrature points (PML stretch tensors, diagonal anisotropy); Lagrange P1 / P2
-stiffness (full 3 x 3 tensors), mass, volume / point / gradient loads, face (Robin / Neumann) masses and loads, element
+stiffness (full 3 x 3 tensors), mass, volume / point / gradient loads, face (Robin / Neumann) masses and loads, face
+surface-gradient stiffness (tangential Laplacian of a wall), element
 integrals, field values at rule points; Dirichlet elimination (fem.assembly's, dimension-free). Affine elements; the
 Nedelec blocks also on curved (P2 isoparametric) elements. Host numpy, scipy inside functions."""
 # Coefficients: a number, per-element values over the WHOLE mesh ((n_elements,) isotropic, (n_elements, 3) diagonal,
@@ -15,6 +16,16 @@ Nedelec blocks also on curved (P2 isoparametric) elements. Host numpy, scipy ins
 # elements of a SplitCoefficient: the PML shell) are integrated point by point. A dof map's element set assembled
 # PATTERN_REUSE_CALLS times keeps its slot map (fixed_pattern.FixedPatternCsr): later terms and re-assemblies sum
 # blocks by bincount instead of COO -> CSR (same canonical pattern, explicit zeros kept).
+# Nedelec matrices (assemble_nedelec_3d, assemble_nedelec_parts_3d: em_fdfd_3d assembles K, M, W once per driven
+# frequency): blocks are computed per STREAM_ELEMENTS chunk and summed straight into the CSR data, never as whole
+# (m, n, n) stacks (degree 2 on 64k elements: 400-800 MB each). The value-free pattern of the listed elements' dofs is
+# kept per dof map from the first call (fixed_pattern.kept_pattern); until a slot map is kept each chunk is scattered
+# by a slot search (numba binary search, else one searchsorted per chunk shared by every matrix); the
+# NEDELEC_REUSE_CALLS-th call on one element list (parts, order and chunk size: the digest) keeps the chunks' slot
+# maps (int32 per block entry, <= PATTERN_MAX_SLOT_BYTES), it and later calls sum by the row-parallel numba row sum /
+# bincount.
+# The free restriction is fixed_pattern.free_restriction (kept per pattern arrays: K, M, W and later calls share it).
+# nedelec_blocks_3d stays public (raw stacks for callers that edit blocks; the curved split per call / chunk).
 # Curved elements (TetrahedronMesh.curved_elements, fem.curved3d): nedelec_blocks_3d splits the element list once per
 # call into straight elements (the affine path, unchanged) and curved ones, integrated point by point with the P2 map
 # (per-point P = J / det J, J^-T; weights |det J| w; callables see the curved points) at the rule degree +
@@ -23,14 +34,15 @@ Nedelec blocks also on curved (P2 isoparametric) elements. Host numpy, scipy ins
 import functools
 import hashlib
 import math
+import weakref
 from dataclasses import dataclass
 
 import numpy as np
 
-from .assembly import (PATTERN_REUSE_CALLS, DirichletSystem, _tensor_blocks, _to_csr, append_blocks,   # noqa: F401
-                       blocks_csr, eliminate_dirichlet, restrict)   # DirichletSystem, eliminate_dirichlet, restrict,
-#                                                                     PATTERN_REUSE_CALLS re-exported
-from .elements3d import (lagrange_basis_3d, nedelec_basis_3d, piola_curls_3d, piola_vectors_3d,
+from .assembly import (PATTERN_MAX_SLOT_BYTES, PATTERN_REUSE_CALLS, DirichletSystem,   # noqa: F401
+                       _tensor_blocks, _to_csr, append_blocks, blocks_csr, eliminate_dirichlet,
+                       restrict)   # DirichletSystem, eliminate_dirichlet, restrict, PATTERN_REUSE_CALLS re-exported
+from .elements3d import (lagrange_basis_3d, nedelec_basis_3d, piola_vectors_3d,
                          tetrahedron_geometry)
 from .fixed_pattern import scatter_add
 from .quadrature3d import TETRAHEDRON_MAX_DEGREE, tetrahedron_rule, triangle_face_rule
@@ -38,6 +50,11 @@ from .quadrature3d import TETRAHEDRON_MAX_DEGREE, tetrahedron_rule, triangle_fac
 CHUNK_ELEMENTS = 1000   # elements per vectorised block: (chunk, q <= 64, 20, 3) complex arrays stay <= ~60 MB
 CURVED_EXTRA_DEGREE = 2   # extra rule degree on curved elements (non-polynomial P2 Jacobian inverses)
 FACE_QUADRATURE_ENTRIES = 32      # face sets kept per DofMap3D (_face_entities), then the cache is cleared
+STREAM_ELEMENTS = 8192   # elements per streamed chunk of assemble_nedelec_parts_3d (degree 2: ~52 MB complex / matrix)
+# calls on one element list from which the Nedelec slot maps are kept (37k elements of degree 2: the numba build costs
+# ~70 ms once, each call on the maps saves ~350 of 780 ms); a single assembly holds no map through its solve
+NEDELEC_REUSE_CALLS = 2
+_NEDELEC_PATTERNS = weakref.WeakKeyDictionary()   # DofMap3D -> [list digest, calls, slot pattern | None, element_dofs]
 
 
 def element_chunks_3d(mesh, elements):
@@ -84,10 +101,139 @@ def coefficient_at(coefficient, points, elements, n_elements, n_points) -> np.nd
 def assemble_nedelec_3d(dofs, curl_coefficient=None, mass_coefficient=None, elements=None, degree=None) -> tuple:
     """(K, M) scipy CSR (n_dofs, n_dofs): K = int curl W_i . nu curl W_j, M = int W_i . eps W_j over `elements` (None =
     all, indices or a bool mask) with diagonal-tensor coefficients nu = curl_coefficient, eps = mass_coefficient (None
-    skips that matrix: None returned); rule degree default 2 x the Nedelec degree (nedelec_blocks_3d); K and M share
-    one COO -> CSR slot map (element_blocks_csr)."""
-    elements, curl_blocks, mass_blocks = nedelec_blocks_3d(dofs, curl_coefficient, mass_coefficient, elements, degree)
-    return element_blocks_csr(dofs.n_dofs, dofs.element_dofs[elements], (curl_blocks, mass_blocks))
+    skips that matrix: None returned); rule degree default 2 x the Nedelec degree (nedelec_blocks_3d); blocks streamed
+    into one kept pattern (assemble_nedelec_parts_3d)."""
+    def blocks(chunk):
+        return nedelec_blocks_3d(dofs, curl_coefficient, mass_coefficient, chunk, degree)[1:]
+    return assemble_nedelec_parts_3d(dofs, [(elements, blocks)])
+
+
+def assemble_nedelec_parts_3d(dofs, parts, free=None, stream_elements=STREAM_ELEMENTS) -> tuple:
+    """Canonical CSRs (explicit zeros kept) of several matrices of a Nedelec dof map summed over element parts, the
+    blocks streamed per chunk of stream_elements (never whole (m, n, n) stacks): parts = [(elements (None = all,
+    indices or a bool mask; sorted, unique), blocks(chunk int64 ascending) -> tuple of (k, n, n) blocks or None per
+    matrix)], every chunk giving one tuple length and None for a matrix in all chunks or none (then None returned).
+    Full (n_dofs, n_dofs), or with free (sorted dof indices) the free rows / columns renumbered (element_blocks_csr's
+    free). The pattern of the part elements is kept per dof map; the slot map once NEDELEC_REUSE_CALLS calls asked for
+    one element list (module header). Each matrix owns its index arrays (as element_blocks_csr)."""
+    import scipy.sparse
+
+    from .fixed_pattern import free_restriction, kept_pattern
+    if dofs.family != 'nedelec':
+        raise ValueError('assemble_nedelec_parts_3d needs a Nedelec dof map')
+    if not parts:
+        raise ValueError('assemble_nedelec_parts_3d: no element parts')
+    stream_elements = int(stream_elements)
+    if stream_elements < 1:
+        raise ValueError(f'assemble_nedelec_parts_3d: stream_elements must be >= 1, got {stream_elements}')
+    mesh, n, n_local = dofs.mesh, int(dofs.n_dofs), dofs.n_local
+    parts = [(_element_list(mesh, elements), blocks_of) for elements, blocks_of in parts]
+    listed = np.concatenate([elements for elements, _ in parts])
+    # one (possibly empty) chunk per empty part, so every part's blocks tell which matrices it makes
+    chunks = [(elements[start:start + stream_elements], blocks_of) for elements, blocks_of in parts
+              for start in range(0, max(len(elements), 1), stream_elements)]
+    base = kept_pattern(dofs, n, dofs.element_dofs[listed])
+    grouped = _kept_nedelec_slots(dofs, base, listed, [len(elements) for elements, _ in parts], stream_elements,
+                                  [chunk for chunk, _ in chunks if len(chunk)])
+    keys = base._slot_keys() if grouped is None else None   # searched by the slot-free scatter of every chunk
+    datas, present, group = [], None, 0
+    for chunk, blocks_of in chunks:
+        blocks = tuple(blocks_of(chunk))
+        made = [block is not None for block in blocks]
+        if present is None:
+            present, datas = made, [None] * len(blocks)
+        elif made != present:
+            raise ValueError(f'assemble_nedelec_parts_3d: a chunk gave matrices {made}, an earlier one {present}')
+        if not len(chunk):
+            continue
+        terms = []
+        for index, block in enumerate(blocks):
+            if block is None:
+                continue
+            block = np.asarray(block)
+            if block.shape != (len(chunk), n_local, n_local):
+                raise ValueError(f'assemble_nedelec_parts_3d: blocks of shape {block.shape} for {len(chunk)} elements '
+                                 f'of {n_local} dofs')
+            datas[index] = _widened(datas[index], block, base.nnz)
+            terms.append((datas[index], block))
+        if grouped is not None:
+            for data, block in terms:
+                grouped.add(data, group, block)
+        else:   # base is the pattern of exactly these element dofs: no slot check
+            base.add_element_terms(terms, dofs.element_dofs[chunk], check=False, slot_keys=keys)
+        group += 1
+        del blocks, terms
+    del keys
+    pattern = base if grouped is None else grouped
+    free_mask = None
+    if free is not None:
+        free_mask = np.zeros(n, dtype=bool)
+        free_mask[np.asarray(free, dtype=np.int64)] = True
+    matrices = []
+    for index, made in enumerate(present):
+        if not made:
+            matrices.append(None)
+            continue
+        data = np.zeros(pattern.nnz) if datas[index] is None else datas[index]
+        datas[index] = None
+        if free_mask is None:
+            matrix = scipy.sparse.csr_matrix((data, pattern.indices.copy(), pattern.indptr.copy()), shape=(n, n))
+        else:   # the restriction is kept per pattern arrays (fixed_pattern.free_restriction): K, M, ... share it
+            full = pattern.full(data)
+            full.has_canonical_format = True
+            reduced = free_restriction(full, free_mask)
+            del full
+            matrix = scipy.sparse.csr_matrix((reduced.data, reduced.indices.copy(), reduced.indptr.copy()),
+                                             shape=reduced.shape)
+            del reduced
+        del data
+        matrix.has_canonical_format = True
+        matrices.append(matrix)
+    return tuple(matrices)
+
+
+def nedelec_stream_bytes(n_elements, n_local, matrices, slot_map=True) -> int:
+    """Host bytes assemble_nedelec_parts_3d holds besides its matrix-sized arrays (kept pattern, data, the restricted
+    copies: booked with the matrices) for n_elements elements of n_local dofs: one streamed chunk of complex128 blocks
+    per matrix (x 2: the chunk function's own temporaries, e.g. the curved / straight merge or the envelope sum) and,
+    with slot_map (a repeated assembly), the kept int32 slot map when it is kept (<= PATTERN_MAX_SLOT_BYTES)."""
+    n_elements, entries = int(n_elements), int(n_local) ** 2
+    total = 2 * min(n_elements, STREAM_ELEMENTS) * entries * 16 * int(matrices)
+    slots = 4 * n_elements * entries
+    return total + (slots if slot_map and slots <= PATTERN_MAX_SLOT_BYTES else 0)
+
+
+def _widened(data, blocks, nnz) -> np.ndarray:
+    """The float64 / complex128 data (nnz,) a chunk's blocks are summed into: allocated at the first chunk, widened to
+    complex when a later chunk is complex."""
+    complex_blocks = np.iscomplexobj(blocks)
+    if data is None:
+        return np.zeros(nnz, dtype=np.complex128 if complex_blocks else np.float64)
+    if complex_blocks and not np.iscomplexobj(data):
+        return data.astype(np.complex128)
+    return data
+
+
+def _kept_nedelec_slots(dofs, base, listed, lengths, stream_elements, groups):
+    """The kept FixedPatternCsr with the slot maps of the streamed chunks (groups: their element ids) of one element
+    list (listed, the part lengths and the chunk size: the digest), built from the slot-free base pattern at the
+    NEDELEC_REUSE_CALLS-th call on that list (slot map <= PATTERN_MAX_SLOT_BYTES), else None (slot-free scatter);
+    one list per dof map, as assembly.kept_block_pattern."""
+    hasher = hashlib.blake2b(np.ascontiguousarray(listed, dtype=np.int64), digest_size=16)
+    hasher.update(np.array(list(lengths) + [stream_elements], dtype=np.int64).tobytes())
+    digest = hasher.hexdigest()
+    try:
+        state = _NEDELEC_PATTERNS.get(dofs)
+    except TypeError:   # not weak-referenceable: no reuse
+        return None
+    if state is None or state[0] != digest or state[3] is not dofs.element_dofs:
+        state = [digest, 0, None, dofs.element_dofs]
+        _NEDELEC_PATTERNS[dofs] = state
+    state[1] += 1
+    if (state[2] is None and state[1] >= NEDELEC_REUSE_CALLS
+            and 4 * len(listed) * dofs.n_local ** 2 <= PATTERN_MAX_SLOT_BYTES):
+        state[2] = base.with_groups([dofs.element_dofs[chunk] for chunk in groups])
+    return state[2]
 
 
 def nedelec_blocks_3d(dofs, curl_coefficient=None, mass_coefficient=None, elements=None, degree=None) -> tuple:
@@ -609,6 +755,44 @@ def assemble_lagrange_gradient_load_3d(dofs, vector, elements=None, degree=None)
     return result
 
 
+def nedelec_curl_tangent_blocks_3d(dofs, tensor, elements, degree=None) -> np.ndarray:
+    """(m, n, n) float64 blocks int curl W_i . D curl W_j over straight `elements` (int (m,), affine maps only) for a
+    full symmetric physical tensor per rule point: tensor (m, q, 6) in _NEDELEC_PAIRS order (xx, yy, zz, xy, xz, yz) at
+    the tetrahedron_rule(degree) points (default 2 x the Nedelec degree, as nedelec_blocks_3d and rule_values_3d), e.g.
+    a Newton tangent nu I + (nu_d - nu) e e^T. Per point T = P^T D P |det J| w (P = J / det J), folded like
+    _mapped_blocks against _nedelec_point_products; a diagonal tensor gives nedelec_blocks_3d's curl blocks."""
+    if dofs.family != 'nedelec':
+        raise ValueError('nedelec_curl_tangent_blocks_3d needs a Nedelec dof map')
+    mesh = dofs.mesh
+    elements = np.asarray(elements, dtype=np.int64).reshape(-1)
+    if mesh.edge_midpoints is not None and mesh.curved_elements()[elements].any():
+        raise ValueError('nedelec_curl_tangent_blocks_3d: curved elements are not supported (affine maps only)')
+    rule_degree = 2 * dofs.order if degree is None else int(degree)
+    rule = tetrahedron_rule(rule_degree)
+    n_points = len(rule.weights)
+    tensor = np.asarray(tensor, dtype=np.float64)
+    if tensor.shape != (len(elements), n_points, 6):
+        raise ValueError(f'nedelec_curl_tangent_blocks_3d: tensor must be ({len(elements)}, {n_points}, 6), got '
+                         f'{tensor.shape}')
+    products = _nedelec_point_products(dofs.order, rule_degree, 'curl')   # (q 6, n n)
+    n_local = dofs.n_local
+    blocks = np.empty((len(elements), n_local, n_local))
+    start = 0
+    for chunk, geometry in element_chunks_3d(mesh, elements):
+        count = len(chunk)
+        maps = geometry.jacobian / geometry.determinant[:, None, None]       # (m, 3 c, 3 a)
+        part = tensor[start:start + count]
+        full = np.empty((count, n_points, 3, 3))                            # D_cd per point
+        full[..., _PAIR_FIRST, _PAIR_SECOND] = part
+        full[..., _PAIR_SECOND, _PAIR_FIRST] = part
+        mapped = np.einsum('mca,mqcd,mdb->mqab', maps, full, maps)           # T_ab = P_ca D_cd P_db
+        folded = mapped[..., _PAIR_FIRST, _PAIR_SECOND] * (np.abs(geometry.determinant)[:, None, None]
+                                                           * rule.weights[None, :, None])
+        blocks[start:start + count] = (folded.reshape(count, -1) @ products).reshape(count, n_local, n_local)
+        start += count
+    return blocks
+
+
 def rule_values_3d(dofs, coefficients, elements=None, degree=2) -> tuple:
     """(values, derivatives, weights) of a field at the tetrahedron_rule(degree) points of `elements` (sorted, as the
     assemblers list them; callers chunk large meshes): Lagrange values (m, q) and gradients (m, q, 3), Nedelec vectors
@@ -621,13 +805,30 @@ def rule_values_3d(dofs, coefficients, elements=None, degree=2) -> tuple:
     weights = _volume_weights(geometry, rule)
     if dofs.family == 'lagrange':
         basis, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
-        values = np.einsum('qn,mn->mq', basis, local)
-        gradients = np.einsum('mqni,mn->mqi', piola_vectors_3d(reference_gradients, geometry), local)
+        values = np.einsum('mn,qn->mq', local, basis)
+        gradients = _rows_mapped(_reference_sum(reference_gradients, local), geometry.inverse)
         return values, gradients, weights
     reference_vectors, reference_curls = nedelec_basis_3d(dofs.order, rule.points)
-    vectors = np.einsum('mqni,mn->mqi', piola_vectors_3d(reference_vectors, geometry), local)
-    curls = np.einsum('mqni,mn->mqi', piola_curls_3d(reference_curls, geometry), local)
+    vectors = _rows_mapped(_reference_sum(reference_vectors, local), geometry.inverse)
+    curls = _rows_mapped(_reference_sum(reference_curls, local), geometry.jacobian.swapaxes(1, 2))
+    curls /= geometry.determinant[:, None, None]
     return vectors, curls, weights
+
+
+def _reference_sum(reference, local) -> np.ndarray:
+    """(m, q, 3) sum_n local[m, n] reference[q, n, :]: the reference-frame field, mapped once per point afterwards
+    (the Piola maps are linear, so the (m, q, n, 3) physical basis is never formed). einsum, not a BLAS GEMM: the
+    product is thin (n <= 20 columns), and a threaded BLAS spins on it (10x slower on a loaded machine)."""
+    count, n_local = local.shape
+    flat = np.ascontiguousarray(reference.transpose(1, 0, 2)).reshape(n_local, -1)
+    return np.einsum('mn,nk->mk', local, flat).reshape(count, reference.shape[0], 3)
+
+
+def _rows_mapped(rows, matrices) -> np.ndarray:
+    """(m, q, 3) rows (m, q, 3) @ matrices (m, 3, 3) per element, written out by component (no batched 3 x 3
+    matmul)."""
+    return (rows[..., 0, None] * matrices[:, None, 0, :] + rows[..., 1, None] * matrices[:, None, 1, :]
+            + rows[..., 2, None] * matrices[:, None, 2, :])
 
 
 # ---- Lagrange face terms (Robin / Neumann on outer or interface faces) ----
@@ -694,6 +895,52 @@ def assemble_face_load_3d(dofs, faces, source=1.0, degree=None) -> np.ndarray:
     result = np.zeros(dofs.n_dofs, dtype=values.dtype)
     scatter_add(result, local, values)
     return result
+
+
+def _face_basis_derivatives(order, bary) -> np.ndarray:
+    """(q, n, 2) derivatives of the face-local P1 / P2 basis (_face_basis order) along the face parameters (s, t) =
+    (b1, b2) at face barycentric points (q, 3) (b0 = 1 - s - t: d/ds = d/db1 - d/db0, d/dt = d/db2 - d/db0)."""
+    count = len(bary)
+    if order == 1:
+        by_bary = np.broadcast_to(np.eye(3), (count, 3, 3))   # d phi_i / d b_j
+    else:
+        first, second, third = np.asarray(bary).T
+        by_bary = np.zeros((count, 6, 3))
+        by_bary[:, 0, 0] = 4.0 * first - 1.0
+        by_bary[:, 1, 1] = 4.0 * second - 1.0
+        by_bary[:, 2, 2] = 4.0 * third - 1.0
+        by_bary[:, 3, 0], by_bary[:, 3, 1] = 4.0 * second, 4.0 * first
+        by_bary[:, 4, 0], by_bary[:, 4, 2] = 4.0 * third, 4.0 * first
+        by_bary[:, 5, 1], by_bary[:, 5, 2] = 4.0 * third, 4.0 * second
+    return np.stack([by_bary[..., 1] - by_bary[..., 0], by_bary[..., 2] - by_bary[..., 0]], axis=-1)
+
+
+def assemble_face_stiffness_3d(dofs, faces, coefficient=1.0, degree=None):
+    """CSR (n_dofs, n_dofs) of int_faces h grad_t phi_i . grad_t phi_j dA, grad_t the surface gradient of the trace on
+    each (affine) face (a wall's tangential Laplacian: the thermoviscous boundary layer); face coefficient forms of the
+    module header; rule degree default 2 (order - 1) (exact for a face-constant h). The metric per face: with e1, e2
+    the edges from the first face node, grad_t u . grad_t v = [u_s, u_t] G^-1 [v_s, v_t]^T, G = [[e1.e1, e1.e2],
+    [e1.e2, e2.e2]]."""
+    mesh = dofs.mesh
+    faces = np.ascontiguousarray(faces, dtype=np.int64).reshape(-1)
+    rule_degree = max(2 * (dofs.order - 1), 1) if degree is None else degree
+    local, _, weights = _face_terms(dofs, faces, coefficient, rule_degree)   # weights: rule x area x h (k, q)
+    bary, _ = triangle_face_rule(rule_degree)
+    derivatives = _face_basis_derivatives(dofs.order, bary)                 # (q, n, 2)
+    corners = mesh.points[mesh.faces[faces]]                                # (k, 3, 3)
+    first, second = corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
+    g11 = np.einsum('kc,kc->k', first, first)
+    g12 = np.einsum('kc,kc->k', first, second)
+    g22 = np.einsum('kc,kc->k', second, second)
+    determinant = g11 * g22 - g12 * g12
+    if not (determinant > 0.0).all():
+        raise ValueError(f'assemble_face_stiffness_3d: {int(np.sum(~(determinant > 0.0)))} degenerate faces')
+    inverse = np.stack([np.stack([g22, -g12], axis=-1), np.stack([-g12, g11], axis=-1)], axis=-2)
+    inverse = inverse / determinant[:, None, None]                         # (k, 2, 2)
+    blocks = np.einsum('kq,qia,kab,qjb->kij', weights, derivatives, inverse, derivatives)
+    rows, columns, stored = [], [], []
+    append_blocks(rows, columns, stored, local, blocks)
+    return _to_csr(rows, columns, stored, (dofs.n_dofs, dofs.n_dofs))
 
 
 def face_areas_3d(mesh, faces) -> np.ndarray:

@@ -1580,7 +1580,8 @@ def _memory_estimate(settings_values, mesh, context):
         channels=[(channel.name, 2.0 * math.pi * C0 / channel.omega) for channel in channels],
         order=[channels[index].name for index in solve_order(channels)], n_cells=n_cells, back_end=back_end,
         symmetric=not general, settings=settings_values, optimization=context.spec.study.type == OPTIMIZATION_STUDY,
-        kerr=bool(kerr_targets), recycles=back_end in ('scipy_splu',) + HOST_DIRECT_BACK_ENDS, labels=labels)
+        kerr=bool(kerr_targets), recycles=back_end in ('scipy_splu',) + HOST_DIRECT_BACK_ENDS, labels=labels,
+        polarizations=sorted({channel.polarization for channel in channels}))
     return estimate.with_methods((method,))   # zero-byte items (no hz channel, no Kerr term) were dropped by the parts
 
 

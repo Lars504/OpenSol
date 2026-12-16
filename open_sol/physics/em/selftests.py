@@ -1,5 +1,5 @@
-"""Analytic E_z-polarisation EM self-test cases (line-current Hankel field and far-field isotropy; the plane-wave,
-Fresnel and Drude Mie cylinder cases come from selftests_hz's polarisation-generic factories), the wall-plane case of
+"""Analytic E_z-polarisation EM self-test cases (line-current Hankel field and far-field isotropy; the plane-wave and
+Fresnel cases come from selftests_hz's polarisation-generic factories), the wall-plane case of
 both FDTD polarisations (wall helpers shared with selftests_fdfd) and the 'fresnel_interface' template; CPU only, every
 spec is built fresh on each call."""
 import math
@@ -10,8 +10,7 @@ from ...core.constants import C0, ETA0, MU0
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, vertical_line, worst_item
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
-from .selftests_hz import (cw_duration, fresnel_case, fresnel_device_spec, mie_drude_cylinder_case, plane_wave_case,
-                           steady_peak)
+from .selftests_hz import cw_duration, fresnel_case, fresnel_device_spec, plane_wave_case, steady_peak
 
 _PHYSICS_NAME = 'em'
 _PHYSICS_TYPE = 'em_fdtd_ez'
@@ -293,7 +292,8 @@ LINE_CURRENT_HANKEL_CASE = SelfTestCase(
 
 
 # The uniform-mesh E_z Fresnel case is the normal-incidence point (theta 0) of the example
-# em/analytic_bloch_fresnel_brewster (T_s).
+# em/analytic_bloch_fresnel_brewster (T_s); the E_z Drude cylinder (mie_drude_cylinder_case) is graded by
+# selftests_backend em_fdtd_cpu_gpu_media on both backends.
 SELFTEST_CASES = (
     plane_wave_case(_PHYSICS_TYPE, 'ez'),
     fresnel_case(_PHYSICS_TYPE, 'ez', graded=True),
@@ -306,5 +306,4 @@ SELFTEST_CASES = (
                     '(ramp residual exp(-17/3) ~ 3.5e-3 at the window start after the ~2 period transit).',
         specs=_wall_specs,
         check=_check_wall_reflection),
-    mie_drude_cylinder_case(_PHYSICS_TYPE, 'ez'),
 )

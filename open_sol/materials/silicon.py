@@ -12,9 +12,12 @@ SILICON = Material(
     # x, y, z
     mechanical=dict(youngs_modulus=1.65e11, poisson_ratio=0.22, photoelastic_p11=-0.094, photoelastic_p12=0.017,
                     photoelastic_p44=-0.051),
-    # drift_diffusion: n_i at 300 K, low-doping mobilities, radiative B (lifetimes are device-specific: unset)
+    # drift_diffusion: n_i at 300 K, low-doping mobilities, radiative B (lifetimes are device-specific: unset); band
+    # data at 300 K (sqrt(N_c N_v) exp(-E_g / 2 kT) = 1.07e16, consistent with n_i), P / B ionisation energies
     electrical=dict(eps_dc=11.7, n_intrinsic=1.0e16, mobility_n=0.135, mobility_p=0.048,
-                    radiative_recombination=1.1e-20),
+                    radiative_recombination=1.1e-20, dos_conduction=2.86e25, dos_valence=3.10e25,
+                    electron_affinity=4.05, band_gap=1.124, donor_ionization_energy=0.045,
+                    acceptor_ionization_energy=0.045),
     description='Crystalline silicon, n = 3.476 lossless (real silicon absorbs below ~1.1 um: an nk_fit entry on its '
                 'table gives dispersive, absorbing silicon; Green 2008, intrinsic, 300 K, 250-1450 nm, band-to-band '
                 'only). Intrinsic: no sigma_dc (set it for doped silicon, e.g. 1e4 S/m). k: the common engineering '

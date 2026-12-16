@@ -1,0 +1,57 @@
+{
+  "title": "Euler buckling of a cantilever column (analytic, linear buckling)",
+  "description": "A slender plane-strain column clamped at one end under an end compression: linear buckling load factors against the shear-corrected Euler (Engesser) cantilever loads, swept over the slenderness.\n\n### Model\n- A L x h column (L = 100 mm, h = 5 mm; steel E = 200 GPa, nu = 0.25), plane strain, P2 triangles of h / 4.\n- Clamped at `x_lo` (fixed), compressive traction t_x = -P / h on `x_hi` (P = 1e5 N per metre depth).\n- Linear buckling study (solid_mechanics, 3 modes, buckling table `loads`), sweep of the column length `L_col`.\n\n### Analytic\n- Euler cantilever loads P_n = (2n - 1)^2 pi^2 E' I / (4 L^2), E' = E / (1 - nu^2) (plane strain), I = h^3 / 12 per metre depth.\n- Engesser shear correction P = P_E / (1 + P_E / (kappa G h)), kappa = 5/6: ~0.2 % on mode 1 at L / h = 20, ~1.5 % on mode 2.\n- The load factor is P_n / P (the applied load times it buckles the column).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `lambda_1` | first load factor against the Engesser load | ~0.5 % (2D end effects of order (h / L)^2) |\n| `lambda_2` | second load factor against the Engesser load | ~1 % |\n\n### Sweep tab\n`lambda_1` vs `L_col` with the dashed curve `lambda_1_vs_L` (falls as 1 / L^2).",
+  "version": 1,
+  "parameters": [
+    {"name": "E_col", "expression": 2e11, "description": "Young's modulus [Pa]"},
+    {"name": "nu_col", "expression": 0.25, "description": "Poisson ratio"},
+    {"name": "L_col", "expression": "100*mm", "description": "column length along x, clamped at x = 0 [m]; swept"},
+    {"name": "h_col", "expression": "5*mm", "description": "column depth along y [m]"},
+    {"name": "P_col", "expression": 1e5, "description": "applied compressive end force per metre depth [N/m]"},
+    {"name": "h_mesh", "expression": "h_col/4", "description": "uniform triangle size [m]"},
+    {"name": "E_ps", "expression": "E_col/(1 - nu_col**2)", "description": "plane-strain modulus [Pa]"},
+    {"name": "G_col", "expression": "E_col/(2*(1 + nu_col))", "description": "shear modulus [Pa]"},
+    {"name": "I_col", "expression": "h_col**3/12", "description": "second moment of area per metre depth [m^3]"},
+    {"name": "P_E1", "expression": "pi**2*E_ps*I_col/(4*L_col**2)", "description": "Euler load of mode 1 [N/m]"},
+    {"name": "P_E2", "expression": "9*P_E1", "description": "Euler load of mode 2 [N/m]"},
+    {"name": "lambda_1_ref", "expression": "P_E1/(1 + P_E1/(5/6*G_col*h_col))/P_col", "description": "Engesser load factor of mode 1"},
+    {"name": "lambda_2_ref", "expression": "P_E2/(1 + P_E2/(5/6*G_col*h_col))/P_col", "description": "Engesser load factor of mode 2"}
+  ],
+  "domain": {"size_x": "L_col", "size_y": "h_col"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null, "properties": {"youngs_modulus": "E_col", "poisson_ratio": "nu_col"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "clamp", "type": "fixed", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "push", "type": "boundary_load", "selection": ["x_hi"], "params": {"t_x": "-P_col/h_col", "t_y": 0.0},
+         "enabled": true},
+        {"name": "loads", "type": "buckling_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh", "mesher": "builtin"}
+  ],
+  "study": {"type": "linear_buckling", "settings": {"n_modes": 3},
+            "stored_fields": ["solid.u_abs", "solid.u_x", "solid.u_y", "solid.stress_xx"],
+            "sweep": {"parameter": "L_col", "values": [0.05, 0.075, 0.1, 0.15, 0.2]}},
+  "derived_values": [
+    {"name": "lambda_1", "expression": "load_factor", "selection": [], "operation": "at", "source": "solid.loads",
+     "at": 0, "reference": "lambda_1_ref", "tolerance": 1e-2},
+    {"name": "lambda_2", "expression": "load_factor", "selection": [], "operation": "at", "source": "solid.loads",
+     "at": 1, "reference": "lambda_2_ref", "tolerance": 2e-2}
+  ],
+  "analytic_curves": [
+    {"name": "lambda_1_vs_L", "target": "sweep", "expression": "lambda_1_ref", "tolerance": 1e-2, "series": "lambda_1"}
+  ]
+}

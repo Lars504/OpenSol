@@ -106,10 +106,12 @@ def _volume_losses(fem, solutions, counted, coefficient, kind) -> tuple:
     return elements, values
 
 
-def element_losses(fem, solutions, omega, labels, terms=()) -> ElementLosses3D:
+def element_losses(fem, solutions, omega, labels, terms=(), envelope=False) -> ElementLosses3D:
     """ElementLosses3D of the column solutions (n_dofs, n_c) complex (full numbering; one column (n_dofs,) allowed) at
     omega [rad/s] with the materials of fem at omega (fem3d.FEMPhysics3D.element_materials) and the surface losses of
-    the boundary terms that book them (DrivenBoundaryTerm3D.element_losses); module header."""
+    the boundary terms that book them (DrivenBoundaryTerm3D.element_losses); module header. envelope: the solutions are
+    beam-envelope coefficients A of E = A e^{-j k.x} (fem_envelope3d): |E| = |A| keeps the electric and surface losses
+    exact, the magnetic loss would need the envelope curl (not built: ValueError when a counted element has one)."""
     omega = float(omega)
     if not (math.isfinite(omega) and omega > 0.0):
         raise ValueError(f'absorbed power: omega must be finite and > 0 [rad/s], got {omega!r}')
@@ -129,6 +131,9 @@ def element_losses(fem, solutions, omega, labels, terms=()) -> ElementLosses3D:
     n_columns = len(labels)
     power = np.zeros((n_elements, n_columns))
     totals = []
+    if envelope and np.any(counted & (np.imag(inverse_mu) != 0.0)):
+        raise ValueError('absorbed power under a beam envelope: the magnetic loss (sigma_m, complex mu_r) needs the '
+                         'envelope curl, which is not built; drop the magnetic loss or the beam_envelope')
     for kind, coefficient, scale in (
             ('mass', np.ascontiguousarray(-np.imag(eps), dtype=np.float64), 0.5 * omega * EPS0),
             ('curl', np.ascontiguousarray(np.imag(inverse_mu), dtype=np.float64), 0.5 / (omega * MU0))):

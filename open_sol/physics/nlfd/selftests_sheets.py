@@ -641,26 +641,15 @@ SHEET_GPU_SELFTESTS = (
                     'tolerance 1. Pins the smoothed normals and lengths in a radiating model run.',
         specs=_disk_specs,
         check=_check_disk),
-    SelfTestCase(
-        name='nlfd_sheet_nonlinearity',
-        label='Nonlinear FDFD: 2D-material sheets vs the lattice Green function',
-        description='y-periodic vacuum strip (as nlfd_surface_sheet) with sheet_nonlinearity features on vertical '
-                    'lines, pump p at 1.55 um (line source in cell 100), two runs: ez_pump (E_z pump, channels h2 = 2 '
-                    f'p H_z and h3 = 3 p E_z) with a D3h sheet in cell {_SHEET_CELL} (chi_s {_TMD_CHI:g} m^2/V, '
-                    'armchair along the line: P_t = -(1/2) eps0 chi_s E_z^2 on the line cell\'s hi face, H_z SH) and '
-                    f'a graphene sheet in cell {_GRAPHENE_CELL} (sigma3 THG K_z = sigma3 E_z^3 / 4 entered as P = K / '
-                    '(j 3 w), a Kerr sigma3 that must stay inactive undepleted, E_z TH; h2 and h3 both rank 1, so no '
-                    'p + h2 -> h3 term acts and each harmonic has one source sheet), and tmd_hz (D3h in cell '
-                    f'{_SHEET_CELL}, armchair 90 deg: E_y pump -> P_z = -(1/2) eps0 chi_s E_t^2, E_z SH). '
-                    'Each harmonic is the single-site lattice '
-                    "Green's function source -(n w)^2 mu0 P_s / h from the probed pump (hz: on the face lattice, "
-                    'probed as the mean of two faces): forward (cell 300) and backward (cell 50) phasors, '
-                    f'measured = error = worst relative deviation / {_LATTICE_TOLERANCE:g}, '
-                    'tolerance 1. Pins the line sites (ez centres, hz hi faces), the sheet frame and '
-                    'armchair rotation, the current response and the sigma3 process split.',
-        specs=_sheet_specs,
-        check=_check_sheets),
 )
+
+SHEET_LINES_TEXT = (   # runs and check of the sheet group of nlfd_cpu_gpu
+    'y-periodic vacuum strips with sheet_nonlinearity features on vertical lines, pump p at 1.55 um: ez_pump (E_z pump, '
+    f'channels h2 = 2 p H_z and h3 = 3 p E_z) with a D3h sheet in cell {_SHEET_CELL} (chi_s {_TMD_CHI:g} m^2/V, armchair '
+    f'along the line) and a graphene sigma3 THG sheet in cell {_GRAPHENE_CELL} (its Kerr sigma3 must stay inactive '
+    f'undepleted), and tmd_hz (D3h in cell {_SHEET_CELL}, armchair 90 deg: E_y pump, E_z SH): every harmonic is the '
+    "single-site lattice Green's function of the source -(n w)^2 mu0 P_s / h from the probed pump, forward (cell 300) "
+    f'and backward (cell 50) phasors within {_LATTICE_TOLERANCE:g}')
 
 
 # ---- templates ----

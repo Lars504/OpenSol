@@ -14,7 +14,7 @@
     {"name": "x_prb", "expression": "17.5*dx_cell", "description": "resonance finder position x [m] (cell centre, ~0.29 R left of the disk centre)"},
     {"name": "y_prb", "expression": "32.5*dx_cell", "description": "resonance finder position y [m] (cell centre, ~0.46 R above the disk centre)"},
     {"name": "S_courant", "expression": 0.7, "description": "time step as a fraction of its stability limit (courant_factor); below 0.99 so the curved-wall corrections are not clamped"},
-    {"name": "T_run", "expression": "1*ps", "description": "study duration [s] (~85 periods of TE11)"},
+    {"name": "T_run", "expression": "0.6*ps", "description": "study duration [s] (~52 periods of TE11)"},
     {"name": "j01", "expression": 2.404825557695773, "description": "first zero of J0 (TM01)"},
     {"name": "j11", "expression": 3.831705970207512, "description": "first zero of J1 (TM11)"},
     {"name": "jp11", "expression": 1.841183781340659, "description": "first zero of J1' (TE11)"},

@@ -16,7 +16,16 @@ attached boundary terms, S matrices per frequency) and FEMRenderer3D (point samp
 # ('absorbed'), the sources column's em_power_balance (worst over the solves) into conservation_records.
 # Coupled wavelength scan (model.study _run_coupled_wavelengths): the omega setter moves the target and step() then
 # solves the driven problem whenever omega or the materials changed since the last solve; without the setter step()
-# does nothing (the eigenfrequency and frequency_domain hooks solve).
+# does nothing (the eigenfrequency and frequency_domain hooks solve). A shown generated harmonic or mixing channel keeps
+# the pump column's absorbed power (their own losses are not built).
+# Beam envelope (set_beam_envelope, fem_envelope3d) and generated harmonics (add_nonlinear_medium /
+# add_harmonic_generation, fem_nonlinear3d): after a pump frequency's monitors, every harmonic_generation solves its
+# polarisation at n omega (fem3d.solve_generated, twin boundary terms) and records it under driven_records[omega]
+# ['harmonics'][label]; only envelope_safe monitors run under an envelope, and the error indicator refuses it.
+# Nonlinear mixing (add_nonlinear_mixing, fem_mixing3d): after the monitors and before the harmonic generations (which
+# refactorise the pump's 'driven' factor slot), every nonlinear_mixing iterates its channels on the kept pump channel
+# (solve_driven(keep_channel=True)) and its own factor slots and records under driven_records[omega]['mixing'][label];
+# the pump channel is dropped after the frequency. Mirror faces and Bloch k != 0 are refused for both features.
 import math
 import time
 
@@ -24,6 +33,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import C0, DTYPE, TETRAHEDRON_MESH
+from ...core.iteration_log import IterationStream, active_log
 from ...core.solver_base import PhysicsSolver
 from ...fem.mesh3d import POOR_RADIUS_RATIO
 from ..em.materials import material_solution_state, restore_material_solution
@@ -31,7 +41,10 @@ from .fem3d import FEMPhysics3D
 from .fem_absorption3d import element_losses, power_balance_record
 from .fem_driven3d import SOURCES_COLUMN, PointDipole3D, VolumeCurrent3D
 from .fem_driven_terms3d import DrivenMonitor3D
+from .fem_nonlinear3d import (HarmonicGeneration3D, NonlinearMedium3D, NonlinearPolarizationSource3D,
+                              boundary_config_issue, harmonic_wavelength)
 from .fem_indicator3d import nedelec_error_indicator
+from .fem_mixing3d import NonlinearMixing3D
 from .physics3d import MATERIAL_ARRAYS, StaticEM3DContract, check_pole, complex_cell_materials
 from .renderer_fem3d import FEMRenderer3D
 
@@ -83,6 +96,10 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self._coupled_scan = False     # the omega setter was used: step() solves (module header)
         self._solution_current = False   # the last driven solve is of the current omega and materials
         self._absorption_counters = {'absorption_passes': 0, 'absorption_seconds': 0.0}
+        self.nonlinear_media = []      # fem_nonlinear3d.NonlinearMedium3D (chi2_medium / chi3_medium)
+        self.harmonic_generations = []   # fem_nonlinear3d.HarmonicGeneration3D, solved after every pump frequency
+        self.last_generated_info = {}  # generation label -> DrivenSolve3D.info of its last harmonic solve
+        self.nonlinear_mixings = []    # fem_mixing3d.NonlinearMixing3D, iterated after every pump frequency
         self.fem = FEMPhysics3D(domain.mesh, boundary_config, materials=self._element_materials,
                                 element_order=element_order, wavelength=wavelength, eigen_solver=eigen_solver,
                                 linear_solver=linear_solver)
@@ -197,7 +214,8 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         totals of the frequency (driven record 'absorbed')."""
         started = time.perf_counter()
         fem = self.fem
-        self.absorption = losses = element_losses(fem, solve.solutions, solve.omega, solve.labels, fem.boundary_terms)
+        self.absorption = losses = element_losses(fem, solve.solutions, solve.omega, solve.labels, fem.boundary_terms,
+                                                  envelope=solve.info.get('wave_vector') is not None)
         record = power_balance_record(losses, solve, fem.pml.active)
         previous = self._power_balance
         if 'skipped' in record:
@@ -230,6 +248,9 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         dofs."""
         counters = self.fem.work_counters()
         counters.update(self._absorption_counters)
+        if self.nonlinear_mixings:
+            for name in ('sweeps', 'channel_solves', 'jacobian_products'):
+                counters[f'mixing_{name}'] = sum(mixing.counters[name] for mixing in self.nonlinear_mixings)
         if self.fem.system is not None:
             counters['unknowns'] = int(len(self.fem.system.free))
         elif self.fem.driven is not None:
@@ -277,6 +298,43 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.driven_monitors.append(monitor)
         return monitor
 
+    def set_beam_envelope(self, envelope):
+        """Solve every driven frequency as a beam envelope (fem_envelope3d.BeamEnvelope3D, FEMPhysics3D.set_envelope)
+        from the build on."""
+        self.fem.set_envelope(envelope)
+
+    def add_nonlinear_medium(self, medium):
+        """Attach a fem_nonlinear3d.NonlinearMedium3D (chi2_medium / chi3_medium applies) -> it."""
+        if not isinstance(medium, NonlinearMedium3D):
+            raise TypeError(f'add_nonlinear_medium needs a NonlinearMedium3D, got {type(medium).__name__}')
+        self.nonlinear_media.append(medium)
+        return medium
+
+    def add_harmonic_generation(self, generation):
+        """Attach a fem_nonlinear3d.HarmonicGeneration3D (harmonic_generation apply; labels unique among them) -> it."""
+        if not isinstance(generation, HarmonicGeneration3D):
+            raise TypeError(f'add_harmonic_generation needs a HarmonicGeneration3D, got {type(generation).__name__}')
+        if any(other.label == generation.label for other in self.harmonic_generations):
+            raise ValueError(f"harmonic generation label '{generation.label}' is already used")
+        issue = boundary_config_issue(self.boundary_config)
+        if issue is not None:
+            raise ValueError(f"harmonic generation '{generation.label}': {issue}")
+        self.harmonic_generations.append(generation)
+        return generation
+
+    def add_nonlinear_mixing(self, mixing):
+        """Attach a fem_mixing3d.NonlinearMixing3D (nonlinear_mixing apply; labels unique among them) -> it; ValueError
+        with mirror faces / Bloch k != 0 or the nedelec_krylov solver."""
+        if not isinstance(mixing, NonlinearMixing3D):
+            raise TypeError(f'add_nonlinear_mixing needs a NonlinearMixing3D, got {type(mixing).__name__}')
+        if any(other.label == mixing.label for other in self.nonlinear_mixings):
+            raise ValueError(f"nonlinear mixing label '{mixing.label}' is already used")
+        issue = boundary_config_issue(self.boundary_config) or self.fem.mixing_solver_issue()
+        if issue is not None:
+            raise ValueError(f"nonlinear mixing '{mixing.label}': {issue}")
+        self.nonlinear_mixings.append(mixing)
+        return mixing
+
     def add_dipole(self, x, y, z, axis, current_moment, phase=0.0, label='dipole'):
         """Driven point dipole of moment I l [A m] along axis 'x' / 'y' / 'z' at (x, y, z) [m], phase [deg]
         (fem_driven3d.PointDipole3D: the em_fdtd_3d dipole_source amplitude and sign)."""
@@ -316,8 +374,21 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         frequency's S matrix / source powers / region totals (driven_records)."""
         self.selected_resonance = None
         self.driven_shown = False
+        if self.fem.envelope is not None:
+            unsafe = [monitor.label for monitor in self.driven_monitors if not monitor.envelope_safe]
+            if unsafe:
+                raise ValueError(f'driven monitors {unsafe} read the field itself (voltages, far fields), which the '
+                                 'beam envelope does not give (fem_envelope3d header); remove them or the '
+                                 'beam_envelope')
         self.absorption = None
-        solve = self.fem.solve_driven(omega)
+        solve = self.fem.solve_driven(omega, keep_channel=bool(self.nonlinear_mixings))
+        try:
+            return self._after_driven(omega, solve)
+        finally:
+            self.fem.release_channel()
+
+    def _after_driven(self, omega, solve):
+        """Records, monitors, nonlinear mixings and harmonic generations of the frequency's pump solve."""
         self.driven_shown = True
         self._solution_current = float(omega) == self.fem.omega
         absorbed = self._note_absorption(solve)
@@ -335,15 +406,100 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         for monitor in self.driven_monitors:   # far fields: the column solutions exist only now
             monitor.record(self.fem, solve)
             raised += [f'{monitor.label}: {text}' for text in monitor.take_warnings()]
+        mixings = {}
+        for mixing in self.nonlinear_mixings:   # before the harmonics: they refactorise the pump's factor slot
+            mixings[mixing.label] = self._solve_mixing(mixing, solve)
+            info = mixing.last_info
+            raised += list(info['term_warnings'])
+            for warning in info['warnings']:   # size rule: once per run
+                if warning not in self.runtime_warnings:
+                    self.runtime_warnings.append(warning)
+        if mixings:
+            self.driven_records[float(omega)]['mixing'] = mixings
+        self.fem.release_channel()
+        harmonics = {}
+        for generation in self.harmonic_generations:   # after the monitors: they read the pump columns
+            harmonics[generation.label], generated = self._solve_generation(generation, solve)
+            raised += list(generated.info.get('term_warnings', ()))
+            for warning in generated.info['warnings']:   # size rule: once per run
+                if warning not in self.runtime_warnings:
+                    self.runtime_warnings.append(warning)
+        if harmonics:
+            self.driven_records[float(omega)]['harmonics'] = harmonics
         # term / monitor warnings (port mode tracking, degenerate modes, ...): one entry per frequency, logged by the
         # study after this wavelength (model.study _SolverWarnings reads runtime_warnings)
         wavelength = f'{2.0 * math.pi * C0 / float(omega) * 1e9:.6g} nm'
         self.runtime_warnings.extend(f'{wavelength}: {text}' for text in raised)
         return solve
 
+    def _solve_mixing(self, mixing, solve) -> dict:
+        """The record of one nonlinear_mixing at the pump solve (fem_mixing3d.NonlinearMixing3D.solve), each sweep /
+        Newton step logged to the iteration log; shows its channel when asked."""
+        log = active_log()
+        after_sweep = None
+        if log is not None:
+            newton = mixing.settings.iteration_method == 'newton'
+            stream = IterationStream(
+                f'{self.name}/mixing/{mixing.label}', self.name,
+                "making the mixing channels consistent: each wave is driven by the others' newest fields",
+                'Newton-Krylov (GMRES on the channel solves)' if newton else 'block Gauss-Seidel fixed point',
+                'largest relative change of a channel field |G(x) - x| / |G(x)|',
+                tolerance=float(mixing.settings.tolerance), solve_label='pump power')
+
+            def after_sweep(step, sweep, residual):
+                log.add(stream, sweep, residual)
+        record, shown = mixing.solve(self.fem, solve, self.fem.driven_channel, list(self.nonlinear_media),
+                                     after_sweep)
+        if shown is not None:
+            self.fem.show_field(*shown)
+        return record
+
+    def _solve_generation(self, generation, solve) -> tuple:
+        """(record, DrivenSolve3D) of one harmonic_generation after the pump solve (module header): generated_power
+        [W] (delivered by the polarisation), port_powers {term label: (n_exc,) |b|^2 [W] (evanescent port modes 0)},
+        the harmonic wavelength [m] and the wave vector of its envelope (None: full field)."""
+        if generation.pump is None:
+            column = 0
+        elif generation.pump in solve.labels:
+            column = solve.labels.index(generation.pump)
+        else:
+            raise ValueError(f"harmonic generation '{generation.label}': pump column '{generation.pump}' is not one of "
+                             f'{solve.labels}')
+        media = [medium for medium in self.nonlinear_media if medium.order == generation.harmonic]
+        if not media:
+            raise ValueError(f"harmonic generation '{generation.label}': no chi{generation.harmonic} medium")
+        if generation.twins is None:   # once: wave-port twins track their modes over the pump sweep
+            generation.twins = [term.harmonic_twin() for term in self.fem.boundary_terms]
+        omega_harmonic = generation.harmonic * solve.omega
+        pump_vector = solve.info.get('wave_vector')
+        wave_vector = None if pump_vector is None else generation.harmonic * np.asarray(pump_vector, dtype=np.float64)
+        source = NonlinearPolarizationSource3D(generation.label, media, generation.harmonic,
+                                               solve.solutions[:, column], omega_harmonic, wave_vector)
+        generated = self.fem.solve_generated(omega_harmonic, generation.twins, [source], wave_vector)
+        port_powers = {}
+        for label, amplitudes in (generated.outgoing or {}).items():
+            powers = np.abs(np.asarray(amplitudes)) ** 2
+            propagating = generated.term_results.get(label, {}).get('propagating')
+            if propagating is not None:   # wave ports: an evanescent mode's b carries no power
+                powers = powers * (np.asarray(propagating, dtype=np.float64) > 0.0)
+            port_powers[label] = powers
+        record = {'harmonic': generation.harmonic, 'pump_column': solve.labels[column],
+                  'generated_power': float(generated.source_powers[generation.label]), 'port_powers': port_powers,
+                  'wavelength': harmonic_wavelength(solve.omega, generation.harmonic),
+                  'wave_vector': generated.info.get('wave_vector'), 'term_results': dict(generated.term_results)}
+        generation.records[float(solve.omega)] = record
+        self.last_generated_info[generation.label] = dict(generated.info)
+        if generation.show:
+            self.fem.show_generated(generated)
+        return record, generated
+
     def start_reduced_wavelengths(self, tolerance, max_basis):
         """frequency_domain sweep_method 'reduced' (solver_hooks.ReducedWavelengthSolver): FEMPhysics3D.start_reduced
-        (every column of a wavelength from the residual-checked basis, else one exact factorisation added to it)."""
+        (every column of a wavelength from the residual-checked basis, else one exact factorisation added to it);
+        ValueError with a nonlinear mixing (it iterates on the pump factor)."""
+        if self.nonlinear_mixings:
+            raise ValueError('the reduced frequency sweep gives no pump factor to iterate the nonlinear mixing on; use '
+                             "sweep_method 'direct'")
         self.fem.start_reduced(tolerance, max_basis)
 
     def finish_reduced_wavelengths(self):
@@ -382,6 +538,16 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
             host_bytes += f" (reduced basis, relative residual {info['reduced_residual']:.2g}: no factorisation)"
         if info.get('iterations'):   # nedelec_krylov: GMRES iterations per column (host bytes: the coarse factor)
             host_bytes += f", GMRES iterations per column {list(info['iterations'])}"
+        if info.get('wave_vector') is not None:
+            host_bytes += f", beam envelope k = ({', '.join(f'{value:.6g}' for value in info['wave_vector'])}) rad/m"
+        for mixing in self.nonlinear_mixings:
+            if mixing.last_info is not None:
+                host_bytes += (f"; nonlinear mixing '{mixing.label}': {mixing.last_info['channels']} channels, "
+                               f"{mixing.last_info['method']} {mixing.last_info['sweeps']} sweeps, "
+                               f"{mixing.last_info['channel_solves']} channel solves")
+        for label, generated in self.last_generated_info.items():
+            host_bytes += (f"; harmonic '{label}': {generated['columns']} right-hand side, factorisation "
+                           f"{generated['factor_seconds']:.3g} s")
         return (f"{info['unknowns']:,} Nedelec unknowns (degree {self.fem.element_order}, "
                 f"{self.domain.n_elements:,} tetrahedra), {info['columns']} right-hand side(s), linear solver "
                 f"{info['back_end']} ({'symmetric' if info['symmetric'] else 'general'}): assembly "
@@ -394,6 +560,9 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         frequency; volume currents and point dipoles in the sources column's residual), or the shown resonance;
         ValueError before either."""
         fem = self.fem
+        if fem.envelope is not None:
+            raise ValueError('the mesh error indicator reads the full field; a beam-envelope solve (beam_envelope) '
+                             'has the envelope only (no adaptive refinement with it)')
         if self.selected_resonance is not None and fem.coefficients is not None:
             fields, material_omega = [(fem.coefficients, fem.field_omega, None, None)], fem.omega
         elif self.driven_shown and fem.driven is not None:

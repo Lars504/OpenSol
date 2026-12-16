@@ -11,6 +11,9 @@ from ...model.schema import FREQUENCY_DOMAIN_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, max_relative_error
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
+from .selftests_fem_driven3d import (_DIPOLE_CELLS, _DIPOLE_PML_CELLS, _DIPOLE_SIDE, _FIELD_RTOL as _MODEL_FIELD_RTOL,
+                                     _POWER_RTOL as _SOURCE_POWER_RTOL, dipole_position, field_point_errors,
+                                     field_point_specs)
 
 _WAVELENGTH = 1e-6
 _OMEGA = 2.0 * math.pi * C0 / _WAVELENGTH
@@ -25,10 +28,7 @@ _GRID = (37, 72)                  # (n_theta, n_phi)
 _FIELD_RTOL = 1e-3                # far field from the surface integral vs the closed form / max |E_far|
 _POWER_RTOL = 1e-3                # surface flux and pattern integral vs eta0 k^2 (I l)^2 / (12 pi)
 _DIRECTIVITY_RTOL = 5e-3          # directivity maximum vs 1.5 (37 x 72 grid)
-# ---- em3d_fem_far_field_model (gpu, model layer) ----
-_BOX_SIDE = 1.2e-6
-_BOX_CELLS = 7
-_PML_CELLS = 3
+# ---- em3d_fem_far_field_model (gpu, model layer): the free-space box is em3d_fem_driven_dipole's ----
 _MIRROR_HEIGHT_SIDE = 0.9e-6      # z size of the mirror model (z_lo antisymmetric)
 _MIRROR_DX = 0.15e-6
 # degree 2 at ~6 cells per wavelength; measured values (free / mirror) in the comments
@@ -134,29 +134,34 @@ def _check_surface(_):
 # ---- gpu: model layer ----
 def _far_field_spec(mirror):
     """em_fdfd_3d vacuum box on builtin tetrahedra (quadratic), a z dipole_source and a far_field feature at
-    _WAVELENGTH; mirror False: all faces cpml (3-cell shell), the dipole near the centre; True: z_lo antisymmetric (PEC
-    plane), the dipole at _HEIGHT above it."""
-    size_z = _MIRROR_HEIGHT_SIDE if mirror else _BOX_SIDE
-    dx = _MIRROR_DX if mirror else _BOX_SIDE / _BOX_CELLS
-    centre = 0.5 * _BOX_SIDE
-    position = (centre + 0.13 * dx, centre + 0.07 * dx, _HEIGHT if mirror else centre + 0.03 * dx)
+    _WAVELENGTH; mirror False: all faces cpml (3-cell shell), the dipole near the centre, E derived at the field points;
+    True: z_lo antisymmetric (PEC plane), the dipole at _HEIGHT above it."""
     settings = {f'bc_{axis}_{side}': 'cpml' for axis in 'xyz' for side in ('lo', 'hi')}
     if mirror:
+        size_z, dx = _MIRROR_HEIGHT_SIDE, _MIRROR_DX
+        centre = 0.5 * _DIPOLE_SIDE
+        position = (centre + 0.13 * dx, centre + 0.07 * dx, _HEIGHT)
+        points, derived = [], []
         settings['bc_z_lo'] = 'antisymmetric'
-    settings.update(pml_cells=_PML_CELLS, wavelength=_WAVELENGTH, discretization='quadratic')
+    else:
+        size_z, dx = _DIPOLE_SIDE, _DIPOLE_SIDE / _DIPOLE_CELLS
+        position = dipole_position().tolist()
+        points, derived = field_point_specs()
+    settings.update(pml_cells=_DIPOLE_PML_CELLS, wavelength=_WAVELENGTH, discretization='quadratic')
     features = [FeatureSpec('src', 'dipole_source', selection=['src'],
                             params={'dipole_axis': 'z', 'current_moment': _MOMENT}),
                 FeatureSpec('ff', 'far_field', selection=[],
                             params={'n_theta': _GRID[0], 'n_phi': _GRID[1], 'cut_plane': 'xz', 'n_angles': 360})]
     return ModelSpec(
         title=f"Self-test: far field of a driven z dipole on tetrahedra ({'PEC mirror' if mirror else 'free space'})",
-        domain=DomainSpec(size_x=_BOX_SIDE, size_y=_BOX_SIDE, size_z=size_z),
-        geometry=[GeometrySpec('src', 'point', dict(zip('xyz', position)))],
+        domain=DomainSpec(size_x=_DIPOLE_SIDE, size_y=_DIPOLE_SIDE, size_z=size_z),
+        geometry=[*points, GeometrySpec('src', 'point', dict(zip('xyz', position)))],
         materials=[MaterialSpec('vacuum', properties={'eps_r': 1.0}, selection=['all'])],
         physics=[PhysicsSpec('em', 'em_fdfd_3d', settings=settings, features=features)],
         mesh=MeshSpec(kind=TETRAHEDRON_MESH, mode='uniform', dx=dx, mesher='builtin'),
         solver_defaults=SolverDefaultsSpec(backend='gpu'),
-        study=StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={'wavelengths': [_WAVELENGTH]}))
+        study=StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={'wavelengths': [_WAVELENGTH]}),
+        derived_values=derived)
 
 
 def _model_specs():
@@ -165,8 +170,8 @@ def _model_specs():
 
 def _check_model(results_by_name):
     """Free: directivity 1.5, cut pattern cos^2(angle) (= sin^2 theta on the xz cut), surface vs pattern power and vs
-    the delivered (accepted) power, vs the closed form; mirror: the two-element array pattern and directivity,
-    surface vs pattern power."""
+    the delivered (accepted) power, both vs the closed form, E at the field points vs the dipole field; mirror: the
+    two-element array pattern and directivity, surface vs pattern power."""
     checks = SubChecks()
     add = checks.add_bound
     details = {}
@@ -196,6 +201,11 @@ def _check_model(results_by_name):
         if name == 'free':
             add('free_delivered_power', abs(radiated / details[name]['accepted_power'] - 1.0), _MODEL_POWER_RTOL)
             add('free_analytic_power', abs(radiated / analytic_power - 1.0), _MODEL_ANALYTIC_RTOL)
+            add('free_source_power', abs(details[name]['accepted_power'] / analytic_power - 1.0), _SOURCE_POWER_RTOL)
+            field_errors = field_point_errors(results_by_name[name], dipole_position())
+            add('free_near_field', float(np.max(field_errors)) if np.all(np.isfinite(field_errors)) else math.inf,
+                _MODEL_FIELD_RTOL)
+            details[name]['field_errors'] = field_errors.tolist()
     details['analytic_power'] = analytic_power
     return checks.result(**details)
 
@@ -224,10 +234,11 @@ FEM_FAR_FIELD_3D_CASES = (
                     'antisymmetric z_lo mirror (0.15 um cells): directivity 1.5 / the two-element array value '
                     '(0.1), the xz cut pattern vs sin^2 theta / sin^2 theta cos^2(k h cos theta) (0.1), surface '
                     'flux vs pattern integral (6e-2), free space also vs the delivered power (6e-2) and eta0 k^2 (I '
-                    'l)^2 / (12 pi) (0.1); measured up to 0.062, 0.074, 0.025, 0.041 and 0.059 (the coarse mesh). '
+                    'l)^2 / (12 pi) (0.1); measured up to 0.062, 0.074, 0.025, 0.041 and 0.059 (the coarse mesh); free '
+                    'space also the delivered power vs that closed form (0.1, measured 0.018) and E at four points '
+                    '0.33-0.45 um from the source vs the full analytic dipole field (0.2 per point, measured 0.157). '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=_model_specs,
         check=_check_model,
-        heavy=True,
         max_wall_time=900.0),
 )
