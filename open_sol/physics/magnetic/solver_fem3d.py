@@ -221,6 +221,10 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         """Uniform applied flux density [T]: u = -B . r (r from the window corner) on every dof of the six window
         faces, re-imposed at each assembly so it wins dofs shared with face features and held elements."""
         system = self.system
+        if self.periodic_faces:
+            raise ValueError(f"{self.type_label} '{self.name}': a uniform external field holds every window face, also "
+                             'the faces of the periodic / sector condition (a uniform field is no antiperiodic image '
+                             'of itself): model the field by coils or magnets instead')
         faces = np.unique(np.concatenate([system.face_faces(face) for face in FACES_3D]))
         ids = system.full.face_dofs(faces)
         offsets = system.full.dof_points()[ids] - np.asarray(self.domain.mesh.window[:3], dtype=np.float64)
@@ -242,12 +246,55 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
                                                               f"coil '{name}'", self.domain.locate)
         owners = self.domain.mesh.face_elements
         touched = element_touched_faces(winding, {face: owners[self.system.face_faces(face)] for face in FACES_3D})
+        if self.periodic_faces:   # T (winding and hole) must stay off the cuts: H = T - grad phi_m is tied there
+            nodes = np.unique(self.domain.mesh.edges[per_ampere != 0.0])
+            touched |= {face for face in self.periodic_faces
+                        if np.isin(nodes, self.domain.mesh.faces[self.system.face_faces(face)]).any()}
         coil = CoilRegionFEM3D(name, _AXES.index(axis), int(turns), float(current), axial_length, per_ampere,
-                               self._coil_mirror_factor(name, touched))
+                               self._coil_mirror_factor(name, touched, closed_winding=True))
         self.coils.append(coil)
         self._write_current_density()
         self._source_dirty = True
         return coil
+
+    def set_face_bc(self, face, bc, keep_sequence=False) -> None:
+        """FEMDiffusionPhysicsBase3D.set_face_bc; a face of a periodic / sector condition takes no other condition."""
+        if face in self.periodic_faces:
+            raise ValueError(f"{self.type_label} '{self.name}': {face} is a face of a periodic / sector condition; no "
+                             'other face condition applies there')
+        super().set_face_bc(face, bc, keep_sequence=keep_sequence)
+
+    def add_periodic_condition(self, condition) -> None:
+        """Periodic / sector condition (periodic.PeriodicCondition): every phi_m dof on the source face's window faces
+        ties to the dof at its image on the destination face(s), u_dst = sign u_src (B(T x) = sign R B(x);
+        fem.periodic_constraints, matched within MATCH_TOLERANCE x the longest window side, unmatched points raise);
+        the faces keep the natural condition, the totals count condition.copies (MirrorTotals). Before the coils and
+        the external field; every face entity of a window face must be a window element's (a conducting mu > 0)."""
+        from ...fem.periodic_constraints import MATCH_TOLERANCE, lagrange_pairs
+        faces = tuple(condition.faces)
+        bad = [face for face in faces if face not in FACES_3D]
+        if bad:
+            raise ValueError(f"{self.type_label} '{self.name}': periodic condition {condition.name!r} needs faces of "
+                             f"{FACES_3D}, got {', '.join(bad)}")
+        if self._external is not None:
+            raise ValueError(f"{self.type_label} '{self.name}': periodic condition {condition.name!r} cannot join a "
+                             'uniform external field (it holds the cut faces too)')
+        set_faces = [face for face in faces if self.bcs[face].kind != 'neumann']
+        if set_faces:
+            raise ValueError(f"{self.type_label} '{self.name}': periodic condition {condition.name!r} sits on "
+                             f"{', '.join(set_faces)}, which already carries a symmetry condition")
+        self._register_periodic(condition)
+        system, window = self.system, self.domain.mesh.window
+        source = system.full.face_dofs(system.face_faces(condition.source_face))
+        destination = np.unique(np.concatenate([system.full.face_dofs(system.face_faces(face))
+                                                for face in condition.destination_faces]))
+        extent = max(window[3] - window[0], window[4] - window[1], window[5] - window[2])
+        destination_ids, source_ids = lagrange_pairs(system.full.dof_points(), source, destination, condition.symmetry,
+                                                     MATCH_TOLERANCE * extent,
+                                                     f"{self.type_label} '{self.name}' periodic condition "
+                                                     f'{condition.name!r}')
+        system.add_periodic_pairs(destination_ids, source_ids, condition.sign)
+        self._source_dirty = True
 
     def add_bh_curve(self, mask, rows) -> bool:
         """Tabulated B-H curve [(H [A/m], B [T]), ...] on the masked window elements (isotropic, mu_dc ignored there;
@@ -351,8 +398,10 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         system = self.system
         if self._external is not None:
             system.set_fixed_dofs(self._external_handle, *self._external)
+        periodic = self.system.periodic
         needed = (self._external is None and not self._held.any()
-                  and all(self.bcs[face].kind == 'neumann' for face in FACES_3D))
+                  and all(self.bcs[face].kind == 'neumann' for face in FACES_3D)
+                  and (periodic is None or not periodic.antiperiodic))   # antiperiodic ties fix the constant
         if self._anchor_handle is None and not needed:
             return
         if self._anchor_dof is None:

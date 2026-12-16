@@ -48,7 +48,7 @@ class FEMACCoilRegion:
 @dataclass(frozen=True, eq=False)
 class _FEMHostSystem:
     """Host arrays of one assembly: free / fixed window dofs and fixed values, the eliminated complex matrix and the
-    lifting of the fixed values, conductor rows with their full window load g (current evaluation), per-element
+    lifting of the fixed values (both on the solve's unknowns: P^T .. P with periodic pairs), conductor rows with their full window load g (current evaluation), per-element
     complex reluctivities, conductivities (raw and eddy: 0 in held and stranded elements) and the held mask."""
     free: np.ndarray
     fixed: np.ndarray
@@ -429,7 +429,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                 tangents.append(tangent)
             curl = assemble_curl_tangent(system.blocks, tangents, n_dofs).tocsr()
             if not self._axisymmetric:   # the A / r term anchors every axisymmetric region
-                system.check_anchors(curl.real[free][:, free].tocsr())
+                system.check_anchors(system.reduce_free(curl.real[free][:, free].tocsr()))
             self._kept_curl = (np.array(nu_xx), np.array(nu_yy), np.array(free), curl)
         operator = (curl + 1j * self.omega * block_mass(system.blocks, sigma_eddy, n_dofs)).tocsr()
         rows = operator[free]
@@ -451,14 +451,15 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                         'the axis or make it a stranded coil')
             load = block_load(system.blocks, self._point_values(conducting, radius_power), n_dofs)
             conductance = quadrature_integral(system.blocks, self._point_values(conducting, 2 * radius_power))
-            free_load = load[free]
+            free_load = system.restrict_free(load[free])   # on the solve's unknowns
             positions = np.flatnonzero(free_load != 0.0)
             value = coil.value if coil.drive == 'current' or not self._axisymmetric else coil.value / (2.0 * math.pi)
             conductors.append(ConductorRow(coil.name, positions, free_load[positions], coil.drive, value,
                                            float(conductance), complex(load[fixed] @ fixed_values)))
             loads[coil.name] = load
-        self._host = _FEMHostSystem(free, fixed, fixed_values, rows[:, free].tocsr(), rows[:, fixed] @ fixed_values,
-                                    tuple(conductors), loads, nu_xx, nu_yy, sigma, sigma_eddy, held)
+        self._host = _FEMHostSystem(free, fixed, fixed_values, system.reduce_free(rows[:, free].tocsr()),
+                                    system.restrict_free(rows[:, fixed] @ fixed_values), tuple(conductors), loads,
+                                    nu_xx, nu_yy, sigma, sigma_eddy, held)
         self._operator_revision += 1
         self._host_dirty = False
 
@@ -471,13 +472,14 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                            _host(self.fields.J_coupled) + _host(self.fields.J_applied_re)
                            + 1j * _host(self.fields.J_applied_im), 0.0)
         loads = block_load(system.blocks, self._point_values(density), system.dofs.n_dofs)
-        matrix, rhs = bordered_system(host.matrix_free, loads[host.free] - host.lift, host.conductors, self.omega)
+        matrix, rhs = bordered_system(host.matrix_free, system.restrict_free(loads[host.free]) - host.lift,
+                                      host.conductors, self.omega)
         solution = self._factor.solve(matrix, rhs, self._operator_revision)
-        n_free = host.free.size
+        n_unknowns = host.matrix_free.shape[0]   # the free dofs, or their periodic class roots
         potential = np.empty(system.dofs.n_dofs, dtype=np.complex128)
         potential[host.fixed] = host.fixed_values
-        potential[host.free] = solution[:n_free]
-        border = iter(solution[n_free:])
+        potential[host.free] = system.prolong_free(solution[:n_unknowns])
+        border = iter(solution[n_unknowns:])
         self._conductor_drives = {conductor.name: complex(next(border)) if conductor.drive == 'current'
                                   else conductor.value for conductor in host.conductors}
         self._potential = potential

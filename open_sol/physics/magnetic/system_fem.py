@@ -73,9 +73,13 @@ class MagneticFEMSystem:
         self.started = False          # values hold a solution (or a seeded one): Newton starts from them
         self._tolerance = window_inset(mesh.window)   # points this close to the axis lie on it
         # conditions (later ones win shared dofs: faces < external field < held elements < the axis)
-        self.face_kinds = dict.fromkeys(FACES, 'dirichlet')   # 'dirichlet' (A = 0) or 'natural' (symmetry)
+        # 'dirichlet' (A = 0), 'natural' (symmetry) or 'periodic' (natural, tied to its image: add_periodic_pairs)
+        self.face_kinds = dict.fromkeys(FACES, 'dirichlet')
         self.external_field = None    # (B_x, B_y) [T]
         self.held = []                # (host bool element mask, held value: planar A, axisymmetric psi = r A)
+        self._pairs = []              # (destination dofs, source dofs, sign) of the periodic / sector conditions
+        self.periodic = None          # fem.periodic_constraints.PeriodicConstraints of every pair, None: none
+        self.reduction = None         # its MasterSlaveReduction of the free dofs (None: x_free solved directly)
         # materials (set_materials): per-axis linear nu, remanence, saturating curves per element
         self.reluctivity = None       # float64 (n_elements, 2) [m/H]
         self.remanence = None         # float64 (n_elements, 2) [T] or None
@@ -100,9 +104,13 @@ class MagneticFEMSystem:
 
     # ---- conditions ----
     def set_face(self, face, kind) -> None:
-        """'dirichlet' (A = 0: magnetic insulation) or 'natural' (dA/dn = 0: symmetry) on an outer face's window edge."""
-        if kind not in ('dirichlet', 'natural'):
-            raise ValueError(f"{self.label()}: face kind must be 'dirichlet' or 'natural', got {kind!r}")
+        """'dirichlet' (A = 0: magnetic insulation), 'natural' (dA/dn = 0: symmetry) or 'periodic' (natural, its dofs
+        tied by add_periodic_pairs) on an outer face's window edge; a periodic face keeps its kind."""
+        if kind not in ('dirichlet', 'natural', 'periodic'):
+            raise ValueError(f"{self.label()}: face kind must be 'dirichlet', 'natural' or 'periodic', got {kind!r}")
+        if self.face_kinds[face] == 'periodic' and kind != 'periodic':
+            raise ValueError(f'{self.label()}: {face} is a face of a periodic / sector condition; no other face '
+                             'condition applies there')
         self.face_kinds[face] = kind
         self.operator_dirty = True
 
@@ -112,6 +120,10 @@ class MagneticFEMSystem:
         if self.axisymmetric and B_x != 0.0:
             raise ValueError(f'{self.label()}: an axisymmetric external field is axial only (B_x = B_r must be 0, got '
                              f'{B_x})')
+        if self._pairs:
+            raise ValueError(f'{self.label()}: an external field holds every window-edge dof, also on the faces of the '
+                             'periodic / sector condition (a uniform field is no antiperiodic image of itself, and A '
+                             'of a uniform field is not periodic): model the field by coils or magnets instead')
         self.external_field = (float(B_x), float(B_y))
         self.operator_dirty = True
 
@@ -120,6 +132,35 @@ class MagneticFEMSystem:
         A_phi [T m^2] (A_phi = psi / r there; psi != 0 on the axis is refused at assembly)."""
         self.held.append((np.asarray(element_mask, dtype=bool).copy(), float(value)))
         self.operator_dirty = True
+
+    def add_periodic_pairs(self, destination, source, sign) -> None:
+        """Tie window dofs x_destination = sign x_source (+1 periodic, -1 antiperiodic; fem.periodic_constraints):
+        the free dofs are eliminated onto their class roots (P^T K P), fixed values propagate through the classes."""
+        from ...fem.periodic_constraints import PeriodicConstraints
+        if self.external_field is not None:
+            raise ValueError(f'{self.label()}: a periodic / sector condition cannot join an external field (its held '
+                             'window edge is no periodic image of itself)')
+        destination = np.asarray(destination, dtype=np.int64)
+        self._pairs.append((destination, np.asarray(source, dtype=np.int64),
+                            np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
+        self.periodic = PeriodicConstraints(self.dofs.n_dofs, *(np.concatenate(parts) for parts in zip(*self._pairs)),
+                                            label=self.label)
+        self.operator_dirty = True
+
+    def reduce_free(self, matrix):
+        """The free-free block of the solve: P^T K_ff P with periodic pairs, else K_ff itself."""
+        return matrix if self.reduction is None else self.reduction.reduce(matrix)
+
+    def restrict_free(self, vector) -> np.ndarray:
+        """A free-set right-hand side in the solve's unknowns (P^T r with periodic pairs)."""
+        return vector if self.reduction is None else self.reduction.restrict(vector)
+
+    def prolong_free(self, reduced) -> np.ndarray:
+        """Free-set values of the solve's unknowns (P y with periodic pairs)."""
+        return reduced if self.reduction is None else self.reduction.prolong(reduced)
+
+    def _solve_start(self, free_values) -> np.ndarray:
+        return free_values if self.reduction is None else self.reduction.masters(free_values)
 
     def face_edges(self, face) -> np.ndarray:
         return window_face_edges(self.mesh, face)
@@ -222,11 +263,14 @@ class MagneticFEMSystem:
                 fixed_value[ids] = value
         if self.axisymmetric:
             fixed_value[dofs.edge_dofs(self.face_edges('x_lo'))] = 0.0
+        if self.periodic is not None:   # a class with a fixed member is fixed as a whole (its images)
+            fixed_value = self.periodic.propagate(fixed_value)
         self._fixed = np.flatnonzero(~np.isnan(fixed_value))
         self._free = np.flatnonzero(np.isnan(fixed_value))
         if not self._free.size:
             raise ValueError(f'{self.label()}: every vector-potential dof is held, nothing is solved')
         self._fixed_values = fixed_value[self._fixed]
+        self.reduction = None if self.periodic is None else self.periodic.reduction(self._free)
         self._linear_matrix = None
         self.operator_dirty = False
 
@@ -289,15 +333,16 @@ class MagneticFEMSystem:
         tangents = [self.constitutive(block.elements, np.zeros(block.weights.shape + (2,)))[1]
                     for block in self.blocks]
         matrix = assemble_curl_tangent(self.blocks, tangents, self.dofs.n_dofs).tocsr()
-        reduced = matrix[self._free][:, self._free].tocsr()
+        reduced = self.reduce_free(matrix[self._free][:, self._free].tocsr())
         self.check_anchors(reduced)
         self._factorize(reduced)
         return matrix
 
     def _lifted_solve(self, matrix, potential, loads):
-        """potential with its free dofs = the factorised K_ff^-1 (loads_f - K_fc a_c)."""
-        rhs = loads[self._free] - matrix[self._free][:, self._fixed] @ potential[self._fixed]
-        potential[self._free] = self._solve_factorized(rhs, potential[self._free])
+        """potential with its free dofs = the factorised K_ff^-1 (loads_f - K_fc a_c) (periodic pairs: P (P^T K_ff P)^-1
+        P^T (...))."""
+        rhs = self.restrict_free(loads[self._free] - matrix[self._free][:, self._fixed] @ potential[self._fixed])
+        potential[self._free] = self.prolong_free(self._solve_factorized(rhs, self._solve_start(potential[self._free])))
         return potential
 
     def _linear_solve(self, potential, loads):
@@ -319,7 +364,7 @@ class MagneticFEMSystem:
         if anchors_checked:
             potential = self._lifted_solve(self._assemble_linear(), potential, loads)
         state, residual, energy, scale = self._evaluate(potential, loads)
-        self.last_residuals = [float(np.abs(residual[free]).max(initial=0.0)) / scale]
+        self.last_residuals = [float(np.abs(self.restrict_free(residual[free])).max(initial=0.0)) / scale]
         self.last_energies = [energy]
         iterations, converged = 0, False
         while iterations < max_iterations:
@@ -327,7 +372,8 @@ class MagneticFEMSystem:
             if iterations == 0 and not anchors_checked:
                 self.check_anchors(reduced)
             self._factorize(reduced)
-            step_free = self._solve_factorized(-residual[free], np.zeros(free.size))
+            step_free = self.prolong_free(self._solve_factorized(-self.restrict_free(residual[free]),
+                                                                 np.zeros(reduced.shape[0])))
             direction = np.zeros_like(potential)
             direction[free] = step_free
             slope = float(residual[free] @ step_free)   # < 0 for the SPD tangent
@@ -356,7 +402,7 @@ class MagneticFEMSystem:
             potential = trial
             iterations += 1
             state, residual, energy, scale = self._evaluate(potential, loads)
-            relative_residual = float(np.abs(residual[free]).max(initial=0.0)) / scale
+            relative_residual = float(np.abs(self.restrict_free(residual[free])).max(initial=0.0)) / scale
             self.last_residuals.append(relative_residual)
             self.last_energies.append(energy)
             change = step * float(np.abs(step_free).max(initial=0.0))
@@ -389,7 +435,7 @@ class MagneticFEMSystem:
         data = pattern.zeros()
         for group, local in enumerate(curl_tangent_blocks(self.blocks, tangents)):
             pattern.add(data, group, local)
-        return pattern.reduced(data)
+        return self.reduce_free(pattern.reduced(data))
 
     def _evaluate(self, potential, loads):
         """((B, D, H_curve, w) point lists, residual R = internal - loads, W, residual scale) at dof values."""

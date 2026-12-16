@@ -90,6 +90,10 @@ class FEMDiffusionSystemCommon:
         self._free = self._fixed = self._dof_owner = None
         self._coupling = None       # reduced rows x fixed columns of the last assembly (the lift)
         self._lift = self._static_load = self._load = self._solution = None
+        # periodic / sector ties (fem.periodic_constraints; FEMDiffusionSystem3D.add_periodic_pairs): the free dofs
+        # solve on their class roots, P^T K P; None: the free dofs themselves
+        self.periodic = None
+        self.reduction = None
 
     def _full_ids(self, ids) -> np.ndarray:
         """Full-mesh ids (into `values`) of system dofs (the numbering of _free / _fixed)."""
@@ -151,7 +155,8 @@ class FEMDiffusionSystemCommon:
     def _check_anchors(self, reduced, anchored_rows) -> None:
         """ValueError when a connected region of free dofs has no anchor (no anchored_rows row and all its reduced row
         sums ~0: u + const solves it too)."""
-        floating = floating_region_count(reduced, anchored_rows, regions=self._split.regions(reduced))
+        regions = self._split.regions(reduced) if self.reduction is None else None   # P^T K P: its own pattern
+        floating = floating_region_count(reduced, anchored_rows, regions=regions)
         if floating:
             raise ValueError(f'{self.label()}: {floating} connected region(s) of the {self.unknown_name} touch no '
                              f'{self.anchor_text}, so the system is singular. {self.remedy_text}')
@@ -172,18 +177,27 @@ class FEMDiffusionSystemCommon:
         # gpu: one device copy (no host cast copy of a float64 operator first); cpu: an owned copy for the solver
         operator = sparse_module(self.backend).csr_matrix(self._reduced.astype(dtype, copy=self.backend != 'gpu'))
         self.linear_solver.factorize(operator)
-        self._solution = array_module(self.backend).asarray(self.values[self._full_ids(self._free)], dtype=dtype)
+        start = self.values[self._full_ids(self._free)]
+        if self.reduction is not None:
+            start = self.reduction.masters(start)
+        self._solution = array_module(self.backend).asarray(start, dtype=dtype)
 
     def _solve_reduced(self, load) -> None:
         """Keep the load (reactions) and solve the reduced operator for the free values of it (minus the lift)."""
         self._load = load
         if self._free.size:
-            rhs = array_module(self.backend).asarray(load[self._free] - self._lift, dtype=self._solve_dtype())
+            rhs = load[self._free] - self._lift
+            if self.reduction is not None:
+                rhs = self.reduction.restrict(rhs)
+            rhs = array_module(self.backend).asarray(rhs, dtype=self._solve_dtype())
             # pcg stop reference (PHY-1): a transient step's rhs is dominated by C/dt u_old, so stop against the
             # step's initial residual (x0 = the previous step) instead of ||b||
             reference = 'initial_residual' if self._capacity_matrix is not None else 'rhs'
             self.linear_solver.solve(rhs, self._solution, reference)
-            self.values[self._full_ids(self._free)] = np.asarray(to_host(self._solution), dtype=np.float64)
+            solution = np.asarray(to_host(self._solution), dtype=np.float64)
+            if self.reduction is not None:
+                solution = self.reduction.prolong(solution)
+            self.values[self._full_ids(self._free)] = solution
 
 
 class FEMDiffusionSystem(FEMDiffusionSystemCommon):
