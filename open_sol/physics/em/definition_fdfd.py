@@ -7,7 +7,8 @@ import numpy as np
 from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, MemoryEstimate, window_cell_count
+from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate,
+                                     window_cell_count)
 from ...core.renderer import FieldInfo
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (FDFD_LINEAR_ROLE, coupling_target, eigen_factorization, eigen_role,
@@ -33,7 +34,7 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, CPML_BC_HELP, DEFAULT_WAV
                                 boundary_settings_params, eigen_backend_kwargs, eigen_solved, em_material_params,
                                 first_solved_wavelength, hz_point_source_params, make_far_field_result_callback,
                                 make_validate_physics, mesh_kind, mode_end_text, mode_number_param, object_result,
-                                resonance_eigenpairs, resonance_table_study_issues, sheet_amplitude_param,
+                                resonance_eigenpairs, resonance_table_study_issues, role_counter, sheet_amplitude_param,
                                 shortest_solved_wavelength, source_slot_docs, unused_wavelength_issues,
                                 write_dispersive_materials)
 from .definition_feature_validation import (bloch_period_line_issues, electric_dipole_issues,
@@ -54,7 +55,8 @@ from .fdfd_line_block import BOTH_PERIODIC_TEXT, fdfd_block_axis
 from .fem_fdfd import FEM_FDFD_ENTRIES_PER_ROW, FEM_FDFD_LU_FILL, fem_fdfd_size_issue, scalar_unknowns
 from .fem_modes import DISCRETIZATION_ORDERS, PERIODIC_TEXT
 from ...solvers.direct_estimates import size_issue
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, expected_back_end, scipy_available
+from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, RECYCLE_MAX_ITERATIONS, expected_back_end, scipy_available
 from .fdfd_monitors import harmonic_far_field_result, harmonic_flux_result, harmonic_probe_result
 from .fdfd_ports import harmonic_mode_monitor_result, harmonic_mode_source_result
 from .index_reference import OFF_DIAGONAL_ARRAY, OFF_DIAGONAL_SLOT
@@ -70,7 +72,7 @@ from .memory_estimates import (FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRA
                                has_adjoint_objective, pec_memory_estimate, search_single_basis)
 from .placement import PERMITTIVITY_SLOTS
 from .renderer import FDFDRendererEz, FDFDRendererHz
-from .solve_methods_fdfd import FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM
+from .solve_methods_fdfd import FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM, RECYCLED_ITERATIONS_ITEM
 from .solvers.fdfd_2d import FDFDPhysics
 from .solvers.fdfd_2d_fem import FEMFDFDPhysics
 
@@ -1048,13 +1050,27 @@ def fdfd_assembly_ops(n_cells, polarization) -> tuple:
     return (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * 5.0 * cells), te.PythonCalls(200), te.Transfer(transfer * cells))
 
 
+def _recycled_iterations_item(context, unknowns, nnz, re_solves, most_re_solves, per_step):
+    """GMRES iterations of `re_solves` solves preconditioned by the kept host factor of an earlier operator
+    (sparse_direct.recycled_gmres): half of RECYCLE_MAX_ITERATIONS each (the runtime refactorises above it), one back
+    substitution, one product and the orthogonalisation against half the basis per iteration."""
+    iterations = 0.5 * RECYCLE_MAX_ITERATIONS
+    ops = (te.HostSolve(unknowns, 2, True),
+           te.HostStream(COMPLEX128_CSR_ENTRY_BYTES * nnz + 2.0 * 0.5 * iterations * COMPLEX128_BYTES * unknowns),
+           te.PythonCalls(10))
+    return te.TimeItem(RECYCLED_ITERATIONS_ITEM, 'iteration', iterations * re_solves, 'guess', ops,
+                       limit=None if most_re_solves is None else RECYCLE_MAX_ITERATIONS * most_re_solves,
+                       per_step=per_step, counter=role_counter(context, 'linear', 'gmres_iterations'), role='linear')
+
+
 def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
     """Per solved wavelength the Helmholtz assembly (host scipy; fdfd_assembly_ops) and one factorisation of the
     'linear' role with one solve per enabled source; eigen-solved: one shift-invert of the 'eigen' role (2 n_resonances
     + 10 eigenpairs); optimization: per iteration (bounded) a forward and an adjoint solve (on a general cuDSS LU two
     factorisations: memory_estimates.fdfd_general_lu); time_dependent: at most a re-solve per step of its stride when
-    an input can change (re_solves_per_step), else one solve; brillouin_scattering scans: one more solve per extra position and the drive-field reads
-    (definition_common.brillouin_drive_time_items); triangle meshes: _triangle_time_estimate."""
+    an input can change (re_solves_per_step), else one solve; the re-solves of both on a host back end: GMRES on the
+    first factor (_recycled_iterations_item); brillouin_scattering scans: one more solve per extra position and the
+    drive-field reads (definition_common.brillouin_drive_time_items); triangle meshes: _triangle_time_estimate."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
     unknowns = float(mesh.n_cells)
@@ -1093,7 +1109,17 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
     # the line_block block holds the runtime's block axis (the periodic one, else the cheaper)
     block_axis = fdfd_block_axis(int(mesh.nx), int(mesh.ny), settings_values['bc_x_lo'] == 'periodic',
                                  settings_values['bc_y_lo'] == 'periodic', refuse=False)
-    factorizations = points
+    factorizations, solves, recycled = points, points * rhs, ()
+    # designs and time steps change the operator at one omega: fdfd_2d._solve_linear keeps the first host factor and
+    # solves by GMRES on it
+    linear = (context.solvers or {}).get('linear')
+    if ((per_step or context.study.type == OPTIMIZATION_STUDY)
+            and (linear is None or linear.solver_type.name == 'sparse_direct')
+            and resolved_back_end(context.solvers) in (None, 'auto', 'scipy_splu') + HOST_DIRECT_BACK_ENDS):
+        re_solves = rhs if per_step else (points - 1.0) * rhs
+        most = rhs if per_step else None if limit is None else (limit - 1.0) * rhs
+        recycled = (_recycled_iterations_item(context, unknowns, nnz, re_solves, most, per_step),)
+        factorizations, solves, per_step = 1.0, rhs, False
     if (context.study.type == OPTIMIZATION_STUDY and resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
             and fdfd_general_lu(settings_values, context, polarization) and has_adjoint_objective(context)):
         # fdfd_2d._transposed_solve: cuDSS has no LU^T solve, so each evaluation's adjoint refactorises the transpose
@@ -1104,14 +1130,15 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
     scan_solves = 0.0 if context.time_dependent else float(brillouin_scan_solves(context.spec, context.name))
     # sweep_method 'reduced': how many wavelengths the basis serves is known only at run time
     reduced = (context.study.type == FREQUENCY_DOMAIN_STUDY and context.study.values.get('sweep_method') == 'reduced')
-    return te.combine((te.TimeEstimate((assembly,), not_estimated=(
+    return te.combine((te.TimeEstimate((assembly, *recycled), not_estimated=(
                            ('reduced wavelength sweep: priced as one factorisation per wavelength (an upper bound); '
                             'the reduced tries, O(cells x basis^2) each, are not priced',) if reduced else ())),
                        brillouin_drive_time_items(context, unknowns, nnz, window_cell_count(mesh),
                                                   1 if polarization == 'ez' else 2),
                        context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=16,
-                                           solves=points * rhs + scan_solves, solves_kind=kind,
-                                           factorizations=factorizations, factorizations_kind=kind,
+                                           solves=solves + scan_solves, solves_kind=kind,
+                                           factorizations=factorizations,
+                                           factorizations_kind='guess' if recycled else kind,
                                            per_step=per_step, device_values=points > 1.0,   # cuDSS: device refreshes
                                            block_size=int(mesh.nx) if block_axis == 0 else int(mesh.ny))))
 

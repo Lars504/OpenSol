@@ -9,8 +9,9 @@ from ...model.schema import OPTIMIZATION_STUDY, SelfTestCase
 from ...model.selftest_helpers import vertical_line
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
+from .selftests_adjoint import _ADJOINT_CELL, _ADJOINT_SLAB_Y
 from .selftests_fdfd import cpu_specs
-from .selftests_mode_ports import _SILICA_EPS_R, _SILICON_EPS_R, _SLAB_CELL, _SLAB_SIZE, _SLAB_Y_RANGE
+from .selftests_mode_ports import _SILICA_EPS_R, _SILICON_EPS_R, _SLAB_CELL, _SLAB_SIZE
 
 _PHYSICS_NAME = 'em'
 
@@ -26,17 +27,18 @@ _ETA_CONFIGURATIONS = ((55e-9, 6.0, 0.45), (0.0, 12.0, 0.6), (40e-9, 2.0, 0.3))
 _ETA_STEP = 1e-6
 _ETA_TOLERANCE = 1e-6
 
-# em_fdfd_topology_gap: the 4 x 2 um all-CPML box, 20 nm mesh and 0.28 um silicon slab of em_fdfd_mode_port_slab, cut
-# by a 0.8 um silica gap (x 1.6..2.4 um) that is the design region over y 0.7..1.3 um (40 x 30 cells). Mode source
-# (mode 1, +x, 1 W/m) at x = 1.01 um, objective = mode_power_positive of mode 1 at x = 3.01 um (both full height).
+# em_fdfd_topology_gap: the 4 x 2 um all-CPML box, 40 nm mesh and 0.28 um silicon slab of em_fdfd_adjoint_gradient
+# (10,400 unknowns), cut by a 0.8 um silica gap (x 1.6..2.4 um) that is the design region over y 0.72..1.32 um (20 x 15
+# cells). Mode source (mode 1, +x, 1 W/m) at x = 1.02 um, objective = mode_power_positive of mode 1 at x = 3.02 um
+# (both full height, at cell centres).
 _GAP_X = (1.6e-6, 2.4e-6)          # m
-_DESIGN_Y = (0.7e-6, 1.3e-6)       # m
-_SOURCE_X = 1.01e-6                # m
-_OUTPUT_X = 3.01e-6                # m
+_DESIGN_Y = (0.72e-6, 1.32e-6)     # m
+_SOURCE_X = 1.02e-6                # m
+_OUTPUT_X = 3.02e-6                # m
 _WAVELENGTH = 1.55e-6              # m
-_FILTER_RADIUS = 60e-9             # m, 3 cells
-# a 15-iteration run recorded J / J0 = 1.50 at iteration 4, 1.88 at 6 and 2.38 at 8 (5.1 at 15, after the design
-# snapped to the upper bound at iteration 10, which the check never needed)
+_FILTER_RADIUS = 100e-9            # m, 2.5 cells
+# on 20 nm cells J / J0 = 1.50 at iteration 4, 1.88 at 6 and 2.38 at 8; the first L-BFGS-B step has unit length over all
+# densities, so fewer design cells rise faster
 _MAX_ITERATIONS = 8
 _REQUIRED_GAIN = 1.5               # J_final / J_initial at least
 _DESIGN_FEATURE = 'design'
@@ -192,7 +194,7 @@ def _check_robust_gap(results_by_name):
 def _gap_spec():
     """Slab cut by the design gap: mode source, transmission objective, design region (initial density 0)."""
     size_x, size_y = _SLAB_SIZE
-    y_lo, y_hi = _SLAB_Y_RANGE
+    y_lo, y_hi = _ADJOINT_SLAB_Y
     gap_lo, gap_hi = _GAP_X
     design_lo, design_hi = _DESIGN_Y
     return ModelSpec(
@@ -214,7 +216,7 @@ def _gap_spec():
             FeatureSpec(_DESIGN_FEATURE, 'design_region', ['gap'],
                         {'eps_min': _SILICA_EPS_R, 'eps_max': _SILICON_EPS_R, 'initial_density': 0.0,
                          'filter_radius': _FILTER_RADIUS, 'projection_beta': 0.0, 'projection_eta': 0.5})])],
-        mesh=MeshSpec(mode='uniform', dx=_SLAB_CELL),
+        mesh=MeshSpec(mode='uniform', dx=_ADJOINT_CELL),
         study=StudySpec(type=OPTIMIZATION_STUDY, settings={'max_iterations': _MAX_ITERATIONS, 'tolerance': 1e-6,
                                                            'live_update_hz': 0.0}))
 
@@ -285,13 +287,13 @@ OPTIMIZATION_SELFTEST_CASES = (
     SelfTestCase(
         name='em_fdfd_topology_gap',
         label='EM FDFD topology optimisation of a waveguide gap',
-        description='The 0.28 um silicon slab of em_fdfd_mode_port_slab (4 x 2 um all-CPML box, 20 nm mesh, '
+        description='The 0.28 um silicon slab of em_fdfd_adjoint_gradient (4 x 2 um all-CPML box, 40 nm mesh, '
                     'em_fdfd_ez at 1.55 um, cpu backend) is cut by a 0.8 um silica gap, which is a design region over '
-                    'y 0.7..1.3 um (40 x 30 cells, initial density 0, filter radius 60 nm, no projection). A mode '
+                    'y 0.72..1.32 um (20 x 15 cells, initial density 0, filter radius 100 nm, no projection). A mode '
                     'source launches mode 1 (1 W/m) toward the gap; the objective is the mode 1 power beyond it '
                     f'(mode_power_positive). An optimization study of at most {_MAX_ITERATIONS} L-BFGS-B iterations '
-                    'must raise J by at least the factor 1.5: the diffracting gap passes ~0.1 of the power, a bridged '
-                    'gap almost all (a 15-iteration gpu run reached 1.5 at iteration 4 and 2.38 at 8). '
+                    'must raise J by at least the factor 1.5: the diffracting gap passes ~0.2 of the power, a bridged '
+                    'gap almost all (on 20 nm cells 1.5 is reached at iteration 4 and 2.38 at 8). '
                     'measured = J_final / J_initial of the design_region history, expected 1.5, error = the '
                     'shortfall below 1.5, tolerance 0. It pins the study loop (density writes, re-solves, adjoint '
                     'gradient through filter and projection, L-BFGS-B bounds), the history result and the '

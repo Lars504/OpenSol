@@ -1,6 +1,6 @@
 {
   "title": "Pin photodiode lit by a cw FDTD wave: window-averaged generation and responsivity (analytic)",
-  "description": "A time-stepped (FDTD) light wave lights a reverse-biased silicon p-i-n diode; generation, photocurrent and responsivity checked against Beer-Lambert.\n\n### Model\n- The time-domain twin of `semiconductor/pin_photodiode_fdfd`: the same lateral p+ / i / n+ silicon diode, 4 x 0.2 um, 10 nm cells, contacts on the outer 0.1 um.\n- V_reverse = 3 V fully depletes the 2 um absorber, which has an artificial band-to-band loss `sigma_e` = c eps0 n alpha_nom.\n- Lit by a continuous-wave (cw) 1.55 um plane wave (`em_fdtd_ez` `mode_source`, P_in after the ramp 1 - exp(-t / (3 T)), y periodic, absorbing layers (CPML) along x) in a `time_dependent` study.\n- `em_semiconductor_generation` (`photon_wavelength` = lambda0, required for a time-stepped source) hands the absorbed power averaged over a window to `drift_diffusion`, which re-solves (quasi-static) every 6720 EM steps.\n- The EM time step is set (`courant_factor`) to exactly T / 224, so a window is exactly 30 optical periods and its mean of sigma E^2 has no cw ripple.\n- Three windows (90 periods, 0.47 ps): the first is the turn-on, the solve at the end uses the steady later window(s) (ramp and transit residue < 1e-4).\n\n### Analytic\nAs the frequency-domain model, with the attenuation a of the wave on the time-stepped grid (numerical dispersion in space and time and the time-averaged conductivity term sigma cos(omega dt / 2) / Omega):\n- A = (1 - R) (1 - exp(-a d))\n- every pair is collected, so I_photo = q lambda / (h c) A P_in and the responsivity is 1.25 A/W times A\n- the cw flux spectra (`power_per_cw` over the whole run) carry the ramp and arrival delay, a factor ((t_end - tau - t_d) / (t_end - tau))^2.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `P_front`, `P_trans` | flux monitors in front of and behind the absorber | ~2e-3 |\n| `G_total` | integral of the coupled generation slot = photons per J times the window-mean absorbed power | ~2e-3 |\n| `I_photo`, `responsivity` | from the cathode table | ~2e-3 |\n| `I_anode` | -I_photo | ~2e-3 |\n\nTolerances 3e-3.\n\n### Line profile tab\nAt the last sweep value, 1 per um: `G_profile` (`semiconductor.generation`) along the diode, the Beer-Lambert decay over the absorber (tolerance 1e-2: the standing-wave ripple of the back-face reflection).\n\n### Field tab\n`em.ez`, `semiconductor.generation`, V, N, P.\n\n### Sweep tab\n`responsivity` versus `alpha_nom` (0.5..2 per um) with its dashed curve.",
+  "description": "A time-stepped (FDTD) light wave lights a reverse-biased silicon p-i-n diode; generation, photocurrent and responsivity checked against Beer-Lambert.\n\n### Model\n- The time-domain twin of `semiconductor/pin_photodiode_fdfd`: the same lateral p+ / i / n+ silicon diode, 4 x 0.2 um, 20 nm cells (22 per wavelength in silicon), contacts on the outer 0.1 um.\n- V_reverse = 3 V fully depletes the 2 um absorber, which has an artificial band-to-band loss `sigma_e` = c eps0 n alpha_nom.\n- Lit by a continuous-wave (cw) 1.55 um plane wave (`em_fdtd_ez` `mode_source`, P_in after the ramp 1 - exp(-t / (3 T)), y periodic, absorbing layers (CPML) along x) in a `time_dependent` study.\n- `em_semiconductor_generation` (`photon_wavelength` = lambda0, required for a time-stepped source) hands the absorbed power averaged over a window to `drift_diffusion`, which re-solves (quasi-static) every 3360 EM steps.\n- The EM time step is set (`courant_factor`) to exactly T / 112, so a window is exactly 30 optical periods and its mean of sigma E^2 has no cw ripple.\n- Three windows (90 periods, 0.47 ps): the first is the turn-on, the solve at the end uses the steady later window(s) (ramp and transit residue < 1e-4).\n\n### Analytic\nAs the frequency-domain model, with the attenuation a of the wave on the time-stepped grid (numerical dispersion in space and time and the time-averaged conductivity term sigma cos(omega dt / 2) / Omega):\n- A = (1 - R) (1 - exp(-a d))\n- every pair is collected, so I_photo = q lambda / (h c) A P_in and the responsivity is 1.25 A/W times A\n- the cw flux spectra (`power_per_cw` over the whole run) carry the ramp and the arrival delay t_d (at the grid's group velocity c / `n_group`), a factor ((t_end - tau - t_d) / (t_end - tau))^2.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `P_front`, `P_trans` | flux monitors in front of and behind the absorber | ~2e-3 |\n| `G_total` | integral of the coupled generation slot = photons per J times the window-mean absorbed power | ~2e-3 |\n| `I_photo`, `responsivity` | from the cathode table | ~2e-3 |\n| `I_anode` | -I_photo | ~2e-3 |\n\nTolerances 3e-3.\n\n### Line profile tab\nAt the last sweep value, 1 per um: `G_profile` (`semiconductor.generation`) along the diode, the Beer-Lambert decay over the absorber (tolerance 1e-2: the standing-wave ripple of the back-face reflection).\n\n### Field tab\n`em.ez`, `semiconductor.generation`, V, N, P.\n\n### Sweep tab\n`responsivity` versus `alpha_nom` (0.5..2 per um) with its dashed curve.",
   "version": 1,
   "parameters": [
     {"name": "V_reverse", "expression": 3.0, "description": "reverse bias of the cathode [V] (anode at 0 V)"},
@@ -13,19 +13,19 @@
     {"name": "h_planck", "expression": 6.62607015e-34, "description": "Planck constant [J s]"},
     {"name": "Lx", "expression": "4*um", "description": "diode length along x [m]"},
     {"name": "Ly", "expression": "0.2*um", "description": "period along y [m] (periodic EM faces, insulating semiconductor faces)"},
-    {"name": "dx_cell", "expression": "10*nm", "description": "uniform cell size [m]"},
+    {"name": "dx_cell", "expression": "20*nm", "description": "uniform cell size [m]"},
     {"name": "x_a0", "expression": "1*um", "description": "x of the absorber front face [m] (a cell face)"},
     {"name": "x_a1", "expression": "3*um", "description": "x of the absorber back face [m]"},
     {"name": "d_abs", "expression": "x_a1 - x_a0", "description": "absorber length [m]"},
-    {"name": "x_src", "expression": "0.505*um", "description": "x of the mode source line [m] (cell 50 centre, p+ region), launching toward +x"},
-    {"name": "x_flux_up", "expression": "0.805*um", "description": "x of the flux monitor in front of the absorber [m] (cell 80 centre)"},
-    {"name": "x_flux_down", "expression": "3.505*um", "description": "x of the flux monitor behind the absorber [m] (cell 350 centre)"},
-    {"name": "steps_half_period", "expression": 112, "description": "EM time steps per half optical period (sets the time step)"},
-    {"name": "courant_em", "expression": "lambda0*sqrt(2)/(2*steps_half_period*dx_cell)", "description": "Courant factor giving dt = T / 224 (0.979 of the 2D stability limit)"},
-    {"name": "dt_em", "expression": "lambda0/(2*steps_half_period*c_const)", "description": "EM time step [s] (23.1 as)"},
-    {"name": "window_steps", "expression": 6720, "description": "EM steps per drift-diffusion solve = 60 half periods (the semiconductor physics' every setting)"},
+    {"name": "x_src", "expression": "0.51*um", "description": "x of the mode source line [m] (cell 25 centre, p+ region), launching toward +x"},
+    {"name": "x_flux_up", "expression": "0.81*um", "description": "x of the flux monitor in front of the absorber [m] (cell 40 centre)"},
+    {"name": "x_flux_down", "expression": "3.51*um", "description": "x of the flux monitor behind the absorber [m] (cell 175 centre)"},
+    {"name": "steps_half_period", "expression": 56, "description": "EM time steps per half optical period (sets the time step)"},
+    {"name": "courant_em", "expression": "lambda0*sqrt(2)/(2*steps_half_period*dx_cell)", "description": "Courant factor giving dt = T / 112 (0.979 of the 2D stability limit)"},
+    {"name": "dt_em", "expression": "lambda0/(2*steps_half_period*c_const)", "description": "EM time step [s] (46.2 as)"},
+    {"name": "window_steps", "expression": 3360, "description": "EM steps per drift-diffusion solve = 60 half periods (the semiconductor physics' every setting)"},
     {"name": "n_windows", "expression": 3, "description": "number of drift-diffusion windows in the run"},
-    {"name": "t_end", "expression": "n_windows*window_steps*dt_em", "description": "study duration [s] (20160 EM steps, 0.47 ps)"},
+    {"name": "t_end", "expression": "n_windows*window_steps*dt_em", "description": "study duration [s] (10080 EM steps, 0.47 ps)"},
     {"name": "sigma_abs", "expression": "c_const*eps0_const*n_si*alpha_nom", "description": "electrical conductivity of the absorber at the optical frequency [S/m] (9.2e3 at 1 per um)"},
     {"name": "Omega_d", "expression": "2/dt_em*sin(omega0*dt_em/2)", "description": "discrete-time frequency (2 / dt) sin(omega dt / 2) of the time-stepping update [rad/s]"},
     {"name": "k_time", "expression": "Omega_d/c_const", "description": "vacuum wavenumber seen by the time-discrete update [1/m]"},
@@ -44,8 +44,9 @@
     {"name": "I_ref", "expression": "q_e*photons_per_J*P_abs_ref", "description": "analytic photocurrent per metre of depth [A/m] (full collection)"},
     {"name": "resp_ref", "expression": "I_ref/P_in", "description": "analytic responsivity [A/W]"},
     {"name": "tau_ramp", "expression": "3*lambda0/c_const", "description": "time constant 3 T of the cw ramp [s]"},
-    {"name": "dft_up", "expression": "((t_end - tau_ramp - n_si*(x_flux_up - x_src)/c_const)/(t_end - tau_ramp))**2", "description": "whole-run Fourier-transform factor of the delayed wave at the upstream monitor"},
-    {"name": "dft_down", "expression": "((t_end - tau_ramp - n_si*(x_flux_down - x_src)/c_const)/(t_end - tau_ramp))**2", "description": "whole-run Fourier-transform factor of the delayed wave at the downstream monitor"}
+    {"name": "n_group", "expression": "n_si*cos(omega0*dt_em/2)/sqrt(1 - ksi0**2)", "description": "group index of the discrete wave (grid dispersion; n_si on a fine grid)"},
+    {"name": "dft_up", "expression": "((t_end - tau_ramp - n_group*(x_flux_up - x_src)/c_const)/(t_end - tau_ramp))**2", "description": "whole-run Fourier-transform factor of the delayed wave at the upstream monitor"},
+    {"name": "dft_down", "expression": "((t_end - tau_ramp - n_group*(x_flux_down - x_src)/c_const)/(t_end - tau_ramp))**2", "description": "whole-run Fourier-transform factor of the delayed wave at the downstream monitor"}
   ],
   "domain": {"size_x": "Lx", "size_y": "Ly"},
   "geometry": [
@@ -94,7 +95,7 @@
         {"name": "cathode", "type": "ohmic_contact", "selection": ["cathode_pad"], "params": {"voltage": "V_reverse"},
          "enabled": true}
       ],
-      "every": 6720
+      "every": 3360
     }
   ],
   "couplings": [

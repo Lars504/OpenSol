@@ -12,6 +12,12 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   (a change to steps, state, sources, radiation or T0 handling goes there, for both). Rules all three follow (time
   settings, radiation check / linearisation / warning, anchor texts) are module functions and constants of
   `solver.py`. Apply callbacks branch on `ctx.domain.grid_kind`.
+- Moving mesh (moving_mesh_deformation): the FEM solvers re-assemble on the deformed view; transient heat has no
+  mesh-velocity term, so `FEMHeatMixin._before_mesh_motion` refuses a displacement change after the first step.
+  FEM phase change on a mesh moved before the first step takes its lumped masses on the deformed view
+  (`row_sum_masses` integrates on `system.geometry`); heat_fluid refuses any mesh motion (`FEMConvectionMixin.
+  _before_mesh_motion`: its edge convection reads the reference points and has no mesh velocity), and it is no
+  moving_mesh_deformation target.
 - Heat balance (`HeatPhysics.conservation_records`, summary.json conservation heat_balance; tensor meshes only):
   `DiffusionSystem.balance_terms` sums the free rows of the last solve by its terms (source, boundary / held inflow,
   losses, stored rate) from the assembly; it assumes the assembled rows sum to the losses + capacity + face
@@ -23,15 +29,69 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
 - Values of t (temperature, heat_flux, heat_source Q, point_heat_source P) are taken at the step start t_n while the
   implicit step solves for t_n + dt: a first-order lag, the convention of every value of t. With every > 1 in a
   multiphysics run heat steps at its window end (coupling sub file "Trailing solvers"), so T is at the runner time.
+- 3D tensor object surfaces: temperature holds `perimeter_mask` cells; heat_flux, convection (`add_perimeter_loss`,
+  an `add_cell_loss` on the weighted cells, not `add_volumetric_loss`) and radiation read the `BoxValues` of
+  `perimeter_flux_weights` on its box. A k = 0 neighbour is no wall: the surface is the object union's voxel faces
+  wherever the neighbour is outside the selected objects (self-test heat_object_surfaces_3d).
 - Radiation: Newton linearisation where T > 0, the secant slope c Ta^3 elsewhere; T <= 0 (or NaN) on a radiating
   cell / boundary raises (`check_radiating_temperature`) at every transient step and at steady convergence. The
   converged steady loop leaves the operator clean (no re-linearisation), so heat_balance runs with radiation.
+- Surface-to-surface radiation (`surface_radiation.py`; one enclosure per solver, built at finalize from every feature):
+  patches are host faces (tensor: owner = the solid window cell, `tensor_patches`; FEM: interface edges / faces as a
+  Robin condition, `mesh_patches`, which needs a non-conducting medium since entity conditions act on both conducting
+  sides). `Enclosure` reduces the radiosity to q = K sigma T^4 - b (dense, `MAX_PATCHES`); only K_ii 4 sigma T^3 goes
+  in the operator (the exchange is lagged), so a steady solve iterates in the radiation loop (Anderson on the patch
+  T, `SurfaceRadiation.linearise`) and a transient step linearises once at its start. A closed enclosure exchanges
+  only: it anchors nothing (`definition._has_anchor`). Mirror planes are refused (no image patches).
+- Phase change (`HeatPhysics._solve_phase_change`, tensor meshes, transient only): Newton on the enthalpy with the
+  temperature recovered per cell (`invert_phase_enthalpy`), not the plain apparent-capacity chord (which cycles across
+  the interval at large steps). The full Newton step cycles too once a step diffuses over several cells (cell Fourier
+  number > 1): each step is halved until |F| decreases, F from `_linear_residual` (an A_solve product, so a solver
+  whose linear solver adds rows beside A_solve overrides it: heat_fluid's convection). Each iteration refreshes C/dt (latent part in `_capacity_over_dt` via
+  `_phase_capacity`, a refactorisation with a direct solver), sets the phase cells' previous unknown to the iterate
+  (`build_rhs` reads C/dt x the unknown) and puts -rho V (H_k - H_n) / dt in extra_rhs (`_phase_drive`, removed at the
+  next step's start), so heat_balance books the latent storage of the phase cells under losses. On small windows its
+  many small device calls and host reads outweigh the solves: the run-time item `PHASE_NEWTON_ITEM` counts them
+  (`_PHASE_*_CALLS` / `_READS` in definition.py), change them with the loop.
+- Phase change on element meshes (`FEMHeatPhysics._solve_phase_change`, shared by triangles planar / axisymmetric and
+  tetrahedra; linear elements only, refused at validation and at add_phase_change): the enthalpy is per NODE, E_i =
+  C_i T + L_i alpha(T) with C_i / L_i the row sums of rho cp / rho L over the node's phase elements
+  (`row_sum_masses`), lumped on the diagonal (`assemble(lumped=, nodal_capacity=)`), consistent mass elsewhere. P2 row
+  sums are not positive, so never lump them. A node shared by two phase_change features needs equal T_pc / dT (one
+  alpha per node). Every Newton iteration re-assembles and refactorises (diagonal value scatter on a fixed pattern);
+  the step halving reads `system.reduced_residual` plus the alpha nonlinearity. T comes back per node from
+  `invert_phase_enthalpy` with cp = C_i, latent = L_i. `phase_indicator` is per element (mean of its nodal alpha).
+- Surface-to-surface on triangles / tetrahedra: validation (`_s2s_medium_issues`) judges the material preview (3D:
+  `_S2S_PREVIEW_CELLS_3D` z-layers) for a conducting medium / non-conducting owner; mesh_patches still raises at run
+  start (parts thinner than a preview pixel escape the check).
+- heat_fluid (`definition_fluid.py`, `solver_fluid.HeatFluidPhysics`): heat's features (noise and design excluded),
+  validators and renderer on a HeatPhysics subclass; its settings reach the shared feature validators through
+  `definition.settings_params` (resolving with heat's `_SETTINGS` would fail on 'stabilization'). The convection rows
+  are not in the DiffusionSystem: its linear solver (`ConvectionDirectSolver`) adds them to A_solve and corrects the
+  rhs, factorising lazily at the first solve because the system binds the free mask / held values of an assembly only
+  after factorize. So it is host SuperLU only (nonsymmetric: no PCG, cuDSS / MUMPS / PARDISO ask for symmetric
+  factors), every velocity change is a full re-assembly, and `balance_terms` (symmetric rows) would mis-book it:
+  heat_balance is skipped. Advective form, as fluid_heat_convection: exact for uniform T, energy only to div u.
+- heat_fluid on triangles / tetrahedra (`solver_fluid_fem.py`: FEMConvectionMixin over FEMHeatPhysics[3D], P1 only):
+  edge-based exponential fitting (or upwind) per element edge, added through the system's `extra_operator` hook as a
+  host CSR re-built at every assembly (velocity or rho / cp change -> `operator_dirty`). Rows sum to 0, so it anchors
+  nothing; nodally exact for uniform u, constant k, no source and insulated faces parallel to u, on any mesh
+  (axisymmetric: centroid-r weights, exact for P1, so axial flow is exact too). Nonsymmetric: symmetric_known /
+  positive_definite False and host SuperLU ('scipy_splu') only. A flowing element with k = 0 along an edge raises.
+  Phase change runs there unchanged (heat_fluid FEM is always P1, so `_validate_phase_change`'s linear-element rule
+  checks only types with a discretization setting): its lumped capacity and the convection are separate assembly
+  terms, and `reduced_residual` (the step halving) reads the reduced operator including `extra_operator`.
+- The 'velocity' slot value (tensor and FEM) is ONE float32 array (n_axes + 1, *cells): the components, then the
+  flowing row (> 0.5 = fluid); one array so relaxed / Anderson stationary loops can mix it (`velocity_slot_parts`).
+  `velocity_axes` (2 / 3) is what fluid_heat_fluid_velocity checks against the flow.
 - Direct back ends of the 'linear' role (`CG_DIFFUSION_LINEAR_ROLE`, shared with potential and magnetic): cuDSS pays
   for long fixed-dt transients above ~1e5 dofs and coupled k(T) re-factors; a small 2D steady solve pays the cuDSS plan
   (and nvmath's first-use start) where host SuperLU takes ms (back_end 'scipy_splu' keeps it on the host).
 - Solve method (`definition._with_heat_method` over `fem.diffusion.diffusion_solve_method`; thermal_noise:
   `_noise_method`): the repeat step mirrors `HeatPhysics.step` (transient steps on a kept factor, k(T) re-assembly,
-  the steady radiation loop on `refresh_diagonal`, a coupled source on the same matrix). The noise steps name the
+  the steady radiation loop on `refresh_diagonal`, a coupled source on the same matrix). Phase change counts as
+  `refactorizes` (its enthalpy Newton refreshes the capacity every round); time-dependent sources are evaluated at the
+  step start t_n (b^n in the equation); the steady radiation title says Anderson when S2S runs. The noise steps name the
   heat window operator's run-time items through `_noise_operator_label`, so a new noise operator key (particle_noise:
   its selection's box) has no label the memory side can form: those items stay outside the steps.
 - Unbounded quasi-static heat = outer grading (`MeshSpec.outer_dx` / `outer_ratio`: a held far face ~1e3 x the
@@ -74,4 +134,6 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   parabola only on uniform widths (graded cases keep Q = 0, or polar Q = q0 / r_c^2), a cell-centred cosine is an
   eigenvector of the insulated operator. Constant-valued faces cannot impose a sloped boundary, so k_xy tests write a
   linear T into `system.unknown2d` after the solve, or check that a uniform box stays uniform.
+- The phase-change front on triangles is covered by `examples/heat/stefan_melting_front_triangles`, not a self-test
+  (heat_phase_change_fem_stefan runs tetrahedra, heat_phase_change_fem_box both meshes).
 - Not covered by self-tests: illumination weightings, particle_noise, values of t on triangles.

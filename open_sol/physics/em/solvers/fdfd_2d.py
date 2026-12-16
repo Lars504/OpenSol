@@ -810,8 +810,11 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         system = self._refresh_system(check_driven_size=True)
         self._solve_port_modes()
         # the factor first, then the rhs: the rhs (16 B per cell) and its sources' temporaries never share the device
-        # with the factorisation peak (the sources read the system and other channels' fields, never the factor)
-        self._prepare_driven_factor()
+        # with the factorisation peak (the sources read the system and other channels' fields, never the factor).
+        # A reduced sweep factorises lazily instead (_solve_linear, beside its rhs): only where the basis misses, so
+        # the wavelengths it solves skip the factorisation (memory_estimates books that rhs with the refactorisation)
+        if self._reduced_sweep is None:
+            self._prepare_driven_factor()
 
         rhs = xp.zeros(self._field_re.shape, dtype=xp.complex128)
         for source in self.sources:

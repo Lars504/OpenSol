@@ -10,9 +10,11 @@ import numpy as np
 
 from ...solvers.host_direct import factor_label
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS
 
 CONDUCTORS = ('stranded', 'solid')   # coil kinds of magnetic_fields_ac
 DRIVES = ('current', 'voltage')       # solid-conductor drives (stranded coils are always current-driven)
+CIRCUIT_DRIVE = 'circuit'             # coil drive of an external circuit (triangle meshes: MagneticACFEMPhysics)
 # Per-coil results (table columns after 'feature', scalars <coil>_<key>) of magnetic_fields_ac.
 COIL_RESULT_KEYS = ('current_re', 'current_im', 'voltage_re', 'voltage_im', 'resistance', 'inductance', 'power')
 _SMALLER_TRIANGLE_MODEL = 'coarsen the mesh away from the conductors, use linear elements or shrink the domain'
@@ -71,14 +73,18 @@ def coil_result_values(current, voltage, omega, conductor, drive) -> dict:
             'power': 0.5 * (voltage * np.conj(current)).real, 'conductor': conductor, 'drive': drive}
 
 
-def coil_drive(name, conductor, drive, current, voltage, phase, turns, fill_factor) -> tuple:
-    """(drive, complex value) of an AC coil after the shared checks (ValueError): a stranded coil is current-driven;
-    value = current (or a solid conductor's voltage) x e^(j phase deg)."""
-    if conductor not in CONDUCTORS or drive not in DRIVES:
-        raise ValueError(f"coil '{name}': conductor must be one of {CONDUCTORS} and drive one of {DRIVES}, got "
+def coil_drive(name, conductor, drive, current, voltage, phase, turns, fill_factor, allow_circuit=False) -> tuple:
+    """(drive, complex value) of an AC coil after the shared checks (ValueError): a stranded coil is current-driven
+    unless an external circuit drives it; value = current (or a solid conductor's voltage) x e^(j phase deg), 0 for
+    drive CIRCUIT_DRIVE (the circuit solves the current; only MagneticACFEMPhysics passes allow_circuit)."""
+    drives = DRIVES + ((CIRCUIT_DRIVE,) if allow_circuit else ())
+    if conductor not in CONDUCTORS or drive not in drives:
+        raise ValueError(f"coil '{name}': conductor must be one of {CONDUCTORS} and drive one of {drives}, got "
                          f'{conductor!r}, {drive!r}')
     if int(turns) < 1 or not 0.0 < float(fill_factor) <= 1.0:
         raise ValueError(f"coil '{name}': need turns >= 1 and 0 < fill_factor <= 1, got {turns}, {fill_factor}")
+    if drive == CIRCUIT_DRIVE:
+        return drive, 0j
     drive = 'current' if conductor == 'stranded' else drive
     rotation = complex(np.exp(1j * math.radians(float(phase))))
     return drive, (float(current) if drive == 'current' else float(voltage)) * rotation
@@ -110,34 +116,59 @@ def triangle_size_issue(n_unknowns, order, back_end='scipy_splu'):
 class RecycledFactor:
     """The factorisation of a bordered host system through a 'linear' sparse_direct runtime and its reuse: direct
     solves while the operator revision matches, after a change GMRES preconditioned by the old factor (recyclable
-    SuperLU factors of the same size), else refactorised (a cuDSS factor on its plan)."""
+    SuperLU factors of the same size), else refactorised (a cuDSS factor on its plan). An operator that stays (BDF2 at
+    fixed dt) is refactorised once its solves took RECYCLE_MAX_ITERATIONS in all. real: a real symmetric system
+    (factorize_host(real=True)): every change refactorises (the recycled GMRES works in complex128), solutions are
+    float64 for a real rhs. symmetric False: a general (LU) factor, e.g. an operator with a motion term (the owner may
+    switch it between builds; the next factorisation follows)."""
 
-    def __init__(self, host_solver):
+    def __init__(self, host_solver, real=False, symmetric=True):
         self.host_solver = host_solver
+        self.real = bool(real)
+        self.symmetric = bool(symmetric)
         self.factorization = None
         self.revision = None          # operator revision the factorisation belongs to
         self.last_solution = None     # GMRES start of the next recycled solve
+        self.recycled_revision = None   # operator revision of the latest recycled solves
+        self.recycled_iterations = 0    # GMRES iterations they took in all
         self.factor_bytes = None      # host L + U of the last factorisation (0: a device factor)
 
     def solve(self, matrix, rhs, revision) -> np.ndarray:
-        """Host complex solution of matrix x = rhs (matrix: the operator of `revision`)."""
+        """Host solution of matrix x = rhs (matrix: the operator of `revision`; complex unless real with a real rhs)."""
         factorization = self.factorization
         solution = None
         if factorization is not None and self.revision == revision:
             solution = factorization.solve_host(rhs)
-        elif (factorization is not None and getattr(factorization, 'recyclable', False)
+        elif (not self.real and factorization is not None and getattr(factorization, 'recyclable', False)
               and factorization.n_unknowns == rhs.size):
-            start = (self.last_solution if self.last_solution is not None and self.last_solution.size == rhs.size
-                     else None)
-            solution, _iterations = self.host_solver.solve_recycled_host(factorization, matrix, rhs, start)
+            if self.recycled_revision != revision:
+                self.recycled_revision, self.recycled_iterations = revision, 0
+            if self.recycled_iterations < RECYCLE_MAX_ITERATIONS:
+                start = (self.last_solution if self.last_solution is not None and self.last_solution.size == rhs.size
+                         else None)
+                solution, iterations = self.host_solver.solve_recycled_host(factorization, matrix, rhs, start)
+                self.recycled_iterations += iterations
         if solution is None:
-            # a cuDSS factor (has release) is refreshed on its plan (previous=); the system is complex symmetric: LDL^T
-            device_factor = factorization if getattr(factorization, 'release', None) is not None else None
-            self.factorization = self.host_solver.factorize_host(matrix, symmetric=True, previous=device_factor)
-            if device_factor is not None and self.factorization is not device_factor:
-                device_factor.release()   # replaced (new options or a SuperLU fallback); release is idempotent
-            self.revision = revision
-            self.factor_bytes = self.factorization.host_bytes or 0
+            self.factorize(matrix, revision)
             solution = self.factorization.solve_host(rhs)
         self.last_solution = solution
         return solution
+
+    def factorize(self, matrix, revision) -> None:
+        """Factorise the operator of `revision`: a cuDSS factor (has release) is refreshed on its plan (previous=); a
+        symmetric system (complex symmetric or real): LDL^T, else LU."""
+        factorization = self.factorization
+        device_factor = factorization if getattr(factorization, 'release', None) is not None else None
+        self.factorization = self.host_solver.factorize_host(matrix, real=self.real, symmetric=self.symmetric,
+                                                             previous=device_factor)
+        if device_factor is not None and self.factorization is not device_factor:
+            device_factor.release()   # replaced (new options or a SuperLU fallback); release is idempotent
+        self.revision = revision
+        self.factor_bytes = self.factorization.host_bytes or 0
+
+    def drop(self) -> None:
+        """Free the factorisation (another one takes over); the next solve factorises anew."""
+        release = getattr(self.factorization, 'release', None)
+        if release is not None:
+            release()
+        self.factorization = self.revision = self.last_solution = self.recycled_revision = None

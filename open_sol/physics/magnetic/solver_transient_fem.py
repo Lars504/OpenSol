@@ -1,0 +1,1841 @@
+"""magnetic_fields_transient on a triangle mesh (MagneticTransientFEMPhysics): curl(H(B)) + sigma dA/dt = J for the
+out-of-plane potential (planar A_z, axisymmetric A_phi with ring weights r per radian and the axis held at 0) by P1
+Lagrange elements on the window, backward Euler or variable-step BDF2 in time (time_scheme; BDF2 starts with one
+backward-Euler step), a Newton loop per step on the tangent dH/dB (one host factor per iteration through the 'linear'
+sparse_direct role, a residual-norm line search on the nonlinear models; a linear model solves once per step and keeps
+its factor while the scheme's c0 / dt holds, a turning rotor's included: moving_band.CondensedBand).
+
+Materials per element: linear H = diag(nu) (B - B_r) (permanent magnets: remanence), the single-valued saturating
+curves (saturation_polarization or a bh_curve table; isotropic, H = nu(|B|) B with the full symmetric 2x2 tangent nu I +
+(nu_d - nu) e e^T and the exact energy int H dB) or Jiles-Atherton hysteresis where ja_ms > 0 (hysteresis_model
+'component': hysteresis.JilesAtherton per in-plane component, diagonal slope; 'vector':
+vector_hysteresis.VectorJilesAtherton, full slope (symmetrised, eigenvalues floored)). A hysteretic element is driven
+by its element-mean B (P1 planar: B is constant there; axisymmetric: the r-weighted mean), H constant over it; beside
+a remanence H = H_JA(B - B_r). The curl is integrated at points: planar one point per element (exact for P1),
+axisymmetric the degree-4 rule (6 points; B varies as A / r).
+
+Sources: stranded coils (current waveform or an external circuit: core.circuit transient ports, committed when the
+step converges), applied tangential H(t) on outer faces, a uniform applied field B0 f(t) held on the window edge (A0 =
+B_x (y - c_y) - B_y (x - c_x), axisymmetric A0 = B_y r / 2; mirror_fields: c on every odd mirror plane, the field must
+fit each plane), solid conductors (J = sigma (-dA/dt + g v), g = 1 planar / 1 / r axisymmetric, v = V / depth; a
+voltage drive or a bordered row holding the net current). Faces: insulation (A = 0, the default), perfect magnetic
+conductor (natural), symmetry (natural; a model mirror plane). Model mirror planes (MirrorTotals): totals x 2 per plane,
+a coil reaching one in series with its image, a solid conductor in parallel (an odd plane refuses it). Eddy currents J
+= -sigma dA/dt elsewhere (conductors joined at infinity: no electric potential).
+
+Rotating machines: one moving band (moving_band.MovingBand, planar without mirror planes), an air annulus left out of
+the FEM and coupled analytically between the rotor and the stator; torque from the band solution. Energy bookkeeping
+per accepted step (_finish_step): input = stored magnetic + rotor work + hysteresis + eddy + algorithmic dissipation,
+exact for either scheme (the BDF2 remainder and the work of the time-dependent held potential included). Harmonic
+analysis (transient_harmonics.HarmonicRecorder): running Fourier windows of one element field and the scalar series,
+the periodic steady state (steady_state_stop). Core losses (core_loss.TimeDomainCoreLoss): Steinmetz / iGSE / Bertotti
+over windows of the element B(t)."""
+import math
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+
+from ...core.backend import to_host
+from ...core.constants import DTYPE, MU0, TRIANGLE_MESH
+from ...core.damped_iteration import DampingSettings
+from ...core.fv_diffusion import host_copies, write_host_copies
+from ...core.monitors import FieldProbe
+from ...core.solver_base import PhysicsSolver
+from ...fem.assembly import assemble_edge_load, blocks_csr, element_basis_integrals, scatter_local
+from ...fem.diffusion import window_face_edges
+from ...fem.dofs import lagrange_dofs
+from ...fem.elements import element_geometry, lagrange_basis, physical_gradients
+from ...fem.indicators import lagrange_at
+from ...fem.magnetostatics import CurlBlock, curl_operator, curl_tangent_blocks
+from ...fem.quadrature import triangle_rule
+from ...fem.renderer import FEMFieldRenderer
+from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
+from .circuit import RecycledFactor, stranded_resistance
+from .core_loss import CoreLossRegion, CoreLossSet, TimeDomainCoreLoss
+from .hysteresis import JA_PARAMETERS, JilesAtherton
+from .materials import MAGNETIC_TRANSIENT_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY, TRANSIENT_OPERATOR_ARRAYS
+from .mirror_totals import MirrorTotals, element_touched_faces
+from .moving_band import CondensedBand, MovingBand
+from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
+from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
+from .transient_harmonics import HARMONIC_FIELDS, HarmonicRecorder
+from .waveforms import WAVEFORM_KINDS, as_waveform, common_period, waveform_value
+
+TRANSIENT_FIELD_NAMES = ('B_x', 'B_y', 'B_abs', 'H_x', 'H_y', 'J_z', 'q_eddy', 'w_hyst', 'q_core')
+TRANSIENT_PROBE_COMPONENTS = ('B_abs', 'B_x', 'B_y', 'H_x', 'H_y', 'J_z', 'A_z')
+HARMONIC_FIELD_CHOICES = ('B_x', 'B_y', 'H_x', 'H_y', 'J_z', 'A_z')   # signed fields of the harmonic_analysis maps
+WAVEFORMS = WAVEFORM_KINDS   # the drive waveform kinds (solver_transient_fem3d imports this name)
+TIME_SCHEMES = ('backward_euler', 'bdf2')
+HYSTERESIS_MODELS = ('component', 'vector')
+MIN_TANGENT_FRACTION = 1e-6     # dH/dB floor of the Newton tangent / nu0 (a vanishing slope would make K singular)
+RESIDUAL_DECREASE = 1e-4        # sufficient decrease of the residual-norm line search (nonlinear models)
+MIN_STEP = DampingSettings.min_relaxation   # smallest line-search step before the step fails
+FIELD_ROUNDING = 1e-12          # round-off level of the residual norm relative to its terms (line-search slack)
+AXISYMMETRIC_DEGREE = 4         # Dunavant rule of the axisymmetric curl (B ~ A / r; 6 positive weights)
+# back-substitutions one more rotor angle of a linear model costs on the turned operator (recycled GMRES or a new
+# factor); the condensed band costs amplitude_count of them once, so it takes over when the angles have cost as much
+TURNED_ANGLE_SOLVES = 20
+LINEAR, SATURATION_CURVE, HYSTERETIC = -2, -1, -3   # curve index of an element (k >= 0: bh_curve table k)
+_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
+_SIDE_NORMALS = {'x_lo': (-1.0, 0.0), 'x_hi': (1.0, 0.0), 'y_lo': (0.0, -1.0), 'y_hi': (0.0, 1.0)}
+# cumulative energies [J] of the bookkeeping (scalars x the window mirror factor; energy_balance_error from them)
+ENERGY_NAMES = ('hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
+                'numerical_dissipation')
+
+
+def _rest_energies() -> dict:
+    return {name: 0.0 for name in ENERGY_NAMES}
+
+
+def bdf_coefficients(dt, dt_previous, scheme) -> tuple:
+    """(c0, w_n, w_previous) of dA/dt ~ (c0 a_n+1 - w_n a_n - w_previous a_n-1) / dt: backward Euler (1, 1, 0) for
+    'backward_euler' or without a previous step (dt_previous None), else variable-step BDF2 with r = dt / dt_previous:
+    ((1 + 2 r) / (1 + r), 1 + r, -r^2 / (1 + r))."""
+    if scheme not in TIME_SCHEMES:
+        raise ValueError(f'time_scheme must be one of {TIME_SCHEMES}, got {scheme!r}')
+    if scheme == 'backward_euler' or dt_previous is None:
+        return 1.0, 1.0, 0.0
+    ratio = dt / dt_previous
+    return (1.0 + 2.0 * ratio) / (1.0 + ratio), 1.0 + ratio, -ratio * ratio / (1.0 + ratio)
+
+
+def clamped_tangent(slope) -> np.ndarray:
+    """(n, 2, 2) symmetric positive Newton tangent of hysteresis slopes dH/dB: diagonal (n, 2) slopes floored per
+    component, full (n, 2, 2) ones symmetrised with their eigenvalues floored (closed form), the floor
+    MIN_TANGENT_FRACTION / mu0."""
+    floor = MIN_TANGENT_FRACTION / MU0
+    slope = np.asarray(slope, dtype=np.float64)
+    out = np.zeros((slope.shape[0], 2, 2))
+    if slope.ndim == 2:
+        out[:, 0, 0] = np.maximum(slope[:, 0], floor)
+        out[:, 1, 1] = np.maximum(slope[:, 1], floor)
+        return out
+    a, d = slope[:, 0, 0], slope[:, 1, 1]
+    b = 0.5 * (slope[:, 0, 1] + slope[:, 1, 0])
+    mean, half = 0.5 * (a + d), 0.5 * (a - d)
+    radius = np.hypot(half, b)
+    safe = np.where(radius > 0.0, radius, 1.0)
+    cos2, sin2 = np.where(radius > 0.0, half / safe, 1.0), np.where(radius > 0.0, b / safe, 0.0)
+    low, high = np.maximum(mean - radius, floor), np.maximum(mean + radius, floor)
+    mean, radius = 0.5 * (low + high), 0.5 * (high - low)
+    out[:, 0, 0] = mean + radius * cos2
+    out[:, 1, 1] = mean - radius * cos2
+    out[:, 0, 1] = out[:, 1, 0] = radius * sin2
+    return out
+
+
+@dataclass(eq=False)
+class TransientCoil:
+    """Stranded coil: winding elements (host bool), turns, direction (+1: current along +z, axisymmetric +phi),
+    waveform (waveforms.Waveform) x amplitude of the current (drive 'current') or an external circuit (drive 'circuit':
+    circuit_current), its load per ampere (direction turns / S int phi dV per depth, (n_dofs,)), cross-section S
+    [m^2] (the r-z area axisymmetric), R_dc [Ohm]; current / voltage / flux_linkage of the latest step, of the DRAWN
+    winding; mirror_factor 2 per model mirror plane it reaches (its images in series: terminal_* unfold)."""
+    name: str
+    winding: np.ndarray
+    turns: int
+    direction: float
+    waveform: object
+    amplitude: float
+    fill_factor: float
+    drive: str
+    load: np.ndarray = None
+    area: float = math.nan
+    resistance: float = math.nan
+    circuit_current: complex = 0j
+    current: float = 0.0
+    voltage: float = 0.0
+    flux_linkage: float = 0.0
+    mirror_factor: float = 1.0
+
+    def prescribed(self, time) -> float:
+        return waveform_value(self.waveform, self.amplitude, 0.0, 0.0, time)
+
+    @property
+    def terminal_voltage(self) -> float:
+        return self.mirror_factor * self.voltage
+
+    @property
+    def terminal_flux_linkage(self) -> float:
+        return self.mirror_factor * self.flux_linkage
+
+    @property
+    def terminal_resistance(self) -> float:
+        return self.mirror_factor * self.resistance
+
+
+@dataclass(eq=False)
+class FieldBoundary:
+    """Applied tangential H(t) = (H_x, H_y) x waveform on outer edges: its load per unit waveform (n_dofs,)."""
+    name: str
+    edges: np.ndarray
+    load: np.ndarray
+    waveform: object
+
+    def factor(self, time) -> float:
+        return waveform_value(self.waveform, 1.0, 0.0, 0.0, time)
+
+
+@dataclass(eq=False)
+class ExternalField:
+    """Uniform applied flux density (B_x, B_y) [T] x waveform held on the window edge (the faces that are no model
+    mirror plane, axisymmetric not the axis): profile = A0 per unit waveform at its held dofs (set at the build)."""
+    name: str
+    flux: tuple
+    waveform: object
+    dofs: np.ndarray = None
+    profile: np.ndarray = None
+
+    def factor(self, time) -> float:
+        return waveform_value(self.waveform, 1.0, 0.0, 0.0, time)
+
+
+@dataclass(eq=False)
+class SolidConductor:
+    """Solid (massive) conductor with its own electric potential: J = sigma (-dA/dt + g v) on its elements (g = 1
+    planar, 1 / r axisymmetric), v = V / depth uniform over it; drive 'current' (net current I(t) of the unfolded
+    conductor, v an unknown: one bordered row) or 'voltage' (V(t) along the depth, v known). coupling = int sigma g
+    phi_i dV per depth (n_dofs), conductance G = int sigma g^2 dV per depth; current / voltage of the latest step
+    belong to the DRAWN part; current_factor 2 per even mirror plane it reaches (its images in parallel)."""
+    name: str
+    mask: np.ndarray
+    drive: str
+    amplitude: float
+    waveform: object
+    coupling: np.ndarray = None
+    conductance: float = math.nan
+    resistance: float = math.nan   # DC resistance [Ohm] of the unfolded conductor
+    current: float = 0.0
+    voltage: float = 0.0
+    drive_value: float = 0.0   # v [V/m planar, V/rad axisymmetric] of the latest step
+    current_factor: float = 1.0
+
+    def prescribed(self, time) -> float:
+        """The drive of the drawn part at `time`: the unfolded current / current_factor, or the voltage."""
+        value = waveform_value(self.waveform, self.amplitude, 0.0, 0.0, time)
+        return value / self.current_factor if self.drive == 'current' else value
+
+    @property
+    def terminal_current(self) -> float:
+        return self.current_factor * self.current
+
+
+@dataclass(eq=False)
+class BHRecorder:
+    """B-H loop at one window element and component (element means): (H, B) per accepted step."""
+    element: int
+    axis: int
+    H: list = field(default_factory=list)
+    B: list = field(default_factory=list)
+    times: list = field(default_factory=list)
+
+    def loop_energy_density(self) -> float:
+        """sum (H_k + H_k-1) / 2 (B_k - B_k-1) [J/m^3] from the demagnetised start."""
+        H = np.concatenate(([0.0], self.H))
+        B = np.concatenate(([0.0], self.B))
+        return float(np.sum(0.5 * (H[1:] + H[:-1]) * np.diff(B)))
+
+    def clear(self):
+        self.H.clear()
+        self.B.clear()
+        self.times.clear()
+
+
+@dataclass(eq=False)
+class _Evaluation:
+    """Constitutive state at one nodal A: point B / H (w, q, 2), element means (w, 2), the single-valued element
+    energies int w(B) dV per depth (w,) (0 on hysteretic elements), the saturating points' tangents (c, q, 2, 2), the
+    hysteretic elements' tangents (h, 2, 2), the Jiles-Atherton trial state and the internal force int Q^T H dV
+    (n_dofs,)."""
+    flux: np.ndarray
+    field: np.ndarray
+    mean_flux: np.ndarray
+    mean_field: np.ndarray
+    energy: np.ndarray
+    curve_tangent: np.ndarray
+    hysteresis_tangent: np.ndarray
+    trial: object
+    force: np.ndarray
+
+
+class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
+    """Transient A_z / A_phi on a fem.domain.TriangleDomain (P1, window elements; dofs no window element touches, the
+    insulation edges, the axis and the external-field edges held): backward Euler or BDF2 with a Newton loop per step on
+    the nonlinear elements."""
+
+    name = 'magnetic'
+    type_label = 'magnetic_fields_transient'
+    material_schema = dict(MAGNETIC_TRANSIENT_SCHEMA)
+
+    def __init__(self, domain, time_step: float, thickness: float = 1.0, nonlinear_tolerance: float = 1e-8,
+                 nonlinear_max_iterations: int = 30, host_solver=None, axisymmetric=False,
+                 time_scheme='backward_euler', hysteresis_model='component'):
+        if not (math.isfinite(time_step) and time_step > 0.0):
+            raise ValueError(f'{self.type_label} needs a finite time_step > 0 s, got {time_step}')
+        if not (math.isfinite(thickness) and thickness > 0.0):
+            raise ValueError(f'{self.type_label}: thickness must be finite and > 0 m, got {thickness}')
+        if not (nonlinear_tolerance > 0.0 and int(nonlinear_max_iterations) >= 1):
+            raise ValueError(f'{self.type_label}: needs nonlinear_tolerance > 0 and nonlinear_max_iterations >= 1')
+        if time_scheme not in TIME_SCHEMES:
+            raise ValueError(f'{self.type_label}: time_scheme must be one of {TIME_SCHEMES}, got {time_scheme!r}')
+        if hysteresis_model not in HYSTERESIS_MODELS:
+            raise ValueError(f'{self.type_label}: hysteresis_model must be one of {HYSTERESIS_MODELS}, got '
+                             f'{hysteresis_model!r}')
+        self.time_step = float(time_step)
+        self.thickness = float(thickness)
+        self.axisymmetric = bool(axisymmetric)
+        self.depth = 2.0 * math.pi if self.axisymmetric else self.thickness   # totals per depth unit x depth
+        self.time_scheme = time_scheme
+        self.hysteresis_model = hysteresis_model
+        self.tolerance = float(nonlinear_tolerance)
+        self.max_iterations = int(nonlinear_max_iterations)
+        self._owns_host_solver = host_solver is None
+        self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
+        self._factor = RecycledFactor(self.host_solver)
+        self._fixed_factor = RecycledFactor(self.host_solver, real=True)   # K0 of the condensed band
+        self.circuit = None
+        self.finalize_warnings = []
+        self.prepare(domain)
+
+    # --- PhysicsSolver contract ---------------------------------------------
+    def prepare(self, domain) -> None:
+        """Dof maps, element integrals and outer edges; clears coils, boundaries and probes; the state is at rest."""
+        if domain.grid_kind != TRIANGLE_MESH:
+            raise ValueError(f'{self.type_label} runs on triangle meshes, got {domain.grid_kind!r}')
+        self.domain = domain
+        self.xp = domain.xp
+        domain.materials.add_properties(self.material_schema)
+        mesh = domain.mesh
+        self.window = np.asarray(mesh.pml_faces == 0, dtype=bool)
+        if not self.window.any():
+            raise ValueError(f'{self.type_label}: the mesh has no window element')
+        self.dofs = lagrange_dofs(mesh, 1)
+        self.element_map = lagrange_dofs(mesh, 0)
+        self.band = None
+        self._band_elements = np.zeros(self.window.size, dtype=bool)
+        self._set_active(self.window.copy())
+        self._outer_edges = lagrange_dofs(mesh, 1, elements=self.window).boundary_edges()
+        self._face_edges = {face: window_face_edges(mesh, face) for face in _FACES}
+        self._natural = np.zeros(mesh.n_edges, dtype=bool)   # PMC / symmetry / applied-field edges (else insulation)
+        self.coils, self.boundaries, self.probes, self.bh_loops = [], [], [], []
+        self.conductors = []
+        self.external = None
+        self.harmonics = None
+        self._harmonic_request = None   # add_harmonic_analysis arguments until the build resolves the period
+        self._bh_curves = []            # (host bool element mask, saturation.BHCurve), later wins
+        self._bordered = []          # the current-driven conductors (one border row each, in this order)
+        self._element_drive = np.zeros(0)   # (w,) v of each FEM element's solid conductor (0 elsewhere)
+        self.values = np.zeros(self.dofs.n_dofs)
+        self._previous = None        # A one step back (BDF2 history) and that step's dt
+        self._dt_previous = None
+        self.time = 0.0
+        self.n_steps = 0
+        self._newton_iterations = 0
+        self._line_search_steps = 0
+        self._linear_dirty = True
+        self._operator_key = None    # (c0 / dt, theta) of the kept operator
+        self._fem_operator = None    # (c0 / dt, K + c0 / dt M of the FEM elements) of the last assembly
+        self._turning_operator = None   # (factor matrix without its rotor-stator values, their slots, sources in the
+        # band's cross block) of a linear model with a moving band
+        self._condensed = None       # CondensedBand of such a model once its angles have paid for it, else None
+        self._turned_angles = 0      # rotor angles solved on the turned operator since the last assembly
+        self._condensed_angles = 0   # rotor angles solved on the condensed band (work counter)
+        self._condense_bands = True  # False: every angle on the turned operator (the self-test's reference run)
+        self._remanent_load = 0.0    # int nu B_r . curl phi dV of a linear model's magnets (n_dofs)
+        self._operator_revision = 0
+        self._matrix_free = None
+        self._ja = None
+        self._nonlinear = False
+        self._hysteretic = np.zeros(0, dtype=np.int64)   # positions (among the FEM elements) of the hysteretic ones
+        self._hysteretic_curl_norm = 0.0   # 2-norm over the free dofs of int |curl phi_i| dV over the hysteretic ones
+        self._step_context = None    # (dt, A at the step start, held values at the step end) during a step
+        self._energies = _rest_energies()
+        self._band_energy = 0.0      # E_band(A, theta) [J] of the last accepted step (0 at rest)
+        self._core_losses = CoreLossSet(mesh.n_elements, self._label())
+        self._core_time = None       # TimeDomainCoreLoss over the core-loss elements (built with the linear data)
+        self._core_positions = np.zeros(0, dtype=np.int64)   # their positions among the FEM elements
+        self._element_values = {name: np.zeros(mesh.n_elements) for name in TRANSIENT_FIELD_NAMES}
+        self._state = {name: self.xp.zeros(mesh.n_elements, dtype=DTYPE) for name in TRANSIENT_FIELD_NAMES}
+        self._loss_energy = np.zeros(mesh.n_elements)   # J/m^3 per element since the last take_loss_power
+        self._loss_time = 0.0
+
+    def _set_active(self, active) -> None:
+        """The FEM elements (window minus a moving band) and their point rule: planar one point per element (B of P1
+        is constant), axisymmetric the degree-AXISYMMETRIC_DEGREE rule with weights x r (per radian); the curl
+        operator, the element measures and basis integrals, the element-mean operator, the conductor weights g (1 /
+        r axisymmetric); the last-step B / H reset (before the first step only)."""
+        self.active = active
+        self.elements = np.flatnonzero(active)
+        self._local_dofs = self.dofs.element_dofs[self.elements]                  # (w, 3)
+        mesh = self.dofs.mesh
+        if self.axisymmetric:
+            rule = triangle_rule(AXISYMMETRIC_DEGREE)
+            reference = rule.points
+        else:
+            reference = np.full((1, 2), 1.0 / 3.0)
+        geometry = element_geometry(mesh, self.elements, reference, self.dofs.geometry_order)
+        values, reference_gradients = lagrange_basis(1, reference)
+        gradients = physical_gradients(reference_gradients, geometry.inverse)
+        operator = curl_operator(values, gradients, geometry.points, self.axisymmetric)
+        if self.axisymmetric:
+            radius = geometry.points[..., 0]
+            if not (radius > 0.0).all():
+                raise ValueError(f'{self._label()}: axisymmetric elements must lie at r = x > 0 (the axis is x = 0)')
+            weights = rule.weights[None, :] * geometry.determinant * radius
+            drive = 1.0 / radius                                      # g = 1 / r of the solid-conductor drive
+        else:
+            measure, _ = element_basis_integrals(self.dofs, 2)
+            weights = measure[self.elements][:, None]
+            drive = np.ones_like(weights)
+        self._weights = weights                                       # (w, q) per depth
+        self._operator = operator                                     # (w, q, 2, 3)
+        self._block = CurlBlock(self.elements, self._local_dofs, weights, geometry.points, values, operator)
+        self._basis_values = values                                   # (q, 3)
+        self._measure = weights.sum(axis=1)                           # (w,) int dV per depth
+        self._basis = weights @ values                                # (w, 3) int phi dV per depth
+        self._mean_operator = np.einsum('wqcn,wq->wcn', operator, weights) / self._measure[:, None, None]
+        self._drive_points = drive                                    # (w, q) g at the points
+        self._section = (weights * drive).sum(axis=1)                 # (w,) cross-section (r-z) area
+        self._conductor_weights = weights * drive * drive             # (w, q) w g^2
+        self._conductor_basis = (weights * drive) @ values            # (w, 3) int g phi dV per depth
+        self._mean_drive = self._section / self._measure              # (w,) element mean of g
+        self._last_B = np.zeros((self.elements.size, values.shape[0], 2))
+        self._last_H = np.zeros_like(self._last_B)
+        self._last_mean_B = np.zeros((self.elements.size, 2))
+        self._last_energy = np.zeros(self.elements.size)
+
+    def _sub_block(self, positions) -> CurlBlock:
+        block = self._block
+        return CurlBlock(block.elements[positions], block.element_dofs[positions], block.weights[positions],
+                         block.points[positions], block.basis, block.operator[positions])
+
+    def finalize(self) -> None:
+        """Materials, held dofs and coil data now (bad inputs fail before the first step); a circuit coil no
+        external circuit names is an error, and so is an external circuit beside BDF2 (its ports are backward
+        Euler)."""
+        unbound = [coil.name for coil in self.coils
+                   if coil.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(coil))]
+        if unbound:
+            raise ValueError(f"{self._label()}: coil(s) {', '.join(unbound)} have drive 'circuit' but no "
+                             'external_circuit feature names them')
+        if self.circuit is not None and self.time_scheme != 'backward_euler':
+            raise ValueError(f"{self._label()}: an external circuit steps by backward Euler: use time_scheme "
+                             f"'backward_euler' (got {self.time_scheme!r})")
+        self._build_linear()
+
+    def materials_changed(self, names) -> None:
+        names = set(names)
+        if names & set(JA_PARAMETERS):
+            if self.n_steps:
+                raise ValueError(f'{self._label()}: Jiles-Atherton parameters cannot change during a run (the '
+                                 'hysteresis state would lose its meaning)')
+            self._ja = None   # rebuilt from the new arrays (demagnetised) at the next build
+            self._hysteretic = np.zeros(0, dtype=np.int64)
+            self._linear_dirty = True
+        if names & (TRANSIENT_OPERATOR_ARRAYS | set(REMANENCE_ARRAYS) | {SATURATION_ARRAY}):
+            self._linear_dirty = True
+
+    def reset_records(self) -> None:
+        """RerunSolver (reused sweep build): back to rest at t = 0 (A, BDF history, hysteresis state, energies,
+        circuit, harmonic windows) and clear the probe series."""
+        for probe, *_ in self.probes:
+            probe.clear()
+        for loop in self.bh_loops:
+            loop.clear()
+        self.values = np.zeros(self.dofs.n_dofs)
+        self._previous = self._dt_previous = None
+        self.time = 0.0
+        self.n_steps = 0
+        self._energies = _rest_energies()
+        self._band_energy = 0.0
+        if self._core_time is not None:
+            self._core_time.reset(np.zeros((self._core_positions.size, 2)))
+        self._loss_energy[...] = 0.0
+        self._loss_time = 0.0
+        for array in (self._last_H, self._last_B, self._last_mean_B, self._last_energy):
+            array[...] = 0.0
+        self._element_values = {name: np.zeros(self.window.size) for name in TRANSIENT_FIELD_NAMES}
+        for name in TRANSIENT_FIELD_NAMES:
+            self._state[name][...] = 0.0
+        for coil in self.coils:
+            coil.current = coil.voltage = coil.flux_linkage = 0.0
+            coil.circuit_current = 0j
+        for conductor in self.conductors:
+            conductor.current = conductor.voltage = conductor.drive_value = 0.0
+        self._element_drive[...] = 0.0
+        if self._ja is not None:
+            self._ja.reset()
+        if self.band is not None:
+            self.band.clear()
+        if self.harmonics is not None:
+            self.harmonics.reset()
+        self._linear_dirty = True
+        if self.circuit is not None:
+            self.circuit.reset()
+
+    def step(self, t: float = 0.0, dt: float = math.inf) -> None:
+        """One step over [t, t + dt] (fields, probes and coil values belong to t + dt); dt None / inf: only a probe
+        sample at t (end-of-run flush)."""
+        t = 0.0 if t is None else float(t)
+        if dt is None or not math.isfinite(dt):
+            self._record_probes(t)
+            return
+        if not dt > 0.0:
+            raise ValueError(f'{self._label()}: a step needs dt > 0, got {dt}')
+        self._advance(t + float(dt), float(dt))
+        self._record_probes(t + float(dt))
+
+    def dt_limit(self) -> float:
+        return self.time_step
+
+    def state(self) -> dict:
+        state = dict(self._state)
+        for array_name in ('mu_dc_xx', 'mu_dc_yy', 'sigma_dc_xx'):
+            state[array_name] = getattr(self.domain.materials, array_name)
+        return state
+
+    def inject_source(self, name: str, array) -> None:
+        raise ValueError(f"{self.type_label} '{self.name}' has no source slots; got '{name}'")
+
+    def take_loss_power(self, out) -> bool:
+        """Heat-coupling port (magnetic_transient_heat_loss): write the mean loss density [W/m^3] per element since
+        the last call into out ((n_elements,) on the backend), then restart the window; False (out untouched) when no
+        step ran since. Loss = sigma (g v - dA/dt)^2 of every active element plus the step work int H . dB of the
+        hysteretic elements: over whole periods of a periodic drive the hysteresis loss, over other windows it also
+        holds that window's change of stored energy (either sign). Each call restarts the window: one reader per
+        physics."""
+        if not self._loss_time > 0.0:
+            return False
+        out[...] = self.xp.asarray(self._loss_energy / self._loss_time, dtype=DTYPE)
+        self._loss_energy[...] = 0.0
+        self._loss_time = 0.0
+        return True
+
+    def renderer(self):
+        """FEMFieldRenderer of this instance: the harmonic_* infos take the unit and mirror parity of the analysed
+        field (dc: its parity, amplitude even, phase [rad] its phase parity)."""
+        def label():
+            return f't = {self.time:.4g} s, step {self.n_steps}'
+        infos = dict(MAGNETIC_TRANSIENT_FIELD_INFOS)
+        if self.harmonics is not None:
+            base = infos[self.harmonics.field]
+            infos['harmonic_dc'] = replace(infos['harmonic_dc'], unit=base.unit, parity=base.parity,
+                                           label=f'Harmonic analysis: mean of {base.label}')
+            infos['harmonic_amplitude'] = replace(infos['harmonic_amplitude'], unit=base.unit,
+                                                  label=f'Harmonic analysis: amplitude of {base.label}')
+            infos['harmonic_phase'] = replace(infos['harmonic_phase'], parity=f'phase_{base.parity}',
+                                              label=f'Harmonic analysis: phase of {base.label}')
+        return FEMFieldRenderer(self, 'magnetic', infos, label)
+
+    @property
+    def n_solves(self) -> int:
+        return self.n_steps
+
+    @property
+    def host_factor_bytes(self):
+        return (self._factor if self._condensed is None else self._fixed_factor).factor_bytes
+
+    def steady_state_stop(self):
+        """SteadyStateStopSolver: None without a harmonic_analysis that may stop the study, else whether its periodic
+        steady state is reached."""
+        if self.harmonics is None or not self.harmonics.stop_enabled:
+            return None
+        return bool(self.harmonics.stop)
+
+    def scalars(self) -> dict:
+        """The cumulative energies of _energies [J] x window_mirror_factor (hysteresis_energy: int H . dB over the
+        hysteretic elements; eddy_energy, eddy_loss [W] of the latest step; the bookkeeping input_energy,
+        magnetic_energy, numerical_dissipation) and energy_balance_error [J] (_finish_step), per coil <coil>_current /
+        _voltage / _flux_linkage (the unfolded terminal values), per solid conductor <conductor>_current / _voltage
+        (terminal), a moving band's <band>_torque [N m], _angle [deg], _speed [rpm], _mechanical_work [J] (dynamic
+        also _kinetic_energy, _friction_energy, _load_energy [J]), per core_loss <feature>_loss [W], a
+        harmonic_analysis's <feature>_steady / _steady_time / _change; {} before a step."""
+        if self.n_steps == 0:
+            return {}
+        factor = self.window_mirror_factor
+        values = {name: factor * value for name, value in self._energies.items()}
+        rotor_work = 0.0 if self.band is None else self.band.mechanical_work
+        values['energy_balance_error'] = (values['input_energy'] - values['magnetic_energy'] - rotor_work
+                                          - values['hysteresis_energy'] - values['eddy_energy']
+                                          - values['numerical_dissipation'])
+        values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
+        for coil in self.coils:
+            values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.terminal_voltage,
+                           f'{coil.name}_flux_linkage': coil.terminal_flux_linkage})
+        for conductor in self.conductors:
+            values.update({f'{conductor.name}_current': conductor.terminal_current,
+                           f'{conductor.name}_voltage': conductor.voltage})
+        if self.band is not None:
+            band = self.band
+            values.update({f'{band.name}_torque': band.torque, f'{band.name}_angle': band.angles[-1],
+                           f'{band.name}_speed': band.speeds[-1], f'{band.name}_mechanical_work': band.mechanical_work})
+            if band.dynamic:
+                values.update({f'{band.name}_kinetic_energy': band.kinetic_energy,
+                               f'{band.name}_friction_energy': band.friction_energy,
+                               f'{band.name}_load_energy': band.load_energy})
+        if self.harmonics is not None:
+            values.update(self.harmonics.scalars())
+        return values
+
+    def work_counters(self) -> dict:
+        counters = {'solves': self.n_steps, 'newton_iterations': self._newton_iterations,
+                    'line_search_steps': self._line_search_steps}
+        if self.band is not None and self.band.dynamic:
+            counters['motion_iterations'] = self.band.motion_iterations
+        if self.band is not None:
+            counters['condensed_angles'] = self._condensed_angles
+        if self._owns_host_solver:
+            counters.update(self.host_solver.work_counters())
+        return counters
+
+    def solve_summary(self):
+        if self._matrix_free is None and self._condensed is None:
+            return None
+        solver = self.host_solver
+        geometry = 'axisymmetric' if self.axisymmetric else 'planar'
+        return (f'{solver.back_end} P1 triangles ({geometry}, {self.time_scheme}), {self._free.size:,} unknowns, '
+                f'{self.n_steps} steps, {self._newton_iterations} Newton iterations, {solver.n_factorizations} '
+                f'factorisations, {solver.n_recycled_solves} recycled'
+                + (f', {self._condensed_angles} rotor angles on the condensed band' if self._condensed_angles else ''))
+
+    # --- magnetics API (the definition callbacks) --------------------------------
+    def set_mirror_faces(self, faces) -> None:
+        """MirrorTotals.set_mirror_faces ({face: sign of A}: +1 a symmetry plane, -1 an insulation plane); refused
+        beside a moving band (the rotating band has no mirror image)."""
+        if self.band is not None and faces:
+            raise ValueError(f'{self._label()}: model mirror planes beside the moving band '
+                             f"'{self.band.name}' (a turning rotor has no mirror image): model the full machine")
+        super().set_mirror_faces(faces)
+
+    def set_natural(self, edges, what='perfect_magnetic_conductor') -> None:
+        """Perfect magnetic conductor (n x H = 0, natural) on outer edges (unselected outer edges stay insulation)."""
+        edges = self._outer(edges, what)
+        self._natural[edges] = True
+        self._linear_dirty = True
+
+    def set_symmetry(self, edges) -> None:
+        """Symmetry (dA/dn = 0, natural) on outer edges: a model mirror plane where A is even (the definition passes
+        the plane to set_mirror_faces; the build checks the faces agree)."""
+        self.set_natural(edges, 'symmetry')
+
+    def set_insulation(self, edges) -> None:
+        """Magnetic insulation (A = 0) on outer edges, the default: undoes an earlier natural feature there (an
+        applied-field load on them then lands on held dofs only)."""
+        edges = self._outer(edges, 'magnetic_insulation')
+        self._natural[edges] = False
+        self._linear_dirty = True
+
+    def add_field_boundary(self, name, edges_by_side, H_x, H_y, waveform='sine', frequency=50.0, phase=0.0):
+        """Applied tangential H (amplitudes H_x, H_y [A/m] x the waveform: a waveforms.Waveform, or 'sine' /
+        'constant' with frequency [Hz] and phase [deg]) on outer edges {side: edges}: the natural load -int (n x H) .
+        e phi ds (x r per radian axisymmetric); the edges become natural."""
+        waveform = as_waveform(waveform, frequency, phase)
+        load = np.zeros(self.dofs.n_dofs)
+        selected = []
+        orientation = -1.0 if self.axisymmetric else 1.0   # e_phi = -(e_r x e_z) with x = r, y = z
+        for side, edges in edges_by_side.items():
+            edges = self._outer(edges, f"magnetic_field '{name}'")
+            normal_x, normal_y = _SIDE_NORMALS[side]
+            coefficient = orientation * (normal_y * float(H_x) - normal_x * float(H_y))
+            if coefficient:
+                load += assemble_edge_load(self.dofs, edges, coefficient, axisymmetric=self.axisymmetric)
+            selected.append(edges)
+        edges = np.unique(np.concatenate(selected)) if selected else np.zeros(0, dtype=np.int64)
+        self._natural[edges] = True
+        boundary = FieldBoundary(name, edges, load, waveform)
+        self.boundaries.append(boundary)
+        self._linear_dirty = True
+        return boundary
+
+    def add_external_field(self, name, B_x, B_y, waveform='sine', frequency=50.0, phase=0.0) -> ExternalField:
+        """Uniform applied flux density (B_x, B_y) [T] x the waveform, held on every window-edge dof of the faces that
+        are no model mirror plane (axisymmetric: not the axis; B_x = B_r must be 0); wins over the face conditions
+        there (a natural face condition on a held face raises at the build). One per physics."""
+        if self.external is not None:
+            raise ValueError(f"{self._label()}: one external_field per physics ('{self.external.name}' exists)")
+        flux = (float(B_x), float(B_y))
+        if not all(math.isfinite(value) for value in flux):
+            raise ValueError(f"{self._label()}: external_field '{name}' needs finite B_x, B_y, got {flux}")
+        if self.axisymmetric and flux[0] != 0.0:
+            raise ValueError(f"{self._label()}: an axisymmetric external field is axial only (B_x = B_r must be 0, "
+                             f"got {flux[0]})")
+        self.external = ExternalField(name, flux, as_waveform(waveform, frequency, phase))
+        self._linear_dirty = True
+        return self.external
+
+    def add_coil(self, name, mask, turns=1, direction='+z', current=1.0, waveform='sine', frequency=50.0, phase=0.0,
+                 fill_factor=1.0, drive='current') -> TransientCoil:
+        """Stranded coil side on the masked window elements: J = direction turns I / S (no eddy current there); the
+        waveform as add_field_boundary's. After set_mirror_faces (the image factor is fixed here)."""
+        if int(turns) < 1 or not 0.0 < float(fill_factor) <= 1.0:
+            raise ValueError(f"coil '{name}': need turns >= 1 and 0 < fill_factor <= 1, got {turns}, {fill_factor}")
+        if direction not in ('+z', '-z') or drive not in ('current', 'circuit'):
+            raise ValueError(f"coil '{name}': direction must be '+z' / '-z' and drive 'current' / 'circuit'")
+        waveform = as_waveform(waveform, frequency, phase)
+        winding = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        if not winding.any():
+            raise ValueError(f"coil '{name}' selects no window element")
+        coil = TransientCoil(name, winding, int(turns), 1.0 if direction == '+z' else -1.0, waveform, float(current),
+                             float(fill_factor), drive,
+                             mirror_factor=self._coil_mirror_factor(name, self._touched_faces(winding)))
+        self.coils.append(coil)
+        self._linear_dirty = True
+        return coil
+
+    def add_solid_conductor(self, name, mask, drive='current', current=0.0, voltage=0.0, waveform='constant',
+                            frequency=50.0, phase=0.0) -> SolidConductor:
+        """Solid conductor on the masked window elements with its own drive v: drive 'current' holds its net current
+        (of the unfolded conductor) at the waveform x current (0: an isolated conductor, eddy currents only),
+        'voltage' applies the waveform x voltage along the depth (thickness, 2 pi r axisymmetric). Every element
+        needs sigma_dc > 0 (checked at the build); an odd mirror plane it reaches raises."""
+        if drive not in ('current', 'voltage'):
+            raise ValueError(f"solid conductor '{name}': drive must be 'current' or 'voltage', got {drive!r}")
+        if any(conductor.name == name for conductor in self.conductors):
+            raise ValueError(f"{self._label()}: two solid conductors named '{name}'")
+        waveform = as_waveform(waveform, frequency, phase)
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        if not elements.any():
+            raise ValueError(f"solid conductor '{name}' selects no window element")
+        conductor = SolidConductor(name, elements, drive, float(current if drive == 'current' else voltage), waveform,
+                                   current_factor=self._coil_mirror_factor(name, self._touched_faces(elements),
+                                                                           solid=True))
+        self.conductors.append(conductor)
+        self._linear_dirty = True
+        return conductor
+
+    def add_bh_curve(self, mask, rows) -> bool:
+        """Tabulated anhysteretic B-H curve (saturation.bh_curve rules) on the masked window elements, isotropic, mu_dc
+        ignored there; a later curve wins shared elements. False when the mask covers no window element."""
+        curve = bh_curve(rows)
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        if not elements.any():
+            return False
+        self._bh_curves.append((elements, curve))
+        self._linear_dirty = True
+        return True
+
+    def add_probe_at(self, point, component='B_abs', name=None) -> FieldProbe:
+        """Record a TRANSIENT_PROBE_COMPONENTS value at (x, y) [m] after every step (name: its harmonic-analysis
+        signal, default probe_<index>)."""
+        if component not in TRANSIENT_PROBE_COMPONENTS:
+            raise ValueError(f'{self.type_label} probe component must be one of {TRANSIENT_PROBE_COMPONENTS}, got '
+                             f'{component!r}')
+        element, reference = self._locate(point)
+        probe = FieldProbe(element, 0, component)
+        self.probes.append((probe, element, reference, name or f'probe_{len(self.probes)}'))
+        return probe
+
+    def add_bh_loop(self, point, axis='x') -> BHRecorder:
+        """B-H loop (component axis 'x' / 'y') of the element at (x, y) [m] (element means), one point per step."""
+        if axis not in ('x', 'y'):
+            raise ValueError(f"bh_loop axis must be 'x' or 'y', got {axis!r}")
+        element, _ = self._locate(point)
+        recorder = BHRecorder(element, 'xy'.index(axis))
+        self.bh_loops.append(recorder)
+        return recorder
+
+    def add_moving_band(self, name, centre, r_inner, r_outer, speed_rpm=0.0, initial_angle=0.0,
+                        harmonics=0, **motion) -> MovingBand:
+        """The rotating machine's air gap: window elements whose centroid lies between r_inner and r_outer about
+        centre (an air annulus whose two circles are mesh lines: draw circle objects of those radii) leave the FEM and
+        couple rotor (inside) and stator (outside) analytically; the rotor turns at speed_rpm from initial_angle
+        [deg], or (motion='dynamic', inertia, damping, load, angle_tolerance, max_iterations: MovingBand) by its
+        equation of motion from that speed and angle. One band per physics (several bands: refused), before the first
+        step; planar only, never beside a model mirror plane."""
+        if self.band is not None:
+            raise ValueError(f"{self._label()}: one moving band per physics ('{self.band.name}' exists)")
+        if self.n_steps:
+            raise ValueError(f'{self._label()}: a moving band must exist before the first step')
+        if self.axisymmetric:
+            raise ValueError(f"{self._label()}: moving band '{name}' needs planar geometry (a rotor turning about z "
+                             'is no body of revolution about the axis)')
+        if self.mirror_faces:
+            raise ValueError(f"{self._label()}: moving band '{name}' beside the model mirror planes "
+                             f"{', '.join(sorted(self.mirror_faces))} (a turning rotor has no mirror image): model the "
+                             'full machine')
+        band = MovingBand(name, centre, r_inner, r_outer, speed_rpm, initial_angle, harmonics, **motion)
+        radius, _ = band.polar(self.domain.host_centroids(clamp_to_physical=False))
+        inside = self.window & (radius > band.r_inner) & (radius < band.r_outer)
+        if not inside.any():
+            raise ValueError(f"moving band '{name}': no window element has its centroid between the radii")
+        self.band = band
+        self._band_elements = inside
+        self._set_active(self.window & ~inside)
+        self._linear_dirty = True
+        return band
+
+    def add_core_loss(self, name, mask, parameters) -> CoreLossRegion:
+        """core_loss feature (core_loss.CoreLossParameters with a period) on the masked window elements: windows of
+        the element-mean B(t) give q_core and the region totals [W] (x depth and the window mirror factor); before the
+        first step, not in a moving band (checked at the build)."""
+        if self.n_steps:
+            raise ValueError(f'{self._label()}: core_loss features must exist before the first step')
+        if parameters.period is None:
+            raise ValueError(f"{self._label()}: core_loss '{name}' needs a period > 0 s in the time domain")
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        region = self._core_losses.add(name, elements, parameters)
+        self._core_time = None
+        self._linear_dirty = True
+        return region
+
+    def add_harmonic_analysis(self, name, period=0.0, n_harmonics=5, n_periods=1, field='B_x', field_order=1,
+                              steady_tolerance=1e-3, stop_at_steady_state=False):
+        """Running harmonic analysis (transient_harmonics.HarmonicRecorder) of the element field `field`
+        (HARMONIC_FIELD_CHOICES) and of every coil, conductor, band and probe series over windows of n_periods
+        periods; period 0: the common period of every drive waveform (waveforms.common_period, resolved at the
+        build; none raises). One per physics, before the first step."""
+        if self._harmonic_request is not None:
+            raise ValueError(f"{self._label()}: one harmonic_analysis per physics "
+                             f"('{self._harmonic_request[0]}' exists)")
+        if self.n_steps:
+            raise ValueError(f'{self._label()}: a harmonic_analysis must exist before the first step')
+        if field not in HARMONIC_FIELD_CHOICES:
+            raise ValueError(f"harmonic_analysis '{name}': field must be one of {HARMONIC_FIELD_CHOICES}, got "
+                             f'{field!r}')
+        if not (math.isfinite(period) and period >= 0.0):
+            raise ValueError(f"harmonic_analysis '{name}': period must be finite and >= 0 s, got {period}")
+        self._harmonic_request = (name, float(period), int(n_harmonics), int(n_periods), field, int(field_order),
+                                  float(steady_tolerance), bool(stop_at_steady_state))
+        self._linear_dirty = True
+        return self._harmonic_request
+
+    def fem_field(self, component) -> tuple:
+        """(DofMap, host values): A_z nodal, the rest per element."""
+        if component == 'A_z':
+            return self.dofs, self.values
+        if component in self._element_values:
+            return self.element_map, self._element_values[component]
+        if component in HARMONIC_FIELDS:
+            if self.harmonics is None:
+                return self.element_map, np.zeros(self.window.size)
+            return self.element_map, self.harmonics.field_maps()[component]
+        if component in self.material_schema:
+            return self.element_map, np.asarray(to_host(getattr(self.domain.materials, component)),
+                                                dtype=np.float64).reshape(-1)
+        raise KeyError(f"{self._label()} has no field '{component}'")
+
+    def solution_state(self, materials=False) -> dict:
+        state = {'values': self.values.copy(), 'time': self.time, 'n_steps': self.n_steps,
+                 'previous': None if self._previous is None else self._previous.copy(),
+                 'dt_previous': self._dt_previous,
+                 'element_values': {name: values.copy() for name, values in self._element_values.items()},
+                 'energies': dict(self._energies), 'last_H': self._last_H.copy(), 'last_B': self._last_B.copy(),
+                 'last_mean_B': self._last_mean_B.copy(), 'last_energy': self._last_energy.copy(),
+                 'ja_state': None if self._ja is None else self._ja.state,
+                 'coils': [(coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current)
+                           for coil in self.coils],
+                 'band': None if self.band is None else self.band.state(),
+                 'band_energy': self._band_energy,
+                 'core_time': None if self._core_time is None else self._core_time.state(),
+                 'core_totals': [dict(region.totals) for region in self._core_losses.regions],
+                 'loss_window': (self._loss_energy.copy(), self._loss_time),
+                 'conductors': [(conductor.current, conductor.voltage, conductor.drive_value)
+                                for conductor in self.conductors],
+                 'element_drive': self._element_drive.copy(),
+                 'harmonics': None if self.harmonics is None else self.harmonics.state()}
+        if materials:
+            state['materials'] = host_copies(self._material_arrays())
+        return state
+
+    def restore_solution(self, state) -> None:
+        self.values = state['values'].copy()
+        self.time, self.n_steps = state['time'], state['n_steps']
+        self._previous = None if state['previous'] is None else state['previous'].copy()
+        self._dt_previous = state['dt_previous']
+        self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
+        self._energies = dict(state['energies'])
+        loss_energy, self._loss_time = state['loss_window']
+        self._loss_energy = loss_energy.copy()
+        self._last_H, self._last_B = state['last_H'].copy(), state['last_B'].copy()
+        self._last_mean_B, self._last_energy = state['last_mean_B'].copy(), state['last_energy'].copy()
+        if (state['ja_state'] is None) != (self._ja is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their hysteretic elements')
+        if self._ja is not None:
+            self._ja.accept(state['ja_state'])
+        for coil, values in zip(self.coils, state['coils']):
+            coil.current, coil.voltage, coil.flux_linkage, coil.circuit_current = values
+        for conductor, values in zip(self.conductors, state['conductors']):
+            conductor.current, conductor.voltage, conductor.drive_value = values
+        self._element_drive = state['element_drive'].copy()
+        if self.band is not None:
+            self.band.restore(state['band'])
+        self._band_energy = state['band_energy']
+        if (state['core_time'] is None) != (self._core_time is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their core-loss windows')
+        if self._core_time is not None:
+            self._core_time.restore(state['core_time'])
+        for region, totals in zip(self._core_losses.regions, state['core_totals']):
+            region.totals = dict(totals)
+        if (state['harmonics'] is None) != (self.harmonics is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their harmonic analysis')
+        if self.harmonics is not None:
+            self.harmonics.restore(state['harmonics'])
+        for name in TRANSIENT_FIELD_NAMES:
+            self._state[name][...] = self.xp.asarray(self._element_values[name], dtype=DTYPE)
+        if 'materials' in state:
+            write_host_copies(self._material_arrays(), state['materials'])
+
+    # --- external circuit port protocol (core.circuit) ----------------------------
+    def circuit_ports(self, host) -> list:
+        """[(coil, column, voltage_scale, series, offset)] of the circuit coils in the current (backward-Euler) step,
+        unfolded over the mirror planes the coil reaches (m its mirror_factor): V = m (R I + depth (load . A - load .
+        A_start) / dt), the held part of A (an external field) in the offset."""
+        dt, start, held = self._step_context
+        scale = self.depth / dt
+        border = np.zeros(len(self._bordered))   # the conductor rows: no coil term
+        ports = []
+        for coil in self.coils:
+            if coil.drive != 'circuit':
+                continue
+            factor = coil.mirror_factor
+            ports.append((coil, np.concatenate((coil.load[self._free], border)), factor * scale,
+                          factor * coil.resistance, factor * scale * float(coil.load @ (held - start))))
+        return ports
+
+    def circuit_solve(self, rhs) -> np.ndarray:
+        """Solution of the current operator (the condensed band at its set angle, else the factor matrix)."""
+        if self._condensed is not None:
+            return self._condensed.solve(rhs)
+        return self._factor.solve(self._matrix_free, rhs, self._operator_revision)
+
+    # --- internals ----------------------------------------------------------------
+    def _label(self) -> str:
+        return f"{self.type_label} '{self.name}'"
+
+    def _outer(self, edges, what) -> np.ndarray:
+        edges = np.unique(np.asarray(edges, dtype=np.int64))
+        if edges.size == 0 or not np.isin(edges, self._outer_edges).all():
+            raise ValueError(f'{self._label()}: {what} needs outer window edges')
+        return edges
+
+    def _touched_faces(self, elements) -> set:
+        """Model mirror faces with a window-edge mesh edge of one of the (host bool) elements."""
+        owners = self.domain.mesh.edge_elements
+        return element_touched_faces(elements, {face: owners[self._face_edges[face]] for face in self.mirror_faces})
+
+    def _locate(self, point) -> tuple:
+        location = self.domain.located(np.asarray(point, dtype=np.float64).reshape(-1)[:2].reshape(1, 2)).location
+        element = int(location.element[0])
+        if element < 0 or not self.window[element]:
+            raise ValueError(f'{self._label()}: point {tuple(point)} lies outside the window elements')
+        return element, np.array(location.reference[0], dtype=np.float64)
+
+    def _material_arrays(self) -> dict:
+        names = ['mu_dc_xx', 'mu_dc_yy', 'sigma_dc_xx']
+        present = self.domain.materials.property_names()
+        names += [name for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS, SATURATION_ARRAY) if name in present]
+        return {name: getattr(self.domain.materials, name) for name in names}
+
+    def _host_material(self, name):
+        return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)[self.elements]
+
+    def _hysteresis_model(self, parameters):
+        """The Jiles-Atherton model of the hysteretic elements: per component (hysteresis.JilesAtherton) or vector
+        (vector_hysteresis.VectorJilesAtherton: the same interface, slopes (n, 2, 2))."""
+        label = f'{self._label()} Jiles-Atherton'
+        if self.hysteresis_model == 'vector':
+            from .vector_hysteresis import VectorJilesAtherton   # lazy: only the vector model needs it
+            return VectorJilesAtherton(*parameters, label=label, components=2)
+        return JilesAtherton(*parameters, label=label)
+
+    def _set_materials(self, names) -> np.ndarray:
+        """Reluctivities, remanence, curve index (LINEAR, SATURATION_CURVE, a bh_curve index, HYSTERETIC) and the
+        Jiles-Atherton model (first build only: its state persists); returns sigma_dc of the FEM elements. Refuses
+        J_s beside differing mu_dc axes, a curve with J_s, a curve or J_s beside ja_ms, a saturating remanence."""
+        mu = np.stack([self._host_material('mu_dc_xx'), self._host_material('mu_dc_yy')], axis=1)
+        sigma = self._host_material('sigma_dc_xx')
+        if not (np.isfinite(mu).all() and (mu > 0.0).all()):
+            raise ValueError(f'{self._label()}: mu_dc must be finite and > 0 in every window element')
+        if not (np.isfinite(sigma).all() and (sigma >= 0.0).all()):
+            raise ValueError(f'{self._label()}: sigma_dc must be finite and >= 0 in every window element')
+        self._nu = 1.0 / (MU0 * mu)
+        count = self.elements.size
+        curve_index = np.full(count, LINEAR, dtype=np.int64)
+        self._polarization = None
+        if SATURATION_ARRAY in names:
+            polarization = self._host_material(SATURATION_ARRAY)
+            saturating = polarization > 0.0
+            if saturating.any():
+                if (np.abs(mu[saturating, 0] - mu[saturating, 1]) > 1e-12 * mu[saturating, 0]).any():
+                    raise ValueError(f'{self._label()}: saturation_polarization needs an isotropic mu_dc (the curve '
+                                     'H = nu(|B|) B has no per-axis energy): mu_dc_xx = mu_dc_yy')
+                curve_index[saturating] = SATURATION_CURVE
+                self._polarization = polarization
+        self._curves = []
+        for mask, curve in self._bh_curves:
+            positions = mask[self.elements]
+            refuse_curve_conflicts(self._label(), 'element',
+                                   curve_and_polarization=bool((curve_index[positions] == SATURATION_CURVE).any()))
+            curve_index[positions] = len(self._curves)
+            self._curves.append(curve)
+        if 'ja_ms' in names and self._ja is None:
+            ms = self._host_material('ja_ms')
+            hysteretic = np.flatnonzero(ms > 0.0)
+            if hysteretic.size:
+                parameters = [self._host_material(name)[hysteretic] if name in names
+                              else np.full(hysteretic.size, math.nan) for name in JA_PARAMETERS]
+                self._ja = self._hysteresis_model(parameters)
+                self._hysteretic = hysteretic
+        if self._hysteretic.size:
+            if (curve_index[self._hysteretic] != LINEAR).any():
+                raise ValueError(f'{self._label()}: an element has both ja_ms and a saturation '
+                                 '(saturation_polarization or bh_curve): the hysteresis model saturates itself, '
+                                 'remove the curve')
+            curve_index[self._hysteretic] = HYSTERETIC
+        self._linear_remanence = None   # (w, 2) B_r of the linear elements (0 elsewhere), None without one there
+        self._hysteretic_remanence = None   # (h, 2) B_r of the hysteretic elements (H = H_JA(B - B_r))
+        if any(name in names for name in REMANENCE_ARRAYS):
+            remanence = np.stack([self._host_material(name) if name in names else np.zeros(count)
+                                  for name in REMANENCE_ARRAYS], axis=1)
+            if not np.isfinite(remanence).all():
+                raise ValueError(f'{self._label()}: remanence must be finite in every window element')
+            refuse_curve_conflicts(self._label(), 'element', saturating_remanence=bool(
+                ((curve_index >= SATURATION_CURVE) & (remanence != 0.0).any(axis=1)).any()))
+            linear = curve_index == LINEAR
+            if (remanence[linear] != 0.0).any():
+                self._linear_remanence = np.where(linear[:, None], remanence, 0.0)
+            if self._hysteretic.size and (remanence[self._hysteretic] != 0.0).any():
+                self._hysteretic_remanence = remanence[self._hysteretic]
+        self._curve_index = curve_index
+        self._linear_positions = np.flatnonzero(curve_index == LINEAR)
+        self._curve_positions = np.flatnonzero((curve_index >= SATURATION_CURVE))
+        self._curve_block = self._sub_block(self._curve_positions) if self._curve_positions.size else None
+        self._nonlinear = self._ja is not None or self._curve_positions.size > 0
+        # the constant tangent blocks of the linear elements, int Q^T diag(nu) Q dV (others 0)
+        self._linear_blocks = np.zeros((count, 3, 3))
+        positions = self._linear_positions
+        if positions.size:
+            tangent = np.zeros((positions.size, self._weights.shape[1], 2, 2))
+            tangent[..., 0, 0] = self._nu[positions, None, 0]
+            tangent[..., 1, 1] = self._nu[positions, None, 1]
+            self._linear_blocks[positions] = curl_tangent_blocks([self._sub_block(positions)], [tangent])[0]
+        return sigma
+
+    def _build_linear(self):
+        """Materials, conductivities, held dofs (insulation, axis, external field), the mirror-plane checks, coil
+        loads and resistances, the harmonic analysis; the operator follows at the next step."""
+        names = self.domain.materials.property_names()
+        sigma = self._set_materials(names)
+        winding = np.zeros(self.window.size, dtype=bool)
+        for coil in self.coils:
+            if (winding & coil.winding).any():
+                raise ValueError(f"{self._label()}: coil '{coil.name}' overlaps another coil")
+            winding |= coil.winding
+        self._sigma_eddy = np.where(winding[self.elements], 0.0, sigma)
+        if self.band is not None:
+            self._bind_band(winding, names)
+        self._bind_core_losses()
+        if self.axisymmetric:
+            self._mass_blocks = np.einsum('wq,qi,qj->wij', self._weights * self._sigma_eddy[:, None],
+                                          self._basis_values, self._basis_values)
+        else:   # exact P1: sigma area / 12 (1 + delta_ij)
+            self._mass_blocks = (self._sigma_eddy * self._measure / 12.0)[:, None, None] * (np.ones((3, 3))
+                                                                                            + np.eye(3))
+        self._mass = blocks_csr(self.dofs, self.elements, self._mass_blocks)
+        self._bind_conductors(winding)
+        self._bind_held()
+        self._hysteretic_curl_norm = self._curl_mass_norm(self._hysteretic)
+        for coil in self.coils:
+            positions = coil.winding[self.elements]
+            area = float(self._section[positions].sum())
+            coil.area = area
+            coil.load = scatter_local(self.dofs.n_dofs, self._local_dofs[positions],
+                                      coil.direction * coil.turns / area * self._basis[positions])
+            coil.resistance = stranded_resistance(coil.turns, coil.fill_factor, area,
+                                                  self.depth * self._measure[positions], sigma[positions])
+        self._bind_harmonics()
+        self._operator_key = None
+        self._fem_operator = None
+        self._forget_turning()
+        self._remanent_load = (0.0 if self._nonlinear or self._linear_remanence is None
+                               else -self._constitutive(np.zeros(self.dofs.n_dofs)).force)
+        self._linear_dirty = False
+
+    def _forget_turning(self) -> None:
+        """Drop what a linear model keeps per assembled operator to turn its rotor."""
+        self._turning_operator = None
+        self._turned_angles = 0
+        if self._condensed is not None:
+            self._condensed = None
+            self._fixed_factor.drop()
+
+    def _curl_mass_norm(self, positions) -> float:
+        """2-norm over the free dofs of sum int |curl phi_i| dV per depth over the FEM elements at `positions`: x |B| /
+        mu0 the size of the terms int (B / mu0) . curl phi_i and int M . curl phi_i whose difference is a JA force."""
+        if not positions.size:
+            return 0.0
+        operator = self._operator[positions]
+        magnitude = np.sqrt(np.einsum('wqcn,wqcn->wqn', operator, operator))
+        mass = scatter_local(self.dofs.n_dofs, self._local_dofs[positions],
+                             np.einsum('wqn,wq->wn', magnitude, self._weights[positions]))
+        return float(np.linalg.norm(mass[self._free]))
+
+    def _bind_held(self) -> None:
+        """Held dofs: those no FEM element touches, the insulation edges (outer edges not natural), the axis
+        (axisymmetric x_lo, A_phi = 0), the external field's faces (A0 profile; the faces no mirror plane holds),
+        one pinned dof of an otherwise floating model; the mirror-plane face checks; the free list."""
+        held = np.ones(self.dofs.n_dofs, dtype=bool)
+        held[self._local_dofs.ravel()] = False
+        insulation = self._outer_edges[~self._natural[self._outer_edges]]
+        held[self.dofs.edge_dofs(insulation)] = True
+        for face, sign in sorted(self.mirror_faces.items()):
+            edges = self._face_edges.get(face)
+            if edges is None or not edges.size:
+                raise ValueError(f'{self._label()}: mirror plane {face} has no window edge on this mesh')
+            natural = self._natural[edges]
+            if sign > 0 and not natural.all():
+                raise ValueError(f'{self._label()}: {face} is an even model mirror plane (dA/dn = 0), but '
+                                 f'{int((~natural).sum())} of its edges hold A = 0 (insulation): set a symmetry or '
+                                 'perfect_magnetic_conductor feature on the whole face')
+            if sign < 0 and natural.any():
+                raise ValueError(f'{self._label()}: {face} is an odd model mirror plane (A = 0), but '
+                                 f'{int(natural.sum())} of its edges are natural (symmetry, perfect magnetic '
+                                 'conductor or applied field): keep magnetic insulation there')
+            for boundary in self.boundaries:
+                if np.isin(edges, boundary.edges).any():
+                    raise ValueError(f"{self._label()}: magnetic_field '{boundary.name}' lies on the model mirror "
+                                     f'plane {face} (an applied field has no image of either parity)')
+        if self.axisymmetric:
+            axis = self._face_edges['x_lo']
+            if self._natural[axis].any():
+                raise ValueError(f'{self._label()}: x_lo is the axis (A_phi = 0): no natural face condition there')
+            held[self.dofs.edge_dofs(axis)] = True
+        external = self.external
+        if external is not None:
+            from .mirror_fields import check_external_field, reference_point
+            check_external_field(self.mirror_faces, external.flux, 'vector_2d', self._label())
+            faces = [face for face in _FACES if face not in self.mirror_faces
+                     and not (self.axisymmetric and face == 'x_lo')]
+            edges = np.unique(np.concatenate([self._face_edges[face] for face in faces])) if faces else np.zeros(
+                0, dtype=np.int64)
+            if not edges.size:
+                raise ValueError(f"{self._label()}: external_field '{external.name}' holds no window edge (every face "
+                                 'is a mirror plane or the axis)')
+            if self._natural[edges].any():
+                raise ValueError(f"{self._label()}: external_field '{external.name}' holds the faces "
+                                 f"{', '.join(faces)}, but a symmetry, perfect_magnetic_conductor or magnetic_field "
+                                 'feature sets one of them: remove that feature (the held potential wins there)')
+            ids = np.unique(self.dofs.edge_dofs(edges))
+            points = self.dofs.dof_points()[ids]
+            B_x, B_y = external.flux
+            if self.axisymmetric:
+                profile = 0.5 * B_y * points[:, 0]
+            else:
+                x0, y0, x1, y1 = (float(value) for value in self.dofs.mesh.window[:4])
+                centre = reference_point(self.mirror_faces, ((x0, x1), (y0, y1)), (x0, y0))
+                profile = B_x * (points[:, 1] - centre[1]) - B_y * (points[:, 0] - centre[0])
+            if self.axisymmetric:   # the axis stays at A_phi = 0 (r = 0 there anyway)
+                keep = ~np.isin(ids, self.dofs.edge_dofs(self._face_edges['x_lo']))
+                ids, profile = ids[keep], profile[keep]
+            held[ids] = True
+            external.dofs, external.profile = ids, profile
+        free = np.flatnonzero(~held)
+        if not held[self._local_dofs].any() and not (self._sigma_eddy > 0.0).any() and free.size:
+            free = free[1:]   # all-natural and no conductor: A is fixed up to a constant (B unaffected)
+        if not free.size:
+            raise ValueError(f'{self._label()}: every vector-potential dof is held, nothing is solved')
+        self.host_solver.hint_unknowns(free.size)
+        if self.host_solver.back_end not in CUDSS_BACK_ENDS and free.size > SPLU_LIMIT_UNKNOWNS:
+            raise ValueError(f'{self._label()}: {free.size:,} unknowns exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the '
+                             'host direct solver')
+        self._free = free
+        self._held = held
+        if self.band is not None and (held[self.band.inner_dofs].any() or held[self.band.outer_dofs].any()):
+            raise ValueError(f"{self._label()}: moving band '{self.band.name}' has held dofs on its circles (an "
+                             'insulation face or the external field reaches the band): keep the band inside the window')
+
+    def _held_values(self, time) -> np.ndarray:
+        """Full vector of the held values at `time` (the external field's profile x f(t), 0 elsewhere)."""
+        held = np.zeros(self.dofs.n_dofs)
+        if self.external is not None:
+            held[self.external.dofs] = self.external.factor(time) * self.external.profile
+        return held
+
+    def _bind_core_losses(self) -> None:
+        """The window accumulator of the core-loss elements (kept across rebuilds: a material change keeps the
+        windows); every region must lie on FEM elements (not in the moving band)."""
+        core = self._core_losses
+        if not core or self._core_time is not None:
+            return
+        items = core.items
+        outside = ~self.active[items]
+        if outside.any():
+            raise ValueError(f'{self._label()}: {int(outside.sum())} core_loss elements lie in the moving band annulus '
+                             '(air, left out of the FEM)')
+        self._core_positions = np.searchsorted(self.elements, items)
+        self._core_time = TimeDomainCoreLoss(core, items)
+
+    def _bind_conductors(self, winding) -> None:
+        """Coupling vectors int sigma g phi dV and conductances int sigma g^2 dV (per depth; g = 1 planar, 1 / r
+        axisymmetric) of the solid conductors; each must lie on FEM elements with sigma_dc > 0, off the windings, the
+        band, the other conductors and (axisymmetric) the axis. The current-driven ones get the border rows."""
+        claimed = winding.copy()
+        self._element_drive = np.zeros(self.elements.size)
+        points = self.dofs.dof_points()
+        tolerance = 1e-9 * float(np.ptp(points[:, 0]) or 1.0)
+        for conductor in self.conductors:
+            label = f"solid conductor '{conductor.name}'"
+            if (conductor.mask & claimed).any():
+                raise ValueError(f'{self._label()}: {label} overlaps a coil or another solid conductor')
+            if (conductor.mask & self._band_elements).any():
+                raise ValueError(f'{self._label()}: {label} lies in the moving band annulus')
+            claimed |= conductor.mask
+            positions = conductor.mask[self.elements]
+            sigma = self._sigma_eddy[positions]
+            if not (sigma > 0.0).all():
+                raise ValueError(f'{self._label()}: {label} has {int((sigma <= 0.0).sum())} elements without '
+                                 'sigma_dc > 0 (its conductance would vanish there)')
+            if self.axisymmetric and (points[self._local_dofs[positions], 0] <= tolerance).any():
+                raise ValueError(f'{self._label()}: {label} touches the axis r = 0, where its drive V / (2 pi r) '
+                                 'diverges: keep it off the axis')
+            conductor.coupling = scatter_local(self.dofs.n_dofs, self._local_dofs[positions],
+                                               sigma[:, None] * self._conductor_basis[positions])
+            conductor.conductance = float(np.sum(sigma * self._conductor_weights[positions].sum(axis=1)))
+            conductor.resistance = self.depth / (conductor.current_factor * conductor.conductance)
+        self._bordered = [conductor for conductor in self.conductors if conductor.drive == 'current']
+
+    def _bind_band(self, winding, names) -> None:
+        """Check the band (air: mu_dc 1, no sigma_dc, no hysteresis, saturation or remanence, no coil, loop or A_z
+        probe in it; its two circles mesh lines; every FEM element inside the inner circle (rotor) or outside the
+        outer one (stator)) and bind its circle dofs."""
+        band = self.band
+        label = f"moving band '{band.name}'"
+        inside = np.flatnonzero(self._band_elements)
+
+        def full(name):
+            return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)[inside]
+        air = ((np.abs(full('mu_dc_xx') - 1.0) <= 1e-6) & (np.abs(full('mu_dc_yy') - 1.0) <= 1e-6)
+               & (full('sigma_dc_xx') == 0.0))
+        for name in ('ja_ms', SATURATION_ARRAY, *REMANENCE_ARRAYS):
+            if name in names:
+                air &= full(name) == 0.0
+        for mask, _ in self._bh_curves:
+            air &= ~mask[inside]
+        if not air.all():
+            raise ValueError(f'{label}: the band annulus must be air (mu_dc 1, no sigma_dc, no Jiles-Atherton, no '
+                             'saturation, no remanence); '
+                             f'{int((~air).sum())} of its elements are not')
+        if (winding & self._band_elements).any():
+            raise ValueError(f'{label}: a coil lies in the band annulus')
+        if any(not self.active[loop.element] for loop in self.bh_loops) or any(
+                probe.field_component == 'A_z' and not self.active[element] for probe, element, *_ in self.probes):
+            raise ValueError(f'{label}: bh_loop and A_z probes need a point outside the band annulus')
+        points = self.dofs.dof_points()
+        radius, _ = band.polar(points)
+        tolerance = 1e-3 * (band.r_outer - band.r_inner)
+        shared = np.intersect1d(np.unique(self.dofs.element_dofs[inside]), np.unique(self._local_dofs))
+        on_inner = np.abs(radius[shared] - band.r_inner) <= tolerance
+        on_outer = np.abs(radius[shared] - band.r_outer) <= tolerance
+        if not (on_inner | on_outer).all():
+            raise ValueError(f'{label}: the band meets the other elements off its circles r = {band.r_inner:g} and '
+                             f'{band.r_outer:g} m: draw circle objects of exactly these radii about the centre so both '
+                             'are mesh lines')
+        element_radius = radius[self._local_dofs]
+        rotor = (element_radius <= band.r_inner + tolerance).all(axis=1)
+        stator = (element_radius >= band.r_outer - tolerance).all(axis=1)
+        if not (rotor | stator).all():
+            raise ValueError(f'{label}: {int((~(rotor | stator)).sum())} elements straddle the band circles')
+        inner, outer = shared[on_inner], shared[on_outer]
+        band.bind(inner, points[inner], outer, points[outer], self.dofs.n_dofs,
+                  self.domain.host_centroids(clamp_to_physical=False)[inside])
+
+    def _drive_waveforms(self) -> list:
+        """The waveforms of every prescribed drive (current coils, conductors, applied faces, the external field)."""
+        waveforms = [coil.waveform for coil in self.coils if coil.drive == 'current']
+        waveforms += [conductor.waveform for conductor in self.conductors]
+        waveforms += [boundary.waveform for boundary in self.boundaries]
+        if self.external is not None:
+            waveforms.append(self.external.waveform)
+        return waveforms
+
+    def _signal_names(self) -> list:
+        """Scalar series of the harmonic analysis, in feed order (_signals)."""
+        names = []
+        for coil in self.coils:
+            names += [f'{coil.name}_current', f'{coil.name}_voltage', f'{coil.name}_flux_linkage']
+        for conductor in self.conductors:
+            names += [f'{conductor.name}_current', f'{conductor.name}_voltage']
+        if self.band is not None:
+            names.append(f'{self.band.name}_torque')
+        names += [name for *_, name in self.probes]
+        return names
+
+    def _signals(self, zero=False) -> dict:
+        """{signal: value} of the latest step (zero: the rest values, all 0)."""
+        names = self._signal_names()
+        if zero:
+            return dict.fromkeys(names, 0.0)
+        values = []
+        for coil in self.coils:
+            values += [coil.current, coil.terminal_voltage, coil.terminal_flux_linkage]
+        for conductor in self.conductors:
+            values += [conductor.terminal_current, conductor.voltage]
+        if self.band is not None:
+            values.append(self.band.torque)
+        values += [self._probe_value(probe.field_component, element, reference)
+                   for probe, element, reference, _ in self.probes]
+        return dict(zip(names, values))
+
+    def _bind_harmonics(self) -> None:
+        """The harmonic recorder at the first build (period 0: the common drive period; none raises), its signals."""
+        request = self._harmonic_request
+        if request is None:
+            return
+        if self.harmonics is None:
+            name, period, n_harmonics, n_periods, field_name, field_order, tolerance, stop = request
+            if period == 0.0:
+                period = common_period(self._drive_waveforms())
+                if period is None:
+                    raise ValueError(f"{self._label()}: harmonic_analysis '{name}' has period 0 (automatic), but the "
+                                     'drives share no period (no periodic waveform, or periods that are no whole '
+                                     'multiples of each other; external-circuit sources are not read): set the period')
+            self.harmonics = HarmonicRecorder(name, period, n_harmonics, n_periods, field_name, field_order,
+                                              tolerance, stop, self.window.size)
+        self.harmonics.bind(self._signal_names())
+
+    def _harmonic_field(self) -> np.ndarray:
+        """(n_elements,) values of the analysed field at the latest step (A_z: the element mean of the nodes)."""
+        name = self.harmonics.field
+        if name == 'A_z':
+            return self.values[self.dofs.element_dofs].mean(axis=1)
+        return self._element_values[name]
+
+    def _constitutive(self, values) -> _Evaluation:
+        """B, H, energies, tangents and the internal force at nodal A (_Evaluation). Linear elements H = diag(nu) (B -
+        B_r); saturating points H = nu(|B|) B, D = nu I + (nu_d - nu) e e^T; hysteretic elements H = H_JA(mean B - B_r)
+        from the accepted state (trial, not accepted), constant over the element."""
+        local = values[self._local_dofs]
+        flux = np.einsum('wqcn,wn->wqc', self._operator, local)
+        mean_flux = np.einsum('wcn,wn->wc', self._mean_operator, local)
+        H = np.empty_like(flux)
+        energy = np.zeros(self.elements.size)
+        positions = self._linear_positions
+        if positions.size:
+            shifted = flux[positions]
+            if self._linear_remanence is not None:
+                shifted = shifted - self._linear_remanence[positions, None, :]
+            H[positions] = self._nu[positions, None, :] * shifted
+            energy[positions] = 0.5 * np.einsum('wq,wqc,wqc->w', self._weights[positions], shifted, H[positions])
+        curve_tangent = None
+        positions = self._curve_positions
+        if positions.size:
+            points = flux[positions]
+            magnitude = np.sqrt(np.einsum('wqc,wqc->wq', points, points))
+            secant, differential, density = (np.empty_like(magnitude) for _ in range(3))
+            index = self._curve_index[positions]
+            rows = index == SATURATION_CURVE
+            if rows.any():   # J_s curve of the initial mu_dc (isotropic: _set_materials)
+                permeability = 1.0 / (MU0 * self._nu[positions[rows], 0, None])
+                terms = saturation_curve_terms(magnitude[rows], permeability,
+                                               self._polarization[positions[rows], None], np)
+                secant[rows], differential[rows], density[rows] = terms
+            for curve_number, curve in enumerate(self._curves):
+                rows = index == curve_number
+                if rows.any():
+                    secant[rows], differential[rows], density[rows] = tabulated_curve_terms(magnitude[rows], curve, np)
+            H[positions] = secant[..., None] * points
+            direction = points / np.where(magnitude > 0.0, magnitude, 1.0)[..., None]
+            extra = differential - secant
+            curve_tangent = extra[..., None, None] * direction[..., :, None] * direction[..., None, :]
+            curve_tangent[..., 0, 0] += secant
+            curve_tangent[..., 1, 1] += secant
+            energy[positions] = np.einsum('wq,wq->w', self._weights[positions], density)
+        hysteresis_tangent = trial = None
+        if self._ja is not None:
+            positions = self._hysteretic
+            argument = mean_flux[positions]
+            if self._hysteretic_remanence is not None:
+                argument = argument - self._hysteretic_remanence
+            field_h, slope, trial = self._ja.evaluate(argument)
+            H[positions] = field_h[:, None, :]
+            hysteresis_tangent = clamped_tangent(slope)
+        mean_field = np.einsum('wq,wqc->wc', self._weights, H) / self._measure[:, None]
+        force = scatter_local(self.dofs.n_dofs, self._local_dofs,
+                              np.einsum('wqcn,wqc->wn', self._operator, H * self._weights[..., None]))
+        return _Evaluation(flux, H, mean_flux, mean_field, energy, curve_tangent, hysteresis_tangent, trial, force)
+
+    def _tangent_matrix(self, evaluation, scale):
+        """CSR of int Q^T D Q dV + scale M_sigma of the FEM elements (full numbering; the element blocks summed on
+        the kept pattern): the linear blocks, the saturating points' tangents, the hysteretic elements' G^T S G / V
+        (G = int Q dV: H is constant there). evaluation: None for a linear model."""
+        blocks = self._linear_blocks + scale * self._mass_blocks
+        if not self._nonlinear:
+            return blocks_csr(self.dofs, self.elements, blocks)
+        if evaluation.curve_tangent is not None:
+            blocks[self._curve_positions] += curl_tangent_blocks([self._curve_block], [evaluation.curve_tangent])[0]
+        if evaluation.hysteresis_tangent is not None:
+            positions = self._hysteretic
+            mean = self._mean_operator[positions]
+            blocks[positions] += self._measure[positions, None, None] * np.einsum(
+                'hci,hcd,hdj->hij', mean, evaluation.hysteresis_tangent, mean)
+        return blocks_csr(self.dofs, self.elements, blocks)
+
+    def _assembled_operator(self, evaluation, scale):
+        """CSR K_t + scale M_sigma of the FEM elements (full numbering), kept by a linear model while scale holds."""
+        if self._nonlinear or self._fem_operator is None or self._fem_operator[0] != scale:
+            self._fem_operator = (scale, self._tangent_matrix(evaluation, scale))
+            self._forget_turning()
+        return self._fem_operator[1]
+
+    def _system_operator(self, evaluation, scale, theta):
+        """The operator of the next solves: the free block of _assembled_operator with the band block at rotor angle
+        theta (and the conductor border) as the factor's matrix, or the condensed band turned there; new revision."""
+        operator = self._assembled_operator(evaluation, scale)
+        self._operator_revision += 1
+        if self.band is None:
+            self._matrix_free = self._free_block(operator, scale)
+        elif self._nonlinear:
+            self._matrix_free = self._free_block(operator + self.band.matrix(theta), scale)
+        else:
+            self._turn_linear(operator, scale, theta)
+        if self.circuit is not None:
+            self.circuit.operator_changed()
+
+    def _turn_linear(self, operator, scale, theta) -> None:
+        """Turn a linear model's rotor to theta: on the turned factor matrix for the first angles, on the condensed
+        band once they have cost as much as its set-up (TURNED_ANGLE_SOLVES; a short run never pays that)."""
+        band = self.band
+        if (self._condensed is None and self._condense_bands
+                and self._turned_angles * TURNED_ANGLE_SOLVES >= band.amplitude_count):
+            uncoupled = np.zeros((band.inner_dofs.size, band.outer_dofs.size))
+            fixed = self._free_block(operator + band.block_matrix(uncoupled), scale)
+            self._factor.drop()
+            self._fixed_factor.factorize(fixed, self._operator_revision)
+            self._condensed = CondensedBand(band, self._fixed_factor, self._free, fixed.shape[0])
+            self._turning_operator = self._matrix_free = None
+        if self._condensed is None:
+            self._matrix_free = self._turned_operator(operator, scale, theta)
+            self._turned_angles += 1
+        else:
+            self._condensed.turn(theta)
+            self._condensed_angles += 1
+
+    def _free_block(self, operator, scale):
+        """CSR of the free dofs of a full-numbering operator, bordered by the current-driven conductors."""
+        free_block = operator.tocsr()[self._free][:, self._free].tocsr()
+        return self._with_border(free_block, scale) if self._bordered else free_block
+
+    def _turned_operator(self, operator, scale, theta):
+        """Factor matrix of a linear model at rotor angle theta: the kept matrix with only its rotor-stator entries
+        (which no FEM element shares) overwritten; NaN marks them in the kept values (any other NaN raises)."""
+        from scipy.sparse import csr_matrix   # lazy, as _with_border
+        band = self.band
+        if self._turning_operator is None:
+            unset = np.full((band.inner_dofs.size, band.outer_dofs.size), math.nan)
+            kept = self._free_block(operator + band.block_matrix(unset), scale)
+            kept.sort_indices()
+            slots = np.flatnonzero(np.isnan(kept.data))
+            rows = np.repeat(np.arange(kept.shape[0]), np.diff(kept.indptr))[slots]
+            entries = band.cross_entries(self._free[rows], self._free[kept.indices[slots]])
+            self._turning_operator = (kept, slots, entries)
+        kept, slots, entries = self._turning_operator
+        values = kept.data.copy()
+        values[slots] = band.cross_block(theta).ravel()[entries]
+        matrix = csr_matrix((values, kept.indices, kept.indptr), shape=kept.shape, copy=False)
+        matrix.has_canonical_format = True
+        return matrix
+
+    def _with_border(self, matrix, scale):
+        """The free block bordered by one row / column per current-driven conductor (unknown w = v / scale,
+        symmetric): column -scale coupling, diagonal scale G; the row reads -scale coupling . A + scale G w = I -
+        coupling . history / dt."""
+        import scipy.sparse   # lazy, as circuit.bordered_system
+        columns = scipy.sparse.csr_matrix(np.stack([-scale * conductor.coupling[self._free]
+                                                    for conductor in self._bordered], axis=1))
+        diagonal = scipy.sparse.diags([scale * conductor.conductance for conductor in self._bordered])
+        return scipy.sparse.bmat([[matrix, columns], [columns.T, diagonal]], format='csr')
+
+    def _prescribed_load(self, time) -> np.ndarray:
+        """Coil, applied-field and voltage-driven conductor loads (coupling x V(t) / depth) at `time`."""
+        load = np.zeros(self.dofs.n_dofs)
+        for coil in self.coils:
+            if coil.drive == 'current':
+                load += coil.prescribed(time) * coil.load
+        for boundary in self.boundaries:
+            load += boundary.factor(time) * boundary.load
+        for conductor in self.conductors:
+            if conductor.drive == 'voltage':
+                load += conductor.prescribed(time) / self.depth * conductor.coupling
+        return load
+
+    def _set_conductors(self, values, history, time, dt, scale, border) -> None:
+        """Drive v, voltage v depth and net current G v - coupling . dA/dt (drawn part) of every conductor after the
+        step (border: the w = v / scale of the current-driven ones); the per-element drive."""
+        rate = scale * values - history / dt
+        bordered = {id(conductor): k for k, conductor in enumerate(self._bordered)}
+        self._element_drive[...] = 0.0
+        for conductor in self.conductors:
+            if conductor.drive == 'current':
+                drive = scale * float(border[bordered[id(conductor)]])
+            else:
+                drive = conductor.prescribed(time) / self.depth
+            conductor.drive_value = drive
+            conductor.voltage = drive * self.depth
+            conductor.current = conductor.conductance * drive - float(conductor.coupling @ rate)
+            self._element_drive[conductor.mask[self.elements]] = drive
+
+    def _advance(self, time, dt):
+        """One step: the scheme's coefficients (BDF2 after the first step), the held values at `time`, the field's
+        Newton loop at the prescribed rotor angle or inside the angle loop of a dynamic rotor (_solve_motion); commit
+        hysteresis, circuit and rotor states, publish."""
+        if self._linear_dirty:
+            self._build_linear()
+        start = self.values.copy()
+        if self.n_steps == 0:   # B and H at rest (H = -nu B_r in linear magnets): the step energies start from them
+            rest = self._constitutive(start)   # hysteretic magnets: H_JA(-B_r) from the remanent state (not accepted)
+            self._last_B, self._last_H, self._last_mean_B = rest.flux, rest.field, rest.mean_flux
+            self._last_energy = rest.energy
+            if self._core_time is not None:   # the first windows start from B at rest (magnets: not 0)
+                self._core_time.reset(self._last_mean_B[self._core_positions])
+            if self.harmonics is not None and not self.harmonics.started:
+                self.harmonics.add(self.time, np.zeros(self.window.size), self._signals(zero=True))
+        c0, weight, weight_previous = bdf_coefficients(dt, self._dt_previous if self._previous is not None else None,
+                                                       self.time_scheme)
+        scale = c0 / dt
+        history = weight * start
+        if weight_previous:
+            history = history + weight_previous * self._previous
+        held = self._held_values(time)
+        guess = start.copy()
+        if self.external is not None:
+            guess[self.external.dofs] = held[self.external.dofs]
+        load = self._prescribed_load(time)
+        self._step_context = (dt, start, held)
+        band = self.band
+        if band is not None and band.dynamic:
+            values, border, evaluation, theta = self._solve_motion(time, dt, scale, history, load, guess)
+            speed = (theta - band.theta) / dt
+        else:
+            theta = None if band is None else band.angle(time)
+            speed = None if band is None else band.omega
+            values, border, evaluation = self._solve_field(time, dt, scale, history, load, theta, guess)
+        if evaluation.trial is not None:
+            self._ja.accept(evaluation.trial)
+        if self.circuit is not None:
+            self.circuit.commit()
+        self._set_conductors(values, history, time, dt, scale, border)
+        self._finish_step(values, start, history, evaluation, time, dt, scale, theta, speed, load)
+
+    def _base_residual(self, evaluation, values, scale, mass_history, load) -> np.ndarray:
+        """R0 = F(A) + scale M A - M history / dt - prescribed loads (n_dofs): the residual without the bordered
+        conductors, the circuit currents and the band (affine terms the Newton update solves exactly)."""
+        return evaluation.force + scale * (self._mass @ values) - mass_history - load
+
+    def _residual_norm(self, evaluation, values, border, scale, mass_history, load, border_rhs, band_matrix):
+        """(norm, rounding floor) of the step residual over the free rows and the conductor rows: R0 minus the
+        bordered conductors' scale w coupling and the circuit coils' frozen current x load, plus the band block. The
+        floor is FIELD_ROUNDING x the sizes of the terms that cancel: force, eddy mass terms, loads, conductor rows, and
+        on Jiles-Atherton elements B / mu0 and M (largest |B| now or accepted, x int |curl phi|): where the drive passes
+        0, B and M stay large while loads and forces vanish."""
+        mass_term = scale * (self._mass @ values)
+        residual = evaluation.force + mass_term - mass_history - load   # R0 (_base_residual)
+        for k, conductor in enumerate(self._bordered):
+            residual -= scale * border[k] * conductor.coupling
+        for coil in self.coils:
+            if coil.drive == 'circuit':
+                residual -= float(np.real(coil.circuit_current)) * coil.load
+        if band_matrix is not None:
+            residual += band_matrix @ values
+        free = self._free
+        rows = residual[free]
+        conductor_rows = np.array([scale * (conductor.conductance * border[k] - float(conductor.coupling @ values))
+                                   - border_rhs[k] for k, conductor in enumerate(self._bordered)])
+        norm = math.sqrt(float(rows @ rows) + float(conductor_rows @ conductor_rows))
+        ja_field = 0.0
+        if self._hysteretic.size:
+            positions = self._hysteretic
+            ja_field = math.sqrt(max(float(np.einsum('hc,hc->h', flux, flux).max())
+                                     for flux in (evaluation.mean_flux[positions], self._last_mean_B[positions]))) / MU0
+        floor = FIELD_ROUNDING * (float(np.linalg.norm(evaluation.force[free])) + float(np.linalg.norm(mass_term[free]))
+                                  + float(np.linalg.norm(mass_history[free])) + float(np.linalg.norm(load[free]))
+                                  + float(np.linalg.norm(border_rhs)) + ja_field * self._hysteretic_curl_norm)
+        return norm, floor
+
+    def _border_load(self, time, dt, history) -> np.ndarray:
+        """Right-hand side I - coupling . history / dt of the current-driven conductors' rows."""
+        return np.array([conductor.prescribed(time) - float(conductor.coupling @ history) / dt
+                         for conductor in self._bordered])
+
+    def _operator_solution(self, rhs, time, dt) -> np.ndarray:
+        """Solution of the current operator, the external circuit's coil currents included."""
+        if self.circuit is None:
+            return self.circuit_solve(rhs)
+        return self.circuit.solve_transient(self, None, rhs, time, dt)
+
+    def _linear_load(self, time, dt, scale, history, load, guess) -> np.ndarray:
+        """Right-hand side of a linear model's step (the free rows, then the conductor rows), the held values of `guess`
+        moved to it; it does not depend on the rotor angle (no band circle dof is held but at A = 0: _bind_held)."""
+        rows = self._mass @ history / dt + load + self._remanent_load
+        held_values = guess.copy()
+        held_values[self._free] = 0.0
+        if held_values.any():
+            rows -= self._assembled_operator(None, scale) @ held_values
+        return np.concatenate((rows[self._free], self._border_load(time, dt, history)))
+
+    def _set_linear_operator(self, scale, theta) -> None:
+        """A linear model's operator at c0 / dt = scale and rotor angle theta, rebuilt only when either changed."""
+        self._newton_iterations += 1
+        if self._operator_key != (scale, theta):
+            self._system_operator(None, scale, theta)
+            self._operator_key = (scale, theta)
+
+    def _nodal_values(self, solution, guess) -> np.ndarray:
+        """Nodal A of a solution vector, the held values from `guess`."""
+        values = guess.copy()
+        values[self._free] = np.real(solution[:self._free.size])
+        return values
+
+    def _linear_state(self, solution, guess) -> tuple:
+        """(nodal A, border w, _Evaluation at A) of a linear model's solution vector."""
+        values = self._nodal_values(solution, guess)
+        return values, np.real(solution[self._free.size:]), self._constitutive(values)
+
+    def _solve_field(self, time, dt, scale, history, load, theta, guess) -> tuple:
+        """(nodal A, border w of the current-driven conductors, _Evaluation at A) of the step to `time` with the band
+        at rotor angle theta: Newton from `guess` (held values set) on the tangent of the nonlinear elements, a full
+        step when it lowers the residual norm enough, else halved (RESIDUAL_DECREASE, down to MIN_STEP: then
+        RuntimeError); converged when a full step changes A by <= the tolerance relative to |A|, or when the iterate's
+        residual is at its rounding floor (_residual_norm). A linear model: one solve."""
+        if not self._nonlinear:
+            rhs = self._linear_load(time, dt, scale, history, load, guess)
+            self._set_linear_operator(scale, theta)
+            return self._linear_state(self._operator_solution(rhs, time, dt), guess)
+        values = guess.copy()
+        border = np.zeros(len(self._bordered))
+        free = self._free
+        mass_history = self._mass @ history / dt
+        border_rhs = self._border_load(time, dt, history)
+        evaluation = self._constitutive(values)
+        band_matrix = None
+        change = math.inf
+        for _ in range(self.max_iterations):
+            self._newton_iterations += 1
+            self._system_operator(evaluation, scale, theta)
+            free_values = np.zeros_like(values)
+            free_values[free] = values[free]
+            # J A_free - R0 on the free rows: the held values' coupling moves to the right-hand side; the conductor,
+            # circuit and band terms are affine and cancel (no band circle dof is held: _bind_held)
+            rhs = (self._fem_operator[1] @ free_values
+                   - self._base_residual(evaluation, values, scale, mass_history, load))[free]
+            if self._bordered:
+                rhs = np.concatenate((rhs, border_rhs))
+            solution = self._operator_solution(rhs, time, dt)
+            proposal = self._nodal_values(solution, values)
+            proposal_border = np.real(solution[free.size:])
+            candidate = self._constitutive(proposal)
+            change = float(np.linalg.norm(proposal - values)) / max(float(np.linalg.norm(proposal)),
+                                                                    float(np.linalg.norm(values)), 1e-300)
+            if change <= self.tolerance:
+                return proposal, proposal_border, candidate
+            if band_matrix is None and self.band is not None:
+                band_matrix = self.band.matrix(theta)
+            # at the circuit currents of this solve: they stay frozen through the search
+            current_norm, current_floor = self._residual_norm(evaluation, values, border, scale, mass_history, load,
+                                                              border_rhs, band_matrix)
+            if current_norm <= current_floor:   # solved to round-off: the full step is round-off too (|A| ~ 0 at a
+                return proposal, proposal_border, candidate   # drive zero keeps the relative A change near 1)
+            step = 1.0
+            trial_values, trial_border = proposal, proposal_border
+            while True:
+                trial_norm, floor = self._residual_norm(candidate, trial_values, trial_border, scale, mass_history,
+                                                        load, border_rhs, band_matrix)
+                if trial_norm <= (1.0 - RESIDUAL_DECREASE * step) * current_norm + floor or step <= MIN_STEP:
+                    break
+                step *= 0.5
+                self._line_search_steps += 1
+                trial_values = values + step * (proposal - values)
+                trial_border = border + step * (proposal_border - border)
+                candidate = self._constitutive(trial_values)
+            if trial_norm > current_norm + floor:
+                raise RuntimeError(f'{self._label()}: the residual line search of the step to t = {time:.6g} s found '
+                                   f'no decrease down to step {MIN_STEP:g} (residual norm {current_norm:.3g} -> '
+                                   f'{trial_norm:.3g}); use a smaller time_step')
+            values, border, evaluation = trial_values, trial_border, candidate
+        raise RuntimeError(f'{self._label()}: the Newton loop of the step to t = {time:.6g} s did not converge in '
+                           f'{self.max_iterations} iterations (last relative change {change:.3g}); use a smaller '
+                           'time_step or raise nonlinear_max_iterations')
+
+    def _solve_motion(self, time, dt, scale, history, load, guess) -> tuple:
+        """(A, border, _Evaluation, theta_n+1) of a dynamic rotor's step: the field (implicit in A, every electrical
+        time constant included) and backward-Euler mechanics J (omega - omega_n) / dt = T_em(A, theta) - T_load - b
+        omega, theta = theta_n + dt omega, coupled by a secant iteration on the scalar angle residual r(theta) =
+        theta_n + dt omega(T_em(theta)) - theta (first a fixed-point step from the predictor theta_n + dt omega_n).
+        Each iterate solves the field at its angle, so the accepted state is consistent (field at theta_n+1, speed =
+        (theta_n+1 - theta_n) / dt) to the angle tolerance. Why the secant: the plain fixed point contracts only while
+        dt^2 |dT/dtheta| < J_eff (a stiff magnetic spring, or eddy-current damping c with dt c / J > 1, diverges); the
+        secant converges superlinearly on the smooth scalar r without the field Jacobian's extra solves. A linear
+        model takes its torque from the condensed band when it has one (no circuit: the right-hand side holds for every
+        angle) and forms the field of the accepted angle only. Non-convergence raises."""
+        band = self.band
+        theta_n = band.theta
+        theta = theta_n + dt * band.speed
+        values = guess
+        previous = None
+        linear_load = None if self._nonlinear else self._linear_load(time, dt, scale, history, load, guess)
+        for _ in range(band.max_iterations):
+            band.motion_iterations += 1
+            solution = None
+            if linear_load is None:
+                values, border, evaluation = self._solve_field(time, dt, scale, history, load, theta, values)
+                torque = band.torque_of(values, theta, self.thickness)
+            else:
+                self._set_linear_operator(scale, theta)
+                if self._condensed is not None and self.circuit is None:
+                    torque = self._condensed.torque(linear_load, self.thickness)
+                else:
+                    solution = self._operator_solution(linear_load, time, dt)
+                    torque = band.torque_of(self._nodal_values(solution, guess), theta, self.thickness)
+            residual = theta_n + dt * band.speed_after(time, dt, torque) - theta
+            if abs(residual) <= band.angle_tolerance:
+                if linear_load is not None:
+                    if solution is None:
+                        solution = self._operator_solution(linear_load, time, dt)
+                    values, border, evaluation = self._linear_state(solution, guess)
+                return values, border, evaluation, theta
+            slope = 0.0
+            if previous is not None and theta != previous[0]:
+                slope = (residual - previous[1]) / (theta - previous[0])
+            proposal = theta - residual / slope if slope else theta + residual   # secant, else a fixed-point step
+            previous = (theta, residual)
+            theta = proposal
+        raise RuntimeError(f"{self._label()}: the rotor angle of moving band '{band.name}' at t = {time:.6g} s did not "
+                           f'converge in {band.max_iterations} field solves (last residual {residual:.3g} rad above '
+                           f'angle_tolerance {band.angle_tolerance:.3g}); use a smaller time_step or a larger '
+                           'angle_tolerance')
+
+    def _finish_step(self, values, start, history, evaluation, time, dt, scale, theta, speed, load):
+        """Energies, coil values, element fields, B-H loops, rotor, core-loss and harmonic windows of an accepted
+        step. Bookkeeping per depth (x depth into _energies; scalars x the window mirror factor), exact for either
+        scheme up to the solve residual: dA . R(A_n+1) vanishes on the free rows, so input = sum I dA . load (coils) +
+        applied-field load . dA + dt sum v I (solid conductors) + dA_held . R_held (the work of the time-dependent held
+        potential of an external field) equals the right-point field work sum H_n+1 . dB dV + dA . K_band A_n+1 + dt x
+        the ohmic loss + the scheme remainder (dA - dt dA/dt) . (M dA/dt - sum v coupling) (0 for backward Euler),
+        split into the stored energy change (exact int H dB of the single-valued elements, the band energy at the new
+        angle), hysteresis_energy (trapezoid int H . dB of the hysteretic elements), the rotor work at frozen flux
+        E_band(A_n, theta_n) - E_band(A_n, theta_n+1), eddy_energy and the algorithmic dissipation (the rest: (1/2) dH
+        . dB dV of the backward-Euler step, (1/2) dA . K_band dA, the scheme remainder)."""
+        depth = self.depth
+        rate = scale * values - history / dt
+        change = values - start
+        B, H = evaluation.flux, evaluation.field
+        supplied = dt * sum(conductor.drive_value * conductor.current for conductor in self.conductors)
+        for boundary in self.boundaries:
+            supplied += boundary.factor(time) * float(boundary.load @ change)
+        mass_rate = self._mass @ rate
+        loss = float(rate @ mass_rate)   # int sigma (g v - dA/dt)^2 dV per depth
+        drive_load = np.zeros(self.dofs.n_dofs)
+        for conductor in self.conductors:
+            loss += conductor.drive_value * (conductor.conductance * conductor.drive_value
+                                             - 2.0 * float(conductor.coupling @ rate))
+            drive_load += conductor.drive_value * conductor.coupling
+        remainder = float((change - dt * rate) @ (mass_rate - drive_load)) if self.time_scheme != 'backward_euler' \
+            else 0.0
+        if self.external is not None:   # dA_held . R_held of the full residual (held rows only)
+            ids = self.external.dofs
+            residual = evaluation.force[ids] + mass_rate[ids] - load[ids]
+            for conductor in self._bordered:
+                residual -= conductor.drive_value * conductor.coupling[ids]
+            for coil in self.coils:
+                if coil.drive == 'circuit':
+                    residual -= float(np.real(coil.circuit_current)) * coil.load[ids]
+            supplied += float(change[ids] @ residual)
+        step_flux = B - self._last_B
+        point_work = 0.5 * np.einsum('wq,wqc,wqc->w', self._weights, H + self._last_H, step_flux)   # trapezoid
+        right_work = float(change @ evaluation.force)   # sum H_n+1 . dB dV
+        positions = self._hysteretic
+        hysteresis_work = float(point_work[positions].sum())
+        stored_change = float(evaluation.energy.sum() - self._last_energy.sum())
+        dissipation = right_work - stored_change - hysteresis_work + remainder
+        if self.band is not None:
+            band_energy = depth * self.band.energy_of(values, theta)
+            frozen = depth * self.band.energy_of(start, theta)
+            self.band.mechanical_work += self._band_energy - frozen
+            stored_change += (band_energy - self._band_energy) / depth
+            dissipation += self.band.energy_of(change, theta)
+            self._band_energy = band_energy
+        self._energies['hysteresis_energy'] += depth * hysteresis_work
+        self._energies['magnetic_energy'] += depth * stored_change
+        self._energies['numerical_dissipation'] += depth * dissipation
+        self._energies['eddy_energy'] += depth * loss * dt
+        self._energies['eddy_loss'] = depth * loss
+        for coil in self.coils:
+            current = coil.prescribed(time) if coil.drive == 'current' else float(np.real(coil.circuit_current))
+            coil.voltage = coil.resistance * current + depth * float(coil.load @ rate)
+            coil.current, coil.flux_linkage = current, depth * float(coil.load @ values)
+            supplied += current * float(coil.load @ change)
+        self._energies['input_energy'] += depth * supplied
+        fields = self._element_values
+        count = self.window.size
+        elements = self.elements
+        density = np.zeros(count)
+        for coil in self.coils:
+            density[coil.winding] += coil.direction * coil.turns * coil.current / coil.area
+        drive = self._element_drive   # v of the solid conductors (0 elsewhere)
+        local_rate = rate[self._local_dofs]
+        mean_rate = np.einsum('wn,wn->w', self._basis, local_rate) / self._measure
+        density[elements] += self._sigma_eddy * (self._mean_drive * drive - mean_rate)
+        q_eddy = np.zeros(count)
+        if self.axisymmetric:   # the rule of the mass and coupling: sum q_eddy V = the loss above
+            gap = drive[:, None] * self._drive_points - local_rate @ self._basis_values.T
+            q_eddy[elements] = self._sigma_eddy * np.einsum('wq,wq->w', self._weights, gap * gap) / self._measure
+        else:   # exact P1 mean of sigma (v - sum r_i phi_i)^2: int (sum r_i phi_i)^2 = A (sum r_i^2 + (sum r_i)^2) / 12
+            rate_sum = local_rate.sum(axis=1)
+            q_eddy[elements] = self._sigma_eddy * ((np.einsum('wi,wi->w', local_rate, local_rate) + rate_sum ** 2)
+                                                   / 12.0 - 2.0 * drive * rate_sum / 3.0 + drive ** 2)
+        mean_B, mean_H = evaluation.mean_flux, evaluation.mean_field
+        previous_w = fields['w_hyst'][elements]
+        for name, value in (('B_x', mean_B[:, 0]), ('B_y', mean_B[:, 1]), ('B_abs', np.hypot(mean_B[:, 0],
+                                                                                              mean_B[:, 1])),
+                            ('H_x', mean_H[:, 0]), ('H_y', mean_H[:, 1])):
+            fields[name] = np.zeros(count)
+            fields[name][elements] = value
+        fields['J_z'] = density
+        fields['q_eddy'] = q_eddy
+        w_hyst = np.zeros(count)
+        w_hyst[elements] = previous_w + point_work / self._measure
+        fields['w_hyst'] = w_hyst
+        self._loss_energy[elements] += dt * q_eddy[elements]
+        hysteretic = elements[positions]
+        self._loss_energy[hysteretic] += point_work[positions] / self._measure[positions]
+        self._loss_time += dt
+        if self._core_time is not None:
+            core_positions = self._core_positions
+            self._core_time.accept(mean_B[core_positions], self._last_mean_B[core_positions], dt,
+                                   self._measure[core_positions] * depth * self.window_mirror_factor)
+            q_core = np.zeros(count)
+            q_core[elements[core_positions]] = self._core_time.total_density
+            fields['q_core'] = q_core
+        if self.band is not None:
+            self.band.commit(time, dt, theta, speed, self.band.torque_of(values, theta, self.thickness))
+            inside = self._band_elements
+            flux_x, flux_y = self.band.flux(values, theta)   # at the band centroids (_bind_band)
+            for name, value in (('B_x', flux_x), ('B_y', flux_y), ('B_abs', np.hypot(flux_x, flux_y)),
+                                ('H_x', flux_x / MU0), ('H_y', flux_y / MU0)):
+                fields[name][inside] = value
+        self._last_B, self._last_H, self._last_mean_B = B, H, mean_B
+        self._last_energy = evaluation.energy
+        self._previous, self._dt_previous = start, dt
+        self.values = values
+        self.time = time
+        self.n_steps += 1
+        for loop in self.bh_loops:
+            position = int(np.searchsorted(elements, loop.element))
+            loop.H.append(float(mean_H[position, loop.axis]))
+            loop.B.append(float(mean_B[position, loop.axis]))
+            loop.times.append(time)
+        if self.harmonics is not None:
+            self.harmonics.add(time, self._harmonic_field(), self._signals())
+        xp = self.xp
+        for name in TRANSIENT_FIELD_NAMES:
+            self._state[name][...] = xp.asarray(fields[name], dtype=DTYPE)
+
+    def _probe_value(self, component, element, reference) -> float:
+        if component == 'A_z':
+            value, _ = lagrange_at(self.dofs, self.values, np.array([element]), reference[None, None, :])
+            return float(value[0, 0])
+        return float(self._element_values[component][element])
+
+    def _record_probes(self, time) -> None:
+        for probe, element, reference, _ in self.probes:
+            probe.record_value(np.float32(self._probe_value(probe.field_component, element, reference)), time, True)

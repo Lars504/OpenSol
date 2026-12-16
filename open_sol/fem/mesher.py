@@ -668,11 +668,15 @@ def _periodic_pairs(points, segments, axes, extent, tolerance) -> tuple:
 
 
 # ---- refinement ----
-def mesh_pslg(pslg, size_field, *, h_min, min_angle=MIN_ANGLE, smoothing_passes=SMOOTHING_PASSES) -> RawMesh:
+def mesh_pslg(pslg, size_field, *, h_min, min_angle=MIN_ANGLE, smoothing_passes=SMOOTHING_PASSES,
+              layers=None) -> RawMesh:
     """Conforming Delaunay refinement of the PSLG: encroached segments split (concentric shells at acute input
     vertices), circumcentres of triangles below min_angle or with an edge > h(midpoint) inserted in batches; then
     Laplacian smoothing of free nodes, a move kept only where the local smallest angle grows. Window sides of
-    pslg.periodic_axes split in pairs (same position on both sides), so their nodes match."""
+    pslg.periodic_axes split in pairs (same position on both sides), so their nodes match. layers: the
+    boundary_layers.LayerSet of a PSLG from add_boundary_layers (its nodes are PSLG vertices): the layer cells' triangles
+    are never refined, no point is inserted inside a cell, the layered sides are never split (RuntimeError when one
+    is no Delaunay edge: the rows are not Delaunay-conforming)."""
     x0, y0, x1, y1 = pslg.window
     origin = np.array([x0, y0])
     scale = max(x1 - x0, y1 - y0)
@@ -693,7 +697,7 @@ def mesh_pslg(pslg, size_field, *, h_min, min_angle=MIN_ANGLE, smoothing_passes=
         return size_field(normalised * scale + origin) / scale
 
     state = _RefineState(points, segments, origin_segment, acute, vertex_piece, pslg, scale, origin, extent,
-                         h_min / scale, math.radians(min_angle), sizes)
+                         h_min / scale, math.radians(min_angle), sizes, layers)
     if pslg.periodic_axes:
         state.partner, state.side_axis, state.side_value = _periodic_pairs(points, segments, pslg.periodic_axes,
                                                                            extent, MERGE_TOLERANCE)
@@ -722,8 +726,10 @@ class _RefineState:
     """Working arrays of mesh_pslg in normalised coordinates (window corner 0, longest side 1)."""
 
     def __init__(self, points, segments, origin_segment, acute, vertex_piece, pslg, scale, origin, extent, h_min,
-                 min_angle, sizes):
+                 min_angle, sizes, layers=None):
         self.points, self.segments, self.origin_segment = points, segments, origin_segment
+        self.layers = layers   # boundary_layers.LayerSet (physical quads; nodes = the first PSLG vertices) or None
+        self._zone_quads = None if layers is None else (layers.quads - origin) / scale
         self.acute, self.vertex_piece, self.pslg = acute, vertex_piece, pslg
         self.scale, self.origin, self.extent = scale, origin, extent
         self.h_min, self.sin_min_angle, self.sizes = h_min, math.sin(min_angle), sizes
@@ -753,6 +759,9 @@ class _RefineState:
         hits, split = self._candidate_encroachment(centres, size_bad[bad_index])
         inside = np.all((centres >= -1e-12) & (centres <= self.extent + 1e-12), axis=1)
         keep = ~hits & inside
+        if self.layers is not None and keep.any():   # never a point inside a layer cell
+            from .boundary_layers import _points_in_quads
+            keep[keep] = ~_points_in_quads(centres[keep], self._zone_quads)
         accepted = _spaced(centres[keep], 0.5 * radii[keep])
         new_points = centres[keep][accepted]
         if not (len(new_points) or len(split)):
@@ -798,9 +807,24 @@ class _RefineState:
         obtuse_local = (to_start * to_end).sum(axis=1) < -1e-12 * length_squared
         obtuse = np.bincount(edges.local[local[obtuse_local]], minlength=len(edges.keys)) > 0
         # a present segment below h_min stays even when an apex sees it obtuse (stops split cascades near small angles)
-        splittable = present & (np.linalg.norm(self.points[self.segments[:, 1]] - self.points[self.segments[:, 0]],
-                                               axis=1) >= self.h_min)
-        return ~present | (splittable & obtuse[position])
+        long_enough = np.linalg.norm(self.points[self.segments[:, 1]] - self.points[self.segments[:, 0]],
+                                     axis=1) >= self.h_min
+        splittable = present & long_enough
+        encroached = ~present | (splittable & obtuse[position])
+        if self.layers is None:
+            return encroached
+        # a layered side is split only when it is no Delaunay edge: next to a corner where the rows converge (a
+        # mitred column) the row nodes lie inside the circle of a long side, so it halves towards the corner until
+        # the circle clears them (its cells then count as layer cells by their centroid: zone_triangles(points=))
+        exempt = self.layers.exempt[self.origin_segment]
+        missing = exempt & ~present
+        stuck = missing & ~long_enough
+        if stuck.any():
+            xy = self.points[self.segments[np.flatnonzero(stuck)[0]]].mean(axis=0) * self.scale + self.origin
+            raise RuntimeError(f'triangle mesher: a side with boundary layers is no Delaunay edge near ({xy[0]:.6g}, '
+                               f'{xy[1]:.6g}) m even below the minimum element size (layer rows folding at a sharp '
+                               'bend); thicker first layer, fewer layers or a smaller minimum element size')
+        return encroached & (~exempt | missing)
 
     def _bad_triangles(self, edges) -> tuple:
         """(bad, size_bad) bool per triangle: smallest angle below the target (unless skipped at small input angles
@@ -821,6 +845,10 @@ class _RefineState:
         node_q = triangles[rows, (shortest + 2) % 3]
         skip = (lengths[rows, shortest] < self.h_min) | self._on_shells(node_p, node_q)
         bad = size_bad | (skinny & ~skip)
+        if self.layers is not None:   # layer cells keep their stretched triangles
+            zone = self.layers.zone_triangles(triangles, self.points, self._zone_quads)
+            bad &= ~zone
+            size_bad &= ~zone
         if first:
             bad = np.concatenate([self._carried[0], bad])
             size_bad = np.concatenate([self._carried[1], size_bad])
@@ -877,6 +905,8 @@ class _RefineState:
         hits = np.zeros(len(centres), dtype=bool)
         hits[candidates[inside]] = True
         allowed = inside & (size_bad[candidates] | (2.0 * halves[segments] > self.h_min))
+        if self.layers is not None:   # a layered side is never split (the centre is still rejected)
+            allowed &= ~self.layers.exempt[self.origin_segment[segments]]
         return hits, np.unique(segments[allowed])
 
     def _split(self, which):

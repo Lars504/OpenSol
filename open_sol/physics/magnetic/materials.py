@@ -2,7 +2,9 @@
 (always), remanence and saturation arrays (magnetostatics, allocated only when a material sets them), the static
 conductivity shared
 with electric_currents and the magnetic loss mu_dc_loss (magnetic_fields_ac, allocated only when set); the
-magnetostatics_3d vocabulary (mu_dc per axis incl. zz, three remanence components, J_s)."""
+magnetostatics_3d vocabulary (mu_dc per axis incl. zz, three remanence components, J_s); magnetic_fields_transient's
+(mu_dc, sigma_dc and the optional Jiles-Atherton arrays)."""
+from .hysteresis import JA_PARAMETERS
 
 # mu_dc = 1 by default: every cell takes part in the solve (vacuum), unlike sigma_dc = 0 of electric_currents.
 MAGNETIC_SCHEMA = {'mu_dc_xx': 1.0, 'mu_dc_yy': 1.0}
@@ -43,3 +45,42 @@ MAGNETIC_3D_PROPERTY_ARRAYS = {
     'mu_dc_zz': ('mu_dc_zz',), **{name: (name,) for name in (*REMANENCE_3D_ARRAYS, SATURATION_ARRAY)},
 }
 PERMEABILITY_3D_ARRAYS = frozenset(MAGNETIC_3D_SCHEMA)
+
+# magnetic_fields_ac_3d: mu_dc and the electric_currents conductivity arrays per axis (a sigma_dc(heat_T) update
+# reaches both), the imaginary permeability mu_dc_loss allocated only when set.
+CONDUCTIVITY_3D_ARRAYS = frozenset({'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz'})
+MAGNETIC_AC_3D_SCHEMA = {**MAGNETIC_3D_SCHEMA, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0, 'sigma_dc_zz': 0.0}
+MAGNETIC_AC_3D_PROPERTY_ARRAYS = {
+    'mu_dc': ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz'), 'mu_dc_xx': ('mu_dc_xx',), 'mu_dc_yy': ('mu_dc_yy',),
+    'mu_dc_zz': ('mu_dc_zz',), 'mu_dc_loss': ('mu_dc_loss',),
+    'sigma_dc': ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz'), 'sigma_dc_xx': ('sigma_dc_xx',),
+    'sigma_dc_yy': ('sigma_dc_yy',), 'sigma_dc_zz': ('sigma_dc_zz',),
+}
+
+# magnetic_fields_transient: mu_dc (linear elements), the electric_currents conductivity arrays (eddy currents) and the
+# optional arrays (allocated only when a material sets one): the Jiles-Atherton parameters of hysteresis.py (an element
+# is hysteretic where ja_ms > 0, its mu_dc then unused), the remanence (linear magnets H = nu (B - B_r); beside ja_ms
+# the shifted law H = H_JA(B - B_r)) and the saturation polarisation J_s of the single-valued curve (isotropic; the
+# bh_curve table property also saturates, no array). Not J_s or bh_curve beside ja_ms or a remanence in one element.
+MAGNETIC_TRANSIENT_SCHEMA = {**MAGNETIC_SCHEMA, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0}
+OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA = {name: (0.0, (name,)) for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS,
+                                                                        SATURATION_ARRAY)}
+MAGNETIC_TRANSIENT_PROPERTY_ARRAYS = {
+    'mu_dc': ('mu_dc_xx', 'mu_dc_yy'), 'mu_dc_xx': ('mu_dc_xx',), 'mu_dc_yy': ('mu_dc_yy',),
+    'sigma_dc': ('sigma_dc_xx', 'sigma_dc_yy'), 'sigma_dc_xx': ('sigma_dc_xx',), 'sigma_dc_yy': ('sigma_dc_yy',),
+    **{name: (name,) for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS, SATURATION_ARRAY)},
+}
+TRANSIENT_OPERATOR_ARRAYS = frozenset(MAGNETIC_TRANSIENT_SCHEMA)
+
+# magnetic_fields_transient_3d: the magnetic_fields_ac_3d arrays (mu_dc and sigma_dc per axis) plus the optional J_s of
+# the saturating curve (allocated only when a material sets one; isotropic: refused beside differing mu_dc axes), the
+# optional Jiles-Atherton set (hysteretic where ja_ms > 0; not beside J_s or a bh_curve in one element) and the optional
+# remanence of linear magnets (H = nu (B - B_r); not beside J_s, a bh_curve or ja_ms in one element).
+MAGNETIC_TRANSIENT_3D_SCHEMA = dict(MAGNETIC_AC_3D_SCHEMA)
+OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA = {name: (0.0, (name,))
+                                         for name in (SATURATION_ARRAY, *JA_PARAMETERS, *REMANENCE_3D_ARRAYS)}
+MAGNETIC_TRANSIENT_3D_PROPERTY_ARRAYS = {
+    **{name: arrays for name, arrays in MAGNETIC_AC_3D_PROPERTY_ARRAYS.items() if name != 'mu_dc_loss'},
+    SATURATION_ARRAY: (SATURATION_ARRAY,),
+    **{name: (name,) for name in (*JA_PARAMETERS, *REMANENCE_3D_ARRAYS)},
+}

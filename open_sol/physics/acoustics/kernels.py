@@ -588,6 +588,44 @@ def _monoclinic_stress_host(sxx, syy, sxy, rate_xx, rate_yy, rate_xy, c16, c26, 
     sxy[corners] += (np.float32(0.25) * dt_stress * drive)[corners]
 
 
+def _monoclinic_stress_numba(numba):
+    """numba twin of acoustic_monoclinic_stress: the CUDA loop, parallel over i."""
+    @numba.njit(parallel=True, cache=True)
+    def monoclinic_stress(sxx, syy, sxy, rate_xx, rate_yy, rate_xy, c16, c26, c66c, dt_stress, nx, ny, periodic_x,
+                          periodic_y):
+        quarter_dt_stress = np.float32(0.25) * dt_stress
+        for prange_i in numba.prange(nx):
+            i = np.int64(prange_i)   # the parfor gufunc types the prange index uint64: mixed with int64 -> float64
+            has_ip = i + 1 < nx or periodic_x != 0
+            has_im = i >= 1 or periodic_x != 0
+            ip = i + 1 if i + 1 < nx else 0
+            im = i - 1 if i >= 1 else nx - 1
+            for j in range(ny):
+                has_jp = j + 1 < ny or periodic_y != 0
+                has_jm = j >= 1 or periodic_y != 0
+                jp = j + 1 if j + 1 < ny else 0
+                jm = j - 1 if j >= 1 else ny - 1
+                cell_c16, cell_c26 = c16[i, j], c26[i, j]
+                if cell_c16 != 0.0 or cell_c26 != 0.0:
+                    shear = rate_xy[i, j]
+                    if has_im:
+                        shear += rate_xy[im, j]
+                    if has_jm:
+                        shear += rate_xy[i, jm]
+                    if has_im and has_jm:
+                        shear += rate_xy[im, jm]
+                    shear *= quarter_dt_stress
+                    sxx[i, j] += cell_c16 * shear
+                    syy[i, j] += cell_c26 * shear
+                if c66c[i, j] > 0.0 and has_ip and has_jp:
+                    drive = (cell_c16 * rate_xx[i, j] + cell_c26 * rate_yy[i, j]
+                             + c16[ip, j] * rate_xx[ip, j] + c26[ip, j] * rate_yy[ip, j]
+                             + c16[i, jp] * rate_xx[i, jp] + c26[i, jp] * rate_yy[i, jp]
+                             + c16[ip, jp] * rate_xx[ip, jp] + c26[ip, jp] * rate_yy[ip, jp])
+                    sxy[i, j] += quarter_dt_stress * drive
+    return monoclinic_stress
+
+
 def _isotropic_moduli_host(rho, sound_speed, shear_speed, youngs, poisson):
     """(longitudinal, lame_lambda, shear) [Pa] per cell: from the speeds, else youngs / poisson, else 0."""
     with np.errstate(all='ignore'):
@@ -1135,6 +1173,7 @@ _FIELD_NUMBA_TWINS = {
     'stress_axisymmetric': _stress_numba(True),
     'stress_strain': _stress_numba(False, strain_accumulator=True),
     'stress_strain_monoclinic': _stress_numba(False, strain_accumulator=True, monoclinic=True),
+    'monoclinic_stress': _monoclinic_stress_numba,
 }
 _FIELD_KERNELS = {}
 

@@ -230,10 +230,10 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
     `_convergence_curve_options`), `estimation_results.estimation_curve_options`; `settings_panel._LIST_BACKED_NODES`;
     `model_tree._PATH_SEPARATOR` / `decode_node_path`; `preview_3d._EXPORT_ERRORS`; `solve_flow_view._FONTS`,
     `show_solve_flow`.
-- QSettings data (organisation and application 'open_sol', set in `gui/app.py`; native QSettings store: the registry
-  on Windows, `~/.config/open_sol/open_sol.conf` on Linux, a plist on macOS) is only `recent_files` (gui.helpers);
+- QSettings data (organisation and application 'open_sol', set in `gui/app.py`:
+  `local_data/settings/open_sol/open_sol.ini`) is only `recent_files` (gui.helpers);
   everything else starts from its default every start in both GUIs. The web store is `web.app_settings`:
-  `<config dir>/open_sol/open_sol.json` (`recent_files`, same rules, 10 entries; `theme`, web only: the Qt GUI is
+  `local_data/settings/open_sol.json` (`recent_files`, same rules, 10 entries; `theme`, web only: the Qt GUI is
   always light; `web_windows`),
   `OPEN_SOL_WEB_SETTINGS` overrides the path. Nothing is imported from QSettings.
 - Delete: `open_sol/gui/`, `gui/sub_structure_conventions.md` (move rules still true for the web GUI into

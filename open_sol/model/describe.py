@@ -15,6 +15,7 @@ from .expressions import (BUILTIN_CONSTANTS, CONSTANT_DESCRIPTIONS, COORDINATE_N
                           FUNCTION_DESCRIPTIONS, MAX_EXPRESSION_LENGTH, RESERVED_NAMES)
 from .analytic import (CURVE_FUNCTION_DESCRIPTIONS, CURVE_RESULT_KINDS, DERIVED_RESULT_KINDS, FIT_QUANTITIES,
                        MAX_FIT_DEGREE, PEAK_FIT_QUANTITIES)
+from .app_layout import LAYOUT_HELP
 from .geometry import GEOMETRY_KINDS
 from .meshing import MAX_AXIS_CELLS, MAX_MESH_CELLS
 from .schema import (DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS, INTERFACE_OPERATIONS, INTERFACE_PROJECTIONS,
@@ -171,6 +172,10 @@ _SPEC_FIELD_HELP = {
                                 'several spectra on one plot, a sum or ratio of results or a result scaled to '
                                 'physical units; shown in the GUI Derived curves tab, in summary.json derived_curves '
                                 'and with figures=True in figures/derived_<plot>.png. They do not change the run.',
+    'ModelSpec.app': 'Optional app over the model (AppSpec; null = none): the parameters an app user sets and the '
+                     'values, field images and curves shown back. python -m open_sol app <model> runs it headless '
+                     '(--set, --html for a self-contained page over an input grid), python -m open_sol.gui --app '
+                     '<model> opens it as a form. It does not change the run.',
     'ParameterSpec.name': 'Identifier; not a reserved expression name (function, constant, x, y, z, t, value) '
                           'nor a physics field name.',
     'ParameterSpec.expression': 'Number or expression of other parameters and constants, e.g. "550*nm"; it must '
@@ -313,7 +318,7 @@ _SPEC_FIELD_HELP = {
                             '- 1) x |distance to the surface| on both sides (composites: the composite surface, a '
                             "hole's inside stays coarse). 'edges' / 'surface': tetrahedron meshes with mesher gmsh "
                             'only (validation error elsewhere); spheres have no edges, and objects gmsh gets no solid '
-                            'of (ellipses, polygons, x / y circles, tapers) get no size field (a warning).',
+                            'of (ellipses, polygons, splines, x / y circles, tapers) get no size field (a warning).',
     'MeshSpec.axes': 'Per-axis options (MeshAxisSpec, at most one per axis), used in nonuniform and auto modes '
                      '(tensor meshes and builtin tetrahedra).',
     'MeshSpec.size_points': 'Element-size sources in m: [x, y, h] on triangles, [x, y, z, h] on tetrahedra (h > 0, '
@@ -329,6 +334,30 @@ _SPEC_FIELD_HELP = {
     'MeshFaceSizeSpec.face': "Objects: one bounding-box face ('x_lo' ... 'z_hi'), '' = all six; outer faces: ''.",
     'MeshFaceSizeSpec.distance': 'Half-thickness in m (>= 0) of the band held at size; beyond it the size grows by '
                                  'max_ratio up to dx.',
+    'MeshSpec.boundary_layers': "Triangles and tetrahedra with sweep_axis 'z' (in the triangle footprint, so along "
+                                'vertical side walls over the whole height), mesher builtin: graded layers of '
+                                'stretched elements along chosen sides (MeshBoundaryLayerSpec), for skin layers and '
+                                'boundary layers of thin regions. The layer rows are fixed nodes the Delaunay '
+                                'refinement leaves alone; choose first, growth and layers so the last layer is about '
+                                'the element size along the side (else the elements above it stay flat). Layered '
+                                'sides keep the node spacing of the size field along them. Fails loudly (model '
+                                'error) when layers fold over (a concave side tighter than their thickness), overlap, '
+                                'cover other geometry or are crossed by a side. Open chain ends follow a side that '
+                                'leaves the end towards the layers within 60 deg of the normal (that side is split at '
+                                'the layer heights); corners inside a chain turn by at most 120 deg. Mirror meshes '
+                                '(mirror_x / mirror_y) layer symmetrically: an object entry also layers its mirror '
+                                'image, outer faces of a mirror axis need equal entries on lo and hi. Refined levels '
+                                '(mesh refinement studies) scale first with the sizes. [] = none.',
+    'MeshBoundaryLayerSpec.entity': "Outer face ('x_lo' ... 'y_hi'; layers into the window) or a domain object (its "
+                                    'boundary: every side, or the sides on one bounding-box face).',
+    'MeshBoundaryLayerSpec.first': 'Thickness in m (> 0) of the layer on the side; e.g. a tenth of the skin depth.',
+    'MeshBoundaryLayerSpec.growth': 'Thickness ratio of consecutive layers, in [1, 3] (1 = equal layers).',
+    'MeshBoundaryLayerSpec.layers': 'Number of layers, 1 .. 60; total thickness first (growth^layers - 1) / '
+                                    '(growth - 1).',
+    'MeshBoundaryLayerSpec.side': "Objects: 'inside' (into the object, e.g. a conductor's skin) or 'outside'; outer "
+                                  "faces: 'inside'.",
+    'MeshBoundaryLayerSpec.face': "Objects: one bounding-box face ('x_lo' ... 'y_hi': the object's sides lying on it, "
+                                  "e.g. the long sides of a strip), '' = every side; outer faces: ''.",
     'MeshAxisSpec.axis': "'x', 'y' or 'z' (z only in 3D models).",
     'MeshAxisSpec.max_ratio': 'Maximum growth ratio of this axis (> 1; also its PML ramp); null = the mesh '
                               'max_ratio.',
@@ -642,6 +671,42 @@ _SPEC_FIELD_HELP = {
     'DerivedCurveSpec.tolerance': 'Optional number >= 0 or null: largest accepted curve_error max against the '
                                   'reference. Used only by selftest --examples, which fails the example above it or '
                                   'when the curve fails; null = reported, never failed.',
+    'AppSpec.title': "Window / page title; '' = the model title.",
+    'AppSpec.description': 'Free text (Markdown in the GUI form) shown above the inputs.',
+    'AppSpec.inputs': 'AppInputSpecs: the parameters the app user sets, at most one per parameter. A run replaces '
+                      'each by its number (other parameters depending on it follow) and drops the study sweep.',
+    'AppSpec.outputs': 'AppOutputSpecs shown after each run, in order: derived values, field images and curve plots.',
+    'AppSpec.layout': 'Optional arrangement of the app (null = the flat app as before): a list of layout items, '
+                      'each an object with one kind key: input / output (by parameter / output name), text, '
+                      'markdown, group (titled box), section (collapsible), tabs, row, column, grid (output grid '
+                      'with columns and per-item span). Inputs and outputs it does not place go to a default area at '
+                      'the end. Grammar and rules: spec notes "App layout".',
+    'AppInputSpec.parameter': 'Name of a model parameter; its evaluated expression is the default value.',
+    'AppInputSpec.label': "Text shown next to the input; '' = the parameter name.",
+    'AppInputSpec.min': 'Smallest accepted value (a number; null = unbounded). Values out of [min, max] are refused '
+                        '(CLI exit code 2). The HTML page needs both min and max (its slider grid).',
+    'AppInputSpec.max': 'Largest accepted value (a number > min; null = unbounded).',
+    'AppInputSpec.step': 'Step of the GUI spin box or slider (a number > 0; null = (max - min) / 100 with both '
+                         'bounds, else 1 % of the default, or 1 for a default of 0; a slider needs it).',
+    'AppInputSpec.unit': "Unit shown with the value, free text ('' = none).",
+    'AppInputSpec.description': 'Tooltip text of the input.',
+    'AppInputSpec.widget': "Control of the input: 'number' (spin box), 'slider' (needs min, max and step, (max - "
+                           "min) / step a whole number), 'combo' (a menu of the choices), 'checkbox' (the value 0 or "
+                           "1); '' = automatic: 'combo' with choices, else 'number'. The HTML page draws number and "
+                           'slider inputs as sliders over its --points grid. Rules: spec notes "App layout".',
+    'AppInputSpec.choices': 'Values a combo input offers (finite numbers, distinct, within [min, max]); the '
+                            'default (the parameter value) must be one of them and a run refuses any other value. '
+                            'The HTML page runs every choice. [] = no combo.',
+    'AppInputSpec.choice_labels': "Text shown per choice (as many as choices; [] or '' = the number).",
+    'AppOutputSpec.name': 'Identifier, unique among the app outputs; its key in app_result.json and the stem of its '
+                          'image (<name>.png).',
+    'AppOutputSpec.kind': "'value': a derived value (its number); 'field': the image of an output field; 'curve': "
+                          'the plot of a feature result or of a derived curve (with its reference).',
+    'AppOutputSpec.source': "kind value: a DerivedValueSpec name; field: 'physics.component' of an output field; "
+                            "curve: 'physics.feature' of an enabled feature with a result, or a DerivedCurveSpec "
+                            'name.',
+    'AppOutputSpec.label': "Text shown with the output; '' = the name (a value) or the default figure title.",
+    'AppOutputSpec.unit': "Unit shown with a value output, free text ('' = none); unused by images.",
 }
 
 _EXPRESSION_SYNTAX = (
@@ -706,7 +771,8 @@ _NAME_AVAILABILITY = (
 _GEOMETRY_NOTES = (
     'Coordinates are physical, in m, with the origin at the lower-left corner of the physical domain: x from 0 to '
     'size_x (to the right), y from 0 to size_y (up); EM PML cells lie outside.',
-    'Masks test cell centres: rectangles, polygons and boxes are half-open ([x0, x1) x [y0, y1), corners in any '
+    'Masks test cell centres: rectangles, polygons, splines (their sampled polygon) and boxes are half-open ([x0, '
+    'x1) x [y0, y1), corners in any '
     'order: a centre on x0 / y0 is inside, on x1 / y1 outside), circles, ellipses and spheres closed; rounded '
     'rectangles are half-open along their straight sides, closed on their corner arcs; a point or line end exactly '
     'on a cell edge goes to the upper cell.',
@@ -728,8 +794,9 @@ _GEOMETRY_NOTES = (
     'z1): the shape as given sits at min(z0, z1) and is offset inward by (s - min(z0, z1)) tan(angle) toward the '
     'other end (positive narrows: etched ridges, tapers; negative widens: undercuts, V-grooves as a widening hole); '
     'rectangles shrink on every side, circles become cones, ellipses frusta (both semi-axes by the same offset), '
-    'polygons are offset per vertex (mitred; simple polygons only); a collapsing or self-intersecting offset is an '
-    'error. Slanted walls are staircased per z cell; along x / y each cross-section is sampled in 256 steps.',
+    'polygons and splines (their sampled polygon) are offset per vertex (mitred; simple polygons only); a '
+    'collapsing or self-intersecting offset is an error. Slanted walls are staircased per z cell; along x / y each '
+    'cross-section is sampled in 256 steps.',
 )
 _MATERIAL_NOTES = (
     'MaterialSpec.library takes a library material name below; properties override its values (a null property '
@@ -806,14 +873,26 @@ _RESULTS_NOTES = (
         'line curve, scene_3d.png for a 3D model: perspective picture of the objects with the first saved field on '
         'the x, y and z cut planes through the window middle); --max-wall-time stops cleanly with status timeout and '
         'partial results.',
-        'show PATH [--out DIR] [--figures] [--series NAME] [--html [FILE]] [--what NAME] [--fields LIST] '
+        'app MODEL.json [--out DIR] [--set NAME=EXPR ...] [--html [FILE]] [--points N] [--max-wall-time S] '
+        '[--backend auto|gpu|cpu] [--list] [--json]: the app of a model with an app section (ModelSpec.app; exit 2 '
+        'without one). One run at the --set input values (here NAME is an app input, the value within its range, '
+        'else exit 2; the others at their defaults; the sweep is dropped) -> DIR (default <model dir>/<model '
+        'stem>_app) with the run files, app/<output>.png and app_result.json (api.run_app); --html [FILE] instead '
+        'runs --points values (default 5) per slider / number input over [min, max] and every value of a combo / '
+        'checkbox input (at most 64 runs, in DIR/runs/run_<k>) and writes one self-contained page with a control per '
+        'input, laid out by AppSpec.layout when given (default DIR/<model stem>_app.html; api.app_page); '
+        '--list prints the inputs and outputs only. Exit 1 when a run did not complete or an output failed. '
+        'python -m open_sol.gui --app MODEL.json opens the same app as a form.',
+        'show PATH [--out DIR] [--figures] [--series NAME] [--vectors streamlines|arrows] [--html [FILE]] [--what NAME] [--fields LIST] '
         '[--no-geometry] '
         '[--set NAME=EXPR ...] '
         '[--backend '
         'auto|gpu|cpu] [--json]: '
         'outline and check counts of a model file, or the summary of a results directory (--figures re-renders its '
         'figures into <out>/figures/*.png, by default the run directory\'s figures/, a sweep also its sweep_*.png '
-        'overlays; --series NAME draws only that series of xy results and sweep overlays; a 3D run directory draws '
+        'overlays; --series NAME draws only that series of xy results and sweep overlays; --vectors draws '
+        'streamlines or arrows of the in-plane vector over every 2D field figure that has one; a 3D run directory '
+        'draws '
         'scene_3d.png with its saved cut planes: the mid-height z cut and the stored cuts of the last snapshot) -> '
         'show.json. A 3D model file with --figures gets <out>/figures/scene_3d.png, the objects only (CPU, no run; '
         'api.scene_figure). --html [FILE] (results directory) writes the self-contained web page of --what NAME '
@@ -987,7 +1066,8 @@ _RESULTS_NOTES = (
         'line_block_fallbacks with a line_block shifted node}; '
         'drift_diffusion {newton_iterations, chord_steps (Newton iterations solved on the last factorised Jacobian), '
         'continuation_steps, cold_starts, rejected_predictions (continuation '
-        'steps whose secant prediction did not converge), solve_seconds}; laminar_flow '
+        'steps whose secant prediction did not converge), solve_seconds; frequency_response: small_signal_frequencies, '
+        'small_signal_seconds}; laminar_flow '
         '{lattice_steps, solves}; a damped nonlinear loop (electric_currents / electrostatics nonlinear electrolyte, '
         'magnetostatics saturation) {nonlinear_runs, nonlinear_iterations, nonlinear_unconverged; the electrolyte also '
         'diagonal_refreshes; the tensor saturation loop also kept_preconditioner_solves (solves on a kept multigrid '
@@ -1109,7 +1189,10 @@ _RESULTS_NOTES = (
         's_passivity (eme_ports S-matrix), mode_fraction_passivity (normalised mode monitor fractions <= 1), '
         'terminal_current_sum (stationary electric_currents / electrostatics terminals and voltages without '
         'injections, drift_diffusion ohmic contacts; no mirror planes), heat_balance (heat on tensor meshes, last '
-        'solve: heat input + boundary inflow = losses + stored rate), resonance_q_positive (resonance tables of a '
+        'solve: heat input + boundary inflow = losses + stored rate), acoustic_energy_balance '
+        '(pressure_acoustics_transient: the discrete energy change since t = 0 = load + held-value work - impedance '
+        'losses), ray_energy_balance (ray_acoustics: emitted = absorbed + escaped + leaked + remaining + dropped ray '
+        'energy), resonance_q_positive (resonance tables of a '
         'physics without gain media: max -1/Q), resonance_loss_budget (loss_budget tables: max budget_residual and '
         'ports over-counting the out-flow; warning only), quantum_uncertainty (quantum_noise xy results with an '
         'uncertainty_margin: 2 x max(0, 1/2 - least symplectic eigenvalue) of the steady covariance; warning above '
@@ -1407,7 +1490,8 @@ _RESULTS_NOTES = (
         "t_end [s], tick, wall_elapsed, ticks_per_second, message, tick_unit 'step' | 'iteration' | 'wavelength' | "
         "'mode solve' | 'eigen solve' | 'factorisation' | 'channel solve', "
         'stages (stage names of the run in order, e.g. Background solve, Wavelength solves), stage_index (0-based), '
-        'stage_fraction, stage_elapsed [s]; fraction and wall_elapsed cover the whole run, each stage an equal share; '
+        'stage_fraction, stage_elapsed [s], building (True for a build\'s progress, also under an outer stage name); '
+        'fraction and wall_elapsed cover the whole run, each stage an equal share; '
         'wall_elapsed, stage_elapsed and ticks_per_second count running time, a pause excluded), '
         'SweepValueDone(index, count, parameter, value, sweep: a copy of the study sweep table so far, after each '
         'computed or failed sweep value), '
@@ -1434,8 +1518,10 @@ _RESULTS_NOTES = (
         'y_centers, z_centers, metadata kind volume).',
         "Results.result(physics, feature, **options) or result('physics.feature', **options) -> result dict "
         "(dft_fields: freq_index=i adds freq_index and intensity); figure(what, path, title='', freq_index=None, "
-        'series=None) -> PNG path of a field (physics.component or a unique component) or a feature result '
-        '(physics.feature; series: only that series of an xy result); derived_curves() -> [(plot, xy result or '
+        'series=None, vectors=None) -> PNG path of a field (physics.component or a unique component) or a feature '
+        "result (physics.feature; series: only that series of an xy result; vectors 'streamlines' / 'arrows': the "
+        "field's in-plane vector drawn over a 2D Cartesian map, the components <base>_x / _y of its own base or of "
+        'the vector the web page flow follows, ValueError when it has none); derived_curves() -> [(plot, xy result or '
         'None, {curve name: error text})] of the derived curves over the final results.',
         'Results.scene_figure(path, field=None, physics=None, planes=None, z_stretch=1.0, view=None) -> path of a 3D '
         'run: the api scene_figure picture of its model (built parameters) with field on cut planes in one colour '
@@ -1566,6 +1652,18 @@ _RESULTS_NOTES = (
         'live session '
         '(the GUI View in browser buttons, canvas and Results Field tab: planes = the shown 3D cut); the session '
         'stays open.',
+        'run_app(model, out_dir, values=None, progress=None, backend=None, max_wall_time=None) -> app record: one run '
+        'of the model app (ModelSpec.app) at values {parameter: number or expression} over the input defaults '
+        '(ValueError for a name that is no input or a value outside [min, max]; the sweep is dropped); writes the run '
+        "directory (no arrays), app/<output>.png and app_result.json = the record {'title', 'status', 'message', "
+        "'inputs', 'values': {name: {label, unit, value, reference}}, 'images': {name: {label, path}}, 'errors': "
+        "{output or 'run': text}, 'out_dir'}.",
+        'app_page(model, path, points=5, out_dir=None, progress=None, backend=None, max_wall_time=None) -> {path, '
+        'runs, n_failed}: run_app over the grid of points values per slider / number input over [min, max] (each '
+        'needs both) and every value of a combo / checkbox input (at most 64 runs; run directories out_dir/run_<k>, '
+        'default <page stem>_runs) and one self-contained HTML page with a control per input showing each run\'s '
+        'values and images (base64 PNG), laid out by AppSpec.layout when given; ValueError before any run for an '
+        'invalid layout or input control.',
         'Never mix api.run with the GUI worker in one process.',
     )),
     ('GPU memory', (
@@ -1947,6 +2045,7 @@ def _spec_notes():
             'Example: {"name": "T_1550", "source": "em.trans", "expression": "power", "operation": "at", "at": '
             '"1550*nm", "reference": "T_film"}.',
         ],
+        'App layout': list(LAYOUT_HELP),
         'Analytic curves': [
             'ModelSpec.analytic_curves never change the run: they are drawn over the results and compared with them '
             '(summary.json curve_error; with a tolerance, selftest --examples fails the model above it). The GUI '

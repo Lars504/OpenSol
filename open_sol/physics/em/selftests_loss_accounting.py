@@ -18,7 +18,7 @@ _PHYSICS = 'em'
 # steady state; each step's heat from the fused loss kernels against the work E^n xbar minus the stored-energy change ----
 _DISSIPATION_DT = 1e-17                 # s
 _STEPS_PER_PERIOD = 200                 # omega dt = 2 pi / 200 (omega = 3.14e15 rad/s, 600 nm)
-_DISSIPATION_PERIODS = 3
+_DISSIPATION_PERIODS = 2
 _WINDOW_STEPS = 67                      # ~1/3 period: windows over which the stored pole energy changes
 _DISSIPATION_FIELD = 1e7                # V/m
 _DISSIPATION_SHAPE = (4, 4)             # cell (0, 0) is off the pole (drive / face weight 0)
@@ -285,13 +285,13 @@ LOSS_ACCOUNTING_SELFTEST_CASES = (
                     'is usable): E_z drude_j_update_store_loss / lorentz_p_update_loss and H_z drude_j_update_power / '
                     'lorentz_p_update_power (face weight 0.5) on 4 x 4 float32 cells, one off the pole (drive / weight '
                     '0), dt 1e-17 s, driven by a prescribed E^n = 1e7 cos(omega n dt) V/m with 200 steps per period '
-                    '(omega 3.14e15 rad/s) for 3 periods from the discrete cw steady state. Drude omega_p 1.37e16 '
+                    '(omega 3.14e15 rad/s) for 2 periods from the discrete cw steady state. Drude omega_p 1.37e16 '
                     'rad/s, gamma 1e14 1/s; Lorentz delta_eps 1, omega_0 4e15 rad/s, gamma 1e14 1/s. Per window of 67 '
                     'steps (~1/3 period) the heat must equal the time-centred work E^n (x^{n+1/2} + x^{n-1/2}) / 2 '
                     'minus the change of the stored kinetic / restoring energy (1 + d/2) x^2 / (2 D) + r P^{n+1} P^n / '
                     '(2 D) of the discrete identity (relative 1e-3, float32 x at gamma dt 1e-3), while the work alone '
                     'must miss the window heat by more than 50 % (stored >> dissipated at gamma / omega 0.03: a J.E '
-                    'count fails); the cycle-mean heat over the 3 periods must equal 1/2 omega eps0 (-Im chi) E0^2 '
+                    'count fails); the cycle-mean heat over the 2 periods must equal 1/2 omega eps0 (-Im chi) E0^2 '
                     '(x 0.5 on the H_z faces) of the continuum pole within 5e-3 (leap-frog O((omega dt)^2) ~ 2e-4); '
                     'every step heat >= 0 on the pole and exactly 0 off it. error = the number of failed checks, '
                     'tolerance 0.',

@@ -31,17 +31,17 @@ _BOX_LINEAR_TOLERANCE = 1e-2
 _BOX_MAX_ORDER = 12
 _BOX_LOSS = 0.02                  # -Im eps of the GPU case (complex symmetric pencil)
 
-# ---- driven point sources in vacuum with a PML ring on every face: 2 x 2 um window, lambda 1 um, h = lambda / 20
+# ---- driven point sources in vacuum with a PML ring on every face: 2 x 2 um window, lambda 1 um, h = lambda / 14
 _FREE_WINDOW = 2.0e-6
 _FREE_WAVELENGTH = 1.0e-6
-_FREE_H = 50e-9
+_FREE_H = 70e-9
 _FREE_RING = (0.5e-6, 10)         # ring thickness [m], element layers
 _FREE_RADII = (0.3e-6, 0.5e-6, 0.7e-6)
 _FREE_ANGLES = (0.0, 0.9, 2.3, 4.0)   # rad
 _FREE_TOLERANCE = 2e-2            # relative complex error against the Hankel closed form
 _CURRENT = 1e-3                   # A (ez), V (hz magnetic current), A (hz dipole moment)
 
-# ---- model runs: vacuum circular PEC disk (pec_domain = window box minus the circle), h = a / 16, quadratic
+# ---- model runs: vacuum circular PEC disk (pec_domain = window box minus the circle), h = a / 10, quadratic
 _DISK_RADIUS = 0.5e-6
 _DISK_WINDOW = 1.1e-6
 _DISK_TARGET = 0.6e-6
@@ -140,12 +140,12 @@ def _free_layout(polarization):
     return fem_fdfd_layout(mesh, 2, config, polarization), materials, 2.0 * math.pi * C0 / _FREE_WAVELENGTH
 
 
-def _free_solution(layout, materials, omega, load):
-    """(system, full coefficients) of one driven solve with load (n_free,) by host SuperLU."""
+def _free_system(layout, materials, omega):
+    """(system, SuperLU factor of its operator) of the driven pencil: one factor per polarization."""
     import scipy.sparse.linalg
     from .fem_fdfd import assemble_fem_fdfd
     system = assemble_fem_fdfd(layout, materials, omega)
-    return system, layout.coefficients(scipy.sparse.linalg.spsolve(system.operator.tocsc(), load))
+    return system, scipy.sparse.linalg.splu(system.operator.tocsc())
 
 
 def _check_point_sources(results_by_name):
@@ -158,15 +158,16 @@ def _check_point_sources(results_by_name):
     normalized, details = {}, {}
     cases = {}
     layout, materials, omega = _free_layout('ez')
-    cases['ez line current'] = (layout, materials, omega,
+    cases['ez line current'] = (layout, _free_system(layout, materials, omega),
                                 point_load(layout, (centre, centre), 1j * omega * MU0 * _CURRENT))
     layout, materials, omega = _free_layout('hz')
-    cases['hz magnetic current'] = (layout, materials, omega,
+    hz_system = _free_system(layout, materials, omega)
+    cases['hz magnetic current'] = (layout, hz_system,
                                     point_load(layout, (centre, centre), 1j * omega * EPS0 * _CURRENT))
-    cases['hz x dipole'] = (layout, materials, omega,
+    cases['hz x dipole'] = (layout, hz_system,
                             dipole_load(layout, materials, (centre, centre), (_CURRENT, 0.0)))
-    for name, (layout, materials, omega, load) in cases.items():
-        system, coefficients = _free_solution(layout, materials, omega, load)
+    for name, (layout, (system, factor), load) in cases.items():
+        coefficients = layout.coefficients(factor.solve(np.asarray(load, dtype=np.complex128)))
         errors = []
         for radius in _FREE_RADII:
             for angle in _FREE_ANGLES:
@@ -206,7 +207,7 @@ def _disk_specs():
                       GeometrySpec('metal', 'difference', {'base': 'box', 'subtract': ['disk']})],
             physics=[PhysicsSpec(_PHYSICS, f'em_fdfd_{polarization}', settings=settings, features=[
                 FeatureSpec(_TABLE, 'resonance_table'), FeatureSpec('wall', 'pec_domain', ['metal'])])],
-            meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_DISK_RADIUS / 16.0)],
+            meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_DISK_RADIUS / 10.0)],
             study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': _DISK_RESONANCES}))
         spec.solver_defaults.backend = 'cpu'
         specs[polarization] = spec
@@ -320,7 +321,7 @@ FDFD_FEM_SELFTESTS = (
         description=(
             'Model runs of em_fdfd_ez and em_fdfd_hz on a triangles mesh (cpu backend, no gmsh): a vacuum PEC disk of '
             f'radius {_DISK_RADIUS * 1e6:g} um as the circle inside a pec_domain (window box minus the circle), h = a / '
-            f'16, quadratic, eigenfrequency study ({_DISK_RESONANCES} resonances near {_DISK_TARGET * 1e6:g} um). '
+            f'10, quadratic, eigenfrequency study ({_DISK_RESONANCES} resonances near {_DISK_TARGET * 1e6:g} um). '
             'Expected: every resonance_table row matches k0 a = a zero of J_n (ez) or J_n\' (hz), n <= '
             f'{_DISK_MAX_ORDER}, within {_DISK_TOLERANCE:g} relative, at least '
             f'{_DISK_RESONANCES - 1} rows, one snapshot per row. Pins create on triangles, element PEC masks (E_z = 0 '

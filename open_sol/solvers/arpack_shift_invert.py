@@ -1068,6 +1068,56 @@ class ArpackShiftInvertSolver:
         self.operator_applications += applications[0]
         return eigenvalues, vectors, applications[0], converged, tolerance
 
+    def eigsh_buckling(self, stiffness, geometric, n_wanted, start_vector=None):
+        """(mu, vectors, applications, converged, factor) of the n_wanted largest algebraic mu of -K_sigma x = mu K x
+        (linear buckling: the load factors lambda = 1 / mu of (K + lambda K_sigma) x = 0, smallest positive first) of
+        real symmetric host scipy matrices, K positive definite (supports hold every rigid motion), K_sigma indefinite:
+        one counted real symmetric factor of K (factorize_host; the caller releases it) and scipy eigsh in ARPACK
+        regular inverse mode (mode 2, K inner product: OP = K^-1 (-K_sigma), Minv by the factor), no shift. A shift
+        -invert about sigma = 0 would need -K_sigma definite; buckling mode needs sigma != 0 and a guessed load."""
+        import scipy.sparse.linalg
+        stiffness = stiffness.tocsr().astype(np.float64, copy=False)
+        geometric = geometric.tocsr().astype(np.float64, copy=False)
+        n_unknowns = int(stiffness.shape[0])
+        if geometric.shape != stiffness.shape:
+            raise ValueError(f'eigsh_buckling: K_sigma {geometric.shape} and K {stiffness.shape} differ in shape')
+        if not 0 < n_wanted < n_unknowns:
+            raise ValueError(f'eigsh_buckling: {n_wanted} load factors asked of {n_unknowns} unknowns (need 0 < n < '
+                             'unknowns)')
+        factor = self.factorize_host(stiffness, real=True, symmetric=True)
+        applications = [0]
+
+        def inverse(vector):
+            applications[0] += 1
+            return factor.solve_host(vector)
+
+        shape = (n_unknowns, n_unknowns)
+        operator = scipy.sparse.linalg.LinearOperator(shape, matvec=lambda vector: -(geometric @ vector),
+                                                      dtype=np.float64)
+        stiffness_operator = scipy.sparse.linalg.LinearOperator(shape, matvec=lambda vector: stiffness @ vector,
+                                                                dtype=np.float64)
+        inverse_operator = scipy.sparse.linalg.LinearOperator(shape, matvec=inverse, dtype=np.float64)
+        ncv = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size) if self.subspace_size else None
+        start_vector = None if start_vector is None else np.asarray(start_vector, dtype=np.float64)
+        start = time.perf_counter()
+        converged = True
+        try:
+            with quiet_openblas(self.factorization):
+                mu, vectors = scipy.sparse.linalg.eigsh(operator, k=n_wanted, M=stiffness_operator,
+                                                        Minv=inverse_operator, which='LA', v0=start_vector, ncv=ncv,
+                                                        tol=self.tolerance, maxiter=MAX_RESTARTS)
+        except scipy.sparse.linalg.ArpackNoConvergence as exc:
+            mu, vectors = exc.eigenvalues, exc.eigenvectors
+            converged = False
+            self.n_unconverged += 1
+        except BaseException:
+            getattr(factor, 'release', lambda: None)()
+            raise
+        self.total_eigen_seconds += time.perf_counter() - start
+        self.n_eigen_solves += 1
+        self.operator_applications += applications[0]
+        return np.real(mu), np.real(vectors), applications[0], converged, factor
+
     def work_counters(self) -> dict:
         """Work so far (summary 'solvers' record of its (physics, role)): the runtime's work_counters remapped to eigen_*
         keys, plus the eigen solves and the counting SuperLUs; eigen_seconds / eigen_factor_seconds are host wall times
@@ -1561,12 +1611,17 @@ def time_estimate(values, work):
         cudss_work = replace(work, device_values=True) if device_pencil else work
         apply, plan, factorisation = _cudss_ops(factorization, replace(cudss_work, device_arnoldi=True)
                                                 if device_arnoldi and device_matvec else cudss_work)
-        if not work.plan_reused:   # a fresh plan with every factorisation
-            factorisation, plan = plan + factorisation, ()
+        if not work.plan_reused:   # a plan with every factorisation: the run keeps the ordering of a pattern
+            # (study.cudss_orderings_kept), so only the first one reorders (unless work.ordering_kept priced it kept)
+            from .direct_estimates import CUDSS_KEPT_ORDERING_PLAN_FRACTION, cudss_plan_fraction
+            kept_share = CUDSS_KEPT_ORDERING_PLAN_FRACTION / cudss_plan_fraction(work)
+            shifts = max(float(work.factorizations), 1.0)
+            factorisation = (((1.0 + (shifts - 1.0) * kept_share) / shifts, *plan), *factorisation)
+            plan = ()
     else:   # host SuperLU, double PARDISO on the profile's pardiso curves (each shift a new analysis: conservative),
         # or MUMPS / pardiso_mixed priced as SuperLU x direct_estimates.HOST_DIRECT_* (uncalibrated; a mixed factor's
         # solves x CUDSS_MIXED_SOLVES_PER_SOLVE as cudss_mixed: the eigen polish)
-        from .direct_estimates import HOST_DIRECT_FACTOR_TIME, HOST_DIRECT_SOLVE_TIME
+        from .direct_estimates import HOST_DIRECT_FACTOR_TIME, HOST_DIRECT_SOLVE_TIME, pardiso_factor_ops
         library = 'pardiso' if factorization == 'pardiso' else 'superlu'
         host_direct = factorization in HOST_DIRECT_FACTORIZATIONS and library != 'pardiso'
         factor_scale = work.factor_scale * (HOST_DIRECT_FACTOR_TIME if host_direct else 1.0)
@@ -1577,7 +1632,9 @@ def time_estimate(values, work):
                                           if host_direct else 1.0)
         apply = work.product_ops or (te.HostSolve(n_unknowns, work.dimensions, work.complex, rhs=work.rhs,
                                                   scale=solve_scale, library=library),)
-        factorisation = (te.HostLU(n_unknowns, work.dimensions, work.complex, scale=factor_scale, library=library),)
+        factorisation = (pardiso_factor_ops(n_unknowns, work.dimensions, work.complex, factor_scale)
+                         if library == 'pardiso' else
+                         (te.HostLU(n_unknowns, work.dimensions, work.complex, scale=factor_scale, library=library),))
         if pencil_caller:   # SuperLU's CSC copy of the shifted operator
             factorisation += (te.HostStream(2.0 * (value_bytes + te.INDEX_BYTES) * entries),)
     if pencil_caller and not device_pencil:   # the one-pass host combination (every term read, 1 written)
@@ -1648,8 +1705,9 @@ def _cudss_ops(factorization, work):
     plan and factorisation on the profile curves (direct_estimates.cudss_2d_ops). 3D curl-curl (the
     fitted recipe): a vector each way, work.rhs solves each streaming the factor (cudss_mixed: complex64 solves + a
     complex128 residual product per solve), and the host plan + device factorisation; a real operator (value_bytes 8)
-    scaled by CUDSS_REAL_BYTES / CUDSS_REAL_FACTOR_TIME."""
+    scaled by CUDSS_REAL_BYTES / CUDSS_REAL_FACTOR_TIME, below the fitted sizes with cudss_3d_small_ops."""
     from ..core import time_estimate as te
+    from .direct_estimates import cudss_3d_small_ops, cudss_plan_fraction
     n_unknowns = float(work.unknowns)
     mixed = factorization == 'cudss_mixed'
     if work.dimensions == 2:
@@ -1661,11 +1719,13 @@ def _cudss_ops(factorization, work):
     device_bytes = (CUDSS_BYTES_PER_UNKNOWN * n_unknowns * (n_unknowns / CUDSS_REFERENCE_UNKNOWNS) ** CUDSS_BYTES_GROWTH
                     * (1.0 if mixed else CUDSS_DOUBLE_BYTES) * real_bytes)
     solve = te.Elementwise(CUDSS_SOLVE_READS * device_bytes, value_bytes * n_unknowns)
-    solves = float(work.rhs)
+    small_share, small_factor, small_solve = cudss_3d_small_ops(mixed, work)
+    fitted_solves = (1.0 - small_share) * float(work.rhs)
     transfers = () if work.device_arnoldi else ((2.0, te.Transfer(value_bytes * n_unknowns)),)   # eigs_device: none
-    apply = transfers + (
-        ((solves * CUDSS_MIXED_SOLVES_PER_SOLVE, solve), (solves, te.Spmv(n_unknowns, work.nnz, int(work.value_bytes))))
-        if mixed else ((solves, solve),))
+    apply = transfers + ((small_share * float(work.rhs), small_solve),) + (
+        ((fitted_solves * CUDSS_MIXED_SOLVES_PER_SOLVE, solve),
+         (fitted_solves, te.Spmv(n_unknowns, work.nnz, int(work.value_bytes)))) if mixed else ((fitted_solves, solve),))
     flops = (CUDSS_FACTOR_FLOPS * (n_unknowns / CUDSS_REFERENCE_UNKNOWNS) ** CUDSS_FACTOR_GROWTH
              * (1.0 if mixed else CUDSS_DOUBLE_FACTOR_TIME) * real_time)
-    return apply, (te.HostStream(CUDSS_PLAN_HOST_BYTES * n_unknowns),), (te.DenseFlops(flops),)
+    return (apply, (te.HostStream(CUDSS_PLAN_HOST_BYTES * n_unknowns * cudss_plan_fraction(work)),),
+            (te.DenseFlops(flops), (small_share, small_factor)))

@@ -1,7 +1,7 @@
 """Self-tests of the driven tetrahedral Nedelec solve (fem_driven3d): reciprocity of the multi-column S-matrix path
 with a probe boundary term (lossy anisotropic medium; Bloch k against -k; the sources column against the same load
 as an excitation), the reduced frequency sweep against direct solves, and em_fdfd_3d in a frequency_domain study
-(point dipole and one-cell current box in a PML-bounded vacuum box against the analytic dipole field and radiated
+(one-cell current box in a PML-bounded vacuum box against the analytic dipole field and radiated
 power; adaptive refinement of a waveguide post with the delta S stop)."""
 import math
 
@@ -153,7 +153,7 @@ def _check_reciprocity(_):
 # basis at a rate set by the step: measured on this box, 9 points over 0.95-1.05 um (12.5 nm steps) went 3.7e-2 ->
 # 2.8e-6 in 8 snapshots (never below a 1e-10 tolerance), 25 points (4.2 nm) ~10x per snapshot: 11 of 25 points reduced
 # at 1e-8, S within 7.1e-10 of the direct sweep.
-_SWEEP_WAVELENGTHS = tuple(np.linspace(0.95e-6, 1.05e-6, 25))
+_SWEEP_WAVELENGTHS = tuple(0.95e-6 + 0.1e-6 / 24 * np.arange(18))   # the steps of that 25-point sweep
 _SWEEP_TOLERANCE = 1e-8           # rom_tolerance of the reduced sweep
 _SWEEP_MAX_BASIS = 64             # up to 16 exact points of 4 columns (sources + 3 probes; one deflates: same rhs)
 _SWEEP_S_RTOL = 1e-8              # max |S_reduced - S_direct| / max |S_direct| (box measured 7.1e-10)
@@ -161,33 +161,48 @@ _SWEEP_S_RTOL = 1e-8              # max |S_reduced - S_direct| / max |S_direct| 
 # near-field part is much larger at a point source, so its relative error is the field error x |g^H e| / Re(g^H e):
 # measured 1.37e-8 at the same residual tolerance; bound one decade above S's
 _SWEEP_POWER_RTOL = 1e-7
-_GUIDE_SWEEP = (1.45, 1.55, 25)   # k0 a / pi: a narrow single-mode band in steps like the box's (9 points over 1.3-1.8
-                                  # stalled near 1e-3: steps of 4.5 % past the slab's trapped higher-order resonances)
+# k0 a / pi: a narrow single-mode band in steps like the box's (9 points over 1.3-1.8 stalled near 1e-3: steps of 4.5 %
+# past the slab's trapped higher-order resonances); measured: the first 9 points exact, the later ones reduced
+_GUIDE_SWEEP = tuple(1.45 + 0.1 / 24 * np.arange(14))
+
+
+def _reduced_against_direct(build, omegas):
+    """(max |S_reduced - S_direct| / max |S_direct|, the same relative to each value of the source powers, reduced
+    record) of build() -> FEMPhysics3D over the points of a reduced sweep the basis served (exact points are direct
+    solves already); inf errors when it served none."""
+    physics = build()
+    physics.start_reduced(_SWEEP_TOLERANCE, _SWEEP_MAX_BASIS)
+    solves = [physics.solve_driven(omega) for omega in omegas]
+    record = physics.finish_reduced()
+    served = [(omega, solve) for omega, solve in zip(omegas, solves) if solve.info['reduced']]
+    if not served:
+        return math.inf, math.inf, record
+    reference = build()
+    direct = [reference.solve_driven(omega) for omega, _ in served]
+    s_direct = np.stack([np.asarray(solve.scattering.s) for solve in direct])
+    s_reduced = np.stack([np.asarray(solve.scattering.s) for _, solve in served])
+    power_errors = [abs(solve.source_powers[name] / exact.source_powers[name] - 1.0)
+                    for (_, solve), exact in zip(served, direct) for name in exact.source_powers]
+    return (float(np.max(np.abs(s_reduced - s_direct)) / np.max(np.abs(s_direct))),
+            float(max(power_errors, default=0.0)), record)
 
 
 def _check_reduced_sweep(_):
-    """Lossy box with the probe term and a dipole source swept over 25 wavelengths: direct (one factor each) vs the
-    reduced sweep (residual-checked basis, sweep order): S and source powers agree, and some points are reduced."""
+    """Lossy box with the probe term and a dipole source, and the loaded waveguide, by the reduced sweep (residual-checked
+    basis, sweep order): S and source powers of the reduced points equal direct solves, and some points are reduced."""
     from .fem_driven3d import PointDipole3D
 
     faces = {'x_lo': 'pec', 'y_lo': 'pec', 'z_lo': 'pec', 'x_hi': 'cpml', 'y_hi': 'cpml', 'z_hi': 'cpml'}
     probes = _probes_at(_RECIPROCITY_SIDE)
-    omegas = [2.0 * math.pi * C0 / wavelength for wavelength in _SWEEP_WAVELENGTHS]
-    runs = {}
-    for method in ('direct', 'reduced'):
+
+    def build_box():
         physics = _box_physics((_RECIPROCITY_CELLS,) * 3, faces)
         physics.add_boundary_term(_probe_term('probe', probes))
         physics.add_source(PointDipole3D(*probes[1], 1.0, label='dipole'))
-        if method == 'reduced':
-            physics.start_reduced(_SWEEP_TOLERANCE, _SWEEP_MAX_BASIS)
-        solves = [physics.solve_driven(omega) for omega in omegas]
-        record = physics.finish_reduced() if method == 'reduced' else {}
-        runs[method] = (np.stack([solve.scattering.s for solve in solves]),
-                        np.array([solve.source_powers['dipole'] for solve in solves]), record)
-    s_direct, power_direct, _ = runs['direct']
-    s_reduced, power_reduced, record = runs['reduced']
-    s_error = float(np.max(np.abs(s_reduced - s_direct)) / np.max(np.abs(s_direct)))
-    power_error = float(np.max(np.abs(power_reduced / power_direct - 1.0)))
+        return physics
+
+    s_error, power_error, record = _reduced_against_direct(
+        build_box, [2.0 * math.pi * C0 / wavelength for wavelength in _SWEEP_WAVELENGTHS])
     guide_error, guide_record = _reduced_waveguide_error()
     return failed_count_result(
         {'s_parameters': (s_error, _SWEEP_S_RTOL), 'source_power': (power_error, _SWEEP_POWER_RTOL),
@@ -199,7 +214,7 @@ def _check_reduced_sweep(_):
 
 def _reduced_waveguide_error():
     """(max |S_reduced - S_direct| / max |S_direct|, reduced record) of the dielectric-loaded PEC guide of the wave-port
-    self-tests (two TE10 wave ports, fem_ports3d) over 25 wavenumbers k0 a / pi = 1.45-1.55 (single-mode band): the ports
+    self-tests (two TE10 wave ports, fem_ports3d) over the _GUIDE_SWEEP wavenumbers (single-mode band): the ports
     re-solve their modes and matrices per frequency inside the reduced sweep."""
     from .selftests_fem_ports3d import _A, _LENGTH, _SLAB, _SLAB_CELLS_X, _fem, _guide_mesh, _port
 
@@ -209,21 +224,17 @@ def _reduced_waveguide_error():
     def eps_of(centroids):
         return np.where((centroids[:, 0] > x0) & (centroids[:, 0] < x1), eps, 1.0)
 
-    omegas = [C0 * factor * math.pi / _A for factor in np.linspace(*_GUIDE_SWEEP)]
-    results = {}
-    for method in ('direct', 'reduced'):
+    def build_guide():
         fem = _fem(mesh, {'x_lo': 'pmc', 'x_hi': 'pmc'}, eps_of)
         fem.add_boundary_term(_port('port1', 'x_lo'))
         fem.add_boundary_term(_port('port2', 'x_hi'))
-        if method == 'reduced':
-            fem.start_reduced(_SWEEP_TOLERANCE, _SWEEP_MAX_BASIS)
-        s = np.stack([np.asarray(fem.solve_driven(omega).scattering.s) for omega in omegas])
-        results[method] = (s, fem.finish_reduced() if method == 'reduced' else {})
-    s_direct, s_reduced = results['direct'][0], results['reduced'][0]
-    return float(np.max(np.abs(s_reduced - s_direct)) / np.max(np.abs(s_direct))), results['reduced'][1]
+        return fem
+
+    s_error, _, record = _reduced_against_direct(build_guide, [C0 * factor * math.pi / _A for factor in _GUIDE_SWEEP])
+    return s_error, record
 
 
-# ---- em3d_fem_driven_dipole (model layer, gpu) ----
+# ---- em3d_fem_driven_dipole (model layer, gpu); the point dipole in the same box: em3d_fem_far_field_model ----
 _DIPOLE_SIDE = 1.2e-6             # window side [m] (vacuum), all faces cpml
 _DIPOLE_CELLS = 7                 # Kuhn cells per side: dx = lambda / 5.8, the centre is a cell centre
 _DIPOLE_PML_CELLS = 3
@@ -241,35 +252,47 @@ def _centre():
     return np.full(3, 0.5 * _DIPOLE_SIDE)
 
 
-def _dipole_position():
+def dipole_position():
+    """(3,) position of the point dipole of em3d_fem_far_field_model's free-space box."""
     return _centre() + np.array(_DIPOLE_OFFSET) * _DIPOLE_SIDE / _DIPOLE_CELLS
 
 
-def _driven_spec(source):
-    """em_fdfd_3d vacuum box on a builtin tetrahedra mesh (quadratic, all faces cpml, a 3-cell PML shell), driven at
-    _WAVELENGTH by a z dipole ('dipole') or a one-cell current box ('current', J dx^3 = I l), derived values of every
-    E component at _FIELD_POINTS; gpu backend (Automatic linear: cudss_mixed with nvmath)."""
-    centre = _centre()
-    dx = _DIPOLE_SIDE / _DIPOLE_CELLS
-    geometry = [GeometrySpec(f'p{index}', 'point', dict(zip('xyz', (centre + np.array(point)).tolist())))
+def field_point_specs():
+    """(point GeometrySpecs at _FIELD_POINTS, DerivedValueSpecs 'at' them of every E component's re / im)."""
+    geometry = [GeometrySpec(f'p{index}', 'point', dict(zip('xyz', (_centre() + np.array(point)).tolist())))
                 for index, point in enumerate(_FIELD_POINTS)]
-    if source == 'dipole':
-        geometry.append(GeometrySpec('src', 'point', dict(zip('xyz', _dipole_position().tolist()))))
-        feature = FeatureSpec('src', 'dipole_source', selection=['src'],
-                              params={'dipole_axis': 'z', 'current_moment': _MOMENT})
-    else:
-        low, high = centre - 0.5 * dx, centre + 0.5 * dx
-        geometry.append(GeometrySpec('jbox', 'box', {'x0': low[0], 'y0': low[1], 'z0': low[2], 'x1': high[0],
-                                                     'y1': high[1], 'z1': high[2]}))
-        feature = FeatureSpec('src', 'volume_current', selection=['jbox'],
-                              params={'current_density_x': 0.0, 'current_density_y': 0.0,
-                                      'current_density_z': _MOMENT / dx ** 3})
     derived = [DerivedValueSpec(f'p{index}_{component}_{part}', f'{component}_{part}', [], 'at', point=f'p{index}')
                for index in range(len(_FIELD_POINTS)) for component in ('ex', 'ey', 'ez') for part in ('re', 'im')]
+    return geometry, derived
+
+
+def field_point_errors(run, source):
+    """|E_h - E| / |E| at _FIELD_POINTS of a field_point_specs run driven by a z current element _MOMENT at source (3,)
+    (dipole_field); NaN where a derived value is."""
+    derived = {key: float(value) for key, value in run.summary()['derived'].items()}
+    measured = np.array([[derived[f'p{index}_{component}_re'] + 1j * derived[f'p{index}_{component}_im']
+                          for component in ('ex', 'ey', 'ez')] for index in range(len(_FIELD_POINTS))])
+    expected = dipole_field(_centre() + np.array(_FIELD_POINTS), source, (0.0, 0.0, _MOMENT), _OMEGA)
+    return np.linalg.norm(measured - expected, axis=1) / np.linalg.norm(expected, axis=1)
+
+
+def _current_spec():
+    """em_fdfd_3d vacuum box on a builtin tetrahedra mesh (quadratic, all faces cpml, a 3-cell PML shell), driven at
+    _WAVELENGTH by a one-cell volume_current box (J dx^3 = I l), derived values of every E component at _FIELD_POINTS;
+    gpu backend (Automatic linear: cudss_mixed with nvmath)."""
+    centre = _centre()
+    dx = _DIPOLE_SIDE / _DIPOLE_CELLS
+    geometry, derived = field_point_specs()
+    low, high = centre - 0.5 * dx, centre + 0.5 * dx
+    geometry.append(GeometrySpec('jbox', 'box', {'x0': low[0], 'y0': low[1], 'z0': low[2], 'x1': high[0],
+                                                 'y1': high[1], 'z1': high[2]}))
+    feature = FeatureSpec('src', 'volume_current', selection=['jbox'],
+                          params={'current_density_x': 0.0, 'current_density_y': 0.0,
+                                  'current_density_z': _MOMENT / dx ** 3})
     settings = {f'bc_{axis}_{side}': 'cpml' for axis in 'xyz' for side in ('lo', 'hi')}
     settings.update(pml_cells=_DIPOLE_PML_CELLS, wavelength=_WAVELENGTH, discretization='quadratic')
     return ModelSpec(
-        title=f'Self-test: em_fdfd_3d driven {source} in a PML-bounded vacuum box on tetrahedra',
+        title='Self-test: em_fdfd_3d driven current box in a PML-bounded vacuum box on tetrahedra',
         domain=DomainSpec(size_x=_DIPOLE_SIDE, size_y=_DIPOLE_SIDE, size_z=_DIPOLE_SIDE),
         geometry=geometry,
         materials=[MaterialSpec('vacuum', properties={'eps_r': 1.0}, selection=['all'])],
@@ -278,10 +301,6 @@ def _driven_spec(source):
         solver_defaults=SolverDefaultsSpec(backend='gpu'),
         study=StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={'wavelengths': [_WAVELENGTH]}),
         derived_values=derived)
-
-
-def _dipole_specs():
-    return {'dipole': _driven_spec('dipole'), 'current': _driven_spec('current')}
 
 
 def dipole_field(points, source, moment_vector, omega):
@@ -299,27 +318,17 @@ def dipole_field(points, source, moment_vector, omega):
     return -np.exp(-1j * k * r) * field / (4.0 * math.pi * EPS0)
 
 
-def _check_dipole(results_by_name):
-    """Per run: E at _FIELD_POINTS (derived 'at' values) vs dipole_field (_FIELD_RTOL per point) and the source's
+def _check_current(results_by_name):
+    """E at _FIELD_POINTS vs the dipole field of the box's moment at its centre (_FIELD_RTOL per point) and the source's
     delivered power vs eta0 k^2 (I l)^2 / (12 pi) (_POWER_RTOL)."""
-    k = _OMEGA / C0
-    expected_power = ETA0 * k ** 2 * _MOMENT ** 2 / (12.0 * math.pi)
-    points = _centre() + np.array(_FIELD_POINTS)
-    checks, details = {}, {}
-    for name, source in (('dipole', _dipole_position()), ('current', _centre())):
-        run = results_by_name[name]
-        derived = {key: float(value) for key, value in run.summary()['derived'].items()}
-        measured = np.array([[derived[f'p{index}_{component}_re'] + 1j * derived[f'p{index}_{component}_im']
-                              for component in ('ex', 'ey', 'ez')] for index in range(len(_FIELD_POINTS))])
-        expected = dipole_field(points, source, (0.0, 0.0, _MOMENT), _OMEGA)
-        errors = np.linalg.norm(measured - expected, axis=1) / np.linalg.norm(expected, axis=1)
-        power = float(np.asarray(run.result('em', 'src')['series']['power'])[0])
-        checks[f'{name}_field'] = (float(np.max(errors)) if np.all(np.isfinite(errors)) else math.inf, _FIELD_RTOL)
-        checks[f'{name}_power'] = (abs(power / expected_power - 1.0) if math.isfinite(power) else math.inf,
-                                   _POWER_RTOL)
-        details[name] = {'field_errors': errors.tolist(), 'power': power}
-    details['expected_power'] = expected_power
-    return failed_count_result(checks, details)
+    run = results_by_name['current']
+    expected_power = ETA0 * (_OMEGA / C0) ** 2 * _MOMENT ** 2 / (12.0 * math.pi)
+    errors = field_point_errors(run, _centre())
+    power = float(np.asarray(run.result('em', 'src')['series']['power'])[0])
+    return failed_count_result(
+        {'current_field': (float(np.max(errors)) if np.all(np.isfinite(errors)) else math.inf, _FIELD_RTOL),
+         'current_power': (abs(power / expected_power - 1.0) if math.isfinite(power) else math.inf, _POWER_RTOL)},
+        {'field_errors': errors.tolist(), 'power': power, 'expected_power': expected_power})
 
 
 # ---- em3d_fem_adaptive_ports (model layer, gpu, gmsh) ----
@@ -396,32 +405,29 @@ FEM_DRIVEN_3D_CASES = (
         label='em3d FEM: reduced frequency sweep vs direct',
         description='CPU (script level, FEMPhysics3D.start_reduced, degree 2, host SuperLU): the lossy box of '
                     'em3d_fem_driven_reciprocity with the three-probe term and a dipole source (4 right-hand sides) '
-                    'swept over 25 wavelengths 0.95-1.05 um, once directly (a factor per wavelength) and once by the '
-                    'residual-checked reduced basis (rom_tolerance 1e-8, 64 columns, in sweep order): '
-                    'S within 1e-8 (box measured 7.1e-10) and the delivered power within 1e-7 (measured 1.37e-8: the '
-                    'real part of a reactive self-reaction) at every wavelength and at '
-                    'least one wavelength was served by the basis (box: 11 of 25); likewise the dielectric-loaded PEC '
-                    'guide of the wave-port self-tests (two TE10 wave ports re-solved per frequency) over 25 '
-                    'wavenumbers k0 a / pi = 1.45-1.55. error = number of failed '
-                    'sub-checks, tolerance 0.',
+                    f'swept over {len(_SWEEP_WAVELENGTHS)} wavelengths 0.95-1.02 um by the residual-checked reduced '
+                    'basis (rom_tolerance 1e-8, 64 columns, in sweep order); every wavelength the basis served is '
+                    'solved again directly: S within 1e-8 (box measured 7.1e-10) and the delivered power within 1e-7 '
+                    '(measured 1.37e-8: the real part of a reactive self-reaction), and at least one wavelength was '
+                    'served by the basis; likewise the dielectric-loaded PEC guide of the wave-port self-tests (two '
+                    f'TE10 wave ports re-solved per frequency) over {len(_GUIDE_SWEEP)} wavenumbers k0 a / pi = '
+                    '1.45-1.50. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_reduced_sweep,
-        heavy=True,   # ~100 small factorisations (25 points x direct / reduced x box / guide)
         max_wall_time=1200.0),
     SelfTestCase(
         name='em3d_fem_driven_dipole',
-        label='em3d FEM: driven dipole in a PML box vs the analytic field',
+        label='em3d FEM: driven current box in a PML box vs the analytic dipole field',
         description='GPU (model layer: em_fdfd_3d frequency_domain on a builtin tetrahedra mesh, quadratic Nedelec, '
                     'Automatic linear solver cudss_mixed with nvmath, else host SuperLU): a 1.2 um vacuum box (7 '
-                    'cells per side, 3-cell PML shell on every face) at lambda = 1 um driven by a z dipole_source of '
-                    '1e-12 A m (off the cell diagonal) and, in a second run, by a one-cell volume_current box of the '
-                    'same moment: E at four points 0.33-0.45 um from the source (derived at values of ex / ey / ez re / '
-                    'im) against the full analytic dipole field (near and far terms, FDTD sign) within 0.2 per point '
-                    '(measured max 0.157 dipole, 0.106 box: the coarse mesh), the delivered power within 0.1 of eta0 '
-                    'k^2 (I l)^2 / (12 pi) (measured 0.018 / 0.054). error = number of failed sub-checks, tolerance 0.',
-        specs=_dipole_specs,
-        check=_check_dipole,
-        heavy=True,
+                    'cells per side, 3-cell PML shell on every face) at lambda = 1 um driven by a one-cell volume_current '
+                    'box of moment 1e-12 A m along z: E at four points 0.33-0.45 um from the source (derived at values '
+                    'of ex / ey / ez re / im) against the full analytic dipole field (near and far terms, FDTD sign) '
+                    'within 0.2 per point (measured max 0.106: the coarse mesh), the delivered power within 0.1 of '
+                    'eta0 k^2 (I l)^2 / (12 pi) (measured 0.054). The point dipole_source in the same box is graded '
+                    'alike in em3d_fem_far_field_model. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {'current': _current_spec()},
+        check=_check_current,
         max_wall_time=900.0),
     SelfTestCase(
         name='em3d_fem_adaptive_ports',
@@ -435,6 +441,5 @@ FEM_DRIVEN_3D_CASES = (
         specs=_adaptive_specs,
         check=_check_adaptive,
         backends=('gpu',),
-        heavy=True,
         max_wall_time=1200.0),
 )

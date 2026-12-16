@@ -1,8 +1,8 @@
 """Self-tests of the body-of-revolution order lists and line-block factors (symmetry 2.3): CPU checks of
-bor_line_block on the cpu backend (order family vs the assembled systems, shift-invert resonances vs SuperLU), a
-model run of azimuthal_orders with and without a line_block solver node, the driven order sum of off-axis dipoles
-(CPU numerics and a model run) and the line-block frequency_domain wavelength batch (model runs); physics imports inside
-the checks only."""
+bor_line_block on the cpu backend (order family vs the assembled systems, shift-invert resonances vs SuperLU), the
+driven order sum of off-axis dipoles (CPU numerics and a model run) and the line-block frequency_domain wavelength batch
+(model runs), plus the azimuthal_orders model runs and check of em_bor_cpu_gpu; physics imports inside the checks
+only."""
 import math
 
 import numpy as np
@@ -38,8 +38,9 @@ _EIGEN_TOLERANCE = 1e-9                              # relative omega (both exac
 # static gradient cluster; solve_bor_resonances' squared Cayley map removes that cluster, so this is only a margin
 _EIGEN_WINDOW = 0.9 * (math.sqrt(2.0) - 1.0)
 
-# ---- model run: the cavity, azimuthal_orders [0, 1, 2], 40 nm cells (Bessel error ~8.5e-4 against 5e-3 and the 3e-3
-# spurious band of _match: 50 nm would give ~1.3e-3); a second run with a line_block shifted node
+# ---- order list runs and check of em_bor_cpu_gpu: the cavity, azimuthal_orders [0, 1, 2], 40 nm cells
+# (Bessel error ~8.5e-4 against 5e-3 and the 3e-3 spurious band of _match: 50 nm would give ~1.3e-3); a second run
+# with a line_block shifted node
 _MODEL_CELL = 40e-9
 _MODEL_ORDERS = [0, 1, 2]
 _MODEL_RESONANCES = 3
@@ -68,20 +69,23 @@ _OFFAXIS_DOMAIN = (1.2e-6, 1.8e-6)    # = _DIPOLE_WINDOW cells of _DIPOLE_CELL
 _OFFAXIS_BOX = (0.6e-6, 0.9e-6)
 _OFFAXIS_FAR_FIELD_BOX = (0.95e-6, 0.65e-6)   # far-field box: r extent, half height about the source row
 
-# ---- wavelength batch: the axial z dipole (m = 0) in a smaller box of its own (the
-# check compares line block with SuperLU only), frequency_domain at two wavelengths (already a multi-shift batch,
+# ---- small open domain of the solver-against-solver runs (no closed form there): the wavelength batch, em_bor_cudss_driven
+# and the off-axis runs of em_bor_cpu_gpu (orders 0..2: the three axis classes); 47 x 78 cells with the CPML
+_SMALL_DOMAIN = (0.8e-6, 1.2e-6)
+_SMALL_BOX = (0.35e-6, 0.5e-6)                # flux box: half height, side radius
+_SMALL_FAR_FIELD_BOX = (0.55e-6, 0.4125e-6)   # r extent, half height about the source row
+_SMALL_ORDERS = (0, 1, 2)
+
+# ---- wavelength batch: the axial z dipole (m = 0), frequency_domain at two wavelengths (already a multi-shift batch,
 # below fdfd_line_block.MAX_BATCH_WAVELENGTHS = 8: one batch), SuperLU vs a line_block shifted node
 _BATCH_WAVELENGTHS = (0.95e-6, 1.05e-6)
-_BATCH_DOMAIN = (1.0e-6, 1.5e-6)
-_BATCH_BOX = (0.4e-6, 0.7e-6)          # half height, side radius
 _BATCH_TOLERANCES = {'double': 1e-8, 'mixed': 1e-5}   # box power, relative to the largest SuperLU value
 
 # ---- cuDSS 'linear' back ends (driven): the wavelength batch model (2 wavelengths, m = 0: one plan) and the off-axis
-# order sum at orders 0..3 (active sets m = 0 and |m| >= 1: two plans for four factors) per back end vs host SuperLU
+# order sum at _SMALL_ORDERS (active sets m = 0 and |m| >= 1: two plans for three factors) per back end vs host SuperLU
 _CUDSS_BACK_ENDS = ('cudss', 'cudss_mixed')
 _CUDSS_NODE = 'sparse_direct_cudss'
-_CUDSS_ORDERS = (0, 1, 2, 3)
-_CUDSS_EXPECTED = {'batch': (len(_BATCH_WAVELENGTHS), 1), 'orders': (len(_CUDSS_ORDERS), 2)}   # (factors, plans)
+_CUDSS_EXPECTED = {'batch': (len(_BATCH_WAVELENGTHS), 1), 'orders': (len(_SMALL_ORDERS), 2)}   # (factors, plans)
 _CUDSS_TOLERANCE = 1e-8   # box powers relative to the largest SuperLU value (measured <= 1.1e-14)
 
 
@@ -183,7 +187,7 @@ def _check_line_block_resonances(results_by_name):
 
 
 def _model_order_list_specs():
-    """{'superlu', 'line_block'}: em_fdfd_bor PEC cylinder (1 x 1 um, 25 nm), azimuthal_orders [0, 1, 2],
+    """{'superlu', 'line_block'}: em_fdfd_bor PEC cylinder (1 x 1 um, 40 nm), azimuthal_orders [0, 1, 2],
     eigenfrequency; the second with a line_block (double) node in the shifted role."""
     settings = {'bc_x_hi': 'pec', 'bc_y_lo': 'pec', 'bc_y_hi': 'pec', 'azimuthal_orders': list(_MODEL_ORDERS),
                 'wavelength': _CAVITY_TARGET}
@@ -312,13 +316,14 @@ def _check_offaxis_dipole(results_by_name):
             mixed = rhs['z'] + rhs['y']
             mirrored = dict(order_pair_fields(system, mixed, factor.solve_host))[-order]
             partner = assembly.system(-order)
-            direct = yee_fields(partner, factorize_host(partner.operator).solve_host(mixed))
+            partner_factor = factorize_host(partner.operator)
+            direct = yee_fields(partner, partner_factor.solve_host(mixed))
             parity[f'm = {-order}'] = max(norm_relative_error(mirrored[key], direct[key]) for key in direct)
             if order == 1:   # an axis-cell 'r' element: its moved axis half -b / m flips with m, b(-1) = P b(+1)
                 axis_rhs = point_current_rhs(system, 0, source_row, 'r', _DIPOLE_CURRENT)
                 axis_minus = point_current_rhs(system, 0, source_row, 'r', _DIPOLE_CURRENT, order=-1)
                 mirrored = dict(order_pair_fields(system, axis_rhs, factor.solve_host, minus_rhs=axis_minus))[-1]
-                direct = yee_fields(partner, factorize_host(partner.operator).solve_host(
+                direct = yee_fields(partner, partner_factor.solve_host(
                     point_current_rhs(partner, 0, source_row, 'r', _DIPOLE_CURRENT)))
                 parity['m = -1, axis r'] = max(norm_relative_error(mirrored[key], direct[key]) for key in direct)
     errors, details = {}, {'radius_m': radius, 'k_rho': wavenumber * radius, 'analytic_power_W': expected_power}
@@ -374,25 +379,36 @@ def _dipole_box_model(x_source, domain_height, box):
     return geometry, features
 
 
-def _model_offaxis_specs():
-    """{'offaxis': em_fdfd_bor stationary driven order sum (azimuthal_orders _OFFAXIS_ORDERS) of a z point current 8.5
-    cells off the axis on the em_bor_radiation grid, flux lines closing a box and a far-field box}."""
+def _offaxis_spec(orders, domain, box, far_field_box):
+    """em_fdfd_bor stationary driven order sum (azimuthal_orders `orders`) of a z point current 8.5 cells off the axis
+    of a `domain` [m] in vacuum, flux lines closing `box` (half height, side radius) and a far-field box (r extent,
+    half height)."""
     cell = _DIPOLE_CELL
-    z_source = _OFFAXIS_DOMAIN[1] / 2.0 + cell / 2.0
-    geometry, features = _dipole_box_model(_offaxis_radius(), _OFFAXIS_DOMAIN[1], _OFFAXIS_BOX)
-    far_radius, far_half = _OFFAXIS_FAR_FIELD_BOX
+    z_source = domain[1] / 2.0 + cell / 2.0
+    geometry, features = _dipole_box_model(_offaxis_radius(), domain[1], box)
+    far_radius, far_half = far_field_box
     geometry.append(GeometrySpec('far_field_box', 'rectangle', {'x0': 0.0, 'y0': z_source - far_half,
                                                                 'x1': far_radius, 'y1': z_source + far_half}))
     features.append(FeatureSpec('far', 'far_field', selection=['far_field_box'], params={'n_angles': 360}))
-    settings = {'wavelength': _DIPOLE_WAVELENGTH, 'azimuthal_orders': list(_OFFAXIS_ORDERS), 'bc_x_hi': 'cpml',
+    settings = {'wavelength': _DIPOLE_WAVELENGTH, 'azimuthal_orders': list(orders), 'bc_x_hi': 'cpml',
                 'bc_y_lo': 'cpml', 'bc_y_hi': 'cpml'}
-    return {'offaxis': ModelSpec(
+    return ModelSpec(
         title='em_fdfd_bor off-axis dipole, driven order sum',
-        domain=DomainSpec(size_x=_OFFAXIS_DOMAIN[0], size_y=_OFFAXIS_DOMAIN[1]),
+        domain=DomainSpec(size_x=domain[0], size_y=domain[1]),
         geometry=geometry,
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=cell),
-        study=StudySpec(type=STATIONARY_STUDY, stored_fields=[f'{_PHYSICS}.ephi_abs', f'{_PHYSICS}.ez_abs']))}
+        study=StudySpec(type=STATIONARY_STUDY, stored_fields=[f'{_PHYSICS}.ephi_abs', f'{_PHYSICS}.ez_abs']))
+
+
+def small_offaxis_spec():
+    """The off-axis order sum of the solver-against-solver runs: orders _SMALL_ORDERS on _SMALL_DOMAIN."""
+    return _offaxis_spec(_SMALL_ORDERS, _SMALL_DOMAIN, _SMALL_BOX, _SMALL_FAR_FIELD_BOX)
+
+
+def _model_offaxis_specs():
+    """{'offaxis': the order sum at _OFFAXIS_ORDERS on the em_bor_radiation grid}."""
+    return {'offaxis': _offaxis_spec(_OFFAXIS_ORDERS, _OFFAXIS_DOMAIN, _OFFAXIS_BOX, _OFFAXIS_FAR_FIELD_BOX)}
 
 
 def _check_model_offaxis(results_by_name):
@@ -441,10 +457,10 @@ def _model_wavelength_batch_specs():
     specs = {}
     for run in ('superlu', *(f'line_block_{precision}' for precision in _BATCH_TOLERANCES)):
         line_block = run != 'superlu'
-        geometry, features = _dipole_box_model(_DIPOLE_CELL / 2.0, _BATCH_DOMAIN[1], _BATCH_BOX)
+        geometry, features = _dipole_box_model(_DIPOLE_CELL / 2.0, _SMALL_DOMAIN[1], _SMALL_BOX)
         specs[run] = ModelSpec(
             title=f'em_fdfd_bor axial dipole, wavelength batch ({run})',
-            domain=DomainSpec(size_x=_BATCH_DOMAIN[0], size_y=_BATCH_DOMAIN[1]),
+            domain=DomainSpec(size_x=_SMALL_DOMAIN[0], size_y=_SMALL_DOMAIN[1]),
             geometry=geometry,
             physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=dict(settings), features=features,
                                  solvers={'shifted': _LINE_BLOCK_NODE} if line_block else {})],
@@ -485,15 +501,14 @@ def _check_model_wavelength_batch(results_by_name):
 
 def _cudss_driven_specs():
     """'<model>_sparse_direct' (a scipy_splu node: Automatic may resolve to cuDSS on the gpu) and '<model>_<back end>'
-    (a sparse_direct node as 'linear') runs of the wavelength batch model and the off-axis order sum at
-    _CUDSS_ORDERS; {} without nvmath-python."""
+    (a sparse_direct node as 'linear') runs of the wavelength batch model and the small off-axis order sum; {} without
+    nvmath-python."""
     from ...solvers.cudss_factor import cudss_available
     if not cudss_available():
         return {}
     specs = {}
     for back_end in ('sparse_direct',) + _CUDSS_BACK_ENDS:
-        models = {'batch': _model_wavelength_batch_specs()['superlu'], 'orders': _model_offaxis_specs()['offaxis']}
-        models['orders'].physics_by_name(_PHYSICS).settings['azimuthal_orders'] = list(_CUDSS_ORDERS)
+        models = {'batch': _model_wavelength_batch_specs()['superlu'], 'orders': small_offaxis_spec()}
         node_back_end = 'scipy_splu' if back_end == 'sparse_direct' else back_end   # the reference: host SuperLU
         for model, spec in models.items():
             spec.solvers.append(SolverSpec(_CUDSS_NODE, 'sparse_direct', {'back_end': node_back_end}))
@@ -547,7 +562,8 @@ BOR_ORDER_SELFTEST_CASES = (
             'CPU check of physics/em/bor_line_block and the matrix terms / kept factors of solvers/line_block (cpu '
             'backend, no model run) on the small em_bor_order_sweep grid (anisotropic dielectric block, cylindrical '
             'PML; every item is algebraic, so any grid with nz > nr will do): '
-            f'orders {", ".join(map(str, _FAMILY_ORDERS))} (the three axis classes and a large shift) as shifts of A(m) = (K0 - k0^2 M) + m K1 + m^2 K2 (one '
+            f'orders {", ".join(map(str, _FAMILY_ORDERS))} (the three axis classes and a large shift) as '
+            'shifts of A(m) = (K0 - k0^2 M) + m K1 + m^2 K2 (one '
             'set_operator per axis class, one batch factor), a ring current solved per order. Normalised errors '
             '(passes at <= 1): the residual against the independently assembled BORSystem operator of that order '
             f'(double {_FAMILY_RESIDUAL["double"]:g}, mixed {_FAMILY_RESIDUAL["mixed"]:g}; a rejected solve fails), '
@@ -568,25 +584,12 @@ BOR_ORDER_SELFTEST_CASES = (
             'batched line-block factors (cpu backend, double, bor_line_block.order_factorizations) vs on host SuperLU '
             f'factors: within |omega - omega_t| < {_EIGEN_WINDOW:.3g} omega_t (nearer than the static gradient cluster, '
             'so ARPACK finds all of them on either factor) the same count per order and equal omega within '
-            f'{_EIGEN_TOLERANCE:g} relative (the same discrete operator), and merge_order_solves keeping order-by-order ranking with each resonance tagged by its '
+            f'{_EIGEN_TOLERANCE:g} relative (the same discrete operator), and merge_order_solves keeping order-by-order '
+            'ranking with each resonance tagged by its '
             'order. Pins the kept-factor API and the order-list merge.'),
         specs=lambda: {},
         check=_check_line_block_resonances,
         max_wall_time=180.0),
-    SelfTestCase(
-        name='em_bor_order_list_model',
-        label='EM body of revolution: azimuthal order list model run',
-        description=(
-            f'Model runs of em_fdfd_bor (eigenfrequency, azimuthal_orders {_MODEL_ORDERS}, {_MODEL_RESONANCES} '
-            f'resonances per order) of the PEC cylinder on a {_MODEL_CELL * 1e9:g} nm mesh (expected Bessel error '
-            '~8.5e-4), once Automatic (host SuperLU, cpu backend) and once '
-            'with a line_block (double) node in the shifted role (default backend): per order the table rows tagged '
-            f'azimuthal_order vs the Bessel closed form within {_MODEL_TOLERANCE:g} relative k (no spurious '
-            'resonance), one snapshot per row, and the line_block run equal to the SuperLU run within '
-            f'{_MODEL_SAME_TOLERANCE:g} relative frequency. Pins the model-level order list (one assembly, one '
-            'study run), the resonance table column and the shifted role.'),
-        specs=lambda: _superlu_runs_on_cpu(_model_order_list_specs()),
-        check=_check_model_order_list),
     SelfTestCase(
         name='em_bor_offaxis_dipole',
         label='EM body of revolution: off-axis dipoles as an order sum',
@@ -634,8 +637,8 @@ BOR_ORDER_SELFTEST_CASES = (
         description=(
             'Model runs of em_fdfd_bor (frequency_domain at '
             f'{", ".join(f"{wavelength * 1e6:g}" for wavelength in _BATCH_WAVELENGTHS)} um, m = 0) of a z '
-            f'point_source in the axis cell of a {_BATCH_DOMAIN[0] * 1e6:g} x {_BATCH_DOMAIN[1] * 1e6:g} um domain '
-            f'with a closed flux box ({_BATCH_BOX[1] * 1e6:g} um side, +-{_BATCH_BOX[0] * 1e6:g} um; the check compares '
+            f'point_source in the axis cell of a {_SMALL_DOMAIN[0] * 1e6:g} x {_SMALL_DOMAIN[1] * 1e6:g} um domain '
+            f'with a closed flux box ({_SMALL_BOX[1] * 1e6:g} um side, +-{_SMALL_BOX[0] * 1e6:g} um; the check compares '
             'line block with SuperLU only), once Automatic (host SuperLU, cpu backend) and with a line_block shifted '
             'node (default backend) in double and mixed precision: the line block '
             'factorises the planned wavelengths as one batch of whole operators (factorize_operators; A is not '
@@ -653,7 +656,8 @@ BOR_ORDER_SELFTEST_CASES = (
             'Driven em_fdfd_bor model runs (gpu) by the Automatic sparse_direct (host SuperLU) and by a sparse_direct '
             "node with back_end cudss and cudss_mixed as the 'linear' solver (6 runs): the em_bor_line_block_"
             f'wavelengths model (frequency_domain at {len(_BATCH_WAVELENGTHS)} wavelengths, m = 0) and the '
-            f'em_bor_offaxis_dipole_model order sum at azimuthal_orders {list(_CUDSS_ORDERS)}. cuDSS factors the '
+            f'em_bor_offaxis_dipole_model order sum at azimuthal_orders {list(_SMALL_ORDERS)} on the same small domain. '
+            'cuDSS factors the '
             'complex symmetric operator as an LDL^T and refactorises the kept factor for the next wavelength / order '
             '(plan reused while the pattern holds: m = 0 and every |m| >= 1 have one pattern each). Per model and back '
             'end '
@@ -661,9 +665,7 @@ BOR_ORDER_SELFTEST_CASES = (
             f'{_CUDSS_TOLERANCE:g}, and the linear record: that back end, factorizations = cudss_symmetric_factors = '
             f"{_CUDSS_EXPECTED['batch'][0]} / {_CUDSS_EXPECTED['orders'][0]} on {_CUDSS_EXPECTED['batch'][1]} / "
             f"{_CUDSS_EXPECTED['orders'][1]} plan(s) (+ 1 per cudss_mixed double fallback). measured = error = the "
-            'worst item in tolerance units, tolerance 1; passes as skipped without nvmath-python. Run on an RTX 3050 '
-            '(8.8 s): deviations 2e-15 - 1e-14 for both back ends, no double fallback, cudss_mixed unrefined '
-            'residual 4e-6 (batch) / 5e-5 (orders).'),
+            'worst item in tolerance units, tolerance 1; passes as skipped without nvmath-python.'),
         specs=_cudss_driven_specs,
         check=_check_cudss_driven),
 )

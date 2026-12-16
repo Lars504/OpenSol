@@ -1,6 +1,6 @@
 """Self-tests of the parameter estimation (StudySpec.estimation): CPU checks of its parts (curve interpolation,
 residuals, fit statistics, validation refusals, JSON round trip, renames) and 1D heat slab runs recovering the
-conductivity (least_squares, Nelder-Mead) and a bounded two-parameter fit."""
+conductivity and the source (least_squares, bounded) and the conductivity alone (Nelder-Mead)."""
 import math
 
 import numpy as np
@@ -196,19 +196,12 @@ ESTIMATION_SELFTEST_CASES = (
         specs=lambda: {},
         check=_check_parts),
     SelfTestCase(
-        name='estimation_heat_conductivity',
-        label='Parameter estimation: conductivity of a 1D heat slab (least squares)',
-        description='Stationary 1D heat slab (1 mm, 100 cells, uniform Q = 1e8 W/m^3, x_lo insulated, x_hi held, cpu '
-                    'banded solve): least_squares recovers k = 2.3 W/(m K) from k = 1 (bounds 0.1..10) and the '
-                    'measured max T_rise Q L^2 / (2 k), which the cell-centred chain reproduces exactly (float32 T: '
-                    '~1e-6). measured = |k_fit / 2.3 - 1|; tolerance 1e-4.',
-        specs=lambda: {'fit': _slab_spec(_conductivity_estimation('least_squares', 20, 1e-6))},
-        check=_fit_check({'k_fit': _K_TRUE}, _FIT_TOLERANCE)),
-    SelfTestCase(
         name='estimation_heat_two_parameters',
-        label='Parameter estimation: bounded two-parameter fit of a 1D heat slab',
-        description='The estimation_heat_conductivity slab with k_fit (1.5 in 1..4) and Q_heat (2e7 in 1e7..1e8 '
-                    'W/m^3) fitted to the max T_rise and the source power Q L of k = 2.3, Q = 5e7 with sigma 1e-3 of '
+        label='Parameter estimation: bounded two-parameter fit of a 1D heat slab (least squares)',
+        description='Stationary 1D heat slab (1 mm, 100 cells, uniform Q, x_lo insulated, x_hi held, cpu banded solve): '
+                    'least_squares fits k_fit (1.5 in 1..4) and Q_heat (2e7 in 1e7..1e8 W/m^3) to the max T_rise '
+                    'Q L^2 / (2 k), which the cell-centred chain reproduces exactly (float32 T: ~1e-6), and the source '
+                    'power Q L of k = 2.3, Q = 5e7 with sigma 1e-3 of '
                     'each (absolute: finite standard errors required). measured = the worse relative error of the '
                     'two fitted values; tolerance 1e-4.',
         specs=lambda: {'fit': _slab_spec(_two_parameter_estimation())},
@@ -216,8 +209,9 @@ ESTIMATION_SELFTEST_CASES = (
     SelfTestCase(
         name='estimation_heat_nelder_mead',
         label='Parameter estimation: conductivity of a 1D heat slab (Nelder-Mead)',
-        description='The estimation_heat_conductivity fit with the bounded Nelder-Mead simplex (tolerance 1e-6, at '
-                    'most 60 runs). measured = |k_fit / 2.3 - 1|; tolerance 1e-3.',
+        description='The estimation_heat_two_parameters slab at Q = 1e8 W/m^3: the bounded Nelder-Mead simplex (tolerance '
+                    '1e-6, at most 60 runs) recovers k = 2.3 W/(m K) from k = 1 (bounds 0.1..10) and the max T_rise '
+                    'alone (relative sigma). measured = |k_fit / 2.3 - 1|; tolerance 1e-3.',
         specs=lambda: {'fit': _slab_spec(_conductivity_estimation('nelder_mead', 60, 1e-6))},
         check=_fit_check({'k_fit': _K_TRUE}, _SIMPLEX_TOLERANCE)),
 )

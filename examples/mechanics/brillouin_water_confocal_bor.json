@@ -100,7 +100,7 @@
      "refinements": [{"object": "drive", "dx": "h_drive"}]}
   ],
   "study": {"type": "frequency_response",
-            "settings": {"frequency_start": "f_lo", "frequency_stop": "f_hi", "n_frequencies": 21,
+            "settings": {"frequency_start": "f_lo", "frequency_stop": "f_hi", "n_frequencies": 15,
                          "snapshots": "last"}, "stored_fields": [], "sweep": null},
   "derived_values": [
     {"name": "shift_total", "expression": "psd_total", "selection": [], "operation": "lorentz_fit", "fit": "center",

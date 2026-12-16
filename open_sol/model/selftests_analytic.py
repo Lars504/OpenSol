@@ -2,7 +2,8 @@
 gradient / cumtrapz and references, windowed reductions, fits (two-term, Richardson), far field, harmonic probe record;
 plus derived values of operation 'expression' over earlier ones (a 1D heat slab sweep on the CPU). Also the complex
 intermediates and complex Bessel functions of model.expressions (expressions_complex), and the closed-form checks of
-the quantum package (quantum_*, run from quantum.selftests)."""
+the quantum package (quantum_*, run from quantum.selftests) and of the circuit package (circuit_*, run from
+circuit.selftests)."""
 import copy
 import math
 
@@ -288,6 +289,18 @@ def _quantum_check(name):
     """Case check running quantum.selftests.<name> (the checks live in quantum, which imports no model)."""
     def check(results_by_name):
         from ..quantum import selftests
+        checks = SubChecks()
+        getattr(selftests, name)(checks.add)
+        return checks.result()
+    check.__name__ = f'_{name}'
+    return check
+
+
+def _circuit_check(name):
+    """Case check running circuit.selftests.<name> (the checks live in circuit, which imports no model outside its
+    selftests module)."""
+    def check(results_by_name):
+        from ..circuit import selftests
         checks = SubChecks()
         getattr(selftests, name)(checks.add)
         return checks.result()
@@ -647,5 +660,51 @@ ANALYTIC_SELFTEST_CASES = (
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_quantum_check('check_quantum_feedback'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='circuit_bistability',
+        label='Phononic circuits: Kerr resonator bistability onset and hysteresis turning points',
+        description='CPU checks of circuit.resonators / network (no model run) on a 400 MHz Duffing mode (Q 2e4 '
+                    'intrinsic and external, reflection port): the closed-form onset Delta_c = sqrt(3) kappa / 2, P_c '
+                    '= kappa^3 / (3 sqrt(3) |K| kappa_e) (1e-12; side port 2 P_c), bracketed by root counting at '
+                    'sqrt(3) (1 -+ 1e-4) (fold powers there within 5e-4 of P_c); turning points at d = 3 and 5 '
+                    '(quadratic vs the u+- form 1e-9, root-count bisection 1e-9), fold detunings at 2 P_c (quartic, '
+                    'bisection 1e-9); network continuation along power and frequency (folds 1e-8, the middle branch '
+                    'alone unstable, points on the cubic 1e-9, reflection = -1 + kappa_e chi); RK4 up / down power '
+                    'sweeps settling on the lower / upper branch (1e-6, points >= 3 % from a fold) with the jumps at '
+                    'the folds; the softening mirror; the Duffing conversion K = 2 kappa_b / (m omega0) against '
+                    'physics.mechanics.duffing critical_drive_force / critical_amplitude and scaled_response_roots '
+                    '(1e-9); refusals. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_check('check_circuit_bistability'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='circuit_network',
+        label='Phononic circuits: coupled resonators, ports, delay lines, line fits, time domain',
+        description='CPU checks of circuit.network / resonators (no model run): port and even / odd bus couplers '
+                    'and the in-line two-port equal to KerrResonator.scattering, a lossless three-mode network with '
+                    'a delay line unitary, the lossy one passive and reciprocal (1e-10: eps x Q), Newton outputs equal '
+                    'to S; two side-coupled resonators joined by a lossy guide against the Redheffer cascade (1e-10); '
+                    'delay / dispersion / transfer recovered from a guide S21 (1e-9, dispersion 1e-6); resonance '
+                    'fits of exact lines (complex side with background, Fano phase and delay; |S|^2 side, reflection '
+                    'in both regimes, inline: 1e-7); RK4 time domain with the delayed history settling on S (1e-8) '
+                    'and on the Newton state of a Kerr mode behind the line (1e-8); refusals. error = number of '
+                    'failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_check('check_circuit_network'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='circuit_envelope',
+        label='Phononic circuits: nonlinear Schrodinger envelopes and solitons along a guide',
+        description='CPU checks of circuit.envelope (no model run): the CW Kerr wavenumber shift delta k = gamma P = '
+                    '-K_l P / v_g^2 of a frequency shift K_l per line energy and the dispersion phase beta2 Omega^2 / '
+                    '2 (1e-12), loss exp(-alpha z) (1e-12); a fundamental sech soliton (beta2 = -5e-20 s^2/m, gamma = '
+                    '0.1 1/(W m), T0 = 2 ns, 1024 points over 40 T0) over 5 L_D in 1000 steps keeping shape and peak '
+                    'power and taking the phase exp(j sign(beta2) z / (2 L_D)) (1e-4), split-step order 2 (1.6-2.4 '
+                    'between 500 and 1000 steps); an N = 2 soliton back at z0 = pi L_D / 2 in 2000 steps (2e-3 of '
+                    'its peak power); bright solitons refused for beta2 gamma > 0. error = number of failed '
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_check('check_circuit_envelope'),
         max_wall_time=10.0),
 )
