@@ -496,6 +496,20 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   with the labels it books; a new study item of the estimator joins its call.
 - em_fdtd_3d self-tests reuse the helpers of `selftests.py` (courant, time step, dipole spec, flux errors). Durations
   sit just above the validation bound 2 t0 + diagonal x n_max / C0 (warning only); templates keep longer ones.
+- Beam sources (`gaussian_beam3d.BeamSource3D`, features gaussian_beam_source / focused_beam_source in
+  `definition_beam3d`): conventions in the module header. They reuse the mode source's one-sided TFSF plane
+  (`mode_ports3d.plane_coefficients` / `plane_pair_launch`, kernel `_mode_port_pair_3d`; a change there changes both)
+  but only over the physical window (`origin` / `extents`): the beam must fit (rim level warns / refuses), nothing is
+  injected into the CPML. The profile is evaluated once before the first step at f0 in the medium on the axis crossing
+  (isotropic, lossless; PEC / anisotropy raise), scaled to `power` by the discrete flux of the injected planes (mean
+  of the two E layers x cos(omega dt / 2), x 2 per transverse mirror face), so a Yee beam holds 1 / (cos(k dz / 2)
+  cos(omega dt / 2)) of the continuum |E|^2 per W. Periodic axes are refused (not Bloch); a mirror needs the axis in
+  its plane and E along its normal (antisymmetric) or in it (symmetric), `mirror_issue` (validate twin in
+  `definition_beam3d`, whose truncation estimate runs in vacuum: warning only, the build decides). The paraxial
+  Gaussian errs by ~1 / (k w0)^2 (backward leakage is its square): tight foci take the focused (Debye) profile.
+  Off f0 a pulse carries the f0 profile. Self-tests `selftests_beam3d` (their reference propagates the injected
+  fields exactly, so the paraxial error does not enter). Not built: oblique TFSF plane waves in non-periodic boxes,
+  radial / circular polarisation, beams in dispersive or layered source planes (a multilayer Green's function).
 - Metal-guide mode ports: keep the pulse spectrum off the mode cutoff (zero group velocity rings ~t^-1/2, truncating
   the monitors' DFT: ripple in forward power; pec_waveguide_te10_ports_3d at bandwidth 0.4: T / R off by 0.08).
 - Open: ports touching pec / pmc faces are approximate (mode_ports3d header); port PML uses one grading cell for both
