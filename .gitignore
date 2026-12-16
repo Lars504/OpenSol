@@ -19,6 +19,9 @@ examples/**/*.png
 # Machine run-time profiles (python -m open_sol profile)
 time_profiles/
 
+# Files kept between runs on this machine: mesh cache, GUI settings, viewer pages (core/local_data.py)
+/local_data/
+
 # Agent scratch files
 .temp_scratchpad/
 .claude/settings.local.json

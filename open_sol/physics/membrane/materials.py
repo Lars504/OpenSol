@@ -1,26 +1,41 @@
 """Material vocabulary of the membrane physics (no cupy: the definition imports it): the tension tensor [N/m], the
 areal density [kg/m^2], the optional in-plane shear tension, loss factor, plate bending stiffness and plate Poisson
-ratio, and the coupled tension source slots."""
+ratio, the viscous (Rayleigh) damping coefficients, the stretching stiffness of the geometric nonlinearity, and the
+coupled tension source slots."""
 
 # Every element takes part unless it is a hole: areal_density <= 0 and every tension component 0 (material + coupled)
 # and no bending stiffness.
 MEMBRANE_SCHEMA = {'tension_xx': 0.0, 'tension_yy': 0.0, 'areal_density': 0.0}
 OPTIONAL_MEMBRANE_SCHEMA = {'tension_xy': (0.0, ('tension_xy',)), 'loss_factor': (0.0, ('loss_factor',)),
                             'bending_stiffness': (0.0, ('bending_stiffness',)),
-                            'plate_poisson_ratio': (0.0, ('plate_poisson_ratio',))}
+                            'plate_poisson_ratio': (0.0, ('plate_poisson_ratio',)),
+                            'rayleigh_alpha': (0.0, ('rayleigh_alpha',)), 'rayleigh_beta': (0.0, ('rayleigh_beta',)),
+                            'stretching_stiffness': (0.0, ('stretching_stiffness',))}
 
 # Material property -> MaterialGrid arrays it writes (isotropic entry first, components override).
 MEMBRANE_PROPERTY_ARRAYS = {
     'tension': ('tension_xx', 'tension_yy'), 'tension_xx': ('tension_xx',), 'tension_yy': ('tension_yy',),
     'tension_xy': ('tension_xy',), 'areal_density': ('areal_density',), 'loss_factor': ('loss_factor',),
     'bending_stiffness': ('bending_stiffness',), 'plate_poisson_ratio': ('plate_poisson_ratio',),
+    'rayleigh_alpha': ('rayleigh_alpha',), 'rayleigh_beta': ('rayleigh_beta',),
+    'stretching_stiffness': ('stretching_stiffness',),
 }
 TENSION_ARRAYS = ('tension_xx', 'tension_yy', 'tension_xy')
 DENSITY_ARRAY = 'areal_density'
 LOSS_ARRAY = 'loss_factor'
 BENDING_ARRAY = 'bending_stiffness'     # present (any material sets it) = plate: Hermite line / C0 interior penalty
 POISSON_ARRAY = 'plate_poisson_ratio'
-COEFFICIENT_ARRAYS = frozenset((*TENSION_ARRAYS, DENSITY_ARRAY, LOSS_ARRAY, BENDING_ARRAY, POISSON_ARRAY))
+# viscous damping C = int rho_s alpha v w + beta (the tension and bending forms): alpha [1/s] mass-proportional, beta [s]
+# stiffness-proportional, both per element (variable in space); causal, so they also act in a time_dependent study
+ALPHA_ARRAY = 'rayleigh_alpha'
+BETA_ARRAY = 'rayleigh_beta'
+DAMPING_ARRAYS = (ALPHA_ARRAY, BETA_ARRAY)
+# geometric nonlinearity (tension from stretching, Kirchhoff-Carrier / Berger): C [N/m] the in-plane stretching
+# stiffness of the film (E h / (1 - nu) for an isotropic biaxial stretch, E h for a strip, E A / width for a string);
+# not a coefficient of the linear forms (read by solver_common's stretching / Duffing code only)
+STRETCH_ARRAY = 'stretching_stiffness'
+COEFFICIENT_ARRAYS = frozenset((*TENSION_ARRAYS, DENSITY_ARRAY, LOSS_ARRAY, BENDING_ARRAY, POISSON_ARRAY,
+                                *DAMPING_ARRAYS))
 
 # Source slots (solid -> membrane tension), added to the material tension per element / cell.
 COUPLED_TENSION_SLOTS = ('coupled_tension_xx', 'coupled_tension_yy', 'coupled_tension_xy')

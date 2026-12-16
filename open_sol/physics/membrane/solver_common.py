@@ -8,7 +8,11 @@ state. Host numpy (scipy in fem)."""
 # 1D, the C0 interior penalty form on P2 triangles. A hole is an element with rho_s <= 0, every tension component 0
 # (material + coupled) and no bending stiffness: it carries no dofs and its outline is a free edge. Subclasses
 # (solver_fem: triangles, solver_line: 1D) provide the geometry: _prepare_geometry, _element_values, _field_array,
-# _new_system, _apply_coefficients, _pml, _probe_value, _element_phasors (or an own _publish), renderer.
+# _new_system, _apply_coefficients, _pml, _probe_value, _element_phasors (or an own _publish), renderer; for the time
+# domain (transient.py, a MembraneDynamics given at construction) also _probe_row, _group_load, _initial_rows and (triangles)
+# _setup_time_port. Time domain: the system is built without a PML stretch (the ring a damping layer), the stepper at the
+# first step (operators factored once: a material or coupled tension change during the run is refused), fields published
+# lazily (_sync_shown: when read), probes / ports / energies recorded on the backend per step.
 import math
 import time
 from dataclasses import dataclass
@@ -19,12 +23,12 @@ from ...core.backend import host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, FACES
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.solver_base import PhysicsSolver
-from ...fem.harmonic_resonances import solve_harmonic_resonances, solve_system_resonances
+from ...fem.harmonic_resonances import solve_damped_resonances, solve_harmonic_resonances, solve_system_resonances
 from ...fem.resonance_search import solve_resonances_at_targets, solve_resonances_in_band
 from ...fem.reduced_outputs import field_policy, wants_fields
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
-from .materials import (BENDING_ARRAY, COEFFICIENT_ARRAYS, COUPLED_TENSION_SLOTS, DENSITY_ARRAY, LOSS_ARRAY,
-                        MEMBRANE_SCHEMA, POISSON_ARRAY, TENSION_ARRAYS)
+from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BETA_ARRAY, COEFFICIENT_ARRAYS, COUPLED_TENSION_SLOTS,
+                        DENSITY_ARRAY, LOSS_ARRAY, MEMBRANE_SCHEMA, POISSON_ARRAY, STRETCH_ARRAY, TENSION_ARRAYS)
 from .renderer import STATE_FIELD_NAMES
 
 DISCRETIZATIONS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Lagrange order
@@ -46,10 +50,18 @@ class ResonanceTableMonitor:
 
 
 @dataclass(frozen=True, eq=False)
+class EnergyMonitor:
+    """Runtime object of an energy_monitor feature: its name and stride [steps] (the result reads energy_series)."""
+    name: str
+    every: int
+
+
+@dataclass(frozen=True, eq=False)
 class MembraneCoefficients:
     """Host float64 per element: tension components [N/m] (material + coupled), loss factor, areal density, bending
-    stiffness [N m] and plate Poisson ratio (0 without a plate), the hole mask, and whether any loss is set (complex
-    operator)."""
+    stiffness [N m] and plate Poisson ratio (0 without a plate), the hole mask, whether any loss is set (complex
+    operator), and the viscous damping coefficients rayleigh_alpha [1/s] / rayleigh_beta [s] (C = alpha M + beta K per
+    element; 0 when unset)."""
     tension_xx: np.ndarray
     tension_yy: np.ndarray
     tension_xy: np.ndarray
@@ -59,6 +71,17 @@ class MembraneCoefficients:
     lossy: bool
     bending: np.ndarray
     poisson: np.ndarray
+    alpha: np.ndarray
+    beta: np.ndarray
+
+    @property
+    def viscous(self) -> bool:
+        """Any element has a mass- or stiffness-proportional damping coefficient (a damping matrix C)."""
+        return bool(np.any(self.alpha != 0.0) or np.any(self.beta != 0.0))
+
+    def damping_density(self) -> np.ndarray:
+        """rho_s alpha [kg/(m^2 s)] per element: the coefficient of the mass-proportional damping form."""
+        return self.density * self.alpha
 
     def complex_bending(self) -> np.ndarray:
         """D (1 + j eta) per element (complex128 with loss, else float64)."""
@@ -95,7 +118,7 @@ class MembraneBase(PhysicsSolver):
     source_slots = COUPLED_TENSION_SLOTS
 
     def __init__(self, domain, *, linear_solver=None, eigen_solver=None, target_frequency=0.0,
-                 discretization='quadratic', pml_frequency=None):
+                 discretization='quadratic', pml_frequency=None, dynamics=None):
         if discretization not in DISCRETIZATIONS:
             raise ValueError(f"discretization must be one of {', '.join(DISCRETIZATIONS)}, got {discretization!r}")
         target_frequency = float(target_frequency)
@@ -107,6 +130,7 @@ class MembraneBase(PhysicsSolver):
         self.target_frequency = target_frequency
         self.pml_frequency = None if pml_frequency is None else float(pml_frequency)
         self.linear_solver = linear_solver   # 'linear' sparse_direct runtime (None: the system's private SuperLU)
+        self.dynamics = dynamics             # transient.MembraneDynamics of a time_dependent study, else None
         self._owns_eigen_solver = eigen_solver is None
         self.eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
         self.prepare(domain)
@@ -125,6 +149,7 @@ class MembraneBase(PhysicsSolver):
         self.fields = {name: self.xp.zeros(self._field_shape(), dtype=DTYPE)
                        for name in STATE_FIELD_NAMES + COUPLED_TENSION_SLOTS}
         self.eigen_solve = None          # fem.harmonic_resonances.HarmonicResonanceSolve of the last eigen solve
+        self.resonance_region = None     # (bool per element, min_region_fraction) of a resonance_table selection
         self.selected_resonance = None   # 1-based resonance shown, None = a driven solve (or nothing)
         self.response_frequency = None   # [Hz] of the shown driven solve
         self.probes = []
@@ -140,6 +165,17 @@ class MembraneBase(PhysicsSolver):
         self._unpublished_frequency = None   # [Hz] solved without publishing its fields (field policy)
         self.n_frequency_solves = 0
         self.assembly_seconds = 0.0      # host wall time of _ready_system (dof maps, PML, assembly, pencil)
+        # time domain: loads by time function {key: (function or None = 1, [(kind, payload)])}, initial values
+        # [(element mask, displacement, velocity)], energy monitors, time-domain ports, the stepper and what is shown
+        self._load_groups = {}
+        self._initial_values = []
+        self.energy_monitors = []
+        self.time_ports = []
+        self.stepper = None
+        self.transient_time = None       # [s] of the shown time-domain state, None outside the time domain
+        self._shown_step = None          # stepper.n_steps of the shown state
+        self._probe_columns = {}         # probe name -> column of the stepper's output rows
+        self._region_systems = {}        # domain_energy: mask key -> (system, region stiffness, region mass)
         self._prepare_geometry()
         self._show_values(np.zeros(self._n_full(), dtype=np.complex128))
 
@@ -148,17 +184,46 @@ class MembraneBase(PhysicsSolver):
         self._read_coefficients()
 
     def materials_changed(self, names) -> None:
-        if set(names) & COEFFICIENT_ARRAYS:
+        if set(names) & (COEFFICIENT_ARRAYS | {STRETCH_ARRAY}):
             self._coefficients_dirty = True
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
-        """Nothing: the eigenfrequency and frequency_response studies call their hooks."""
+        """Time domain (dynamics set): one step of dt [s] from t (the stepper built at the first one); else nothing (the
+        eigenfrequency and frequency_response studies call their hooks)."""
+        if self.dynamics is None or dt is None or not math.isfinite(dt):
+            return
+        self._advance(float(t), float(dt), 1)
+
+    def advance_ticks(self, n_ticks, t, dt, stop_time):
+        """MultiphysicsRunner hand-off: up to n_ticks steps of dt while t < stop_time (one finiteness check per chunk);
+        returns (ticks run, t after them). Without dynamics the ticks pass with nothing to do."""
+        count = 0
+        end = float(t)
+        while count < int(n_ticks) and end < stop_time:
+            end += float(dt)
+            count += 1
+        if count and self.dynamics is not None:
+            self._advance(float(t), float(dt), count)
+        return count, end
+
+    def _advance(self, t, dt, count) -> None:
+        stepper = self._ensure_stepper(t)
+        if abs(stepper.t - t) > 1e-6 * dt:
+            raise RuntimeError(f'{self._label()}: the runner steps from t = {t:.9g} s, the membrane state is at '
+                               f'{stepper.t:.9g} s')
+        if self._coefficients_dirty or self.system is None:
+            raise ValueError(f'{self._label()}: a material, coupled tension or condition changed during the time-domain '
+                             'run; the membrane factors its operators once (set them before the first step)')
+        for _ in range(count):
+            stepper.step(dt)
+        stepper.check_finite()
 
     def dt_limit(self) -> float:
-        return math.inf
+        return math.inf if self.dynamics is None else float(self.dynamics.time_step)
 
     def state(self) -> dict:
         """Per element (1D: per cell) w_re / w_im / w_abs of the shown solution, the coupled slots and the materials."""
+        self._sync_shown()
         state = dict(self.fields)
         materials = self.domain.materials
         for name in materials.property_names():
@@ -234,8 +299,9 @@ class MembraneBase(PhysicsSolver):
             tension[name] = material(name) + self._host_array(self.fields[slot])
         loss, density = material(LOSS_ARRAY), material(DENSITY_ARRAY)
         bending, poisson = material(BENDING_ARRAY), material(POISSON_ARRAY)
+        alpha, beta = material(ALPHA_ARRAY), material(BETA_ARRAY)
         for name, values in (*tension.items(), (LOSS_ARRAY, loss), (DENSITY_ARRAY, density), (BENDING_ARRAY, bending),
-                             (POISSON_ARRAY, poisson)):
+                             (POISSON_ARRAY, poisson), (ALPHA_ARRAY, alpha), (BETA_ARRAY, beta)):
             if not np.all(np.isfinite(values)):
                 raise ValueError(f'{self._label()}: {name} is not finite in every element')
         if (density < 0.0).any():
@@ -246,6 +312,10 @@ class MembraneBase(PhysicsSolver):
         if (bending < 0.0).any():
             raise ValueError(f'{self._label()}: bending_stiffness must be >= 0 in every element (min '
                              f'{bending.min():.4g} N m)')
+        for name, values, unit in ((ALPHA_ARRAY, alpha, '1/s'), (BETA_ARRAY, beta, 's')):
+            if (values < 0.0).any():
+                raise ValueError(f'{self._label()}: {name} must be >= 0 in every element (min {values.min():.4g} '
+                                 f'{unit})')
         if ((poisson <= -1.0) | (poisson > 0.5)).any():
             raise ValueError(f'{self._label()}: plate_poisson_ratio must lie in (-1, 0.5] in every element')
         hole = ((density <= 0.0) & (tension['tension_xx'] == 0.0) & (tension['tension_yy'] == 0.0)
@@ -255,9 +325,10 @@ class MembraneBase(PhysicsSolver):
                              'assign a material with tension and areal_density')
         self._coefficients = MembraneCoefficients(tension['tension_xx'], tension['tension_yy'],
                                                   tension['tension_xy'], loss, density, hole, bool(np.any(loss != 0.0)),
-                                                  bending, poisson)
+                                                  bending, poisson, alpha, beta)
         self._coefficients_dirty = False
         self._coefficients_applied = False
+        self._region_systems = {}   # region / stretching operators of the old coefficients
         return self._coefficients
 
     def _ready_system(self, omega_reference):
@@ -289,6 +360,7 @@ class MembraneBase(PhysicsSolver):
         self._release_factor()
         self.system = None
         self._system_key = None
+        self._region_systems = {}
 
     def _release_factor(self) -> None:
         """Free the driven factor of the system being replaced (a cuDSS factor lives outside the cupy pool; within one
@@ -325,22 +397,50 @@ class MembraneBase(PhysicsSolver):
         self._face_symmetries.add(face)
         self._discard_system()
 
-    def add_face_force(self, face, force) -> None:
-        """Add a transverse force per length [N/m] (complex amplitude) along an outer face / at a line end (1D: per
-        length along y); a held face drops it."""
+    def add_face_force(self, face, force, time_function=None) -> None:
+        """Add a transverse force per length [N/m] (complex amplitude; time domain: times time_function(t), None = 1)
+        along an outer face / at a line end (1D: per length along y); a held face drops it."""
         self._check_face(face)
         self._face_forces[face] = self._face_forces.get(face, 0.0) + complex(force)
+        self._record_load(time_function, 'face', face, complex(force))
         self._discard_system()
 
+    def _record_load(self, time_function, kind, *payload) -> None:
+        """Keep a load for the time domain in the group of its time function (None = the constant 1): ('pressure',
+        complex per element), ('face', face, force), ('edges', mesh edges, force), ('point', point, force)."""
+        key = None if time_function is None else id(time_function)
+        self._load_groups.setdefault(key, (time_function, []))[1].append((kind, payload))
+
     # --- eigenfrequency study hooks -------------------------------------------
+    def set_resonance_region(self, element_mask, min_fraction=0.0) -> None:
+        """Region of the resonance table (bool per element / cell, field-shaped or (n_elements,)): every resonance
+        reports its energy share there (region_energy_fraction), those below min_fraction [0, 1] are dropped."""
+        min_fraction = float(min_fraction)
+        if not 0.0 <= min_fraction <= 1.0:
+            raise ValueError(f'{self._label()}: min_region_fraction must lie in [0, 1], got {min_fraction!r}')
+        mask = np.asarray(to_host(element_mask), dtype=bool)
+        mask = mask.reshape(-1) if mask.size == self._n_elements() else self._element_values(mask) != 0.0
+        if not mask.any():
+            raise ValueError(f'{self._label()}: the resonance region selects no element')
+        self.resonance_region = (mask, min_fraction)
+
+    def _region_filters(self) -> dict:
+        """region_elements / min_region_fraction keywords of the resonance solves ({} without a region)."""
+        if self.resonance_region is None:
+            return {}
+        mask, min_fraction = self.resonance_region
+        return {'region_elements': mask, 'min_region_fraction': min_fraction}
+
     def solve_eigenfrequencies(self, n_resonances):
-        """Up to n_resonances resonances nearest target_frequency (fem.harmonic_resonances on K u = omega^2 M u,
-        clamped dofs held at 0, PML strength set at pml_frequency or the target) -> HarmonicResonanceSolve."""
+        """Up to n_resonances resonances nearest target_frequency (fem.harmonic_resonances on K u = omega^2 M u, the
+        quadratic (K + j omega C - omega^2 M) u = 0 with viscous damping, clamped dofs held at 0, PML strength set at
+        pml_frequency or the target; the resonance table's region filter) -> HarmonicResonanceSolve."""
         self.eigen_solve = None
         reference = self.pml_frequency if self.pml_frequency is not None else self.target_frequency
         system = self._ready_system(2.0 * math.pi * reference)
         self.eigen_solve = solve_system_resonances(system, self.target_frequency, n_resonances,
-                                                   eigen_solver=self.eigen_solver, label=RESONANCE_LABEL)
+                                                   eigen_solver=self.eigen_solver, label=RESONANCE_LABEL, damped=True,
+                                                   **self._region_filters())
         self.selected_resonance = None
         return self.eigen_solve
 
@@ -375,12 +475,15 @@ class MembraneBase(PhysicsSolver):
         return self.eigen_solve
 
     def _shift_solver(self, system):
-        """(solve_at, count_below) of the system's eigen pencil (pencil_shift_solver); a new pencil variant (a Bloch
-        cell: the reduced pencil) overrides this, never the searches."""
-        eigen = system.eigen_pencil()
+        """(solve_at, count_below) of the system's eigen pencil (pencil_shift_solver; with viscous damping the
+        quadratic pencil, no inertia count); a new pencil variant (a Bloch cell: the reduced pencil) overrides this,
+        never the searches."""
+        filters = self._region_filters()
+        eigen = system.eigen_pencil(filters.get('region_elements'), damped=True)
         return pencil_shift_solver(eigen.stiffness, eigen.mass, self.eigen_solver, in_window=eigen.in_window,
                                    energy_weights=eigen.energy_weights(), in_region=eigen.in_region,
-                                   field_of=eigen.spread)
+                                   field_of=eigen.spread, damping=eigen.damping,
+                                   min_region_fraction=filters.get('min_region_fraction', 0.0))
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based): w scaled to 1 m real at its peak displacement dof (Hermite slope dofs
@@ -470,6 +573,7 @@ class MembraneBase(PhysicsSolver):
         if self._unpublished_frequency is not None:
             raise RuntimeError(f'{self._label()}: the shown fields are not those of the last solved frequency '
                                f'({self._unpublished_frequency:.6g} Hz, skipped by the field policy)')
+        self._sync_shown()
         state = {'values': np.array(self.values), 'selected_resonance': self.selected_resonance,
                  'response_frequency': self.response_frequency,
                  'phasors': {name: host_copy(self.fields[name]) for name in STATE_FIELD_NAMES}}
@@ -523,7 +627,339 @@ class MembraneBase(PhysicsSolver):
         return {'tension_xx': coefficients.tension_xx, 'tension_yy': coefficients.tension_yy,
                 'tension_xy': coefficients.tension_xy, 'areal_density': coefficients.density}[component]
 
+    # --- time_dependent study ---------------------------------------------------------------
+    def add_initial_values(self, element_mask, displacement=None, velocity=None) -> None:
+        """Start displacement [m] / velocity [m/s] on every dof of the masked elements (field-shaped or per element):
+        each a number, a callable of the (n, 2) dof points (x, y; a line: y = 0) or None (unset); later calls overwrite
+        the dofs they set. initial_state static_equilibrium takes the velocity only."""
+        mask = np.asarray(to_host(element_mask))
+        elements = mask.reshape(-1) != 0 if mask.size == self._n_elements() else self._element_values(mask) != 0.0
+        self._initial_values.append((elements, displacement, velocity))
+
+    def add_energy_monitor(self, name, every=1):
+        """Energy series of the time domain (transient.ENERGY_QUANTITIES every `every` steps; several monitors: the
+        smallest stride) -> the monitor (its result reads energy_series())."""
+        every = int(every)
+        if every < 1:
+            raise ValueError(f'{self._label()}: energy monitor every must be >= 1 step, got {every!r}')
+        monitor = EnergyMonitor(str(name), every)
+        self.energy_monitors.append(monitor)
+        return monitor
+
+    def add_time_port(self, port):
+        """A transient.TimeDomainPort (triangles; on a face with an absorbing ring) -> the port."""
+        raise ValueError(f'{self._label()}: time-domain ports need a triangle mesh')
+
+    def _ensure_stepper(self, t):
+        """The transient.MembraneStepper of the current system, built at the first step at t [s]: real K, C, M of the
+        free dofs, one load column per time function (+ port drives), output rows of the probes and ports, the start
+        state."""
+        if self.stepper is not None:
+            return self.stepper
+        from .transient import MembraneStepper
+        if self.dynamics is None:
+            raise RuntimeError(f'{self._label()}: no time-domain settings (dynamics)')
+        if self.eigen_solve is not None or self.response_frequency is not None:
+            raise RuntimeError(f'{self._label()}: the time domain runs on a fresh build')
+        system = self._ready_system(0.0)   # time domain: no PML stretch (_pml returns None), the ring a damping layer
+        pencil = system.pencil
+        if pencil.fixed.size and np.any(system.fixed_value != 0.0):
+            raise ValueError(f'{self._label()}: the time domain holds clamped dofs at 0 only')
+        free = pencil.free
+        n_full = self._n_full()
+        full_free = system.global_ids[free]
+        scale = np.real(np.asarray(system._physical_values(np.ones(n_full, dtype=np.complex128))))[full_free]
+        self._free_map = (full_free, scale)
+        columns, functions = [], []
+        for function, items in self._load_groups.values():
+            load = np.asarray(self._group_load(system, items), dtype=np.complex128)
+            if np.any(np.abs(load.imag) > 1e-12 * max(float(np.abs(load).max()), 1e-300)):
+                raise ValueError(f'{self._label()}: a load with a nonzero phase in the time domain (give phase 0 and '
+                                 'shape it with time_function)')
+            columns.append(load.real[free])
+            functions.append(function)
+        import scipy.sparse
+        rows = []
+        self._probe_columns = {}
+        for probe in self.probes:
+            self._probe_columns[probe.name] = sum(row.shape[0] for row in rows)
+            row = scipy.sparse.csr_matrix(self._probe_row(probe))
+            rows.append(row[:, full_free] @ scipy.sparse.diags(scale))
+        for port in self.time_ports:
+            self._setup_time_port(system, port)
+            drive = port.drive()
+            if drive is not None:
+                columns.append(drive[0][free])
+                functions.append(drive[1])
+            start = sum(row.shape[0] for row in rows)
+            rows.append(scipy.sparse.csr_matrix(port.amplitude_rows()[:, free]))
+            port.output_slice = slice(start, start + port.mode_count)
+        outputs = scipy.sparse.vstack(rows).tocsr() if rows else None
+        load_columns = np.column_stack(columns) if columns else np.zeros((free.size, 0))
+        displacement, velocity = self._initial_state(system)
+        every = min((monitor.every for monitor in self.energy_monitors), default=0)
+        stepper = MembraneStepper(self._label(), self.dynamics, pencil.part('stiffness'),
+                                  pencil.part('damping') if pencil.has_damping else None, pencil.part('mass'),
+                                  load_columns, functions, outputs, system.linear_solver, self.xp, energy_every=every,
+                                  stretching=self.stretching(system))
+        stepper.start(t, displacement, velocity, self.dynamics.initial_state)
+        self.stepper = stepper
+        self._sync_shown()
+        return stepper
+
+    def _initial_state(self, system) -> tuple:
+        """(u0, v0) host float64 on the free dofs of the initial_values (system units)."""
+        free = system.pencil.free
+        position = np.full(len(system.global_ids), -1, dtype=np.int64)
+        position[free] = np.arange(free.size)
+        state = [np.zeros(free.size), np.zeros(free.size)]
+        static = self.dynamics.initial_state == 'static_equilibrium'
+        for elements, displacement, velocity in self._initial_values:
+            for index, value in enumerate((displacement, velocity)):
+                if value is None or (index == 0 and static):
+                    continue
+                rows, values = self._initial_rows(system, elements, value)
+                keep = position[rows] >= 0
+                state[index][position[rows[keep]]] = np.asarray(values, dtype=np.float64)[keep]
+        if self.dynamics.initial_state == 'rest' and (np.any(state[0]) or np.any(state[1])):
+            raise ValueError(f"{self._label()}: initial_values features with initial_state 'rest': set initial_state "
+                             "'initial_values'")
+        return state[0], state[1]
+
+    def _full_from_free(self, values):
+        """Physical full-numbering values of free-dof values on the stepper's backend (0 on held / inactive dofs)."""
+        xp = self.stepper.xp
+        full_free, scale = self._free_map
+        if not hasattr(self, '_free_map_xp') or self._free_map_xp[0] is not full_free:
+            self._free_map_xp = (full_free, xp.asarray(full_free), xp.asarray(scale))
+        _, ids, factors = self._free_map_xp
+        full = xp.zeros(self._n_full(), dtype=np.float64)
+        full[ids] = values * factors
+        return full
+
+    def _sync_shown(self) -> None:
+        """Publish the stepper's state when it moved since the last publish (time domain; lazy: on read)."""
+        stepper = self.stepper
+        if stepper is None or self._shown_step == stepper.n_steps:
+            return
+        full = self._full_from_free(stepper.u).astype(np.complex128)
+        self._show_values(np.asarray(stepper.host(full)), full if stepper.device else None)
+        self.transient_time = stepper.t
+        self._shown_step = stepper.n_steps
+        self._publish()
+
+    def velocity_values(self) -> np.ndarray:
+        """Host float64 physical full-numbering w_t [m/s] of the time-domain state (zeros outside the time domain)."""
+        if self.stepper is None:
+            return np.zeros(self._n_full())
+        return np.asarray(self.stepper.host(self._full_from_free(self.stepper.v)))
+
+    def probe_series(self, probe):
+        """(times [s], w [m]) of a probe in the time domain, None outside it."""
+        if self.stepper is None or self.stepper.outputs is None:
+            return None
+        times, values = self.stepper.outputs.data()
+        return times, values[:, self._probe_columns[probe.name]]
+
+    def time_port_series(self, port):
+        """(times [s], total a_n (n, mode_count)) of a time-domain port."""
+        if self.stepper is None or self.stepper.outputs is None or port.output_slice is None:
+            raise ValueError(f"{self._label()}: time-domain port '{port.name}' has no record (run a time_dependent "
+                             'study)')
+        times, values = self.stepper.outputs.data()
+        return times, values[:, port.output_slice]
+
+    def energy_series(self):
+        """(times [s], {ENERGY_QUANTITIES: (n,)}) of the energy monitors."""
+        from .transient import ENERGY_QUANTITIES
+        if self.stepper is None or self.stepper.energies is None:
+            raise ValueError(f'{self._label()}: no energy record (run a time_dependent study)')
+        times, values = self.stepper.energies.data()
+        return times, {name: values[:, index] for index, name in enumerate(ENERGY_QUANTITIES)}
+
+    # --- scalar outputs, domain energies, error indicator -------------------------------------
+    def scalars(self) -> dict:
+        """transient.MEMBRANE_SCALARS, NaN where undefined. Time domain: ENERGY_QUANTITIES of the current state [J].
+        Otherwise of the shown solution (a selected resonance scaled to 1 m peak, or a driven response, cycle
+        averages): kinetic_energy 1/4 omega^2 w^H M w, strain_energy 1/4 Re w^H K w, total_energy their sum,
+        effective_mass w^H M w / max |w|^2 [kg] (the mass a point oscillator at the peak would need)."""
+        from .transient import MEMBRANE_SCALARS
+        result = dict.fromkeys(MEMBRANE_SCALARS, math.nan)
+        if self.stepper is not None:
+            return {**result, **self.stepper.energy_values()}
+        shown = self._shown_vector()
+        if shown is None:
+            return result
+        system, vector, omega = shown
+        stiffness, mass = system.pencil.part('stiffness'), system.pencil.part('mass')
+        kinetic = float(np.real(np.vdot(vector, mass @ vector)))
+        strain = float(np.real(np.vdot(vector, stiffness @ vector)))
+        physical = np.abs(np.asarray(self.values))[self._displacement_dofs()]
+        peak = float(physical.max()) if physical.size else 0.0
+        result.update(kinetic_energy=0.25 * omega * omega * kinetic, strain_energy=0.25 * strain,
+                      total_energy=0.25 * omega * omega * kinetic + 0.25 * strain,
+                      effective_mass=kinetic / (peak * peak) if peak > 0.0 else math.nan)
+        return result
+
+    def _shown_vector(self):
+        """(system, free-dof system-unit values of the shown solution, omega [rad/s]) or None before a solve."""
+        system = self.system
+        if system is None or system.pencil is None:
+            return None
+        if self.selected_resonance is not None:
+            omega = float(self.eigen_solve.resonances[self.selected_resonance - 1].omega.real)
+        elif self.response_frequency is not None:
+            omega = 2.0 * math.pi * self.response_frequency
+        else:
+            return None
+        full = np.asarray(self.values, dtype=np.complex128)
+        scale = np.real(np.asarray(system._physical_values(np.ones(full.size, dtype=np.complex128))))
+        ids = system.global_ids[system.pencil.free]
+        return system, full[ids] / scale[ids], omega
+
+    def domain_energies(self, element_masks) -> list:
+        """Per element mask (field-shaped or per element): {kinetic_energy, strain_energy [J]} of the shown solution
+        (cycle averages as scalars(); time domain: the instantaneous 1/2 v M_D v, 1/2 u K_D u) with M_D, K_D the forms
+        of the elements of the mask alone (an extra assembly per mask, kept until the system changes; plate interior
+        penalty edges count half to each side)."""
+        if self.stepper is not None:
+            self._sync_shown()
+            system = self.system
+            u = np.asarray(self.stepper.host(self.stepper.u))
+            v = np.asarray(self.stepper.host(self.stepper.v))
+        else:
+            shown = self._shown_vector()
+            if shown is None:
+                raise ValueError(f'{self._label()}: domain energies need a solved state')
+            system, vector, omega = shown
+        results = []
+        for mask in element_masks:
+            stiffness, mass = self._region_operators(system, mask)
+            if self.stepper is not None:
+                results.append({'kinetic_energy': 0.5 * float(v @ (mass @ v)),
+                                'strain_energy': 0.5 * float(u @ (stiffness @ u))})
+            else:
+                results.append({'kinetic_energy': 0.25 * omega * omega * float(np.real(np.vdot(vector, mass @ vector))),
+                                'strain_energy': 0.25 * float(np.real(np.vdot(vector, stiffness @ vector)))})
+        return results
+
+    def _region_operators(self, system, mask) -> tuple:
+        """(K_D, M_D) free x free of the masked elements: a copy of the system built with every coefficient outside the
+        mask 0 (the same active elements, conditions and PML stretch, so the same free numbering); ports and their
+        DtN terms left out."""
+        from dataclasses import replace
+        mask = np.asarray(to_host(mask))
+        elements = mask.reshape(-1) != 0 if mask.size == self._n_elements() else self._element_values(mask) != 0.0
+        key = elements.tobytes()
+        cached = self._region_systems.get(key)
+        if cached is not None and cached[0] is system:
+            return cached[1:]
+        coefficients = self._read_coefficients()
+        weight = elements.astype(np.float64)
+        masked = replace(coefficients, tension_xx=coefficients.tension_xx * weight,
+                         tension_yy=coefficients.tension_yy * weight, tension_xy=coefficients.tension_xy * weight,
+                         density=coefficients.density * weight, bending=coefficients.bending * weight,
+                         alpha=coefficients.alpha * 0.0, beta=coefficients.beta * 0.0)
+        pml = self._pml_of[3] if self._pml_of is not None else None
+        copy = self._new_system(pml, ports=False)
+        self._apply_coefficients(copy, masked)
+        copy.ensure_assembled()
+        if not (np.array_equal(copy.global_ids, system.global_ids)
+                and np.array_equal(copy.pencil.free, system.pencil.free)):
+            raise RuntimeError(f'{self._label()}: the region system has another numbering than the solved one')
+        operators = (copy.pencil.part('stiffness'), copy.pencil.part('mass'))
+        self._region_systems[key] = (system, *operators)
+        return operators
+
+    # --- geometric nonlinearity (tension from stretching) --------------------------------------
+    def stretching(self, system=None):
+        """transient.Stretching of the stretching_stiffness material values C [N/m] (module of materials.py:
+        Kirchhoff-Carrier / Berger) on the system's free dofs, None when no window element has C > 0: K_1 the tension
+        form of unit isotropic tension on those elements (a copy assembled like _region_operators), int C dA, A. Raises
+        on a Bloch cell with C > 0 (validate refuses it too)."""
+        from .transient import Stretching
+        system = self.system if system is None else system
+        materials = self.domain.materials
+        if system is None or STRETCH_ARRAY not in set(materials.property_names()):
+            return None
+        stiffness = self._host_array(getattr(materials, STRETCH_ARRAY))
+        if not np.all(np.isfinite(stiffness)) or (stiffness < 0.0).any():
+            raise ValueError(f'{self._label()}: stretching_stiffness must be finite and >= 0 in every element')
+        coefficients = self._read_coefficients()
+        elements = (stiffness > 0.0) & self._stretch_window() & ~coefficients.hole
+        if not elements.any():
+            return None
+        if getattr(self, 'bloch_wavenumbers', None):
+            raise ValueError(f'{self._label()}: stretching_stiffness needs a non-periodic membrane (the Berger mean '
+                             'strain of a Bloch mode is not that of one cell)')
+        key = ('stretching', elements.tobytes())
+        cached = self._region_systems.get(key)
+        if cached is not None and cached[0] is system:
+            return cached[1]
+        from dataclasses import replace
+        unit = elements.astype(np.float64)
+        zero = np.zeros_like(unit)
+        masked = replace(coefficients, tension_xx=unit, tension_yy=unit, tension_xy=zero, loss=zero, lossy=False,
+                         bending=zero, alpha=zero, beta=zero)
+        operator = self._masked_stiffness(system, masked)
+        measures = self._element_measures(system)
+        area = float(measures[elements].sum())
+        stretch = Stretching(operator, float((stiffness * measures)[elements].sum()), area)
+        self._region_systems[key] = (system, stretch)
+        return stretch
+
+    def duffing_rows(self) -> list | None:
+        """Per resonance of the last eigen solve [modal_mass [kg], duffing_k3 [N/m^3], amplitude_frequency_coefficient
+        [1/m^2]] of the mode at 1 m real peak (as select_resonance; complex modes: Re w^H K_1 w), None without
+        stretching_stiffness."""
+        if self.eigen_solve is None or self.system is None or self.system.pencil is None:
+            return None
+        system = self.system
+        stretch = self.stretching(system)
+        if stretch is None:
+            return None
+        mass = system.pencil.part('mass')
+        scale = np.real(np.asarray(system._physical_values(np.ones(self._n_full(), dtype=np.complex128))))
+        ids = system.global_ids[system.pencil.free]
+        displacement_dofs = self._displacement_dofs()
+        rows = []
+        for resonance in self.eigen_solve.resonances:
+            field = np.asarray(resonance.field, dtype=np.complex128)
+            shown = field[displacement_dofs]
+            peak = shown[int(np.argmax(np.abs(shown)))] if shown.size else 0.0
+            if peak == 0.0:
+                rows.append([math.nan, math.nan, math.nan])
+                continue
+            vector = (field / peak)[ids] / scale[ids]
+            modal_mass = float(np.real(np.vdot(vector, mass @ vector)))
+            gradient = float(np.real(np.vdot(vector, stretch.operator @ vector)))
+            k3 = stretch.k3(gradient)
+            omega = float(np.real(resonance.omega))
+            modal_stiffness = omega * omega * modal_mass
+            rows.append([modal_mass, k3, 3.0 * k3 / (8.0 * modal_stiffness) if modal_stiffness > 0.0 else math.nan])
+        return rows
+
+    def _masked_stiffness(self, system, coefficients):
+        """Free x free stiffness of a copy of system assembled with these coefficients (same holes, conditions and
+        PML stretch, so the same free numbering; no ports)."""
+        pml = self._pml_of[3] if self._pml_of is not None else None
+        copy = self._new_system(pml, ports=False)
+        self._apply_coefficients(copy, coefficients)
+        copy.ensure_assembled()
+        if not (np.array_equal(copy.global_ids, system.global_ids)
+                and np.array_equal(copy.pencil.free, system.pencil.free)):
+            raise RuntimeError(f'{self._label()}: the masked system has another numbering than the solved one')
+        return copy.pencil.part('stiffness')
+
     # --- subclass hooks -------------------------------------------------------------
+    def _stretch_window(self) -> np.ndarray:
+        """Bool per element: the elements that may stretch (no PML ring)."""
+        raise NotImplementedError
+
+    def _element_measures(self, system) -> np.ndarray:
+        """Area [m^2] per element (1D: cell width x 1 m along y)."""
+        raise NotImplementedError
+
     def _prepare_geometry(self) -> None:
         raise NotImplementedError
 
@@ -564,6 +1000,22 @@ class MembraneBase(PhysicsSolver):
         """Index of the full-numbering dofs that are displacements (every one; Hermite lines: the w dofs)."""
         return slice(None)
 
+    def _probe_row(self, probe):
+        """(1, n_full) sparse row giving the probe's w from physical full-numbering values (time domain)."""
+        raise NotImplementedError
+
+    def _group_load(self, system, items) -> np.ndarray:
+        """System-numbering complex load of one time-function group's items (_record_load)."""
+        raise NotImplementedError
+
+    def _initial_rows(self, system, elements, value) -> tuple:
+        """(system positions, values in system units) of an initial value (number or callable of (n, 2) points) on
+        the dofs of the masked elements."""
+        raise NotImplementedError
+
+    def _setup_time_port(self, system, port) -> None:
+        raise ValueError(f'{self._label()}: time-domain ports need a triangle mesh')
+
     def _record_frequency(self, frequency) -> None:
         """After a driven solve at frequency [Hz]: record feature outputs beyond the probes (ports)."""
 
@@ -576,10 +1028,18 @@ def complex_amplitude(amplitude, phase_degrees):
     return np.asarray(amplitude, dtype=np.complex128) * complex(np.exp(1j * math.radians(float(phase_degrees))))
 
 
-def pencil_shift_solver(stiffness, mass, eigen_solver, pencil='auto', **filters):
+def pencil_shift_solver(stiffness, mass, eigen_solver, pencil='auto', damping=None, **filters):
     """(solve_at(target [Hz], n) -> HarmonicResonanceSolve, count_below(omega^2) -> eigenvalues below (an
-    InertiaCounter: the caller releases it), or None for a complex pencil) of a host K, M on the free unknowns
-    (fem.resonance_search); filters as solve_harmonic_resonances."""
+    InertiaCounter: the caller releases it), or None for a complex or damped pencil) of a host K, M (and a viscous
+    damping C: the quadratic pencil, solve_damped_resonances; pencil 'general' = not complex symmetric) on the free
+    unknowns (fem.resonance_search); filters as solve_harmonic_resonances."""
+    if damping is not None:
+        def solve_damped_at(target_frequency, n_resonances):
+            return solve_damped_resonances(stiffness, damping, mass, target_frequency, n_resonances,
+                                           eigen_solver=eigen_solver, symmetric=pencil != 'general',
+                                           label=RESONANCE_LABEL, **filters)
+        return solve_damped_at, None
+
     def solve_at(target_frequency, n_resonances):
         return solve_harmonic_resonances(stiffness, mass, target_frequency, n_resonances, eigen_solver=eigen_solver,
                                          pencil=pencil, label=RESONANCE_LABEL, **filters)

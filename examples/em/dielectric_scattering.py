@@ -14,6 +14,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from open_sol import Simulation, C0, dft_result
 
+OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dielectric_scattering_out')
+
 
 def run_dielectric_scattering():
     wavelength = 550e-9
@@ -63,14 +65,16 @@ def run_dielectric_scattering():
         print("matplotlib not available, skipping plots")
         return sim
 
+    os.makedirs(OUT_DIR, exist_ok=True)
     sim.plot_field('ez', title='Ez field - Cylinder Scattering',
-                   filename='field_snapshot.png')
+                   filename=os.path.join(OUT_DIR, 'field_snapshot.png'))
     sim.viz.plot_probes([probe_refl, probe_trans],
                         labels=['Reflection probe', 'Transmission probe'],
-                        filename='time_signals.png')
-    sim.viz.plot_dft_fields(dft_mon, filename='dft_intensity.png')
+                        filename=os.path.join(OUT_DIR, 'time_signals.png'))
+    sim.viz.plot_dft_fields(dft_mon, filename=os.path.join(OUT_DIR, 'dft_intensity.png'))
     sim.viz.plot_spectrum(probe_trans, wavelength_range=(300e-9, 900e-9),
-                          label='Transmission probe spectrum', filename='spectrum.png')
+                          label='Transmission probe spectrum', filename=os.path.join(OUT_DIR, 'spectrum.png'))
+    print(f"Saved figures in {OUT_DIR}")
 
     return sim
 

@@ -1,0 +1,329 @@
+{
+  "title": "Schottky diode: Richardson thermionic-emission I-V (analytic)",
+  "description": "Silicon Schottky diode by drift-diffusion: the contact current against Richardson thermionic emission with the thermionic-diffusion correction.\n\n### Model\n- n-type silicon bar, `N_D` = 1e23 1/m^3, 1 um long on 2 nm cells, two cells high (a 1D problem); band_model `band_edges` (chi 4.05 eV, E_g 1.124 eV, N_c 2.86e25, N_v 3.10e25 1/m^3).\n- `schottky_contact` `metal` on the first cell column: barrier height `Phi_B` = 0.6 eV, Richardson constants A*_n = 1.12e6 and A*_p = 3.2e5 A/(m^2 K^2), at the swept voltage `V_a` (forward bias positive); no image-force lowering, no tunnelling.\n- Ohmic contact `cathode` on the outer 10 nm at the far end, 0 V.\n- Stationary sweep `V_a` = -0.2..0.25 V on one build (`reuse_build`: each bias continues from the previous converged state).\n\n### Analytic\nThermionic emission (Richardson) in series with drift-diffusion through the depletion region (Crowell-Sze thermionic-diffusion), per m of depth (strip height `Ly`):\n- I = Ly A*_n T^2 exp(-Phi_B / V_T) (exp(V_a / V_T) - 1) / (1 + v_R / v_D)\n- v_R = A*_n T^2 / (q N_c) = 2.2e4 m/s: the Richardson velocity of the emission flux v (n_s - n_metal) the model applies on the contact faces.\n- v_D = mu_n E_max, E_max = sqrt(2 q N_D (V_bi - V_a - V_T) / eps) the field at the contact, V_bi = Phi_B - V_T ln(N_c / N_D) = 0.45 V: v_R / v_D ~ 1.4 %.\n- Hole injection (n_i^2 / N_D = 1e9 1/m^3), depletion-region generation and the series drop of the neutral bulk stay below 3e-4 of the current up to 0.25 V.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `I_metal` | current out of the Schottky contact | ~0.3 % (tolerance 1 %): the v_D estimate of the thermionic-diffusion correction |\n| `I_e_metal` | its electron part | as `I_metal` |\n| `ln_abs_I` | log(\\|I_metal\\|) | shown, not toleranced |\n\n### Sweep tab\n`I_metal` versus `V_a` with the dashed analytic curve, compared per point; `ln_abs_I` shows the ideality-1 forward slope and the flat reverse saturation current.\n\n### Field tab\n`V`, `N`, `P` and the quasi-Fermi potentials: `phi_n` is flat through the depletion region and steps at the contact face (the emission-limited barrier).",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "V_a",
+      "expression": 0.1,
+      "description": "metal (Schottky contact) voltage, cathode at 0 V [V]; swept -0.2..0.25 V"
+    },
+    {
+      "name": "q_e",
+      "expression": 1.602176634e-19,
+      "description": "elementary charge [C]"
+    },
+    {
+      "name": "k_B",
+      "expression": 1.380649e-23,
+      "description": "Boltzmann constant [J/K]"
+    },
+    {
+      "name": "T_lat",
+      "expression": 300.0,
+      "description": "lattice temperature [K]"
+    },
+    {
+      "name": "V_T",
+      "expression": "k_B*T_lat/q_e",
+      "description": "thermal voltage k_B T / q [V]"
+    },
+    {
+      "name": "Phi_B",
+      "expression": 0.6,
+      "description": "Schottky barrier height E_c - E_F at the metal [eV]"
+    },
+    {
+      "name": "A_n",
+      "expression": 1120000.0,
+      "description": "electron Richardson constant of silicon [A/(m^2 K^2)]"
+    },
+    {
+      "name": "A_p",
+      "expression": 320000.0,
+      "description": "hole Richardson constant of silicon [A/(m^2 K^2)]"
+    },
+    {
+      "name": "N_c",
+      "expression": 2.86e+25,
+      "description": "conduction band effective density of states [1/m^3]"
+    },
+    {
+      "name": "N_v",
+      "expression": 3.1e+25,
+      "description": "valence band effective density of states [1/m^3]"
+    },
+    {
+      "name": "E_gap",
+      "expression": 1.124,
+      "description": "band gap of silicon [eV]"
+    },
+    {
+      "name": "chi_si",
+      "expression": 4.05,
+      "description": "electron affinity of silicon [eV]"
+    },
+    {
+      "name": "n_i",
+      "expression": "sqrt(N_c*N_v)*exp(-E_gap/(2*V_T))",
+      "description": "intrinsic density of the band edges [1/m^3]; 1.1e16"
+    },
+    {
+      "name": "N_D",
+      "expression": 1e+23,
+      "description": "donor doping [1/m^3]"
+    },
+    {
+      "name": "eps_si",
+      "expression": 11.7,
+      "description": "static relative permittivity of silicon"
+    },
+    {
+      "name": "eps_s",
+      "expression": "eps0_const*eps_si",
+      "description": "absolute permittivity of silicon [F/m]"
+    },
+    {
+      "name": "mu_e",
+      "expression": 0.135,
+      "description": "electron mobility [m^2/(V s)]"
+    },
+    {
+      "name": "mu_h",
+      "expression": 0.048,
+      "description": "hole mobility [m^2/(V s)]"
+    },
+    {
+      "name": "tau_life",
+      "expression": 1e-06,
+      "description": "SRH lifetime of both carriers [s]"
+    },
+    {
+      "name": "Lx",
+      "expression": "1*um",
+      "description": "bar length along x [m]"
+    },
+    {
+      "name": "dx_cell",
+      "expression": "2*nm",
+      "description": "uniform cell size [m]"
+    },
+    {
+      "name": "Ly",
+      "expression": "2*dx_cell",
+      "description": "bar height [m]; two cells, a 1D problem"
+    },
+    {
+      "name": "w_metal",
+      "expression": "dx_cell",
+      "description": "width of the Schottky contact (one cell column) [m]"
+    },
+    {
+      "name": "w_contact",
+      "expression": "10*nm",
+      "description": "width of the ohmic cathode at the far end [m]"
+    },
+    {
+      "name": "xi_n",
+      "expression": "V_T*log(N_c/N_D)",
+      "description": "E_c - E_F in the neutral n bulk [V]; 0.146 V"
+    },
+    {
+      "name": "V_bi",
+      "expression": "Phi_B - xi_n",
+      "description": "built-in potential of the barrier [V]; 0.45 V"
+    },
+    {
+      "name": "E_max",
+      "expression": "sqrt(2*q_e*N_D*(V_bi - V_a - V_T)/eps_s)",
+      "description": "depletion-approximation field at the contact, Debye-tail corrected [V/m]"
+    },
+    {
+      "name": "v_R",
+      "expression": "A_n*T_lat**2/(q_e*N_c)",
+      "description": "Richardson velocity A* T^2 / (q N_c) [m/s]; 2.2e4"
+    },
+    {
+      "name": "v_D",
+      "expression": "mu_e*E_max",
+      "description": "effective diffusion velocity of the depletion region [m/s]; ~1.5e6"
+    },
+    {
+      "name": "I_ref",
+      "expression": "Ly*A_n*T_lat**2*exp(-Phi_B/V_T)*(exp(V_a/V_T) - 1)/(1 + v_R/v_D)",
+      "description": "thermionic-diffusion current per m of depth [A/m]"
+    }
+  ],
+  "domain": {
+    "size_x": "Lx",
+    "size_y": "Ly"
+  },
+  "geometry": [
+    {
+      "name": "metal_pad",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": 0.0,
+        "x1": "w_metal",
+        "y1": "Ly"
+      }
+    },
+    {
+      "name": "cathode_pad",
+      "kind": "rectangle",
+      "params": {
+        "x0": "Lx - w_contact",
+        "y0": 0.0,
+        "x1": "Lx",
+        "y1": "Ly"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "silicon_bands",
+      "library": null,
+      "properties": {
+        "n_intrinsic": "n_i",
+        "mobility_n": "mu_e",
+        "mobility_p": "mu_h",
+        "eps_dc": "eps_si",
+        "lifetime": "tau_life",
+        "dos_conduction": "N_c",
+        "dos_valence": "N_v",
+        "band_gap": "E_gap",
+        "electron_affinity": "chi_si"
+      },
+      "dispersion": null,
+      "selection": [
+        "all"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "semiconductor",
+      "type": "drift_diffusion",
+      "settings": {
+        "temperature": "T_lat",
+        "band_model": "band_edges",
+        "max_bias_step": 0.1,
+        "max_iterations": 100
+      },
+      "features": [
+        {
+          "name": "n_doping",
+          "type": "doping",
+          "selection": [
+            "all"
+          ],
+          "params": {
+            "donors": "N_D"
+          },
+          "enabled": true
+        },
+        {
+          "name": "metal",
+          "type": "schottky_contact",
+          "selection": [
+            "metal_pad"
+          ],
+          "params": {
+            "voltage": "V_a",
+            "barrier_height": "Phi_B",
+            "richardson_n": "A_n",
+            "richardson_p": "A_p"
+          },
+          "enabled": true
+        },
+        {
+          "name": "cathode",
+          "type": "ohmic_contact",
+          "selection": [
+            "cathode_pad"
+          ],
+          "params": {
+            "voltage": 0.0
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {
+    "mode": "uniform",
+    "dx": "dx_cell",
+    "max_ratio": 1.15,
+    "wavelength_min": null,
+    "points_per_wavelength": 20.0,
+    "refinements": []
+  },
+  "study": {
+    "type": "stationary",
+    "settings": {},
+    "stored_fields": [
+      "semiconductor.V",
+      "semiconductor.N",
+      "semiconductor.P",
+      "semiconductor.phi_n",
+      "semiconductor.phi_p"
+    ],
+    "sweep": {
+      "parameter": "V_a",
+      "values": [
+        -0.2,
+        -0.1,
+        0.05,
+        0.1,
+        0.15,
+        0.2,
+        0.25
+      ],
+      "reuse_build": true
+    }
+  },
+  "derived_values": [
+    {
+      "name": "I_metal",
+      "expression": "current",
+      "operation": "last",
+      "source": "semiconductor.metal",
+      "reference": "I_ref",
+      "tolerance": 0.01
+    },
+    {
+      "name": "I_e_metal",
+      "expression": "electron_current",
+      "operation": "last",
+      "source": "semiconductor.metal",
+      "reference": "I_ref",
+      "tolerance": 0.01
+    },
+    {
+      "name": "ln_abs_I",
+      "expression": "log(abs(current))",
+      "operation": "last",
+      "source": "semiconductor.metal",
+      "reference": "log(abs(I_ref))"
+    }
+  ],
+  "analytic_curves": [
+    {
+      "name": "I_metal_curve",
+      "target": "sweep",
+      "expression": "I_ref",
+      "tolerance": 0.01,
+      "series": "I_metal"
+    },
+    {
+      "name": "ln_abs_I_curve",
+      "target": "sweep",
+      "expression": "log(abs(I_ref))",
+      "series": "ln_abs_I"
+    }
+  ]
+}

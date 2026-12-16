@@ -1,0 +1,388 @@
+"""Self-tests of the dynamic moving band and the time-domain core loss of magnetic_fields_transient: a magnet rotor
+swinging in a uniform field (pendulum: the stiffness against the dipole torque, the period against 2 pi sqrt(J / k) and
+the backward-Euler period), a magnet rotor locked to a rotating field under load (synchronous speed, load angle
+sin(delta) = (T_L + b omega_s) / k, the averaged equation of motion), the energy bookkeeping of both, the condensed
+band of linear models against a full factorisation per rotor angle, and a sample in a sine field whose core_loss windows
+(Steinmetz, iGSE, Bertotti) must equal the closed form. Specs built fresh; registered by definition_transient."""
+import math
+
+import numpy as np
+
+from ...core.constants import MU0
+from ...model.schema import SelfTestCase
+from ...model.selftest_helpers import SubChecks, float32_value
+from ...model.spec import FeatureSpec, GeometrySpec, MaterialSpec
+from .selftests_transient import (_PHYSICS, _PM_ROTOR_RADIUS, _ROT_CENTRE, _ROT_ELEMENT, _ROT_RADII, _ROT_SIZE,
+                                  _ROT_THICKNESS, _scalar_value, _spec)
+
+_ENERGY_SCALARS = ('input_energy', 'magnetic_energy', 'energy_balance_error')
+_ENERGY_TOLERANCE = 1e-8   # energy_balance_error / max(|input|, |stored|): exact up to the direct solves' round-off
+
+
+def _derived(results, name):
+    return float(results.summary()['derived'][name])   # float() also reads 'nan'
+
+
+def _energy_values():
+    return [_scalar_value(name, name) for name in _ENERGY_SCALARS]
+
+
+def _check_energy(checks, label, results):
+    scale = max(abs(_derived(results, 'input_energy')), abs(_derived(results, 'magnetic_energy')))
+    checks.add_error(f'{label}_energy_balance', abs(_derived(results, 'energy_balance_error')) / scale,
+                     _ENERGY_TOLERANCE, scale=scale)
+
+
+# ---- shared rotor: a magnet disc (remanence along the rotor x, mu_dc 1) inside the band of selftests_transient ----
+_MAG_REMANENCE = 0.01      # T: small against B0 so the magnet's own (image) torque stays ~1e-3 of the field torque
+_MAG_FIELD = 2e5           # A/m, applied (B0 = 0.25 T)
+
+
+def _stiffness() -> float:
+    """k = B_r pi R^2 H0 L [N m / rad]: the dipole torque -k sin(theta - phi) of the magnet in the field at phi."""
+    return (float(float32_value(_MAG_REMANENCE)) * math.pi * _PM_ROTOR_RADIUS ** 2 * _MAG_FIELD * _ROT_THICKNESS)
+
+
+_NOMINAL_STIFFNESS = _MAG_REMANENCE * math.pi * _PM_ROTOR_RADIUS ** 2 * _MAG_FIELD * _ROT_THICKNESS
+
+
+def _rotor_model(title, field_features, band, time_step, duration):
+    cx, cy = _ROT_CENTRE
+    geometry = [GeometrySpec('bore', 'circle', {'cx': cx, 'cy': cy, 'r': _ROT_RADII[1]}),
+                GeometrySpec('rotor', 'circle', {'cx': cx, 'cy': cy, 'r': _ROT_RADII[0]}),
+                GeometrySpec('magnet', 'circle', {'cx': cx, 'cy': cy, 'r': _PM_ROTOR_RADIUS})]
+    band_values = {'centre_x': cx, 'centre_y': cy, 'inner_radius': _ROT_RADII[0], 'outer_radius': _ROT_RADII[1],
+                   'motion': 'dynamic', **band}
+    features = [*field_features, FeatureSpec('band', 'moving_band', [], band_values)]
+    material = MaterialSpec('magnet', properties={'remanence_x': _MAG_REMANENCE}, selection=['magnet'])
+    return _spec(title, _ROT_SIZE, features, _ROT_ELEMENT, [material], geometry,
+                 {'time_step': time_step, 'thickness': _ROT_THICKNESS}, duration, derived_values=_energy_values())
+
+
+# ---- magnetic_transient_rotor_pendulum ----
+_PEN_PERIOD = 0.02                                                       # s, small-oscillation period sets J
+_PEN_INERTIA = _NOMINAL_STIFFNESS * (_PEN_PERIOD / (2.0 * math.pi)) ** 2   # kg m^2
+_PEN_ANGLE = 4.0                                                         # deg, released at rest
+_PEN_STEP = 3e-4                                                         # s: (w dt)^2 / 3 = 3.0e-3 of the period
+_PEN_DURATION = 0.027                                                    # s: past the 3rd zero crossing at 5 P / 4
+_PEN_STIFFNESS_TOLERANCE = 2e-2   # P1 band traces of the polygonal disc (as the magnet rotor torque case) + images
+_PEN_PERIOD_TOLERANCE = 1e-2      # against 2 pi sqrt(J / k): the stiffness error / 2 + backward Euler (w dt)^2 / 3
+_PEN_DISCRETE_TOLERANCE = 2e-3    # against 2 pi dt / atan(w dt) with the measured stiffness: sin(theta) ~ theta0^2
+
+
+def _pendulum_spec():
+    field = [FeatureSpec('field', 'magnetic_field', ['y_lo', 'y_hi'], {'H_x': _MAG_FIELD, 'waveform': 'constant'}),
+             FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi'])]
+    band = {'inertia': _PEN_INERTIA, 'damping': 0.0, 'load_torque': '0', 'speed': 0.0, 'initial_angle': _PEN_ANGLE}
+    return _rotor_model('Transient magnetics: magnet rotor swinging in a uniform field (dynamic band)', field, band,
+                        _PEN_STEP, _PEN_DURATION)
+
+
+def _zero_crossings(times, angles) -> list:
+    """Times where the angle changes sign (linear interpolation between steps)."""
+    crossings = []
+    for (t0, a0), (t1, a1) in zip(zip(times, angles), zip(times[1:], angles[1:])):
+        if a0 != 0.0 and a0 * a1 <= 0.0:
+            crossings.append(t0 + (t1 - t0) * a0 / (a0 - a1))
+    return crossings
+
+
+def _check_pendulum(results_by_name):
+    """The least-squares stiffness -sum T theta / sum theta^2 against B_r pi R^2 H0 L; the zero-crossing period against
+    2 pi sqrt(J / k) and against the backward-Euler period 2 pi dt / atan(sqrt(k / J) dt) of the measured k; the
+    energy balance."""
+    results = results_by_name['run']
+    band = results.result(_PHYSICS, 'band')
+    times = [float(value) for value in band['x']]
+    angles = [math.radians(float(value)) for value in band['series']['angle']]
+    torques = [float(value) for value in band['series']['torque']]
+    checks = SubChecks()
+    stiffness = _stiffness()
+    measured = -sum(t * a for t, a in zip(torques, angles)) / sum(a * a for a in angles)
+    checks.add_relative('stiffness', measured, stiffness, _PEN_STIFFNESS_TOLERANCE)
+    crossings = _zero_crossings(times, angles)
+    checks.add('oscillates', len(crossings) >= 3, len(crossings))
+    if len(crossings) >= 3:
+        period = 2.0 * (crossings[-1] - crossings[0]) / (len(crossings) - 1)
+        analytic = 2.0 * math.pi * math.sqrt(_PEN_INERTIA / stiffness)
+        checks.add_relative('period', period, analytic, _PEN_PERIOD_TOLERANCE)
+        omega_dt = math.sqrt(measured / _PEN_INERTIA) * _PEN_STEP
+        checks.add_relative('period_backward_euler', period, 2.0 * math.pi * _PEN_STEP / math.atan(omega_dt),
+                            _PEN_DISCRETE_TOLERANCE)
+    _check_energy(checks, 'pendulum', results)
+    return checks.result(stiffness=stiffness, inertia=_PEN_INERTIA)
+
+
+# ---- magnetic_transient_synchronous_rotor ----
+_SYNC_FREQUENCY = 25.0                                        # Hz of the rotating field: 1500 rpm, 40 ms
+_SYNC_OMEGA = 2.0 * math.pi * _SYNC_FREQUENCY                 # rad/s
+_SYNC_INERTIA = _NOMINAL_STIFFNESS / (4.0 * _SYNC_OMEGA) ** 2   # kg m^2: rotor swing ~4 omega_s
+_SYNC_DAMPING = 0.25 * _NOMINAL_STIFFNESS / _SYNC_OMEGA       # N m s: b omega_s = k / 4
+_SYNC_LOAD = 0.25 * _NOMINAL_STIFFNESS                        # N m: with the friction sin(delta) = 1/2
+_SYNC_ANGLE = -30.0                                           # deg: started at the expected load angle
+_SYNC_PERIODS = 2     # field periods run: the start-up swing decays as exp(-2 omega_s t); the checks use the last one
+_SYNC_STEPS = 60                                              # per field period
+_SYNC_SPEED_TOLERANCE = 1e-3     # mean speed over the last period (locked: delta returns to its value)
+_SYNC_ANGLE_TOLERANCE = 2e-2     # sin(mean delta): P1 band traces (torque amplitude ~1e-2) + images
+_SYNC_MOTION_TOLERANCE = 1e-6    # the summed backward-Euler equation of motion (angle_tolerance 1e-10 rad)
+
+
+def _synchronous_spec():
+    field = [FeatureSpec('field_x', 'magnetic_field', ['y_lo', 'y_hi'],
+                         {'H_x': _MAG_FIELD, 'H_y': 0.0, 'waveform': 'sine', 'frequency': _SYNC_FREQUENCY,
+                          'phase': 90.0}),
+             FeatureSpec('field_y', 'magnetic_field', ['x_lo', 'x_hi'],
+                         {'H_x': 0.0, 'H_y': _MAG_FIELD, 'waveform': 'sine', 'frequency': _SYNC_FREQUENCY,
+                          'phase': 0.0})]
+    band = {'inertia': _SYNC_INERTIA, 'damping': _SYNC_DAMPING, 'load_torque': f'{_SYNC_LOAD:.17g}',
+            'speed': 60.0 * _SYNC_FREQUENCY, 'initial_angle': _SYNC_ANGLE}
+    return _rotor_model('Transient magnetics: magnet rotor locked to a rotating field under load (dynamic band)',
+                        field, band, 1.0 / (_SYNC_STEPS * _SYNC_FREQUENCY), _SYNC_PERIODS / _SYNC_FREQUENCY)
+
+
+def _check_synchronous(results_by_name):
+    """Over the last field period: mean speed (theta_end - theta_start) / dt_total against omega_s; sin of the mean
+    load angle omega_s t - theta against (T_L + b omega_s) / k; the summed equation of motion J (omega_end -
+    omega_start) + sum (b omega + T_L - T) dt = 0; the energy balance."""
+    results = results_by_name['run']
+    band = results.result(_PHYSICS, 'band')
+    times = [float(value) for value in band['x']]
+    angles = [math.radians(float(value)) for value in band['series']['angle']]
+    speeds = [float(value) * 2.0 * math.pi / 60.0 for value in band['series']['speed']]
+    torques = [float(value) for value in band['series']['torque']]
+    start_time = times[-1] - 1.0 / _SYNC_FREQUENCY
+    first = min(range(len(times)), key=lambda index: abs(times[index] - start_time))
+    checks = SubChecks()
+    span = times[-1] - times[first]
+    mean_speed = (angles[-1] - angles[first]) / span
+    checks.add_relative('mean_speed', mean_speed, _SYNC_OMEGA, _SYNC_SPEED_TOLERANCE)
+    steps = range(first + 1, len(times))
+    widths = [times[k] - times[k - 1] for k in steps]
+    delta = sum((_SYNC_OMEGA * times[k] - angles[k]) * width for k, width in zip(steps, widths)) / span
+    stiffness = _stiffness()
+    expected = (_SYNC_LOAD + _SYNC_DAMPING * _SYNC_OMEGA) / stiffness
+    checks.add_error('load_angle', abs(math.sin(delta) - expected), _SYNC_ANGLE_TOLERANCE, measured=math.sin(delta),
+                     expected=expected)
+    imbalance = _SYNC_INERTIA * (speeds[-1] - speeds[first]) + sum(
+        (_SYNC_DAMPING * speeds[k] + _SYNC_LOAD - torques[k]) * width for k, width in zip(steps, widths))
+    checks.add_error('equation_of_motion', abs(imbalance) / (stiffness * span), _SYNC_MOTION_TOLERANCE)
+    _check_energy(checks, 'synchronous', results)
+    mean_torque = sum(torque * width for torque, width in zip(torques[first + 1:], widths)) / span
+    return checks.result(stiffness=stiffness, mean_torque=mean_torque)
+
+
+# ---- magnetic_transient_condensed_band (CPU, no run): a polar mesh built here (equal rings of nodes), a magnet core on
+# the rotor, one current-driven solid conductor with a bar on the rotor and one on the stator (its border row couples
+# the two sides past the band) and an iron stator ring ----
+_CB_RINGS = (5e-3, 10e-3, *_ROT_RADII, 22e-3, 30e-3)   # m, node rings about the axis; insulation on the last
+_CB_NODES = 48                                         # per ring
+_CB_TWIST = 0.3                                        # node spacings each ring is turned against the one inside it
+_CB_SIGMA, _CB_IRON, _CB_REMANENCE = 5e6, 100.0, 0.5   # S/m (bars), mu_dc, T
+_CB_CURRENT = 50.0                                     # A, constant
+_CB_INERTIA, _CB_DAMPING, _CB_LOAD = 1e-6, 1e-6, 2e-4  # kg m^2, N m s, N m
+_CB_SPEED, _CB_ANGLE = 3000.0, 10.0                    # rpm, deg (the start)
+_CB_STEP, _CB_STEPS = 1e-4, 12                         # s; the condensed band takes over on the sixth angle
+_CB_TEST_ANGLES = (0.3, 1.7, -2.4, 40.0)               # rad
+_CB_SOLVE_TOLERANCE = 1e-9     # two direct solves of one operator: round-off x conditioning
+_CB_ENERGY_TOLERANCE = 1e-10   # Fourier sum against A . K_band A / 2, whose terms cancel ~100-fold in the thin band
+_CB_RUN_TOLERANCE = 1e-6       # the reference run recycles its factor to a residual of 1e-10
+
+
+def _polar_mesh():
+    """Triangles between the node rings of _CB_RINGS about _ROT_CENTRE, a fan around the axis."""
+    from ...fem.mesh import build_triangle_mesh
+    centre = np.array(_ROT_CENTRE)
+    points = [centre[None, :]]
+    following = (np.arange(_CB_NODES) + 1) % _CB_NODES
+    own = np.arange(_CB_NODES)
+    triangles = [np.column_stack([np.zeros(_CB_NODES, dtype=np.int64), 1 + own, 1 + following])]
+    for ring, radius in enumerate(_CB_RINGS):
+        angles = 2.0 * math.pi * (own + _CB_TWIST * ring) / _CB_NODES
+        points.append(centre + radius * np.column_stack([np.cos(angles), np.sin(angles)]))
+        if ring:
+            inner = 1 + (ring - 1) * _CB_NODES
+            outer = inner + _CB_NODES
+            triangles += [np.column_stack([inner + own, outer + own, outer + following]),
+                          np.column_stack([inner + own, outer + following, inner + following])]
+    return build_triangle_mesh(np.concatenate(points), np.concatenate(triangles), window=(0.0, 0.0, *_ROT_SIZE))
+
+
+def _condensed_band_physics(condense):
+    """MagneticTransientFEMPhysics of the case after _CB_STEPS steps; condense False: every angle on the turned factor
+    matrix."""
+    from ...fem.domain import TriangleDomain
+    from .materials import REMANENCE_ARRAYS
+    from .solver_transient_fem import MagneticTransientFEMPhysics
+    domain = TriangleDomain(_polar_mesh(), backend='cpu')
+    physics = MagneticTransientFEMPhysics(domain, _CB_STEP, thickness=_ROT_THICKNESS)
+    offset = domain.host_centroids(clamp_to_physical=False) - np.array(_ROT_CENTRE)
+    radius, angle = np.hypot(offset[:, 0], offset[:, 1]), np.arctan2(offset[:, 1], offset[:, 0])
+    stator_ring = radius > _CB_RINGS[4]
+    bars = (((radius > _CB_RINGS[0]) & (radius < _CB_RINGS[1])) | stator_ring) & (angle > 0.0) & (angle < 0.5 * math.pi)
+    domain.materials.add_properties(dict.fromkeys(REMANENCE_ARRAYS, 0.0))
+    domain.materials.assign('remanence_x', radius < _CB_RINGS[0], _CB_REMANENCE)
+    for axis in ('xx', 'yy'):
+        domain.materials.assign(f'mu_dc_{axis}', stator_ring, _CB_IRON)
+        domain.materials.assign(f'sigma_dc_{axis}', bars, _CB_SIGMA)
+    physics.add_solid_conductor('bars', bars, drive='current', current=_CB_CURRENT, waveform='constant')
+    physics.add_moving_band('band', _ROT_CENTRE, *_ROT_RADII, speed_rpm=_CB_SPEED, initial_angle=_CB_ANGLE,
+                            motion='dynamic', inertia=_CB_INERTIA, damping=_CB_DAMPING,
+                            load=lambda time, omega, theta: _CB_LOAD)
+    physics._condense_bands = condense
+    physics.finalize()
+    for step in range(_CB_STEPS):
+        physics.step(step * _CB_STEP, _CB_STEP)
+    return physics
+
+
+def _check_condensed_band(_):
+    """At each test angle a random right-hand side solved on the condensed band against a full factorisation of the
+    operator at that angle (fields, torque), the band energy against its matrix; the stepped run against the same run on
+    the turned factor matrix (angles, torques, nodal A); the energy balance."""
+    from scipy.sparse.linalg import spsolve
+    physics, reference = _condensed_band_physics(True), _condensed_band_physics(False)
+    checks = SubChecks()
+    condensed, band = physics._condensed, physics.band
+    checks.add('condensed_run', condensed is not None, physics.work_counters()['condensed_angles'])
+    checks.add('reference_run', reference._condensed is None, reference.work_counters()['condensed_angles'])
+    if condensed is None:
+        return checks.result()
+    rng = np.random.default_rng(11)
+    rhs = rng.normal(size=physics._free.size + 1)   # the free dofs and the conductor's row
+    scale, operator = physics._fem_operator
+    field_errors, energy_errors, torques, expected_torques = [], [], [], []
+    for theta in _CB_TEST_ANGLES:
+        condensed.turn(theta)
+        expected = spsolve(physics._free_block(operator + band.matrix(theta), scale).tocsc(), rhs)
+        field_errors.append(np.linalg.norm(condensed.solve(rhs) - expected) / np.linalg.norm(expected))
+        values = np.zeros(physics.dofs.n_dofs)
+        values[physics._free] = expected[:-1]
+        torques.append(condensed.torque(rhs, _ROT_THICKNESS))
+        expected_torques.append(band.torque_of(values, theta, _ROT_THICKNESS))
+        energy = 0.5 * float(values @ (band.matrix(theta) @ values))
+        energy_errors.append(abs(band.energy_of(values, theta) - energy) / energy)
+    checks.add_error('solve_against_full_factorisation', max(field_errors), _CB_SOLVE_TOLERANCE)
+    checks.add_error('torque_against_full_factorisation',
+                     float(np.abs(np.subtract(torques, expected_torques)).max() / np.abs(expected_torques).max()),
+                     _CB_SOLVE_TOLERANCE)
+    checks.add_error('band_energy', max(energy_errors), _CB_ENERGY_TOLERANCE)
+    for name in ('angles', 'torques'):
+        series, target = np.array(getattr(band, name)), np.array(getattr(reference.band, name))
+        checks.add_error(f'run_{name}', float(np.abs(series - target).max() / np.abs(target).max()), _CB_RUN_TOLERANCE)
+    checks.add_error('run_potential', float(np.linalg.norm(physics.values - reference.values)
+                                            / np.linalg.norm(reference.values)), _CB_RUN_TOLERANCE)
+    energies = physics.scalars()
+    checks.add_error('energy_balance', abs(energies['energy_balance_error'])
+                     / max(abs(energies['input_energy']), abs(energies['magnetic_energy'])), _ENERGY_TOLERANCE)
+    return checks.result(torques=torques, amplitudes=band.amplitude_count)
+
+
+# ---- magnetic_transient_core_loss ----
+_CL_SIZE = (4e-3, 4e-3)            # m: H_x applied on y_lo / y_hi, perfect magnetic conductor on x_lo / x_hi
+_CL_MU = 1000.0                    # mu_dc of the sample (no sigma: each step static)
+_CL_FIELD = 800.0                  # A/m, amplitude: B = mu0 mu H0 ~ 1.005 T
+_CL_FREQUENCY = 50.0               # Hz
+_CL_STEPS = 200                    # per period
+_CL_THICKNESS = 0.01               # m
+_CL_REGIONS = {'part_a': (0.0, 1e-3), 'part_b': (1e-3, 2e-3), 'part_c': (2e-3, 4e-3)}   # m, x ranges (full height)
+_CL_FEATURES = (('loss_steinmetz', 'steinmetz', 'part_a'), ('loss_igse', 'igse', 'part_b'),
+                ('loss_bertotti', 'bertotti', 'part_c'))
+_CL_COEFFICIENTS = {'k_h': 150.0, 'alpha': 1.5, 'beta': 2.2, 'k_c': 0.5, 'k_e': 2.0}
+_CL_TOLERANCE = 1e-3               # sampled sine (~(pi / N)^2 in the iGSE / excess means)
+
+
+def _core_loss_spec():
+    period = 1.0 / _CL_FREQUENCY
+    geometry = [GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': 0.0, 'x1': x1, 'y1': _CL_SIZE[1]})
+                for name, (x0, x1) in _CL_REGIONS.items()]
+    features = [FeatureSpec('drive', 'magnetic_field', ['y_lo', 'y_hi'],
+                            {'H_x': _CL_FIELD, 'waveform': 'sine', 'frequency': _CL_FREQUENCY}),
+                FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi'])]
+    for name, model, region in _CL_FEATURES:
+        values = {'model': model, 'period': period, **_CL_COEFFICIENTS}
+        if model != 'bertotti':
+            values.update(k_c=0.0, k_e=0.0)
+        features.append(FeatureSpec(name, 'core_loss', [region], values))
+    return _spec('Transient magnetics: core loss of a sample in a sine field', _CL_SIZE, features, 1e-3,
+                 [MaterialSpec('steel', properties={'mu_dc': _CL_MU}, selection=['all'])], geometry,
+                 {'time_step': period / _CL_STEPS, 'thickness': _CL_THICKNESS}, 2.5 * period,
+                 derived_values=[*_energy_values(), *(_scalar_value(name, f'{name}_loss') for name, _, _ in
+                                                      _CL_FEATURES)])
+
+
+def _check_core_loss(results_by_name):
+    """Each <feature>_loss of the window [T, 2T] against density x area x thickness: k_h f^alpha B^beta (+ k_c f^2 B^2
+    + k_e f^1.5 B^1.5 for bertotti) at B = mu0 mu H0; the energy balance."""
+    results = results_by_name['run']
+    c = _CL_COEFFICIENTS
+    peak = MU0 * float(float32_value(_CL_MU)) * _CL_FIELD
+    f = _CL_FREQUENCY
+    checks = SubChecks()
+    for name, model, region in _CL_FEATURES:
+        density = c['k_h'] * f ** c['alpha'] * peak ** c['beta']
+        if model == 'bertotti':
+            density += c['k_c'] * f ** 2 * peak ** 2 + c['k_e'] * f ** 1.5 * peak ** 1.5
+        x0, x1 = _CL_REGIONS[region]
+        expected = density * (x1 - x0) * _CL_SIZE[1] * _CL_THICKNESS
+        checks.add_relative(name, _derived(results, name), expected, _CL_TOLERANCE)
+    _check_energy(checks, 'core_loss', results)
+    return checks.result(peak_flux_density=peak)
+
+
+_COEFFICIENT_TEXT = ', '.join(f'{key} {value:g}' for key, value in _CL_COEFFICIENTS.items())
+
+TRANSIENT_MOTION_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_condensed_band',
+        label='Magnetic fields transient: condensed moving band against a full factorisation per rotor angle',
+        description=(f'CPU, no run: a polar triangle mesh ({len(_CB_RINGS)} rings of {_CB_NODES} nodes) with a magnet '
+                     f'core ({_CB_REMANENCE:g} T) on the rotor, one current-driven solid conductor '
+                     f'({_CB_CURRENT:g} A, sigma {_CB_SIGMA:g} S/m) with a bar on the rotor and one on the stator, an '
+                     f'iron stator ring (mu_dc {_CB_IRON:g}) and a dynamic moving band, {_CB_STEPS} steps of '
+                     f'{_CB_STEP:g} s. A random right-hand side solved on the condensed band at rotor angles '
+                     f'{", ".join(f"{angle:g}" for angle in _CB_TEST_ANGLES)} rad against a full sparse factorisation '
+                     f'there: solution and torque within {_CB_SOLVE_TOLERANCE:g}; the band energy of the Fourier '
+                     f'amplitudes against A . K_band A / 2 ({_CB_ENERGY_TOLERANCE:g}); the stepped angles, torques and '
+                     'potential against the same run that overwrites and refactorises (or recycles) the matrix per '
+                     f'angle ({_CB_RUN_TOLERANCE:g}); energy_balance_error relative {_ENERGY_TOLERANCE:g}.'),
+        specs=lambda: {}, check=_check_condensed_band),
+    SelfTestCase(
+        name='magnetic_transient_core_loss',
+        label='Magnetic fields transient: core loss of a sample in a sine field',
+        description=(f'magnetic_fields_transient: a {_CL_SIZE[0] * 1e3:g} mm square sample (mu_dc {_CL_MU:g}, no '
+                     f'sigma), H_x = {_CL_FIELD:g} sin(2 pi {_CL_FREQUENCY:g} t) A/m applied on y_lo / y_hi, perfect '
+                     f'magnetic conductor x faces (uniform B), {_CL_STEPS} steps per period, 2.5 periods; three core '
+                     f'thirds with core_loss steinmetz / igse / bertotti ({_COEFFICIENT_TEXT}, period 1 / f): each '
+                     '<feature>_loss of the window [T, 2T] against k_h f^alpha B^beta (+ k_c f^2 B^2 + k_e f^1.5 '
+                     f'B^1.5) x volume, tolerance {_CL_TOLERANCE:g} (the time-domain iGSE on a sine equals '
+                     f'Steinmetz); energy_balance_error relative {_ENERGY_TOLERANCE:g}.'),
+        specs=lambda: {'run': _core_loss_spec()}, check=_check_core_loss),
+    SelfTestCase(
+        name='magnetic_transient_rotor_pendulum',
+        label='Magnetic fields transient: magnet rotor swinging in a uniform field (dynamic moving band)',
+        description=(f'magnetic_fields_transient, the moving band of magnetic_transient_rotor_torque '
+                     f'({_ROT_ELEMENT * 1e3:g} mm triangles) with motion dynamic: a magnet disc '
+                     f'(r = {_PM_ROTOR_RADIUS * 1e3:g} mm, remanence_x '
+                     f'{_MAG_REMANENCE:g} T) in H_x = {_MAG_FIELD:g} A/m, inertia J = k (P / 2 pi)^2 for P = '
+                     f'{_PEN_PERIOD * 1e3:g} ms, k = B_r pi R^2 H0 L, released at rest from {_PEN_ANGLE:g} deg, '
+                     f'time_step {_PEN_STEP:g} s for {_PEN_DURATION:g} s: the least-squares stiffness -sum T theta / '
+                     f'sum theta^2 against k ({_PEN_STIFFNESS_TOLERANCE:g}), the zero-crossing period against 2 pi '
+                     f'sqrt(J / k) ({_PEN_PERIOD_TOLERANCE:g}) and against the backward-Euler period 2 pi dt / '
+                     f'atan(sqrt(k_measured / J) dt) ({_PEN_DISCRETE_TOLERANCE:g}), energy_balance_error relative '
+                     f'{_ENERGY_TOLERANCE:g}.'),
+        specs=lambda: {'run': _pendulum_spec()}, check=_check_pendulum),
+    SelfTestCase(
+        name='magnetic_transient_synchronous_rotor',
+        label='Magnetic fields transient: magnet rotor locked to a rotating field under load (dynamic moving band)',
+        description=(f'magnetic_fields_transient, the magnet rotor of magnetic_transient_rotor_pendulum '
+                     f'({_ROT_ELEMENT * 1e3:g} mm triangles) in a field of {_MAG_FIELD:g} A/m rotating at {_SYNC_FREQUENCY:g} Hz '
+                     '(H_x on the y faces at phase 90 deg, '
+                     'H_y on the x faces at phase 0), J = k / (4 omega_s)^2, damping b = k / (4 omega_s), load '
+                     'torque k / 4, started at the synchronous speed and the expected load angle, '
+                     f'{_SYNC_PERIODS} field periods of {_SYNC_STEPS} steps: over the last one the mean speed against '
+                     f'omega_s ({_SYNC_SPEED_TOLERANCE:g}), sin of the mean load angle against (T_L + b omega_s) / k = '
+                     f'1/2 ({_SYNC_ANGLE_TOLERANCE:g}), the summed backward-Euler equation of motion '
+                     f'({_SYNC_MOTION_TOLERANCE:g} of k x span) and energy_balance_error relative '
+                     f'{_ENERGY_TOLERANCE:g}.'),
+        specs=lambda: {'run': _synchronous_spec()}, check=_check_synchronous),
+)

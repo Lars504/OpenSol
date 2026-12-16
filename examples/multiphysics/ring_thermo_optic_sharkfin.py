@@ -48,6 +48,7 @@ from open_sol.physics.em import EMPhysics, BoundaryConfig
 from open_sol.physics.heat import HeatPhysics, HeatBoundaryConfig, BCSide
 from open_sol.coupling import joule_heating, thermo_optic
 
+OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ring_thermo_optic_sharkfin_out')
 
 # --- geometry / material parameters --------------------------------------------
 
@@ -283,12 +284,13 @@ def run():
     wavelengths_up = np.linspace(LAMBDA_MIN, LAMBDA_MAX, N_WAVELENGTHS)
     wavelengths_dn = wavelengths_up[::-1]
 
+    os.makedirs(OUT_DIR, exist_ok=True)
     I_up, T_up, dT_up = sweep(sim, em, heat, ring_mask, through_mask,
                               wavelengths_up, "UP",
-                              snapshot_best='ring_ez_peak_up.png')
+                              snapshot_best=os.path.join(OUT_DIR, 'ring_ez_peak_up.png'))
     I_dn, T_dn, dT_dn = sweep(sim, em, heat, ring_mask, through_mask,
                               wavelengths_dn, "DOWN",
-                              snapshot_best='ring_ez_peak_dn.png')
+                              snapshot_best=os.path.join(OUT_DIR, 'ring_ez_peak_dn.png'))
 
     try:
         import matplotlib
@@ -308,13 +310,14 @@ def run():
         ax3.set_xlabel('Source wavelength (nm)')
         ax3.set_ylabel(r'$\langle \Delta T \rangle_{ring}$ (K)')
         plt.tight_layout()
-        plt.savefig('ring_sharkfin.png', dpi=150)
+        sharkfin_path = os.path.join(OUT_DIR, 'ring_sharkfin.png')
+        plt.savefig(sharkfin_path, dpi=150)
         plt.close()
-        print("\nSaved ring_sharkfin.png")
+        print(f"\nSaved {sharkfin_path}")
 
-        sim.plot_field('ez', title='Ez at last wavelength',
-                       filename='ring_ez.png')
-        print("Saved ring_ez.png")
+        field_path = os.path.join(OUT_DIR, 'ring_ez.png')
+        sim.plot_field('ez', title='Ez at last wavelength', filename=field_path)
+        print(f"Saved {field_path}")
     except ImportError:
         print("matplotlib not available; skipping plots")
 

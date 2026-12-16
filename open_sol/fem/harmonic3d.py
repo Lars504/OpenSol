@@ -115,6 +115,9 @@ class ScalarHarmonicSystem3D(HarmonicSystemBase):
             return matrix.tocsr() if whole else matrix.tocsr()[global_ids][:, global_ids].tocsr()
 
         coefficients = self.coefficients
+        if not is_zero(coefficients.get('damping_a', 0.0)):
+            raise NotImplementedError(f'{self.label()}: set_coefficients(damping_a=) (viscous gradient damping) is not '
+                                      'assembled on tetrahedra')
         stiffness = [restrict(assemble_lagrange_stiffness_3d(full, self._stretched(coefficients['a'], True), active,
                                                              self._rule_degree(2 * order - 2)))]
         damping, mass = [], []

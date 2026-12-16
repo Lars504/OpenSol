@@ -51,10 +51,10 @@ def _table_frequencies(results):
 # coupling thickness empty) with an equibiaxial initial stress sigma0, rollers on x_lo / x_hi / y_lo and a traction S on
 # y_hi: the exact uniform state eps_xx = 0, sigma_yy = S, sigma_xx = sigma0 + nu (S - sigma0), sigma_xy = 0 (linear u,
 # exact in P2). The coupling gives N_xx = h sigma_xx, N_yy = h S, and the clamped rectangle has f_mn = (1 / 2) sqrt((N_xx
-# (m / a)^2 + N_yy (n / b)^2) / rho_s) (P2 at h = a / 80: the accuracy of the membrane template rectangle). Validation: a
+# (m / a)^2 + N_yy (n / b)^2) / rho_s) (P2 at h = a / 40, as membrane_emfdfd_rectangle). Validation: a
 # plane-strain solid, no thickness, and solved_physics [] are refused at the coupling.
 _STRIP = (1.0e-3, 0.7e-3)
-_STRIP_MESH_H = _STRIP[0] / 80.0
+_STRIP_MESH_H = _STRIP[0] / 40.0
 _STRIP_FILM = 50e-9            # m (solid thickness setting)
 _STRIP_PRESTRESS = 1e9         # Pa, equibiaxial initial stress (float32-exact)
 _STRIP_TRACTION = 4e8          # Pa on y_hi (float32-exact)
@@ -147,14 +147,14 @@ def _check_strip(results_by_name):
 # mirror-symmetric cell), the hole void for the solid and a hole for the membrane (areal_density 0). The stationary
 # background solve relaxes the stress around the hole; <sigma_ii> = (1 / p^2) int N_ii dA / h over the membrane's
 # coupled tension (holes 0). Reference 0.7186 (Q4 N = 48 / 96 / 192 Richardson, order ~1.07 from the re-entrant
-# corners); P2 triangles at h = p / 60 over-estimate it by a few 1e-3 at most, tolerance 1 %.
+# corners); P2 triangles at h = p / 30 over-estimate it by ~2e-3 (first order in h), tolerance 1 %.
 _CELL_PITCH = 3e-6
 _CELL_HOLE = 1e-6
 _CELL_FILM = 80e-9              # m (coupling thickness param; solid thickness setting empty)
 _CELL_PRESTRESS = 1e9           # Pa
 _CELL_ELASTIC = (250e9, 0.22)
 _CELL_DENSITY = 3200.0          # kg/m^3
-_CELL_MESH_H = _CELL_PITCH / 60.0
+_CELL_MESH_H = _CELL_PITCH / 30.0   # 10 elements along a hole edge
 _CELL_REFERENCE = 0.7186        # <sigma> / sigma0, sharp corners (Mauranyapin reference)
 _CELL_TOLERANCE = 1e-2
 
@@ -293,7 +293,7 @@ MEMBRANE_TENSION_CASES = (
         label='Coupling: uniform plane-stress film tension -> anisotropic membrane rectangle modes',
         description=('A 1 x 0.7 mm plane-stress film (h 50 nm from the solid thickness setting, E 250 GPa, nu 0.25, '
                      f'initial stress {_STRIP_PRESTRESS:g} Pa equibiaxial; rollers x_lo / x_hi / y_lo, traction '
-                     f'{_STRIP_TRACTION:g} Pa on y_hi) and a clamped membrane on the same P2 triangles (h = a / 80), '
+                     f'{_STRIP_TRACTION:g} Pa on y_hi) and a clamped membrane on the same P2 triangles (h = a / 40), '
                      "eigenfrequency study with solved_physics ['membrane']: the exact uniform state sigma_xx = sigma0 + "
                      'nu (S - sigma0), sigma_yy = S gives N = h sigma through solid_membrane_tension; the mean tensions '
                      f'(window integrals of tension_xx / _yy) within {_STRIP_TENSION_TOLERANCE:g}, the {_STRIP_MODES} '
@@ -307,7 +307,7 @@ MEMBRANE_TENSION_CASES = (
         label='Coupling: relaxed perforated film cell tension and Bloch band vs homogenised c_eff (Mauranyapin E1)',
         description=('A 3 um cell with a centred 1 um square hole (sharp corners), 80 nm Si3N4 film (E 250 GPa, nu '
                      '0.22, sigma0 = 1 GPa equibiaxial initial stress; hole: areal_density 0) on a mirror_x / mirror_y '
-                     'P2 triangle mesh h = p / 60: the plane-stress solid '
+                     'P2 triangle mesh h = p / 30: the plane-stress solid '
                      '(no periodic setting in 2D, so mirror rollers on all faces: on the mirror-symmetric mesh the '
                      'discrete periodic state at zero mean strain) relaxes as background (solved_physics '
                      "['membrane']), solid_membrane_tension (thickness param 80 nm) writes N = h sigma: <N_ii> / (h "
@@ -320,5 +320,5 @@ MEMBRANE_TENSION_CASES = (
                      f'integrals within {_BAND_TOLERANCE:g}, axis vs diagonal within {_BAND_TOLERANCE:g}, and c_eff '
                      f'against the target {_BAND_REFERENCE_SPEED:g} m/s within {_BAND_REFERENCE_TOLERANCE:g} '
                      '(mauranyapin2021 E1). measured = error in tolerance units, tolerance 1.'),
-        specs=_band_specs, check=_check_band, heavy=True),
+        specs=_band_specs, check=_check_band),
 )

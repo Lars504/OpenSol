@@ -25,7 +25,7 @@ _PHYSICS = 'em'
 _ORDERS = (0, 1, 2, 3)
 _SOURCE_CELL = 2
 # Analysed frequencies / f0: the carrier only. The order-sum logic (families, term phases, phi = 0 weights) does not
-# depend on frequency and em_fdtd_bor_radiated_power covers the DFT timing at 0.9 / 1.0 / 1.1 f0; each extra frequency
+# depend on frequency and em_fdtd_bor_radiated_power covers the DFT timing at 0.9 / 1.1 f0; each extra frequency
 # costs a full-layout DFT on the 7 members and 4 em_fdfd_bor factorisations.
 _ORDER_SUM_FACTORS = (1.0,)
 _FDFD_ORDER_TOLERANCE = 1e-2      # per-order power vs em_fdfd_bor at omega_tilde, / total (time-domain CPML vs stretch)
@@ -258,6 +258,5 @@ FDTD_BOR_ORDER_SELFTEST_CASES = (
             'members from the source components at finalize, monitors and results).'),
         specs=_model_specs,
         check=_check_model,
-        heavy=True,
         max_wall_time=900.0),
 )

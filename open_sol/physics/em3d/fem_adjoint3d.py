@@ -11,8 +11,9 @@ optimization hook of FEMResonancePhysics3D summing every design wavelength."""
 # sign arrays: ascending node orientation). Reciprocal media without a Bloch phase make A complex symmetric (A^T = A:
 # symmetric K, M of diagonal eps / nu, port B = U D U^T, impedance terms; fem_driven3d info['symmetric']), and the
 # bordered matrix [[S, U], [U^T, -D^-1]] too, so lambda solves the bordered system with [g_free; 0] on the forward
-# factor (one multi-column solve_host_block over every objective column; no transposed factorisation). A solve with a
-# nonsymmetric term (or a Bloch phase: refused by fem_design3d) is refused here. Bloch with phase 1: P real, P^T g =
+# factor (fem_driven3d.DrivenChannel3D.solve_free of the channel solve_driven(keep_channel=True) kept: one multi-column
+# solve over every objective column, residual-checked; no transposed factorisation). A solve with a nonsymmetric term,
+# a beam envelope (refused by fem3d with a design) or a Bloch phase (refused by fem_design3d) is refused here. Bloch with phase 1: P real, P^T g =
 # P^H g and lambda = P lambda_free, so the element formula holds on the full numbering.
 # Held fixed (not differentiated): wave-port modes (their face's materials: a design element on a port face is
 # refused), sources, sigma_e / poles / mu of design elements (eps_e is the design's whole complex eps; the design
@@ -25,13 +26,12 @@ import numpy as np
 
 from ...core.constants import C0
 from ..em.adjoint import EpsSensitivity
-from .fem_driven3d import SOURCES_COLUMN, expand_vectors, restrict_vectors
+from .fem_driven3d import SOURCES_COLUMN, restrict_vectors
 from .fem_driven_terms3d import DrivenMonitor3D
 
 OBJECTIVE_QUANTITIES_3D = ('port_power', 'field_intensity')
 INTENSITY_COMPONENTS = ('all', 'x', 'y', 'z')
 OBJECTIVE_UNITS_3D = {'port_power': 'W', 'field_intensity': 'V^2/m^2'}
-GRADIENT_CHUNK_ELEMENTS = 65_536   # design elements per vectorised gradient chunk (bounds (m, n) complex temporaries)
 # |b from the cotangent form - WavePort3D.wave_amplitudes| relative bound (the same formula twice: round-off only)
 AMPLITUDE_CONSISTENCY_RTOL = 1e-9
 
@@ -225,18 +225,17 @@ def check_design_ports(fem, systems):
                                  'design regions at least one element away from port planes')
 
 
-def adjoint_gradient(fem, systems, solve, objectives) -> tuple:
-    """(J, dJ/d eps (n_design,) float64 per design element of systems) at one driven solve (module header): every
-    objective evaluated on its column, one adjoint block solve on fem.driven_factor (kept by the solve:
-    fem.keep_driven_factor). RuntimeError without the factor (a reduced-sweep solve), ValueError for a nonsymmetric
-    solve."""
-    if not solve.info['symmetric']:
-        raise ValueError('adjoint gradient: the driven operator is not complex symmetric (a nonsymmetric boundary term '
-                         'or a Bloch phase), so the forward factor cannot solve the adjoint system')
-    factor = fem.driven_factor
-    if factor is None:
-        raise RuntimeError('adjoint gradient: the driven solve kept no factor (set fem.keep_driven_factor before '
-                           'solve_driven; a reduced-sweep solve has none)')
+def adjoint_gradient(fem, systems, solve, channel, objectives) -> tuple:
+    """(J, dJ/d eps (n_design,) float64 per design element of systems) at one driven solve and its kept
+    fem_driven3d.DrivenChannel3D (module header): every objective evaluated on its column, one adjoint block solve on
+    the channel's factor. RuntimeError without a factored channel (a reduced-sweep solve), ValueError for a
+    nonsymmetric operator."""
+    if channel is None or channel.factor is None:
+        raise RuntimeError('adjoint gradient: no factored driven channel (solve_driven(keep_channel=True) without a '
+                           'reduced sweep)')
+    if not channel.symmetric or channel.wave_vector is not None:
+        raise ValueError('adjoint gradient: the driven operator is not complex symmetric (a nonsymmetric boundary term, '
+                         'a Bloch phase or a beam envelope), so the forward factor cannot solve the adjoint system')
     check_design_ports(fem, systems)
     n_dofs = fem.dofs.n_dofs
     objective = 0.0
@@ -250,24 +249,16 @@ def adjoint_gradient(fem, systems, solve, objectives) -> tuple:
     columns = np.flatnonzero(np.any(cotangents != 0.0, axis=0))
     if columns.size == 0:
         return objective, gradient
-    system = fem.driven_system(solve.omega)   # the kept (refreshed) system of this solve: free dofs, prolongation
-    free, prolongation = system.free, system.prolongation
-    rhs = restrict_vectors(cotangents[:, columns], free, prolongation)   # P^H = P^T (phase 1)
+    rhs = restrict_vectors(cotangents[:, columns], channel.free, channel.prolongation)   # P^H = P^T (phase 1)
     del cotangents
-    rank = int(solve.info['border_rank'])
-    if rank:
-        rhs = np.concatenate([rhs, np.zeros((rank, rhs.shape[1]), dtype=np.complex128)])
-    adjoint = np.asarray(factor.solve_host_block(rhs), dtype=np.complex128)[:len(free)]
-    adjoint = expand_vectors(adjoint, n_dofs, free, prolongation)        # (n_dofs, k) lambda, full numbering
+    adjoint = channel.expand(channel.solve_free(rhs))                    # (n_dofs, k) lambda, full numbering
+    del rhs
     k0_squared = (solve.omega / C0) ** 2
-    blocks, element_dofs = systems.blocks, systems.element_dofs
-    for start in range(0, systems.n_elements, GRADIENT_CHUNK_ELEMENTS):
-        stop = min(start + GRADIENT_CHUNK_ELEMENTS, systems.n_elements)
-        dofs = element_dofs[start:stop]
-        chunk = blocks[start:stop]
+    for start, stop, blocks in systems.block_chunks():
+        dofs = systems.element_dofs[start:stop]
         for index, column in enumerate(columns):
             field = solve.solutions[:, column][dofs]                      # (m, n) e_e
-            weighted = np.einsum('mij,mj->mi', chunk, field.real) + 1j * np.einsum('mij,mj->mi', chunk, field.imag)
+            weighted = np.einsum('mij,mj->mi', blocks, field.real) + 1j * np.einsum('mij,mj->mi', blocks, field.imag)
             gradient[start:stop] += 2.0 * k0_squared * np.real(np.sum(adjoint[:, index][dofs] * weighted, axis=1))
     return objective, gradient
 
@@ -280,8 +271,8 @@ def design_omegas(objectives, default_omega) -> tuple:
 
 def solve_design(physics) -> EpsSensitivity:
     """DesignAdjointSolver.solve_design of a fem_solver3d.FEMResonancePhysics3D: per design wavelength one
-    solve_harmonic (records, warnings, monitors as the frequency_domain study) with the factor kept, one adjoint
-    solve, J and dJ/d eps summed (module header) -> EpsSensitivity with cell_gradients {'eps_r': float64
+    solve_harmonic_adjoint (the driven solve with its channel kept, one adjoint solve, then the records, warnings and
+    monitors as the frequency_domain study), J and dJ/d eps summed (module header) -> EpsSensitivity with cell_gradients {'eps_r': float64
     (n_elements,)} (every permittivity array the design writes moves together: one isotropic eps) and density
     float32 dJ/d eps per element volume [J unit / m^3]."""
     fem = physics.fem
@@ -295,19 +286,12 @@ def solve_design(physics) -> EpsSensitivity:
     systems.capacity = len(omegas)   # every design wavelength keeps its refreshed assembly
     total = 0.0
     gradient = np.zeros(systems.n_elements, dtype=np.float64)
-    fem.keep_driven_factor = True
-    try:
-        for omega in omegas:
-            solve = physics.solve_harmonic(omega)
-            active = [item for item in objectives if any(abs(omega - own) <= 1e-12 * omega
-                                                         for own in item.omegas(physics.omega))]
-            value, part = adjoint_gradient(fem, systems, solve, active)
-            fem.driven_factor = None   # a host SuperLU factor goes now (a kept cuDSS one stays in fem's KeptFactor)
-            total += value
-            gradient += part
-    finally:
-        fem.keep_driven_factor = False
-        fem.driven_factor = None
+    for omega in omegas:
+        active = [item for item in objectives if any(abs(omega - own) <= 1e-12 * omega
+                                                     for own in item.omegas(physics.omega))]
+        value, part = physics.solve_harmonic_adjoint(omega, active)
+        total += value
+        gradient += part
     n_elements = fem.mesh.n_elements
     cell_gradient = np.zeros(n_elements, dtype=np.float64)
     cell_gradient[systems.elements] = gradient

@@ -457,12 +457,14 @@ class BuildContext:
         return self.masks.point_node(name)
 
     def perimeter_mask(self, objects):
-        """2D tensor meshes: cached cupy bool full-grid mask of the union's perimeter cells, window cells only."""
+        """Tensor meshes (2D, 3D Cartesian): cached cupy bool full-grid mask of the union's perimeter cells, window
+        cells only."""
         return self.masks.perimeter_mask(objects)
 
     def perimeter_weights(self, objects):
-        """2D tensor meshes: cached cupy float32 full-grid perimeter length / cell area [1/m] of the union
-        (geometry.perimeter_weights), window cells only."""
+        """Tensor meshes: the union's perimeter length / cell area [1/m] (2D: cached cupy float32 full-grid,
+        geometry.perimeter_weights) or area / cell volume (3D Cartesian: a core.box_values.BoxValues on the union's
+        box), window cells only."""
         return self.masks.perimeter_weights(objects)
 
     def point(self, name):

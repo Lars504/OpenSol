@@ -291,7 +291,9 @@ class PhysicsType:
     # the edges of those geometry objects on a gmsh tetrahedra mesh (field singularities at electrode edges); CPU, never
     # raises
     mesh_edge_sizes: Callable | None = None
-    steps_in_time: Callable | None = None        # steps_in_time(settings_values) -> bool (finite dt_limit)
+    # steps_in_time(settings_values) -> bool (finite dt_limit); a type with a finite dt_limit must set it: None counts
+    # as not stepping, and a time_dependent study refuses a model none of whose physics steps
+    steps_in_time: Callable | None = None
     # shortest_wavelength(spec, physics_spec, settings_values, parameters, registry) -> vacuum m | None (inputs that
     # do not resolve are skipped): the auto mesh's default wavelength_min; never raises for model errors
     shortest_wavelength: Callable | None = None
@@ -309,6 +311,10 @@ class PhysicsType:
     # = model.time_estimate.TimeContext): the work per step / solve / wavelength as ops and solver roles' work, never
     # seconds; None = 'not estimated'
     time_estimate: Callable | None = None
+    # build_time_estimate(settings_values, mesh_estimate, context, shapes) -> core.time_estimate.TimeEstimate (CPU,
+    # unpriced; context = meshing.MemoryContext without material_regions, shapes the resolved geometry): work of the
+    # build beyond the generic stages of estimate_overheads; None = none
+    build_time_estimate: Callable | None = None
     # scalar_outputs(settings_values, physics_spec) -> tuple of names the solver's scalars() reports (derived values:
     # <physics>_<name>; physics_spec for names that follow its features, CPU only); scalar_outputs_help (units,
     # meaning; describe) is required with it
@@ -568,6 +574,10 @@ class CouplingType:
     # resets a time-stepped source's window, so validation allows one such reader per FDTD source; the EM definitions
     # count it as a q_accum reference (definition_common._q_accum_referenced: memory, Bloch / em3d refusals)
     reads_absorbed_power: bool = False
+    # optional_material_schema arrays of the target type the coupling writes (a material writer: the magnetostrictive
+    # initial stress): allocated on the target's mesh whenever an enabled coupling of this type targets the type
+    # (meshing.optional_material_arrays), whether or not a material sets them
+    target_material_arrays: tuple = ()
 
     def __post_init__(self):
         owner = f"CouplingType '{self.name}'"
@@ -642,6 +652,7 @@ OPTIMIZATION_STUDY = 'optimization'
 NONLINEAR_STUDY = 'nonlinear_frequency_domain'   # the cascaded chi(n) study (model.study_nonlinear)
 THERMAL_NOISE_STUDY = 'thermal_noise'
 MODE_ANALYSIS_STUDY = 'mode_analysis'
+LINEAR_BUCKLING_STUDY = 'linear_buckling'   # critical load factors of a prestress (model.study_buckling)
 
 
 @dataclass(frozen=True)

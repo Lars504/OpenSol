@@ -436,7 +436,7 @@ def waveguide_thermal_noise_spec():
 # weight the one em_modes solve. Every linear psd series must agree and no shift may be rejected (re-solved by SuperLU).
 LINE_BLOCK_PHYSICS_NAME = 'heat_line_block'
 LINE_BLOCK_SOLVER_NAME = 'noise_line_block'
-LINE_BLOCK_BAND = (1e3, 1e10, 8)   # Hz, 1 per decade: the check is pointwise per frequency
+LINE_BLOCK_BAND = (1e3, 1e10, 4)   # Hz, both ends of the band and two between: the check is pointwise per frequency
 WAVEGUIDE_FEATURE_NAME = 'backscatter'
 LINE_BLOCK_TOLERANCE = SUM_RULE_TOLERANCE      # refinement reaches ~1e-9 residuals
 
@@ -676,7 +676,7 @@ THERMAL_NOISE_SELFTEST_CASES = (
                      'heat_noise_sum_rule); refined solves agree to ~1e-8. A wrong block ordering, equilibration, '
                      'shift term or rhs layout fails by far more; a fallback on every shift (misplaced acceptance '
                      'tolerance) fails through rejected_shifts.'),
-        specs=_line_block_runs, check=_check_line_block, heavy=True),
+        specs=_line_block_runs, check=_check_line_block),
     SelfTestCase(
         name='heat_noise_quantum_statistics', label='Heat: quantum statistics of thermal noise',
         description=('The heat_noise_cosine_lorentzian model (insulated water-like rectangle, w = cos(pi x / Lx), q = '

@@ -21,6 +21,9 @@ ANDERSON_DEPTH = 5                           # iterates mixed by 'anderson'
 _LOG_SERIES_LIMIT = 1e-3                     # x below which x - ln(1 + x) is summed as its series (no cancellation)
 # float32 tensor loop: proposals in a row that do not halve the smallest change so far before the loop ends unconverged
 FLOAT32_STALL_ITERATIONS = 20
+# |B| within this fraction of a bh_curve node takes the stiffer adjacent slope as nu_d: round-off would put points of
+# one uniform field on both sides of the kink, and a tangent mixing the sides is no descent direction (Newton stalls)
+KINK_BAND = 1e-11
 
 
 class Float32StallWatch:
@@ -109,7 +112,8 @@ def saturation_curve_terms(flux_density, relative_permeability, saturation_polar
 class BHCurve:
     """Piecewise-linear anhysteretic B-H table from the origin: strictly increasing float64 H [A/m] / B [T] nodes (xp
     arrays, origin first), the last node and the first segment's secant H_1 / B_1 [m/H] (the |B| -> 0 limit); per
-    segment the slope dH / dB [m/H] and the energy int_0^B_k H dB [J/m^3] at each node (B-indexed terms)."""
+    segment the slope dH / dB [m/H], per node the energy int_0^B_k H dB [J/m^3] and the stiffer adjacent slope (the
+    last node beside the 1 / mu0 extension; B-indexed terms)."""
     field_strength: object
     flux_density: object
     last_field_strength: float
@@ -117,6 +121,7 @@ class BHCurve:
     initial_reluctivity: float
     segment_slopes: object
     node_energies: object
+    node_slopes: object
 
 
 def bh_curve(rows, xp=np):
@@ -138,8 +143,11 @@ def bh_curve(rows, xp=np):
     nodes = np.array([(0.0, 0.0)] + rows[first:], dtype=np.float64)
     field_steps, flux_steps = np.diff(nodes[:, 0]), np.diff(nodes[:, 1])
     node_energies = np.concatenate(([0.0], np.cumsum(0.5 * (nodes[:-1, 0] + nodes[1:, 0]) * flux_steps)))
+    slopes = field_steps / flux_steps
+    node_slopes = np.maximum(np.concatenate((slopes[:1], slopes)), np.concatenate((slopes, [1.0 / MU0])))
     return BHCurve(xp.asarray(nodes[:, 0]), xp.asarray(nodes[:, 1]), float(nodes[-1, 0]), float(nodes[-1, 1]),
-                   float(nodes[1, 0] / nodes[1, 1]), xp.asarray(field_steps / flux_steps), xp.asarray(node_energies))
+                   float(nodes[1, 0] / nodes[1, 1]), xp.asarray(slopes), xp.asarray(node_energies),
+                   xp.asarray(node_slopes))
 
 
 def tabulated_reluctivity(field_strength, curve, xp):
@@ -156,10 +164,13 @@ def tabulated_reluctivity(field_strength, curve, xp):
 def tabulated_curve_terms(flux_density, curve, xp):
     """(secant nu, differential nu_d [m/H], energy density w [J/m^3]) at |B| = flux_density (>= 0, float64) of a
     BHCurve, B-indexed: H(B) linear between the nodes (nu_d = the segment slope, w quadratic per segment), beyond the
-    last node H_n + (B - B_n) / mu0; at B = 0 nu = the first segment's secant. The slope jumps at the nodes (w is C1)."""
+    last node H_n + (B - B_n) / mu0; at B = 0 nu = the first segment's secant. The slope jumps at the nodes (w is C1):
+    within KINK_BAND of a node above B = 0 nu_d is the stiffer adjacent slope."""
     nodes_b, nodes_h = curve.flux_density, curve.field_strength
     beyond = flux_density > curve.last_flux_density
     segment = xp.clip(xp.searchsorted(nodes_b, flux_density, side='right') - 1, 0, nodes_b.shape[0] - 2)
+    nearest = xp.where(flux_density - nodes_b[segment] <= nodes_b[segment + 1] - flux_density, segment, segment + 1)
+    at_node = (nearest > 0) & (xp.abs(flux_density - nodes_b[nearest]) <= KINK_BAND * nodes_b[nearest])
     step = flux_density - nodes_b[segment]
     slope = curve.segment_slopes[segment]
     field = nodes_h[segment] + slope * step
@@ -168,7 +179,7 @@ def tabulated_curve_terms(flux_density, curve, xp):
     field = xp.where(beyond, curve.last_field_strength + excess / MU0, field)
     energy = xp.where(beyond, curve.node_energies[-1] + excess * (curve.last_field_strength + 0.5 * excess / MU0),
                       energy)
-    differential = xp.where(beyond, 1.0 / MU0, slope)
+    differential = xp.where(at_node, curve.node_slopes[nearest], xp.where(beyond, 1.0 / MU0, slope))
     positive = flux_density > 0.0
     secant = xp.where(positive, field / xp.where(positive, flux_density, 1.0), curve.initial_reluctivity)
     return secant, differential, energy

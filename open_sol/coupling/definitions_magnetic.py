@@ -78,9 +78,10 @@ MAGNETIC_SOLID_LORENTZ_FORCE = CouplingType(
                 'J_coupled + J_applied, magnetic_fields_ac the time average Re(J_total B*) / 2 (the 2 omega part is '
                 'dropped). Handed per cell to body_force_x / _y, additive (sums with em_solid_optical_force, one '
                 'every; no field_transfer into those slots beside it); void solid cells (youngs_modulus 0) drop it, '
-                'so a winding modelled as air carries no load. Axisymmetric magnetic physics: validation error. No '
-                'magnetisation force (permeable or magnetised material, Maxwell stress at mu_dc jumps) and no '
-                'magnetostriction. Transfers after each magnetic solve.',
+                'so a winding modelled as air carries no load. Axisymmetric magnetic physics: validation error. The '
+                'magnetisation force (permeable or magnetised material) is in magnetic_solid_maxwell_force (total '
+                'force, not beside this coupling), magnetostriction in magnetic_solid_magnetostriction. Transfers '
+                'after each magnetic solve.',
     create=_create_lorentz,
     validate=_validate_lorentz,
     writes=_writes_lorentz,

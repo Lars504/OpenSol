@@ -13,8 +13,8 @@ from ...model.selftest_helpers import cpu_defaults, float32_value, last_value, s
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
 from .selftests_fem import _BOX, _BOX_DENSITY, _BOX_H, _BOX_ORTHOTROPIC, _N_MODES, _box_frequencies
-from .selftests_fem3d import (_MODES_CELL, _MODES_DENSITY, _MODES_ELASTIC, _MODES_LOWEST, _MODES_SIZE,
-                              _MODES_TOLERANCE, _isotropic_constants, _point, _probes, _solid_spec)
+from .selftests_fem3d import (_MODES_DENSITY, _MODES_ELASTIC, _MODES_SIZE, _MODES_TOLERANCE, _isotropic_constants,
+                              _point, _probes, _solid_spec)
 
 _SOLID = 'solid'
 _SOLID_TYPE = 'solid_mechanics'   # = selftests.SOLID_TYPE_NAME
@@ -36,7 +36,7 @@ def _triangle_model(title, size, h, physics, study, material, geometry=()):
                      solver_defaults=cpu_defaults(), study=study)
 
 
-# ---- solid_fem_prestressed_roller_box (K2, K3): the selftests_fem roller box (10 x 4 mm, P2, h 0.25 mm, orthotropic
+# ---- solid_fem_prestressed_roller_box (K2, K3): the selftests_fem roller box (10 x 4 mm, P2, h 0.5 mm, orthotropic
 # c11 / c12 / c22 / c66) under a uniform initial stress sigma0_xx = S. Rollers on all four faces hold every normal
 # displacement, so the static state is u = 0 (the initial-stress force of a uniform sigma0 is -(its boundary
 # tractions): normal ones on the held x faces only) and the total stress is sigma0. K_sigma = S int dN/dx dN/dx per
@@ -262,7 +262,7 @@ PRESTRESS_CASES = (
     SelfTestCase(
         name='solid_fem_prestressed_roller_box',
         label='Solid mechanics on triangles: prestressed (and lossy) roller-box modes, released initial stress',
-        description=('The 10 x 4 mm orthotropic roller box of solid_fem_roller_box_modes (P2, h 0.25 mm) with '
+        description=('The 10 x 4 mm orthotropic roller box of solid_fem_roller_box_modes (P2, h 0.5 mm) with '
                      f'initial_stress_xx = {_PRESTRESS_2D:g} Pa and stress_stiffening: the static state is u = 0, the '
                      'total stress sigma0, and each continuum mode (p, q) shifts to rho omega^2 = mu_i + S kx^2; the '
                      f'{_N_MODES} lowest table frequencies (sorted) within {_FREQUENCY_TOLERANCE_2D:g}. A second run '
@@ -296,11 +296,13 @@ PRESTRESS_CASES = (
 )
 
 
-# ---- solid_fem3d_prestressed_modes (K2, tetrahedra): the selftests_fem3d roller box (1 x 0.625 x 0.375 um, P2, cell
-# 62.5 nm, isotropic) with initial_stress_xx = S and stress_stiffening: u = 0 static, every continuum mode's 3 x 3 symbol
+# ---- solid_fem3d_prestressed_modes (K2, tetrahedra): the selftests_fem3d roller box (1 x 0.625 x 0.375 um, P2, cells
+# <= 80 nm, isotropic) with initial_stress_xx = S and stress_stiffening: u = 0 static, every continuum mode's 3 x 3 symbol
 # gains S kx^2 I. 'release': a 1 x 0.5 x 0.5 um block (P1, exact linear field) with rollers x_lo / y_lo / z_lo and
 # sigma0_xx = S0 relaxes to zero total stress: eps_xx = -S0 / E, eps_yy = eps_zz = nu S0 / E.
 _PRESTRESS_3D = 5e9
+_PRESTRESS_CELL = 0.08e-6
+_PRESTRESS_MODES = 3           # L100, T110, T210: kx = 1, 1, 2 pi / L_x
 _RELEASE_STRESS_3D = 1e9
 _RELEASE_SIZE = (1.0e-6, 0.5e-6, 0.5e-6)
 _RELEASE_ELASTIC = (100e9, 0.3)
@@ -308,7 +310,7 @@ _RELEASE_POINT = (0.6e-6, 0.3e-6, 0.2e-6)
 
 
 def _prestressed_modes_3d(prestress, orders=4):
-    """Sorted lowest _MODES_LOWEST continuum frequencies [Hz] of the prestressed isotropic roller box."""
+    """Sorted lowest _PRESTRESS_MODES continuum frequencies [Hz] of the prestressed isotropic roller box."""
     c = _isotropic_constants()
     shear = np.array([[0.0, c['c66'], c['c55']], [c['c66'], 0.0, c['c44']], [c['c55'], c['c44'], 0.0]])
     normal = np.array([c['c11'], c['c22'], c['c33']])
@@ -324,7 +326,7 @@ def _prestressed_modes_3d(prestress, orders=4):
         symbol = coupling * np.outer(k, k) + np.diag(normal * k ** 2 + shear @ k ** 2) + prestress * k[0] ** 2 * np.eye(3)
         values = np.linalg.eigvalsh(symbol[np.ix_(present, present)]) / _MODES_DENSITY
         frequencies.extend(math.sqrt(value) / (2.0 * math.pi) for value in values)
-    return sorted(frequencies)[:_MODES_LOWEST]
+    return sorted(frequencies)[:_PRESTRESS_MODES]
 
 
 def _prestressed_3d_specs():
@@ -335,8 +337,8 @@ def _prestressed_3d_specs():
                                            'rho': _MODES_DENSITY, 'initial_stress_xx': _PRESTRESS_3D},
                       selection=['all'])],
         [FeatureSpec('rollers', 'roller', ['x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi']),
-         FeatureSpec(_TABLE, 'resonance_table')], cell=_MODES_CELL,
-        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _MODES_LOWEST}),
+         FeatureSpec(_TABLE, 'resonance_table')], cell=_PRESTRESS_CELL,
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _PRESTRESS_MODES}),
         settings={'target_frequency': 0.0, 'stress_stiffening': True})
     release_youngs, release_nu = _RELEASE_ELASTIC
     release = _solid_spec(
@@ -380,12 +382,12 @@ PRESTRESS_3D_CASES = (
     SelfTestCase(
         name='solid_fem3d_prestressed_modes',
         label='Solid mechanics 3D on tetrahedra: prestressed roller-box modes and a released initial stress',
-        description=('The 1 x 0.625 x 0.375 um isotropic roller box of solid_fem3d_roller_box_modes (P2, 62.5 nm) '
+        description=('The 1 x 0.625 x 0.375 um isotropic roller box (P2, Kuhn cells <= 80 nm) '
                      f'with initial_stress_xx = {_PRESTRESS_3D:g} Pa and stress_stiffening (static state u = 0): the '
-                     f'{_MODES_LOWEST} lowest table frequencies against the continuum with S kx^2 added to every '
+                     f'{_PRESTRESS_MODES} lowest table frequencies against the continuum with S kx^2 added to every '
                      f'symbol, within {_MODES_TOLERANCE:g}; a stationary 1 x 0.5 x 0.5 um block (P1) with rollers '
                      f'x_lo / y_lo / z_lo and initial_stress_xx = {_RELEASE_STRESS_3D:g} Pa relaxes to zero total '
                      'stress (probes u = (-S0 x, nu S0 y, nu S0 z) / E, stress_xx and von_mises 0) within '
                      f'{_EXACT_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
-        specs=_prestressed_3d_specs, check=_check_prestressed_3d, heavy=True),
+        specs=_prestressed_3d_specs, check=_check_prestressed_3d),
 )

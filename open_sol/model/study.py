@@ -37,8 +37,9 @@ from ..core import host_memory
 from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution, blank_field, earlier_derived_names,
                       live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .result_views import count_text
-from .solver_hooks import (HarmonicFrequencyPlanner, HarmonicSolver, ModeSolver, PrestressSolver, PulsedHarmonicSolver,
-                           ReducedWavelengthSolver, SolutionStateSolver, WarmStartSolver, hook_names)
+from .solver_hooks import (BiasedSolver, HarmonicFrequencyPlanner, HarmonicSolver, ModeSolver, PrestressSolver,
+                           PulsedHarmonicSolver, ReducedWavelengthSolver, SolutionStateSolver, SteadyStateStopSolver,
+                           WarmStartSolver, hook_names)
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
 
 __all__ = [
@@ -82,7 +83,9 @@ class Progress:
     """Study progress: fraction of the whole run, simulated t / t_end [s], ticks done and their wall-clock rate;
     tick_unit names a tick ('step', 'iteration', 'wavelength', 'mode solve', 'eigen solve', 'factorisation', 'channel
     solve'). stages: the run's stage names in order, stages[stage_index] the current one with its own fraction and
-    wall time (None: fraction / wall_elapsed). Wall times and rates are run_clock seconds: a pause does not count."""
+    wall time (None: fraction / wall_elapsed). Wall times and rates are run_clock seconds: a pause does not count.
+    building: a build's progress (build_session), kept when an outer study renames the stage (refinement levels,
+    estimation evaluations: dataclasses.replace), so the run status still knows a build is running."""
     fraction: float
     t: float
     t_end: float
@@ -95,6 +98,7 @@ class Progress:
     stage_index: int = 0
     stage_fraction: float | None = None
     stage_elapsed: float | None = None
+    building: bool = False
 
 
 def tick_count_text(summary) -> str:
@@ -366,7 +370,7 @@ def build_session(spec, emit, on_session=None, build=None, registry=None, live_p
     """Emit Progress('Building'), build, on_session(session), emit Built; returns (session, None), or
     (None, BuildFailed) after releasing the partial build and then emitting BuildFailed. live_parameters: a reused
     sweep build's (builder.build keyword, passed only when set)."""
-    emit(Progress(0.0, 0.0, 0.0, 0, 0.0, 0.0, message='Building', stages=('Building',)))
+    emit(Progress(0.0, 0.0, 0.0, 0, 0.0, 0.0, message='Building', stages=('Building',), building=True))
     # cached blocks of an earlier live session's run (api Results kept open) would count in the build peak and run memory
     gpu_memory.release_all(collect_garbage=False)
     baseline_bytes = gpu_memory.pool_used_bytes()
@@ -1085,6 +1089,15 @@ def _seed_warm_start(session, warm_state, emit, value):
 
 
 # ---- built-in study types ----
+def _steady_state_reached(physics) -> bool:
+    """True when at least one physics has a steady-state stop rule (solver_hooks.SteadyStateStopSolver) and every
+    physics with a rule reports it reached."""
+    verdicts = [solver.steady_state_stop() for solver in physics.values()
+                if isinstance(solver, SteadyStateStopSolver)]
+    verdicts = [verdict for verdict in verdicts if verdict is not None]
+    return bool(verdicts) and all(verdicts)
+
+
 def _run_time_dependent(session, values, emit, control, service):
     """Advance the runner by `duration` in chunks of ~0.1 s wall time with live output and snapshots; flush the
     couplings at the end, also when cancelled."""
@@ -1128,6 +1141,9 @@ def _run_time_dependent(session, values, emit, control, service):
             progress_emit(_time_progress(runner, t_start, t_final, tick_start, wall_start, message=stepping_text))
             live.update()
             solver_warnings.check()
+            if _steady_state_reached(runner.physics):
+                emit(LogEvent('info', f'Periodic steady state reached: the run ends at t = {runner.t:.6g} s'))
+                break
     except Cancelled:
         status = 'cancelled'
     runner.flush()
@@ -1287,17 +1303,66 @@ def _fixed_point_stream(loop, tolerance, anderson, relaxation):
 
 
 def _run_stationary(session, values, emit, control, service):
-    """Steady solve of every physics at t = 0 (solve_stationary over all of them), then the final snapshot."""
+    """Steady solve of every physics at t = 0 (solve_stationary over all of them; with a BiasedSolver the bias group
+    first: _solve_biased_stationary), then the final snapshot."""
     runner = session.runner
     runner.prepare()
     recorder = _SnapshotRecorder(session, emit)
     live = _LiveFeed(session, control, emit, values['live_update_hz'])
-    stage_emit = _StageProgress(emit, ['Stationary solve']).stage_emit('Stationary solve')
-    outcome = solve_stationary(session, list(runner.physics), values, stage_emit, control, service, live=live)
+    biased = {name: solver.bias_physics for name, solver in runner.physics.items()
+              if isinstance(solver, BiasedSolver) and solver.bias_physics}
+    if biased:
+        outcome = _solve_biased_stationary(session, biased, values, emit, control, service, live)
+    else:
+        stage_emit = _StageProgress(emit, ['Stationary solve']).stage_emit('Stationary solve')
+        outcome = solve_stationary(session, list(runner.physics), values, stage_emit, control, service, live=live)
     recorder.record(final=True)
     live.update(final=True)
     return {'status': outcome['status'], 'ticks': outcome['iterations'], 'tick_unit': 'iteration',
             't_end': runner.t, 'fixed_point': outcome['fixed_point']}
+
+
+_BIAS_STAGES = ('Static bias solve', 'Small-signal solve')
+
+
+def _solve_biased_stationary(session, biased, values, emit, control, service, live):
+    """Stationary solve with BiasedSolvers ({name: bias physics name}): the bias physics and every physics feeding them
+    through couplings (closure of _feeds_members) to their fixed point, then bind_bias of each biased solver (its log
+    lines emitted), then the remaining physics with the bias group as inputs. ValueError when a biased physics feeds
+    its own bias (no static state to linearise about) or names an unknown physics. The solve_stationary outcome of the
+    second group, with the iterations of both."""
+    runner = session.runner
+    names = list(runner.physics)
+    unknown = sorted({bias for bias in biased.values() if bias not in runner.physics})
+    if unknown:
+        raise ValueError(f"bias_physics {', '.join(repr(name) for name in unknown)} is not a built physics; built: "
+                         f"{', '.join(names)}")
+    first = set(biased.values())
+    while True:
+        feeding = [name for name in names if name not in first
+                   and _feeds_members(name, runner.couplings, frozenset(first))]
+        if not feeding:
+            break
+        first.update(feeding)
+    looped = sorted(first.intersection(biased))
+    if looped:
+        raise ValueError(f"physics '{looped[0]}' linearises about bias_physics '{biased[looped[0]]}' but feeds it "
+                         'through couplings: the static bias must not depend on the small-signal solve (solve them in '
+                         'separate studies, or drop the coupling)')
+    first_names = [name for name in names if name in first]
+    rest = [name for name in names if name not in first]
+    stages = _StageProgress(emit, _BIAS_STAGES)
+    bias_outcome = solve_stationary(session, first_names, values, stages.stage_emit(_BIAS_STAGES[0]), control, service,
+                                    live=live, label='Static bias solve')
+    if bias_outcome['status'] != 'completed':
+        return bias_outcome
+    for name in biased:
+        for level, text in runner.physics[name].bind_bias(runner.physics):
+            emit(LogEvent(level, f"physics '{name}': {text}"))
+    outcome = solve_stationary(session, rest, values, stages.stage_emit(_BIAS_STAGES[1]), control, service, live=live,
+                               inputs=first_names)
+    return {**outcome, 'iterations': bias_outcome['iterations'] + outcome['iterations'],
+            'fixed_point': outcome['fixed_point'] or bias_outcome['fixed_point']}
 
 
 def _run_frequency_domain(session, values, emit, control, service):
@@ -2247,6 +2312,7 @@ def _selftest_cases():
     from .selftests_3d_core import CORE_3D_SELFTEST_CASES
     from .selftests_adaptation import ADAPTATION_SELFTEST_CASES   # S7.7 refinement levels
     from .selftests_analytic import ANALYTIC_SELFTEST_CASES
+    from .selftests_app import APP_SELFTEST_CASES   # ModelSpec.app (app builder)
     from .selftests_conformal import CONFORMAL_SELFTEST_CASES
     from .selftests_conformal_cuts import CONFORMAL_CUT_SELFTEST_CASES
     from .selftests_conformal_polar import CONFORMAL_POLAR_SELFTEST_CASES
@@ -2258,6 +2324,7 @@ def _selftest_cases():
     from .selftests_layout_import import LAYOUT_IMPORT_SELFTEST_CASES   # fab imports: readers, model geometry
     from .selftests_geometry_3d import GEOMETRY_3D_SELFTEST_CASES
     from .selftests_geometry_array import GEOMETRY_ARRAY_SELFTEST_CASES
+    from .selftests_geometry_spline import GEOMETRY_SPLINE_SELFTEST_CASES
     from .selftests_interface import INTERFACE_SELFTEST_CASES
     from .selftests_line import LINE_SELFTEST_CASES
     from .selftests_mesh import MESH_SELFTEST_CASES
@@ -2272,6 +2339,7 @@ def _selftest_cases():
     from .selftests_symmetry_check import SYMMETRY_CHECK_SELFTEST_CASES
     from .selftests_time import TIME_SELFTEST_CASES
     return (*CORE_3D_SELFTEST_CASES, *GEOMETRY_3D_SELFTEST_CASES, *GEOMETRY_ARRAY_SELFTEST_CASES,
+            *GEOMETRY_SPLINE_SELFTEST_CASES,
             *ANALYTIC_SELFTEST_CASES, *MESH_SELFTEST_CASES,
             *SUBPIXEL_SELFTEST_CASES, *SYMMETRY_CHECK_SELFTEST_CASES, *CONFORMAL_SELFTEST_CASES,
             *CONFORMAL_CUT_SELFTEST_CASES, *CONFORMAL_POLAR_SELFTEST_CASES, *SWEEP_SELFTEST_CASES,
@@ -2280,7 +2348,7 @@ def _selftest_cases():
             *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
             *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES,
             *RUN_COMPARE_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES,
-            *LAYOUT_IMPORT_SELFTEST_CASES, *QUANTUM_NOISE_SELFTEST_CASES)
+            *LAYOUT_IMPORT_SELFTEST_CASES, *QUANTUM_NOISE_SELFTEST_CASES, *APP_SELFTEST_CASES)
 
 
 def register(registry):
@@ -2366,10 +2434,11 @@ def register(registry):
         params=_MODE_ANALYSIS_PARAMS, background_study=STATIONARY_STUDY, run=_run_mode_analysis,
         validate=_with_parity_sectors(), supports_adaptation=True, supports_solved_physics=True,
         time_counts=_fixed_point_counts, solver_protocols=(ModeSolver,)))
-    from . import (study_eigenfrequency, study_frequency_response, study_nonlinear, study_optimization,
+    from . import (study_buckling, study_eigenfrequency, study_frequency_response, study_nonlinear, study_optimization,
                    study_optomechanics, study_quantum_noise, study_thermal_noise)   # they import this module's helpers
+    # in this order: the registry's study type order
     for module in (study_eigenfrequency, study_optimization, study_thermal_noise, study_nonlinear, study_optomechanics,
-                   study_quantum_noise, study_frequency_response):   # in this order: the registry's study type order
+                   study_quantum_noise, study_frequency_response, study_buckling):
         module.register(registry)
     registry.register_selftests(_selftest_cases)
 

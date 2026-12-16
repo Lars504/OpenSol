@@ -11,20 +11,27 @@ unit mass blocks M0_e the adjoint gradient (fem_adjoint3d) contracts."""
 # (eps elsewhere, 1 / mu everywhere, PEC): any difference (a coupling, a PEC change, sigma_e) re-assembles that
 # frequency from scratch; a design element's complete complex eps (sigma_e and poles included) is the refreshed value.
 # Slots: the design entries (both dofs free) are looked up in the CSR keys row * n + column (sorted: canonical CSR);
-# element_blocks_csr keeps explicit zeros, so the non-Bloch pattern holds every entry; a Bloch assembly (P^T M P, the
+# the Nedelec assembly keeps explicit zeros, so the non-Bloch pattern holds every entry; a Bloch assembly (P^T M P, the
 # SpGEMM may drop exact zeros) gets its missing design entries as explicit zeros once (K and M patterns differ there
 # anyway: driven_operator sums them pattern-keeping). Bloch with a phase (bloch_k != 0) is refused: P^H A P is not
 # complex symmetric, the adjoint solve on the forward factor needs A^T = A (fem_adjoint3d header).
 # Kept frequencies: at most `capacity` (the design wavelengths of an optimization; 1 otherwise, like fem3d's own
 # driven_system cache): least recently used dropped first. Memory per kept frequency: the K and M CSR (as the plain
 # assembly) + base (complex128 per unique design entry) + the material snapshot (3 + 1 complex128 + 1 bool per
-# element); once: M0 blocks (float64 n_d x n_local^2) and the slot map (an int per design entry + an int64 per unique).
+# element); once: the slot map (an int per design entry + an int64 per unique) and the M0 blocks (float64 n_d x
+# n_local^2) when they fit DESIGN_BLOCK_CACHE_BYTES, else recomputed per DESIGN_CHUNK_ELEMENTS chunk at every refresh and
+# gradient (nedelec_blocks_3d of the design elements only: no whole stacks, fem.assembly3d convention).
+# Beam envelope (fem3d driven_system with a wave vector) and nonsymmetric terms are refused (fem3d / fem_adjoint3d);
+# harmonic / mixing solves at other frequencies pass through system() too (kept up to capacity, least recent first).
 from collections import OrderedDict
 from dataclasses import replace
 
 import numpy as np
 
-from ...fem.assembly3d import nedelec_blocks_3d
+from ...fem.assembly3d import STREAM_ELEMENTS, nedelec_blocks_3d
+
+DESIGN_BLOCK_CACHE_BYTES = 256 * 2 ** 20   # M0 blocks kept up to this size, else recomputed per chunk
+DESIGN_CHUNK_ELEMENTS = STREAM_ELEMENTS    # design elements per streamed block chunk
 
 
 class _Kept:
@@ -55,8 +62,8 @@ class _SlotMap:
 class DesignSystems3D:
     """Driven assemblies of a fem3d.FEMPhysics3D refreshed on design elements (module header): elements (int, sorted
     unique) = every design element of the physics (none in the PML shell, never PEC, isotropic eps); system(omega) is
-    what fem.driven_system returns while this object is set as fem.design_systems; blocks (n_d, n, n) float64 M0_e and
-    element_dofs (n_d, n) of the design elements (full Nedelec numbering) serve the adjoint gradient."""
+    what fem.driven_system returns while this object is set as fem.design_systems; block_chunks() (float64 M0_e chunks)
+    and element_dofs (n_d, n) of the design elements (full Nedelec numbering) serve the adjoint gradient."""
 
     def __init__(self, fem, elements, capacity=1):
         elements = np.unique(np.asarray(elements, dtype=np.int64))
@@ -76,11 +83,12 @@ class DesignSystems3D:
         self.fem = fem
         self.elements = elements
         self.capacity = int(capacity)
-        listed, _, blocks = nedelec_blocks_3d(fem.dofs, None, 1.0, elements=elements, degree=2 * fem.element_order)
-        if not np.array_equal(listed, elements):
-            raise AssertionError('design systems: nedelec_blocks_3d reordered the design elements')
-        self.blocks = np.ascontiguousarray(blocks, dtype=np.float64)        # (n_d, n, n) unit mass blocks M0_e
         self.element_dofs = np.asarray(fem.dofs.element_dofs[elements], dtype=np.int64)   # (n_d, n)
+        n_local = self.element_dofs.shape[1]
+        self.block_entries = n_local * n_local
+        self._blocks = None   # (n_d, n, n) float64 M0 when they fit DESIGN_BLOCK_CACHE_BYTES
+        if elements.size * self.block_entries * 8 <= DESIGN_BLOCK_CACHE_BYTES:
+            self._blocks = self._unit_blocks(elements)
         self._is_design = np.zeros(fem.mesh.n_elements, dtype=bool)
         self._is_design[elements] = True
         self._kept = OrderedDict()   # omega -> _Kept, least recently used first
@@ -90,6 +98,26 @@ class DesignSystems3D:
     @property
     def n_elements(self) -> int:
         return int(self.elements.size)
+
+    def _unit_blocks(self, elements) -> np.ndarray:
+        """float64 (m, n, n) unit mass blocks M0 of design elements (fem3d's rule degree and curved path)."""
+        fem = self.fem
+        listed, _, blocks = nedelec_blocks_3d(fem.dofs, None, 1.0, elements=elements, degree=2 * fem.element_order)
+        if not np.array_equal(listed, elements):
+            raise AssertionError('design systems: nedelec_blocks_3d reordered the design elements')
+        if np.iscomplexobj(blocks):
+            raise AssertionError('design systems: complex unit mass blocks')
+        return np.ascontiguousarray(blocks, dtype=np.float64)
+
+    def block_chunks(self):
+        """Yield (start, stop, float64 (stop - start, n, n) M0 blocks) over the design elements in order (views of the
+        kept blocks, else computed per chunk)."""
+        for start in range(0, self.n_elements, DESIGN_CHUNK_ELEMENTS):
+            stop = min(start + DESIGN_CHUNK_ELEMENTS, self.n_elements)
+            if self._blocks is not None:
+                yield start, stop, self._blocks[start:stop]
+            else:
+                yield start, stop, self._unit_blocks(self.elements[start:stop])
 
     @property
     def capacity(self) -> int:
@@ -106,7 +134,7 @@ class DesignSystems3D:
 
     def host_bytes(self) -> int:
         """Bytes of the blocks, the slot map and every kept base / snapshot (not the K / M matrices)."""
-        total = self.blocks.nbytes + self.element_dofs.nbytes
+        total = self.element_dofs.nbytes + (0 if self._blocks is None else self._blocks.nbytes)
         if self._slot_map is not None:
             total += self._slot_map.take.nbytes + self._slot_map.inverse.nbytes + self._slot_map.unique.nbytes
         for kept in self._kept.values():
@@ -146,8 +174,9 @@ class DesignSystems3D:
 
     # ---- systems ----
     def system(self, omega):
-        """FEMSystem3D at omega [rad/s] with the current materials: a kept assembly refreshed on the design elements,
-        else (first use, a non-design material change, capacity exceeded) a full fem.assemble_driven."""
+        """FEMSystem3D at omega [rad/s] (full field) with the current materials: a kept assembly refreshed on the
+        design elements, else (first use, a non-design material change, capacity exceeded) a full
+        fem.assemble_driven."""
         omega = float(omega)
         eps, inverse_mu, pec = self._materials(omega)
         design_eps = self.design_eps(eps, pec)
@@ -173,18 +202,27 @@ class DesignSystems3D:
         slots, padded = self._slots(system)
         if padded is not None:   # design entries the Bloch pattern lacked, now explicit zeros
             system = replace(system, mass=padded)
+        # an owned complex128 data array: refreshed in place (a lossy design eps on a real M; never a shared buffer)
+        system.mass.data = np.array(system.mass.data, dtype=np.complex128)
         base = system.mass.data[slots.unique] - self._scattered(slots, design_eps)
         self.counters['design_assemblies'] += 1
         return _Kept(system, slots, base, design_eps, eps.copy(), inverse_mu.copy(), pec.copy())
 
     def _scattered(self, slots, design_eps) -> np.ndarray:
         """complex128 (n_unique,) sum_e eps_e M0_e over the design entries of each unique slot."""
-        values = self.blocks.reshape(-1)[slots.take]
-        owners = slots.take // (self.blocks.shape[1] * self.blocks.shape[2])   # design element of each entry
-        weights = design_eps[owners]
-        count = slots.unique.size
-        return (np.bincount(slots.inverse, weights=values * weights.real, minlength=count)
-                + 1j * np.bincount(slots.inverse, weights=values * weights.imag, minlength=count))
+        count, entries = slots.unique.size, self.block_entries
+        real, imag = np.zeros(count), np.zeros(count)
+        for start, stop, blocks in self.block_chunks():
+            low, high = np.searchsorted(slots.take, (start * entries, stop * entries))   # take ascending
+            if low == high:
+                continue
+            take = slots.take[low:high].astype(np.int64)
+            values = blocks.reshape(-1)[take - start * entries]
+            weights = design_eps[take // entries]   # the design element of each entry
+            inverse = slots.inverse[low:high]
+            real += np.bincount(inverse, weights=values * weights.real, minlength=count)
+            imag += np.bincount(inverse, weights=values * weights.imag, minlength=count)
+        return real + 1j * imag
 
     def _free_index(self, system) -> np.ndarray:
         """int64 (n_dofs,) free index of every dof (-1: pinned / not a free master); ValueError for a Bloch phase
@@ -216,13 +254,19 @@ class DesignSystems3D:
             return self._slot_map, None
         index = self._free_index(system)
         n_free = mass.shape[0]
-        local = index[self.element_dofs]                                   # (n_d, n) free index or -1
-        n_local = local.shape[1]
-        rows = np.repeat(local, n_local, axis=1).reshape(-1)               # entry (e, i, j): row dof i
-        columns = np.tile(local, (1, n_local)).reshape(-1)                 # column dof j
-        take = np.flatnonzero((rows >= 0) & (columns >= 0) & (self.blocks.reshape(-1) != 0.0))
-        keys = rows[take] * n_free + columns[take]
-        del rows, columns
+        n_local, entries = self.element_dofs.shape[1], self.block_entries
+        takes, key_parts = [], []
+        for start, stop, blocks in self.block_chunks():
+            local = index[self.element_dofs[start:stop]]                   # (m, n) free index or -1
+            rows = np.repeat(local, n_local, axis=1).reshape(-1)           # entry (e, i, j): row dof i
+            columns = np.tile(local, (1, n_local)).reshape(-1)             # column dof j
+            kept = np.flatnonzero((rows >= 0) & (columns >= 0) & (blocks.reshape(-1) != 0.0))
+            takes.append(kept + start * entries)
+            key_parts.append(rows[kept] * n_free + columns[kept])
+            del rows, columns, local
+        take = np.concatenate(takes)
+        keys = np.concatenate(key_parts)
+        del takes, key_parts
         unique_keys, inverse = np.unique(keys, return_inverse=True)
         del keys
         padded = None
@@ -230,13 +274,13 @@ class DesignSystems3D:
         if not found.all():
             if system.prolongation is None:
                 raise AssertionError(f'design systems: {int((~found).sum())} design entries are missing from the '
-                                     'canonical driven mass pattern (element_blocks_csr keeps every block entry)')
+                                     'canonical driven mass pattern (the Nedelec assembly keeps every block entry)')
             padded = self._padded(mass, unique_keys[~found], n_free)
             positions, found = self._lookup(padded, unique_keys, n_free)
             if not found.all():
                 raise AssertionError('design systems: padding the Bloch mass pattern left design entries out')
             mass = padded
-        index_dtype = np.int32 if self.blocks.size < 2 ** 31 else np.int64   # flat block entries, unique < entries
+        index_dtype = np.int32 if self.n_elements * entries < 2 ** 31 else np.int64   # flat block entries
         slots = _SlotMap(take.astype(index_dtype), inverse.astype(index_dtype).reshape(-1),
                          positions.astype(np.int64), mass.indptr, mass.indices)
         self._slot_map = slots

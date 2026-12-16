@@ -49,7 +49,12 @@ change of the FDFD assembly's ops reaches nlfd through it.
   sorted into its steps by what they hold (`_channel_step_labels`: the 'linear' tag, the run phase, and the solution
   item found by `_CHANNEL_SOLUTION_ITEM`, which raises when em's fdfd estimator renames it). The em_fdfd estimator
   gives a channel part no method of its own (it checks the physics type). A new branch of the iteration (iteration.py)
-  or a new run-time item of `_time_estimate` (label constants in solve_method.py) changes its step.
+  or a new run-time item of `_time_estimate` (label constants in solve_method.py) changes its step. Its channel
+  equation has one line per polarisation present (`polarizations=`, from the resolved channels).
+- `iteration.solve_pump_depleted` / `solve_newton_krylov` have a second, duck-typed caller: em3d `fem_mixing3d`
+  (Nedelec channels on their own factors; it uses channel .sources / ._solve / .record_monitors / .omega, store blocks /
+  vector / write / capture / read / xp / versions / key and the linearisation's tangent_context / source). A new
+  attribute the loops read must be added there too (em3d sub file "Coupled nonlinear mixing").
 
 Sheets: a `SheetMedium` lives in `solver.sheets`, never `solver.media` (poling_map, Miller, carriers and Kerr boxes
 iterate media). Its table entry is the host representative tensor (validation and build compute it alike); the values
@@ -77,6 +82,8 @@ carriers read a phasor's `bulk_terms` only; absorption and the adjoint read the 
 - selftests_sheets / selftests_backend import private spec builders and checks of selftests / selftests_sheets /
   selftests_adjoint: changing one changes those cases too. What each reference relies on (strip layout, tolerances,
   fictitious coefficients) is in the comment above the case.
+- nlfd_cpu_gpu also holds the closed forms of the Kerr SPM phase, the 2D-material sheets and the optimization run (no
+  cases of their own): keep its `_CLOSED_FORMS` when trimming it.
 
 ## cuDSS / host direct (verdict)
 - DIRECT_LINEAR_ROLE has no `auto_back_ends` by design: 'auto' is scipy_splu on the gpu. Right for the strip examples

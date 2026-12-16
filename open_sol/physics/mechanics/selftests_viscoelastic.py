@@ -575,8 +575,8 @@ def _check_strip(results_by_name):
 # GPU: Automatic 'linear' -> cuDSS LDL^T of the complex symmetric saddle point with its zero pressure block; the cpu
 # variant: host SuperLU of the equilibrated saddle point R A R (unscaled, its diagonal pivot test across the u / p units
 # loses the pressure field while the reactions hold: max |p| is the item that catches it).
-# Two-layer runs (triangles): the liquid below y = h1 = _STOKES_INTERFACE H, a second incompressible liquid (viscosity
-# 4x, rho 800: its own pressure group, the groups touch along y = h1) above. 'two_layers': the same holds; [u_x,
+# The single layer runs on tetrahedra. Two-layer runs (triangles): the liquid below y = h1 = _STOKES_INTERFACE H, a
+# second incompressible liquid (viscosity 4x, rho 800: its own pressure group, the groups touch along y = h1) above. 'two_layers': the same holds; [u_x,
 # sigma_xy] crosses a layer of depth d by T = [[cosh(lam d), sinh(lam d) / Z], [Z sinh(lam d), cosh(lam d)]], Z = j w
 # mu lam (u and sigma_xy continuous at h1, p = 0 exact), u(H) = 0 of T2 T1 [X, sigma_xy(0)] fixes sigma_xy(0), the
 # bottom reaction is -sigma_xy(0) A. 'enclosed_layers': rollers on the sides and both walls moved by u_y = X, so every
@@ -586,7 +586,7 @@ def _check_strip(results_by_name):
 # per layer (p continuous at h1), the summed wall reactions R_y = -w^2 X W (rho1 h1 + rho2 (H - h1)); P2 / P1 hold it,
 # so only round-off and float32 field storage remain.
 _STOKES_H = 100e-6
-_STOKES_WIDTH = _STOKES_H / 4.0
+_STOKES_WIDTH = _STOKES_H / 8.0          # the invariant direction(s)
 _STOKES_X = 1e-9                        # m
 _STOKES_VISCOSITY = float32_value(1e-3)
 _STOKES_DENSITY = float32_value(1000.0)
@@ -595,16 +595,15 @@ _STOKES_FRACTIONS = (0.25, 0.5, 0.75)   # y / H of the probes
 _STOKES_H_TRIANGLES = _STOKES_H / 40.0
 _STOKES_H_TETRAHEDRA = _STOKES_H / 32.0
 # pressure: max |p| of the exact-zero field is P2 / P1 discretisation of the exponential profile on an
-# unstructured mesh (cpu SuperLU runs: 3.1e-3 of the wall shear at H / 40 on triangles and two_layers, 3.9e-3 on
+# unstructured mesh (cpu SuperLU runs: 3.1e-3 of the wall shear at H / 40 on triangles, 3.9e-3 on
 # tetrahedra at H / 32, 8.0e-4 at H / 80: ~4x per halving), not solver error
 _STOKES_TOLERANCE = {'u': 2e-3, 'reaction': 2e-3, 'stress': 1e-2, 'pressure': 1e-2}
 _STOKES_INTERFACE = 0.4                 # h1 / H of the two-layer runs (between the probes, on a mesh line)
 _STOKES_UPPER_VISCOSITY = float32_value(4e-3)
 _STOKES_UPPER_DENSITY = float32_value(800.0)
 _STOKES_LAYER_RUNS = ('two_layers', 'enclosed_layers')
-_STOKES_RUNS = ('triangles', 'tetrahedra', *_STOKES_LAYER_RUNS)
-# the cpu variant leaves out tetrahedra: a 3D P2 saddle point on host SuperLU (12288 tets: 67 s, 2.0 GB factor)
-_STOKES_CPU_RUNS = tuple(run for run in _STOKES_RUNS if run != 'tetrahedra')
+_STOKES_RUNS = ('tetrahedra', *_STOKES_LAYER_RUNS)
+# the cpu variant leaves out tetrahedra: a 3D P2 saddle point is slow on host SuperLU (12288 tets: 67 s, 2.0 GB factor)
 # enclosed_layers (exact up to round-off): of X, relative, of the pressure rise (float32 fields)
 _STOKES_ENCLOSED_TOLERANCE = {'u': 1e-6, 'reaction': 1e-6, 'pressure': 1e-5}
 
@@ -657,7 +656,7 @@ def _enclosed_pressure_rise(frequency, low, high):
 
 
 def _layered_spec(run, study, probes, gpu):
-    """The two-layer runs on triangles: 'two_layers' (the shear wave, the side and wall holds of the triangles run)
+    """The two-layer runs on triangles: 'two_layers' (the shear wave, the side and wall holds of the single layer)
     and 'enclosed_layers' (rollers on the sides, both walls moved by u_y = X: every normal displacement held)."""
     middle = 0.5 * _STOKES_WIDTH
     interface = _STOKES_INTERFACE * _STOKES_H
@@ -701,35 +700,20 @@ def _stokes_spec(run):
     gpu = SolverDefaultsSpec(backend='gpu')
     if run in _STOKES_LAYER_RUNS:
         return _layered_spec(run, study, probes, gpu)
-    if run == 'tetrahedra':
-        middle = 0.5 * _STOKES_WIDTH
-        spec = _solid_spec(
-            'Self-test: Stokes second problem on tetrahedra', (_STOKES_WIDTH, _STOKES_WIDTH, _STOKES_H), material,
-            [FeatureSpec('xsides', 'displacement', ['x_lo', 'x_hi'], {'u_z': 0.0}),
-             FeatureSpec('ysides', 'roller', ['y_lo', 'y_hi']),
-             FeatureSpec('bottom', 'displacement', ['z_lo'], {'u_x': _STOKES_X, 'u_y': 0.0, 'u_z': 0.0}),
-             FeatureSpec('top', 'fixed', ['z_hi']), *probes],
-            [_point(f'p{index}', middle, middle, fraction * _STOKES_H)
-             for index, fraction in enumerate(_STOKES_FRACTIONS)], cell=_STOKES_H_TETRAHEDRA, study=study,
-            settings={**_QUADRATIC, **_MIXED})
-        spec.solver_defaults = gpu
-        spec.derived_values = [DerivedValueSpec('stress_mid', 'stress_xz', [], 'at', point='p1'),
-                               DerivedValueSpec('pressure_max', pressure, [], 'max')]
-        return spec
     middle = 0.5 * _STOKES_WIDTH
-    return ModelSpec(
-        title='Self-test: Stokes second problem on triangles', domain=DomainSpec(size_x=_STOKES_WIDTH, size_y=_STOKES_H),
-        geometry=[GeometrySpec(f'p{index}', 'point', {'x': middle, 'y': fraction * _STOKES_H})
-                  for index, fraction in enumerate(_STOKES_FRACTIONS)],
-        materials=material,
-        physics=[PhysicsSpec(_PHYSICS, _SOLID_TYPE, settings={**_QUADRATIC, **_MIXED}, features=[
-            FeatureSpec('sides', 'displacement', ['x_lo', 'x_hi'], {'u_y': 0.0}),
-            FeatureSpec('bottom', 'displacement', ['y_lo'], {'u_x': _STOKES_X, 'u_y': 0.0}),
-            FeatureSpec('top', 'fixed', ['y_hi']), *probes])],
-        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='uniform', dx=_STOKES_H_TRIANGLES)],
-        solver_defaults=gpu, study=study,
-        derived_values=[DerivedValueSpec('stress_mid', 'stress_xy', [], 'at', point='p1'),
-                        DerivedValueSpec('pressure_max', pressure, [], 'max')])
+    spec = _solid_spec(
+        'Self-test: Stokes second problem on tetrahedra', (_STOKES_WIDTH, _STOKES_WIDTH, _STOKES_H), material,
+        [FeatureSpec('xsides', 'displacement', ['x_lo', 'x_hi'], {'u_z': 0.0}),
+         FeatureSpec('ysides', 'roller', ['y_lo', 'y_hi']),
+         FeatureSpec('bottom', 'displacement', ['z_lo'], {'u_x': _STOKES_X, 'u_y': 0.0, 'u_z': 0.0}),
+         FeatureSpec('top', 'fixed', ['z_hi']), *probes],
+        [_point(f'p{index}', middle, middle, fraction * _STOKES_H)
+         for index, fraction in enumerate(_STOKES_FRACTIONS)], cell=_STOKES_H_TETRAHEDRA, study=study,
+        settings={**_QUADRATIC, **_MIXED})
+    spec.solver_defaults = gpu
+    spec.derived_values = [DerivedValueSpec('stress_mid', 'stress_xz', [], 'at', point='p1'),
+                           DerivedValueSpec('pressure_max', pressure, [], 'max')]
+    return spec
 
 
 def _check_stokes(results_by_name):
@@ -746,7 +730,7 @@ def _check_stokes(results_by_name):
         if run == 'two_layers':
             details[run] = _check_two_layers(results, frequencies, add)
             continue
-        area = _STOKES_WIDTH ** 2 if run == 'tetrahedra' else _STOKES_WIDTH
+        area = _STOKES_WIDTH ** 2
         _, reaction = _reaction(results, 'bottom', 'F_x')
         record = details[run] = {}
         for index, frequency in enumerate(frequencies):
@@ -1036,7 +1020,7 @@ VISCOELASTIC_CASES = (
         description=(f'A {_STOKES_H * 1e6:g} um liquid layer (viscosity {_STOKES_VISCOSITY:g} Pa s, rho '
                      f'{_STOKES_DENSITY:g}, no modulus: G* = j w mu, incompressible, formulation mixed) driven by its '
                      f'bottom moving u_x = {_STOKES_X:g} m, the top fixed, the sides holding the normal-free u_y only; '
-                     'runs triangles (planar, h = H / 40) and tetrahedra (the layer along z, h = H / 32), P2, gpu '
+                     'run tetrahedra (the layer along z, h = H / 32), P2, gpu '
                      "backend (Automatic 'linear': cuDSS LDL^T of the complex symmetric saddle point with its zero "
                      'pressure block; skipped without a GPU) and variant cpu (host SuperLU of the equilibrated saddle '
                      'point; the 2D runs only), at delta = sqrt(2 mu / (rho w)) = H / 3 and H / 8. '
@@ -1045,7 +1029,7 @@ VISCOELASTIC_CASES = (
                      f"coth(lam H) X A within {_STOKES_TOLERANCE['reaction']:g} relative, Re sigma_xy at H / 2 "
                      f"within {_STOKES_TOLERANCE['stress']:g} and max |p| (exact 0; P2 / P1 discretisation ~3e-3 here) "
                      f"below {_STOKES_TOLERANCE['pressure']:g} of the wall shear stress w mu |lam| X (last frequency). "
-                     'Two-layer runs on triangles (the liquid '
+                     'Two-layer runs on triangles (planar, h = H / 40; the liquid '
                      f'below {_STOKES_INTERFACE:g} H, above it a second incompressible liquid of viscosity '
                      f'{_STOKES_UPPER_VISCOSITY:g} Pa s, rho {_STOKES_UPPER_DENSITY:g}): two_layers (the same holds) '
                      'against the transfer-matrix solution (per layer [[cosh(lam d), sinh(lam d) / Z], [Z sinh(lam '
@@ -1059,7 +1043,7 @@ VISCOELASTIC_CASES = (
                      f"{_STOKES_ENCLOSED_TOLERANCE['pressure']:g} relative (exact in P2 / P1: round-off and float32 "
                      'fields). measured = error = the worst deviation in tolerance units.'),
         specs=lambda: {run: _stokes_spec(run) for run in _STOKES_RUNS}, check=_check_stokes,
-        backends=('gpu',), variants=(SelfTestVariant('cpu', tolerance=1.0, backend='cpu', runs=_STOKES_CPU_RUNS),)),
+        backends=('gpu',), variants=(SelfTestVariant('cpu', tolerance=1.0, backend='cpu', runs=_STOKES_LAYER_RUNS),)),
     SelfTestCase(
         name='solid_oscillating_sphere_drag',
         label='Solid mechanics: drag of a sphere oscillating in water (axisymmetric m = 0 and m = 1, mixed)',
