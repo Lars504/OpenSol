@@ -25,6 +25,7 @@ PERIODIC_FEATURE = 'periodic_condition'
 PERIODICITIES = ('periodic', 'antiperiodic')
 _OPPOSITE = {'x_lo': 'x_hi', 'x_hi': 'x_lo', 'y_lo': 'y_hi', 'y_hi': 'y_lo', 'z_lo': 'z_hi', 'z_hi': 'z_lo'}
 _ANGLE_RTOL = 1e-9      # 360 / sector_angle this close to an integer counts as that integer
+_NEDELEC_TYPES = ('magnetic_fields_ac_3d',)   # vector-potential types: Nedelec degree 1 only
 _BOX_RTOL = 1e-9        # x the longest window side: the source face's image must cover the destination face
 
 
@@ -218,9 +219,18 @@ def _validate(vctx, physics_spec, feature_spec, values):
                                                        or faces & {'x_lo', 'x_hi'}):
         issues.append(Issue('error', path, 'an axisymmetric model takes a periodic condition only as a translation '
                                            'along z (y_lo onto y_hi)'))
+    if physics_spec.type in _NEDELEC_TYPES and settings.get('discretization', 'quadratic') != 'linear':
+        issues.append(Issue('error', path, "a periodic condition on Nedelec (vector potential) elements needs "
+                                           "discretization 'linear': degree-2 face dofs of a rotated side map by "
+                                           '2 x 2 blocks, not by +-1 ties'))
     physics_type = vctx.registry.physics_type(physics_spec.type)
     for feature in physics_spec.features:
         if not feature.enabled or feature is feature_spec:
+            continue
+        if feature.type == 'moving_band':
+            issues.append(Issue('error', path, f"moving band '{feature.name}' couples the full turn of the air gap "
+                                               '(its analytic annulus): a periodic / sector model cannot carry it; '
+                                               'model the full machine'))
             continue
         if feature.type == 'external_field':
             issues.append(Issue('error', path, f"external_field '{feature.name}' holds every outer face, also the "

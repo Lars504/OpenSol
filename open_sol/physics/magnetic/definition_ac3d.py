@@ -36,6 +36,7 @@ from .definition_magnetostatics import external_field_mirror_issues, mirror_plan
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, SATURATION_ARRAY)
+from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
 
 MAGNETIC_AC_3D_TYPE_NAME = 'magnetic_fields_ac_3d'   # = selftests_ac_fem3d.MAGNETIC_AC_3D_TYPE_NAME (not imported)
@@ -475,6 +476,7 @@ def _create(ctx, physics_spec, values):
                                     gauge_regularization=values['gauge_regularization'],
                                     host_solver=ctx.solvers(physics_spec.name)['linear'], **nonlinear_arguments(values))
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
+    apply_periodic_conditions(ctx, physics_spec, solver)   # periodic / sector ties and copy factor: before the coils
     add_effective_curves(ctx, solver, values)   # one add_bh_curve per bh_curve region (effective_curve)
     ctx.follow_parameters(physics_spec.settings, values, ('frequency',), solver.set_frequency, solver,
                           f"physics '{physics_spec.name}' frequency")
@@ -759,6 +761,7 @@ _FEATURES = (
                 validate=validate_points_inside, grids=_GRIDS),
     external_circuit_feature(_DEVICE_FEATURES, _GRIDS),
     core_loss_feature(_GRIDS, False, 'W', 'time averages in W'),
+    periodic_feature_type(three_d=True),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_AC_3D_FIELD_INFOS.values())
@@ -793,6 +796,7 @@ MAGNETIC_FIELDS_AC_3D = PhysicsType(
     backends=('gpu', 'cpu'),   # host-assembled complex system; the float32 element state on the Domain's xp
     grids=_GRIDS,
     mesh_method=_mesh_method,
+    mesh_periodic_axes=periodic_mesh_axes,
 )
 
 
