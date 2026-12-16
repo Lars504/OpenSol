@@ -941,7 +941,9 @@ def _selftest_cases():
     from .selftests_ac_nonlinear import AC_NONLINEAR_CASES
     from .selftests_backend import AC_BACKEND_SELFTEST_CASES
     from .selftests_core_loss import CORE_LOSS_AC_CASES
-    return AC_BACKEND_SELFTEST_CASES + AC_FEM_SELFTEST_CASES + CORE_LOSS_AC_CASES + AC_NONLINEAR_CASES
+    from .selftests_homogenization import HOMOGENIZATION_SELFTEST_CASES
+    return (AC_BACKEND_SELFTEST_CASES + AC_FEM_SELFTEST_CASES + CORE_LOSS_AC_CASES + AC_NONLINEAR_CASES
+            + HOMOGENIZATION_SELFTEST_CASES)
 
 
 def register(registry):
