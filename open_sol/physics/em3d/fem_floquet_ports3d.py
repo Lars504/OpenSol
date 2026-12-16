@@ -253,7 +253,7 @@ class FloquetPort3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
             raise ValueError(f"periodic port '{self.label}': the mesh extends beyond the window at {self.face} (a PML "
                              'shell); a port face needs the mesh to end on it')
         faces = plane_faces(mesh, 2, float(bounds[offset]))
-        if faces.curved is not None:
+        if faces.curved is not None and faces.curved.any():
             raise ValueError(f"periodic port '{self.label}': {int(faces.curved.sum())} port faces are curved; a port "
                              'face must be flat')
         periods = (float(bounds[3] - bounds[0]), float(bounds[4] - bounds[1]))

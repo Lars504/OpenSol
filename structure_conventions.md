@@ -581,8 +581,9 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - `open_sol/physics/em3d/`: engine (step graphs, materials, Bloch, mirrors, poles, backends, half_storage),
   cylindrical sectors, subpixel smoothing, conformal PEC, em_fdfd_3d (tensor and tetrahedra), the driven solve on
   tetrahedra (boundary-term contract for ports / impedances, add_boundary_term hook, S matrix), RF surface terms
-  (impedance walls, resistive sheets, lumped ports, Touchstone), beam envelope and undepleted harmonic generation on
-  tetrahedra, em_fdtd_3d on tetrahedra (decision), sources / monitors / definition.
+  (impedance walls, resistive sheets, lumped ports, Touchstone), periodic (Floquet) ports and diffraction orders,
+  beam envelope and undepleted harmonic generation on tetrahedra, em_fdtd_3d on tetrahedra (decision), sources /
+  monitors / definition.
 - `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading, heat_fluid),
   thermal noise (and its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
 - `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes), element meshes, self-tests and open items
