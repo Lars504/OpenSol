@@ -107,6 +107,14 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   `physics/magnetic/selftests_magnetoelastic.py` (every source type and mesh kind; a new magnetic source type needs
   its runs there). Transients: the writers follow `state_revisions` (n_steps), the Maxwell density the source's
   n_solves / (n_steps, time); a quasi-static solid re-solves at its next step and in the final flush.
+- Magneto-elastic law (`definitions_magnetoelastic_law.py`; law `physics/magnetic/magnetoelastic_law.py`, writers
+  `physics/magnetic/magnetoelastic_writers.py`, rules in their headers): magnetic_solid_magnetoelastic and
+  solid_magnetic_magnetoelastic are the two directions of ONE energy (same law values on a pair: validation error
+  otherwise), static only (magnetostatics / magnetostatics_3d with a FEM solid on one mesh). Their transfer values
+  are host float64 arrays (n_properties, n_masked), not dicts: the stationary loop's `_RelaxedTransfer` /
+  `_LoopBackMixer` act on arrays (the older writers' dict values only work at relaxation 1 without Anderson). The
+  backward writer reads its target's own B (`reads_target`, B_abs in its source_fields), so it is a loop-back in any
+  physics order. Not beside the older writer of the same arrays (validation error).
 
 ## Couplings across meshes
 - `CouplingType.mesh_transfer` / `value_kind` / `partner_materials` (comments in model/schema.py): 'field' transforms

@@ -9,7 +9,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   held-region FeatureTypes and `validate_magnetic_common`; `sigma_dc` Params and arrays shared with electric_currents),
   then magnetostatics_3d (own per-axis mu_dc Params, the 2D saturation / bh_curve / nonlinear settings objects), then
   magnetic_fields_ac_3d (tetrahedra only), then magnetic_fields_transient (triangles only, `definition_transient.py`).
-  magnetic_fields_transient_3d (tetrahedra only, `definition_transient3d.py`) is registered last.
+  magnetic_fields_transient_3d (tetrahedra only, `definition_transient3d.py`), then magnetostrictive_vibration
+  (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params).
   `selftests_coupled.py` is registered by coupling/definitions_magnetic; `selftests_ac.py` holds only
   `magnet_ac_axisymmetric_graded` (the psi-form cases of `selftests.py` run through the AC solver).
 - Every solver of both 2D types and the 3D type dispatches on `ctx.domain.grid_kind` in its definition's create:
@@ -576,6 +577,50 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   Nitsche, and the meshers give no sliding / periodic interface), a speed from the equation of motion (C scales with
   omega: one refactorisation per step; moving_band.MovingBand's mechanics would carry over), upwinding (no SUPG for
   edge elements here), JA or solid conductors in moving material.
+
+## Magneto-elastic law (`magnetoelastic_law.py`, `magnetoelastic_writers.py`)
+- One energy for everything magneto-elastic that needs consistency (static two-way coupling, small-signal
+  tangents, second-order mixing): a new consumer takes `MagnetoelasticLaw` (stress / field / tangents /
+  second_order), never a formula of its own. Voigt order xx, yy, zz, yz, xz, xy with ENGINEERING shear strains (the
+  2D solid states hold tensor strain_xy: x 2 on the way in); 2D order (xx, yy, zz, xy), zz = out-of-plane / hoop.
+- second_order has no factor 1/2 (the raw third derivative contracted bilinearly): a mixing caller applies the 1/2 of
+  the Taylor term and of the cosine product itself.
+- The magnetic solvers carry only a per-axis mu_dc and a remanence, so the solid -> magnetic writer passes the full
+  law (shear, off-diagonal dH/dB) as a chord step whose fixed point is exact: never read the written mu_dc as a
+  physical permeability (it is the step's tangent). Its chord guard (Gershgorin of the Jacobi-scaled dH/dB, limit
+  1.9) keeps the step contracting; dropping it can make a sheared or obliquely saturated material diverge.
+- 2D: isotropic solid stiffness only (the 2D c_ij arrays lack the anti-plane entries the law needs); plane stress is
+  condensed over sigma_zz = sigma_yz = sigma_xz = 0, which equals the solid's own zz-only condensation only for
+  stiffnesses without c_I4 / c_I5 (the reason for the isotropic rule). A 3D cubic crystal's stiffness comes from the
+  solid material in MODEL axes (the coupling's Euler angles rotate only the magnetostriction).
+
+## magnetostrictive_vibration (MagnetostrictiveVibrationPhysics, `solver_vibration.py` + `vibration_system.py`)
+- One self-contained monolithic (u, A) system on the window triangles (unknowns: u interleaved 2 n, then A n on one
+  Lagrange map), not a coupling of the magnetic and solid types: the bias Newton, the harmonic operator and the
+  mixing source all differentiate the SAME energy (magnetoelastic_law), so the bias tangent is the small-signal
+  operator. Non-magnetostrictive element groups (every lambda 0) get `LinearMagnetoelasticLaw` (linear = True: no
+  second-order source); a new law must keep `stress_and_field`, `tangents`, `second_order`, `energy`.
+- Law frame: planar plane strain eps = (exx, eyy, 0, 0, 0, gxy), B = (Bx, By, 0); axisymmetric (r, z, phi) -> (x, y,
+  z), eps = (err, ezz, ett, 0, 0, grz). Cubic lambda_100 / lambda_111 are crystal = model axes, planar only.
+- Sign of the magnetic face terms: the residual holds + s int N (n x H)_z dS with s = +1 planar, -1 axisymmetric
+  ((r, z, phi) is left-handed); an applied magnetic_field enters as the load -s int N (n x H_app)_z dS. Changing one
+  without the other flips every applied-field drive.
+- Held dofs: planar A without any magnetic_insulation / magnetic_potential face is anchored at one dof (B does not
+  see it) and refused with sigma_dc > 0 (the constant part of A is an E_z then); axisymmetric holds u_r = A_phi = 0 on
+  r = 0; u dofs touched by no element with youngs_modulus > 0 are held at 0 (air carries A only).
+- Harmonic K(omega) = elastic (1 + j eta + j omega beta) + coupling + magnetic + j omega sigma M_A + (-omega^2 + j
+  omega alpha) rho M_u from six BiasTangent parts on one CSR pattern (the solver restricts each to the free dofs once
+  per bias and sums data arrays per frequency); omega = 0 (the dc mixing product) uses the real static tangent.
+  Mixed units: every factorisation is row-scaled (1 / sqrt|diag|, scale_superlu).
+- Eigenfrequencies: ARPACK shift-invert on the mechanical free dofs only; each OPinv application solves the full
+  (u, A) pencil with zero A rows (exact magnetic condensation), so the A part of a mode is (omega^2 - sigma) times
+  that solve of M u. No eddy currents and no loss there (undamped modes about the bias).
+- Mixing: law.second_order is the raw bilinear third derivative; the solver applies 1/2 (sum, difference) and 1/4
+  (harmonics, dc). The difference product conjugates the LOWER tone (f1 >= f2: 1/2 R''[x1, x2*]) so the phasor is that
+  of |f1 - f2| either way (selftest magnetostrictive_rod_mixing_swap). Products are solved with every drive and held
+  value at 0: current-driven coils carry no product current, so their product voltages are open-circuit values.
+- Coil impedance V / I has no winding resistance; motional = impedance - impedance_blocked (u held at 0, a second
+  factorisation per frequency: setting blocked_impedance).
 
 ## Self-tests
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
