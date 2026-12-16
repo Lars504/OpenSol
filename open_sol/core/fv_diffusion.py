@@ -395,6 +395,9 @@ class DiffusionSystem:
         self.azimuthal_order = int(azimuthal_order)
         self.metric = None   # core.metric.WindowMetric of the window (2D), set by prepare
         self.metric_3d = None   # core.metric.WindowMetric3D of a 3D window ((x, y, z) or (r, phi, z)), set by prepare
+        # per axis None or (lower, upper) host half-cell length ratios (set_half_cell_ratios: an owner opt-in, reset by
+        # prepare); None: every half cell is L / 2 (all other owners)
+        self._half_ratios = None
         self.label = label                # () -> e.g. "heat 'heat'" (the runner names the physics after construction)
         self.unknown_name = unknown_name
         self.anchor_text = anchor_text
@@ -533,6 +536,7 @@ class DiffusionSystem:
                 self._azimuthal_factor = xp.asarray(
                     (self.azimuthal_order ** 2 / r_centres ** 2)[:, None], dtype=dtype)
             # device face-area factors and physical lengths (1D factors; the polar r_c dphi lengths one window array)
+            self._half_ratios = None   # of the previous window: the owner sets them again after prepare
             self._geometry = FaceGeometry(self.metric, dtype, xp)
         dtype = self.dtype
         window_shape = self.window_shape
@@ -624,6 +628,7 @@ class DiffusionSystem:
             widths[window] for widths, window in zip((self.dx_cells, self.dy_cells, self.dz_cells), self.window))
         self.metric_3d = window_metric_3d(self.dx_window, self.dy_window, self.dz_window, domain.coordinates)
         # device face-area factors and physical lengths (small: 1D factors, lengths at most (wx, wy, 1))
+        self._half_ratios = None   # of the previous window: the owner sets them again after prepare
         self._geometry = FaceGeometry(self.metric_3d, self.dtype, self.xp)
         # cell volume [m^3]: every source, loss and capacity term scales with it (product of the device factors)
         x_factor, y_factor, z_factor = (self.xp.asarray(factor, dtype=self.dtype)
@@ -646,6 +651,34 @@ class DiffusionSystem:
     def face_geometry(self):
         """FaceGeometry of the window (2D or 3D; the assembly's face areas and lengths in the solve dtype)."""
         return self._geometry
+
+    def set_half_cell_ratios(self, axis, lower, upper) -> None:
+        """Owner opt-in (after prepare, which resets it): along `axis` each cell's half toward its lower / upper face
+        has the resistance (ratio x L) / (2 c A) instead of L / (2 c A) (host (n,) arrays, finite and > 0; core
+        FaceGeometry half_ratios), in the interior faces, the held-free faces, the outer faces, the flux / dissipation
+        post-processing and both assembly paths. For a resistance that varies inside a cell with a known weight: the
+        psi = r A_phi form of magnetostatics (c = nu / r_c, exact half cells (L / 2)(r_c -+ L / 4) / nu). Refused with
+        a c_xy term, cut-cell walls or held edges (their formulas assume L / 2 halves). Marks the operator dirty."""
+        if getattr(self, '_geometry', None) is None:
+            raise RuntimeError(f"{self.label()}: set_half_cell_ratios needs a prepared window")
+        ndim = len(self.window_shape)
+        if not 0 <= int(axis) < ndim:
+            raise ValueError(f"{self.label()}: half-cell ratios: axis must be in [0, {ndim}), got {axis!r}")
+        axis = int(axis)
+        count = self.window_shape[axis]
+        ratios = []
+        for name, values in (('lower', lower), ('upper', upper)):
+            values = np.array(values, dtype=np.float64).reshape(-1)
+            if values.size != count or not np.all(np.isfinite(values) & (values > 0.0)):
+                raise ValueError(f"{self.label()}: {name} half-cell ratios along axis {axis} must be {count} finite "
+                                 'values > 0')
+            ratios.append(values)
+        half_ratios = list(self._half_ratios or (None,) * ndim)
+        half_ratios[axis] = tuple(ratios)
+        self._half_ratios = tuple(half_ratios)
+        metric = self.metric_3d if self.dimensions == 3 else self.metric
+        self._geometry = FaceGeometry(metric, self.dtype, self.xp, self._half_ratios)
+        self.operator_dirty = True
 
     def held_mask(self):
         """The held-cell mask the face formulas of the last assembly used (fixed_user), None while no cell was ever
@@ -858,6 +891,10 @@ class DiffusionSystem:
         if self.cross_term_dirty:
             self._kxy_active = c_xy is not None and bool(array_module_of(c_xy).any(c_xy))
             self.cross_term_dirty = False
+        if self._half_ratios is not None and (self._kxy_active or self.held_wall is not None
+                                              or self.apertures is not None or self._insulated_wall_test is not None):
+            raise NotImplementedError(f"{self.label()}: half-cell ratios (set_half_cell_ratios) cannot be combined "
+                                      'with a c_xy cross term or cut-cell walls / held edges')
         if self.dimensions == 3:
             if c_zz is None:
                 raise ValueError(f"{self.label()}: a 3D assembly needs the c_zz coefficients")
@@ -1047,7 +1084,8 @@ class DiffusionSystem:
         FaceGeometry."""
         if self._fused_geometry is None or self._fused_geometry[0] is not self._geometry:
             metric = self.metric_3d if self.dimensions == 3 else self.metric
-            self._fused_geometry = (self._geometry,) + geometry_factors(metric, self.dimensions, self.dtype, self.xp)
+            self._fused_geometry = (self._geometry,) + geometry_factors(metric, self.dimensions, self.dtype, self.xp,
+                                                                        self._half_ratios)
         return self._fused_geometry[1:]
 
     def _fused_face_parameters(self, bcs, reference):

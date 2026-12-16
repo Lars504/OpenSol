@@ -492,6 +492,11 @@ A new accepted sync joins this list.
   any BC there is void and anchors come from face conductance > 0, never from the BC kind. (r, z) totals
   (`fixed_region_outflow`, `face_inward_flux`) are whole-ring [c u m]; densities keep their units. Area factors stay
   separable 1D (`FaceGeometry`), never full-window arrays.
+- Half-cell ratios (`set_half_cell_ratios(axis, lower, upper)`, an owner opt-in after prepare; the 2D magnetostatic
+  psi form only): scale each cell's half lengths per axis (`FaceGeometry.half_length`; read link widths through
+  `link_lengths` / `outer_length`, never `length` directly). Both assembly paths apply them (the fused factors carry
+  6 ratio blocks of ones when unset, offsets 18 -> 24), so systems that do not opt in stay bit-identical. Refused
+  with c_xy, held walls, apertures and the insulated-wall test (NotImplementedError); prepare resets them.
 - Azimuthal order (`azimuthal_order=m`, axisymmetric (r, z) only): `azimuthal_diagonal` enters the operator diagonal
   BEFORE the conduction-diagonal copy, so the refreshes keep it; it is the axis rule (u_m -> 0 at r = 0, no BC) and
   anchors every c_xx > 0 cell. u = r_c (m = 1) is exact on any r widths, r_c^2 (m = 2) on uniform dr; the axis cell's

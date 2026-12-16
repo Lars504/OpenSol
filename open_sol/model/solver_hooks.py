@@ -68,6 +68,15 @@ class BucklingSolver(Protocol):
 
 
 @runtime_checkable
+class PeriodicSteadyStateSolver(Protocol):
+    """periodic_steady_state: solve_periodic_steady_state(options) -> an outcome with .labels (one text per stored
+    sample of the period) and .summary (log line), from rest (the study's param dict: period, highest_order,
+    harmonics, time_points, n_samples, newton_tolerance, newton_max_iterations); then sample k (1-based) selected."""
+    def solve_periodic_steady_state(self, options): ...
+    def select_periodic_sample(self, number): ...
+
+
+@runtime_checkable
 class FrequencyResponseSolver(Protocol):
     """frequency_response: reset once, then one driven solve per frequency [Hz]."""
     def reset_frequency_response(self): ...
@@ -267,11 +276,13 @@ class LorentzForceSolver(Protocol):
 
 @runtime_checkable
 class MagneticStressSolver(Protocol):
-    """Magnetic solvers whose `fields` hold no per-item B / H components (couplings magnetic_solid_maxwell_force_3d,
-    the magnetostriction couplings: physics/magnetic/magnetoelastic.py): magnetic_stress_fields() -> (B, H), each a
-    tuple of 3 per-element arrays (n_elements,) on the solver's backend, element means of the latest solve; real
-    instantaneous values, or complex peak phasors (exp(+j omega t)) of a time-harmonic solver (time averages taken by
-    the reader)."""
+    """Magnetic solvers whose `fields` hold no per-item B / H components, or whose H is not B / (mu0 mu_dc) (couplings
+    magnetic_solid_maxwell_force / _3d, the magnetostriction couplings: physics/magnetic/magnetoelastic.py; the hook
+    wins over `fields`): magnetic_stress_fields() -> (B, H), each a tuple of per-item arrays of the field shape
+    ((n_elements,) element means, or the full grid on a tensor mesh) on the solver's backend, of the latest solve /
+    step: 2 components (2D: in-plane x, y; axisymmetric r, z) or 3 (3D). H is the solver's constitutive H of that state
+    (saturation, hysteresis, remanence, an effective or small-signal reluctivity). Real instantaneous values, or complex
+    peak phasors (exp(+j omega t)) of a time-harmonic solver (time averages taken by the reader)."""
     def magnetic_stress_fields(self): ...
 
 

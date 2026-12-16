@@ -20,8 +20,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
                                          numpy_calls, plain_number, possible_material_names, reports_model_checks,
                                          selected_material_data, validate_points_inside)
 from ...model.expressions import ExpressionError, compile_expression, error_message
-from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
-                             resolve_values)
+from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
+                             feature_path, resolve_values)
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end, scipy_available
@@ -29,12 +29,16 @@ from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature
 from ..harmonic_direct import RECYCLED_ITEM, cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
+from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTOR_SCALARS_HELP, ja_initial_issues,
+                                 magnet_material_issues, superconductor_feature, superconductor_scalar_names)
+from .definition_periodic import is_periodic_study, periodic_issues, periodic_memory_items
 from .definition_magnetostatics import (_BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES, _curve_material_issues,
                                         external_field_mirror_issues, mirror_plane_issues, validate_whole_window)
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
 from .hysteresis import MAX_SUBSTEP_FRACTION
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY)
+from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 from .transient_harmonics import HARMONIC_FIELDS
 from .waveforms import PERIODIC_KINDS, Waveform, common_period
@@ -176,6 +180,8 @@ _MATERIAL_PROPERTIES = (
     *(replace(_named(MAGNETOSTATICS_MATERIAL_PROPERTIES, name), help=_REMANENCE_HELP) for name in REMANENCE_ARRAYS),
     replace(_named(MAGNETOSTATICS_MATERIAL_PROPERTIES, SATURATION_ARRAY), help=_SATURATION_HELP),
     replace(_BH_CURVE, help=_BH_CURVE_HELP),
+    *MAGNET_PARAMS,        # nonlinear magnets and the initial JA magnetisation (definition_magnets)
+    *JA_INITIAL_PARAMS,
 )
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES if param.name not in REMANENCE_ARRAYS)
 _PERMEABILITY_NAMES = ('mu_dc', 'mu_dc_xx', 'mu_dc_yy')
@@ -473,6 +479,10 @@ def _material_issues(vctx, physics_spec):
                                                    'model saturates itself (remove the curve)'))
         issues.extend(_curve_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
                                              _PERMEABILITY_NAMES))
+        issues.extend(magnet_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
+                                             ('mu_dc_xx', 'mu_dc_yy')))
+        issues.extend(ja_initial_issues(material, properties, vctx.parameters,
+                                        tuple(param.name for param in JA_INITIAL_PARAMS)))
         if evaluates_to(properties.get(SATURATION_ARRAY), vctx.parameters, lambda value: value > 0.0):
             axes = [properties.get(name, properties.get('mu_dc')) for name in ('mu_dc_xx', 'mu_dc_yy')]
             if axes[0] != axes[1]:
@@ -529,6 +539,8 @@ def _validate_transient(vctx, physics_spec, settings_values):
                                     f'{feature.type} feature sets a natural condition: remove it from the face (only '
                                     'model mirror planes keep their own condition)'))
     issues.extend(_material_issues(vctx, physics_spec))
+    if is_periodic_study(vctx.spec):
+        issues.extend(periodic_issues(vctx, physics_spec, enabled))
     if not scipy_available():
         issues.append(Issue('error', path, f'{MAGNETIC_TRANSIENT_TYPE_NAME} assembles on the host with scipy: pip '
                                            'install scipy'))
@@ -563,6 +575,7 @@ def _create(ctx, physics_spec, values):
                                          axisymmetric=is_axisymmetric(values), time_scheme=values['time_scheme'],
                                          hysteresis_model=values['hysteresis_model'])
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
+    apply_periodic_conditions(ctx, physics_spec, solver)   # periodic / sector ties and copy factor: before the coils
     for region in ctx.material_regions:
         raw_rows = region.properties.get(BH_CURVE_PROPERTY)
         if raw_rows is not None:
@@ -626,6 +639,11 @@ def _saturating_fraction(context, mesh) -> float:
                                                                                         context.parameters)))
 
 
+_MAGNET_LAW_VALUES = 14           # MagnetLaw per law row (point): axis 2, parameters 9, cap, row maps
+_MAGNET_EVALUATION_VALUES = 14    # evaluate per point: along, across, H_par, J, slope, w, tangent, temporaries
+_SUPERCONDUCTOR_VALUES = 6 * 8 + 3 * 3 + 8   # per element: 6 points x (weights, E, J, dJ/dE, temporaries), dofs, tangent
+
+
 def _memory_estimate(settings_values, mesh, context):
     """Host: the CSR copies of one Newton operator, the factor (complex SuperLU on the FEM heuristic; MUMPS / PARDISO
     scaled; cuDSS: harmonic_direct.cudss_ldlt_items), the rule-point and element arrays (1 point per element planar,
@@ -664,6 +682,13 @@ def _memory_estimate(settings_values, mesh, context):
         per_row = _JA_ARRAYS * 2 + (_VECTOR_JA_ARRAYS * 4 if settings_values.get('hysteresis_model') == 'vector'
                                     else 0)
         built_items += (('Jiles-Atherton state and evaluation (host float64)', per_row * FLOAT64_BYTES * elements),)
+    if context.material_sets(MAGNET_PARAMS[0].name):   # law arrays per point and the live evaluations' temporaries
+        built_items += (('nonlinear magnet law and evaluations (host float64, all points counted)',
+                         (_MAGNET_LAW_VALUES + _EVALUATIONS_ALIVE * _MAGNET_EVALUATION_VALUES) * FLOAT64_BYTES
+                         * points),)
+    if _enabled(context, 'superconductor'):   # the degree-4 rule (6 points) and the live J(E) terms per element
+        built_items += (('superconductor rule and power-law terms (host float64, all elements counted)',
+                         _SUPERCONDUCTOR_VALUES * FLOAT64_BYTES * elements),)
     if _enabled(context, 'core_loss'):
         # window sums (3), 2 x 16 projection extremes, 8 parameters, 3 densities per element (all elements counted)
         built_items += (('core-loss windows (host float64, all elements counted)', 46 * FLOAT64_BYTES * elements),)
@@ -684,6 +709,8 @@ def _memory_estimate(settings_values, mesh, context):
                              int(FLOAT64_BYTES * (_CONDENSED_DENSE_COPIES * amplitudes ** 2
                                                   + amplitudes * (inner + outer)
                                                   + min(_CONDENSED_BLOCK_VALUES, 2 * amplitudes) * dofs))),)
+    if is_periodic_study(context.spec):   # harmonic balance: one factor per kept order (periodic_fem.py)
+        built_items += periodic_memory_items(context, dofs, int(saturating * points), factor_items)
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
@@ -826,7 +853,8 @@ def _time_estimate(settings_values, mesh, context):
     features = [feature for feature in context.physics_spec.features if feature.enabled]
     hysteretic = context.material_sets('ja_ms')
     saturating = _saturating_fraction(context, mesh)
-    nonlinear = hysteretic or saturating > 0.0
+    nonlinear = (hysteretic or saturating > 0.0 or context.material_sets(MAGNET_PARAMS[0].name)
+                 or any(feature.type == 'superconductor' for feature in features))   # Newton per step
     bands = _moving_bands(context)
     dynamic = any(band.params.get('motion') == 'dynamic' for band in bands)
     turning = dynamic or any(band.params.get('speed', 0.0) != 0.0 for band in bands)
@@ -991,7 +1019,7 @@ def _scalar_outputs(settings_values, physics_spec):
                 names.extend(f'{feature.name}_{key}' for key in ('kinetic_energy', 'friction_energy', 'load_energy'))
         elif feature.enabled and feature.type == 'harmonic_analysis':
             names.extend(f'{feature.name}_{key}' for key in ('steady', 'steady_time', 'change'))
-    return tuple(names + core_loss_scalar_names(physics_spec))
+    return tuple(names + core_loss_scalar_names(physics_spec) + superconductor_scalar_names(physics_spec))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1100,7 +1128,10 @@ _SCALARS_HELP = (
     'remainder); energy_balance_error = input_energy - magnetic_energy - mechanical_work - hysteresis_energy - '
     'eddy_energy - numerical_dissipation, 0 up to the solve (Newton) residual. Energies, losses and core-loss totals '
     'count the images of the model mirror planes (x 2 per plane); planar for the thickness, axisymmetric whole rings; '
-    + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window.')
+    + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window. In a periodic_steady_state study: eddy_loss the '
+    'period mean [W], eddy_energy and input_energy per period [J], magnetic_energy the period-mean stored energy, '
+    'energy_balance_error = input_energy - eddy_energy (harmonic truncation), hysteresis_energy and '
+    'numerical_dissipation 0; coil / conductor values at the shown sample. ' + SUPERCONDUCTOR_SCALARS_HELP + '.')
 _BAND_DESCRIPTION = (
     'Rotating machine air gap (no selection; planar only, never beside a model mirror plane): the window elements '
     'whose centroids lie between inner_radius and outer_radius about the centre form an air annulus (mu_dc 1, no '
@@ -1341,6 +1372,8 @@ _FEATURES = (
     external_circuit_feature(('coil',), _GRIDS),
     core_loss_feature(_GRIDS, True, 'W', 'mean over the latest closed window of each region, in W for the model '
                                          'thickness (axisymmetric the whole ring), with the mirror images'),
+    superconductor_feature(_GRIDS),
+    periodic_feature_type(three_d=False),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_TRANSIENT_FIELD_INFOS.values())
@@ -1364,7 +1397,7 @@ MAGNETIC_FIELDS_TRANSIENT = PhysicsType(
     # A_z (nodal) and the harmonic maps (window results, recomputed by fem_field) are output fields only
     state_fields=tuple(info for info in _FIELD_INFOS if info.name != 'A_z' and info.name not in HARMONIC_FIELDS),
     output_fields=_FIELD_INFOS,
-    supported_studies=(TIME_DEPENDENT_STUDY,),
+    supported_studies=(TIME_DEPENDENT_STUDY, PERIODIC_STEADY_STATE_STUDY),
     default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 0.04}},
     uses_dispersion=False,
     create=_create,
@@ -1378,14 +1411,18 @@ MAGNETIC_FIELDS_TRANSIENT = PhysicsType(
     backends=('gpu', 'cpu'),   # host-assembled system; the float32 element state on the Domain's xp
     grids=_GRIDS,
     mesh_method=_mesh_method,
+    mesh_periodic_axes=periodic_mesh_axes,
 )
 
 
 def _selftest_cases():
     """The magnetic_fields_transient SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_transient import TRANSIENT_SELFTEST_CASES
+    from .selftests_magnet_materials import TRANSIENT_MAGNET_CASES
     from .selftests_transient_motion import TRANSIENT_MOTION_SELFTEST_CASES
-    return TRANSIENT_SELFTEST_CASES + TRANSIENT_MOTION_SELFTEST_CASES
+    from .selftests_periodic import PERIODIC_SELFTEST_CASES
+    return (TRANSIENT_SELFTEST_CASES + TRANSIENT_MOTION_SELFTEST_CASES + PERIODIC_SELFTEST_CASES
+            + TRANSIENT_MAGNET_CASES)
 
 
 def register(registry):

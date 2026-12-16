@@ -144,7 +144,7 @@ def coefficient_gradients(system, bcs, adjoint, unknown):
         if bc.kind == 'dirichlet':
             factor = 1.0 / safe
         else:   # robin
-            normal_width = geometry.length[axis][_cut(axis, cells[axis])].astype(np.float64)
+            normal_width = geometry.outer_length(face).astype(np.float64)
             resistance = bc.h * normal_width
             factor = resistance / (safe * (bc.conductance_factor * 2.0 * safe + resistance))
         gradients[axis][cells] += xp.where(c_boundary > 0, flow * factor, 0.0)

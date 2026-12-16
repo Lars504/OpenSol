@@ -1,0 +1,558 @@
+"""Self-tests of the thin-region features (thin_layers.py): magnetic_fields_ac on triangles (a thin conducting sheet
+against its closed-form 1D two-port and a resolved slab, the shielding of a thin cylindrical shell against the thin-
+shell formula and the exact Bessel shell over d / delta, the Leontovich impedance boundary against the closed form,
+|H_t|^2 / (2 sigma delta) and a resolved conductor), magnetostatics on triangles (thin_gap against a meshed gap in a
+linear C-core), magnetic_fields_ac_3d (impedance and one-sided sheet on an outer face against the 1D phasor solution)
+and magnetostatics_3d (thin magnetic spherical shell on gmsh tetrahedra, heavy). cpu backend. Registered by
+definition_ac, definition_magnetostatics, definition_ac3d and definition3d."""
+import cmath
+import math
+
+import numpy as np
+
+from ...core.constants import MU0, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, SelfTestCase
+from ...model.selftest_helpers import last_value, scaled_worst_result
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
+from .selftests import (_LENGTH, _MAGNETIC, _Y_MIRROR_FACTOR, MAGNETOSTATICS_TYPE_NAME, _band_rectangle,
+                        _derived_value, _mirror_y, _scalar_value)
+from .selftests_ac import _COPPER, _DRIVE_POTENTIAL, _SKIN_FREQUENCY, MAGNETIC_AC_TYPE_NAME, _skin_depth
+from .selftests_ac_fem3d import _ac_spec
+from .selftests_fem3d import _fem_spec
+
+_NU0 = 1.0 / MU0
+_EXACT_TOLERANCE = 1e-5     # thin features in air: P2 holds the linear A exactly (float32 probes, host float64 rest)
+_RESOLVED_TOLERANCE = 2e-3  # meshed conductors: P2 on 10 (sheet) / 20 (impedance) elements per skin depth
+_DRIVE_STRIP = 1e-5         # m, held A = _DRIVE_POTENTIAL strip at x_lo
+_HEIGHT = 2e-5              # m, y extent of the 1D layouts (symmetry y faces: two to four element rows repeat one)
+_FIELD_ELEMENT = 1e-5       # m: runs without a meshed conductor (A linear in the air, exact in P2 on any cells)
+
+
+def _ac_model(title, features, materials, geometry, frequency, derived_values, element, axisymmetric=False):
+    """Stationary P2 magnetic_fields_ac-only model on the 1 x 0.1 mm window, uniform triangles, cpu backend."""
+    settings = {'frequency': frequency, 'discretization': 'quadratic'}
+    if axisymmetric:
+        settings['geometry'] = 'axisymmetric'
+    return ModelSpec(
+        title=title, domain=DomainSpec(size_x=_LENGTH, size_y=_HEIGHT), geometry=list(geometry),
+        materials=list(materials),
+        physics=[PhysicsSpec(_MAGNETIC, MAGNETIC_AC_TYPE_NAME, settings=settings, features=list(features))],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=element)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=list(derived_values))
+
+
+def _band(name, x0, x1):
+    return _band_rectangle(name, x0, x1, _HEIGHT)
+
+
+def _points(positions):
+    """(point objects, probe features) at mid height of the 1D layout."""
+    points = [GeometrySpec(f'p{index}', 'point', {'x': x, 'y': 0.5 * _HEIGHT}) for index, x in enumerate(positions)]
+    return points, [FeatureSpec(f'probe{index}', 'probe', [point.name]) for index, point in enumerate(points)]
+
+
+def _probe_values(results, count):
+    return np.array([last_value(results, _MAGNETIC, f'probe{index}') for index in range(count)])
+
+
+def _max_relative(measured, expected):
+    return float(np.max(np.abs(np.asarray(measured) - np.asarray(expected))) / np.max(np.abs(expected)))
+
+
+def _relative(measured, expected):
+    return abs(measured / expected - 1.0)
+
+
+def _admittances(omega, sigma, mu_r, thickness):
+    """(nu gamma coth(gamma d), nu gamma csch(gamma d)) of a sheet [1/H] (cmath; the reference, independent of
+    thin_layers.layer_admittances)."""
+    gamma = cmath.sqrt(1j * omega * MU0 * mu_r * sigma)
+    reluctivity = 1.0 / (MU0 * mu_r)
+    return (reluctivity * gamma * cmath.cosh(gamma * thickness) / cmath.sinh(gamma * thickness),
+            reluctivity * gamma / cmath.sinh(gamma * thickness))
+
+
+def _air_and_port(self_term, mutual, left_span, right_span):
+    """Planar 1D closed form between A0 at the drive strip and A = 0 at right_span beyond the sheet, a two-port
+    [[Y, -Z], [-Z, Y]] (mutual Z = 0: a one-port Robin Y) in between: (c1, c2, a1, a2) with A = A0 + c1 (x - h) on
+    the left, A = c2 (x_end - x) on the right; nu0 c1 + Y a1 - Z a2 = 0, nu0 c2 + Y a2 - Z a1 = 0."""
+    if right_span is None:   # one-port: a2 = 0, no right region
+        a1 = _DRIVE_POTENTIAL / (1.0 + self_term * left_span / _NU0)
+        return (a1 - _DRIVE_POTENTIAL) / left_span, 0.0, a1, 0.0
+    matrix = np.array([[_NU0 + self_term * left_span, -mutual * right_span],
+                       [-mutual * left_span, _NU0 + self_term * right_span]], dtype=np.complex128)
+    c1, c2 = np.linalg.solve(matrix, np.array([-self_term * _DRIVE_POTENTIAL, mutual * _DRIVE_POTENTIAL]))
+    return complex(c1), complex(c2), _DRIVE_POTENTIAL + c1 * left_span, c2 * right_span
+
+
+def _port_power(self_term, mutual, a1, a2):
+    """conj(a) . K a of the two-port (per area)."""
+    return (np.conj(a1) * (self_term * a1 - mutual * a2) + np.conj(a2) * (self_term * a2 - mutual * a1))
+
+
+# ---- magnet_ac_fem_thin_sheet: a sheet against its two-port and the meshed slab ----
+_SHEET_ELEMENT = 5e-6       # m: 10 elements across the meshed sheet
+_SHEET_X = 0.4e-3           # m, left face of the sheet
+_SHEET_THICKNESS = 5e-5     # m
+_SHEET_MU = 4.0             # delta = 49.8 um at _SKIN_FREQUENCY: d / delta ~ 1
+_SHEET_PROBES = (0.2e-3, 0.7e-3)
+
+
+def _sheet_specs():
+    """'thin': thin_layer on the outline of [x_s, L] (its x_s edge), A = 0 held on [L - d, L] (the right air as long as
+    the meshed run's); 'meshed': the copper slab [x_s, x_s + d]. Both: A0 held on the drive strip, symmetry y."""
+    points, probes = _points(_SHEET_PROBES)
+    drive = FeatureSpec('drive', 'fixed_potential', ['drive_strip'], {'potential': _DRIVE_POTENTIAL})
+    values = [_scalar_value('P', f'{_MAGNETIC}_eddy_loss'), _scalar_value('W', f'{_MAGNETIC}_energy')]
+    thin = _ac_model(
+        'Self-test: thin conducting sheet (magnetic_fields_ac thin_layer)',
+        [drive, FeatureSpec('ground', 'fixed_potential', ['ground_strip'], {'potential': 0.0}),
+         FeatureSpec('sheet', 'thin_layer', ['right'], {'thickness': _SHEET_THICKNESS, 'conductivity': _COPPER,
+                                                       'relative_permeability': _SHEET_MU}),
+         _mirror_y(), *probes],
+        [], [_band('drive_strip', 0.0, _DRIVE_STRIP), _band('right', _SHEET_X, _LENGTH),
+             _band('ground_strip', _LENGTH - _SHEET_THICKNESS, _LENGTH), *points],
+        _SKIN_FREQUENCY, [*values, _scalar_value('P_sheet', f'{_MAGNETIC}_sheet_loss')], _FIELD_ELEMENT)
+    meshed = _ac_model(
+        'Self-test: resolved conducting slab (magnetic_fields_ac)', [drive, _mirror_y(), *probes],
+        [MaterialSpec('sheet_metal', properties={'sigma_dc': _COPPER, 'mu_dc': _SHEET_MU}, selection=['slab'])],
+        [_band('drive_strip', 0.0, _DRIVE_STRIP),
+         _band('slab', _SHEET_X, _SHEET_X + _SHEET_THICKNESS), *points],
+        _SKIN_FREQUENCY, values, _SHEET_ELEMENT)
+    return {'thin': thin, 'meshed': meshed}
+
+
+def _sheet_solution():
+    """Closed form shared by both runs (the right air spans L - d - x_s in each): (probe |A| thin, probe |A| meshed,
+    sheet loss, total energy), loss and energy x _HEIGHT x 4 (y mirror images)."""
+    omega = 2.0 * math.pi * _SKIN_FREQUENCY
+    self_term, mutual = _admittances(omega, _COPPER, _SHEET_MU, _SHEET_THICKNESS)
+    left, right = _SHEET_X - _DRIVE_STRIP, _LENGTH - _SHEET_THICKNESS - _SHEET_X
+    c1, c2, a1, a2 = _air_and_port(self_term, mutual, left, right)
+    port = _port_power(self_term, mutual, a1, a2)
+    scale = _HEIGHT * _Y_MIRROR_FACTOR
+    loss = scale * 0.5 * omega * port.imag
+    energy = scale * (0.25 * port.real + 0.25 * _NU0 * (abs(c1) ** 2 * left + abs(c2) ** 2 * right))
+    x_left, x_right = _SHEET_PROBES
+    left_value = abs(_DRIVE_POTENTIAL + c1 * (x_left - _DRIVE_STRIP))
+    thin = np.array([left_value, abs(c2 * (_LENGTH - _SHEET_THICKNESS - x_right))])
+    meshed = np.array([left_value, abs(c2 * (_LENGTH - x_right))])
+    return thin, meshed, loss, energy
+
+
+def _check_sheet(results_by_name):
+    thin_expected, meshed_expected, loss, energy = _sheet_solution()
+    thin, meshed = results_by_name['thin'], results_by_name['meshed']
+    measured = {'thin_probes': _probe_values(thin, 2), 'meshed_probes': _probe_values(meshed, 2),
+                'thin_loss': _derived_value(thin, 'P_sheet'), 'meshed_loss': _derived_value(meshed, 'P'),
+                'thin_energy': _derived_value(thin, 'W'), 'meshed_energy': _derived_value(meshed, 'W'),
+                'thin_eddy_loss': _derived_value(thin, 'P')}
+    errors = {'thin_probes': _max_relative(measured['thin_probes'], thin_expected),
+              'thin_loss': _relative(measured['thin_loss'], loss),
+              'thin_energy': _relative(measured['thin_energy'], energy),
+              'thin_eddy_loss': abs(measured['thin_eddy_loss']) / loss,   # no volume conductor in the thin run
+              'meshed_probes': _max_relative(measured['meshed_probes'], meshed_expected),
+              'meshed_loss': _relative(measured['meshed_loss'], loss),
+              'meshed_energy': _relative(measured['meshed_energy'], energy),
+              'thin_vs_meshed_loss': _relative(measured['thin_loss'], measured['meshed_loss'])}
+    tolerances = {name: _EXACT_TOLERANCE if name.startswith('thin_') and name != 'thin_vs_meshed_loss'
+                  else _RESOLVED_TOLERANCE for name in errors}
+    return scaled_worst_result(errors, tolerances, measured={key: np.asarray(value).tolist()
+                                                             for key, value in measured.items()},
+                               expected={'thin_probes': thin_expected.tolist(),
+                                         'meshed_probes': meshed_expected.tolist(), 'loss': loss, 'energy': energy})
+
+
+# ---- magnet_ac_fem_thin_shell: axisymmetric shielding of a thin cylindrical shell ----
+_SHELL_ELEMENT = 1e-5        # m (no skin depth is meshed)
+_SHELL_RADIUS = 0.5e-3       # m, the core [0, R] whose outline carries the sheet
+_SHELL_THICKNESS = 1e-5      # m: d / R = 0.02
+_SHELL_RATIOS = (0.5, 1.0, 2.0, 4.0)   # d / delta
+_SHELL_RING = (0.8e-3, 0.81e-3)        # m, held psi annulus outside the shell
+_SHELL_PSI = 2e-10           # T m^2
+_SHELL_POINTS = {'inside': 0.25e-3, 'outside': 0.65e-3}
+_SHELL_FORMULA_TOLERANCE = 1e-3   # thin FEM vs the thin-shell formula: the outer A = B r / 2 + C / r in P2
+_SHELL_EXACT_TOLERANCE = 0.04     # thin model vs the exact shell [R, R + d]: curvature O(d / R) = 2 %
+
+
+def _shell_frequency(ratio):
+    depth = _SHELL_THICKNESS / ratio
+    return 1.0 / (math.pi * MU0 * _COPPER * depth ** 2)
+
+
+def _shell_specs():
+    """One axisymmetric run per d / delta: thin_layer on the core outline (r = R), psi held on the outer ring, air
+    elsewhere, insulation x_hi, symmetry y; B_abs at a point inside and one between shell and ring."""
+    def spec(ratio):
+        points = [GeometrySpec(name, 'point', {'x': x, 'y': 0.5 * _HEIGHT}) for name, x in _SHELL_POINTS.items()]
+        return _ac_model(
+            f'Self-test: thin cylindrical shell, d / delta = {ratio:g} (axisymmetric thin_layer)',
+            [FeatureSpec('drive', 'fixed_potential', ['ring'], {'potential': _SHELL_PSI}),
+             FeatureSpec('shell', 'thin_layer', ['core'], {'thickness': _SHELL_THICKNESS, 'conductivity': _COPPER,
+                                                          'relative_permeability': 1.0}),
+             _mirror_y()],
+            [], [_band('core', 0.0, _SHELL_RADIUS), _band('ring', *_SHELL_RING), *points],
+            _shell_frequency(ratio),
+            [DerivedValueSpec(f'B_{name}', 'B_abs', [], 'at', point=name) for name in _SHELL_POINTS],
+            _SHELL_ELEMENT, axisymmetric=True)
+    return {f'ratio_{ratio:g}': spec(ratio) for ratio in _SHELL_RATIOS}
+
+
+def _shell_thin_ratio(ratio):
+    """|B_out / B_in| of the thin-sheet model: cosh(gamma d) + (gamma R / 2) sinh(gamma d) (mu_r = 1)."""
+    gamma = (1.0 + 1.0j) * ratio / _SHELL_THICKNESS
+    x = gamma * _SHELL_THICKNESS
+    return abs(cmath.cosh(x) + 0.5 * gamma * _SHELL_RADIUS * cmath.sinh(x))
+
+
+def _shell_exact_ratio(ratio):
+    """|B_out / B_in| of the exact shell [R1, R2 = R1 + d]: H = a I0(gamma r) + b K0(gamma r) with H(R1) = 1, H'(R1) =
+    gamma^2 R1 / 2 (the core flux's E); by the Wronskian I0 K1 + I1 K0 = 1 / z: H(R2) = R1 [(gamma K1(z1) + g K0(z1))
+    I0(z2) + (gamma I1(z1) - g I0(z1)) K0(z2)], g = gamma^2 R1 / 2, from scaled Bessel functions."""
+    from scipy.special import ive, kve
+    gamma = (1.0 + 1.0j) * ratio / _SHELL_THICKNESS
+    inner, outer = _SHELL_RADIUS, _SHELL_RADIUS + _SHELL_THICKNESS
+    z1, z2 = gamma * inner, gamma * outer
+    g = 0.5 * gamma ** 2 * inner
+    grow = cmath.exp(z2.real - z1)    # K(z1) I(z2) = kve ive exp(Re z2 - z1)
+    decay = cmath.exp(z1.real - z2)   # I(z1) K(z2) = ive kve exp(Re z1 - z2)
+    value = inner * ((gamma * kve(1, z1) + g * kve(0, z1)) * ive(0, z2) * grow
+                     + (gamma * ive(1, z1) - g * ive(0, z1)) * kve(0, z2) * decay)
+    return abs(complex(value))
+
+
+def _check_shell(results_by_name):
+    errors, details = {}, {}
+    for ratio in _SHELL_RATIOS:
+        results = results_by_name[f'ratio_{ratio:g}']
+        measured = _derived_value(results, 'B_outside') / _derived_value(results, 'B_inside')
+        thin, exact = _shell_thin_ratio(ratio), _shell_exact_ratio(ratio)
+        errors[f'formula_{ratio:g}'] = _relative(measured, thin)
+        errors[f'exact_{ratio:g}'] = _relative(measured, exact)
+        details[f'{ratio:g}'] = {'measured': measured, 'thin_formula': thin, 'exact_shell': exact}
+    tolerances = {name: _SHELL_FORMULA_TOLERANCE if name.startswith('formula') else _SHELL_EXACT_TOLERANCE
+                  for name in errors}
+    return scaled_worst_result(errors, tolerances, shielding_ratios=details)
+
+
+# ---- magnet_ac_fem_impedance_boundary: Leontovich against the closed form and a resolved conductor ----
+_IMPEDANCE_ELEMENT = 5e-6    # m: 20 elements per skin depth in the resolved conductor
+_CONDUCTOR_X = 0.5e-3        # m: the conductor [x_c, L], 5 skin depths thick (coth - 1 ~ 1e-4)
+_IMPEDANCE_PROBE = 0.25e-3   # m
+
+
+def _impedance_specs():
+    """'impedance': impedance_boundary on the conductor object (left out of the solve); 'resolved': copper there.
+    Both: A0 held on the drive strip, insulation x_hi, symmetry y; probe and B_abs at x = 0.25 mm."""
+    point = GeometrySpec('p0', 'point', {'x': _IMPEDANCE_PROBE, 'y': 0.5 * _HEIGHT})
+    common = [FeatureSpec('drive', 'fixed_potential', ['drive_strip'], {'potential': _DRIVE_POTENTIAL}), _mirror_y(),
+              FeatureSpec('probe0', 'probe', ['p0'])]
+    geometry = [_band('drive_strip', 0.0, _DRIVE_STRIP), _band('conductor', _CONDUCTOR_X, _LENGTH),
+                point]
+    values = [_scalar_value('P', f'{_MAGNETIC}_eddy_loss'), _scalar_value('W', f'{_MAGNETIC}_energy'),
+              DerivedValueSpec('B_air', 'B_abs', [], 'at', point='p0')]
+    impedance = _ac_model(
+        'Self-test: impedance boundary (magnetic_fields_ac)',
+        [*common, FeatureSpec('wall', 'impedance_boundary', ['conductor'],
+                              {'conductivity': _COPPER, 'relative_permeability': 1.0})],
+        [], geometry, _SKIN_FREQUENCY, [*values, _scalar_value('P_wall', f'{_MAGNETIC}_wall_loss')], _FIELD_ELEMENT)
+    resolved = _ac_model(
+        'Self-test: resolved conductor (magnetic_fields_ac)', common,
+        [MaterialSpec('copper', properties={'sigma_dc': _COPPER}, selection=['conductor'])], geometry,
+        _SKIN_FREQUENCY, values, _IMPEDANCE_ELEMENT)
+    return {'impedance': impedance, 'resolved': resolved}
+
+
+def _impedance_solution(admittance):
+    """(probe |A|, loss, energy) of the drive strip, the air and a one-port Robin `admittance` at x_c (x _HEIGHT x
+    4)."""
+    omega = 2.0 * math.pi * _SKIN_FREQUENCY
+    span = _CONDUCTOR_X - _DRIVE_STRIP
+    c1, _, a1, _ = _air_and_port(admittance, 0.0, span, None)
+    scale = _HEIGHT * _Y_MIRROR_FACTOR
+    port = np.conj(a1) * admittance * a1
+    return (abs(_DRIVE_POTENTIAL + c1 * (_IMPEDANCE_PROBE - _DRIVE_STRIP)), scale * 0.5 * omega * port.imag,
+            scale * (0.25 * port.real + 0.25 * _NU0 * abs(c1) ** 2 * span))
+
+
+def _check_impedance(results_by_name):
+    """Impedance run: probe, wall loss and energy against the Robin nu0 gamma closed form (exact in air), the wall
+    loss against int |H_t|^2 / (2 sigma delta) of the measured B in the air; resolved run: probe, eddy_loss, energy
+    against the coth(gamma T) closed form; the wall loss against the resolved eddy_loss."""
+    depth = _skin_depth(_SKIN_FREQUENCY)
+    gamma = (1.0 + 1.0j) / depth
+    thickness = _LENGTH - _CONDUCTOR_X
+    expected_impedance = _impedance_solution(_NU0 * gamma)
+    expected_resolved = _impedance_solution(_NU0 * gamma / cmath.tanh(gamma * thickness))
+    impedance, resolved = results_by_name['impedance'], results_by_name['resolved']
+    wall_loss = _derived_value(impedance, 'P_wall')
+    surface_field = _derived_value(impedance, 'B_air') / MU0   # H_t: uniform in the air
+    leontovich = _HEIGHT * _Y_MIRROR_FACTOR * surface_field ** 2 / (2.0 * _COPPER * depth)
+    eddy = _derived_value(resolved, 'P')
+    errors = {'impedance_probe': _relative(last_value(impedance, _MAGNETIC, 'probe0'), expected_impedance[0]),
+              'impedance_loss': _relative(wall_loss, expected_impedance[1]),
+              'impedance_energy': _relative(_derived_value(impedance, 'W'), expected_impedance[2]),
+              'impedance_H_t_loss': _relative(wall_loss, leontovich),
+              'resolved_probe': _relative(last_value(resolved, _MAGNETIC, 'probe0'), expected_resolved[0]),
+              'resolved_loss': _relative(eddy, expected_resolved[1]),
+              'resolved_energy': _relative(_derived_value(resolved, 'W'), expected_resolved[2]),
+              'impedance_vs_resolved_loss': _relative(wall_loss, eddy)}
+    tolerances = {name: _EXACT_TOLERANCE if name.startswith('impedance_') and 'resolved' not in name
+                  else _RESOLVED_TOLERANCE for name in errors}
+    return scaled_worst_result(errors, tolerances, wall_loss=wall_loss, eddy_loss=eddy, leontovich_loss=leontovich,
+                               expected_impedance=list(expected_impedance), expected_resolved=list(expected_resolved))
+
+
+# ---- magnet_fem_thin_gap: thin_gap against a meshed gap in a linear C-core ----
+_GAP = 1e-4                  # m (limb width w = 10 mm)
+_GAP_ELEMENT = (3e-3, 2.5e-5)   # m: element size, in the refinement zone around the gap
+_GAP_TOLERANCE = 0.05        # fringing at the meshed gap ends ~ (2 g / (pi w)) (1 + ln(pi w / (2 g))) ~ 4 % of R_gap
+
+
+def _c_core_spec(kind):
+    """The iron_c_core geometry (selftests_fem) with linear iron (mu_dc 4000), 200 turns at 1 A; 'meshed': an air gap
+    of height _GAP across the right limb at y = 60 mm; 'thin': the limb closed, thin_gap on the line across it."""
+    mm = 1e-3
+
+    def rectangle(name, x0, y0, x1, y1):
+        return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})
+
+    geometry = [rectangle('outer', 40 * mm, 30 * mm, 120 * mm, 90 * mm),
+                rectangle('window', 50 * mm, 40 * mm, 110 * mm, 80 * mm),
+                rectangle('gap_zone', 108 * mm, 59 * mm, 122 * mm, 61 * mm),
+                rectangle('coil_in', 51 * mm, 45 * mm, 57 * mm, 75 * mm),
+                rectangle('coil_out', 33 * mm, 45 * mm, 39 * mm, 75 * mm)]
+    features = [FeatureSpec('coil_go', 'coil', ['coil_in'], {'current': 1.0, 'turns': 200}),
+                FeatureSpec('coil_return', 'coil', ['coil_out'], {'current': -1.0, 'turns': 200})]
+    if kind == 'meshed':
+        geometry += [rectangle('gap', 110 * mm, 60 * mm - 0.5 * _GAP, 120 * mm, 60 * mm + 0.5 * _GAP),
+                     GeometrySpec('core', 'difference', {'base': 'outer', 'subtract': ['window', 'gap']})]
+    else:
+        geometry += [GeometrySpec('gap_line', 'line', {'x0': 110 * mm, 'y0': 60 * mm, 'x1': 120 * mm, 'y1': 60 * mm}),
+                     GeometrySpec('core', 'difference', {'base': 'outer', 'subtract': ['window']})]
+        features.append(FeatureSpec('gap', 'thin_gap', ['gap_line'], {'thickness': _GAP,
+                                                                    'relative_permeability': 1.0}))
+    return ModelSpec(
+        title=f'Self-test: C-core with a {kind} {_GAP * 1e3:g} mm gap (magnetostatics)',
+        domain=DomainSpec(size_x=160 * mm, size_y=120 * mm), geometry=geometry,
+        materials=[MaterialSpec('iron', properties={'mu_dc': 4000.0}, selection=['core'])],
+        physics=[PhysicsSpec(_MAGNETIC, MAGNETOSTATICS_TYPE_NAME, settings={'discretization': 'quadratic'},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=_GAP_ELEMENT[0],
+                         refinements=[RefinementSpec('gap_zone', _GAP_ELEMENT[1])])],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=[_scalar_value('W', f'{_MAGNETIC}_energy'),
+                        _scalar_value('L', f'{_MAGNETIC}_coil_go_inductance')])
+
+
+def _gap_specs():
+    return {kind: _c_core_spec(kind) for kind in ('thin', 'meshed')}
+
+
+def _check_gap(results_by_name):
+    """Energy and coil_go inductance of the thin gap against the meshed gap; also the ideal magnetic-circuit value
+    (gap only, no fringing or core) for orientation."""
+    thin, meshed = results_by_name['thin'], results_by_name['meshed']
+    values = {kind: {name: _derived_value(results, name) for name in ('W', 'L')}
+              for kind, results in (('thin', thin), ('meshed', meshed))}
+    errors = {f'{name}_thin_vs_meshed': _relative(values['thin'][name], values['meshed'][name]) for name in ('W', 'L')}
+    ideal_gap_energy = MU0 * (200 * 1.0) ** 2 * 10e-3 / (2.0 * _GAP)   # (N I)^2 / (2 R_gap) per m, R = g / (mu0 w)
+    return scaled_worst_result(errors, dict.fromkeys(errors, _GAP_TOLERANCE), values=values,
+                               ideal_gap_energy=ideal_gap_energy)
+
+
+# ---- magnetic_ac_3d_surface_terms: impedance and one-sided sheet on an outer face (1D, exact in degree 2) ----
+_FACE_CELL = 2.5e-4          # m, Kuhn cubes
+_FACE_SIZE = (5e-4, 5e-4, 2e-3)   # m: 2 x 2 x 8 cubes of air
+_FACE_FREQUENCY = 1e3        # Hz: delta 2.09 mm
+_FACE_FIELD = 1e3            # A/m, applied H_x on z_hi
+_FACE_HALF_SLAB = 2e-3       # m: the sheet = half of the 4 mm slab of magnetic_ac_3d_slab_skin_effect
+_FACE_TOLERANCE = 1e-4       # A linear in z (exact) up to the gauge term (~1e-6)
+
+
+def _face_specs():
+    """'impedance' / 'layer': air box, PMC x faces, insulation y faces, H_x applied on z_hi, on z_lo an impedance
+    boundary (copper) / a copper thin_layer of d = 2 mm with insulation behind (the midplane of a 4 mm slab)."""
+    def spec(kind, feature):
+        return _ac_spec(
+            f'3D surface term on an outer face: {kind}', _FACE_SIZE,
+            [FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
+             FeatureSpec('walls', 'magnetic_insulation', ['y_lo', 'y_hi']),
+             FeatureSpec('applied', 'magnetic_field', ['z_hi'], {'H_x': _FACE_FIELD, 'H_y': 0.0, 'H_z': 0.0}),
+             feature],
+            _FACE_CELL, settings={'frequency': _FACE_FREQUENCY, 'discretization': 'quadratic'})
+
+    runs = {'impedance': spec('impedance', FeatureSpec('wall', 'impedance_boundary', ['z_lo'],
+                                                       {'conductivity': _COPPER, 'relative_permeability': 1.0})),
+            'layer': spec('layer', FeatureSpec('wall', 'thin_layer', ['z_lo'],
+                                               {'thickness': _FACE_HALF_SLAB, 'conductivity': _COPPER,
+                                                'relative_permeability': 1.0, 'backing': 'insulation'}))}
+    for run in runs.values():
+        run.derived_values = [DerivedValueSpec(name, f'{_MAGNETIC}_{scalar}', [], GLOBAL_DERIVED_OPERATION)
+                              for name, scalar in (('P_wall', 'wall_loss'), ('W', 'energy'), ('P', 'eddy_loss'))]
+    return runs
+
+
+def _face_expected(kind):
+    """(loss [W], energy [J]): loss per area H0^2 / (2 sigma delta) (impedance) or H0^2 Re(k tanh(k d)) / (2 sigma)
+    (one face of the slab); energy mu0 H0^2 / 4 x volume of air + Re(Y) H0^2 / (4 |Y|^2) x area (|A| = H0 / |Y|)."""
+    omega = 2.0 * math.pi * _FACE_FREQUENCY
+    depth = math.sqrt(2.0 / (omega * MU0 * _COPPER))
+    k = (1.0 + 1.0j) / depth
+    area = _FACE_SIZE[0] * _FACE_SIZE[1]
+    if kind == 'impedance':
+        admittance = _NU0 * k
+        loss = _FACE_FIELD ** 2 / (2.0 * _COPPER * depth)
+    else:
+        admittance = _NU0 * k / cmath.tanh(k * _FACE_HALF_SLAB)
+        loss = _FACE_FIELD ** 2 * (k * cmath.tanh(k * _FACE_HALF_SLAB)).real / (2.0 * _COPPER)
+    energy = (0.25 * MU0 * _FACE_FIELD ** 2 * area * _FACE_SIZE[2]
+              + area * admittance.real * _FACE_FIELD ** 2 / (4.0 * abs(admittance) ** 2))
+    return loss * area, energy
+
+
+def _check_face(results_by_name):
+    errors, details = {}, {}
+    for kind, results in results_by_name.items():
+        loss, energy = _face_expected(kind)
+        measured = {name: _derived_value(results, name) for name in ('P_wall', 'W', 'P')}
+        errors[f'{kind}_loss'] = _relative(measured['P_wall'], loss)
+        errors[f'{kind}_energy'] = _relative(measured['W'], energy)
+        errors[f'{kind}_eddy_loss'] = abs(measured['P']) / loss   # air only
+        details[kind] = {'measured': measured, 'loss_expected': loss, 'energy_expected': energy}
+    return scaled_worst_result(errors, dict.fromkeys(errors, _FACE_TOLERANCE), runs=details)
+
+
+# ---- magnet3d_fem_thin_shell (heavy, gmsh): thin magnetic spherical shell in a uniform field ----
+_SPHERE_RADIUS = 1e-4        # m
+_SPHERE_BOX = 12.0 * _SPHERE_RADIUS
+_SPHERE_SIZES = (2.0 * _SPHERE_RADIUS, _SPHERE_RADIUS / 3.0)   # m: maximum element size, on the sphere
+_SHEET_3D_MU = 1000.0
+_SHEET_3D_THICKNESS = 1e-6   # m: d / R = 0.01, 2 mu_r d / (3 R) = 6.7
+_SPHERE_FIELD = 1e-3         # T, applied B_z
+_SPHERE_TOLERANCE = 0.03     # faceted sphere, far boundary ~(1/6)^3, P2
+
+
+def _sphere_shell_runs():
+    """The quadratic shell run on gmsh tetrahedra (thin_layer on the sphere's interface faces, air everywhere); {}
+    without gmsh (the check then passes as skipped)."""
+    from ...fem.gmsh_io import find_gmsh
+    if find_gmsh() is None:
+        return {}
+    centre = 0.5 * _SPHERE_BOX
+    mesh = MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_SPHERE_SIZES[0], max_ratio=1.3,
+                    mesher='gmsh', refinements=[RefinementSpec('sphere', _SPHERE_SIZES[1])])
+    return {'quadratic': _fem_spec(
+        '3D thin magnetic spherical shell in a uniform field on gmsh tetrahedra', (_SPHERE_BOX,) * 3,
+        [FeatureSpec('applied', 'external_field', ['all'], {'B_x': 0.0, 'B_y': 0.0, 'B_z': _SPHERE_FIELD}),
+         FeatureSpec('foil', 'thin_layer', ['sphere'], {'thickness': _SHEET_3D_THICKNESS,
+                                                        'relative_permeability': _SHEET_3D_MU}),
+         FeatureSpec('probe_centre', 'probe', ['centre_point'], {'component': 'B_abs'})],
+        materials=[MaterialSpec('air', properties={'mu_dc': 1.0}, selection=['all'])],
+        geometry=[GeometrySpec('sphere', 'sphere', {'cx': centre, 'cy': centre, 'cz': centre, 'r': _SPHERE_RADIUS}),
+                  GeometrySpec('centre_point', 'point', {'x': centre, 'y': centre, 'z': centre})],
+        mesh=mesh)}
+
+
+def _check_sphere_shell(results_by_name):
+    """B_abs at the centre against B0 / (1 + 2 mu_r d / (3 R)) (thin sheet); the thick-shell value
+    9 mu_r B0 / ((2 mu_r + 1)(mu_r + 2) - 2 (a / b)^3 (mu_r - 1)^2) for information."""
+    if not results_by_name:
+        return {'measured': 0.0, 'expected': 0.0, 'error': 0.0, 'tolerance': _SPHERE_TOLERANCE,
+                'details': {'skipped': 'gmsh not found (set OPEN_SOL_GMSH or put gmsh on PATH)'}}
+    mu = _SHEET_3D_MU
+    expected = _SPHERE_FIELD / (1.0 + 2.0 * mu * _SHEET_3D_THICKNESS / (3.0 * _SPHERE_RADIUS))
+    cube = (_SPHERE_RADIUS / (_SPHERE_RADIUS + _SHEET_3D_THICKNESS)) ** 3
+    thick = 9.0 * mu * _SPHERE_FIELD / ((2.0 * mu + 1.0) * (mu + 2.0) - 2.0 * cube * (mu - 1.0) ** 2)
+    measured = last_value(results_by_name['quadratic'], _MAGNETIC, 'probe_centre')
+    return scaled_worst_result({'B_centre': _relative(measured, expected)}, {'B_centre': _SPHERE_TOLERANCE},
+                               measured=measured, expected_thin=expected, thick_shell=thick)
+
+
+# ---- cases ----
+THIN_LAYER_AC_CASES = (
+    SelfTestCase(
+        name='magnet_ac_fem_thin_sheet',
+        label='Magnetic fields AC on triangles: thin conducting sheet vs resolved slab',
+        description=(f'Planar 1D layout (1 x {_HEIGHT * 1e3:g} mm, symmetry y faces, P2 triangles of '
+                     f'{_FIELD_ELEMENT * 1e6:g} um (thin), {_SHEET_ELEMENT * 1e6:g} um (meshed)): '
+                     f'A0 = {_DRIVE_POTENTIAL:g} T m held on the first {_DRIVE_STRIP * 1e6:g} um, a sheet of d = '
+                     f'{_SHEET_THICKNESS * 1e6:g} um, copper sigma, mu_r {_SHEET_MU:g} at x = {_SHEET_X * 1e3:g} mm, '
+                     f'f = {_SKIN_FREQUENCY:g} Hz (d / delta ~ 1). thin: thin_layer on the outline of [x_s, L], A = '
+                     '0 held on [L - d, L]; meshed: the slab [x_s, x_s + d] resolved, insulation x_hi (the same air '
+                     'spans). Closed form: air A linear on both sides, the exact two-port nu gamma [[coth, -csch], '
+                     '[-csch, coth]](gamma d) between them; |A| at two probes, the sheet loss (thin: scalar '
+                     'sheet_loss, meshed: eddy_loss) and the energy (x 4: y mirror images): thin relative '
+                     f'{_EXACT_TOLERANCE:g} (exact in P2), meshed and thin vs meshed loss {_RESOLVED_TOLERANCE:g}. '
+                     'error = the largest error over its tolerance; tolerance 1.'),
+        specs=_sheet_specs, check=_check_sheet),
+    SelfTestCase(
+        name='magnet_ac_fem_thin_shell', label='Magnetic fields AC on triangles: shielding by a thin cylindrical shell',
+        description=(f'Axisymmetric: a copper thin_layer (d = {_SHELL_THICKNESS * 1e6:g} um) on the outline r = '
+                     f'{_SHELL_RADIUS * 1e3:g} mm of the core, psi held on the ring r in [{_SHELL_RING[0] * 1e3:g}, '
+                     f'{_SHELL_RING[1] * 1e3:g}] mm (axial field), d / delta in {_SHELL_RATIOS} (one frequency each). '
+                     'B_out / B_in from B_abs at a point inside and one between shell and ring: against the thin-'
+                     'shell formula cosh(gamma d) + (gamma R / 2) sinh(gamma d) relative '
+                     f'{_SHELL_FORMULA_TOLERANCE:g} (the model solved exactly up to the P2 air field), and against '
+                     'the exact shell [R, R + d] (modified Bessel I0 / K0, scipy) relative '
+                     f'{_SHELL_EXACT_TOLERANCE:g} (curvature error O(d / R) = 2 %). error = the largest error over '
+                     'its tolerance; tolerance 1.'),
+        specs=_shell_specs, check=_check_shell),
+    SelfTestCase(
+        name='magnet_ac_fem_impedance_boundary',
+        label='Magnetic fields AC on triangles: impedance boundary vs resolved conductor',
+        description=(f'Planar 1D layout (1 x {_HEIGHT * 1e3:g} mm, P2 triangles of {_FIELD_ELEMENT * 1e6:g} um '
+                     f'(impedance), {_IMPEDANCE_ELEMENT * 1e6:g} um (resolved)), A0 held on the drive strip, '
+                     f'copper conductor [{_CONDUCTOR_X * 1e3:g}, 1] mm at f = {_SKIN_FREQUENCY:g} Hz (delta 99.6 um, '
+                     '5 delta thick). impedance: impedance_boundary on the conductor (left out of the solve): probe, '
+                     'wall_loss and energy against the Robin nu0 gamma closed form and the wall loss against int '
+                     f'|H_t|^2 / (2 sigma delta) of the measured air B, relative {_EXACT_TOLERANCE:g}; resolved: '
+                     'probe, eddy_loss and energy against the coth(gamma T) closed form, and the wall loss against '
+                     f'the resolved eddy_loss, relative {_RESOLVED_TOLERANCE:g} (P2 skin layer; finite thickness '
+                     '~1e-4). Totals x 4 (y mirror images). error = the largest error over its tolerance; tolerance '
+                     '1.'),
+        specs=_impedance_specs, check=_check_impedance),
+)
+
+THIN_GAP_CASES = (
+    SelfTestCase(
+        name='magnet_fem_thin_gap', label='Magnetostatics on triangles: thin gap vs meshed gap in a C-core',
+        description=(f'The iron_c_core geometry with linear iron (mu_dc 4000), 200 turns at 1 A, P2 triangles '
+                     f'({_GAP_ELEMENT[0] * 1e3:g} mm, {_GAP_ELEMENT[1] * 1e6:g} um around the gap): a meshed '
+                     f'{_GAP * 1e3:g} mm air gap across the right limb against the closed limb with thin_gap '
+                     '(thickness = the gap, mu_r 1) on a line across it. Energy and coil_go inductance, relative '
+                     f'{_GAP_TOLERANCE:g}: the thin gap leaves out the fringing at the gap ends, ~(2 g / (pi w)) (1 + '
+                     'ln(pi w / (2 g))) ~ 4 % of the gap reluctance (w = 10 mm limb), the gap ~60 % of the circuit. '
+                     'error = the largest difference over its tolerance; tolerance 1.'),
+        specs=_gap_specs, check=_check_gap),
+)
+
+THIN_LAYER_AC_3D_CASES = (
+    SelfTestCase(
+        name='magnetic_ac_3d_surface_terms',
+        label='Magnetic fields AC 3D: impedance boundary and outer-face thin layer',
+        description=(f'An air box {_FACE_SIZE[0] * 1e3:g} x {_FACE_SIZE[1] * 1e3:g} x {_FACE_SIZE[2] * 1e3:g} mm '
+                     f'(builtin Kuhn tetrahedra, degree 2), PMC x faces, insulation y faces, H_x = {_FACE_FIELD:g} A/m '
+                     f'applied on z_hi, f = {_FACE_FREQUENCY:g} Hz; on z_lo a copper impedance_boundary, resp. a '
+                     f'copper thin_layer of d = {_FACE_HALF_SLAB * 1e3:g} mm with insulation behind (one face of the 4 '
+                     'mm slab of magnetic_ac_3d_slab_skin_effect). H is uniform in the air (A linear in z: exact): the '
+                     'wall loss against H0^2 / (2 sigma delta) resp. H0^2 Re(k tanh(k d)) / (2 sigma) per area, the '
+                     'energy against the air plus surface value, eddy_loss 0; relative '
+                     f'{_FACE_TOLERANCE:g} (gauge term). error = the largest error over its tolerance; tolerance 1.'),
+        specs=_face_specs, check=_check_face),
+)
+
+THIN_LAYER_3D_CASES = (
+    SelfTestCase(
+        name='magnet3d_fem_thin_shell',
+        label='Magnetostatics 3D on tetrahedra: thin magnetic spherical shell on gmsh tetrahedra',
+        description=(f'Heavy, needs gmsh (else skipped and noted): thin_layer (mu_r {_SHEET_3D_MU:g}, d = '
+                     f'{_SHEET_3D_THICKNESS * 1e6:g} um) on the interface of a sphere of radius '
+                     f'{_SPHERE_RADIUS * 1e3:g} mm (air inside) at the centre of a {_SPHERE_BOX * 1e3:g} mm cube in '
+                     f'B_z = {_SPHERE_FIELD:g} T, quadratic elements: B_abs at the centre against the thin-sheet B0 / '
+                     f'(1 + 2 mu_r d / (3 R)), relative {_SPHERE_TOLERANCE:g} (faceted sphere, far boundary); the '
+                     'thick-shell value reported (O(d / R) apart).'),
+        specs=_sphere_shell_runs, check=_check_sphere_shell, heavy=True),
+)

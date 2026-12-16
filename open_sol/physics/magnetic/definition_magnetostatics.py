@@ -26,8 +26,12 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CG_DIFFUSI
 from ...model.geometry import expand_entities
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
+from .definition_magnets import MAGNET_PARAMS, magnet_material_issues, magnet_refusal_issues
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_PROPERTY_ARRAYS, MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY)
+from .infinite_elements import INFINITE_ELEMENTS_2D
+from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, periodic_faces, periodic_feature_type,
+                       periodic_mesh_axes)
 from .renderer import MAGNETIC_FIELD_INFOS
 from .saturation import (ANDERSON_DEPTH, NONLINEAR_METHODS, TENSOR_NONLINEAR_METHODS, TRIANGLE_NONLINEAR_METHODS,
                          bh_curve)
@@ -165,6 +169,7 @@ _MATERIAL_PROPERTIES = (
                        'linear material.\n\nTypical: iron 2.1, electrical steel 2.0, Metglas 0.6 to 1.6, ferrite 0.4.',
                        positive=True),
     _BH_CURVE,
+    *MAGNET_PARAMS,   # the nonlinear magnet law (definition_magnets; triangles only)
 )
 MAGNETOSTATICS_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: the AC / transient types reuse the Params
 
@@ -191,8 +196,8 @@ _SYMMETRY_DESCRIPTION = (
     'and x_hi (the cylinder r = r_max has no mirror image).')
 _EXTERNAL_FIELD_DESCRIPTION = (
     "Uniform applied flux density (B_x, B_y), selection 'all' only, one per physics: the outermost window cells are "
-    'held at the external potential (planar A = B_x y - B_y x, exact for a uniform field; axisymmetric psi = B_y r^2 / '
-    '2, exact on uniform r cells only: graded r cells add a first-order error). Keep objects several object sizes from '
+    'held at the external potential (planar A = B_x y - B_y x; axisymmetric psi = B_y r^2 / 2; both exact for a '
+    'uniform field on any cell widths). Keep objects several object sizes from '
     'the edges (the ring holds the undisturbed field). The ring cells leave the solve: B and H read 0 there and '
     'outer-face features do nothing. Triangle mesh: A held on the window-edge nodes, no ring (the whole window is '
     'free). Anchors the solve. Typical: the Earth field ~5e-5 T, a Helmholtz coil 1e-4 - 1e-2 T. Model mirror planes '
@@ -201,7 +206,8 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     "physics' mirror plane: normal component 0); A = B_x (y - c_y) - B_y (x - c_x) with the reference point c on "
     'every odd plane (else the window corner), so a half or quarter model in a uniform field is the full model cut; '
     'two odd planes on one axis with a field along them are an error (a uniform field cannot vanish on both). A 1D '
-    'slice (symmetry on both y faces) takes B_y only.')
+    'slice (symmetry on both y faces) takes B_y only. With an infinite_elements layer (triangles) the field is '
+    'applied at infinity instead (no held edge; see that feature).')
 _FIXED_POTENTIAL_DESCRIPTION = (
     'Holds the vector potential on the selected cells for the whole run (they leave the solve; B and H read 0 there). '
     'One held value excludes all flux (a perfect diamagnet or superconductor); regions held at A_1 and A_2 carry the '
@@ -223,6 +229,14 @@ _COIL_DESCRIPTION = (
     'includes the mutual flux. A coil whose cells reach a mirror plane of the model joins its image in series '
     "(mirror_factor 2 per plane reached; turns and current stay the drawn cross-section's); a coil off the planes has "
     'image coils of its own, not included.')
+_THIN_GAP_DESCRIPTION = (
+    'Triangle mesh only. A thin air gap or low-permeability layer of the given thickness d and relative_permeability '
+    'mu_r on the selected line objects (they must lie inside the window, across the flux path), without meshing it: '
+    'the normal flux density B_n crosses it unchanged while the tangential H jumps by B_n d / (mu0 mu_r), adding the '
+    'reluctance d / (mu0 mu_r) per area crossed and its energy B_n^2 d / (2 mu0 mu_r) (joins the energy scalar). The '
+    "material drawn around the line is not reduced by d (keep d small against the core). Mesh the line's edges like "
+    'the rest of the flux path; a gap end inside iron leaves the fringing of the real gap ends out. '
+    'magnetic_fields_ac: the same term with the complex nu; not on a thin_layer edge.')
 _PROBE_DESCRIPTION = ('A (planar A_z, axisymmetric A_phi) [T m] of the cell containing the point, one sample per '
                       're-solve plus one at the end (stationary: per fixed-point iteration, all at t = 0); triangle '
                       'mesh: at the mesh node of the point, once per solve.')
@@ -300,6 +314,12 @@ def _apply_coil(ctx, solver, feature_spec, values, selection):
                           lambda current: solver.set_coil_current(coil, current), solver,
                           f"feature '{feature_spec.name}'")
     return coil
+
+
+def _apply_thin_gap(ctx, solver, feature_spec, values, selection):
+    """Triangle mesh: the gap term on the selected lines' mesh edges (MagneticFEMPhysics / MagneticACFEMPhysics)."""
+    return solver.add_thin_gap(feature_spec.name, ctx.boundary_edges(selection.entities), values['thickness'],
+                               values['relative_permeability'])
 
 
 def _coil_result(session, solver, coil, feature_spec, options):
@@ -444,6 +464,9 @@ def _face_kinds(vctx, physics_spec):
             for face in _selection_entities(vctx, feature):
                 if face in kinds:
                     kinds[face] = feature.type
+    for face in periodic_faces(vctx, physics_spec):   # tied to its image: no insulation default
+        if face in kinds:
+            kinds[face] = PERIODIC_FEATURE
     return kinds
 
 
@@ -510,13 +533,21 @@ def _curve_material_issues(material, properties, parameters, remanence_names, pe
 
 
 def _saturation_issues(vctx, physics_spec):
-    """Once per model, per selected material: _curve_material_issues."""
+    """Once per model, per selected material: _curve_material_issues, the magnet-law rules (a tensor mesh refuses
+    magnet_coercivity)."""
     if not reports_model_checks(vctx, physics_spec, MAGNETOSTATICS_TYPE_NAME):
         return []
     issues = []
-    for material, properties, _ in selected_material_data(vctx.spec):
+    data = selected_material_data(vctx.spec)
+    for material, properties, _ in data:
         issues.extend(_curve_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
                                              ('mu_dc', 'mu_dc_xx', 'mu_dc_yy')))
+        issues.extend(magnet_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
+                                             ('mu_dc_xx', 'mu_dc_yy')))
+    if not on_triangles(vctx, physics_spec):
+        issues.extend(magnet_refusal_issues([(material, properties) for material, properties, _ in data],
+                                            vctx.parameters, 'magnetostatics on a tensor mesh',
+                                            'the cell-centred solver has no stateful magnet'))
     return issues
 
 
@@ -628,7 +659,8 @@ def validate_magnetic_common(vctx, physics_spec, settings_values, type_text):
                                            'holds the same outer ring)'))
     axisymmetric = is_axisymmetric(settings_values)
     anchored = (axisymmetric or any(feature.type in _ANCHOR_FEATURES for feature in enabled)
-                or 'magnetic_insulation' in _face_kinds(vctx, physics_spec).values())
+                or 'magnetic_insulation' in _face_kinds(vctx, physics_spec).values()
+                or 'antiperiodic' in periodic_faces(vctx, physics_spec).values())   # A = -A ties fix the constant
     if not anchored:
         issues.append(Issue('error', path, 'every outer face is a symmetry face and nothing holds the potential, so A '
                                            'is undetermined (singular system): keep magnetic insulation on one face, '
@@ -662,6 +694,8 @@ def _create(ctx, physics_spec, values):
         solver = MagneticPhysics(ctx.domain, axisymmetric=is_axisymmetric(values), linear_solver=linear_solver,
                                  nonlinear_relaxation=values['nonlinear_relaxation'], **nonlinear)
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))   # before the coils: their image factors
+    if ctx.domain.grid_kind == TRIANGLE_MESH:   # periodic / sector ties and copy factor: before the coils too
+        apply_periodic_conditions(ctx, physics_spec, solver)
     for region in ctx.material_regions:
         raw_rows = region.properties.get(BH_CURVE_PROPERTY)
         if raw_rows is not None:
@@ -1063,11 +1097,25 @@ _FEATURES = (
                         'its flux linkage and inductance.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=_coil_memory,
                 grids=_BOTH_GRIDS),
+    FeatureType('thin_gap', 'Thin air gap', 'boundary_condition', 'line', object_kinds=('line',),
+                params=(Param('thickness', 'float', 1e-4, label='Gap thickness', unit='m', min=0.0,
+                              min_exclusive=True,
+                              help='Width d of the gap across the line; small against the core around it.',
+                              tip='Width of the air gap or spacer layer drawn as the line.'),
+                        Param('relative_permeability', 'float', 1.0, label='Relative permeability', unit='1',
+                              min=0.0, min_exclusive=True,
+                              help='mu_r of the gap material (1: air).',
+                              tip='Relative permeability of the gap material; 1 for air.')),
+                summary='An air gap or spacer too thin to mesh, drawn as a line across the flux path: adds its '
+                        'magnetic resistance without meshing it.',
+                description=_THIN_GAP_DESCRIPTION, apply=_apply_thin_gap, grids=(TRIANGLE_MESH,)),
     FeatureType('probe', 'Vector potential probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 result_kind='timeseries',
                 summary='Records the magnetic vector potential at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_BOTH_GRIDS),
+    INFINITE_ELEMENTS_2D,
+    periodic_feature_type(three_d=False),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_FIELD_INFOS.values())
@@ -1104,6 +1152,7 @@ MAGNETOSTATICS = PhysicsType(
     backends=('gpu', 'cpu'),   # MagneticPhysics on the Domain's xp; FEM: host + run backend
     grids=(TENSOR_MESH, TRIANGLE_MESH),   # triangles: MagneticFEMPhysics (solver_fem.py)
     mesh_method=_mesh_method,
+    mesh_periodic_axes=periodic_mesh_axes,
 )
 
 
@@ -1112,8 +1161,13 @@ def _selftest_cases():
     from .selftests import SELFTEST_CASES
     from .selftests_backend import BACKEND_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
+    from .selftests_infinite import INFINITE_2D_CASES
+    from .selftests_magnet_materials import MAGNETOSTATICS_MAGNET_CASES
     from .selftests_mirror_fields import MIRROR_FIELD_CASES
-    return SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES
+    from .selftests_periodic_symmetry import PERIODIC_SYMMETRY_SELFTEST_CASES
+    from .selftests_thin_layers import THIN_GAP_CASES
+    return (SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES + INFINITE_2D_CASES
+            + THIN_GAP_CASES + MAGNETOSTATICS_MAGNET_CASES + PERIODIC_SYMMETRY_SELFTEST_CASES)
 
 
 def register(registry):

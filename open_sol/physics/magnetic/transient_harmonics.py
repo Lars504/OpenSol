@@ -74,6 +74,31 @@ class HarmonicRecorder:
             accumulator.add(time, float(signals[name]))
         self._steady.update()
 
+    def set_periodic(self, field_coefficients, signal_coefficients, closed_at, change) -> None:
+        """The periodic_steady_state study's harmonics as the one closed window: field (n_harmonics + 1, n_elements)
+        and {signal: (n_harmonics + 1,)} complex C_k of this recorder's orders (C_0 the mean, C_k the peak phasor),
+        the window end closed_at [s] and `change` (the solve's relative residual) as every signal's window change;
+        steady when it is <= the tolerance."""
+        missing = set(self.signal_names) - set(signal_coefficients)
+        if missing:
+            raise ValueError(f"harmonic_analysis '{self.name}': periodic harmonics miss the signals {sorted(missing)}")
+        self.reset()
+        accumulators = [(self._field, field_coefficients)] + [(self._signals[name], signal_coefficients[name])
+                                                             for name in self.signal_names]
+        for accumulator, coefficients in accumulators:
+            coefficients = np.asarray(coefficients, dtype=np.complex128)
+            if coefficients.shape != (self.n_harmonics + 1,) + accumulator.shape:
+                raise ValueError(f"harmonic_analysis '{self.name}': periodic harmonics of shape {coefficients.shape}, "
+                                 f'expected {(self.n_harmonics + 1,) + accumulator.shape}')
+            accumulator.coefficients = coefficients.copy()
+            accumulator.change = float(change)
+            accumulator.closed_windows = 1
+            accumulator.closed_at = float(closed_at)
+        self.started = True
+        self._steady._seen = 1
+        self._steady.reached = float(change) <= self.tolerance
+        self._steady.time = float(closed_at) if self._steady.reached else math.nan
+
     @property
     def stop(self) -> bool:
         return self._steady.stop

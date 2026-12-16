@@ -1,0 +1,279 @@
+"""Harmonic-balance numerics of the periodic steady state (periodic_fem.py; plain numpy, no model imports): drive
+spectra of the waveforms.Waveform kinds, the base frequency of commensurate tones, the kept harmonic orders, the
+alternating frequency-time transform (AFT: harmonics <-> equally spaced samples over one period by real FFTs), the
+real packing of the complex harmonic unknowns and a restarted right-preconditioned GMRES on real vectors (the
+harmonic Jacobian is only real-linear: the nonlinearity couples A_k with conj(A_m)).
+
+Convention (as magnetic_fields_ac): x(t) = X_0 + Re sum_k>0 X_k exp(j k omega0 t), peak phasors, omega0 = 2 pi f0;
+the harmonic_analysis tables' C_k equal X_k (sine amplitude |X_k|, sine phase angle(j X_k))."""
+import math
+
+import numpy as np
+
+HARMONIC_SETS = ('auto', 'all', 'odd')
+MAX_BASE_ORDER = 1000       # tones are commensurate when each is a whole multiple (<= this) of one base frequency
+COMMENSURATE_TOLERANCE = 1e-9   # relative mismatch of a tone against a whole multiple of the base frequency
+MIN_TIME_POINTS = 16        # automatic AFT samples per period: at least this many ...
+OVERSAMPLING = 4            # ... and the power of two >= OVERSAMPLING x the highest kept order (aliasing of the
+                            # saturating law's harmonics into the kept ones stays below the truncation)
+GMRES_RESTART = 30          # Krylov vectors per GMRES cycle (each a real vector of the whole harmonic unknown)
+
+
+def waveform_spectrum(waveform, amplitude=1.0) -> tuple:
+    """(dc, ((frequency [Hz], peak phasor), ...)) of amplitude x a waveforms.Waveform in its steady periodic state:
+    sine offset + sin(2 pi f t + phase) -> dc offset, phasor -j e^(j phase); sum_of_sines a_k sin(2 pi n_k f t +
+    phase_k) -> one tone per term at n_k f; constant -> dc 1; a ramped start is a transient and ignored. An expression
+    has no spectrum: ValueError. Tones of one frequency are summed; a tone at 0 Hz is a constant (dc)."""
+    amplitude = float(amplitude)
+    if waveform.kind == 'constant':
+        return amplitude, ()
+    if waveform.kind == 'expression':
+        raise ValueError(f'the waveform {waveform.describe()} has no harmonic spectrum: a periodic steady-state '
+                         "study needs 'sine', 'sum_of_sines' or 'constant' drives")
+    if waveform.kind == 'sine':
+        terms = ((float(waveform.frequency), 1.0, float(waveform.phase)),)
+    else:
+        terms = tuple((float(order) * float(waveform.frequency), float(value), float(phase))
+                      for order, value, phase in waveform.harmonics)
+    dc = amplitude * float(waveform.offset)
+    tones = {}
+    for frequency, value, phase in terms:
+        if frequency <= 0.0:
+            dc += amplitude * value * math.sin(math.radians(phase))
+            continue
+        phasor = -1j * amplitude * value * complex(math.cos(math.radians(phase)), math.sin(math.radians(phase)))
+        tones[frequency] = tones.get(frequency, 0j) + phasor
+    return dc, tuple(sorted(tones.items()))
+
+
+def _whole_multiple(frequency, base) -> int:
+    """The order n with frequency = n base (COMMENSURATE_TOLERANCE relative), else 0."""
+    ratio = frequency / base
+    order = int(round(ratio))
+    return order if order >= 1 and abs(ratio - order) <= COMMENSURATE_TOLERANCE * ratio else 0
+
+
+def base_frequency(frequencies, period=0.0) -> float:
+    """The base frequency f0 [Hz] of the periodic steady state: 1 / period when period > 0 (every tone a whole multiple
+    of it, else ValueError), else the largest f0 of which every tone is a whole multiple of order <= MAX_BASE_ORDER
+    (two tones 50 and 60 Hz: 10 Hz). Incommensurate tones (no such f0) and no tone at all raise ValueError: a
+    quasi-periodic drive has no period, it needs a multi-time harmonic balance (one base frequency per tone), which is
+    not implemented."""
+    tones = sorted({float(value) for value in frequencies if float(value) > 0.0})
+    if period > 0.0:
+        base = 1.0 / float(period)
+        stray = [value for value in tones if not _whole_multiple(value, base)]
+        if stray:
+            raise ValueError(f'the drive tones {", ".join(f"{value:g}" for value in stray)} Hz are no whole '
+                             f'multiples of 1 / period = {base:g} Hz: set the period to a common period of every tone '
+                             '(or 0: the automatic one)')
+        return base
+    if not tones:
+        raise ValueError('no drive is periodic (sine or sum_of_sines): a periodic steady state needs a periodic '
+                         'drive, or set the period')
+    lowest = tones[0]
+    for divisor in range(1, MAX_BASE_ORDER + 1):
+        base = lowest / divisor
+        if all(_whole_multiple(value, base) and _whole_multiple(value, base) <= MAX_BASE_ORDER for value in tones):
+            return base
+    raise ValueError(f'the drive tones {", ".join(f"{value:g}" for value in tones)} Hz are incommensurate (no common '
+                     f'period with orders <= {MAX_BASE_ORDER}): a quasi-periodic drive needs a multi-time harmonic '
+                     'balance, which is not implemented; round the tones to multiples of one base frequency or run '
+                     'the time-dependent study')
+
+
+def spectrum_orders(spectrum, base) -> dict:
+    """{order: phasor} of a waveform_spectrum on the base frequency (order 0: the dc, real); ValueError for a tone
+    that is no whole multiple (base_frequency checked them all)."""
+    dc, tones = spectrum
+    orders = {0: complex(dc)} if dc != 0.0 else {}
+    for frequency, phasor in tones:
+        order = _whole_multiple(frequency, base)
+        if not order:
+            raise ValueError(f'drive tone {frequency:g} Hz is no whole multiple of the base frequency {base:g} Hz')
+        orders[order] = orders.get(order, 0j) + phasor
+    return orders
+
+
+def kept_orders(choice, highest, drive_orders, even_needed) -> np.ndarray:
+    """Sorted int64 harmonic orders of the unknowns: 'all' 0..highest, 'odd' the odd ones <= highest, 'auto' odd when
+    every drive order (drive_orders) is odd and nothing needs a dc or even part (even_needed: a dc drive, remanence,
+    or a material law that is not odd in B), else all. ValueError when a drive order exceeds `highest` or 'odd' meets
+    an even drive order (half-wave symmetry is then broken)."""
+    if choice not in HARMONIC_SETS:
+        raise ValueError(f'harmonics must be one of {HARMONIC_SETS}, got {choice!r}')
+    highest = int(highest)
+    if highest < 1:
+        raise ValueError(f'highest_order must be >= 1, got {highest}')
+    drive_orders = sorted(set(int(order) for order in drive_orders))
+    beyond = [order for order in drive_orders if order > highest]
+    if beyond:
+        raise ValueError(f'drive harmonic order(s) {beyond} of the base frequency exceed highest_order {highest}: '
+                         'raise highest_order')
+    odd_drives = all(order % 2 == 1 for order in drive_orders) and not even_needed
+    if choice == 'odd' and not odd_drives:
+        raise ValueError("harmonics 'odd' (half-wave symmetry) needs drives at odd orders of the base frequency only, "
+                         "no dc drive and no remanence: use 'all' or 'auto'")
+    if choice == 'odd' or (choice == 'auto' and odd_drives):
+        return np.arange(1, highest + 1, 2, dtype=np.int64)
+    return np.arange(0, highest + 1, dtype=np.int64)
+
+
+def time_points(orders, requested=0) -> int:
+    """AFT samples per period: `requested` (> 2 x the highest order, else ValueError), or 0: the power of two >=
+    max(MIN_TIME_POINTS, OVERSAMPLING x the highest order)."""
+    highest = int(np.max(orders))
+    if requested:
+        if int(requested) <= 2 * highest:
+            raise ValueError(f'time_points {requested} must exceed twice the highest kept order {highest} (Nyquist)')
+        return int(requested)
+    return 1 << int(math.ceil(math.log2(max(MIN_TIME_POINTS, OVERSAMPLING * highest))))
+
+
+class AFT:
+    """Alternating frequency-time transform over n_time equally spaced samples t_n = n T / n_time of one period on the
+    kept `orders` (all < n_time / 2): `samples` (n_orders, ...) complex harmonics -> (n_time, ...) real values,
+    `harmonics` (n_time, ...) real samples -> (n_orders, ...) complex harmonics of the kept orders (the others
+    dropped). harmonics(samples(X)) = X to round-off."""
+
+    def __init__(self, orders, n_time):
+        self.orders = np.asarray(orders, dtype=np.int64)
+        self.n_time = int(n_time)
+        if self.orders.size == 0 or int(self.orders.max()) >= self.n_time / 2.0 or int(self.orders.min()) < 0:
+            raise ValueError(f'AFT: orders {self.orders.tolist()} need 0 <= order < n_time / 2 ({self.n_time} samples)')
+        # synthesis weights of the rfft bins: n_time for the dc, n_time / 2 for the others
+        self._weights = np.where(self.orders == 0, float(self.n_time), 0.5 * self.n_time)
+
+    def samples(self, harmonics) -> np.ndarray:
+        harmonics = np.asarray(harmonics)
+        spectrum = np.zeros((self.n_time // 2 + 1,) + harmonics.shape[1:], dtype=np.complex128)
+        weights = self._weights.reshape((-1,) + (1,) * (harmonics.ndim - 1))
+        spectrum[self.orders] = harmonics * weights
+        if self.orders[0] == 0:
+            spectrum[0] = spectrum[0].real   # the dc stays real
+        return np.fft.irfft(spectrum, n=self.n_time, axis=0)
+
+    def harmonics(self, samples) -> np.ndarray:
+        spectrum = np.fft.rfft(np.asarray(samples, dtype=np.float64), axis=0)[self.orders]
+        weights = self._weights.reshape((-1,) + (1,) * (spectrum.ndim - 1))
+        out = spectrum / weights
+        if self.orders[0] == 0:
+            out[0] = out[0].real
+        return out
+
+    def times(self, period) -> np.ndarray:
+        return np.arange(self.n_time) * (float(period) / self.n_time)
+
+
+def at_time(harmonics, orders, omega, time) -> np.ndarray:
+    """Real values at `time` [s] of harmonics (n_orders, ...) on `orders` of the base angular frequency omega."""
+    phases = np.exp(1j * omega * float(time) * np.asarray(orders, dtype=np.float64))
+    return np.real(np.tensordot(phases, harmonics, axes=(0, 0)))
+
+
+def mean_product(first, second, orders) -> float:
+    """Period mean of x(t) y(t) summed over the trailing entries, from harmonics (n_orders, ...) on `orders`: x_0 y_0
+    + sum_k>0 Re(x_k conj(y_k)) / 2."""
+    weights = np.where(np.asarray(orders) == 0, 1.0, 0.5)
+    products = np.real(np.asarray(first) * np.conj(np.asarray(second)))
+    return float(np.sum(products.reshape(products.shape[0], -1).sum(axis=1) * weights))
+
+
+class RealPacking:
+    """Real vector <-> complex (n_orders, size) harmonic unknowns: order 0 contributes its real part only (the dc is
+    real), every other order its real and imaginary parts."""
+
+    def __init__(self, orders, size):
+        self.orders = np.asarray(orders, dtype=np.int64)
+        self.size = int(size)
+        self.has_dc = bool(self.orders.size and self.orders[0] == 0)
+        self.length = self.size * (2 * self.orders.size - int(self.has_dc))
+
+    def pack(self, values) -> np.ndarray:
+        values = np.asarray(values)
+        parts = []
+        for index in range(self.orders.size):
+            parts.append(values[index].real)
+            if not (index == 0 and self.has_dc):
+                parts.append(values[index].imag)
+        return np.concatenate(parts).astype(np.float64, copy=False)
+
+    def unpack(self, vector) -> np.ndarray:
+        out = np.zeros((self.orders.size, self.size), dtype=np.complex128)
+        position = 0
+        for index in range(self.orders.size):
+            out[index].real = vector[position:position + self.size]
+            position += self.size
+            if not (index == 0 and self.has_dc):
+                out[index].imag = vector[position:position + self.size]
+                position += self.size
+        return out
+
+
+def gmres(apply, precondition, rhs, tolerance, max_iterations, restart=GMRES_RESTART, record=None) -> tuple:
+    """(x, iterations, relative residual estimate) of A x = rhs on real vectors by restarted GMRES with right
+    preconditioning (A M^-1 y = rhs, x = M^-1 y; M fixed), zero start, until |rhs - A x| <= tolerance |rhs| or
+    max_iterations; classical Gram-Schmidt twice per step (BLAS-2 products of the basis), Givens rotations;
+    record(iteration, relative residual) after every iteration (None: nothing recorded)."""
+    rhs = np.asarray(rhs, dtype=np.float64)
+    norm_rhs = float(np.linalg.norm(rhs))
+    x = np.zeros_like(rhs)
+    if norm_rhs == 0.0:
+        return x, 0, 0.0
+    residual = rhs.copy()
+    total = 0
+    relative = 1.0
+    while True:
+        beta = float(np.linalg.norm(residual))
+        relative = beta / norm_rhs
+        if relative <= tolerance or total >= max_iterations:
+            return x, total, relative
+        size = min(restart, max_iterations - total)
+        basis = np.empty((size + 1, rhs.size))
+        hessenberg = np.zeros((size + 1, size))
+        cosines, sines = np.zeros(size), np.zeros(size)
+        g = np.zeros(size + 1)
+        g[0] = beta
+        basis[0] = residual / beta
+        used = 0
+        breakdown = False
+        for j in range(size):
+            w = apply(precondition(basis[j]))
+            h = basis[:j + 1] @ w
+            w -= basis[:j + 1].T @ h
+            again = basis[:j + 1] @ w          # second pass (CGS2): orthogonal to round-off
+            w -= basis[:j + 1].T @ again
+            h += again
+            length = float(np.linalg.norm(w))
+            hessenberg[:j + 1, j] = h
+            hessenberg[j + 1, j] = length
+            for i in range(j):   # earlier rotations on the new column
+                first, second = hessenberg[i, j], hessenberg[i + 1, j]
+                hessenberg[i, j] = cosines[i] * first + sines[i] * second
+                hessenberg[i + 1, j] = -sines[i] * first + cosines[i] * second
+            radius = math.hypot(hessenberg[j, j], hessenberg[j + 1, j])
+            if radius == 0.0:
+                breakdown = True
+                break
+            cosines[j], sines[j] = hessenberg[j, j] / radius, hessenberg[j + 1, j] / radius
+            hessenberg[j, j], hessenberg[j + 1, j] = radius, 0.0
+            g[j + 1] = -sines[j] * g[j]
+            g[j] = cosines[j] * g[j]
+            used = j + 1
+            total += 1
+            relative = abs(g[j + 1]) / norm_rhs
+            if record is not None:
+                record(total, relative)
+            if length <= 1e-300:   # lucky breakdown: the Krylov space holds the solution
+                breakdown = True
+                break
+            basis[j + 1] = w / length
+            if relative <= tolerance:
+                break
+        if used:
+            coefficients = np.linalg.solve(np.triu(hessenberg[:used, :used]), g[:used])
+            x += precondition(basis[:used].T @ coefficients)
+        if breakdown or not used:
+            residual = rhs - apply(x)
+            return x, total, float(np.linalg.norm(residual)) / norm_rhs
+        residual = rhs - apply(x)

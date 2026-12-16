@@ -1,0 +1,268 @@
+"""Self-tests of the periodic_steady_state study of magnetic_fields_transient (harmonic balance, periodic_fem.py): a
+1D cut (symmetry on the y faces) of a conducting iron slab driven by a stranded coil strip, linear against
+magnetic_fields_ac on the same mesh (round-off), saturating (planar and axisymmetric) and two-tone against long BDF2
+runs of the time-dependent study (harmonic tables of the coil voltage, the loss per period). Specs built fresh;
+registered by definition_transient."""
+import cmath
+import math
+
+from ...core.constants import TRIANGLE_MESH
+from ...model.schema import (GLOBAL_DERIVED_OPERATION, PERIODIC_STEADY_STATE_STUDY, STATIONARY_STUDY,
+                             TIME_DEPENDENT_STUDY, SelfTestCase)
+from ...model.selftest_helpers import SubChecks
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, SolverDefaultsSpec, StudySpec)
+
+TRANSIENT_TYPE_NAME = 'magnetic_fields_transient'   # = definition_transient.MAGNETIC_TRANSIENT_TYPE_NAME (not imported)
+AC_TYPE_NAME = 'magnetic_fields_ac'
+_PHYSICS = 'magnetic'
+_COIL = 'coil'
+
+# Layout (x: r axisymmetric): iron 0 < x < 1 mm (x = 0 the slab's mid-plane, A = 0, or the axis), air gap, a stranded
+# coil strip 1.2 < x < 1.4 mm (in air: R_dc 0), air to 2 mm; a natural x_hi (H_y = 0 outside the coil: a perfect
+# magnetic conductor, magnetic_fields_ac and the run beside it a symmetry plane, which has no other effect on the coil
+# voltage) and symmetry on the y faces (a 1D cut; the coil reaches both planes, so its terminal voltage and the totals
+# share the factor 4): the coil is a current sheet of H0 = N I / height over the slab
+_WINDOW = (2e-3, 0.2e-3)       # m
+_IRON = 1e-3                   # m
+_COIL_X = (1.2e-3, 1.4e-3)     # m
+_ELEMENT = 0.05e-3             # m (skin depth at 200 Hz, mu_r 1000, 2 MS/m: 0.8 mm; 16 elements)
+_MU, _SIGMA, _POLARIZATION = 1000.0, 2e6, 1.6   # 1, S/m, T (knee H ~ J_s / (mu0 mu_r) = 1.3 kA/m)
+_TURNS = 10
+_FREQUENCY = 200.0             # Hz
+_LINEAR_CURRENT = 0.05         # A: H0 = 2.5 kA/m (linear iron)
+_SATURATING_CURRENT = 0.08     # A: H0 = 4 kA/m, about 3 x the knee: the iron surface saturates
+_TWO_TONE_BASE = 100.0         # Hz: tones 200 and 300 Hz (orders 2 and 3), products at every order of 100 Hz
+_TWO_TONE_TERMS = '2 0.05 0; 3 0.04 30'   # sum_of_sines (order, amplitude x current 1 A, phase deg): 2.5 + 2 kA/m
+_STEPS_PER_PERIOD = 400        # BDF2 reference
+# periods of the BDF2 reference: the slowest slab mode decays with mu sigma (2 a)^2 / pi^2 = 1 ms (linear mu_r, the
+# slowest; saturation and the axisymmetric rod are faster), so the analysed last period starts after >= 10 ms (e^-10 of
+# the start-up); the extra 0.05 period closes the window ending at the whole periods
+_PERIODS = {'saturating': 3.05, 'two_tone': 2.05}   # 5 ms / 10 ms periods
+_HIGHEST = {'linear': 3, 'saturating': 15, 'two_tone': 15}
+_HARMONICS = {'linear': 'auto', 'saturating': 'auto', 'two_tone': 'all'}
+_TABLE_ORDERS = {'linear': 3, 'saturating': 7, 'two_tone': 8}   # n_harmonics of the harmonic_analysis
+_NEWTON = 1e-10                # newton_tolerance of the harmonic balance, nonlinear_tolerance of the transient
+# linear: the same P1 system per order as magnetic_fields_ac ('linear' discretization, its mass on a rule exact for
+# P1); host float64 factor round-off on a mu_r 1000 contrast and summation order
+_AC_TOLERANCE = 1e-7
+_ZERO_ORDER_TOLERANCE = 1e-12  # order 3 of the linear harmonic balance / the fundamental (an exact zero block)
+# BDF2 at 400 steps per period shifts order k by ~(k w dt)^2 / 6 of itself (order 5: 1e-3, order 7: 2e-3, the higher
+# orders are a few % of the fundamental); the harmonic balance truncates at order 15 with 64 samples (aliasing below
+# 1e-4); the window integral of the transient's piecewise-linear samples adds (w dt)^2 / 12. Errors of each order's
+# complex amplitude relative to the fundamental (two-tone: the largest tone)
+_TRANSIENT_TOLERANCE = 3e-3
+_LOSS_TOLERANCE = 3e-3         # mean loss: the harmonic balance's eddy_loss against (1/2) Re(V_1 conj(I_1)) (BDF2)
+_BALANCE_TOLERANCE = 1e-3      # harmonic balance: |input - eddy| per period / eddy_energy (aliasing of the stored
+                               # energy's rate in the 64-sample mean, the Newton residual)
+_EDDY_VALUE, _BALANCE_VALUE, _EDDY_ENERGY_VALUE = 'P_eddy', 'E_balance', 'E_eddy'
+_VOLTAGE_RE, _VOLTAGE_IM = 'V_re', 'V_im'
+
+
+def _scalar_value(name, scalar):
+    return DerivedValueSpec(name, f'{_PHYSICS}_{scalar}', [], GLOBAL_DERIVED_OPERATION)
+
+
+def _iron(saturating):
+    properties = {'mu_dc': _MU, 'sigma_dc': _SIGMA}
+    if saturating:
+        properties['saturation_polarization'] = _POLARIZATION
+    return MaterialSpec('iron', properties=properties, selection=['iron'])
+
+
+def _geometry():
+    height = _WINDOW[1]
+    return [GeometrySpec('iron', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _IRON, 'y1': height}),
+            GeometrySpec('winding', 'rectangle', {'x0': _COIL_X[0], 'y0': 0.0, 'x1': _COIL_X[1], 'y1': height})]
+
+
+def _faces(axisymmetric, mirror_x_hi):
+    """Symmetry on the y faces, x_hi a symmetry plane (mirror_x_hi: as magnetic_fields_ac, which has no perfect magnetic
+    conductor) or a perfect magnetic conductor (the same natural condition, no image: the totals and the coil's
+    terminal values share the y planes' factor 4); planar: insulation on x_lo (axisymmetric: the axis holds A = 0)."""
+    features = [FeatureSpec('cut', 'symmetry', ['y_lo', 'y_hi'] + (['x_hi'] if mirror_x_hi else []))]
+    if not mirror_x_hi:
+        features.append(FeatureSpec('outside', 'perfect_magnetic_conductor', ['x_hi']))
+    if not axisymmetric:
+        features.append(FeatureSpec('mid_plane', 'magnetic_insulation', ['x_lo']))
+    return features
+
+
+def _drive(case):
+    """Transient coil params of the case: a sine of _FREQUENCY, or the two-tone sum_of_sines on _TWO_TONE_BASE."""
+    if case == 'two_tone':
+        return {'current': 1.0, 'waveform': 'sum_of_sines', 'frequency': _TWO_TONE_BASE,
+                'harmonics': _TWO_TONE_TERMS}
+    current = _LINEAR_CURRENT if case == 'linear' else _SATURATING_CURRENT
+    return {'current': current, 'waveform': 'sine', 'frequency': _FREQUENCY}
+
+
+def _period(case):
+    return 1.0 / (_TWO_TONE_BASE if case == 'two_tone' else _FREQUENCY)
+
+
+def _transient_model(case, study, axisymmetric=False):
+    """magnetic_fields_transient model of the case (coil, faces, iron, harmonic_analysis of the automatic period) under
+    `study` ('periodic': the harmonic balance, 'transient': BDF2 for _PERIODS periods)."""
+    period = _period(case)
+    settings = {'time_step': period / _STEPS_PER_PERIOD, 'time_scheme': 'bdf2', 'thickness': 1.0,
+                'nonlinear_tolerance': _NEWTON, 'nonlinear_max_iterations': 50}
+    if axisymmetric:
+        settings['geometry'] = 'axisymmetric'
+    features = [FeatureSpec(_COIL, 'coil', ['winding'], {'drive': 'current', 'turns': _TURNS, 'direction': '+z',
+                                                          **_drive(case)}),
+                *_faces(axisymmetric, case == 'linear'),
+                FeatureSpec('harmonics', 'harmonic_analysis', [],
+                            {'period': 0.0, 'n_harmonics': _TABLE_ORDERS[case], 'field': 'B_y'})]
+    if study == 'periodic':
+        study_spec = StudySpec(type=PERIODIC_STEADY_STATE_STUDY, settings={
+            'period': 0.0, 'highest_order': _HIGHEST[case], 'harmonics': _HARMONICS[case], 'n_samples': 4,
+            'newton_tolerance': _NEWTON, 'newton_max_iterations': 60})
+        derived = [_scalar_value(_EDDY_VALUE, 'eddy_loss'), _scalar_value(_BALANCE_VALUE, 'energy_balance_error'),
+                   _scalar_value(_EDDY_ENERGY_VALUE, 'eddy_energy')]
+    else:
+        study_spec = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _PERIODS[case] * period})
+        derived = []
+    space = 'axisymmetric' if axisymmetric else 'planar'
+    return ModelSpec(
+        title=f'Periodic steady state: iron slab, {case} drive ({space}, {study})',
+        domain=DomainSpec(size_x=_WINDOW[0], size_y=_WINDOW[1]), geometry=_geometry(),
+        materials=[_iron(case != 'linear')],
+        physics=[PhysicsSpec(_PHYSICS, TRANSIENT_TYPE_NAME, settings=settings, features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=study_spec, derived_values=derived)
+
+
+def _ac_model():
+    """magnetic_fields_ac ('linear' P1) of the linear case: coil phase -90 deg (the transient's sine)."""
+    features = [FeatureSpec(_COIL, 'coil', ['winding'], {'conductor': 'stranded', 'drive': 'current',
+                                                          'current': _LINEAR_CURRENT, 'phase': -90.0,
+                                                          'turns': _TURNS}),
+                *_faces(False, True)]
+    return ModelSpec(
+        title='Periodic steady state: iron slab, linear drive (magnetic_fields_ac reference)',
+        domain=DomainSpec(size_x=_WINDOW[0], size_y=_WINDOW[1]), geometry=_geometry(), materials=[_iron(False)],
+        physics=[PhysicsSpec(_PHYSICS, AC_TYPE_NAME, settings={'frequency': _FREQUENCY, 'discretization': 'linear'},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=[_scalar_value(_EDDY_VALUE, 'eddy_loss'), _scalar_value(_VOLTAGE_RE, f'{_COIL}_voltage_re'),
+                        _scalar_value(_VOLTAGE_IM, f'{_COIL}_voltage_im')])
+
+
+def _phasors(results, signal):
+    """Complex peak phasors (cosine convention) of orders 0..n of a harmonic_analysis series: the table's sine
+    amplitude A and phase phi are A e^(j phi) = j C_k, so C_k = A e^(j (phi - 90 deg)); order 0 the mean."""
+    series = results.result(_PHYSICS, 'harmonics')['series']
+    amplitudes = [float(value) for value in series[f'{signal}_amplitude']]
+    phases = [float(value) for value in series[f'{signal}_phase']]
+    return [amplitudes[0]] + [amplitude * cmath.exp(1j * math.radians(phase - 90.0))
+                              for amplitude, phase in zip(amplitudes[1:], phases[1:])]
+
+
+def _derived(results, name):
+    return float(results.summary()['derived'][name])
+
+
+# ---- magnetic_periodic_linear_ac ----
+def _check_linear(results_by_name):
+    """Coil voltage fundamental of the harmonic balance against magnetic_fields_ac, order 3 against 0, eddy_loss."""
+    checks = SubChecks()
+    voltages = _phasors(results_by_name['periodic'], f'{_COIL}_voltage')
+    ac = results_by_name['ac']
+    expected = complex(_derived(ac, _VOLTAGE_RE), _derived(ac, _VOLTAGE_IM))
+    checks.add_error('voltage_fundamental', abs(voltages[1] - expected) / abs(expected), _AC_TOLERANCE,
+                     measured=abs(voltages[1]), expected=abs(expected))
+    checks.add_error('order_3', abs(voltages[3]) / abs(voltages[1]), _ZERO_ORDER_TOLERANCE)
+    checks.add_relative('eddy_loss', _derived(results_by_name['periodic'], _EDDY_VALUE), _derived(ac, _EDDY_VALUE),
+                        _AC_TOLERANCE)
+    return checks.result(voltage=abs(expected))
+
+
+# ---- magnetic_periodic_saturating / magnetic_periodic_two_tone ----
+def _compare_transient(checks, prefix, periodic, transient, orders, reference_orders):
+    """Coil voltage orders against the transient's last window (relative to the largest of reference_orders), the
+    period-mean loss against (1/2) sum_k Re(V_k conj(I_k)) of the transient table, the harmonic balance's energy
+    balance."""
+    signal = f'{_COIL}_voltage'
+    hb, tr = _phasors(periodic, signal), _phasors(transient, signal)
+    scale = max(abs(hb[order]) for order in reference_orders)
+    for order in orders:
+        checks.add_error(f'{prefix}_voltage_order_{order}', abs(hb[order] - tr[order]) / scale, _TRANSIENT_TOLERANCE,
+                         periodic=abs(hb[order]), transient=abs(tr[order]))
+    currents = _phasors(transient, f'{_COIL}_current')
+    loss = 0.5 * sum((tr[order] * currents[order].conjugate()).real for order in range(1, len(tr)))
+    checks.add_relative(f'{prefix}_loss', _derived(periodic, _EDDY_VALUE), loss, _LOSS_TOLERANCE)
+    checks.add_error(f'{prefix}_energy_balance',
+                     abs(_derived(periodic, _BALANCE_VALUE)) / abs(_derived(periodic, _EDDY_ENERGY_VALUE)),
+                     _BALANCE_TOLERANCE)
+
+
+def _check_saturating(results_by_name):
+    checks = SubChecks()
+    for space in ('planar', 'axisymmetric'):
+        periodic, transient = results_by_name[f'{space}_periodic'], results_by_name[f'{space}_transient']
+        _compare_transient(checks, space, periodic, transient, (1, 3, 5, 7), (1,))
+        voltages = _phasors(periodic, f'{_COIL}_voltage')
+        checks.add(f'{space}_saturates', abs(voltages[3]) > 1e-2 * abs(voltages[1]), abs(voltages[3]) / abs(
+            voltages[1]))
+    return checks.result()
+
+
+def _check_two_tone(results_by_name):
+    checks = SubChecks()
+    periodic, transient = results_by_name['periodic'], results_by_name['transient']
+    _compare_transient(checks, 'two_tone', periodic, transient, tuple(range(1, _TABLE_ORDERS['two_tone'] + 1)), (2, 3))
+    voltages = _phasors(periodic, f'{_COIL}_voltage')
+    checks.add('mixing_products', abs(voltages[1]) > 1e-3 * abs(voltages[2]), abs(voltages[1]) / abs(voltages[2]))
+    return checks.result()
+
+
+_LAYOUT_TEXT = (f'a 1D cut ({_WINDOW[0] * 1e3:g} x {_WINDOW[1] * 1e3:g} mm, {_ELEMENT * 1e3:g} mm triangles, symmetry '
+                f'on the y faces, x_hi natural: a symmetry plane beside magnetic_fields_ac, else a perfect magnetic '
+                f'conductor) of an iron slab 0 < x < {_IRON * 1e3:g} mm (mu_dc {_MU:g}, sigma_dc '
+                f'{_SIGMA:g} S/m; x = 0 its insulated mid-plane, axisymmetric the axis) driven by a {_TURNS}-turn '
+                f'stranded coil strip {_COIL_X[0] * 1e3:g} < x < {_COIL_X[1] * 1e3:g} mm in air')
+
+PERIODIC_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnetic_periodic_linear_ac',
+        label='Periodic steady state: linear eddy-current slab against magnetic_fields_ac',
+        description=(f'periodic_steady_state (harmonic balance, orders 1 and 3) of magnetic_fields_transient on '
+                     f'{_LAYOUT_TEXT}, {_LINEAR_CURRENT:g} A sine at {_FREQUENCY:g} Hz, linear iron, against '
+                     "magnetic_fields_ac ('linear' P1 on the same mesh, coil phase -90 deg): the coil voltage "
+                     'fundamental (harmonic_analysis table) and the period-mean eddy_loss within '
+                     f'{_AC_TOLERANCE:g} (the same system per order, host round-off), order 3 below '
+                     f'{_ZERO_ORDER_TOLERANCE:g} of the fundamental (a linear model decouples the orders).'),
+        specs=lambda: {'periodic': _transient_model('linear', 'periodic'), 'ac': _ac_model()}, check=_check_linear),
+    SelfTestCase(
+        name='magnetic_periodic_saturating',
+        label='Periodic steady state: saturating eddy-current slab against a long transient run',
+        description=(f'periodic_steady_state (harmonic balance, odd orders to {_HIGHEST["saturating"]}, 64 samples per '
+                     f'period) of magnetic_fields_transient on {_LAYOUT_TEXT}, {_SATURATING_CURRENT:g} A sine at '
+                     f'{_FREQUENCY:g} Hz (H0 {_TURNS * _SATURATING_CURRENT / _WINDOW[1]:g} A/m), saturation_polarization '
+                     f'{_POLARIZATION:g} T, planar and axisymmetric (a rod in a solenoid), against the time-dependent '
+                     f'study (BDF2, {_STEPS_PER_PERIOD} steps per period, {_PERIODS["saturating"]:g} periods, '
+                     'harmonic_analysis of the last period): coil voltage orders 1, 3, 5, 7 within '
+                     f'{_TRANSIENT_TOLERANCE:g} of the fundamental (BDF2 dispersion (k w dt)^2 / 6, truncation), the '
+                     'harmonic balance eddy_loss against (1/2) sum Re(V_k conj I_k) of the transient table within '
+                     f'{_LOSS_TOLERANCE:g}, its energy_balance_error below {_BALANCE_TOLERANCE:g} of eddy_energy; order '
+                     '3 above 1 % of the fundamental (the iron saturates).'),
+        specs=lambda: {f'{space}_{study}': _transient_model('saturating', study, space == 'axisymmetric')
+                       for space in ('planar', 'axisymmetric') for study in ('periodic', 'transient')},
+        check=_check_saturating, heavy=True),
+    SelfTestCase(
+        name='magnetic_periodic_two_tone',
+        label='Periodic steady state: two-tone drive of a saturating slab against a long transient run',
+        description=(f'periodic_steady_state (harmonic balance, all orders 0..{_HIGHEST["two_tone"]} of '
+                     f'{_TWO_TONE_BASE:g} Hz) of magnetic_fields_transient on {_LAYOUT_TEXT}, saturating iron '
+                     f'({_POLARIZATION:g} T), coil current sum_of_sines "{_TWO_TONE_TERMS}" of {_TWO_TONE_BASE:g} Hz '
+                     '(tones at 200 and 300 Hz, the base frequency found from them), against the time-dependent study '
+                     f'(BDF2, {_STEPS_PER_PERIOD} steps per {1e3 / _TWO_TONE_BASE:g} ms period, '
+                     f'{_PERIODS["two_tone"]:g} periods): coil voltage orders 1..8 (the drive tones 2, 3 and their '
+                     'mixing products) within '
+                     f'{_TRANSIENT_TOLERANCE:g} of the larger tone, the loss within {_LOSS_TOLERANCE:g}, the energy '
+                     f'balance below {_BALANCE_TOLERANCE:g}; the difference tone (order 1) present.'),
+        specs=lambda: {study: _transient_model('two_tone', study) for study in ('periodic', 'transient')},
+        check=_check_two_tone, heavy=True),
+)

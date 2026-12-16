@@ -30,6 +30,13 @@ __device__ __forceinline__ real_t cell_length(const real_t* factors, const int* 
            * factors[offsets[9 + 3 * axis + 2] + k];
 }
 
+__device__ __forceinline__ real_t half_ratio(const real_t* factors, const int* offsets, int axis, int side, int index)
+{
+    // FaceGeometry half_ratios along `axis` (1 = the plain half cell): side 0 the cell's half toward its lower face,
+    // 1 toward its upper face; the series and boundary lengths are cell_length x this ratio
+    return factors[offsets[18 + 2 * axis + side] + index];
+}
+
 __device__ __forceinline__ real_t series_link(real_t c_lower, real_t c_upper, real_t length_lower, real_t length_upper,
                                               bool held_lower, bool held_upper, const real_t* factors,
                                               const int* offsets, int axis, int fi, int fj, int fk)
@@ -88,8 +95,9 @@ extern "C" __global__ void fv_reassemble_entries(
                 neighbour[axis] += 1;
                 face_index[axis] = index[axis] + 1;
                 upper_link[axis] = series_link(
-                    c_here, coefficient[axis][upper], length_here,
-                    cell_length(factors, offsets, axis, neighbour[0], neighbour[1], neighbour[2]),
+                    c_here, coefficient[axis][upper], length_here * half_ratio(factors, offsets, axis, 1, index[axis]),
+                    cell_length(factors, offsets, axis, neighbour[0], neighbour[1], neighbour[2])
+                        * half_ratio(factors, offsets, axis, 0, index[axis] + 1),
                     held_here, held[upper], factors, offsets, axis, face_index[0], face_index[1], face_index[2]);
                 diagonal += upper_link[axis];
                 int reduced[3] = {count[0], count[1], count[2]};
@@ -103,7 +111,9 @@ extern "C" __global__ void fv_reassemble_entries(
                 face_index[axis] = index[axis];
                 lower_link[axis] = series_link(
                     coefficient[axis][lower], c_here,
-                    cell_length(factors, offsets, axis, neighbour[0], neighbour[1], neighbour[2]), length_here,
+                    cell_length(factors, offsets, axis, neighbour[0], neighbour[1], neighbour[2])
+                        * half_ratio(factors, offsets, axis, 1, index[axis] - 1),
+                    length_here * half_ratio(factors, offsets, axis, 0, index[axis]),
                     held[lower], held_here, factors, offsets, axis, face_index[0], face_index[1], face_index[2]);
                 diagonal += lower_link[axis];
             }
@@ -120,7 +130,8 @@ extern "C" __global__ void fv_reassemble_entries(
             int face_index[3] = {i, j, k};
             face_index[axis] = (face % 2) ? count[axis] : 0;
             const real_t c_boundary = coefficient[axis][cell];
-            const real_t width = cell_length(factors, offsets, axis, i, j, k);
+            const real_t width = cell_length(factors, offsets, axis, i, j, k)
+                                 * half_ratio(factors, offsets, axis, face % 2, index[axis]);
             real_t conductance = 0;
             real_t rhs;
             if (kind == (real_t)1) {          // dirichlet
@@ -190,9 +201,10 @@ extern "C" __global__ void fv_reassemble_elimination(
 
 
 def _factor_views(factors, offsets, shape):
-    """Per axis the (area factors, length factors) of the packed table as arrays broadcasting over `shape` (3 axes)."""
+    """Per axis the (area factors, length factors, (toward-lower, toward-upper) half ratios) of the packed table as
+    arrays broadcasting over `shape` (3 axes)."""
     sizes = [shape[0], shape[1], shape[2]]
-    areas, lengths = [], []
+    areas, lengths, ratios = [], [], []
     for axis in range(3):
         area_parts, length_parts = [], []
         for along in range(3):
@@ -206,7 +218,11 @@ def _factor_views(factors, offsets, shape):
             length_parts.append(factors[start:start + sizes[along]].reshape(broadcast))
         areas.append(area_parts)
         lengths.append((length_parts[0] * length_parts[1]) * length_parts[2])
-    return areas, lengths
+        broadcast = [1, 1, 1]
+        broadcast[axis] = sizes[axis]
+        starts = [int(offsets[18 + 2 * axis + side]) for side in (0, 1)]
+        ratios.append(tuple(factors[start:start + sizes[axis]].reshape(broadcast) for start in starts))
+    return areas, lengths, ratios
 
 
 def _scaled(value, parts):
@@ -230,7 +246,7 @@ def _entries_host(c_x, c_y, c_z, held, factors, offsets, face_parameters, azimut
     n_cells = shape[0] * shape[1] * shape[2]
     coefficients = [array.reshape(shape) for array in (c_x, c_y, c_z)]
     held = held.reshape(shape)
-    areas, lengths = _factor_views(factors, offsets, shape)
+    areas, lengths, ratios = _factor_views(factors, offsets, shape)
     two = dtype.type(2.0)
     one = dtype.type(1.0)
     diagonal = np.zeros(shape, dtype=dtype)
@@ -239,7 +255,9 @@ def _entries_host(c_x, c_y, c_z, held, factors, offsets, face_parameters, azimut
     for axis in range(ndim):
         lower, upper = _cut(axis, slice(None, -1)), _cut(axis, slice(1, None))
         c_lower, c_upper = coefficients[axis][lower], coefficients[axis][upper]
-        length_lower, length_upper = lengths[axis][lower], lengths[axis][upper]
+        # the lower cell's half toward the face and the upper cell's (half ratios: 1 = the plain half cell)
+        length_lower = lengths[axis][lower] * ratios[axis][1][lower]
+        length_upper = lengths[axis][upper] * ratios[axis][0][upper]
         held_lower, held_upper = held[lower], held[upper]
         area = [part[_cut(axis, slice(1, -1))] if along == axis else part
                 for along, part in enumerate(areas[axis])]
@@ -266,7 +284,7 @@ def _entries_host(c_x, c_y, c_z, held, factors, offsets, face_parameters, azimut
         area = [part[_cut(axis, slice(shape[axis], shape[axis] + 1) if side else slice(0, 1))] if along == axis
                 else part for along, part in enumerate(areas[axis])]
         c_boundary = coefficients[axis][cells]
-        width = lengths[axis][cells]
+        width = lengths[axis][cells] * ratios[axis][side][cells]
         if kind == 1:
             conductance = _scaled(factor_two * c_boundary / width, area)
             rhs = conductance * scalar
@@ -365,9 +383,11 @@ def launch_shape(n_cells):
     return (max(1, min(_MAX_BLOCKS, -(-int(n_cells) // _BLOCK))),), (_BLOCK,)
 
 
-def geometry_factors(metric, ndim, dtype, xp):
-    """(packed 1D factors, int32 offsets (18,)) of a WindowMetric / WindowMetric3D in dtype: per axis the three face-area
-    factors, then per axis the three length factors; a 2D window gets unit z factors (nz = 1)."""
+def geometry_factors(metric, ndim, dtype, xp, half_ratios=None):
+    """(packed 1D factors, int32 offsets (24,)) of a WindowMetric / WindowMetric3D in dtype: per axis the three
+    face-area factors, then per axis the three length factors, then per axis the (toward-lower, toward-upper) half
+    ratios along it (FaceGeometry half_ratios; ones where None, which multiply the lengths exactly); a 2D window gets
+    unit z factors (nz = 1)."""
     areas = [area.factors() for area in metric.face_area]
     lengths = [length.factors() for length in metric.length]
     sizes = [int(np.size(factor)) for factor in lengths[0]] + ([] if ndim == 3 else [1])
@@ -384,6 +404,12 @@ def geometry_factors(metric, ndim, dtype, xp):
                 blocks.append(np.asarray(lengths[axis][along], dtype=np.float64).ravel())
             else:
                 blocks.append(np.ones(sizes[along]))
+    half_ratios = (None,) * ndim if half_ratios is None else tuple(half_ratios)
+    for axis in range(3):
+        ratios = half_ratios[axis] if axis < ndim else None
+        for side in (0, 1):
+            blocks.append(np.ones(sizes[axis]) if ratios is None
+                          else np.asarray(ratios[side], dtype=np.float64).reshape(sizes[axis]))
     offsets = np.concatenate([[0], np.cumsum([block.size for block in blocks])[:-1]]).astype(np.int32)
     return xp.asarray(np.concatenate(blocks), dtype=dtype), xp.asarray(offsets)
 

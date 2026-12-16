@@ -7,8 +7,9 @@ solved by the 'linear' role runtime on the run backend. Host float64 numpy, scip
 import numpy as np
 
 from ...core.backend import array_module, sparse_module, to_host
+from ...core.constants import MU0
 from ...core.damped_iteration import DampingSettings
-from ...fem.assembly import assemble_load, nodal_average
+from ...fem.assembly import assemble_load, nodal_average, pattern_sum
 from ...fem.diffusion import floating_region_count, ring_dof_locations, window_face_edges
 from ...fem.dofs import lagrange_dofs
 from ...fem.elasticity import CENTROID, local_dof_points
@@ -60,33 +61,35 @@ class MagneticFEMSystem:
         self.window_elements = mesh.pml_faces == 0
         self.dofs = lagrange_dofs(mesh, self.order, self.window_elements, geometry_order=self.geometry_order)
         self._window_index = np.searchsorted(self.full.global_ids, self.dofs.global_ids)   # dofs -> full numbering
-        self.blocks = curl_quadrature(self.dofs, self.axisymmetric)
-        count = mesh.n_elements   # mesh-constant integrals of the blocks' rule (read-only)
-        self.element_measure = element_integrals(self.blocks, [np.ones(block.weights.shape) for block in self.blocks],
-                                                 count)   # int dV per element (per radian when axisymmetric)
-        self.element_area = element_integrals(self.blocks, [1.0 / block.points[..., 0] if self.axisymmetric
-                                                            else np.ones(block.weights.shape) for block in self.blocks],
-                                              count)      # plain x-y / r-z area
-        for array in (self.element_measure, self.element_area):
-            array.flags.writeable = False
+        self.infinite = None          # fem.infinite_elements.InfiniteElementMap of an infinite-element layer, or None
+        self._background = None       # (lift, load) of the applied field with infinite elements (cached)
+        self._set_blocks()
         self.values = np.zeros(self.full.n_dofs)
         self.started = False          # values hold a solution (or a seeded one): Newton starts from them
         self._tolerance = window_inset(mesh.window)   # points this close to the axis lie on it
         # conditions (later ones win shared dofs: faces < external field < held elements < the axis)
-        self.face_kinds = dict.fromkeys(FACES, 'dirichlet')   # 'dirichlet' (A = 0) or 'natural' (symmetry)
+        # 'dirichlet' (A = 0), 'natural' (symmetry) or 'periodic' (natural, tied to its image: add_periodic_pairs)
+        self.face_kinds = dict.fromkeys(FACES, 'dirichlet')
         self.external_field = None    # (B_x, B_y) [T]
         self.external_faces = ()      # window faces holding the external potential (not the mirror planes)
         self.external_origin = None   # reference point (x, y) [m] of the external potential (mirror_fields)
         self.held = []                # (host bool element mask, held value: planar A, axisymmetric psi = r A)
+        self._pairs = []              # (destination dofs, source dofs, sign) of the periodic / sector conditions
+        self.periodic = None          # fem.periodic_constraints.PeriodicConstraints of every pair, None: none
+        self.reduction = None         # its MasterSlaveReduction of the free dofs (None: x_free solved directly)
         # materials (set_materials): per-axis linear nu, remanence, saturating curves per element
         self.reluctivity = None       # float64 (n_elements, 2) [m/H]
         self.remanence = None         # float64 (n_elements, 2) [T] or None
         self.curves = ()              # callables (|B| (k, q), mesh elements (k,)) -> (nu, nu_d, w)
         self.curve_index = np.full(mesh.n_elements, -1, dtype=np.int64)
+        self.magnet = None            # magnet_law.MagnetLaw of the nonlinear magnets (rows: magnet_row), else None
+        self.magnet_row = np.full(mesh.n_elements, -1, dtype=np.int64)
         self.operator_dirty = True    # constraints changed
         self._free = self._fixed = self._fixed_values = None
         self._remanence_load = np.zeros(self.dofs.n_dofs)
         self._linear_matrix = None    # assembled K of a model without saturating elements (factor kept)
+        self.surface_matrix = None    # constant CSR (n_dofs, n_dofs) of thin gaps (thin_layers.gap_matrix) or None
+        self._surface_free = None     # (free dofs, its free-free CSR) of the Newton tangent
         self._tangent_pattern = None  # (blocks, free, FixedPatternCsr) of the Newton tangent
         self._ring = None
         self._state = None            # (B, D or None, H_curve, w) point lists of the last solve
@@ -100,11 +103,45 @@ class MagneticFEMSystem:
         self.last_energies = []       # W per iterate of the last Newton loop
         self.last_warning = None
 
+    def _set_blocks(self) -> None:
+        """The curl quadrature (mapped on an infinite-element layer) and its mesh-constant integrals (read-only)."""
+        self.blocks = curl_quadrature(self.dofs, self.axisymmetric, self.infinite)
+        count = self.mesh.n_elements
+        self.element_measure = element_integrals(self.blocks, [np.ones(block.weights.shape) for block in self.blocks],
+                                                 count)   # int dV per element (per radian when axisymmetric)
+        self.element_area = element_integrals(self.blocks, [1.0 / block.points[..., 0] if self.axisymmetric
+                                                            else np.ones(block.weights.shape) for block in self.blocks],
+                                              count)      # plain x-y / r-z area
+        for array in (self.element_measure, self.element_area):
+            array.flags.writeable = False
+
     # ---- conditions ----
+    def set_infinite_elements(self, mapping) -> None:
+        """Make the mapping's layer elements an infinite-element layer (fem.infinite_elements: mapped curl blocks, its
+        outside elements held at 0 = the far field). Air only there (set_materials / solve refuse anything else); with
+        an external field the unknown is the total A in the inner region and the reduced A - A_ext in the layer
+        (background_terms). One layer per system."""
+        if self.periodic is not None:
+            raise ValueError(f'{self.label()}: infinite elements beside a periodic / sector condition are not supported')
+        if self.infinite is not None:
+            raise ValueError(f'{self.label()}: one infinite-element layer per physics (select every part of it in one '
+                             'feature)')
+        if mapping.dimensions != 2:
+            raise ValueError(f'{self.label()}: a 2D model needs a 2D infinite-element map')
+        self.infinite = mapping
+        self._set_blocks()
+        self._tangent_pattern = None
+        self._background = None
+        self.operator_dirty = True
+
     def set_face(self, face, kind) -> None:
-        """'dirichlet' (A = 0: magnetic insulation) or 'natural' (dA/dn = 0: symmetry) on an outer face's window edge."""
-        if kind not in ('dirichlet', 'natural'):
-            raise ValueError(f"{self.label()}: face kind must be 'dirichlet' or 'natural', got {kind!r}")
+        """'dirichlet' (A = 0: magnetic insulation), 'natural' (dA/dn = 0: symmetry) or 'periodic' (natural, its dofs
+        tied by add_periodic_pairs) on an outer face's window edge; a periodic face keeps its kind."""
+        if kind not in ('dirichlet', 'natural', 'periodic'):
+            raise ValueError(f"{self.label()}: face kind must be 'dirichlet', 'natural' or 'periodic', got {kind!r}")
+        if self.face_kinds[face] == 'periodic' and kind != 'periodic':
+            raise ValueError(f'{self.label()}: {face} is a face of a periodic / sector condition; no other face '
+                             'condition applies there')
         self.face_kinds[face] = kind
         self.operator_dirty = True
 
@@ -120,7 +157,12 @@ class MagneticFEMSystem:
         mirror_faces = dict(mirror_faces or {})
         check_external_field(mirror_faces, (B_x, B_y), 'vector_2d', self.label())
         x0, y0, x1, y1 = (float(value) for value in self.mesh.window[:4])
+        if self._pairs:
+            raise ValueError(f'{self.label()}: an external field holds every window-edge dof, also on the faces of the '
+                             'periodic / sector condition (a uniform field is no antiperiodic image of itself, and A '
+                             'of a uniform field is not periodic): model the field by coils or magnets instead')
         self.external_field = (float(B_x), float(B_y))
+        self._background = None
         self.external_faces = tuple(face for face in FACES if face not in mirror_faces)
         self.external_origin = tuple(reference_point(mirror_faces, ((x0, x1), (y0, y1)), (x0, y0)))
         self.operator_dirty = True
@@ -131,14 +173,47 @@ class MagneticFEMSystem:
         self.held.append((np.asarray(element_mask, dtype=bool).copy(), float(value)))
         self.operator_dirty = True
 
+    def add_periodic_pairs(self, destination, source, sign) -> None:
+        """Tie window dofs x_destination = sign x_source (+1 periodic, -1 antiperiodic; fem.periodic_constraints):
+        the free dofs are eliminated onto their class roots (P^T K P), fixed values propagate through the classes."""
+        from ...fem.periodic_constraints import PeriodicConstraints
+        if self.infinite is not None:
+            raise ValueError(f'{self.label()}: a periodic / sector condition beside infinite elements is not supported')
+        if self.external_field is not None:
+            raise ValueError(f'{self.label()}: a periodic / sector condition cannot join an external field (its held '
+                             'window edge is no periodic image of itself)')
+        destination = np.asarray(destination, dtype=np.int64)
+        self._pairs.append((destination, np.asarray(source, dtype=np.int64),
+                            np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
+        self.periodic = PeriodicConstraints(self.dofs.n_dofs, *(np.concatenate(parts) for parts in zip(*self._pairs)),
+                                            label=self.label)
+        self.operator_dirty = True
+
+    def reduce_free(self, matrix):
+        """The free-free block of the solve: P^T K_ff P with periodic pairs, else K_ff itself."""
+        return matrix if self.reduction is None else self.reduction.reduce(matrix)
+
+    def restrict_free(self, vector) -> np.ndarray:
+        """A free-set right-hand side in the solve's unknowns (P^T r with periodic pairs)."""
+        return vector if self.reduction is None else self.reduction.restrict(vector)
+
+    def prolong_free(self, reduced) -> np.ndarray:
+        """Free-set values of the solve's unknowns (P y with periodic pairs)."""
+        return reduced if self.reduction is None else self.reduction.prolong(reduced)
+
+    def _solve_start(self, free_values) -> np.ndarray:
+        return free_values if self.reduction is None else self.reduction.masters(free_values)
+
     def face_edges(self, face) -> np.ndarray:
         return window_face_edges(self.mesh, face)
 
     def held_elements(self) -> np.ndarray:
-        """Bool (n_elements,) window elements of every held region."""
+        """Bool (n_elements,) window elements of every held region (and those beyond an infinite-element layer)."""
         held = np.zeros(self.mesh.n_elements, dtype=bool)
         for mask, _ in self.held:
             held |= mask
+        if self.infinite is not None:
+            held |= self.infinite.outside
         return held & self.window_elements
 
     def constraints(self) -> tuple:
@@ -149,14 +224,26 @@ class MagneticFEMSystem:
         return self._free, self._fixed, self._fixed_values
 
     # ---- materials ----
-    def set_materials(self, reluctivity, remanence=None, curves=(), curve_index=None) -> None:
+    def set_materials(self, reluctivity, remanence=None, curves=(), curve_index=None, magnet=None,
+                      magnet_elements=None) -> None:
         """Per-axis linear nu (n_elements, 2) [m/H], remanence (n_elements, 2) [T] or None, saturating curves (callables
-        (|B|, elements) -> (nu, nu_d, w)) with curve_index per element (-1 linear)."""
+        (|B|, elements) -> (nu, nu_d, w)) with curve_index per element (-1 linear); a magnet_law.MagnetLaw of the
+        nonlinear magnet elements `magnet_elements` (its rows in that order; their remanence must be 0 here: the law
+        holds it)."""
+        self.magnet = magnet
+        self.magnet_row = np.full(self.mesh.n_elements, -1, dtype=np.int64)
+        if magnet is not None:
+            magnet_elements = np.asarray(magnet_elements, dtype=np.int64)
+            if magnet_elements.size != magnet.size:
+                raise ValueError(f'{self.label()}: {magnet_elements.size} magnet elements for a law of {magnet.size}')
+            self.magnet_row[magnet_elements] = np.arange(magnet.size)
         self.reluctivity = np.asarray(reluctivity, dtype=np.float64)
         self.remanence = None if remanence is None else np.asarray(remanence, dtype=np.float64)
         self.curves = tuple(curves)
         self.curve_index = (np.full(self.mesh.n_elements, -1, dtype=np.int64) if curve_index is None
                             else np.asarray(curve_index, dtype=np.int64))
+        if self.infinite is not None:
+            self._check_layer_materials()
         self._remanence_load = np.zeros(self.dofs.n_dofs)
         if self.remanence is not None and self.remanence.any():
             drives = [np.broadcast_to((self.reluctivity[block.elements] * self.remanence[block.elements])[:, None, :],
@@ -164,15 +251,32 @@ class MagneticFEMSystem:
             self._remanence_load = curl_vector(self.blocks, drives, self.dofs.n_dofs)
         self._linear_matrix = None
 
+    def set_surface_matrix(self, matrix) -> None:
+        """Constant symmetric CSR (n_dofs, n_dofs) on the window map added to K, R and W (W += a . S a / 2): the thin
+        gaps' energy d nu int B_n^2 ds; None: none."""
+        if matrix is not None and matrix.shape != (self.dofs.n_dofs, self.dofs.n_dofs):
+            raise ValueError(f'{self.label()}: surface matrix of shape {matrix.shape}, expected the window map\'s '
+                             f'({self.dofs.n_dofs}, {self.dofs.n_dofs})')
+        self.surface_matrix = None if matrix is None else matrix.tocsr()
+        self._surface_free = None
+        self._linear_matrix = None
+
+    def _surface_energy(self, potential) -> float:
+        """a . S a / 2 of the surface matrix (0 without one)."""
+        if self.surface_matrix is None:
+            return 0.0
+        return 0.5 * float(potential @ (self.surface_matrix @ potential))
+
     @property
     def nonlinear(self) -> bool:
         """True when an element follows a saturating curve (Newton runs)."""
-        return bool(self.curves) and bool((self.curve_index >= 0).any())
+        return (bool(self.curves) and bool((self.curve_index >= 0).any())) or self.magnet is not None
 
     def constitutive(self, elements, flux, tangent=True):
         """(H_curve = dw/dB (m, q, 2), D = dH/dB (m, q, 2, 2) or None, w (m, q)) at flux densities (m, q, 2) of mesh
         elements: linear diag(nu) B and B . diag(nu) B / 2, saturating nu(|B|) B with D = nu I + (nu_d - nu) e e^T
-        (e = B / |B|; nu I at B = 0). Remanence is a load, not part of this law."""
+        (e = B / |B|; nu I at B = 0), nonlinear magnets their MagnetLaw (remanence included). Remanence of the linear
+        elements is a load, not part of this law."""
         nu = self.reluctivity[elements][:, None, :]
         field = nu * flux
         energy = 0.5 * np.sum(field * flux, axis=-1)
@@ -202,7 +306,35 @@ class MagneticFEMSystem:
                 block[..., 0, 1] = cross
                 block[..., 1, 0] = cross
                 stiffness[rows] = block
+        if self.magnet is not None:
+            magnet_rows = self.magnet_row[elements]
+            rows = np.flatnonzero(magnet_rows >= 0)
+            if rows.size:
+                magnet_field, magnet_stiffness, magnet_energy, _ = self.magnet.evaluate(magnet_rows[rows], flux[rows],
+                                                                                        tangent=tangent)
+                field[rows] = magnet_field
+                energy[rows] = magnet_energy
+                if tangent:
+                    stiffness[rows] = magnet_stiffness
         return field, stiffness, energy
+
+    def commit_magnets(self) -> bool:
+        """Lower the magnet caps to the lowest H along the easy axis of the last solve per element (its quadrature
+        points); True when a cap moved (the fields of the solve stay: the operating point lies on both curves)."""
+        magnet = self.magnet
+        if magnet is None or self._state is None:
+            return False
+        caps = magnet.cap.copy()
+        for block, flux in zip(self.blocks, self._state[0]):
+            magnet_rows = self.magnet_row[block.elements]
+            rows = np.flatnonzero(magnet_rows >= 0)
+            if rows.size:
+                along = magnet.evaluate(magnet_rows[rows], flux[rows], tangent=False)[3]
+                caps = np.minimum(caps, magnet.caps_after(magnet_rows[rows], along))
+        if not (caps < magnet.cap).any():
+            return False
+        magnet.commit(caps)
+        return True
 
     # ---- assembly and solve ----
     def _constrain(self) -> None:
@@ -211,10 +343,16 @@ class MagneticFEMSystem:
         fixed_value = np.full(dofs.n_dofs, np.nan)
         points = dofs.dof_points()
         x0 = mesh.window[0]
+        lift = None if self.infinite is None or self.external_field is None else self.background_terms()[0]
         for face, kind in self.face_kinds.items():
-            if kind == 'dirichlet':
-                fixed_value[dofs.edge_dofs(self.face_edges(face))] = 0.0
-        if self.external_field is not None and self.external_faces:
+            if kind == 'dirichlet':   # with infinite elements and a field: the wall holds the total background A
+                ids = dofs.edge_dofs(self.face_edges(face))
+                fixed_value[ids] = 0.0 if lift is None else lift[ids]
+        if self.infinite is not None:
+            outside = self.infinite.outside & self.window_elements
+            if outside.any():   # beyond the layer's outer surface: the far field (reduced A = 0)
+                fixed_value[dofs.edge_dofs(mesh.element_edges[outside].ravel())] = 0.0
+        if self.external_field is not None and self.infinite is None and self.external_faces:
             B_x, B_y = self.external_field
             ids = np.unique(np.concatenate([dofs.edge_dofs(self.face_edges(face)) for face in self.external_faces]))
             if self.axisymmetric:
@@ -223,6 +361,9 @@ class MagneticFEMSystem:
                 x, y = points[ids, 0] - self.external_origin[0], points[ids, 1] - self.external_origin[1]
                 fixed_value[ids] = B_x * y - B_y * x
         for mask, value in self.held:
+            if self.infinite is not None and (mask & (self.infinite.layer | self.infinite.outside)).any():
+                raise ValueError(f'{self.label()}: a held region (fixed potential) reaches into the infinite-element '
+                                 'layer or beyond it: keep held regions inside the modelled region')
             ids = dofs.edge_dofs(mesh.element_edges[mask & self.window_elements].ravel())
             if self.axisymmetric:
                 radius = points[ids, 0]
@@ -235,11 +376,14 @@ class MagneticFEMSystem:
                 fixed_value[ids] = value
         if self.axisymmetric:
             fixed_value[dofs.edge_dofs(self.face_edges('x_lo'))] = 0.0
+        if self.periodic is not None:   # a class with a fixed member is fixed as a whole (its images)
+            fixed_value = self.periodic.propagate(fixed_value)
         self._fixed = np.flatnonzero(~np.isnan(fixed_value))
         self._free = np.flatnonzero(np.isnan(fixed_value))
         if not self._free.size:
             raise ValueError(f'{self.label()}: every vector-potential dof is held, nothing is solved')
         self._fixed_values = fixed_value[self._fixed]
+        self.reduction = None if self.periodic is None else self.periodic.reduction(self._free)
         self._linear_matrix = None
         self.operator_dirty = False
 
@@ -272,9 +416,78 @@ class MagneticFEMSystem:
         if current_density is not None:
             density = np.asarray(current_density, dtype=np.float64)
             if density.any():
+                self.check_layer_sources(density)
                 loads += assemble_load(self.dofs, np.where(self.window_elements, density, 0.0),
                                        axisymmetric=self.axisymmetric)
+        if self.infinite is not None and self.external_field is not None:
+            loads += self.background_terms()[1]
         return loads
+
+    # ---- infinite elements ----
+    def check_layer_sources(self, density) -> None:
+        """ValueError when a per-element source (real or complex) is non-zero in the infinite-element layer or beyond
+        it (the layer is source-free air)."""
+        if self.infinite is None:
+            return
+        beyond = (self.infinite.layer | self.infinite.outside) & self.window_elements
+        if np.any(np.asarray(density)[beyond] != 0.0):
+            raise ValueError(f'{self.label()}: a current density (source, coil or coupling) is non-zero in the '
+                             'infinite-element layer or beyond it: the layer represents empty space; move the source '
+                             'inside it')
+
+    def _check_layer_materials(self) -> None:
+        """The layer is air: nu = 1 / mu0 on both axes, no remanence, no saturating curve (ValueError otherwise)."""
+        layer = self.infinite.layer & self.window_elements
+        air = 1.0 / MU0
+        if not np.allclose(self.reluctivity[layer], air, rtol=1e-9, atol=0.0):
+            raise ValueError(f'{self.label()}: the infinite-element layer must be vacuum / air (mu_dc = 1): it '
+                             'represents the unbounded exterior; put magnetic materials inside it')
+        if self.remanence is not None and self.remanence[layer].any():
+            raise ValueError(f'{self.label()}: a remanence reaches the infinite-element layer: keep magnets inside it')
+        if (self.curve_index[layer] >= 0).any():
+            raise ValueError(f'{self.label()}: a saturating material reaches the infinite-element layer: keep it inside')
+
+    def background_lift(self) -> np.ndarray:
+        """(n_dofs,) window values g of the applied field's potential (relative to the layer centre: planar A = B_x (y
+        - c_y) - B_y (x - c_x), axisymmetric A_phi = B_y r / 2) on the dofs of the inner region, 0 on the other dofs:
+        the unknown is A = A_red + g (total in the inner region, reduced in the layer)."""
+        return self.background_terms()[0]
+
+    def background_terms(self) -> tuple:
+        """(lift g, load) of the applied field with infinite elements (cached): the reduced energy over all space is
+        int_inner w(B(a)) - int_inner nu0 B_ext . B(a) + int_layer nu0 |B'(a - g)|^2 / 2, so the load adds int_inner
+        nu0 Q^T B_ext dV (only interface / mirror-face dofs feel it) and K_layer g (only the dofs next to the inner
+        surface): neither term reaches the outer surface, where test functions decay too slowly for a uniform-field
+        integral to converge."""
+        if self._background is not None:
+            return self._background
+        mapping, dofs = self.infinite, self.dofs
+        B_x, B_y = self.external_field
+        points = dofs.dof_points()
+        inner_rows = np.flatnonzero(mapping.inner[dofs.elements])
+        ids = np.unique(dofs.element_dofs[inner_rows])
+        for face, kind in self.face_kinds.items():   # symmetry faces of the inner region: crossed normally
+            tangential = B_y if face[0] == 'x' else B_x
+            if (kind == 'natural' and tangential != 0.0
+                    and np.intersect1d(dofs.edge_dofs(self.face_edges(face)), ids).size):
+                raise ValueError(f'{self.label()}: the external field has a component along the symmetry face {face} '
+                                 '(field normal there): with infinite elements the applied field must cross every '
+                                 'symmetry face of the modelled region at right angles')
+        lift = np.zeros(dofs.n_dofs)
+        center_x, center_y = mapping.center
+        lift[ids] = (0.5 * B_y * points[ids, 0] if self.axisymmetric
+                     else B_x * (points[ids, 1] - center_y) - B_y * (points[ids, 0] - center_x))
+        air = 1.0 / MU0
+        layer_blocks = [block for block in self.blocks if mapping.layer[block.elements].all()]   # pure (curl_quadrature)
+        other_blocks = [block for block in self.blocks if not mapping.layer[block.elements].any()]
+        field = air * np.array([0.0, B_y] if self.axisymmetric else [B_x, B_y])
+        load = curl_vector(other_blocks, [mapping.inner[block.elements][:, None, None] * field
+                                          * np.ones(block.weights.shape + (1,)) for block in other_blocks], dofs.n_dofs)
+        if layer_blocks:
+            tangents = [np.broadcast_to(air * np.eye(2), block.weights.shape + (2, 2)) for block in layer_blocks]
+            load += assemble_curl_tangent(layer_blocks, tangents, dofs.n_dofs).tocsr() @ lift
+        self._background = (lift, load)
+        return self._background
 
     def weak_form(self, potential, current_density=None, tangent=True) -> tuple:
         """(W, R = internal force - loads, K_t CSR or None) at dof values of the window map, unconstrained: the energy
@@ -284,6 +497,8 @@ class MagneticFEMSystem:
         state, residual, energy, _ = self._evaluate(np.asarray(potential, dtype=np.float64),
                                                     self._loads(current_density))
         matrix = assemble_curl_tangent(self.blocks, state[1], self.dofs.n_dofs).tocsr() if tangent else None
+        if matrix is not None and self.surface_matrix is not None:
+            matrix = pattern_sum([matrix, self.surface_matrix])
         return energy, residual, matrix
 
     def prepare_solve(self) -> None:
@@ -302,15 +517,18 @@ class MagneticFEMSystem:
         tangents = [self.constitutive(block.elements, np.zeros(block.weights.shape + (2,)))[1]
                     for block in self.blocks]
         matrix = assemble_curl_tangent(self.blocks, tangents, self.dofs.n_dofs).tocsr()
-        reduced = matrix[self._free][:, self._free].tocsr()
+        if self.surface_matrix is not None:
+            matrix = pattern_sum([matrix, self.surface_matrix])
+        reduced = self.reduce_free(matrix[self._free][:, self._free].tocsr())
         self.check_anchors(reduced)
         self._factorize(reduced)
         return matrix
 
     def _lifted_solve(self, matrix, potential, loads):
-        """potential with its free dofs = the factorised K_ff^-1 (loads_f - K_fc a_c)."""
-        rhs = loads[self._free] - matrix[self._free][:, self._fixed] @ potential[self._fixed]
-        potential[self._free] = self._solve_factorized(rhs, potential[self._free])
+        """potential with its free dofs = the factorised K_ff^-1 (loads_f - K_fc a_c) (periodic pairs: P (P^T K_ff P)^-1
+        P^T (...))."""
+        rhs = self.restrict_free(loads[self._free] - matrix[self._free][:, self._fixed] @ potential[self._fixed])
+        potential[self._free] = self.prolong_free(self._solve_factorized(rhs, self._solve_start(potential[self._free])))
         return potential
 
     def _linear_solve(self, potential, loads):
@@ -332,7 +550,7 @@ class MagneticFEMSystem:
         if anchors_checked:
             potential = self._lifted_solve(self._assemble_linear(), potential, loads)
         state, residual, energy, scale = self._evaluate(potential, loads)
-        self.last_residuals = [float(np.abs(residual[free]).max(initial=0.0)) / scale]
+        self.last_residuals = [float(np.abs(self.restrict_free(residual[free])).max(initial=0.0)) / scale]
         self.last_energies = [energy]
         iterations, converged = 0, False
         while iterations < max_iterations:
@@ -340,7 +558,8 @@ class MagneticFEMSystem:
             if iterations == 0 and not anchors_checked:
                 self.check_anchors(reduced)
             self._factorize(reduced)
-            step_free = self._solve_factorized(-residual[free], np.zeros(free.size))
+            step_free = self.prolong_free(self._solve_factorized(-self.restrict_free(residual[free]),
+                                                                 np.zeros(reduced.shape[0])))
             direction = np.zeros_like(potential)
             direction[free] = step_free
             slope = float(residual[free] @ step_free)   # < 0 for the SPD tangent
@@ -369,7 +588,7 @@ class MagneticFEMSystem:
             potential = trial
             iterations += 1
             state, residual, energy, scale = self._evaluate(potential, loads)
-            relative_residual = float(np.abs(residual[free]).max(initial=0.0)) / scale
+            relative_residual = float(np.abs(self.restrict_free(residual[free])).max(initial=0.0)) / scale
             self.last_residuals.append(relative_residual)
             self.last_energies.append(energy)
             change = step * float(np.abs(step_free).max(initial=0.0))
@@ -402,7 +621,12 @@ class MagneticFEMSystem:
         data = pattern.zeros()
         for group, local in enumerate(curl_tangent_blocks(self.blocks, tangents)):
             pattern.add(data, group, local)
-        return pattern.reduced(data)
+        reduced = pattern.reduced(data)
+        if self.surface_matrix is not None:
+            if self._surface_free is None or self._surface_free[0] is not self._free:
+                self._surface_free = (self._free, self.surface_matrix[self._free][:, self._free].tocsr())
+            reduced = pattern_sum([reduced.tocsr(), self._surface_free[1]])
+        return self.reduce_free(reduced)
 
     def _evaluate(self, potential, loads):
         """((B, D, H_curve, w) point lists, residual R = internal - loads, W, residual scale) at dof values."""
@@ -410,7 +634,10 @@ class MagneticFEMSystem:
         laws = [self.constitutive(block.elements, block_flux) for block, block_flux in zip(self.blocks, flux)]
         fields = [law[0] for law in laws]
         internal = curl_vector(self.blocks, fields, self.dofs.n_dofs)
-        energy = quadrature_integral(self.blocks, [law[2] for law in laws]) - float(loads @ potential)
+        if self.surface_matrix is not None:
+            internal = internal + self.surface_matrix @ potential
+        energy = (quadrature_integral(self.blocks, [law[2] for law in laws]) + self._surface_energy(potential)
+                  - float(loads @ potential))
         scale = max(float(np.abs(loads).max(initial=0.0)), float(np.abs(internal).max(initial=0.0)), 1e-300)
         return (flux, [law[1] for law in laws], fields, [law[2] for law in laws]), internal - loads, energy, scale
 
@@ -419,7 +646,8 @@ class MagneticFEMSystem:
         flux = quadrature_flux_density(self.blocks, potential)
         energies = [self.constitutive(block.elements, block_flux, tangent=False)[2]
                     for block, block_flux in zip(self.blocks, flux)]
-        return quadrature_integral(self.blocks, energies) - float(loads @ potential)
+        return (quadrature_integral(self.blocks, energies) + self._surface_energy(potential)
+                - float(loads @ potential))
 
     def _point_state(self, potential):
         flux = quadrature_flux_density(self.blocks, potential)
@@ -463,13 +691,16 @@ class MagneticFEMSystem:
         self._extend_into_ring(values)
         return values
 
-    def nodal_flux_density(self, potential) -> np.ndarray:
+    def nodal_flux_density(self, potential, dofs=None) -> np.ndarray:
         """Full-mesh (n_dofs, 2) nodal average of B = curl A of window dof values (real or complex) from the element
-        values at their local dof points (axis points: the A / r limit), ring-extended."""
-        flux = local_flux_density(self.dofs, np.asarray(potential), local_dof_points(self.order), self.axisymmetric,
+        values at their local dof points (axis points: the A / r limit), ring-extended; dofs: a split map of the
+        window elements (thin layers: values of its numbering, each side averaged apart, the window side shown)."""
+        dofs = self.dofs if dofs is None else dofs
+        flux = local_flux_density(dofs, np.asarray(potential), local_dof_points(self.order), self.axisymmetric,
                                   self._tolerance)
         complex_flux = np.iscomplexobj(flux)
-        averaged = nodal_average(self.dofs, np.concatenate([flux.real, flux.imag], axis=-1) if complex_flux else flux)
+        averaged = nodal_average(dofs, np.concatenate([flux.real, flux.imag], axis=-1) if complex_flux else flux)
+        averaged = averaged[:self.dofs.n_dofs]
         if complex_flux:
             averaged = averaged[:, :2] + 1j * averaged[:, 2:]
         return np.stack([self.full_values(averaged[:, column]) for column in range(2)], axis=1)
@@ -497,13 +728,19 @@ class MagneticFEMSystem:
         interpolates to a spurious B; tensor held cells read 0 too)."""
         return np.where(self.window_elements & ~self.held_elements(), 1.0, 0.0)
 
+    def field_elements(self) -> np.ndarray:
+        """active_elements without an infinite-element layer (its mapped fields are no values at the drawn points; its
+        energy still counts in stored_energy)."""
+        active = self.active_elements()
+        return active if self.infinite is None else np.where(self.infinite.layer, 0.0, active)
+
     def element_means(self) -> dict:
         """Per mesh element (0 off the window): 'A' at the centroid, means of 'B' (n, 2), 'H' (n, 2) and 'w' of the
         last solve (0 in held elements)."""
         count = self.mesh.n_elements
         flux, field = self.physical_fields()
         measure = self.element_measure
-        scale = self.active_elements() / np.where(measure > 0.0, measure, 1.0)
+        scale = self.field_elements() / np.where(measure > 0.0, measure, 1.0)
         means = {'B': element_integrals(self.blocks, flux, count) * scale[:, None],
                  'H': element_integrals(self.blocks, field, count) * scale[:, None],
                  'w': element_integrals(self.blocks, self._state[3], count) * scale}
@@ -513,10 +750,20 @@ class MagneticFEMSystem:
 
     def stored_energy(self) -> float:
         """int w(B) dV over the active elements of the last solve (per radian when axisymmetric): the energy of B,
-        remanence load and held elements excluded."""
+        remanence load and held elements excluded; an infinite-element layer adds the exterior's energy (with an
+        external field that of the scattered field A - g there, the inner region's of the total field) and the thin
+        gaps add a . S a / 2."""
         active = self.active_elements()
-        return quadrature_integral(self.blocks, [energy * active[block.elements][:, None]
-                                                 for block, energy in zip(self.blocks, self._state[3])])
+        reduced = self.infinite is not None and self.external_field is not None
+        if reduced:   # the layer's unknown is total next to the inner surface: its energy is that of A - g
+            active = np.where(self.infinite.layer, 0.0, active)
+        energy = quadrature_integral(self.blocks, [energy * active[block.elements][:, None]
+                                                   for block, energy in zip(self.blocks, self._state[3])])
+        if reduced:
+            layer_blocks = [block for block in self.blocks if self.infinite.layer[block.elements].all()]
+            flux = quadrature_flux_density(layer_blocks, self.values[self._window_index] - self.background_terms()[0])
+            energy += quadrature_integral(layer_blocks, [0.5 / MU0 * np.sum(point * point, axis=-1) for point in flux])
+        return energy + self._surface_energy(self.values[self._window_index])   # + the thin gaps' a . S a / 2
 
     def region_integrals(self, element_mask) -> tuple:
         """(int A dV, int dA) over the masked window elements of the last solve: A per radian when axisymmetric (r

@@ -24,6 +24,8 @@ from .circuit import (COIL_RESULT_KEYS, ConductorRow, RecycledFactor, bordered_s
                       coil_drive, coil_result_values, stranded_resistance)
 from .core_loss import CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_FIELD_NAMES, MagneticFieldsAC2D
+from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenized_reluctivities,
+                             litz_resistance_factor, litz_winding)
 from .materials import CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, PERMEABILITY_ARRAYS, SATURATION_ARRAY
 from .mirror_totals import tensor_touched_faces
 from .renderer import MagneticACRenderer
@@ -37,8 +39,9 @@ _UNEXTENDED_FIELDS = frozenset({'A_re', 'J_coupled', 'J_applied_re', 'J_applied_
 class ACCoilRegion:
     """Runtime object of an AC coil: host bool window mask, 'stranded' (J = turns I / area, no eddy currents in its
     cells) or 'solid' (one circuit row), drive, complex drive value (current [A]; voltage V/m planar, V axisymmetric),
-    turns, fill factor (stranded resistance), cross-section area [m^2] and mirror_factor (2 per model mirror plane it
-    reaches: its image joins it, stranded in series, solid in parallel)."""
+    turns, fill factor (stranded resistance), cross-section area [m^2], mirror_factor (2 per model mirror plane it
+    reaches: its image joins it, stranded in series, solid in parallel), winding ('uniform' or 'litz': homogenized
+    round strands, homogenization.py) and the litz strand radius [m]."""
     name: str
     mask_window: np.ndarray
     conductor: str
@@ -48,6 +51,8 @@ class ACCoilRegion:
     fill_factor: float
     area: float
     mirror_factor: float = 1.0
+    winding: str = 'uniform'
+    strand_radius: float = 0.0
 
 
 class _AssemblyOnlySolver:
@@ -130,6 +135,7 @@ class MagneticACPhysics(MagneticPhysics):
         self._conductor_drives = {}      # solid conductor -> v_k of the last solve
         self._q_eddy = None
         self._n_harmonic_solves = 0
+        self.laminations = []            # homogenization.LaminationRegion (laminated_core features)
         # the real DiffusionSystem assembly only checks anchors and holds the held cells: no PCG behind it (the anchor
         # check then runs at once on the gpu too, never deferred to a CG solve that never comes)
         super().__init__(domain, axisymmetric=axisymmetric, precision='float64',
@@ -314,6 +320,25 @@ class MagneticACPhysics(MagneticPhysics):
         values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
         return values
 
+    def magnetic_stress_fields(self) -> tuple:
+        """model.solver_hooks.MagneticStressSolver: ((B_x, B_y), (H_x, H_y)) full-grid complex64 PEAK phasors (exp(+j
+        omega t)) on the backend, planar (x, y) or axisymmetric (r, z) cell values of the last solve, H = nu B with the
+        solve's complex window reluctivity (mu_dc_loss, effective_curve nu_eff), i.e. the face-flux H at the centres;
+        held cells 0; the PML ring edge-extended like B. RuntimeError before a solve."""
+        host = self._host
+        if self._n_harmonic_solves == 0 or host is None:
+            raise RuntimeError(f"magnetic_fields_ac '{self.name}': the magnetic stress fields need a solve first")
+        xp = self.xp
+        fields = self.fields
+        shape = fields.B_x_re.shape
+        pad = tuple((part.start, size - part.stop) for part, size in zip(self.system.window, shape))
+        flux, field = [], []
+        for axis, reluctivity in (('x', host.nu_xx), ('y', host.nu_yy)):
+            values = getattr(fields, f'B_{axis}_re').astype(np.complex64) + 1j * getattr(fields, f'B_{axis}_im')
+            flux.append(values.astype(np.complex64, copy=False))
+            field.append(xp.asarray(np.pad(reluctivity, pad, mode='edge'), dtype=np.complex64) * flux[-1])
+        return tuple(flux), tuple(field)
+
     def work_counters(self) -> dict:
         """Solves (summary 'solvers' physics counters); factorisations / recycled GMRES are the 'linear' role's record,
         or added here for a private (script) solver."""
@@ -341,9 +366,12 @@ class MagneticACPhysics(MagneticPhysics):
 
     def add_coil(self, name: str, mask, current: float = 1.0, phase: float = 0.0, turns: int = 1,
                  conductor: str = 'stranded', drive: str = 'current', voltage: float = 0.0,
-                 fill_factor: float = 1.0) -> ACCoilRegion:
+                 fill_factor: float = 1.0, winding: str = 'uniform', strands: int = 1,
+                 strand_diameter: float = 0.0) -> ACCoilRegion:
         """Stranded coil (J = turns * I / area, I = current e^(j phase deg), always current-driven) or solid conductor
-        (circuit row: drive 'current' prescribes I, 'voltage' the loop voltage, V/m planar, V axisymmetric)."""
+        (circuit row: drive 'current' prescribes I, 'voltage' the loop voltage, V/m planar, V axisymmetric); a stranded
+        winding 'litz' of `strands` round strands per turn [strand_diameter m] is homogenized (proximity permeability
+        on its cells, skin impedance in its resistance; homogenization.py)."""
         drive, value = coil_drive(name, conductor, drive, current, voltage, phase, turns, fill_factor)
         system = self.system
         mask_window = system.window_mask(mask, f"coil '{name}'")
@@ -351,8 +379,11 @@ class MagneticACPhysics(MagneticPhysics):
         area = float(np.sum(np.outer(system.dx_window, system.dy_window)[mask_host]))
         if not area > 0.0:
             raise ValueError(f"coil '{name}' selects no window cell")
-        coil = ACCoilRegion(name, mask_host, conductor, drive, value, int(turns), float(fill_factor), area,
-                            self._coil_mirror_factor(name, tensor_touched_faces(mask_host), conductor == 'solid'))
+        fill, strand_radius = litz_winding(name, conductor, winding, turns, strands, strand_diameter, fill_factor,
+                                           area)
+        coil = ACCoilRegion(name, mask_host, conductor, drive, value, int(turns), fill, area,
+                            self._coil_mirror_factor(name, tensor_touched_faces(mask_host), conductor == 'solid'),
+                            winding, strand_radius)
         if conductor == 'stranded':
             density = coil.turns * value / area
             self._applied_source_window += self.xp.where(mask_window, DTYPE(density.real), DTYPE(0.0))
@@ -370,6 +401,81 @@ class MagneticACPhysics(MagneticPhysics):
         self._source_dirty = True   # a solve publishes q_core
         return region
 
+
+    def add_lamination(self, name: str, mask, normal: str, stacking_factor: float,
+                       thickness: float) -> LaminationRegion:
+        """Laminated core on the masked cells (homogenization.py): sheets of the cells' (isotropic) mu_dc and sigma_dc,
+        `thickness` [m] each, normal along 'x', 'y' or 'out_of_plane' (axisymmetric x = r, y = z, out of plane = phi),
+        stacking factor = sheet share; complex in-plane / series normal permeability, no eddy current of its own."""
+        if normal not in LAMINATION_NORMALS_2D:
+            raise ValueError(f"laminated core '{name}': normal must be one of {LAMINATION_NORMALS_2D}, got {normal!r}")
+        mask_host = np.array(to_host(self.system.window_mask(mask, f"laminated core '{name}'")))
+        if not mask_host.any():
+            raise ValueError(f"laminated core '{name}' selects no window cell")
+        region = LaminationRegion(name, mask_host, normal, float(stacking_factor), float(thickness))
+        self.laminations.append(region)
+        self._host_dirty = True
+        return region
+
+    def impedance_matrix(self) -> tuple:
+        """(coil names, complex Z [n, n]) of the last solve's operator by superposition: coil j alone at unit current
+        (current-driven solid conductors at 0 A otherwise; held potentials, external field and other sources off), one
+        direct re-solve per coil on the kept factor; Z_ij = V_i / I_j of the unfolded coils (coil_results' mirror
+        conventions: stranded voltage x f_i, solid current x f_j). Stranded diagonal includes the (litz: complex)
+        winding resistance. Voltage-driven solid conductors are refused."""
+        if self._n_harmonic_solves == 0 or self._host_dirty or self.system.operator_dirty:
+            raise RuntimeError(f"magnetic_fields_ac '{self.name}': the impedance matrix needs a solve of the current "
+                               'model first')
+        host = self._host
+        coils = list(self.coils)
+        if not coils:
+            raise ValueError(f"magnetic_fields_ac '{self.name}': the impedance matrix needs at least one coil")
+        for coil in coils:
+            if coil.drive != 'current':
+                raise ValueError(f"magnetic_fields_ac '{self.name}': the impedance matrix drives every coil by its "
+                                 f"current; solid conductor '{coil.name}' is voltage-driven: set its drive to current")
+        ring = 2.0 * math.pi if self._axisymmetric else 1.0
+        n_free = host.free_index.size
+        rows = {conductor.name: k for k, conductor in enumerate(host.conductors)}
+        impedance = np.empty((len(coils), len(coils)), dtype=np.complex128)
+        for j, driven in enumerate(coils):
+            conductors = tuple(replace(conductor, value=complex(conductor.name == driven.name), row_offset=0.0)
+                               for conductor in host.conductors)
+            source = np.zeros(host.held.shape, dtype=np.complex128)
+            if driven.conductor == 'stranded':
+                source[driven.mask_window] = driven.turns / driven.area
+            matrix, rhs = bordered_system(host.matrix_free, (source * host.cell_area).ravel()[host.free_index],
+                                          conductors, self.omega)
+            solution = self._factor.solve(matrix, rhs, self._operator_revision)
+            unknown = np.zeros(host.held.size, dtype=np.complex128)
+            unknown[host.free_index] = solution[:n_free]
+            unknown = unknown.reshape(host.held.shape)
+            current = driven.mirror_factor if driven.conductor == 'solid' else 1.0
+            for i, coil in enumerate(coils):
+                if coil.conductor == 'solid':
+                    voltage = ring * complex(solution[n_free + rows[coil.name]])
+                else:
+                    mask = coil.mask_window
+                    linkage = coil.turns * ring * complex(np.sum(unknown[mask] * host.cell_area[mask])) / coil.area
+                    resistance = self._stranded_resistance(coil) if i == j else 0.0
+                    voltage = coil.mirror_factor * (resistance + 1j * self.omega * linkage)
+                impedance[i, j] = voltage / current
+        return tuple(coil.name for coil in coils), impedance
+
+    def _stranded_resistance(self, coil):
+        """Winding resistance of a stranded coil [Ohm/m planar, Ohm axisymmetric] before the mirror factor: R_dc from
+        the cells' sigma_dc and fill factor, a litz winding times its complex skin factor (homogenization.py)."""
+        host = self._host
+        mask = coil.mask_window
+        ring = 2.0 * math.pi if self._axisymmetric else 1.0
+        sigma = host.sigma[mask]
+        path = host.cell_area[mask] * (ring * np.broadcast_to(host.radius, host.held.shape)[mask])
+        resistance = stranded_resistance(coil.turns, coil.fill_factor, coil.area, path, sigma)
+        if coil.winding == 'litz':
+            resistance *= litz_resistance_factor(self.omega, sigma, coil.strand_radius, coil.fill_factor,
+                                                 f"magnetic_fields_ac '{self.name}': litz coil '{coil.name}'")
+        return resistance
+
     def coil_results(self, coil: ACCoilRegion) -> dict:
         """Complex current and loop voltage (stranded: R I + j omega flux linkage, R from the coil cells' sigma_dc and
         fill_factor; solid: the circuit unknown), Z = V / I -> resistance Re Z, inductance Im Z / omega, power
@@ -385,10 +491,7 @@ class MagneticACPhysics(MagneticPhysics):
         if coil.conductor == 'stranded':
             current = coil.value
             linkage = coil.turns * ring * complex(np.sum(unknown[mask] * host.cell_area[mask])) / coil.area
-            sigma = host.sigma[mask]
-            path = host.cell_area[mask] * (ring * np.broadcast_to(host.radius, unknown.shape)[mask])
-            resistance_dc = stranded_resistance(coil.turns, coil.fill_factor, coil.area, path, sigma)
-            voltage = coil.mirror_factor * (resistance_dc * current + 1j * self.omega * linkage)
+            voltage = coil.mirror_factor * (self._stranded_resistance(coil) * current + 1j * self.omega * linkage)
         else:
             drive_value = self._conductor_drives[coil.name]
             weights = (host.sigma_eddy * host.cell_area / host.radius)[mask]
@@ -480,9 +583,17 @@ class MagneticACPhysics(MagneticPhysics):
         for coil in self.coils:
             if coil.conductor == 'stranded':
                 stranded |= coil.mask_window
-        sigma_eddy = np.where(stranded | held, 0.0, sigma)
+        laminated = np.zeros(system.window_shape, dtype=bool)
+        litz = [(coil.name, coil.mask_window, coil.strand_radius, coil.fill_factor) for coil in self.coils
+                if coil.winding == 'litz']
+        if self.laminations or litz:
+            nu_xx, nu_yy, laminated = homogenized_reluctivities(nu_xx, nu_yy, sigma, self.omega, self.laminations,
+                                                                litz, f"magnetic_fields_ac '{self.name}'")
+        sigma_eddy = np.where(stranded | held | laminated, 0.0, sigma)
         cell_area = np.outer(dx, dy)
-        sigma_weight = sigma_eddy * cell_area / radius   # sigma A / r [c]
+        # sigma A / r_c [c]: the midpoint of int sigma A_phi dA = int sigma psi / r dA, exact for A_phi linear in r
+        # across the cell (the uniform-field mode psi = B r^2 / 2 on any r widths)
+        sigma_weight = sigma_eddy * cell_area / radius
         bcs = {face: getattr(self.bcs, face) for face in FACES}   # axisymmetric x_lo: conductance_factor 2 (axis)
         operator = self._operator_with(nu_xx, nu_yy, held, bcs, radius, 1j * self.omega * sigma_weight)
         held_flat = held.ravel()
@@ -521,8 +632,9 @@ class MagneticACPhysics(MagneticPhysics):
         if not (kept is not None and kept[3] == bc_key and np.array_equal(kept[0], nu_xx)
                 and np.array_equal(kept[1], nu_yy) and np.array_equal(kept[2], held)):
             system = self.system
+            # axisymmetric: the psi-form half cells of the real system (_half_x, MagneticPhysics._bind_geometry)
             base = assemble_operator(nu_yy / radius, nu_xx / radius, system.dx_window, system.dy_window, held, bcs,
-                                     np.zeros(held.shape))
+                                     np.zeros(held.shape), self._half_x)
             kept = self._kept_operator = (nu_xx, nu_yy, held, bc_key, base)
         base = kept[4]
         # every diagonal entry is stored (the stencil's COO lists each cell): a new data array on the same index arrays

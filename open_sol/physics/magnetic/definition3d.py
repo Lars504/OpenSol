@@ -6,6 +6,7 @@ template and selftests; registered through definition.py. On a 'tetrahedra' mesh
 import math
 from dataclasses import replace
 
+from .definition_homogenization import inductance_matrix_feature
 from ...core.constants import MU0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
@@ -21,8 +22,9 @@ from ...model.definition_helpers import (CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATIO
                                          reports_model_checks, single_precision_contrast_issues,
                                          validate_points_inside)
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
-                             resolve_values)
+                             feature_path, resolve_values)
 from ...solvers.roles import resolved_precision
+from .coils_general3d import coil_path, coil_path_params
 from .definition_magnetostatics import (_ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURVE_PROPOSAL_ARRAYS, _MU_DC_TIP,
                                         _NONLINEAR_SETTINGS, _bh_curve_material_count, _bh_curve_rows, _coil_result,
                                         _curve_material_issues, _face_setter,
@@ -36,6 +38,8 @@ from .fields import MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC
 from .lorentz3d import FORCE_SUFFIXES
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_3D_PROPERTY_ARRAYS, MAGNETIC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
+from .infinite_elements import INFINITE_ELEMENTS_3D
+from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_3D_FIELD_INFOS
 from .saturation import TENSOR_NONLINEAR_METHODS
 from .selftests_3d import NEEDLE_3D_DESCRIPTION, NEEDLE_3D_LABEL, needle_3d_spec
@@ -131,7 +135,8 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     "along its normal), along an insulation plane (another physics' mirror plane with this physics' default "
     'insulation: normal component 0); r is then measured from a reference point on every symmetry plane (else the '
     'window corner), so a 1/8 model in a uniform field is the full model cut. Two symmetry planes on one axis with a '
-    'field normal to them are an error (phi_m cannot vanish on both).')
+    'field normal to them are an error (phi_m cannot vanish on both). With an infinite_elements layer (tetrahedra) the '
+    'field is applied at infinity instead (see that feature).')
 _IDEAL_IRON_DESCRIPTION = (
     'Ideal iron (mu -> infinity): phi_m held on the selected cells for the whole run, H = 0 inside, B normal to its '
     'surface; the cells leave the solve (B, H read 0). Two regions at different potentials drive flux between them '
@@ -149,6 +154,15 @@ _COIL_DESCRIPTION = (
     "needs pcg precision 'double' or 'mixed' (T - grad phi_m cancels; validation warns for 'single'). Tetrahedra: T as "
     'lowest-order edge integrals, so the coil current is exactly turns current and J is constant per element; the '
     'winding must be one piece along the axis, h its element extent.')
+_THIN_LAYER_DESCRIPTION = (
+    'Tetrahedron mesh only. A thin magnetic sheet (thickness d, relative_permeability mu_r) on the interface faces of '
+    'the selected domain objects inside the window (outer faces carry none), not meshed: it carries the tangential '
+    'flux mu0 mu_r d H_t, adding the surface term integral of mu_r d grad_s u . grad_s v dA to the operator (the '
+    'potential is continuous through the sheet; B_n jumps by the divergence of the sheet flux). Valid while the sheet '
+    'is thin against its radius of curvature (a spherical shell: centre field 1 / (1 + 2 mu_r d / (3 R)) of the '
+    'applied one) and mu_r d is large against the drawn material times d; the material drawn on either side is not '
+    'reduced. Its energy joins the energy scalar. A coil winding may not touch it. No thin air gap in 3D (it needs a '
+    'potential jump): mesh it.')
 _PROBE_DESCRIPTION = ('Value in the cell containing the point (z unset: mid-height; tetrahedra: at the point), one '
                       'sample per re-solve plus one at the end of the run (stationary: all at t = 0).')
 _SCALARS_HELP = (
@@ -212,7 +226,16 @@ def _apply_ideal_iron(ctx, solver, feature_spec, values, selection):
 
 def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
-                           values['current'])
+                           values['current'], path=coil_path(values))
+
+
+def _validate_coil_path(vctx, physics_spec, feature_spec, values):
+    """A computed current path needs tetrahedra (error on the tensor grid)."""
+    if values.get('path') == 'computed' and vctx.mesh is not None and vctx.mesh.kind == TENSOR_MESH:
+        return [Issue('error', feature_path(physics_spec, feature_spec),
+                      "path 'computed' (a winding of any shape) needs a tetrahedron mesh; the tensor grid winds "
+                      "around the coil axis only (path 'axis')")]
+    return []
 
 
 _LATTICE_POINT_BYTES = 80   # coil lattice per point: points, element, reference, flags, ramp (uncalibrated)
@@ -235,6 +258,13 @@ def _coil_memory(values, n_selected_cells, mesh):
         build_extra=BOOL_BYTES * window_cells,
         host_items=(('coil T per ampere (float64 window, host)', FLOAT64_BYTES * window_cells),
                     ('coil winding mask and ramp (host, add_coil)', (BOOL_BYTES + FLOAT64_BYTES) * window_cells)))
+
+
+def _apply_thin_layer(ctx, solver, feature_spec, values, selection):
+    """Tetrahedra: the sheet term on the selected objects' interface faces (MagneticFEMPhysics3D)."""
+    solver.add_thin_layer(feature_spec.name, ctx.boundary_faces(selection.entities), values['thickness'],
+                          values['relative_permeability'])
+    return None
 
 
 def _apply_probe(ctx, solver, feature_spec, values, selection):
@@ -368,6 +398,8 @@ def _create(ctx, physics_spec, values):
         from .solver3d import MagneticPhysics3D   # lazy: the solver imports cupy
         solver = MagneticPhysics3D(ctx.domain, linear_solver=linear_solver, **nonlinear)
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))   # before the coils: their image factors
+    if tetrahedra:   # periodic / sector ties and copy factor: before the coils too
+        apply_periodic_conditions(ctx, physics_spec, solver)
     for region in ctx.material_regions:
         raw_rows = region.properties.get(BH_CURVE_PROPERTY)
         if raw_rows is not None:
@@ -590,11 +622,24 @@ _FEATURES = (
                               tip='Current in each turn of the coil; the sign sets the direction.'),
                         Param('turns', 'int', 1, label='Turns', unit='1', min=1,
                               help='Spread over the winding.',
-                              tip='Number of wire turns in the winding.')),
+                              tip='Number of wire turns in the winding.'),
+                        *coil_path_params()),
                 summary='A winding of many thin turns around an axis: drives the current through the selected ring '
                         'and reports its flux linkage and inductance.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=_coil_memory,
-                grids=_GRIDS),
+                validate=_validate_coil_path, grids=_GRIDS),
+    FeatureType('thin_layer', 'Thin magnetic layer', 'boundary_condition', 'boundary', allow_outer_faces=False,
+                params=(Param('thickness', 'float', 1e-4, label='Layer thickness', unit='m', min=0.0,
+                              min_exclusive=True,
+                              help='Sheet thickness d, small against its radius of curvature.',
+                              tip='Thickness of the sheet; it is not meshed.'),
+                        Param('relative_permeability', 'float', 1000.0, label='Relative permeability', unit='1',
+                              min=0.0, min_exclusive=True,
+                              help='mu_r of the sheet; the sheet matters where mu_r d is large against the size.',
+                              tip='Relative permeability of the sheet material, e.g. mu-metal about 20000.')),
+                summary='A magnetic foil or shield too thin to mesh on the surfaces of the selected objects: guides '
+                        'the flux along it.',
+                description=_THIN_LAYER_DESCRIPTION, apply=_apply_thin_layer, grids=(TETRAHEDRON_MESH,)),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=MAGNETIC_3D_PROBE_COMPONENTS,
                               choice_labels=tuple((name, MAGNETIC_3D_FIELD_INFOS[name].label)
@@ -606,6 +651,9 @@ _FEATURES = (
                         'solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
+    INFINITE_ELEMENTS_3D,
+    inductance_matrix_feature((TETRAHEDRON_MESH,)),   # MagneticFEMPhysics3D.inductance_matrix
+    periodic_feature_type(three_d=True),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_3D_FIELD_INFOS.values())
@@ -639,14 +687,19 @@ MAGNETOSTATICS_3D = PhysicsType(
     scalar_outputs=_scalar_outputs_3d,
     scalar_outputs_help=_SCALARS_HELP,
     backends=('gpu', 'cpu'),   # MagneticPhysics3D on the Domain's xp; DiffusionSystem 3D runs on both (FEM: host)
+    mesh_periodic_axes=periodic_mesh_axes,
 )
 
 
 def _selftest_cases():
     """The 3D (tensor and tetrahedra) magnetostatics SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_3d import SELFTEST_CASES_3D
+    from .selftests_coils3d import COILS_3D_SELFTEST_CASES
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
-    return (*SELFTEST_CASES_3D, *FEM_3D_SELFTEST_CASES)
+    from .selftests_infinite import INFINITE_3D_CASES
+    from .selftests_thin_layers import THIN_LAYER_3D_CASES
+    return (*SELFTEST_CASES_3D, *FEM_3D_SELFTEST_CASES, *INFINITE_3D_CASES, *THIN_LAYER_3D_CASES,
+            *COILS_3D_SELFTEST_CASES)
 
 
 def register(registry):

@@ -10,9 +10,11 @@ Rules:
   So the force summed over a body surrounded by vacuum is exactly the vacuum Maxwell stress integrated over its outer
   faces (the discrete total), wherever the interface force lands inside it. Axisymmetric: ring-weighted faces and
   volumes plus the hoop term f_r += 1/2 H . B / r (T_phiphi = -1/2 H . B).
-- B and H come from the solver's `fields` (B_x .. / H_x ..: magnetostatics on every mesh, magnetic_fields_transient),
-  from B phasors and H = B / (mu0 (mu_dc - j mu_dc_loss)) per axis (magnetic_fields_ac), or from the
-  model.solver_hooks.MagneticStressSolver hook (3D solvers without component fields); else TypeError.
+- B and H come from the model.solver_hooks.MagneticStressSolver hook when the solver has it (2 in-plane / (r, z)
+  components: magnetic_fields_ac on both meshes, magnetic_fields_transient; 3: magnetic_fields_ac_3d,
+  magnetic_fields_transient_3d), else from the solver's `fields` B_x .. / H_x .. (magnetostatics, magnetostatics_3d on
+  every mesh); else TypeError. H is the solver's own constitutive H of that state (saturation curves, Jiles-Atherton,
+  remanence, effective_curve nu_eff, the small-signal tensor, mu_dc_loss), never rebuilt from mu_dc here.
 - Magnetostriction: isotropic quadratic law eps = 3/2 lambda_s / Ms^2 (M M - |M|^2 / 3 I), M = B / mu0 - H, |M|
   clamped to Ms = J_s / mu0 (time-harmonic: M M -> 1/2 Re(M M*), the static part of the 2 omega strain). Written as
   the initial stress sigma0 = -C eps of an isotropic solid (2 G eps; plane stress the reduced in-plane stiffness),
@@ -37,30 +39,19 @@ _AXES = 'xyz'
 def stress_fields(magnetic):
     """(B, H, dims): tuples of per-item arrays (the field shape: full grid or (n_elements,)) of the latest solve,
     real instantaneous or complex peak phasors, and the number of in-plane / spatial components (2 or 3)."""
-    fields = getattr(magnetic, 'fields', None)
-    names = ('x', 'y', 'z') if fields is not None and getattr(fields, 'B_z', None) is not None else ('x', 'y')
-    if fields is not None and getattr(fields, 'H_x', None) is not None and getattr(fields, 'B_x', None) is not None:
-        return (tuple(getattr(fields, f'B_{axis}') for axis in names),
-                tuple(getattr(fields, f'H_{axis}') for axis in names), len(names))
-    if fields is not None and getattr(fields, 'B_x_re', None) is not None:   # magnetic_fields_ac (2D)
-        materials = magnetic.domain.materials
-        present = materials.property_names()
-        loss = materials.device_array('mu_dc_loss') if 'mu_dc_loss' in present else 0.0
-        B, H = [], []
-        for axis in ('x', 'y'):
-            b = getattr(fields, f'B_{axis}_re').astype(np.complex128) + 1j * getattr(fields, f'B_{axis}_im')
-            mu = materials.device_array(f'mu_dc_{axis}{axis}') - 1j * loss
-            B.append(b)
-            H.append(b / (MU0 * mu))
-        return tuple(B), tuple(H), 2
     if isinstance(magnetic, MagneticStressSolver):
         B, H = magnetic.magnetic_stress_fields()
-        if len(B) != 3 or len(H) != 3:
-            raise ValueError(f"magnetic physics '{magnetic.name}': magnetic_stress_fields() must return three B and "
-                             'three H components')
-        return tuple(B), tuple(H), 3
+        if len(B) != len(H) or len(B) not in (2, 3):
+            raise ValueError(f"magnetic physics '{magnetic.name}': magnetic_stress_fields() must return two or three B "
+                             f'and as many H components, got {len(B)} and {len(H)}')
+        return tuple(B), tuple(H), len(B)
+    fields = getattr(magnetic, 'fields', None)
+    if fields is not None and getattr(fields, 'H_x', None) is not None and getattr(fields, 'B_x', None) is not None:
+        names = ('x', 'y', 'z') if getattr(fields, 'B_z', None) is not None else ('x', 'y')
+        return (tuple(getattr(fields, f'B_{axis}') for axis in names),
+                tuple(getattr(fields, f'H_{axis}') for axis in names), len(names))
     raise TypeError(f"magnetic physics '{magnetic.name}' ({type(magnetic).__name__}) exposes no B / H components "
-                    '(fields B_x / H_x or magnetic_stress_fields()): it cannot drive a magneto-elastic coupling')
+                    '(magnetic_stress_fields() or fields B_x / H_x): it cannot drive a magneto-elastic coupling')
 
 
 def _product(a, b):

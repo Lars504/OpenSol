@@ -40,28 +40,39 @@ class CoilRegion:
 
 def face_drive_terms(system, drive_x, drive_y):
     """Face terms [c u] (toward +x (nx+1, ny), toward +y (nx, ny+1)) of a cell-centred drive [u / m] whose physical
-    flux is -c (grad u - drive): flux * face length = conductance * (u_lower - u_upper) + term. Held half cells carry
-    none, outer faces only through their face-term conductance (Neumann: none)."""
+    flux is -c (grad u - drive): flux * face length = conductance * (u_lower - u_upper) + term, the drive integrated
+    over each half cell as drive x its half length (the system's half-cell ratios: psi form drive r_c B_r, exact
+    int r B_r dr). Held half cells carry none, outer faces only through their face-term conductance (Neumann: none)."""
     xp = system.xp
     free = ~system.fixed_user
     dtype = system.dtype
-    half_x = xp.where(free, 0.5 * drive_x * system.dx_window_device[:, None], 0.0).astype(dtype, copy=False)
-    half_y = xp.where(free, 0.5 * drive_y * system.dy_window_device[None, :], 0.0).astype(dtype, copy=False)
+    half_lengths = system.face_geometry.half_length
+
+    def half_integrals(drive, axis, widths):
+        """(toward the lower face, toward the upper face) drive x half length (one array without half ratios)."""
+        if half_lengths[axis] is None:
+            half = xp.where(free, 0.5 * drive * widths, 0.0).astype(dtype, copy=False)
+            return half, half
+        return tuple(xp.where(free, 0.5 * drive * length, 0.0).astype(dtype, copy=False)
+                     for length in half_lengths[axis])
+
+    lower_x, upper_x = half_integrals(drive_x, 0, system.dx_window_device[:, None])
+    lower_y, upper_y = half_integrals(drive_y, 1, system.dy_window_device[None, :])
     conductance_x, conductance_y = system.face_conductances
     nx, ny = system.window_shape
     face_drive_x = xp.zeros((nx + 1, ny), dtype=dtype)   # toward +x, per face [c u]
-    face_drive_x[1:-1, :] = conductance_x * (half_x[:-1, :] + half_x[1:, :])
+    face_drive_x[1:-1, :] = conductance_x * (upper_x[:-1, :] + lower_x[1:, :])
     face_drive_y = xp.zeros((nx, ny + 1), dtype=dtype)
-    face_drive_y[:, 1:-1] = conductance_y * (half_y[:, :-1] + half_y[:, 1:])
+    face_drive_y[:, 1:-1] = conductance_y * (upper_y[:, :-1] + lower_y[:, 1:])
     for face, (cells, conductance, _) in system.face_terms.items():
         if face == 'x_lo':
-            face_drive_x[0, :] = conductance * half_x[cells]
+            face_drive_x[0, :] = conductance * lower_x[cells]
         elif face == 'x_hi':
-            face_drive_x[-1, :] = conductance * half_x[cells]
+            face_drive_x[-1, :] = conductance * upper_x[cells]
         elif face == 'y_lo':
-            face_drive_y[:, 0] = conductance * half_y[cells]
+            face_drive_y[:, 0] = conductance * lower_y[cells]
         else:
-            face_drive_y[:, -1] = conductance * half_y[cells]
+            face_drive_y[:, -1] = conductance * upper_y[cells]
     return face_drive_x, face_drive_y
 
 
@@ -180,7 +191,10 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
 
     def _bind_geometry(self):
         """Window cell edges / centres from the window's x_lo / y_lo edge (host float64; x = r when axisymmetric),
-        r_c as a solve-dtype (wx, 1) device column (1 planar) and the zero cross term."""
+        r_c as a solve-dtype (wx, 1) device column (1 planar), the zero cross term and (axisymmetric) the exact psi-form
+        half cells along r: system half-cell ratios 1 -+ dr / (4 r_c), the ring integrals int r / nu dr = (dr / 2)(r_c
+        -+ dr / 4) / nu of each half (the axis half keeps ratio 1: its r_c / 2 is the x_lo conductance_factor 2), and
+        their host lengths _half_x (ac_operator), None planar."""
         system = self.system
         self._x_faces = np.concatenate(([0.0], np.cumsum(system.dx_window)))
         self._y_faces = np.concatenate(([0.0], np.cumsum(system.dy_window)))
@@ -189,6 +203,14 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         radius = self._x_centres if self._axisymmetric else np.ones_like(self._x_centres)
         self._radius_window = self.xp.asarray(radius, dtype=system.dtype)[:, None]
         self._zero_cross_term = self.xp.zeros((), dtype=system.dtype)
+        self._half_x = None
+        if self._axisymmetric:
+            widths = system.dx_window
+            quarter = 0.25 * widths / self._x_centres
+            lower, upper = 1.0 - quarter, 1.0 + quarter
+            lower[0] = 1.0   # the axis half cell: conductance_factor 2 of the x_lo BCSide (exact: ratio 1 / 2)
+            system.set_half_cell_ratios(0, lower, upper)
+            self._half_x = (widths * lower, widths * upper)
 
     def finalize(self) -> None:
         """Assemble once (fails early on non-positive permeability or a floating region)."""
@@ -616,7 +638,8 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
                 raise NotImplementedError(f"magnetostatics '{self.name}': radial remanence (remanence_x) is not "
                                           'available in axisymmetric geometry; magnetise along z (remanence_y)')
             face_drive_x, face_drive_y = face_drive_terms(system, self._radius_window * remanence_y, zeros)
-            # axis half cell: int_0^r_c r B dr = B r_c^2 / 2 is half of v_c dr / 2 (its conductance carries the 2)
+            # axis half cell (ratio 1): int_0^r_c r B dr = B r_c^2 / 2 is half of v_c dr / 2 (its conductance carries
+            # the 2); every other half is exact through the half-cell ratios
             face_drive_x[0, :] *= 0.5
             return face_drive_x, face_drive_y
         return face_drive_terms(system, -remanence_y, remanence_x)
@@ -624,9 +647,9 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
     def _external_ring(self, B_x, B_y):
         """(values, mask) host window arrays of the held outer ring on the faces that are no model mirror plane: planar
         A = B_x (y - c_y) - B_y (x - c_x) at the ring cells' faces toward the free cells (c: mirror_fields.
-        reference_point, on every odd plane, else the window's lower corner); axisymmetric psi = B_z r^2 / 2 with the
-        exact half-cell value on x_hi. A mirror face keeps its own condition (its ring layer stays free, except the
-        corner cells of a ringed neighbour face)."""
+        reference_point, on every odd plane, else the window's lower corner); axisymmetric psi = B_z r^2 / 2 (x_hi at
+        its inner face, exact with the ring-integral half cells; the z rows at the centres). A mirror face keeps its
+        own condition (its ring layer stays free, except the corner cells of a ringed neighbour face)."""
         from .mirror_fields import check_external_field, reference_point
         x_faces, y_faces, x_centres, y_centres = self._x_faces, self._y_faces, self._x_centres, self._y_centres
         shape = self.system.window_shape
@@ -640,8 +663,7 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         # x layers first, then the y layers of the ringed y faces: a corner cell keeps the value of the layer whose
         # free neighbour it faces (a mirror y face frees the x layer's corner neighbour along x)
         if self._axisymmetric:
-            inner_radius, ring_face = x_centres[-2], x_faces[-2]   # free neighbour centre, shared face
-            values[-1, :] = 0.5 * B_y * inner_radius * (2.0 * ring_face - inner_radius)
+            values[-1, :] = 0.5 * B_y * x_faces[-2] ** 2   # at the face shared with the free neighbour (held = ideal)
             y_values = {'y_lo': 0.5 * B_y * x_centres ** 2, 'y_hi': 0.5 * B_y * x_centres ** 2}
             layers = {'x_hi': (-1, slice(None))}
         else:

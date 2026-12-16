@@ -27,6 +27,7 @@ from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (EXTERNAL_CIRCUIT_FEATURE, circuit_port_count, external_circuit_feature,
                                validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_items, host_ldlt_factor_items
+from .coils_general3d import coil_path, coil_path_params
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import (MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, NEDELEC_FACE_FEATURES, bordered_conductor_rows,
                               coil_memory_3d, conductor_memory_3d, conductor_potential_step, free_unknowns,
@@ -37,6 +38,7 @@ from .definition_waveforms import parse_harmonics, waveform_from_values, wavefor
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
 from .lorentz3d import FORCE_SUFFIXES
+from .definition_magnets import JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, magnet_material_issues
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_3D_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA,
                         REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
 from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
@@ -156,6 +158,8 @@ _MATERIAL_PROPERTIES = (
     _named(MAGNETOSTATICS_3D_MATERIAL_PROPERTIES, BH_CURVE_PROPERTY),
     *MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES,
     *_JA_PROPERTIES,
+    *MAGNET_PARAMS,          # nonlinear magnets and the initial JA magnetisation (definition_magnets)
+    *JA_INITIAL_3D_PARAMS,
 )
 _BH_CURVE = _named(_MATERIAL_PROPERTIES, BH_CURVE_PROPERTY)
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES if param.name not in REMANENCE_3D_ARRAYS)
@@ -183,7 +187,7 @@ def _amplitude(values):
 def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
                            _amplitude(values), waveform_from_values(values, ctx.parameters),
-                           fill_factor=values['fill_factor'], drive=values['drive'])
+                           fill_factor=values['fill_factor'], drive=values['drive'], path=coil_path(values))
 
 
 COIL_RESULT_COLUMNS = ('current', 'voltage', 'flux_linkage', 'resistance')
@@ -419,6 +423,10 @@ def _material_issues(vctx, physics_spec):
         return issues
     for material, properties, _ in selected_material_data(vctx.spec):
         path = ('material', material.name)
+        issues.extend(magnet_material_issues(material, properties, vctx.parameters, REMANENCE_3D_ARRAYS,
+                                             _PERMEABILITY_NAMES))
+        issues.extend(ja_initial_issues(material, properties, vctx.parameters,
+                                        tuple(param.name for param in JA_INITIAL_3D_PARAMS)))
         if (any(properties.get(name) not in (None, 0, 0.0) for name in REMANENCE_3D_ARRAYS)
                 and (_sets(properties, 'ja_ms', vctx.parameters) or _sets(properties, SATURATION_ARRAY, vctx.parameters)
                      or properties.get(BH_CURVE_PROPERTY) is not None)):
@@ -514,10 +522,15 @@ def _hysteretic(context) -> bool:
 
 def _saturates(context) -> bool:
     return (context.material_sets(SATURATION_ARRAY) or context.material_sets(BH_CURVE_PROPERTY)
-            or _hysteretic(context))
+            or _hysteretic(context) or _magnets(context))
+
+
+def _magnets(context) -> bool:
+    return context.material_sets(MAGNET_PARAMS[0].name)
 
 
 _N_FIELDS = len(TRANSIENT_3D_FIELD_NAMES)
+_MAGNET_POINT_VALUES = 14 + 24   # MagnetLaw per row (axis 3, parameters, cap) + evaluate's temporaries (3 x 3 tangent)
 _CSR_DATA = 8          # float64 data arrays on the pattern: curl, gauge, sigma, constant, Newton copy, two reduced,
                        # the bookkeeping's full gauge matrix
 _TANGENT_POINT_VALUES = 6 + 3 + 3 + 3   # float64 per rule point of a saturating element: D, B, H, direction
@@ -723,6 +736,9 @@ def _memory_estimate(settings_values, mesh, context):
     if _saturates(context):   # all elements counted (an upper figure)
         nonlinear_items += (('rule-point tangents of the saturating elements (host float64)',
                              _TANGENT_POINT_VALUES * _RULE_POINTS[order] * FLOAT64_BYTES * elements),)
+    if _magnets(context):   # law rows per rule point and the evaluation temporaries, all elements counted
+        nonlinear_items += (('nonlinear magnet law and evaluations (host float64)',
+                             _MAGNET_POINT_VALUES * _RULE_POINTS[order] * FLOAT64_BYTES * elements),)
     if _hysteretic(context):   # all elements counted (an upper figure)
         vector = settings_values.get('hysteresis_model') == 'vector'
         per_row = _JA_ARRAYS * 3 + (_JA_VECTOR_ARRAYS * 9 if vector else 0)
@@ -1039,7 +1055,8 @@ _FEATURES = (
                         Param('fill_factor', 'float', 1.0, label='Copper fill factor', unit='1', min=0.0, max=1.0,
                               min_exclusive=True,
                               help='Conducting share of the winding; R_dc = int |J|^2 / (fill_factor sigma_dc).',
-                              tip='Share of the winding cross-section that is wire; sets the coil resistance.')),
+                              tip='Share of the winding cross-section that is wire; sets the coil resistance.'),
+                        *coil_path_params()),
                 summary='A winding of many thin turns; reports its current, voltage and flux linkage at every step.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result,
                 validate=_with_waveform(validate_circuit_drive),
@@ -1191,9 +1208,10 @@ def _selftest_cases():
     from .selftests_transient3d import TRANSIENT_3D_SELFTEST_CASES
     from .selftests_transient3d_fields import TRANSIENT_3D_FIELD_CASES
     from .selftests_transient3d_hysteresis import TRANSIENT_3D_HYSTERESIS_CASES
+    from .selftests_magnet_materials import TRANSIENT_3D_MAGNET_CASES
     from .selftests_transient3d_motion import TRANSIENT_3D_MOTION_CASES
     return (*TRANSIENT_3D_SELFTEST_CASES, *MIRROR_TRANSIENT_3D_CASES, *TRANSIENT_3D_HYSTERESIS_CASES,
-            *TRANSIENT_3D_MOTION_CASES, *TRANSIENT_3D_FIELD_CASES)
+            *TRANSIENT_3D_MOTION_CASES, *TRANSIENT_3D_FIELD_CASES, *TRANSIENT_3D_MAGNET_CASES)
 
 
 def register(registry):

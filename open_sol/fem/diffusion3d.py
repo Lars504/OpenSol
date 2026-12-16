@@ -14,7 +14,7 @@ from ..core.constants import FACES_3D, TETRAHEDRON_MESH
 from ..core.fv_diffusion import BCSide
 from ..core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ..core.monitors import FieldProbe
-from .assembly3d import (assemble_face_load_3d, assemble_face_mass_3d, assemble_lagrange_load_3d,
+from .assembly3d import (SplitCoefficient, assemble_face_load_3d, assemble_face_mass_3d, assemble_lagrange_load_3d,
                          assemble_lagrange_mass_3d, assemble_lagrange_stiffness_3d, assemble_point_load_3d,
                          element_integrals_3d)
 from .diffusion import (EdgeCondition as FaceCondition,   # FaceCondition: the same kinds on faces
@@ -49,6 +49,9 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         self.surface_conditions = []   # [faces, FaceCondition, sequence] of object interfaces
         self.fixed_dofs = []           # [dof ids, values (per dof), sequence] of add_fixed_dofs (anchors, potentials)
         self.point_sources = []        # (element, reference (3,), power)
+        self.stretch = None            # fem.infinite_elements.InfiniteElementMap of an infinite-element layer, or None
+        self.extra_terms = {}          # name -> constant CSR (n_dofs, n_dofs) added to every assembled operator
+        self._periodic_pairs = []      # (destination, source, sign) of add_periodic_pairs
         self.active = None             # bool per element of the last assembly
         self._active_dofs = None       # bool per full dof of the last assembly
         self._window_faces = {}
@@ -114,6 +117,19 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             raise ValueError(f'{self.label()}: the point source lies outside the mesh')
         self.point_sources.append((int(element), np.asarray(reference, dtype=np.float64).reshape(3), float(power)))
 
+    def add_periodic_pairs(self, destination, source, sign) -> None:
+        """Tie full-mesh dofs u_destination = sign u_source (+1 periodic, -1 antiperiodic; fem.periodic_constraints):
+        the free dofs solve on their class roots (P^T K P), fixed values propagate through the classes; every tied dof
+        must be active (an inactive member raises at assembly)."""
+        from .periodic_constraints import PeriodicConstraints
+        destination = np.asarray(destination, dtype=np.int64)
+        self._periodic_pairs.append((destination, np.asarray(source, dtype=np.int64),
+                                     np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
+        self.periodic = PeriodicConstraints(self.full.n_dofs,
+                                            *(np.concatenate(parts) for parts in zip(*self._periodic_pairs)),
+                                            label=self.label)
+        self.operator_dirty = True
+
     def face_faces(self, face) -> np.ndarray:
         """Int64 mesh faces of the window on an outer face (fem.mesh3d.window_faces, cached)."""
         cached = self._window_faces.get(face)
@@ -157,9 +173,16 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             raise ValueError(f'{self.label()}: no window element conducts, loses or stores (all coefficients 0)')
         self.active = active
         kept = self._terms
+        coefficient, degree = tensor, None
+        if self.stretch is not None:   # infinite-element layer: det F F^-1 C F^-T at its rule points
+            if self.loss_coefficient.any() or capacity_over_dt is not None:
+                raise NotImplementedError(f'{self.label()}: infinite elements carry the stiffness only (no loss or '
+                                          'capacity term)')
+            coefficient = SplitCoefficient(tensor, self.stretch.stiffness_coefficient(tensor), self.stretch.layer)
+            degree = self.stretch.quadrature_degree(2 * self.order)
         # terms whose inputs repeat (k in a radiation / sigma(T) loop) are kept, not re-assembled
-        terms = [kept.term('stiffness', (active, tensor),
-                           lambda: assemble_lagrange_stiffness_3d(full, tensor, elements=active))]
+        terms = [kept.term('stiffness', (active, tensor, self.stretch),
+                           lambda: assemble_lagrange_stiffness_3d(full, coefficient, elements=active, degree=degree))]
         if self.loss_coefficient.any():
             loss = self.loss_coefficient
             terms.append(kept.term('loss', (active, loss),
@@ -191,14 +214,20 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             elements = np.flatnonzero(active)
             terms.append(self.extra_operator(elements, full.element_dofs[elements], full.n_dofs, tensor))
         kept.drop_unused()
+        terms.extend(self.extra_terms.values())   # owner terms (magnetic thin sheets): no anchors
         fixed_value, _ = self._fixed_values()
         held = ~np.isnan(fixed_value)
         fixed = np.flatnonzero(active_dofs & held)
         free = np.flatnonzero(active_dofs & ~held)
         matrix = self._sum.sum(terms)   # pattern_sum: one pattern whatever the coefficients (cuDSS plan reuse)
         reduced, coupling = self._split.split(matrix, free, fixed)   # value gathers while pattern and dofs repeat
+        anchored_rows = anchored_dofs[free]
+        self.reduction = None if self.periodic is None else self.periodic.reduction(free)
+        if self.reduction is not None:   # periodic / sector ties: the class roots, P^T K P (kept slot map)
+            reduced = self.reduction.reduce(reduced)
+            anchored_rows = self.reduction.any_rows(anchored_rows)
         if self.require_anchors:
-            self._check_anchors(reduced, anchored_dofs[free])
+            self._check_anchors(reduced, anchored_rows)
         self._matrix, self._reduced = matrix, reduced
         self._free, self._fixed = free, fixed
         self._coupling = coupling
@@ -226,6 +255,10 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         for sequence, indices, value in sorted(constraints, key=lambda entry: entry[0]):
             fixed_value[indices] = value
             owner[indices] = sequence
+        if self.periodic is not None:   # a class with a fixed member is fixed as a whole (its images)
+            propagated = self.periodic.propagate(fixed_value)
+            owner[np.isnan(fixed_value) & ~np.isnan(propagated)] = self._sequence + 1
+            fixed_value = propagated
         return fixed_value, owner
 
     def _refresh_constant_terms(self) -> None:

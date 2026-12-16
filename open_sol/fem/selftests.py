@@ -14,6 +14,7 @@ from .selftests_mesh_sizes3d import MESH_SIZES_3D_SELFTEST_CASES
 from .selftests_mesh_symmetry import MESH_SYMMETRY_SELFTEST_CASES
 from .selftests_mesher import MESHER_SELFTEST_CASES
 from .selftests_nedelec_faces3d import NEDELEC_FACES_3D_SELFTEST_CASES
+from .selftests_periodic_constraints import PERIODIC_CONSTRAINTS_SELFTEST_CASES
 from .selftests_periodic_mesh import PERIODIC_MESH_SELFTEST_CASES
 from .selftests_prestress import PRESTRESS_SELFTEST_CASES
 from .selftests_quality_measures import QUALITY_MEASURES_SELFTEST_CASES
@@ -36,4 +37,4 @@ FEM_SELFTEST_CASES = (MESHER_SELFTEST_CASES + ELEMENT_SELFTEST_CASES + DIFFUSION
                       + REFINEMENT_PLACES_SELFTEST_CASES + SWEPT_PRISMS_SELFTEST_CASES
                       + ELASTIC_DRIVES_SELFTEST_CASES + NEDELEC_FACES_3D_SELFTEST_CASES
                       + GMSH_SHAPES_3D_SELFTEST_CASES + CURVED_3D_SELFTEST_CASES + QUALITY_MEASURES_SELFTEST_CASES
-                      + VORONOI_3D_SELFTEST_CASES)
+                      + VORONOI_3D_SELFTEST_CASES + PERIODIC_CONSTRAINTS_SELFTEST_CASES)

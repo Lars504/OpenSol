@@ -14,7 +14,9 @@ from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_at
+from ...fem.mesher import window_inset
 from ...fem.renderer import FEMFieldRenderer
+from .magnet_law import MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION, magnet_law_from_arrays
 from .materials import MAGNETIC_SCHEMA, PERMEABILITY_ARRAYS, REMANENCE_ARRAYS, SATURATION_ARRAY
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .renderer import MAGNETIC_FIELD_INFOS
@@ -22,6 +24,7 @@ from .saturation import (TRIANGLE_NONLINEAR_METHODS, bh_curve, refuse_curve_conf
                          tabulated_curve_terms)
 from .solver import REMEDY_TEXT
 from .system_fem import MagneticFEMSystem
+from .thin_layers import ThinGap, gap_matrix, window_edge_sides
 
 DISCRETIZATIONS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Lagrange order
 ELEMENT_FIELDS = ('A', 'B_x', 'B_y', 'B_abs', 'H_x', 'H_y', 'w_mag', 'J_coupled', 'J_applied')
@@ -112,7 +115,7 @@ class TriangleMagneticBase(MirrorTotals, PhysicsSolver):
 
     def set_face_bc(self, face: str, bc) -> None:
         """Dirichlet A = 0 (magnetic insulation) or Neumann 0 (symmetry) on an outer face's window edge; axisymmetric
-        x_lo is the axis (A_phi = 0) and cannot be changed."""
+        x_lo is the axis (A_phi = 0) and cannot be changed; a periodic face (add_periodic_condition) neither."""
         if face not in FACES:
             raise ValueError(f'unknown face {face!r}; expected one of {FACES}')
         if self._axisymmetric and face == 'x_lo':
@@ -122,6 +125,57 @@ class TriangleMagneticBase(MirrorTotals, PhysicsSolver):
             raise ValueError(f'{self._label()}: a face takes dirichlet 0 (insulation) or neumann 0 (symmetry) on a '
                              f'triangle mesh, got {bc.kind} {bc.value!r}')
         self.system.set_face(face, 'dirichlet' if bc.kind == 'dirichlet' else 'natural')
+
+    def set_infinite_elements(self, mask, kind: str, center, pole_distance: float = 0.0):
+        """Infinite-element layer on the masked window elements (fem.infinite_elements.infinite_element_map: kind
+        'cartesian' / 'cylindrical' / 'spherical', centre (x, y) [m], pole_distance [m], 0 = the outer surface at
+        infinity): the system's curl blocks there integrate over the mapped exterior; returns the map."""
+        from ...fem.infinite_elements import infinite_element_map
+        mesh = self.domain.mesh
+        mapping = infinite_element_map(mesh.points, mesh.triangles, self.system.window_elements,
+                                       self._element_mask(mask, 'infinite elements'), kind, center,
+                                       pole_distance=float(pole_distance), axisymmetric=self._axisymmetric,
+                                       label=f'{self._label()} infinite elements')
+        self.system.set_infinite_elements(mapping)
+        self._infinite_changed()
+        return mapping
+
+    def _infinite_changed(self) -> None:
+        """Hook after set_infinite_elements (the system's blocks were rebuilt)."""
+    def add_periodic_condition(self, condition) -> None:
+        """Periodic / sector condition (periodic.PeriodicCondition): every A dof on the source face's window edge ties
+        to the dof at its image on the destination face(s), A_dst = sign A_src (fem.periodic_constraints; the window
+        dofs matched within MATCH_TOLERANCE x the longest window side, unmatched points raise). The faces become
+        'periodic' (no other face condition), the totals count condition.copies (MirrorTotals). Before the coils;
+        axisymmetric: a translation along z only."""
+        from ...fem.mesh import FACE_BITS
+        from ...fem.periodic_constraints import MATCH_TOLERANCE, lagrange_pairs
+        system, mesh = self.system, self.domain.mesh
+        faces = tuple(condition.faces)
+        bad = [face for face in faces if face not in FACES]
+        if bad:
+            raise ValueError(f'{self._label()}: periodic condition {condition.name!r} needs faces of {FACES}, got '
+                             f"{', '.join(bad)}")
+        if self._axisymmetric and (condition.symmetry.kind == 'rotation' or 'x_lo' in faces or 'x_hi' in faces):
+            raise ValueError(f'{self._label()}: an axisymmetric model takes a periodic condition only as a translation '
+                             f'along z (y_lo -> y_hi); {condition.name!r} is a {condition.symmetry.kind} on '
+                             f"{', '.join(faces)}")
+        ring = [face for face in faces if (mesh.pml_faces & FACE_BITS[face]).any()]
+        if ring:
+            raise ValueError(f'{self._label()}: periodic condition {condition.name!r} sits on {", ".join(ring)}, which '
+                             'carries a PML layer: a periodic cut has no layer outside it')
+        self._register_periodic(condition)
+        dofs = system.dofs
+        x0, y0, x1, y1 = mesh.window
+        source = dofs.edge_dofs(system.face_edges(condition.source_face))
+        destination = np.unique(np.concatenate([dofs.edge_dofs(system.face_edges(face))
+                                                for face in condition.destination_faces]))
+        destination_ids, source_ids = lagrange_pairs(dofs.dof_points(), source, destination, condition.symmetry,
+                                                     MATCH_TOLERANCE * max(x1 - x0, y1 - y0),
+                                                     f'{self._label()} periodic condition {condition.name!r}')
+        for face in faces:
+            system.set_face(face, 'periodic')
+        system.add_periodic_pairs(destination_ids, source_ids, condition.sign)
 
     def add_probe_node(self, node: int) -> FieldProbe:
         """Record _probe_component (A; AC: |A|) at a mesh node (a point object's node) whenever probes record."""
@@ -176,6 +230,8 @@ class TriangleMagneticBase(MirrorTotals, PhysicsSolver):
                 jump[two_sided] -= self._edge_tangential_field(sides, 1, two_sided)
             weights = sides.weights * (sides.points[..., 0] if self._axisymmetric else 1.0)
             add_edge_terms(eta_squared, sides, np.sum(np.abs(jump) ** 2 * weights, axis=1), compliance)
+        if system.infinite is not None:   # unmapped jumps there say nothing about the exterior field: never refine it
+            eta_squared[system.infinite.layer | system.infinite.outside] = 0.0
         return eta_squared
 
 
@@ -223,9 +279,12 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         self.coils = []
         self.probes = []             # (FieldProbe, node)
         self._bh_curves = []         # (host bool element mask, saturation.BHCurve), later wins
+        self._gaps = []              # thin_layers.ThinGap (their summed matrix is the system's surface matrix)
         self._nodal = {}             # nodal display values of the last solve
         self._materials_dirty = True
         self._source_dirty = True
+        self._magnet = None          # magnet_law.MagnetLaw: its caps persist across re-solves of this build
+        self._magnet_elements = np.zeros(0, dtype=np.int64)
 
     def finalize(self) -> None:
         """Materials, constraints and (without saturating elements) the factorised operator: fails early on a
@@ -235,8 +294,8 @@ class MagneticFEMPhysics(TriangleMagneticBase):
 
     def materials_changed(self, names) -> None:
         names = set(names)
-        if names & (PERMEABILITY_ARRAYS | set(REMANENCE_ARRAYS) | {SATURATION_ARRAY}):
-            self._materials_dirty = True
+        if names & (PERMEABILITY_ARRAYS | set(REMANENCE_ARRAYS) | {SATURATION_ARRAY} | set(MAGNET_ARRAYS)):
+            self._materials_dirty = True   # a magnet parameter change (temperature) keeps the demagnetisation
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when materials, constraints or a source changed (always at the first call); probes sample after
@@ -252,6 +311,7 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         density = _host(self.fields.J_coupled) + _host(self.fields.J_applied)
         if not self.system.solve(density, self.nonlinear_tolerance, self.nonlinear_max_iterations):
             self.runtime_warnings.append(self.system.last_warning)
+        self.system.commit_magnets()   # irreversible demagnetisation of the accepted solve
         self._publish()
         self._source_dirty = False
 
@@ -366,6 +426,25 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         self._materials_dirty = True
         return True
 
+    def add_thin_gap(self, name: str, edges, thickness: float, mu_r: float = 1.0) -> ThinGap:
+        """Thin low-permeability gap (thickness [m], mu_r) on interior mesh edges (line objects): B_n continuous, the
+        reluctance d / (mu0 mu_r) per area crossed (thin_layers header); its energy joins the energy scalar."""
+        from ...fem.assembly import pattern_sum
+        system = self.system
+        interior, _ = window_edge_sides(self.domain.mesh, edges, system.window_elements)
+        if not interior.size:
+            raise ValueError(f"thin gap '{name}' selects no interior edge of the window")
+        if not (float(thickness) > 0.0 and float(mu_r) > 0.0):
+            raise ValueError(f"thin gap '{name}': thickness > 0 and mu_r > 0 needed")
+        gap = ThinGap(name, interior, float(thickness), float(mu_r))
+        self._gaps.append(gap)
+        dofs = system.dofs
+        matrices = [gap_matrix(dofs, dofs.element_dofs, dofs.n_dofs, item, self._axisymmetric,
+                               window_inset(self.domain.mesh.window)) for item in self._gaps]
+        system.set_surface_matrix(pattern_sum(matrices))
+        self._materials_dirty = True
+        return gap
+
     def coil_results(self, coil: FEMCoilRegion) -> dict:
         """current, turns (the drawn cross-section's), flux_linkage [Wb/m planar, Wb axisymmetric] = mirror_factor x
         turns / area * int A dA (x 2 pi r; its images on the mirror planes it reaches join it in series), inductance =
@@ -404,13 +483,20 @@ class MagneticFEMPhysics(TriangleMagneticBase):
     def solution_state(self, materials=False) -> dict:
         """TriangleMagneticBase.solution_state plus the nodal A (also the next Newton start) and the nodal B / H."""
         nodal = {name: values.copy() for name, values in self._nodal.items()}
-        return {**super().solution_state(materials), 'values': self.system.values.copy(), 'nodal': nodal}
+        caps = None if self._magnet is None else self._magnet.cap.copy()
+        return {**super().solution_state(materials), 'values': self.system.values.copy(), 'nodal': nodal,
+                'magnet_caps': caps}
 
     def restore_solution(self, state) -> None:
         """Write a solution_state back (A in place; the nodal display dict is replaced per solve)."""
         super().restore_solution(state)
         write_host_into(self.system.values, state['values'])
         self._nodal = {name: values.copy() for name, values in state['nodal'].items()}
+        caps = state.get('magnet_caps')
+        if caps is not None:
+            if self._magnet is None or caps.shape != self._magnet.cap.shape:
+                raise ValueError(f'{self._label()}: the saved state and this build differ in their nonlinear magnets')
+            self._magnet.cap = caps.copy()
 
     # --- display fields -----------------------------------------------------------
     def fem_field(self, component) -> tuple:
@@ -491,8 +577,41 @@ class MagneticFEMPhysics(TriangleMagneticBase):
             curves.append(lambda magnitude, elements, curve=curve: tabulated_curve_terms(magnitude, curve, np))
         refuse_curve_conflicts(self._label(), 'element', saturating_remanence=remanence is not None and bool(
             ((curve_index >= 0) & (remanence != 0.0).any(axis=1)).any()))
-        self.system.set_materials(reluctivity, remanence, curves, curve_index)
+        remanence = self._bind_magnets(names, window, mu_xx, mu_yy, remanence, curve_index)
+        self.system.set_materials(reluctivity, remanence, curves, curve_index, self._magnet, self._magnet_elements)
         self._materials_dirty = False
+
+    def _bind_magnets(self, names, window, mu_xx, mu_yy, remanence, curve_index):
+        """The nonlinear magnets (magnet_coercivity > 0 in the window): a MagnetLaw of their remanence, isotropic mu_dc
+        (recoil), coercivity, knee width and J_s; the caps persist while the element set stays (a new set: virgin).
+        Returns the remanence with the magnets' rows zeroed (the law holds it). Raises beside a saturating curve,
+        without a remanence or with mu_dc_xx != mu_dc_yy."""
+        elements = np.zeros(0, dtype=np.int64)
+        if MAGNET_COERCIVITY in names:
+            coercivity = np.where(window, _host(self.domain.materials.magnet_coercivity), 0.0)
+            if not np.isfinite(coercivity).all():
+                raise ValueError(f'{self._label()}: magnet_coercivity must be finite in every window element')
+            elements = np.flatnonzero(coercivity > 0.0)
+        previous = self._magnet if np.array_equal(elements, self._magnet_elements) else None
+        self._magnet_elements = elements
+        if not elements.size:
+            self._magnet = None
+            return remanence
+        if (curve_index[elements] >= 0).any():
+            raise ValueError(f'{self._label()}: magnet_coercivity beside saturation_polarization or a bh_curve in one '
+                             'element: give the magnet one law (magnet_saturation saturates it)')
+        if (np.abs(mu_xx[elements] - mu_yy[elements]) > 1e-12 * mu_xx[elements]).any():
+            raise ValueError(f'{self._label()}: a nonlinear magnet needs an isotropic mu_dc (its recoil permeability)')
+        if remanence is None:
+            raise ValueError(f'{self._label()}: magnet_coercivity needs a remanence (it sets the easy axis)')
+        materials = self.domain.materials
+        optional = [_host(getattr(materials, name))[elements] if name in names else np.zeros(elements.size)
+                    for name in (MAGNET_KNEE_WIDTH, MAGNET_SATURATION)]
+        self._magnet = magnet_law_from_arrays(remanence[elements], mu_xx[elements], coercivity[elements], *optional,
+                                              previous=previous, label=f'{self._label()} magnet')
+        remanence = remanence.copy()
+        remanence[elements] = 0.0
+        return remanence
 
     def _publish(self):
         """Per-element state (A centroid, B / H / w_mag element means, B_abs = |mean B|) and the nodal display values."""

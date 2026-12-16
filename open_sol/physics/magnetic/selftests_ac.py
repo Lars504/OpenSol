@@ -1,19 +1,20 @@
 """Specs and checks of the magnetic_fields_ac 1D models (skin-depth slab driven by a held potential; current-driven solid
-strip; run by selftests_backend magnet_ac_cpu_gpu and selftests_coupled) and the 'busbar_proximity' /
-'flux_concentrator_needle_ac' templates; specs built fresh. Expectations are the exact finite-volume solutions on the
-run's cells (1D complex systems solved densely here, float64)."""
+strip; run by selftests_backend magnet_ac_cpu_gpu and selftests_coupled), the axisymmetric psi-form half-cell case
+(magnet_ac_axisymmetric_graded) and the 'busbar_proximity' / 'flux_concentrator_needle_ac' templates; specs built
+fresh. Expectations are the exact finite-volume solutions on the run's cells (1D complex systems solved densely here,
+float64)."""
 import math
 
 import numpy as np
 
 from ...core.constants import MU0
-from ...model.schema import STATIONARY_STUDY
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import max_relative_error, relative_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, RefinementSpec, StudySpec, SweepSpec)
 from .selftests import (_BAND, _CELL, _GAP_PARAMETER, _LENGTH, _MAGNETIC, _RUN, _TOLERANCE, _WIDTH, _Y_MIRROR_FACTOR,
-                        _band_rectangle, _derived_value, _in_range, _mirror_y, _report, _scalar_value, _window_field,
-                        needle_model)
+                        AXISYMMETRIC_PSI_TEXT, _band_rectangle, _derived_value, _in_range, _mirror_y, _report,
+                        _scalar_value, _window_field, axisymmetric_psi_specs, check_axisymmetric_psi, needle_model)
 
 MAGNETIC_AC_TYPE_NAME = 'magnetic_fields_ac'   # = the definition's type name (the definition imports this module)
 
@@ -187,6 +188,33 @@ def _check_strip(results_by_name):
                    dc_resistance_ohm_per_m=1.0 / (_COPPER * (_BAND[1] - _BAND[0]) * _Y_MIRROR_FACTOR * _WIDTH),
                    inductance_H_per_m=float(row['inductance']), skin_depth_m=_skin_depth(_STRIP_FREQUENCY),
                    n_cells=list(potential.shape))
+
+
+# ---- axisymmetric psi-form half cells ----
+_PSI_FREQUENCY = 50.0             # Hz; no conductor, so the phasor is the static field (real, any frequency)
+_PSI_RUNS = ('uniform_field', 'iron_core')
+
+
+def _axisymmetric_psi_ac_specs():
+    """The magnetostatics psi-form runs uniform_field (graded r) and iron_core as magnetic_fields_ac at _PSI_FREQUENCY
+    (sigma_dc 0 everywhere)."""
+    return axisymmetric_psi_specs(MAGNETIC_AC_TYPE_NAME, {'frequency': _PSI_FREQUENCY}, _PSI_RUNS)
+
+
+AC_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnet_ac_axisymmetric_graded',
+        label='Magnetic fields AC: axisymmetric half cells on graded r and at interfaces',
+        description=(f'magnetic_fields_ac at f = {_PSI_FREQUENCY:g} Hz with sigma_dc 0 (no eddy currents: the phasor '
+                     'is the static field) on the uniform_field and iron_core runs of magnet_axisymmetric_graded, '
+                     'which pin the half cells of the host complex operator (ac_operator, the real system\'s half-cell '
+                     'lengths). ' + AXISYMMETRIC_PSI_TEXT + ' Here on the real phasor parts (A_re, B_y_re, B_x_re), '
+                     'A_im = B_z,im = 0, and the energy scalar is the time average, half the static value. Host '
+                     f'direct solve (float64). error = max of all relative errors; tolerance {_TOLERANCE:g} (float32 '
+                     'field storage).'),
+        specs=_axisymmetric_psi_ac_specs,
+        check=lambda results_by_name: check_axisymmetric_psi(results_by_name, '_re', 0.5)),
+)
 
 
 # ---- template ----

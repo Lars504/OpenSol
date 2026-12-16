@@ -295,6 +295,9 @@ class PhysicsType:
     # the edges of those geometry objects on a gmsh tetrahedra mesh (field singularities at electrode edges); CPU, never
     # raises
     mesh_edge_sizes: Callable | None = None
+    # mesh_periodic_axes(settings_values, physics_spec) -> ('x' / 'y' / 'z', ...): axes whose opposite window sides the
+    # mesher matches (translational periodic conditions of the features); CPU, never raises
+    mesh_periodic_axes: Callable | None = None
     # steps_in_time(settings_values) -> bool (finite dt_limit); a type with a finite dt_limit must set it: None counts
     # as not stepping, and a time_dependent study refuses a model none of whose physics steps
     steps_in_time: Callable | None = None
@@ -657,6 +660,7 @@ NONLINEAR_STUDY = 'nonlinear_frequency_domain'   # the cascaded chi(n) study (mo
 THERMAL_NOISE_STUDY = 'thermal_noise'
 MODE_ANALYSIS_STUDY = 'mode_analysis'
 LINEAR_BUCKLING_STUDY = 'linear_buckling'   # critical load factors of a prestress (model.study_buckling)
+PERIODIC_STEADY_STATE_STUDY = 'periodic_steady_state'   # harmonic balance of periodic drives (model.study_periodic)
 
 
 @dataclass(frozen=True)

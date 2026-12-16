@@ -24,7 +24,9 @@ from ...fem.assembly3d import (assemble_nedelec_parts_3d, nedelec_blocks_3d, ned
                                rule_values_3d)
 from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.dofs3d import lagrange_dofs_3d, nedelec_gradient_matrix
+from ...fem.mesh import side_members
 from ...fem.mesh3d import sliver_warnings
+from ...fem.nedelec_faces3d import assemble_tangential_mass, region_faces
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_nedelec_3d
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
@@ -32,20 +34,38 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_source, check_settings,
                            effective_curves, effective_iteration, loss_factor, run_effective_loop)
 from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
-from .coils3d import coil_edge_drive_per_ampere
+from .coils_general3d import coil_per_ampere
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
+from .homogenization import LAMINATION_NORMALS_3D, LaminationRegion, laminated_reluctivities_3d
 from .materials import CONDUCTIVITY_3D_ARRAYS, MAGNETIC_AC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, SATURATION_ARRAY
 from .saturation import bh_curve
 from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, FACE_KINDS, ORDERS, PERMEABILITY_NAMES, POST_CHUNK,
                                NedelecMagnetics3D)
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
+from .thin_layers import LAYER_BACKINGS, backed_admittance, surface_admittance, surface_loss_and_energy
 
 DEFAULT_GAUGE = 1e-6       # alpha = gauge_regularization x nu0 / L^2 (L the window diagonal)
 CONDUCTOR_DRIVES = ('voltage', 'current', 'circuit')
 # Extra keys of conductor_results beside COIL_RESULT_KEYS (scalars <conductor>_loss)
 CONDUCTOR_EXTRA_KEYS = ('loss',)
 _CROSS_PAIRS = ((0, 1), (0, 2), (1, 2))   # the off-diagonal (xy, xz, yz) entries of a small-signal tensor
+
+
+@dataclass(frozen=True, eq=False)
+class SurfaceTerm3D:
+    """Runtime object of a Robin face term n x H = Y n x (n x E) / (-j omega) on the solved region's surface:
+    'impedance' (Leontovich, Y = nu_c gamma; excluded: host bool conductor elements left out of the solve, None) or
+    'thin_layer' (a one-sided sheet of thickness d on outer faces, backing behind: Y = nu gamma coth / tanh(gamma d)),
+    on whole outer window faces (mesh faces, perfect_magnetic_conductor numerics underneath)."""
+    name: str
+    kind: str
+    faces: np.ndarray
+    excluded: np.ndarray | None
+    sigma: float
+    mu_r: float
+    thickness: float = 0.0
+    backing: str = ''
 
 
 @dataclass(eq=False)
@@ -183,6 +203,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         mesh = domain.mesh
         self._face_field = np.zeros((self.outer_faces.size, 3), dtype=np.complex128)
         self._external = None        # applied uniform B [T] (3,) on the insulation faces
+        self._reduction = None       # periodic ties: MasterSlaveReduction of the last host build's free dofs
         self.conductors = []
         self._conductor_of = np.full(self.window.size, -1, dtype=np.int64)   # conductor index per element, -1 none
         self._binding = None         # (coil / conductor ids, sigma_eddy, face kinds) of the bound conductor potentials
@@ -201,6 +222,11 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._effective_state = None   # ln nu_eff (k,) of those elements (the loop state, warm start)
         self._nonlinear_stale = True
         self._bias = None            # small_signal: (bias solver, its revision, elements, (k, 6) pairs) once bound
+        self._surface_terms = []     # SurfaceTerm3D of impedance_boundary / thin_layer features, in apply order
+        self._surface_matrices = {}  # term name -> CSR (full dof map) of the last host build
+        self._surface_values = {}    # term name -> (loss [W], energy [J]) of the last solve (drawn part)
+        self.laminations = []        # homogenization.LaminationRegion (laminated_core features)
+        self._laminated = np.zeros(mesh.n_elements, dtype=bool)   # of the last _reluctivities
 
     def finalize(self) -> None:
         """Build the host system early: a non-positive permeability, a bad terminal, a wrong face kind on a mirror
@@ -374,11 +400,14 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         """energy [J] (time average (1/4) Re int B* . nu B), eddy_loss [W] (int sigma |E|^2 / 2 over the conducting,
         non-winding elements, solid conductors included), magnetic_loss [W] ((omega / 2) Im int B* . nu B), each x
         window_mirror_factor (its images on the model mirror planes); per coil and solid conductor COIL_RESULT_KEYS
-        (unfolded), per conductor <name>_loss; per core_loss region <name>_loss; {} before a solve."""
+        (unfolded), per conductor <name>_loss; per core_loss region and per impedance_boundary / thin_layer <name>_loss
+        (the surface energies join energy); {} before a solve."""
         if self._n_harmonic_solves == 0:
             return {}
         factor = self.window_mirror_factor
         values = {key: factor * self._totals[key] for key in ('energy', 'eddy_loss', 'magnetic_loss')}
+        values['energy'] += factor * sum(energy for _, energy in self._surface_values.values())
+        values.update({f'{name}_loss': factor * loss for name, (loss, _) in self._surface_values.items()})
         for coil in self.coils:
             result = self.coil_results(coil)
             values.update({f'{coil.name}_{key}': result[key] for key in COIL_RESULT_KEYS})
@@ -417,6 +446,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         0, or n x A0 of the applied field), 'perfect_magnetic_conductor' (n x H = 0, natural) or 'magnetic_field' (n x H
         = n x field, field the complex H amplitude [A/m] (3,))."""
         positions = self._face_positions(faces, kind)
+        self._refuse_periodic_positions(positions)
         field = np.asarray(field, dtype=np.complex128).reshape(3)
         if not np.isfinite(field).all():
             raise ValueError(f"{self._label()}: the applied H must be finite, got {field}")
@@ -432,11 +462,14 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         field = np.array([B_x, B_y, B_z], dtype=np.float64)
         if not np.isfinite(field).all():
             raise ValueError(f'{self.type_label}: the external field must be finite, got {field}')
+        if self._periodic is not None:
+            raise ValueError(f'{self._label()}: an external field holds the cut faces of the periodic / sector '
+                             'condition (a uniform field is no periodic image of itself)')
         self._external = field
         self._host_dirty = True
 
     def add_coil(self, name: str, mask, axis: str, turns: int, current: float = 1.0, phase: float = 0.0,
-                 fill_factor: float = 1.0, drive: str = 'current') -> ACCoil3D:
+                 fill_factor: float = 1.0, drive: str = 'current', path=None) -> ACCoil3D:
         """Stranded coil around axis 'x' / 'y' / 'z' on the masked winding elements (closed around a hole in every
         section normal to the axis, coils3d): J = turns I curl(T per ampere), no eddy current in the winding; I =
         current e^(j phase deg) (drive 'current') or set by an external circuit (drive 'circuit'). A winding reaching
@@ -449,16 +482,32 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             raise ValueError(f"coil '{name}': drive must be 'current' or 'circuit', got {drive!r}")
         self._refuse_duplicate(name)
         winding = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
-        per_ampere, _length = coil_edge_drive_per_ampere(self.domain.mesh, winding, axis, int(turns),
-                                                         f"coil '{name}'", self.domain.locate)
+        per_ampere, _length = coil_per_ampere(self.domain.mesh, winding, axis, int(turns), f"coil '{name}'",
+                                              self.domain.locate, path)   # path: coils_general3d.CoilPath or None
         value = complex(float(current) * np.exp(1j * math.radians(float(phase))))
         coil = ACCoil3D(name, AXES.index(axis), int(turns), value, float(fill_factor), winding, per_ampere,
                         self._curl_load(per_ampere), math.nan, drive,
-                        mirror_factor=self._coil_mirror_factor(name, self._touched_mirror_faces(winding)))
+                        mirror_factor=self._coil_mirror_factor(name, self._coil_touched_faces(winding, per_ampere),
+                                                               closed_winding=True))
         self.coils.append(coil)
         self._host_dirty = True   # the winding loses its eddy currents
         self._source_dirty = True
         return coil
+
+    def add_lamination(self, name: str, mask, normal: str, stacking_factor: float,
+                       thickness: float) -> LaminationRegion:
+        """Laminated core on the masked window elements (homogenization.py): sheets of the elements' isotropic mu_dc
+        and sigma_dc, `thickness` [m] each, normal along 'x' / 'y' / 'z', stacking factor = sheet share: complex
+        in-plane / series normal permeability per axis, no eddy current of its own (no coil winding or conductor)."""
+        if normal not in LAMINATION_NORMALS_3D:
+            raise ValueError(f"laminated core '{name}': normal must be one of {LAMINATION_NORMALS_3D}, got {normal!r}")
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        if not elements.any():
+            raise ValueError(f"laminated core '{name}' selects no window element")
+        region = LaminationRegion(name, elements, normal, float(stacking_factor), float(thickness))
+        self.laminations.append(region)
+        self._host_dirty = True
+        return region
 
     def add_solid_conductor(self, name: str, mask, plus_face: str = 'x_lo', minus_face: str = 'x_hi',
                             drive: str = 'voltage', voltage: float = 1.0, current: float = 1.0,
@@ -495,6 +544,114 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._source_dirty = True   # a solve publishes q_core
         return region
 
+    def add_impedance_boundary(self, name: str, conductor_mask=None, faces=(), sigma: float = 5.8e7,
+                               mu_r: float = 1.0) -> SurfaceTerm3D:
+        """Leontovich surface impedance Z_s = (1 + j) / (sigma delta) of a good conductor: on outer window faces (mesh
+        faces: the conductor beyond the window; they become perfect_magnetic_conductor numerics) and on the surface of
+        the masked conductor elements, which leave the solve (no field inside; dofs only they touch held at 0)."""
+        if not (float(sigma) > 0.0 and float(mu_r) > 0.0):
+            raise ValueError(f"impedance boundary '{name}': sigma > 0 and mu_r > 0 needed")
+        excluded = None
+        if conductor_mask is not None:
+            excluded = np.asarray(to_host(conductor_mask), dtype=bool).reshape(-1) & self.window
+            if not excluded.any():
+                raise ValueError(f"{self._label()}: impedance boundary '{name}': the conductor selects no window "
+                                 'element')
+        faces = self._claim_surface_faces(name, faces)
+        if excluded is None and not faces.size:
+            raise ValueError(f"{self._label()}: impedance boundary '{name}' selects no conductor and no outer face")
+        return self._add_surface_term(SurfaceTerm3D(name, 'impedance', faces, excluded, float(sigma), float(mu_r)))
+
+    def add_thin_layer(self, name: str, faces, thickness: float, sigma: float, mu_r: float = 1.0,
+                       backing: str = 'insulation') -> SurfaceTerm3D:
+        """Conducting / magnetic sheet of `thickness` [m] on outer window faces (mesh faces), `backing` behind it
+        ('insulation' n x A = 0, 'symmetry' n x H = 0): the exact 1D through-thickness admittance as a Robin term (the
+        faces become perfect_magnetic_conductor numerics). Interior sheets (doubled edge dofs) are not implemented."""
+        if backing not in LAYER_BACKINGS:
+            raise ValueError(f"thin layer '{name}': backing must be one of {', '.join(LAYER_BACKINGS)}, got "
+                             f'{backing!r}')
+        if not (float(thickness) > 0.0 and float(sigma) >= 0.0 and float(mu_r) > 0.0):
+            raise ValueError(f"thin layer '{name}': thickness > 0, sigma >= 0 and mu_r > 0 needed")
+        faces = self._claim_surface_faces(name, faces)
+        if not faces.size:
+            raise ValueError(f"{self._label()}: thin layer '{name}' selects no outer window face (interior sheets "
+                             'are not implemented in 3D)')
+        return self._add_surface_term(SurfaceTerm3D(name, 'thin_layer', faces, None, float(sigma), float(mu_r),
+                                                    float(thickness), backing))
+
+    def layer_results(self, term: SurfaceTerm3D) -> dict:
+        """loss [W] and energy [J] (time averages, unfolded: x window_mirror_factor) of an impedance boundary or thin
+        layer in the last solve."""
+        if self._n_harmonic_solves == 0:
+            raise RuntimeError(f"{self._label()}: '{term.name}' needs a solve first")
+        loss, energy = self._surface_values[term.name]
+        factor = self.window_mirror_factor
+        return {'loss': factor * loss, 'energy': factor * energy}
+
+    def _claim_surface_faces(self, name, faces) -> np.ndarray:
+        """Sorted outer mesh faces of a Robin term, made natural (perfect_magnetic_conductor numerics; the build
+        checks that no later condition took them)."""
+        faces = np.unique(np.asarray(faces, dtype=np.int64))
+        if faces.size:
+            self.set_boundary(faces, 'perfect_magnetic_conductor')
+        return faces
+
+    def _add_surface_term(self, term):
+        if any(item.name == term.name for item in self._surface_terms):
+            raise ValueError(f"{self._label()}: duplicate impedance / thin layer name '{term.name}'")
+        self._surface_terms.append(term)
+        self._host_dirty = True
+        self._source_dirty = True
+        return term
+
+    def _surface_layout(self):
+        """(solved elements, {name: CSR}) of the Robin terms: the window minus the impedance conductors, each term's
+        tangential face mass times its admittance at this frequency; refuses faces another condition or a mirror plane
+        took and conductors overlapping coils or solid conductors."""
+        mesh = self.domain.mesh
+        excluded = np.zeros(self.window.size, dtype=bool)
+        for term in self._surface_terms:
+            if term.excluded is not None:
+                excluded |= term.excluded
+        for item in (*self.coils, *self.conductors):
+            if ((item.winding if isinstance(item, ACCoil3D) else item.mask) & excluded).any():
+                raise ValueError(f"{self._label()}: '{item.name}' overlaps an impedance-boundary conductor, which is "
+                                 'not solved')
+        if excluded.any():
+            excluded_edges = np.unique(mesh.element_edges[excluded])
+            for coil in self.coils:   # its load int T . curl W would need the conductor surface term
+                if np.any(coil.per_ampere[excluded_edges] != 0.0):
+                    raise NotImplementedError(f"{self._label()}: coil '{coil.name}' has its drive field T inside an "
+                                              'impedance-boundary conductor (in its opening): keep the conductor out '
+                                              'of the coil opening')
+        solved = self.window & ~excluded
+        if not solved.any():
+            raise ValueError(f'{self._label()}: the impedance-boundary conductors fill the window')
+        pmc = FACE_KINDS.index('perfect_magnetic_conductor')
+        mirror = np.concatenate([self._side_faces[face] for face in self.mirror_faces] or [np.zeros(0, np.int64)])
+        matrices = {}
+        for term in self._surface_terms:
+            if term.faces.size:
+                positions = self._face_positions(term.faces, 'perfect_magnetic_conductor')
+                if (self._face_kind[positions] != pmc).any() or np.isin(term.faces, mirror).any():
+                    raise ValueError(f"{self._label()}: '{term.name}' needs its outer faces free, but another face "
+                                     'condition or a mirror plane holds them')
+            faces = [term.faces]
+            if term.excluded is not None:
+                first, second = side_members(mesh.face_elements, solved)
+                inner_first, inner_second = side_members(mesh.face_elements, term.excluded)
+                faces.append(np.flatnonzero((first & inner_second) | (second & inner_first)))
+            faces = np.unique(np.concatenate(faces))
+            if not faces.size:
+                raise ValueError(f"{self._label()}: '{term.name}' has no face against the solved region")
+            if term.kind == 'impedance':
+                admittance = surface_admittance(self.omega, term.sigma, term.mu_r)
+            else:
+                admittance = backed_admittance(self.omega, term.sigma, term.mu_r, term.thickness, term.backing)
+            matrices[term.name] = assemble_tangential_mass(region_faces(mesh, solved, faces), self.dofs,
+                                                           complex(admittance))
+        return np.flatnonzero(solved), matrices
+
     def set_coil_current(self, coil: ACCoil3D, current: complex) -> None:
         """New prescribed complex current [A] of a 'current' coil (time-dependent / swept feature values)."""
         if coil.drive != 'current':
@@ -522,6 +679,48 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         return {**coil_result_values(current, voltage, self.omega, 'stranded', coil.drive),
                 'flux_linkage_re': linkage.real, 'flux_linkage_im': linkage.imag,
                 'mirror_factor': coil.mirror_factor}
+
+    def impedance_matrix(self) -> tuple:
+        """(device names, complex Z [n, n] in Ohm) of the coils, then the current- / circuit-driven solid conductors,
+        by superposition on the kept factor: device j alone at unit current of the UNFOLDED device (held dofs, faces,
+        the external field and every other source off), Z_ij = V_i (unfolded terminal voltage: coils m (R_dc delta_ij
+        + j omega load . A), conductors voltage_factor j omega q). One direct re-solve per device; voltage-driven
+        conductors refused (drive them by current)."""
+        if self._periodic is not None:
+            raise NotImplementedError(f"{self.type_label} '{self.name}': the impedance matrix is not available beside a "
+                                      'periodic / sector condition (the superposition solve does not reduce the tied '
+                                      'edges)')
+        if self._n_harmonic_solves == 0 or self._host_dirty:
+            raise RuntimeError(f'{self._label()}: the impedance matrix needs a solve of the current model first')
+        host = self._host
+        for conductor in self.conductors:
+            if conductor.drive == 'voltage':
+                raise ValueError(f"{self._label()}: the impedance matrix drives every device by its current; solid "
+                                 f"conductor '{conductor.name}' is voltage-driven: set its drive to current")
+        devices = [*self.coils, *host.bordered]
+        if not devices:
+            raise ValueError(f'{self._label()}: the impedance matrix needs at least one coil or solid conductor')
+        n_free = host.free.size
+        rows = {id(conductor): n_free + position for position, conductor in enumerate(host.bordered)}
+        coil_ids = {id(coil) for coil in self.coils}
+        impedance = np.empty((len(devices), len(devices)), dtype=np.complex128)
+        for j, driven in enumerate(devices):
+            rhs = np.zeros(n_free + len(host.bordered), dtype=np.complex128)
+            if id(driven) in coil_ids:
+                rhs[:n_free] = driven.load[host.free]
+            else:
+                rhs[rows[id(driven)]] = 1.0 / driven.current_factor
+            solution = self._factor.solve(host.matrix, rhs, self._operator_revision)
+            values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
+            values[host.free] = solution[:n_free]
+            for i, device in enumerate(devices):
+                if id(device) in coil_ids:
+                    resistance = device.resistance if i == j else 0.0
+                    impedance[i, j] = device.mirror_factor * (resistance + 1j * self.omega
+                                                              * complex(device.load @ values))
+                else:
+                    impedance[i, j] = device.voltage_factor * 1j * self.omega * complex(solution[rows[id(device)]])
+        return tuple(device.name for device in devices), impedance
 
     def conductor_results(self, conductor: ACSolidConductor3D) -> dict:
         """Complex terminal current I and voltage V of the unfolded conductor, Z = V / I -> resistance, inductance,
@@ -622,13 +821,13 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         system (free dofs, then the conductor rows). Coil: column load[free], V = m (R_dc I + j omega load . A) with
         the held dofs' part as offset (m its mirror_factor: images in series). Conductor: the border row's rhs gains
         I / current_factor (the drawn share of the unfolded current), V = voltage_factor j omega q."""
-        n_free = host.free.size
+        n_free = host.matrix.shape[0] - len(host.bordered)   # the free dofs, or their periodic class roots
         size = n_free + len(host.bordered)
         ports = []
         for coil in self.coils:
             if coil.drive == 'circuit':
                 column = np.zeros(size, dtype=np.complex128)
-                column[:n_free] = coil.load[host.free]
+                column[:n_free] = self._restrict(coil.load[host.free])
                 factor = coil.mirror_factor
                 scale = 1j * self.omega * factor
                 held = complex(coil.load[host.fixed] @ host.fixed_values)
@@ -664,6 +863,14 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                 raise ValueError(f'{self._label()}: mu_dc_loss must be finite and >= 0 in every window element')
         loss = np.where(window, loss, 0.0)
         nu = 1.0 / (MU0 * (mu - 1j * loss[:, None]))
+        if self.laminations:
+            nu, self._laminated = laminated_reluctivities_3d(nu, self._conductivities(), self.omega,
+                                                             self.laminations, self._label())
+            special = [self._effective.items] if self._effective is not None else []
+            special += [self._bias[2]] if self._bias is not None else []
+            if any(self._laminated[np.asarray(items)].any() for items in special):
+                raise NotImplementedError(f'{self._label()}: a laminated core takes the linear sheet permeability; '
+                                          'effective_curve / small_signal elements inside it are not supported')
         if self._effective is not None:
             items = self._effective.items
             nu[items] = (np.exp(self._effective_state) * loss_factor(mu[items, 0], loss[items]))[:, None]
@@ -706,6 +913,14 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         cross = np.zeros((self.window.size, 3), dtype=np.complex128)
         cross[biased] = pairs[:, 3:] * factors[:, None]
         return curl, mass_matrix, cross
+
+    def _restrict(self, vector):
+        """A free-set vector in the solve's unknowns (P^T r with periodic ties)."""
+        return vector if self._reduction is None else self._reduction.restrict(vector)
+
+    def _prolong(self, reduced):
+        """Free-set values of the solve's unknowns (P y with periodic ties)."""
+        return reduced if self._reduction is None else self._reduction.prolong(reduced)
 
     def _external_dofs(self):
         """Full-map dofs of A0 = B x (r - c) / 2 (NedelecMagnetics3D._applied_potential_dofs: exact in degree 1,
@@ -761,16 +976,26 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     def _build_host(self):
         """Complex operator K(nu) + M(alpha + j omega sigma_eddy) on the window elements, its elimination bordered by
         the current / circuit conductor rows, the conductor potentials and the coil resistances."""
+        if self._surface_terms:   # impedance conductors leave the solve: no element blocks, their own dofs held
+            self.elements, self._surface_matrices = self._surface_layout()
         nu, factors = self._reluctivities()
         sigma = self._conductivities()
         winding = np.zeros(self.window.size, dtype=bool)
         for coil in self.coils:
             winding |= coil.winding
-        sigma_eddy = np.where(winding[:, None], 0.0, sigma)
+        laminated = np.zeros(self.window.size, dtype=bool)
+        for region in self.laminations:
+            laminated |= region.mask
+        sigma_eddy = np.where((winding | laminated)[:, None], 0.0, sigma)
         fixed, fixed_values = self._constraints()
-        free_mask = np.ones(self.dofs.n_dofs, dtype=bool)
-        free_mask[fixed] = False
-        free = np.flatnonzero(free_mask)
+        if self._periodic is not None:   # every held value is 0 (no external field beside the ties)
+            fixed, free, self._reduction = self._periodic_split(fixed)
+            fixed_values = np.zeros(fixed.size, dtype=np.complex128)
+        else:
+            free_mask = np.ones(self.dofs.n_dofs, dtype=bool)
+            free_mask[fixed] = False
+            free = np.flatnonzero(free_mask)
+            self._reduction = None
         bordered = tuple(conductor for conductor in self.conductors if conductor.drive in ('current', 'circuit'))
         n_rows = 0 if self.circuit is None else self.circuit.n_rows
         n_unknowns = free.size + len(bordered) + n_rows
@@ -783,15 +1008,17 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         alpha = self.gauge_regularization / (MU0 * self._diagonal ** 2)
         mass = alpha + 1j * self.omega * sigma_eddy
         curl, mass_matrix, nu_cross = self._curl_matrix(nu, factors, mass)
-        operator = pattern_sum([curl, mass_matrix])
+        operator = pattern_sum([curl, mass_matrix, *self._surface_matrices.values()])
         rows = operator[free]
         matrix = rows[:, free].tocsr()
         lift = rows[:, fixed] @ fixed_values
+        if self._reduction is not None:   # periodic ties: P^T K P on the class roots
+            matrix, lift = self._reduction.reduce(matrix), self._reduction.restrict(lift)
         if bordered:
             import scipy.sparse   # lazy (module rule)
             scale = 1j * self.omega
-            columns = scipy.sparse.csr_matrix(np.stack([scale * conductor.coupling[free] for conductor in bordered],
-                                                       axis=1))
+            columns = scipy.sparse.csr_matrix(np.stack([scale * self._restrict(conductor.coupling[free])
+                                                        for conductor in bordered], axis=1))
             diagonal = scipy.sparse.diags([scale * conductor.conductance for conductor in bordered])
             matrix = scipy.sparse.bmat([[matrix, columns], [columns.T, diagonal]], format='csr')
             lift = np.concatenate((lift, [scale * complex(conductor.coupling[fixed] @ fixed_values)
@@ -822,16 +1049,16 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         """Solve the eliminated bordered system (closed through the circuit rows when a circuit drives devices); the
         conductors' drawn voltages and currents I = j omega c . A + V G_c."""
         host = self._host
-        n_free = host.free.size
+        n_free = host.matrix.shape[0] - len(host.bordered)   # the free dofs, or their periodic class roots
         border = np.array([conductor.value / conductor.current_factor if conductor.drive == 'current' else 0j
                            for conductor in host.bordered], dtype=np.complex128)
-        rhs = np.concatenate((self._source_load()[host.free], border)) - host.lift
+        rhs = np.concatenate((self._restrict(self._source_load()[host.free]), border)) - host.lift
         if self.circuit is None:
             solution = self._factor.solve(host.matrix, rhs, self._operator_revision)
         else:
             solution = self.circuit.solve_harmonic(self, host, rhs)
         values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
-        values[host.free] = solution[:n_free]
+        values[host.free] = self._prolong(solution[:n_free])
         values[host.fixed] = host.fixed_values
         self.values = values
         scale = 1j * self.omega
@@ -907,6 +1134,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             magnetic += float(magnetic_density.sum())
             eddy += float(eddy_loss.sum())
         self._element_values = values
+        self._surface_values = {name: surface_loss_and_energy(matrix, self.values, self.omega)
+                                for name, matrix in self._surface_matrices.items()}
         self._totals = {'energy': energy, 'eddy_loss': eddy, 'magnetic_loss': magnetic,
                         'conductor_loss': tuple(float(value) for value in conductor_loss)}
         if core:

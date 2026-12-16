@@ -71,6 +71,76 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         self._diagonal = math.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2 + (z1 - z0) ** 2)
         self.coils = []
         self.probes = []             # (FieldProbe, element, reference)
+        # periodic / sector conditions (add_periodic_condition): dof pairs, PeriodicConstraints, the positions in
+        # outer_faces of their faces; MirrorTotals' copy factor reset with them
+        self._periodic_pairs = []
+        self._periodic = None
+        self._periodic_positions = np.zeros(0, dtype=np.int64)
+        self.periodic_faces, self.antiperiodic_faces = frozenset(), frozenset()
+        self.sector_factor, self.sector_rotation = 1, False
+
+    def add_periodic_condition(self, condition) -> None:
+        """Periodic / sector condition (periodic.PeriodicCondition) on Nedelec degree 1: every edge dof of the source
+        side ties to the edge between the images of its nodes on the destination side, dof_dst = sign x orientation x
+        dof_src (A(T x) = sign R A(x); fem.periodic_constraints.nedelec_edge_pairs, within MATCH_TOLERANCE x the
+        longest window side; a differently triangulated side raises). The faces become natural (perfect magnetic
+        conductor numerics, no other face condition), held dofs propagate through the classes, the solve runs on the
+        class roots (_periodic_split). Degree 2 raises (its face dofs map by 2 x 2 blocks, no +-1 tie); so do an
+        external field, a curved mesh and coils / conductors added before it."""
+        from ...fem.periodic_constraints import MATCH_TOLERANCE, PeriodicConstraints, nedelec_edge_pairs
+        faces = tuple(condition.faces)
+        bad = [face for face in faces if face not in FACES_3D]
+        if bad:
+            raise ValueError(f"{self._label()}: periodic condition {condition.name!r} needs faces of {FACES_3D}, got "
+                             f"{', '.join(bad)}")
+        if self.order != 1:
+            raise NotImplementedError(f'{self._label()}: periodic condition {condition.name!r} needs linear '
+                                      '(Nedelec degree 1) elements: the degree-2 face dofs of a rotated side map by '
+                                      "2 x 2 blocks, not by +-1 ties (set discretization 'linear')")
+        if getattr(self, '_external', None) is not None:
+            raise ValueError(f"{self._label()}: periodic condition {condition.name!r} cannot join a uniform external "
+                             'field (it holds the cut faces; a uniform field is no periodic image of itself)')
+        if getattr(self, 'conductors', None):
+            raise ValueError(f'{self._label()}: add the periodic condition {condition.name!r} before the solid '
+                             'conductors')
+        self._register_periodic(condition)
+        mesh = self.domain.mesh
+        source = self.dofs.face_dofs(self._side_faces[condition.source_face])
+        destination = np.unique(np.concatenate([self.dofs.face_dofs(self._side_faces[face])
+                                                for face in condition.destination_faces]))
+        x0, y0, z0, x1, y1, z1 = (float(value) for value in mesh.window)
+        destination_ids, source_ids, orientation = nedelec_edge_pairs(
+            mesh, source, destination, condition.symmetry, MATCH_TOLERANCE * max(x1 - x0, y1 - y0, z1 - z0),
+            f'{self._label()} periodic condition {condition.name!r}')
+        self._periodic_pairs.append((destination_ids, source_ids, float(condition.sign) * orientation))
+        self._periodic = PeriodicConstraints(self.dofs.n_dofs,
+                                             *(np.concatenate(parts) for parts in zip(*self._periodic_pairs)),
+                                             label=self._label)
+        positions = np.concatenate([self._face_positions(self._side_faces[face], 'perfect_magnetic_conductor')
+                                    for face in faces])
+        self._face_kind[positions] = FACE_KINDS.index('perfect_magnetic_conductor')
+        self._periodic_positions = np.union1d(self._periodic_positions, positions)
+        self._host_dirty = True
+
+    def _refuse_periodic_positions(self, positions) -> None:
+        """ValueError when a face condition selects a face of a periodic / sector condition."""
+        if self._periodic_positions.size and np.isin(positions, self._periodic_positions).any():
+            raise ValueError(f'{self._label()}: a face condition selects a face of a periodic / sector condition; no '
+                             'other face condition applies there')
+
+    def _periodic_split(self, fixed) -> tuple:
+        """(fixed, free, MasterSlaveReduction or None) of the sorted held dofs `fixed` (every held value 0: no external
+        field beside the ties): with periodic ties a class holding a held member is held whole, the free dofs solve on
+        their class roots."""
+        if self._periodic is None:
+            free_mask = np.ones(self.dofs.n_dofs, dtype=bool)
+            free_mask[fixed] = False
+            return fixed, np.flatnonzero(free_mask), None
+        values = np.full(self.dofs.n_dofs, np.nan)
+        values[fixed] = 0.0
+        held = ~np.isnan(self._periodic.propagate(values))
+        free = np.flatnonzero(~held)
+        return np.flatnonzero(held), free, self._periodic.reduction(free)
 
     def _label(self) -> str:
         return f"{self.type_label} '{self.name}'"
@@ -223,9 +293,21 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         super().set_mirror_faces(faces)
 
     def _touched_mirror_faces(self, elements) -> set:
-        """Model mirror faces on which an element of the host bool (n_elements,) mask has a face."""
+        """Model mirror and periodic faces on which an element of the host bool (n_elements,) mask has a face."""
         owners = self.domain.mesh.face_elements
-        return element_touched_faces(elements, {face: owners[self._side_faces[face]] for face in self.mirror_faces})
+        return element_touched_faces(elements, {face: owners[self._side_faces[face]]
+                                                for face in (*self.mirror_faces, *self.periodic_faces)})
+
+    def _coil_touched_faces(self, winding, per_ampere) -> set:
+        """_touched_mirror_faces of a coil's winding plus the periodic faces its T (winding and hole, Nedelec-1
+        per_ampere) reaches: H = T - ... is tied across a cut, so T must stay off it."""
+        touched = self._touched_mirror_faces(winding)
+        if self.periodic_faces:
+            mesh = self.domain.mesh
+            nodes = np.unique(mesh.edges[np.flatnonzero(per_ampere)])
+            touched |= {face for face in self.periodic_faces
+                        if np.isin(nodes, mesh.faces[self._side_faces[face]]).any()}
+        return touched
 
     def _check_mirror_face_kinds(self) -> None:
         """ValueError unless every outer face on a model mirror plane carries the face kind of the plane's sign: odd
@@ -251,6 +333,10 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         even plane at a terminal (a terminal needs n x A = 0) or terminals on two mirror planes (no finite unfolded
         conductor)."""
         reached = self._touched_mirror_faces(elements)
+        cut = sorted(reached & set(self.periodic_faces))
+        if cut:
+            raise ValueError(f"{self._label()}: solid conductor '{name}' reaches the periodic / sector cut "
+                             f"{', '.join(cut)}: keep it inside the sector (each copy is then its own conductor)")
         terminals = (plus_face, minus_face)
         current_factor = voltage_factor = 1.0
         if all(face in reached for face in terminals):

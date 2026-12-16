@@ -99,11 +99,18 @@ def _at_face(factors, axis, edge):
 class FaceGeometry:
     """Device copies of a core.metric.WindowMetric (2D) or WindowMetric3D in one dtype: per axis the face-area factors
     (n + 1 along that axis; unit factors dropped) and the physical cell lengths (full along that axis, broadcastable
-    over the window); built once per window, never per assembly."""
+    over the window); built once per window, never per assembly.
 
-    __slots__ = ('area_factors', 'length', 'wrap_sign', 'shape')
+    half_ratios (owner opt-in, DiffusionSystem.set_half_cell_ratios): per axis None or (lower, upper) host (n,) arrays
+    along that axis; a cell's half toward its lower / upper face then has the resistance (ratio x L) / (2 c A) instead
+    of L / (2 c A), kept as half_length[axis] = (lower x L, upper x L) (None: both halves L / 2, every face formula
+    reads `length` as before). The psi = r A_phi form of magnetostatics sets 1 -+ L / (4 r_c) along r: each half
+    cell's exact ring integral. Cell drives (face_drive_integrals_3d, magnetic face_drive_terms) weigh each half by
+    the same lengths (psi form: w = r B_r carries the same r as the resistance r / nu)."""
 
-    def __init__(self, metric, dtype, xp):
+    __slots__ = ('area_factors', 'length', 'half_length', 'half_ratios', 'wrap_sign', 'shape')
+
+    def __init__(self, metric, dtype, xp, half_ratios=None):
         def device_factors(separable, keep_axis=None):
             return tuple(xp.asarray(factor, dtype=dtype) for axis, factor in enumerate(separable.factors())
                          if axis == keep_axis or not np.all(factor == 1.0))
@@ -115,6 +122,46 @@ class FaceGeometry:
         self.length = tuple(lengths)
         self.wrap_sign = metric.wrap_sign
         self.shape = tuple(factor.size for factor in metric.volume.factors())
+        ndim = len(self.shape)
+        half_ratios = (None,) * ndim if half_ratios is None else tuple(half_ratios)
+        if len(half_ratios) != ndim:
+            raise ValueError(f'half_ratios needs one entry per axis ({ndim}), got {len(half_ratios)}')
+        self.half_ratios = half_ratios
+        half_lengths = []
+        for axis, ratios in enumerate(half_ratios):
+            if ratios is None:
+                half_lengths.append(None)
+                continue
+            shape = [1] * ndim
+            shape[axis] = self.shape[axis]
+            half_lengths.append(tuple(self.length[axis] * xp.asarray(np.reshape(ratio, shape), dtype=dtype)
+                                      for ratio in ratios))
+        self.half_length = tuple(half_lengths)
+
+    def link_lengths(self, axis):
+        """(lower, upper) lengths of the interior faces normal to axis (n - 1 along it) for the series formulas: the
+        lower cell's half toward the face and the upper cell's half toward it, each as the length L with resistance
+        L / (2 c A) (the plain cell lengths without half_ratios)."""
+        half = self.half_length[axis]
+        if half is None:
+            return _axis_pairs(self.length[axis], axis)
+        return half[1][_cut(axis, _LOWER)], half[0][_cut(axis, _UPPER)]
+
+    def wrap_link_lengths(self):
+        """(last, first) angle-cell lengths of the phi-wrap face (as link_lengths: the last cell's half toward y_hi,
+        the first cell's half toward y_lo)."""
+        half = self.half_length[1]
+        if half is None:
+            return _wrap_pairs(self.length[1])
+        return half[1][:, -1], half[0][:, 0]
+
+    def outer_length(self, face):
+        """Length (as link_lengths) of each boundary cell's half toward the outer face (face-shaped)."""
+        axis = FACE_AXIS_3D[face]
+        edge = face_cells(face, len(self.shape))[axis]
+        half = self.half_length[axis]
+        lengths = self.length[axis] if half is None else half[0 if edge == 0 else 1]
+        return lengths[_cut(axis, edge)]
 
     def outer_face_rhs(self, face, value, like):
         """Neumann face rhs [c u] = value x the outer face's areas, shaped like the face's cells (`like`)."""
@@ -290,7 +337,7 @@ def face_conductances(coefficients, geometry, held=None, held_wall=None, apertur
         if apertures is not None:
             area = area + (apertures[axis],)
         c_lower, c_upper = _axis_pairs(coefficient, axis)
-        length_lower, length_upper = _axis_pairs(geometry.length[axis], axis)
+        length_lower, length_upper = geometry.link_lengths(axis)
         held_lower, held_upper = _axis_pairs(held, axis)
         conductances.append(_series_link(c_lower, c_upper, length_lower, length_upper, area, held_lower, held_upper,
                                          None if held_wall is None else held_wall[axis]))
@@ -301,18 +348,18 @@ def wrap_face_conductance(c_yy, geometry, held=None):
     """Series conductance [c] ((wx,) 2D, (wx, wz) 3D) of the phi-wrap face between the last (j = wy-1) and first
     (j = 0) angle cells (the y_hi face areas); held as face_conductances."""
     area = _at_face(geometry.area_factors[1], 1, -1)
-    return _series_link(*_wrap_pairs(c_yy), *_wrap_pairs(geometry.length[1]), area, *_wrap_pairs(held))
+    return _series_link(*_wrap_pairs(c_yy), *geometry.wrap_link_lengths(), area, *_wrap_pairs(held))
 
 
 def face_lower_shares(coefficients, geometry, held=None):
     """Per axis the lower half cell's share of each interior face's series resistance (_lower_share), plus that of
     the last angle cell on the phi-wrap face (None without a wrap)."""
-    shares = tuple(_lower_share(*_axis_pairs(coefficient, axis), *_axis_pairs(geometry.length[axis], axis),
+    shares = tuple(_lower_share(*_axis_pairs(coefficient, axis), *geometry.link_lengths(axis),
                                 *_axis_pairs(held, axis))
                    for axis, coefficient in enumerate(coefficients))
     wrap_share = None
     if geometry.wrap_sign:
-        wrap_share = _lower_share(*_wrap_pairs(coefficients[1]), *_wrap_pairs(geometry.length[1]), *_wrap_pairs(held))
+        wrap_share = _lower_share(*_wrap_pairs(coefficients[1]), *geometry.wrap_link_lengths(), *_wrap_pairs(held))
     return shares + (wrap_share,)
 
 
@@ -325,7 +372,7 @@ def boundary_face_terms(face, bc, coefficients, geometry, reference):
     edge = cells[axis]
     c_boundary = coefficients[axis][cells]
     area = _at_face(geometry.area_factors[axis], axis, edge)
-    normal_width = geometry.length[axis][_cut(axis, edge)]
+    normal_width = geometry.outer_length(face)
     if bc.kind == 'dirichlet':
         conductance = _scale_by(bc.conductance_factor * 2.0 * c_boundary / normal_width, area)
         rhs = conductance * (bc.value - reference)
@@ -346,7 +393,7 @@ def boundary_half_cell_conductance(face, coefficients, geometry):
     cells = face_cells(face, len(geometry.shape))
     axis = FACE_AXIS_3D[face]
     edge = cells[axis]
-    return _scale_by(2.0 * coefficients[axis][cells] / geometry.length[axis][_cut(axis, edge)],
+    return _scale_by(2.0 * coefficients[axis][cells] / geometry.outer_length(face),
                      _at_face(geometry.area_factors[axis], axis, edge))
 
 
@@ -623,16 +670,21 @@ def axis_face_flow_energy_3d(flow, axis, conductance, face_terms, free, wrap_con
 
 def face_drive_integrals_3d(drive, axis, geometry, free):
     """Integral [u] of a cell-centred drive component w (0-d or window array, along axis) across each face normal to
-    axis (n + 1 along it): w L / 2 of both neighbour cells, of the boundary cell at an outer face; held cells (free
-    False) add none."""
+    axis (n + 1 along it): w L / 2 of both neighbour cells, of the boundary cell at an outer face (FaceGeometry
+    half_ratios: each half's own length); held cells (free False) add none."""
     xp = array_module_of(free)
-    half = xp.where(free, 0.5 * drive * geometry.length[axis], 0.0)
-    face_shape = list(half.shape)
+    if geometry.half_length[axis] is None:
+        half_lower = half_upper = xp.where(free, 0.5 * drive * geometry.length[axis], 0.0)
+    else:
+        toward_lower, toward_upper = geometry.half_length[axis]
+        half_lower = xp.where(free, 0.5 * drive * toward_lower, 0.0)
+        half_upper = xp.where(free, 0.5 * drive * toward_upper, 0.0)
+    face_shape = list(half_lower.shape)
     face_shape[axis] += 1
-    integral = xp.zeros(face_shape, dtype=half.dtype)
-    integral[_cut(axis, slice(1, -1))] = half[_cut(axis, _LOWER)] + half[_cut(axis, _UPPER)]
-    integral[_cut(axis, 0)] = half[_cut(axis, 0)]
-    integral[_cut(axis, -1)] = half[_cut(axis, -1)]
+    integral = xp.zeros(face_shape, dtype=half_lower.dtype)
+    integral[_cut(axis, slice(1, -1))] = half_upper[_cut(axis, _LOWER)] + half_lower[_cut(axis, _UPPER)]
+    integral[_cut(axis, 0)] = half_lower[_cut(axis, 0)]
+    integral[_cut(axis, -1)] = half_upper[_cut(axis, -1)]
     return integral
 
 

@@ -9,8 +9,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   held-region FeatureTypes and `validate_magnetic_common`; `sigma_dc` Params and arrays shared with electric_currents),
   then magnetostatics_3d (own per-axis mu_dc Params, the 2D saturation / bh_curve / nonlinear settings objects), then
   magnetic_fields_ac_3d (tetrahedra only), then magnetic_fields_transient (triangles only, `definition_transient.py`).
-  magnetic_fields_transient_3d (tetrahedra only, `definition_transient3d.py`) is registered last.
-  `selftests_coupled.py` is registered by coupling/definitions_magnetic; `selftests_ac.py` has no cases of its own.
+  magnetic_fields_transient_3d (tetrahedra only, `definition_transient3d.py`), then magnetostrictive_vibration
+  (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params).
+  `selftests_coupled.py` is registered by coupling/definitions_magnetic; `selftests_ac.py` holds only
+  `magnet_ac_axisymmetric_graded` (the psi-form cases of `selftests.py` run through the AC solver).
 - Every solver of both 2D types and the 3D type dispatches on `ctx.domain.grid_kind` in its definition's create:
   tensor (MagneticPhysics / MagneticACPhysics / MagneticPhysics3D), triangles (MagneticFEMPhysics /
   MagneticACFEMPhysics), tetrahedra (MagneticFEMPhysics3D).
@@ -84,13 +86,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   into assembly, flux, energy, the remanence face drive and face_inward_flux, and ac_operator's `boundary_terms` reads
   it. Never add an axis term elsewhere (extra_diag stays unused). The axis remanence drive is halved, so uniform B_z
   keeps psi = B r^2 / 2 discrete-exact.
-- Open (graded r, radial material interfaces): every psi-form half cell uses resistance (dr / 2) r_c / nu, the exact
-  ring integral (dr / 2)(r_c +- dr / 4) / nu; the +-dr / 4 cancel only for equal neighbour dr AND equal nu, so uniform
-  B_z, the remanence drive and the x_hi ring value are exact on UNIFORM r only (face flux error ~(dr_L - dr_R) / (8 r),
-  worst near the axis; ac_operator alike), and a radial interface with a mu contrast is off by up to dr / (4 r) of the
-  dominant half (~20 % one and a half cells off the axis). flux_concentrator_needle (+ _ac) grades r; every
-  axisymmetric self-test is uniform. Fix: per-face half-cell resistances (a conductance hook or a 1 / r WindowMetric
-  in core.fv_diffusion), mirrored in ac_operator and face_drive_terms, plus graded-r / radial-interface self-tests.
+- Exact psi-form half cells (graded r, radial interfaces): each x half cell has resistance int r / nu dr =
+  (dr / 2)(r_c -+ dr / 4) / nu, set by `_bind_geometry` as `DiffusionSystem.set_half_cell_ratios(0, 1 - dr / (4 r_c),
+  1 + dr / (4 r_c))` with the AXIS cell's lower ratio 1 (conductance_factor 2 already carries its exact r_c / 2; never
+  both). The same half lengths (`self._half_x`) go to ac_operator (`half_x=`) and `face_drive_terms` (remanence
+  r_c B_r integrated per half; the axis half still halved), and the x_hi ring holds psi = B r_f^2 / 2 at the ring's
+  inner face. So B_z piecewise uniform in r (interfaces on x faces) is discrete-exact for any grading and mu contrast.
+  y (z) faces keep the midpoint 1 / r_c, and the AC eddy mass sigma A_cell / r_c is the midpoint rule (exact for
+  A_phi linear in r across the cell). The core refuses half ratios with c_xy, held walls and cut-cell apertures: an
+  axisymmetric anisotropic or cut-cell tensor run raises there.
 - w_mag differs by mesh kind in saturating material: tensor 2D / 3D and tetrahedra the secant nu B^2 / 2, triangles
   the curve energy int_0^B H dB (Newton's energy). Unifying on int H dB needs the curve terms per centre |B| in the
   tensor `_update_fields` (and a choice for `field_energy`, which stays the secant identity W = I Lambda / 2).
@@ -211,6 +215,45 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (A_phi of an axial magnet shell has a 1 / r part, not in P2: needs a convergence tolerance), held regions in any
   triangle self-test.
 
+## Periodic / sector conditions (`periodic.py`; magnetostatics, magnetic_fields_ac, magnetic_fields_transient on triangles, magnetostatics_3d and magnetic_fields_ac_3d on tetrahedra)
+- Feature 'periodic_condition': selection = the destination face, param source_face. Applied at create
+  (`apply_periodic_conditions`) after set_mirror_faces and before coils / conductors (`MirrorTotals._register_periodic`
+  refuses the other order). The solver ties the dofs (fem.periodic_constraints) and eliminates them, x = P y: no
+  extra unknowns, the symmetric direct path stays. Every path that touches free-dof vectors works on the REDUCED size
+  (`host.matrix_free.shape[0]`, `_n_unknowns`): loads / border and circuit columns restricted (P^T), solutions
+  prolonged (P), Newton start values = `masters`, residual norms on reduced rows. A new solve path that indexes
+  `free` directly breaks with a condition present.
+- Totals: `window_mirror_factor` = mirror images x `sector_factor` (cells, or 360 / angle sectors). A coil off the
+  cuts is ONE copy (factor 1: the full machine's other poles are other coils); a coil reaching a periodic cut joins
+  all copies (drawn turns are per copy, the full coil has copies x turns); a coil on an antiperiodic cut, a closed
+  3D winding (T support) on any cut and an AC-3D conductor on a cut raise. Displays and derived values show the
+  window only (no unfolding); no force / torque totals in the static / AC solvers.
+- Rotations map window faces only: 90 deg about the lower corner (y_lo onto x_lo: square window, the two faces sampled
+  alike; the triangle mesher has no rotational pairing, so a model needs matching sampling, else unmatched points
+  raise), 180 deg about a face midpoint (the face onto itself: mesh mirror_x / mirror_y; a Kuhn box is NOT mirrored).
+  A translation asks the mesher for periodic axes (`mesh_periodic_axes` hook).
+- Antiperiodic dofs on a rotation axis / at the corner of two antiperiodic pairs form zero classes; magnetostatics_3d
+  needs no anchor when antiperiodic (the ties fix the constant), still one when periodic. Fixed values (insulation,
+  held regions) propagate through the classes before the free set is formed; disagreeing ones raise.
+- Refused: an external field (a uniform field is no antiperiodic image and is held on the cut faces), the moving band
+  (its annulus couples the full turn), axisymmetric models except a z translation, a PML ring on a cut face, Nedelec
+  degree 2 (face dofs would map by 2 x 2 blocks), magnetic_fields_transient_3d (NotImplementedError, not registered).
+- Combinations refused at build (both orders; the features were written in parallel and share no dof numbering):
+  periodic / sector beside infinite elements (2D system, 3D scalar potential) or beside thin layers / gaps /
+  impedance boundaries on triangles; a periodic_steady_state study beside periodic ties, demagnetizing magnets or
+  superconductors (validation and `periodic_fem._refuse`); the coil impedance matrix beside thin layers or periodic
+  ties (2D) / periodic ties (AC 3D); infinite elements beside thin layers / impedance boundaries (AC triangles).
+  Lifting one means wiring the solve numbering of both (split sheet dofs, reduced exterior, P^T .. P) through every
+  load, matrix and prolongation of the solver.
+- magnetic_fields_transient: the ties are `_periodic_ties`; `_periodic` is the harmonic-balance PeriodicSteadyState of
+  a periodic_steady_state study (reset to None by `_reset`): never reuse either name for the other.
+- 3D Nedelec ties edge dofs with sign x orientation (an image edge running high -> low flips); the cut faces become
+  natural (PMC) first. Transient energy bookkeeping stays exact: P^T R = 0 makes dA . R = 0.
+- Self-tests (`selftests_periodic_symmetry.py`): the full model's mesh is the sector mesh copied by the symmetry (nodes merged,
+  copy 0 first, elements copy-major) with materials and currents copied by sign, so sector vs full agree to round-off
+  (1e-9) or the Newton stop (1e-6). Material arrays are float32: copied remanence must be turned exactly (snapped
+  quarter / half turns), and a copied P2 element keeps its local dof order only while the copy keeps ccw orientation.
+
 ## magnetic_fields_ac
 - Tensor MagneticACPhysics runs the real DiffusionSystem assembly only for the mu_dc check, held cells, ring and the
   anchor check (`_AssemblyOnlySolver`), then assembles complex K in `ac_operator`. Complex face conductances are
@@ -265,6 +308,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Off-diagonal nu (triangles `_FEMHostSystem.nu_xy`, 3D `_HostSystem3D.nu_cross` (xy, xz, yz), None without a
   bias): every reader of host nu (energy / loss densities, H = nu B in `_edge_tangential_field` and
   `magnetic_stress_fields`) must add the cross terms; the kept triangle curl matrix keys on nu_xy too.
+- `magnetic_stress_fields()` (both meshes; the magneto-elastic couplings read it before `fields`) -> ((B_x, B_y),
+  (H_x, H_y)) complex64 peak phasors of the last solve, H = nu B with the solve's own host nu (mu_dc_loss,
+  effective_curve nu_eff, the small-signal tensor with nu_xy); tensor: full grid, the window nu edge-padded into the
+  ring (B = 0 there). Never rebuild H from mu_dc: nu is what the solve used. Raises before a solve.
 
 ## magnetic_fields_ac_3d (MagneticACFEMPhysics3D, tetrahedra only)
 - `definition_ac3d.py` (registered last by definition.py) reuses the magnetostatics_3d mu_dc Params and the 2D AC
@@ -443,6 +490,32 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   q_core holds the last closed window (0 before the first). Elements in the moving band are refused. Overlapping
   core_loss selections raise. Densities from the region parameters only: a core with sigma_dc or Jiles-Atherton also
   has that loss resolved, so the heat coupling would count it twice.
+- `magnetic_stress_fields()` -> ((B_x, B_y), (H_x, H_y)) float32 element means of the latest step (`_state`, the
+  constitutive H of `_finish_step`: nu (B - B_r), the curve H per point, JA H of the mean B, band elements B / mu0;
+  axisymmetric means r-weighted); restored with the solution state. Without it the magneto-elastic couplings had no
+  B / H on this solver.
+
+## Periodic steady state of magnetic_fields_transient (harmonic balance: periodic_fem.py, harmonic_balance.py)
+- Method: harmonic balance, chosen over time-periodic FEM and shooting: spectral accuracy in time (10-20 odd orders
+  vs hundreds of BDF2 steps per period), a linear model decouples into exactly magnetic_fields_ac's system per order,
+  and the per-order factors of the period-mean tangent (K(mean dH/dB) + j k omega0 M, the dc block real; bordered by
+  the current-driven conductors with the transient's `_with_border(matrix, j k omega0)`) are kept across Newton steps
+  (refreshed after the first step and when a GMRES needed > REFRESH_ITERATIONS). Memory: one factor per kept order.
+- The nonlinearity is the transient solver's own `_constitutive` at each AFT sample (no copy of the B-H laws): a law
+  added there works here if single-valued. Jiles-Atherton, the moving band, external circuits / circuit coils and
+  expression waveforms are refused (solver and definition_periodic); ramps are ignored.
+- Phasors: x(t) = X_0 + Re sum X_k e^{j k omega0 t} (peak, cosine), = the harmonic_analysis C_k (sine amplitude |X_k|,
+  phase angle(j X_k)); a sine of phase phi is X = -j e^{j phi}. The Jacobian is only real-linear (A_k couples with
+  conj A_m): GMRES runs on the real packing (dc: real part only).
+- Results go into the existing harmonic_analysis feature (`HarmonicRecorder.set_periodic`): its period must be a
+  whole multiple of the steady state's (else ValueError); its order m = multiple x the order here.
+- `select_sample` republishes the element fields as `_finish_step` does: its q_eddy / J_z formulas are copies (keep
+  both in step). Scalars are period means (energy_balance_error = (input - eddy) x T measures truncation / aliasing).
+- After a periodic solve `step` raises until `reset_records` (its state is no time-step history).
+- Commensurate tones: f0 = the largest base with every tone a whole multiple (order <= 1000); incommensurate tones are
+  refused (a multi-time harmonic balance is not implemented). harmonics 'auto' keeps odd orders only when every drive
+  order is odd, nothing is dc and no linear remanence (the saturating laws are odd in B).
+- The dc order of an all-natural model with eddy currents is singular (A up to a constant): refused.
 
 ## magnetic_fields_transient_3d (MagneticTransientFEMPhysics3D, tetrahedra only)
 - On `nedelec_common3d.NedelecMagnetics3D` with the AC 3D solver (helpers, conductor binding, mirror planes and
@@ -566,12 +639,187 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   omega: one refactorisation per step; moving_band.MovingBand's mechanics would carry over), upwinding (no SUPG for
   edge elements here), JA or solid conductors in moving material.
 
+## Magneto-elastic law (`magnetoelastic_law.py`, `magnetoelastic_writers.py`)
+- One energy for everything magneto-elastic that needs consistency (static two-way coupling, small-signal
+  tangents, second-order mixing): a new consumer takes `MagnetoelasticLaw` (stress / field / tangents /
+  second_order), never a formula of its own. Voigt order xx, yy, zz, yz, xz, xy with ENGINEERING shear strains (the
+  2D solid states hold tensor strain_xy: x 2 on the way in); 2D order (xx, yy, zz, xy), zz = out-of-plane / hoop.
+- second_order has no factor 1/2 (the raw third derivative contracted bilinearly): a mixing caller applies the 1/2 of
+  the Taylor term and of the cosine product itself.
+- The magnetic solvers carry only a per-axis mu_dc and a remanence, so the solid -> magnetic writer passes the full
+  law (shear, off-diagonal dH/dB) as a chord step whose fixed point is exact: never read the written mu_dc as a
+  physical permeability (it is the step's tangent). Its chord guard (Gershgorin of the Jacobi-scaled dH/dB, limit
+  1.9) keeps the step contracting; dropping it can make a sheared or obliquely saturated material diverge.
+- 2D: isotropic solid stiffness only (the 2D c_ij arrays lack the anti-plane entries the law needs); plane stress is
+  condensed over sigma_zz = sigma_yz = sigma_xz = 0, which equals the solid's own zz-only condensation only for
+  stiffnesses without c_I4 / c_I5 (the reason for the isotropic rule). A 3D cubic crystal's stiffness comes from the
+  solid material in MODEL axes (the coupling's Euler angles rotate only the magnetostriction).
+
+## magnetostrictive_vibration (MagnetostrictiveVibrationPhysics, `solver_vibration.py` + `vibration_system.py`)
+- One self-contained monolithic (u, A) system on the window triangles (unknowns: u interleaved 2 n, then A n on one
+  Lagrange map), not a coupling of the magnetic and solid types: the bias Newton, the harmonic operator and the
+  mixing source all differentiate the SAME energy (magnetoelastic_law), so the bias tangent is the small-signal
+  operator. Non-magnetostrictive element groups (every lambda 0) get `LinearMagnetoelasticLaw` (linear = True: no
+  second-order source); a new law must keep `stress_and_field`, `tangents`, `second_order`, `energy`.
+- Law frame: planar plane strain eps = (exx, eyy, 0, 0, 0, gxy), B = (Bx, By, 0); axisymmetric (r, z, phi) -> (x, y,
+  z), eps = (err, ezz, ett, 0, 0, grz). Cubic lambda_100 / lambda_111 are crystal = model axes, planar only.
+- Sign of the magnetic face terms: the residual holds + s int N (n x H)_z dS with s = +1 planar, -1 axisymmetric
+  ((r, z, phi) is left-handed); an applied magnetic_field enters as the load -s int N (n x H_app)_z dS. Changing one
+  without the other flips every applied-field drive.
+- Held dofs: planar A without any magnetic_insulation / magnetic_potential face is anchored at one dof (B does not
+  see it) and refused with sigma_dc > 0 (the constant part of A is an E_z then); axisymmetric holds u_r = A_phi = 0 on
+  r = 0; u dofs touched by no element with youngs_modulus > 0 are held at 0 (air carries A only).
+- Harmonic K(omega) = elastic (1 + j eta + j omega beta) + coupling + magnetic + j omega sigma M_A + (-omega^2 + j
+  omega alpha) rho M_u from six BiasTangent parts on one CSR pattern (the solver restricts each to the free dofs once
+  per bias and sums data arrays per frequency); omega = 0 (the dc mixing product) uses the real static tangent.
+  Mixed units: every factorisation is row-scaled (1 / sqrt|diag|, scale_superlu).
+- Eigenfrequencies: ARPACK shift-invert on the mechanical free dofs only; each OPinv application solves the full
+  (u, A) pencil with zero A rows (exact magnetic condensation), so the A part of a mode is (omega^2 - sigma) times
+  that solve of M u. No eddy currents and no loss there (undamped modes about the bias).
+- Mixing: law.second_order is the raw bilinear third derivative; the solver applies 1/2 (sum, difference) and 1/4
+  (harmonics, dc). The difference product conjugates the LOWER tone (f1 >= f2: 1/2 R''[x1, x2*]) so the phasor is that
+  of |f1 - f2| either way (selftest magnetostrictive_rod_mixing_swap). Products are solved with every drive and held
+  value at 0: current-driven coils carry no product current, so their product voltages are open-circuit values.
+- Coil impedance V / I has no winding resistance; motional = impedance - impedance_blocked (u held at 0, a second
+  factorisation per frequency: setting blocked_impedance).
+
+## Infinite elements (`infinite_elements.py` feature, `fem/infinite_elements.py` map)
+- Covered: magnetostatics and magnetic_fields_ac on triangles (planar / axisymmetric, the shared
+  `fem.magnetostatics.curl_quadrature` blocks) and magnetostatics_3d on tetrahedra (scalar potential,
+  `FEMDiffusionSystem3D.stretch`). NOT magnetic_fields_transient (own one-point curl assembly), nor the Nedelec types
+  magnetic_fields_ac_3d / magnetic_fields_transient_3d: `nedelec_blocks_3d` takes diagonal coefficients only, so a
+  radial layer needs a full-tensor curl coefficient nu F^T F / det F first (cartesian layers are diagonal); tensor
+  meshes have no layer either. The feature is not in those types' feature lists: keep it so until they apply the map.
+- The layer is source-free air (mu_dc = 1, no remanence / curve / coil / current / sigma / core_loss / held
+  region): every solver refuses anything else at build, never silently. Elements beyond a radial layer's outer
+  surface (window corners) are held at 0 (`InfiniteElementMap.outside`).
+- External field: unknown = total potential in the inner region (connected component of non-layer elements nearest
+  the centre), reduced (total - applied, relative to the layer centre) in the layer. Loads = the inner-region
+  background term + K_layer g (g = lift on inner dofs only). Never apply the uniform field on the layer itself: the
+  integral over the stretched exterior diverges. Insulation / Dirichlet faces the layer does not reach hold the lift,
+  so the centre must lie on every mirror plane beside an external field (validated); natural faces must be crossed
+  (2D symmetry) / passed (3D insulation) by the field as the mirror rules say.
+- Element-mean fields (B, H, w_mag, q_*) read 0 in the layer; its nodal display and any probe / 'at' value placed in it
+  are the stretched-coordinate field: self-tests read points >= 3 elements inside the inner surface. Totals (energy,
+  losses) include the layer; with an external field its energy is that of the reduced field.
+- A system rebuilds its curl blocks on `set_infinite_elements` (one layer per physics): anything caching
+  `element_measure` / `blocks` (AC `_measure`, `_kept_curl`, Newton `_tangent_pattern`) must refresh in
+  `_infinite_changed`.
+- Self-tests `selftests_infinite.py`: cylinder / sphere in B0 against closed forms (1e-2 B0, 3D 3e-2) and the bifilar
+  energy (5e-3), each with a truncated-window run that must be >= 2x worse.
+
+## Thin layers, thin gaps, impedance boundaries (`thin_layers.py`)
+- Formulas and conventions: module header (two-port nu gamma [[coth, -csch], [-csch, coth]](gamma d) on the side
+  traces, backed one-sided coth / tanh, gap d nu int B_n^2, Leontovich nu_c gamma; loss (omega / 2) Im(a^H K a),
+  energy Re / 4). The drawn material under a sheet or gap line is never reduced by d.
+- magnetic_fields_ac triangles: interior sheets double the dofs (`split_sheet_dofs`: union-find of the elements
+  around each sheet node across non-sheet edges; > 2 groups raise; P2 mid nodes always split, on the side of a split
+  end node). Every assembly / load / post-process of the solve must use the split `_blocks` and the split numbering
+  (n_dofs = window dofs + copies, copies after them; `_potential` has that size, `values` = full_values of the first
+  n_original only, i.e. the window side). A new pass over `system.blocks` with `_potential` is wrong beside a sheet.
+  Copies follow their originals into the constraints (`extended_constraints`); sheets may not touch held regions or
+  impedance conductors (one side held only), gaps may not lie on a sheet.
+- Impedance conductors (objects) leave the solve: zero stiffness / sigma_eddy, in `host.held`, dofs only they touch
+  held at 0 (`_SurfaceLayout.inactive`); coils on them raise. Outer-face terms make the face natural (`_claim_faces`)
+  and refuse insulation / external_field there at build.
+- Sheet / impedance losses are NOT in eddy_loss (scalars `<feature>_loss`, table result) and are not passed to heat
+  couplings; their energies are in energy. Display: nodal A / B show the window side at split nodes; the element A
+  centroid uses each element's own side; the error indicator reads the window-side values (refinement at a sheet
+  sees its jump).
+- magnetostatics triangles: only thin_gap (`system_fem.set_surface_matrix`: a constant matrix added to K, R, W and
+  the Newton tangent through pattern_sum; no doubled dofs in the static solver: a magnetic sheet is
+  magnetic_fields_ac with sigma 0).
+- magnetostatics_3d tetrahedra: thin_layer = single-valued tangential stiffness mu_r d int grad_s u . grad_s v dA on
+  interface faces (`sheet_stiffness_3d`, flat faces) through `FEMDiffusionSystem3D.extra_terms`; a coil T on the
+  sheet's elements raises (the sheet's own T drive is not assembled). No 3D thin gap (needs a potential jump).
+- magnetic_fields_ac_3d: Robin face terms only (`SurfaceTerm3D`: impedance on outer faces / excluded conductor
+  objects, one-sided sheets on outer faces; `assemble_tangential_mass`, faces made PMC numerics, mirror faces
+  refused). Excluded conductors shrink `self.elements` at each build (so `_held_dofs` holds their own dofs); a coil
+  whose T is nonzero inside one raises (its load would need the surface term). No interior 3D sheet (doubled edge
+  dofs) yet.
+
+## Coils of any shape, coil matrices, homogenized windings and cores
+- Computed coil path (`coils_general3d.py`, 3D coil Param `path` 'computed' from `coil_path_params()`, tetrahedra
+  only; the tensor magnetostatics_3d add_coil and validation refuse it): every tetrahedron solver gets T per ampere
+  from `coil_per_ampere(..., path)`, so a new 3D solver's add_coil must call that, never coils3d directly. The axis
+  argument is then unused (CoilRegion axis_index stays the Param's value: nothing reads it on tetrahedra).
+- Its T lives on a support S (winding bounding box + SUPPORT_MARGIN element sizes) with T = 0 on S's boundary edges:
+  n x T = 0 there, so the loads (int T . curl W, int grad v . mu T) carry no boundary term. In 'window_face' mode the
+  terminal side's edges stay free: that side MUST be an insulation / antisymmetry face (A solvers: tangential A held, a
+  PMC side would add a boundary term silently; magnetostatics_3d: the Neumann insulation face, not 'symmetry'). Not
+  checked at run time yet.
+- Cost: one KKT (RT0 / P0 + one constraint row) SuperLU on the winding and one SPD normal-equation SuperLU (C^T C on
+  the cotree edges) on S, both host, both outside the memory estimate (coil_memory_3d prices the axis ramp only). A
+  winding whose bounding box spans most of the model makes S the whole window: fine to ~1e5 elements, heavy beyond.
+- inductance_matrix (MagneticFEMPhysics3D) / impedance_matrix (2D tensor and triangles, AC 3D): superposition on the
+  kept factor after the solve, one extra solve per coil (+ one base solve without drive in magnetostatics_3d to remove
+  held / external-field parts); they restore the solver's values / load / n_solves (3D static) or never touch the
+  solution (AC). They read `RecycledFactor.solve` at the current revision: after a recycled (GMRES) solve the revision
+  is the old factor's, so the matrix re-solves by GMRES too (correct, slower). Mirror conventions = coil_results'
+  (2D solid: current x m of the driven conductor; 3D conductors: unfolded current 1 = 1 / current_factor drawn).
+- Homogenization (`homogenization.py`, its header holds the formulas): litz = stranded coil `winding` 'litz' (2D AC
+  tensor and triangles): complex nu on the winding (proximity) and a COMPLEX stranded resistance (skin + local strand
+  field) through `_stranded_resistance` (also the circuit port's series term on triangles); fill from turns x strands.
+  laminated_core (2D AC both grids, AC 3D): complex per-axis nu from the cells' isotropic mu_dc / sigma_dc and
+  sigma_eddy = 0 there (no net sheet current: the sheets' eddy loss is magnetic_loss / q_magnetic, not eddy_loss). Both
+  are rebuilt with the host system (frequency, sigma, mu changes); 2D: applied after the effective_curve nu (the stack
+  permeability, not per sheet), triangles refuse them beside a small-signal (biased) nu_xy, AC 3D refuses
+  effective / small-signal elements inside a lamination. Not done: litz on AC 3D (needs the strand direction for an
+  anisotropic proximity tensor), any transient homogenization (a static equivalent is the user's anisotropic mu_dc: in
+  plane F mu_s + 1 - F, normal 1 / (F / mu_s + 1 - F)), 2D magnetostatics coil matrices.
+
+## Nonlinear magnets, initial JA magnetisation, superconductors (magnet_law.py, superconductor.py)
+- Shared vocabulary in `definition_magnets.py` (one Param object per name for magnetostatics, both transient types;
+  the arrays are `materials.py` optional schemas, appended there by `.update`). An element is a nonlinear magnet where
+  `magnet_coercivity` > 0: it needs a remanence (the easy axis) and an isotropic mu_dc (the recoil permeability), never
+  beside saturation_polarization / bh_curve / ja_ms (validation and the solvers refuse). Tensor magnetostatics refuses
+  it in validation; magnetostatics_3d and the AC types do not list the Params (the unread-property check reports them).
+- Law (MagnetLaw): along the axis J = J_a min(tanh((H + H_k) / H_w), m) + L(H), across it B = mu0 mu_rec H; B-indexed
+  (H(B) by a bracketed Newton per point, RuntimeError if it fails), w(B) = H B - int_0^H B dH exact for the frozen
+  caps, so energy Armijo (magnetostatics, 3D) and the residual search (2D transient) both hold. evaluate never changes
+  the caps; the solvers commit them after an accepted solve / step (caps_after + commit; caps never rise).
+- Where the caps live: per ELEMENT in magnetostatics (constitutive is also called at nodal and edge points: one row per
+  element, the commit takes the element's lowest H over its quadrature points, other points move to the recoil line);
+  per RULE POINT in both transient types (rows (m, q): the commit leaves H at the accepted B, so the energy balance
+  closes). The magnets' remanence is part of the law: magnetostatics zeroes their rows of the linear remanence load,
+  the transient types give them curve index MAGNET (-4, not LINEAR), 3D `_bind_remanence` skips them.
+- Energy: a commit changes w at the accepted B without work. The 2D transient adds the jump to magnetic_energy and
+  takes it off hysteresis_energy (and rewrites `_last_energy` of the magnets); the 3D one passes `hysteresis_work -
+  jump` to `_bookkeeping` (its `energy` is re-published with the new caps). energy_balance_error is unchanged by it.
+- Reset rules: caps start at 1 (virgin) with each build (so every sweep value: EM types never reuse sweep builds),
+  `reset_records`, and a new magnet element set (refused once a run has stepped); a material change of the magnet
+  arrays (temperature: B_r(T), H_ci(T) as expressions of a parameter or heat_T) keeps the caps, `set_parameters`
+  refitting J_a / H_k: the cap is a fraction of the knee term, so the lost share persists. bh_curve tables are not
+  temperature dependent. Start-up: A starts at 0, so a CONDUCTING magnet passes B ~ 0 (H ~ -B_r / (mu0 mu_rec))
+  during the first steps and a weak magnet demagnetises there (no exemption: ramp the model or give the magnet
+  sigma_dc 0).
+- Initial JA magnetisation (`ja_initial_m_*`, `magnet_law.magnetize_ja`): the JA state starts at H = 0, M = Mirr = M0,
+  B = mu0 M0 (directions sign(M0) / M0 / |M0|), re-applied by `reset_records`, refused to change during a run; the 2D
+  transient seeds `_last_B / _last_H` of those elements from the state, A still starts at 0 (the first step's
+  numerical_dissipation holds the start-up). 3D remanence beside ja_ms stays refused: this is the magnetised route.
+- Superconductor (feature, 2D transient only): A formulation, J = J(E) at E = -dA/dt of the BDF rate replaces sigma E
+  (`_Evaluation.current_force`, added in `_base_residual`, `_residual_norm` and the external-field reaction; the
+  tangent c0 / dt int J' phi phi on a degree-4 rule). The step context (`SuperconductorTerms.set_step`) is set in
+  `_advance` after the rest evaluation and cleared after the step: `_constitutive` outside a step has no SC term.
+  Loss int J . E dV joins eddy_energy / eddy_loss / q_eddy / J_z; the BDF2 difference change . current_force - dt
+  loss goes to the scheme remainder. Kim J_c uses the step-start element-mean B (lag). Its elements need sigma_dc 0,
+  no coil / solid conductor / band; the all-natural pin of `_bind_held` is skipped with superconductors (they fix
+  the constant). 3D superconductors are not implemented (an H formulation would be the natural choice there).
+
 ## Self-tests
+- Coils / homogenization: `selftests_coils3d.py` (registered by definition3d: the computed drive's leg currents on a
+  Kuhn ring, axis vs computed rings with inductance_matrix and the AC 3D impedance_matrix) and
+  `selftests_homogenization.py` (registered by definition_ac: formula limits, a resolved vs homogenized lamination
+  stack against the exact 1D solution, a 4 x 4 litz bundle, impedance-matrix reciprocity / superposition). Their
+  model tolerances were set before a first run (uncalibrated).
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
   the run's cells (`_planar_line_solution`, `_axisymmetric_line_solution` with the doubled axis conductance), float64
   CG 1e-12, tolerance 1e-6; circuit-row / Poynting identities enter the error scaled by 1e-6 / 1e-10. Triangles
   (`selftests_fem.py`) use the CONTINUOUS closed forms (P2 holds piecewise-quadratic A exactly). No tensor
   flux-driven saturation case; Anderson deep saturation is the example `bh_curve_table_core.json`.
+- Psi form (`magnet_axisymmetric_graded`, `magnet_ac_axisymmetric_graded`): graded-r uniform field, a graded-r
+  magnet cylinder and an iron core one cell off the axis, all against CLOSED forms (piecewise-uniform B_z is
+  discrete-exact); the details also report the old midpoint-half error (`exact_halves=False`) for comparison.
 - 3D extras: `selftests_lorentz3d.py` (registered by coupling/definitions_magnetic3d: a tensor coil's torque in a
   transverse field against I x the flux-linkage change of an axial field, and the solid_mechanics_3d body force it
   receives; a transient-3D solid-conductor bar: F = I L x B and its moment),
@@ -605,4 +853,31 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   JA cube (balance of the vector and component models, the vector model's loss over the second half turn read from the
   derived_series of each half turn; vector on the cpu, component on the gpu: cuDSS refactorises on its plan per Newton iteration, at
   ~5 ms even on this small mesh; the JA law stays on the host).
+- `selftests_magnetoelastic.py` (registered by coupling/definitions_magnetoelastic when every magnetic type and both
+  solids are): the Maxwell force, magnetostriction and Villari couplings from every source type and mesh kind in
+  uniform fields (exact in every discretisation, closed-form references). Tensor force checks skip the held ring and
+  its neighbour cells (B = H = 0 in the ring); FEM ones use the mean force density over an iron layer touching the far
+  face (its outer face carries the iron stress, so the mean is -p / thickness, ring weights cancel). magnetostatics_3d
+  holds H = B / mu0 (scalar potential), so a normal B through iron is not uniform there: use a tangential field.
+- `selftests_thin_layers.py` (registered by definition_ac, definition_magnetostatics, definition_ac3d and
+  definition3d): thin features in air are exact in P2 / Nedelec 2 (linear A), so their closed-form tolerance is 1e-5;
+  the thin-shell formula is compared with the exact Bessel shell at O(d / R), the C-core thin gap with a meshed gap
+  at the fringing size (5 %); the 3D magnetic shell needs gmsh (heavy, skipped without).
+- `selftests_magnet_materials.py` (definition_magnetostatics, definition_transient, definition_transient3d): the
+  magnet law against an independent scalar reference (no run); exact layouts so the magnets meet closed forms: a
+  magnet layer under an applied tangential H between PMC sides (uniform H: demagnetisation and recoil, 2D and 3D), a
+  transversely magnetised cylinder (uniform interior field: the load line B = -mu0 N H, N from the far box, 1e-2), H = 0
+  with all faces PMC (B = B_r(T)), and the Bean slab for the superconductor (heavy, 10 %: the power law with n = 30 is
+  not Bean's critical state).
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).
+- `selftests_periodic.py` (definition_transient): a 1D-cut iron slab under a coil strip. x_hi is natural: a symmetry
+  plane only beside magnetic_fields_ac (no perfect magnetic conductor there; the same image factors in both models),
+  else a perfect magnetic conductor, so the coil's terminal voltage and the window totals share the y planes' factor 4
+  and (1/2) Re(V I*) of the transient table equals the eddy_loss total. Linear: HB against magnetic_fields_ac
+  'linear' P1 at round-off; saturating / two-tone: HB against BDF2 400 steps per period (heavy), run just long enough
+  that the analysed last period starts >= 10 slowest slab time constants (1 ms) in.
+- Case sizes: a 1D layout (symmetry or PMC faces across it) keeps its transverse extent at two element rows (every
+  column carries the same discrete solution; totals scale with that extent); a run whose field is exact in its
+  elements (a thin feature in air, a homogenized region, a uniform field) or a check that holds on any mesh (sector vs
+  full model, reciprocity / superposition) takes the coarsest cells that put the geometry on cell edges; only the
+  resolved skin layers set fine cells.
