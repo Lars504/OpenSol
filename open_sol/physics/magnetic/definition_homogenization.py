@@ -3,7 +3,7 @@ feature tuples): 'inductance_matrix' (magnetostatics_3d, tetrahedra), 'impedance
 magnetic_fields_ac_3d), 'laminated_core' (magnetic_fields_ac) and the litz Params of the magnetic_fields_ac coil.
 The physics lives in the solvers (inductance_matrix / impedance_matrix / add_lamination) and homogenization.py."""
 from ...model.schema import FeatureType, Param
-from .homogenization import LAMINATION_NORMALS_2D, WINDINGS
+from .homogenization import LAMINATION_NORMALS_2D, LAMINATION_NORMALS_3D, WINDINGS
 
 _MATRIX_DESCRIPTION = (
     'Coil matrix by superposition: after the solve, each coil (and current-driven solid conductor) is driven alone at '
@@ -79,17 +79,25 @@ def _apply_lamination(ctx, solver, feature_spec, values, selection):
                                  values['stacking_factor'], values['thickness'])
 
 
-def laminated_core_feature(grids) -> FeatureType:
-    """'laminated_core' of magnetic_fields_ac (homogenization.py)."""
+def _normal_param(three_d):
+    if three_d:
+        return Param('normal', 'choice', 'z', label='Lamination normal', choices=LAMINATION_NORMALS_3D,
+                     help='Axis normal to the sheets: that axis gets the series normal permeability, the other two '
+                          'the complex sheet permeability.',
+                     tip='Direction the sheets are stacked along.')
+    return Param('normal', 'choice', 'out_of_plane', label='Lamination normal', choices=LAMINATION_NORMALS_2D,
+                 choice_labels=(('x', 'x (r)'), ('y', 'y (z)'), ('out_of_plane', 'Out of plane (phi)')),
+                 help="Normal of the sheets: 'out_of_plane' = sheets parallel to the drawing (a planar transformer "
+                      "core: both in-plane components get the complex sheet permeability); 'x' / 'y' (axisymmetric r "
+                      "/ z) = sheets across the drawing (that component the series normal permeability).",
+                 tip='Direction the sheets are stacked along.')
+
+
+def laminated_core_feature(grids, three_d=False) -> FeatureType:
+    """'laminated_core' of magnetic_fields_ac (2D normals) or magnetic_fields_ac_3d (three_d: x / y / z)."""
     return FeatureType(
         'laminated_core', 'Laminated core', 'domain_condition', 'domain',
-        params=(Param('normal', 'choice', 'out_of_plane', label='Lamination normal', choices=LAMINATION_NORMALS_2D,
-                      choice_labels=(('x', 'x (r)'), ('y', 'y (z)'), ('out_of_plane', 'Out of plane (phi)')),
-                      help="Normal of the sheets: 'out_of_plane' = sheets parallel to the drawing (a planar "
-                           "transformer core: both in-plane components get the complex sheet permeability); 'x' / "
-                           "'y' (axisymmetric r / z) = sheets across the drawing (that component the series normal "
-                           'permeability).',
-                      tip='Direction the sheets are stacked along.'),
+        params=(_normal_param(three_d),
                 Param('stacking_factor', 'float', 0.95, label='Stacking factor', unit='1', min=0.0, max=1.0,
                       min_exclusive=True, help='Sheet share of the stack (insulation and gaps the rest).',
                       tip='Share of the stack that is steel.'),

@@ -6,7 +6,7 @@ transient_3d shares (the symmetry / antisymmetry feature types, the mirror and s
 cupy at module level."""
 import numpy as np
 
-from .definition_homogenization import impedance_matrix_feature
+from .definition_homogenization import impedance_matrix_feature, laminated_core_feature
 from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
@@ -764,6 +764,7 @@ _FEATURES = (
     external_circuit_feature(_DEVICE_FEATURES, _GRIDS),
     core_loss_feature(_GRIDS, False, 'W', 'time averages in W'),
     impedance_matrix_feature(_GRIDS, False),
+    laminated_core_feature(_GRIDS, three_d=True),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_AC_3D_FIELD_INFOS.values())

@@ -32,6 +32,7 @@ from ...core.constants import MU0
 HEXAGONAL_PACKING_FILL = math.pi / (2.0 * math.sqrt(3.0))   # densest packing of equal round strands (0.9069)
 WINDINGS = ('uniform', 'litz')                              # magnetic_fields_ac stranded coil models
 LAMINATION_NORMALS_2D = ('x', 'y', 'out_of_plane')          # axisymmetric: x = r, y = z, out of plane = phi
+LAMINATION_NORMALS_3D = ('x', 'y', 'z')
 _SMALL_ARGUMENT = 1e-3     # |argument| below it: the Bessel / tanh ratios by their series (cancellation)
 _LARGE_ARGUMENT = 20.0     # Re(z) above it: tanh(z) = 1 to double precision
 _UNIFORM_RTOL = 1e-6       # relative spread of the permeability / conductivity a homogenized region must not exceed
@@ -184,6 +185,33 @@ def litz_conductivity(sigma_cells, label) -> float:
     if not sigma > 0.0:
         raise ValueError(f'{label}: a litz winding needs the strand conductivity sigma_dc > 0 on its cross-section')
     return sigma
+
+
+def laminated_reluctivities_3d(nu, sigma, omega, laminations, label) -> tuple:
+    """((n, 3) complex nu, laminated bool (n,)) with the lamination regions of a tetrahedron solver replaced (a copy):
+    sheets of the elements' isotropic mu = 1 / (mu0 nu) and sigma (equal axes required), mu_normal on the normal axis,
+    mu_in on the other two. Later regions win shared elements."""
+    nu = np.array(nu, dtype=np.complex128)
+    laminated = np.zeros(nu.shape[0], dtype=bool)
+    for region in laminations:
+        mask = region.mask
+        if not mask.any():
+            continue
+        mu = 1.0 / (MU0 * nu[mask])
+        if np.any(np.abs(mu - mu[:, :1]) > _UNIFORM_RTOL * np.abs(mu[:, :1])):
+            raise ValueError(f"{label}: laminated_core '{region.name}' needs an isotropic sheet material (equal "
+                             'mu_dc per axis): the stack anisotropy comes from the feature')
+        conductivity = sigma[mask]
+        if np.any(np.abs(conductivity - conductivity[:, :1]) > _UNIFORM_RTOL * np.abs(conductivity[:, :1])):
+            raise ValueError(f"{label}: laminated_core '{region.name}' needs an isotropic sheet sigma_dc")
+        mu_in, mu_normal = lamination_permeabilities(omega, mu[:, 0], conductivity[:, 0], region.thickness,
+                                                     region.stacking)
+        axis = LAMINATION_NORMALS_3D.index(region.normal)
+        values = np.repeat((1.0 / (MU0 * mu_in))[:, None], 3, axis=1)
+        values[:, axis] = 1.0 / (MU0 * mu_normal)
+        nu[mask] = values
+        laminated |= mask
+    return nu, laminated
 
 
 def homogenized_reluctivities(nu_xx, nu_yy, sigma, omega, laminations, litz_coils, label) -> tuple:

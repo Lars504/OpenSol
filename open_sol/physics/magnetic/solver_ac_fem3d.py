@@ -35,6 +35,7 @@ from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
 from .coils_general3d import coil_per_ampere
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
+from .homogenization import LAMINATION_NORMALS_3D, LaminationRegion, laminated_reluctivities_3d
 from .materials import CONDUCTIVITY_3D_ARRAYS, MAGNETIC_AC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, SATURATION_ARRAY
 from .saturation import bh_curve
 from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, FACE_KINDS, ORDERS, PERMEABILITY_NAMES, POST_CHUNK,
@@ -201,6 +202,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._effective_state = None   # ln nu_eff (k,) of those elements (the loop state, warm start)
         self._nonlinear_stale = True
         self._bias = None            # small_signal: (bias solver, its revision, elements, (k, 6) pairs) once bound
+        self.laminations = []        # homogenization.LaminationRegion (laminated_core features)
+        self._laminated = np.zeros(mesh.n_elements, dtype=bool)   # of the last _reluctivities
 
     def finalize(self) -> None:
         """Build the host system early: a non-positive permeability, a bad terminal, a wrong face kind on a mirror
@@ -460,6 +463,21 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._source_dirty = True
         return coil
 
+    def add_lamination(self, name: str, mask, normal: str, stacking_factor: float,
+                       thickness: float) -> LaminationRegion:
+        """Laminated core on the masked window elements (homogenization.py): sheets of the elements' isotropic mu_dc
+        and sigma_dc, `thickness` [m] each, normal along 'x' / 'y' / 'z', stacking factor = sheet share: complex
+        in-plane / series normal permeability per axis, no eddy current of its own (no coil winding or conductor)."""
+        if normal not in LAMINATION_NORMALS_3D:
+            raise ValueError(f"laminated core '{name}': normal must be one of {LAMINATION_NORMALS_3D}, got {normal!r}")
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        if not elements.any():
+            raise ValueError(f"laminated core '{name}' selects no window element")
+        region = LaminationRegion(name, elements, normal, float(stacking_factor), float(thickness))
+        self.laminations.append(region)
+        self._host_dirty = True
+        return region
+
     def add_solid_conductor(self, name: str, mask, plus_face: str = 'x_lo', minus_face: str = 'x_hi',
                             drive: str = 'voltage', voltage: float = 1.0, current: float = 1.0,
                             phase: float = 0.0) -> ACSolidConductor3D:
@@ -702,6 +720,14 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                 raise ValueError(f'{self._label()}: mu_dc_loss must be finite and >= 0 in every window element')
         loss = np.where(window, loss, 0.0)
         nu = 1.0 / (MU0 * (mu - 1j * loss[:, None]))
+        if self.laminations:
+            nu, self._laminated = laminated_reluctivities_3d(nu, self._conductivities(), self.omega,
+                                                             self.laminations, self._label())
+            special = [self._effective.items] if self._effective is not None else []
+            special += [self._bias[2]] if self._bias is not None else []
+            if any(self._laminated[np.asarray(items)].any() for items in special):
+                raise NotImplementedError(f'{self._label()}: a laminated core takes the linear sheet permeability; '
+                                          'effective_curve / small_signal elements inside it are not supported')
         if self._effective is not None:
             items = self._effective.items
             nu[items] = (np.exp(self._effective_state) * loss_factor(mu[items, 0], loss[items]))[:, None]
@@ -804,7 +830,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         winding = np.zeros(self.window.size, dtype=bool)
         for coil in self.coils:
             winding |= coil.winding
-        sigma_eddy = np.where(winding[:, None], 0.0, sigma)
+        laminated = np.zeros(self.window.size, dtype=bool)
+        for region in self.laminations:
+            laminated |= region.mask
+        sigma_eddy = np.where((winding | laminated)[:, None], 0.0, sigma)
         fixed, fixed_values = self._constraints()
         free_mask = np.ones(self.dofs.n_dofs, dtype=bool)
         free_mask[fixed] = False
