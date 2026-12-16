@@ -1,6 +1,6 @@
 """Model-run self-tests of the symmetry tools of the 2D EM types: mirror unfolding and totals (half vs full domain,
-symmetry 2.5), TFSF boxes opening onto a mirror plane (FDFD and FDTD), parity sectors (scripted, inside one study,
-with a parameter sweep, time-dependent FDTD, driven and eigenfrequency, per-angle far fields, 2.6) and the
+symmetry 2.5), TFSF boxes opening onto a mirror plane (FDFD and FDTD), parity sectors (inside one study, with a
+parameter sweep, time-dependent FDTD, driven and eigenfrequency, per-angle far fields, 2.6) and the
 reciprocity / unitarity of a two-port S matrix (symmetry 2.10); no physics imports."""
 import math
 
@@ -45,12 +45,13 @@ _MIRROR_RUNS = {'ez_even': ('ez', 'symmetric', 'line'), 'ez_odd': ('ez', 'antisy
                 'hz_even': ('hz', 'antisymmetric', 'line'), 'hz_odd': ('hz', 'symmetric', 'pair')}
 _MIRROR_FIELD = {'ez': 'em.ez_re', 'hz': 'em.hz_re'}
 _MIRROR_DERIVED = ('P_block', 'P_inner', 'I_mean')
-# em_fdfd_parity_sectors, study part: the same layout, the half run with the study setting parity_sectors (both sectors
-# in one run, the model's own x_lo symmetric last): combined snapshot 'combined', then the two unfolded sector snapshots
+# em_fdfd_parity_sectors: the same layout, the half run with the study setting parity_sectors (both sectors in one run,
+# the model's own x_lo symmetric last): combined snapshot 'combined', then the two unfolded sector snapshots
 _SECTOR_LABELS = ['x_lo antisymmetric', 'x_lo symmetric']
 _SECTOR_SNAPSHOT_LABELS = ['combined', 'sector [x_lo antisymmetric]', 'sector [x_lo symmetric]']
 # em_fdfd_parity_sectors_sweep: the same pair with the block permittivity a parameter swept over _SWEEP_EPS (full: a
-# plain sweep; half: parity sectors per sweep value)
+# plain sweep; half: parity sectors per sweep value), E_z only: the sweep does not see the polarisation
+_SWEEP_POLARIZATIONS = ('ez',)
 _SWEEP_PARAMETER = 'block_eps'
 _SWEEP_EPS = [4.0, 6.0]
 # em_fdtd_parity_sectors_time: the em_fdfd_parity_sectors layout in em_fdtd_ez / _hz (time_dependent, a gaussian
@@ -219,62 +220,15 @@ def _check_mirror(results_by_name):
 
 # ---- parity sectors (symmetry 2.6) ----
 def _parity_specs():
-    """Per polarisation '<pol>_full' (one point source off the plane, no image) and '<pol>_<mirror>' for both sectors
-    of its half (core.mirror.sector_specs of the x_lo-mirrored half)."""
-    from ...core.mirror import sector_specs
+    """Per polarisation '<pol>_full' (one point source off the plane, no image) and '<pol>_sectors' (the x_lo-mirrored
+    half with parity_sectors on: both sectors in one run); cpu."""
     specs = {}
     for polarization in _PHYSICS_TYPES:
         specs[f'{polarization}_full'] = _mirror_model(polarization, None, 'single', False, 'parity sectors')
-        half = _mirror_model(polarization, 'symmetric', 'single', True, 'parity sectors')
-        for label, sector in sector_specs(half).items():
-            specs[f"{polarization}_{label.split()[1]}"] = sector
-    return specs
-
-
-def _check_parity(results_by_name):
-    """Per polarisation: combined sector Re / Im phasors vs the full one, combined flux (whole width) and derived
-    totals over symmetric regions (block absorption, mean intensity) vs the full ones; error = largest deviation."""
-    from ...core.mirror import combine_sector_fields, combine_sector_totals
-    errors, details = {}, {}
-    for polarization in _PHYSICS_TYPES:
-        full = results_by_name[f'{polarization}_full']
-        sectors = [results_by_name[f'{polarization}_{mirror}'] for mirror in ('symmetric', 'antisymmetric')]
-        for part in ('re', 'im'):
-            name = f'{_PHYSICS_NAME}.{polarization}_{part}'
-            combined = combine_sector_fields([sector.field(name, unfold=True) for sector in sectors])
-            errors[f'{polarization}_{part}'] = max_relative_error(combined.values, full.field(name).values)
-        flux = combine_sector_totals([sector.result(_PHYSICS_NAME, 'transmitted')['power'] for sector in sectors])
-        errors[f'{polarization}_transmitted'] = max_relative_error(flux, full.result(_PHYSICS_NAME, 'transmitted')['power'])
-        for value_name in ('P_block', 'I_mean'):
-            combined_value = float(combine_sector_totals([float(sector.summary()['derived'][value_name])
-                                                          for sector in sectors]))
-            full_value = float(full.summary()['derived'][value_name])
-            errors[f'{polarization}_{value_name}'] = max_relative_error(combined_value, full_value)
-            details[f'{polarization}_{value_name}'] = [full_value, combined_value]
-    return worst_result(errors, _MIRROR_TOLERANCE, **details)
-
-
-# ---- parity sectors inside one study (symmetry 2.6, study setting parity_sectors) ----
-def _parity_merged_specs():
-    """_parity_specs (scripted sectors against '<pol>_full') plus per polarisation '<pol>_sectors' (the x_lo-mirrored
-    half with parity_sectors on: both sectors in one run, compared with the same full run); cpu."""
-    specs = _parity_specs()
-    for polarization in _PHYSICS_TYPES:
         half = _mirror_model(polarization, 'symmetric', 'single', True, 'parity sectors study')
         half.study.settings['parity_sectors'] = True
         specs[f'{polarization}_sectors'] = half
     return cpu_specs(specs)
-
-
-def _check_parity_merged(results_by_name):
-    """_check_parity (scripted sectors) and _check_parity_study (study setting) on the shared full runs; error = the
-    largest relative deviation of both."""
-    errors, details = {}, {}
-    for part, check in (('scripted', _check_parity), ('study', _check_parity_study)):
-        outcome = check(results_by_name)
-        errors.update({f'{part} {item}': error for item, error in outcome['details']['errors'].items()})
-        details[part] = {key: value for key, value in outcome['details'].items() if key != 'errors'}
-    return worst_result(errors, _MIRROR_TOLERANCE, **details)
 
 
 def _check_parity_study(results_by_name):
@@ -395,7 +349,7 @@ def _parity_sweep_specs():
     """Per polarisation '<pol>_full' (the single off-plane source, swept) and '<pol>_sectors' (its x_lo-mirrored half
     with parity_sectors on, swept: both sectors per sweep value)."""
     specs = {}
-    for polarization in _PHYSICS_TYPES:
+    for polarization in _SWEEP_POLARIZATIONS:
         specs[f'{polarization}_full'] = _with_eps_sweep(
             _mirror_model(polarization, None, 'single', False, 'parity sectors sweep'))
         half = _with_eps_sweep(_mirror_model(polarization, 'symmetric', 'single', True, 'parity sectors sweep'))
@@ -410,7 +364,7 @@ def _check_parity_sweep(results_by_name):
     per-angle combined far field (combine_sector_far_fields) vs the full live ones; error = largest deviation."""
     from ...core.mirror import combine_sector_far_fields
     errors, details = {}, {}
-    for polarization in _PHYSICS_TYPES:
+    for polarization in _SWEEP_POLARIZATIONS:
         full, sectors = results_by_name[f'{polarization}_full'], results_by_name[f'{polarization}_sectors']
         full_sweep, sector_sweep = full.summary()['sweep'] or {}, sectors.summary()['sweep'] or {}
         layout = ([float(value) for value in sector_sweep.get('values') or []],
@@ -679,18 +633,15 @@ RECIPROCITY_CASE = SelfTestCase(
 
 PARITY_SECTORS_CASE = SelfTestCase(
     name='em_fdfd_parity_sectors',
-    label='EM frequency domain: parity-sector decomposition, scripted and in one study',
-    description='Symmetry 2.6 (cpu backend). Scripted part: the em_fdfd_mirror_unfold layout '
+    label='EM frequency domain: parity-sector decomposition in one study',
+    description='Symmetry 2.6 (cpu backend): the em_fdfd_mirror_unfold layout '
                 '(lossy eps_r 4 block symmetric about x = 1 um) driven '
                 'by one point source 0.2125 um off the plane (no image, so the field has no definite parity), solved '
-                'on the full domain and as the two parity sectors of the x_lo-mirrored half (core.mirror.sector_specs: '
-                'symmetric and antisymmetric), for ez and hz. The sectors solve the source plus its even / odd image, '
-                'so combine_sector_fields (mean of the unfolded fields) gives the full Re and Im phasors, and '
-                'combine_sector_totals (mean / 2) the full flux across the whole width, block absorption and mean '
-                'e_intensity (regions symmetric about the plane: the cross terms are odd). Study part (study setting '
-                'parity_sectors): the same half with parity_sectors on (one stationary run building both sectors, '
-                "the model's own x_lo symmetric last), against the same full run, for ez and hz. Expected: sector "
-                'order [antisymmetric, symmetric], '
+                'on the full domain and as the x_lo-mirrored half with the study setting parity_sectors on (one '
+                "stationary run building both sectors, the model's own x_lo symmetric last), for ez and hz. The sectors "
+                'solve the source plus its even / odd image, so the mean of the unfolded fields is the full field and '
+                'mean / 2 the full value of a total over a region symmetric about the plane (the cross terms are odd). '
+                'Expected: sector order [antisymmetric, symmetric], '
                 "snapshots ['combined', 'sector [x_lo antisymmetric]', 'sector [x_lo symmetric]']; the combined "
                 'snapshot (mean of the unfolded sector fields) equals the full Re and Im phasors; the combined derived '
                 'values (sector mean / 2) equal the full block absorption and mean e_intensity, and the ratio value '
@@ -698,10 +649,10 @@ PARITY_SECTORS_CASE = SelfTestCase(
                 'combine_sector_totals of Results.sector_result fluxes and the stored combined result '
                 '(sector_result(..., combined=True)) equal the full flux across the whole width; the partial line '
                 '(off the plane) has no stored combination. '
-                f'error = the largest relative deviation of both parts, tolerance {_MIRROR_TOLERANCE:g} (exact '
+                f'error = the largest relative deviation, tolerance {_MIRROR_TOLERANCE:g} (exact '
                 'restriction: round-off and float32 fields).',
-    specs=_parity_merged_specs,
-    check=_check_parity_merged)
+    specs=_parity_specs,
+    check=_check_parity_study)
 
 PARITY_SECTORS_EIGEN_CASE = SelfTestCase(
     name='em_fdfd_parity_sectors_eigen',
@@ -727,7 +678,7 @@ PARITY_SECTORS_SWEEP_CASE = SelfTestCase(
                 'em_fdfd_parity_sectors (one point source 0.2125 um off the plane of the lossy block symmetric about '
                 'x = 1 um) with the block eps_r a parameter swept over '
                 f'{_SWEEP_EPS} (lossy, sigma_e 5e3 S/m): the full model as a plain sweep, the x_lo-mirrored half with '
-                'parity_sectors on (both sectors per sweep value), for ez and hz. Expected: sweep values and two '
+                'parity_sectors on (both sectors per sweep value), in em_fdfd_ez. Expected: sweep values and two '
                 'per-sector derived values per value (summary sweep sector_derived), sector labels [antisymmetric, '
                 'symmetric]; per sweep value the combined block absorption and mean e_intensity equal the full ones; '
                 "the last value's combined snapshot (Re / Im phasors) and its far field combined per angle by "

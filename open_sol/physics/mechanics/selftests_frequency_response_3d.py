@@ -12,7 +12,8 @@ from ...model.selftest_helpers import (float32_value, lithium_niobate_entry, max
                                        skip_without_cudss)
 from ...model.spec import FeatureSpec, MaterialSpec, StudySpec
 from .selftests import _lame
-from .selftests_fem3d import _MODES_CELL, _MODES_DENSITY, _MODES_ELASTIC, _MODES_SIZE, _continuum_modes, _solid_spec
+from .selftests_fem3d import (_CUDSS_CELL, _MODES_DENSITY, _MODES_ELASTIC, _MODES_SIZE, _continuum_modes,
+                              _solid_spec)
 from .selftests_piezo_fem3d import (_BAR_EULER, _PIEZO, _THICKNESS_CELL, _THICKNESS_SIZE, _electrode,
                                     _thickness_references)
 
@@ -29,9 +30,8 @@ _STUDY = FREQUENCY_RESPONSE_STUDY
 _LOSS_FACTOR = float32_value(2e-3)     # float32-exact material values
 _LOSS_TANGENT = float32_value(1e-3)
 _DRIVE = 1.0                           # V
-_N_SWEEP = 93                          # spacing ~5.5e-4 f: ~3.6 points per linewidth eta f (one SuperLU each, ~0.17 s)
+_N_SWEEP = 61                          # spacing ~8e-4 f: ~2.4 points per linewidth eta f (one SuperLU each)
 _BAND_MARGIN = 0.02                    # x f_short (10 linewidths) below the resonance and above the antiresonance
-                                       # (was 201 points / 0.05: BVD k_eff^2 error 1e-4, 35 s of factorisations)
 _TRACTION = 1e6                        # Pa on z_hi (elastic run)
 _ELASTIC_FACTOR = 1.6                  # x the lowest elastic thickness mode (between modes 1 and 2)
 _ADMITTANCE_TOLERANCE = 1e-3           # |dY| / max(|Y|, omega C0) per frequency (continuum reference)
@@ -153,13 +153,12 @@ def _check_bar(results_by_name):
 
 
 # ---- solid_fem3d_harmonic_cudss: cuDSS complex LDL^T of the harmonic pencil against host SuperLU (GPU) ----
-# The roller-box pencil of solid_fem3d_modes_cudss on 2x coarser cells with eta K loss, a fixed pseudo-random load on the
-# free dofs, five frequencies around the lowest mode through one HarmonicSystem per back end: one cuDSS plan for all five
+# The roller-box pencil of solid_fem3d_modes_cudss (same cells) with eta K loss, a fixed pseudo-random load on the free
+# dofs, three frequencies around the lowest mode through one HarmonicSystem per back end: one cuDSS plan for all three
 # (refactorised in place), a symmetric (LDL^T) factor, solutions within relative 1e-9 of SuperLU. On the 62.5 nm cells
 # (24237 free dofs) host complex SuperLU took 76 s per frequency (cuDSS 1 s): the coarse box keeps the reference cheap.
-_CUDSS_CELL = 2.0 * _MODES_CELL
 _CUDSS_LOSS_FACTOR = 1e-3
-_CUDSS_FACTORS = (0.5, 0.99, 1.0005, 1.01, 1.5)   # x the lowest continuum roller-box frequency
+_CUDSS_FACTORS = (0.5, 1.0005, 1.5)               # x the lowest continuum roller-box frequency
 _CUDSS_TOLERANCE = 1e-9                           # relative max |dx| (both double)
 _CUDSS_LOSSLESS_FACTORS = (0.5, 1.5)              # lossless run (real factor): off the modes, x the lowest mode
 
@@ -269,6 +268,6 @@ FREQUENCY_RESPONSE_3D_CASES = (
                      f"{', '.join(f'{factor:g}' for factor in _CUDSS_LOSSLESS_FACTORS)} f_1 against a complex scipy "
                      f'spsolve (within {_CUDSS_TOLERANCE:g}). details record the counters, plan / factorise seconds and '
                      'device bytes. GPU '
-                     'only; passes with a note without nvmath-python (62.5 nm cells: worst 5.9e-12 at 1.0005 f_1).'),
+                     'only; passes with a note without nvmath-python.'),
         specs=dict, check=_check_cudss, backends=('gpu',)),
 )

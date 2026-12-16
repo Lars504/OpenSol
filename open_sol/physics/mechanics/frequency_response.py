@@ -474,6 +474,35 @@ class HarmonicSystem:
             values = np.asarray(to_host(device_values), dtype=np.complex128)
         return values
 
+    def solve_block(self, omega, loads) -> np.ndarray:
+        """Complex (n, m) full solutions x_s over every dof (the operator's numbering, before the column map) of the
+        extra right-hand sides loads (n, m) (held values 0, no extra_rhs) on the factor of the last factorisation,
+        which must be a direct solve at this omega [rad/s] (the 3D solid's boundary terms: waveguide port excitation
+        columns): factor.solve_host_block per column block of at most SOLVE_COLUMN_BLOCK columns and SOLVE_BLOCK_BYTES
+        of transients (host factors: L and U read once per block; cuDSS: one upload and download per block).
+        RuntimeError after plan_reduced or at another omega."""
+        if self._planned is not None:
+            raise RuntimeError('solve_block after plan_reduced: a reduced model keeps no factor at each frequency')
+        if self.factor is None or self._factored_omega != omega:
+            raise RuntimeError(f'solve_block at omega {omega!r} rad/s, but the factor is of omega '
+                               f'{self._factored_omega!r}: solve the first column directly at this omega first')
+        loads = np.asarray(loads)
+        n_dofs = int(self.operator.shape[0])
+        if loads.ndim != 2 or loads.shape[0] != n_dofs:
+            raise ValueError(f'solve_block: loads {loads.shape} must be ({n_dofs}, m): one column per right-hand side')
+        count = loads.shape[1]
+        solutions = np.zeros((n_dofs, count), dtype=np.complex128)
+        block = max(1, min(SOLVE_COLUMN_BLOCK, SOLVE_BLOCK_BYTES // (48 * n_dofs)))
+        for start in range(0, count, block):
+            rhs = np.asarray(loads[:, start:start + block], dtype=np.complex128)
+            if self.column_map is not None:
+                rhs = np.asarray(self.column_map.T @ rhs)
+            reduced = np.zeros((self._n_reduced(), rhs.shape[1]), dtype=np.complex128)
+            reduced[self.free_dofs] = self.factor.solve_host_block(np.ascontiguousarray(rhs[self.free_dofs]))
+            solutions[:, start:start + rhs.shape[1]] = (reduced if self.column_map is None
+                                                        else np.asarray(self.column_map @ reduced))
+        return solutions
+
     # ---- reduced sweeps (fem.reduced_harmonic) ----
     @property
     def reduced_model(self):

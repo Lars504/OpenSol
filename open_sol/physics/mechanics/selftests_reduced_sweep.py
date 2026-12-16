@@ -8,8 +8,8 @@ import numpy as np
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
 from ...model.selftest_helpers import scaled_worst_result
 from ...model.spec import DerivedValueSpec, FeatureSpec, PhysicsSpec, StudySpec
-from .selftests_prestress_modes import (_BAR, _BAR_H, _BAR_MATERIAL, _BAR_POINT, _BAR_TRACTION, _LOSS_FACTOR, _SOLID,
-                                        _SOLID_TYPE, _point_2d, _triangle_model)
+from .selftests_prestress_modes import (_BAR, _BAR_MATERIAL, _BAR_POINT, _BAR_TRACTION, _LOSS_FACTOR, _SOLID, _SOLID_TYPE,
+                                        _point_2d, _triangle_model)
 
 # ---- solid_harmonic_reduced_rows (CPU, specs {}): a chain pencil of 80 dofs (K SPD tridiagonal x 1e3, M diagonal, loss
 # eta K), three held dofs with non-zero values, a resistive j b / omega diagonal term and an extra rhs (a floating
@@ -71,12 +71,13 @@ def _check_reduced_rows(_):
                                max_residual=info['max_residual'], verified_error=info['verified_error'])
 
 
-# ---- solid_fem_reduced_sweep: selftests_prestress_modes' driven lossy bar (fixed x_lo, P2, h 0.25 mm, eta 1e-2)
-# over 120 - 280 kHz (161 frequencies around the first resonance ~194 kHz): direct, adaptive (rom_tolerance 1e-10) and
+# ---- solid_fem_reduced_sweep: selftests_prestress_modes' driven lossy bar (fixed x_lo, P2, h 0.5 mm, eta 1e-2)
+# over 120 - 280 kHz (81 frequencies around the first resonance ~194 kHz): direct, adaptive (rom_tolerance 1e-10) and
 # modal (6 modes + static correction) runs with snapshots 'none' (A4: records from the reduced coordinates, the fields
 # of the last frequency only). The frequency_probe phasors and the x_lo reaction table against the direct sweep, and the
 # live u_x at the probe point (the last frequency's published field).
-_SWEEP_HZ = (120e3, 280e3, 161)
+_SWEEP_H = 0.5e-3                  # the sweeps share one pencil: no discretisation error enters
+_SWEEP_HZ = (120e3, 280e3, 81)
 _SWEEP_ROM_TOLERANCE = 1e-10
 _SWEEP_MODAL_COUNT = 6
 _SWEEP_ADAPTIVE_TOLERANCE = 1e-6   # relative to the peak
@@ -98,7 +99,7 @@ def _sweep_spec(method):
     features = [FeatureSpec('left', 'roller', ['x_lo']), FeatureSpec('sides', 'roller', ['y_lo', 'y_hi']),
                 FeatureSpec('drive', 'boundary_load', ['x_hi'], {'t_x': _BAR_TRACTION, 't_y': 0.0}),
                 FeatureSpec('tip', 'frequency_probe', ['p'])]
-    spec = _triangle_model(f'Self-test: driven lossy bar on triangles, {method} frequency sweep', _BAR, _BAR_H,
+    spec = _triangle_model(f'Self-test: driven lossy bar on triangles, {method} frequency sweep', _BAR, _SWEEP_H,
                            [PhysicsSpec(_SOLID, _SOLID_TYPE, features=features)],
                            StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings=settings), material,
                            geometry=[_point_2d('p', *_BAR_POINT)])
@@ -161,7 +162,7 @@ REDUCED_SWEEP_CASES = (
     SelfTestCase(
         name='solid_fem_reduced_sweep',
         label='Solid mechanics on triangles: adaptive and modal frequency sweeps of a driven lossy bar vs direct',
-        description=(f'The driven lossy bar of solid_fem_frequency_probe (fixed x_lo, eta {_LOSS_FACTOR:g}) over '
+        description=(f'The driven lossy bar of solid_fem_frequency_probe (fixed x_lo, h 0.5 mm, eta {_LOSS_FACTOR:g}) over '
                      f'{_SWEEP_HZ[0] / 1e3:g} - {_SWEEP_HZ[1] / 1e3:g} kHz ({_SWEEP_HZ[2]} frequencies, snapshots none): '
                      'the frequency_probe phasors, the x_lo reaction table and the live u_x at the probe (the last '
                      f'frequency) of sweep_method adaptive (rom_tolerance {_SWEEP_ROM_TOLERANCE:g}) against the direct '

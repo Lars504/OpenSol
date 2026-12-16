@@ -21,6 +21,8 @@ _H3D_FACES_PER_SURFACE_CELL = 3.0                      # cut H faces per surface
 _H3D_BAND_BYTES_PER_SURFACE_CELL = 3 * 5 * 300
 _H3D_BAND_MASK_BYTES = 4
 _WALL_LINK_ROW_BYTES = 8 * FLOAT32_BYTES               # laminar_flow: eight link fractions per wall cell
+# fluid_flow_3d: 18 link fractions, the flat cell index and 3 momentum-exchange force partials per wall cell
+_WALL_LINK_ROW_3D_BYTES = 18 * FLOAT32_BYTES + _INT32_BYTES + 3 * FLOAT32_BYTES
 _HELD_WALL_BYTES = 2 * FLOAT64_BYTES                   # heat / potential: t_x, t_y per cell (system dtype <= float64)
 # apertures a_x, a_y, the volume-scaled cell area and the bool conducting pattern the walls were located on, per cell
 _INSULATED_WALL_BYTES = 3 * FLOAT64_BYTES + 1
@@ -31,7 +33,8 @@ _DUAL_CUT_BYTES = 3 * FLOAT64_BYTES                    # em_modes: link_x, link_
 _FDFD_CONFORMAL_BYTES = {'em_fdfd_ez': 1 + 2 * FLOAT64_BYTES, 'em_fdfd_hz': 2 + 3 * FLOAT64_BYTES}
 _CONFORMAL_TYPES = {'em_fdtd_ez': 'pec', 'em_fdtd_hz': 'pec', 'laminar_flow': 'walls', 'heat': 'held',
                     'electric_currents': 'held', 'electrostatics': 'held', 'em_modes': 'dual',
-                    'em_fdfd_ez': 'fdfd', 'em_fdfd_hz': 'fdfd', 'em_fdtd_3d': 'pec3d'}   # estimate kinds
+                    'em_fdfd_ez': 'fdfd', 'em_fdfd_hz': 'fdfd', 'em_fdtd_3d': 'pec3d',
+                    'fluid_flow_3d': 'walls3d'}   # estimate kinds
 _HELD_FEATURE_TYPES = frozenset({'temperature', 'fixed_temperature_domain', 'voltage', 'terminal'})
 _OUTLINE_FLUX_TYPES = frozenset({'heat_flux', 'current_density', 'surface_charge'})
 
@@ -139,7 +142,9 @@ def conformal_memory_estimate(spec, registry, shapes, mesh) -> MemoryEstimate:
     cell), laminar_flow's int32 wall row per cell plus 8 fractions per wall cell, the two held-edge face arrays of a
     heat / potential physics with held features plus its insulated-wall arrays and perimeter-flux / convection arrays
     (upper bounds), em_modes' host dual-cell cuts and the em_fdfd_* full-grid weights with pec_domain, em_fdtd_3d's
-    cut H faces (3 per bounding-box surface cell of its pec_domain objects) + its host stability check; empty when off."""
+    cut H faces (3 per bounding-box surface cell of its pec_domain objects) + its host stability check, fluid_flow_3d's
+    int32 wall row per cell plus a wall-link row per bounding-box surface cell of the materials' objects; empty when
+    off."""
     honouring, _ = conformal_boundaries_physics(spec, registry)
     if not honouring:
         return MemoryEstimate()
@@ -189,6 +194,14 @@ def conformal_memory_estimate(spec, registry, shapes, mesh) -> MemoryEstimate:
             host_items.append((f"conformal PEC stability check '{physics_spec.name}' (approximate)",
                                int(_H3D_BAND_BYTES_PER_SURFACE_CELL * min(surface, n_cells)
                                    + _H3D_BAND_MASK_BYTES * n_cells)))
+        elif kind == 'walls3d':
+            selections = [material.selection for material in spec.materials]
+            z_edges = np.asarray(mesh.z_edges, dtype=np.float64)
+            finest_3d = min(finest, float(np.diff(z_edges).min()))
+            surface = _surface_cells(spec, shapes, selections, finest_3d, (float(z_edges[0]), float(z_edges[-1])))
+            count = min(surface, float(n_cells))
+            items.append((f"wall links '{physics_spec.name}' (approximate)",
+                          _INT32_BYTES * n_cells + int(_WALL_LINK_ROW_3D_BYTES * count)))
         else:
             selections = [material.selection for material in spec.materials]
             count = min(_perimeter_cells(spec, shapes, selections, finest), float(n_cells))

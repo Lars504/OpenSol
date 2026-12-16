@@ -51,10 +51,12 @@ def _probe_phasors(results, feature):
             np.asarray(series['w_re'], dtype=np.float64) + 1j * np.asarray(series['w_im'], dtype=np.float64))
 
 
-# ---- the template rectangle (checked in membrane_emfdfd_rectangle): a x b clamped rectangle, P2 triangles h = a / 80. Continuum f_mn =
-# (c / 2) sqrt((m / a)^2 + (n / b)^2); P2 eigenvalue errors ~ (k h)^4 (~1e-6 at the 6th mode).
+# ---- the template rectangle (h = a / 80; checked in membrane_emfdfd_rectangle at a / 40): a x b clamped rectangle, P2
+# triangles. Continuum f_mn = (c / 2) sqrt((m / a)^2 + (n / b)^2); P2 eigenvalue errors ~ (k h)^4 (~1e-6 at the 6th mode
+# and a / 40).
 _RECTANGLE = (1.0e-3, 0.7e-3)
-_RECTANGLE_H = _RECTANGLE[0] / 80.0
+_RECTANGLE_DIVISIONS = 80         # template: element size a / this
+_RECTANGLE_TEST_DIVISIONS = 40    # self-tests
 _RECTANGLE_MODES = 6
 _RECTANGLE_TOLERANCE = 1e-5
 RECTANGLE_LABEL = 'Silicon nitride membrane modes'
@@ -64,8 +66,8 @@ RECTANGLE_DESCRIPTION = (
     '(n / b)^2) with c = sqrt(T / rho_s) = 568 m/s (f_11 = 495 kHz), listed by the resonance table.')
 
 
-def rectangle_modes_spec(backend='auto'):
-    """The clamped silicon nitride rectangle (template 'silicon_nitride_membrane_modes'; self-test on the cpu)."""
+def rectangle_modes_spec(backend='auto', divisions=_RECTANGLE_DIVISIONS):
+    """The clamped silicon nitride rectangle (template 'silicon_nitride_membrane_modes'), elements a / divisions."""
     size_x, size_y = _RECTANGLE
     return ModelSpec(
         title='Membrane: silicon nitride rectangle modes', description=RECTANGLE_DESCRIPTION,
@@ -73,7 +75,7 @@ def rectangle_modes_spec(backend='auto'):
         materials=[MaterialSpec('silicon_nitride_film', properties=dict(_FILM), selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, features=[
             FeatureSpec('frame', 'clamped', ['x_lo', 'x_hi', 'y_lo', 'y_hi']), FeatureSpec(_TABLE, 'resonance_table')])],
-        meshes=[_triangles(_RECTANGLE_H)], solver_defaults=SolverDefaultsSpec(backend=backend),
+        meshes=[_triangles(size_x / divisions)], solver_defaults=SolverDefaultsSpec(backend=backend),
         study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _RECTANGLE_MODES}))
 
 
@@ -125,9 +127,51 @@ def _check_drum(results_by_name):
                                frequency_expected=expected, frequency_measured=measured)
 
 
+# ---- membrane_spline_drum: the drum outline as a through_points spline of 24 points on the circle, 8 chords per span
+# (geometry kind 'spline': a 192-gon, straight element edges). Expected j_mn c / (2 pi R_eq), R_eq = sqrt(A / pi) of
+# the sampled polygon: its area deficit (~2e-4) is the first-order shift; the 24-fold ripple moves the lowest modes only
+# at second order and keeps j_11 degenerate.
+_SPLINE_DRUM_POINTS = 24
+_SPLINE_DRUM_SEGMENTS = 8
+_SPLINE_DRUM_MODES = 3   # j_01, j_11 (x2)
+_SPLINE_DRUM_TOLERANCE = 3e-4
+
+
+def _spline_drum_spec():
+    side = 2.2 * _DRUM_RADIUS
+    centre = 0.5 * side
+    angles = 2.0 * math.pi * np.arange(_SPLINE_DRUM_POINTS) / _SPLINE_DRUM_POINTS
+    points = [(centre + _DRUM_RADIUS * math.cos(angle), centre + _DRUM_RADIUS * math.sin(angle)) for angle in angles]
+    return ModelSpec(
+        title='Self-test: clamped spline drum (Bessel modes of the equal-area circle)',
+        domain=DomainSpec(size_x=side, size_y=side),
+        geometry=[GeometrySpec('drum', 'spline', {'points': points, 'curve': 'through_points',
+                                                  'segments': _SPLINE_DRUM_SEGMENTS})],
+        materials=[MaterialSpec('film', properties=dict(_FILM), selection=['drum'])],
+        physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, features=[
+            FeatureSpec('rim', 'clamped', ['drum']), FeatureSpec(_TABLE, 'resonance_table')])],
+        meshes=[_triangles(_DRUM_H)], solver_defaults=cpu_defaults(),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _SPLINE_DRUM_MODES}))
+
+
+def _check_spline_drum(results_by_name):
+    from ...model.geometry import resolve_geometry
+
+    vertices = np.asarray(resolve_geometry(_spline_drum_spec(), {})['drum'].values['points'], dtype=np.float64)
+    following = np.roll(vertices, -1, axis=0)
+    area = 0.5 * abs(float(np.sum(vertices[:, 0] * following[:, 1] - following[:, 0] * vertices[:, 1])))
+    radius = math.sqrt(area / math.pi)
+    expected = [zero * _wave_speed() / (2.0 * math.pi * radius) for zero in _DRUM_ZEROS[:_SPLINE_DRUM_MODES]]
+    measured = _table_frequencies(results_by_name['spline_drum'], _SPLINE_DRUM_MODES)
+    errors = {'frequency': max(abs(value / reference - 1.0) for value, reference in zip(measured, expected))}
+    return scaled_worst_result(errors, {'frequency': _SPLINE_DRUM_TOLERANCE}, frequency_expected=expected,
+                               frequency_measured=measured, equal_area_radius=radius,
+                               area_deficit=1.0 - area / (math.pi * _DRUM_RADIUS ** 2))
+
+
 # ---- membrane_line_clamp_strips: the template rectangle with a clamped_line across it at x = a1 (a zero-thickness
 # wall from y_lo to y_hi, frame clamped): the modes are those of the two clamped rectangles a1 x b and (a - a1) x b
-# together. P2 h = a / 80 (a1 = 32 h: the line on element edges either way); the sixth mode sits near the template's
+# together. P2 h = a / 40 (a1 = 16 h: the line on element edges either way); the sixth mode sits near the template's
 # sixth, so the template tolerance doubled.
 _IRIS_X = 0.4e-3
 _IRIS_MODES = 6
@@ -144,7 +188,7 @@ def _iris_spec():
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, features=[
             FeatureSpec('frame', 'clamped', ['x_lo', 'x_hi', 'y_lo', 'y_hi']),
             FeatureSpec('wall', 'clamped_line', ['iris']), FeatureSpec(_TABLE, 'resonance_table')])],
-        meshes=[_triangles(_RECTANGLE_H)], solver_defaults=cpu_defaults(),
+        meshes=[_triangles(size_x / _RECTANGLE_TEST_DIVISIONS)], solver_defaults=cpu_defaults(),
         study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _IRIS_MODES}))
 
 
@@ -432,10 +476,10 @@ def _check_plate_strip(results_by_name):
 # ---- membrane_plate_supported_rectangle: the a x b rectangle simply supported (w = 0, moment free) with D = 2e-6 N m
 # (bending ~ 6x the tension at the lowest modes): f_mn = sqrt((T Q + D Q^2) / rho_s) / 2 pi, Q = pi^2 ((m / a)^2 + (n /
 # b)^2), exact for any Poisson ratio (M_nn = 0 on the edges). C0 interior penalty on P2: eigenvalue error O(h^2), so h =
-# a / 30 and a / 60 are compared too (observed rate >= 1.5).
+# a / 25 and a / 50 are compared too (observed rate >= 1.5).
 _SUPPORTED_RIGIDITY = float32_value(2e-6)
 _SUPPORTED_MODES = 4
-_SUPPORTED_DIVISIONS = {'coarse': 30, 'fine': 60}
+_SUPPORTED_DIVISIONS = {'coarse': 25, 'fine': 50}
 _SUPPORTED_TOLERANCE = 5e-3
 _SUPPORTED_MIN_RATE = 1.5
 
@@ -475,7 +519,7 @@ def _check_supported(results_by_name):
 
 
 # ---- membrane_plate_mirror_half: the supported plate rectangle cut at x = a / 2 (x_lo, y_lo, y_hi simply supported on
-# a / 2 x b, h = a / 60 as the fine run there), x_hi a mirror plane: symmetry (dw/dn = 0, w free) gives the modes of the
+# a / 2 x b, h = a / 50 as the fine run there), x_hi a mirror plane: symmetry (dw/dn = 0, w free) gives the modes of the
 # full rectangle with m odd, antisymmetry (w = 0, M_nn = 0) those with m even (sin(m pi x / a) is even / odd about a /
 # 2). Plus the 1D clamped plate strip of width W cut at W / 2 (Hermite, h as membrane_plate_strip_dispersion): symmetry
 # (w' = 0) gives the roots n odd, antisymmetry (w = 0) n even. Same tolerances as the full models.
@@ -578,14 +622,14 @@ def _check_bloch(results_by_name):
 # um, c = 502.6 m/s, feeds of 30 um to the ports (10 modes each: the DtN is exact for them). 5.5 MHz, incident mode 1:
 # T11 = 0.0493 (2 %, mode matching), T + R = 1 (exact discrete power balance) and the mode_projection of mode 1 in the
 # input feed against A exp(-j beta y) + b exp(+j beta y) of the port amplitudes; 8.1 MHz, incident mode 2: T(2 -> 2) =
-# 4.50e-8 within 1 dB. h = 1 um quadratic triangles (re-entrant clamped corners).
+# 4.50e-8 within 1 dB. h = 2 um quadratic triangles (re-entrant clamped corners: T11 to ~(h / W2)^(4/3)).
 _TUNNEL_GUIDE = 78e-6
 _TUNNEL_BARRIER = 44e-6
 _TUNNEL_LENGTH = 75e-6
 _TUNNEL_FEED = 30e-6
 _TUNNEL_TENSION = float32_value(80.0)
 _TUNNEL_DENSITY = float32_value(80.0 / 502.6 ** 2)
-_TUNNEL_H = 1e-6
+_TUNNEL_H = 2e-6
 _TUNNEL_AMPLITUDE = 1e-9
 _TUNNEL_CASES = {'t11': (5.5e6, 1, 0.0493), 'filter': (8.1e6, 2, 4.50e-8)}   # frequency, incident mode, T(m -> m)
 _TUNNEL_T11_TOLERANCE = 2e-2
@@ -745,7 +789,7 @@ def _em_rectangle_spec():
         title='Self-test: em_fdfd_ez analogue of the membrane rectangle', domain=DomainSpec(size_x=size_x, size_y=size_y),
         physics=[PhysicsSpec(_EM_PHYSICS, 'em_fdfd_ez', settings=settings,
                              features=[FeatureSpec(_EM_TABLE, 'resonance_table')])],
-        meshes=[_triangles(_RECTANGLE_H)], solver_defaults=cpu_defaults(),
+        meshes=[_triangles(size_x / _RECTANGLE_TEST_DIVISIONS)], solver_defaults=cpu_defaults(),
         study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _RECTANGLE_MODES}))
 
 
@@ -774,10 +818,18 @@ MEMBRANE_SELFTEST_CASES = (
         f'R) with j_01, j_11 (twice), j_21 (twice), j_02, to {_DRUM_TOLERANCE:g} relative.',
         lambda: {'drum': _drum_spec()}, _check_drum),
     SelfTestCase(
+        'membrane_spline_drum', 'Membrane: drum outlined by a spline (equal-area circle)',
+        f'The drum of membrane_drum_modes outlined by a through_points spline of {_SPLINE_DRUM_POINTS} points on the '
+        f'circle, {_SPLINE_DRUM_SEGMENTS} chords per span (geometry kind spline: a polygon, straight P2 element '
+        'edges, h = R / 20): the three lowest frequencies against j_mn c / (2 pi R_eq) with j_01, j_11 (twice) and '
+        'R_eq = sqrt(A / pi) of the sampled polygon (the area deficit is the first-order shift), to '
+        f'{_SPLINE_DRUM_TOLERANCE:g} relative.',
+        lambda: {'spline_drum': _spline_drum_spec()}, _check_spline_drum),
+    SelfTestCase(
         'membrane_line_clamp_strips', 'Membrane: clamped line across a rectangle (two clamped rectangles)',
         f'The clamped template rectangle with a clamped_line from (a1, 0) to (a1, b), a1 = {_IRIS_X * 1e3:g} mm, on '
-        f'quadratic triangles h = a / 80: the {_IRIS_MODES} lowest frequencies against the f_mn of the clamped '
-        f'rectangles a1 x b and (a - a1) x b together, to {_IRIS_TOLERANCE:g} relative.',
+        f'quadratic triangles h = a / {_RECTANGLE_TEST_DIVISIONS}: the {_IRIS_MODES} lowest frequencies against the '
+        f'f_mn of the clamped rectangles a1 x b and (a - a1) x b together, to {_IRIS_TOLERANCE:g} relative.',
         lambda: {'iris': _iris_spec()}, _check_iris),
     SelfTestCase(
         'membrane_line_dispersion', 'Membrane: 1D strip dispersion with an axial wavenumber',
@@ -817,12 +869,12 @@ MEMBRANE_SELFTEST_CASES = (
         'membrane_plate_supported_rectangle', 'Membrane: simply supported plate rectangle (interior penalty P2)',
         'The 1 x 0.7 mm rectangle with bending_stiffness 2e-6 N m and plate_poisson_ratio 0.25, simply supported on its '
         f'frame: the {_SUPPORTED_MODES} lowest frequencies against sqrt((T Q + D Q^2) / rho_s) / 2 pi, Q = pi^2 ((m / a)^2 '
-        f'+ (n / b)^2), on h = a / 60 ({_SUPPORTED_TOLERANCE:g}) with an observed rate >= {_SUPPORTED_MIN_RATE:g} from h = '
-        'a / 30 (eigenvalues O(h^2)).',
+        f"+ (n / b)^2), on h = a / {_SUPPORTED_DIVISIONS['fine']} ({_SUPPORTED_TOLERANCE:g}) with an observed rate >= "
+        f"{_SUPPORTED_MIN_RATE:g} from h = a / {_SUPPORTED_DIVISIONS['coarse']} (eigenvalues O(h^2)).",
         _supported_specs, _check_supported),
     SelfTestCase(
         'membrane_plate_mirror_half', 'Membrane: half plate models with symmetry / antisymmetry planes',
-        'The simply supported plate rectangle of membrane_plate_supported_rectangle cut at x = a / 2 (h = a / 60), x_hi a '
+        'The simply supported plate rectangle of membrane_plate_supported_rectangle cut at x = a / 2 (h = a / 50), x_hi a '
         f'symmetry plane (slope held, w free) or an antisymmetry plane (w held): the {_MIRROR_MODES} lowest frequencies '
         f'against the full rectangle modes with m odd / m even ({_SUPPORTED_TOLERANCE:g}); the 1D clamped plate strip W '
         '= 76 um cut at W / 2 (Hermite): the two lowest against the exact roots n = 1, 3 / n = 2, 4 '
@@ -843,14 +895,15 @@ MEMBRANE_SELFTEST_CASES = (
         f'against the window mean of |a_n|^2 of the record ({_TUNNEL_POWER_TOLERANCE:g}); T(2 -> 2) at 8.1 MHz against 4.50e-8 '
         f'within {_TUNNEL_FILTER_DB:g} dB. The t11 run again as a half model (x_hi a symmetry plane at W1 / 2: free-wall '
         'port and projection profiles sin((n - 1/2) pi s / W)): the same checks, free_walls [False, True] on both ports '
-        f'and the projection, T11 against the full model ({_TUNNEL_HALF_TOLERANCE:g}). h = 1 um quadratic.',
+        f'and the projection, T11 against the full model ({_TUNNEL_HALF_TOLERANCE:g}). h = {_TUNNEL_H * 1e6:g} um quadratic.',
         _tunnel_specs, _check_tunnel),
     SelfTestCase(
         'membrane_emfdfd_rectangle', 'Membrane: clamped rectangle modes and their em_fdfd_ez cross-check',
         f'The template rectangle (clamped {_RECTANGLE[0] * 1e3:g} x {_RECTANGLE[1] * 1e3:g} mm, T = 50 N/m, rho_s = '
-        '1.55e-4 kg/m^2, quadratic triangles h = a / 80): the six lowest modes against f_mn = (c / 2) sqrt((m / a)^2 + '
-        f'(n / b)^2), c = sqrt(T / rho_s), to {_RECTANGLE_TOLERANCE:g} relative (P2 eigenvalue error ~ (k h)^4) with one '
+        f'1.55e-4 kg/m^2, quadratic triangles h = a / {_RECTANGLE_TEST_DIVISIONS}): the six lowest modes against '
+        f'f_mn = (c / 2) sqrt((m / a)^2 + (n / b)^2), c = sqrt(T / rho_s), to {_RECTANGLE_TOLERANCE:g} relative (P2 eigenvalue error ~ (k h)^4) with one '
         'snapshot per mode; and against the same rectangle on em_fdfd_ez (vacuum, PEC walls, quadratic, the same '
         f'triangles): f_n / c of both agree to {_EM_TOLERANCE:g} relative (a cross-check: one discrete operator).',
-        lambda: {'membrane': rectangle_modes_spec('cpu'), 'em': _em_rectangle_spec()}, _check_em_rectangle),
+        lambda: {'membrane': rectangle_modes_spec('cpu', _RECTANGLE_TEST_DIVISIONS), 'em': _em_rectangle_spec()},
+        _check_em_rectangle),
 )

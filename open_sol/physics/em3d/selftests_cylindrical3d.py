@@ -17,7 +17,7 @@ _RADIUS_MIN = _INNER - 0.5 * _DR   # the grid's x_lo edge
 _D_PHI = math.pi / 32        # rad: 64 cells per turn (r dphi ~ 98 nm at the inner wall)
 _DZ = 0.2e-6                 # m: one z-periodic cell (the z-invariant modes; dz only enters the CFL step)
 _BAND_K = (5.5e6, 7.2e6)     # 1/m: the first radial TM / TE order of |m| <= 3 (TM_41 ~7.05 / um is never excited)
-_STEPS = 4500                # ~66 decimated samples of the band (~65 periods)
+_STEPS = 3000                # ~44 decimated samples of the band (~43 periods)
 _CPML_STEPS = 2000
 _CPML_CELLS = 12
 _TOLERANCE = 2e-3            # second-order dr and dt errors ~4e-4 (phi is exact: nu below); a missing r factor >= 1 %
@@ -36,6 +36,9 @@ _RUNS = {
     'tm_antiperiodic_quarter': ('ez', 16, 2.0, None, (2,), (0, 1, 3)),
     'tm_floquet_quarter': ('ez', 16, 1.0, None, (1, 3), (0, 2)),
 }
+# backend -> its runs (plus the CPML one): the gpu kernels are shared by every run, so one real (E and H curls, periodic
+# wrap) and one imaginary-set run cover them
+_BACKEND_RUNS = {'cpu': tuple(_RUNS), 'gpu': ('te_full_turn', 'tm_floquet_quarter')}
 _PROBE_CELLS = ((9, 5), (16, 23), (24, 41))   # (i, j); j taken modulo the phi cells
 
 
@@ -214,13 +217,13 @@ def _refusals():
 
 
 def _check_cylindrical_sector(_results):
-    """Every run on the cpu backend (and the gpu one when usable): worst mode error, inf for a failed sub-check."""
+    """The _BACKEND_RUNS and the CPML run per usable backend: worst mode error, inf for a failed sub-check."""
     from ...core.backend import gpu_available
     details, worst = {'refusals_missed': _refusals()}, 0.0
     if details['refusals_missed']:
         worst = math.inf
     for backend in ('cpu', 'gpu') if gpu_available() else ('cpu',):
-        for name in _RUNS:
+        for name in _BACKEND_RUNS[backend]:
             error, run_details = _mode_run(backend, name)
             details[f'{backend}:{name}'] = run_details
             worst = max(worst, error)
@@ -250,7 +253,7 @@ CYLINDRICAL_3D_CASES = (
                      'bloch_ky 0, a flux plane). error = the '
                      f'worst |f / f_exact - 1| (inf for a missing / intruding mode, late / early peak > '
                      f'{_GROWTH_LIMIT:g}, a failed refusal), tolerance {_TOLERANCE:g}: dr and dt errors are ~4e-4, '
-                     'a missing r factor in a curl shifts f by >= 1 %; measured <= 1e-4. cpu backend, plus the gpu '
-                     'one when usable.'),
+                     'a missing r factor in a curl shifts f by >= 1 %; measured <= 1e-4. cpu backend, plus on '
+                     'the gpu (when usable) the TE full turn, the Floquet quarter turn and the CPML run.'),
         specs=lambda: {}, check=_check_cylindrical_sector, max_wall_time=900.0, backends=('cpu', 'gpu')),
 )

@@ -46,6 +46,8 @@ from open_sol.quantum import (DecayChannel, Drive, LevitatedAxis, MechanicalMode
                               squeezed_fisher_rate, squeezing_after_loss_db, static_pull, to_db, total_efficiency)
 from open_sol.quantum.feedback import DEFAULT_FILTER_FACTOR
 
+OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'quantum_lumped_modes_out')
+
 TWO_PI = 2.0 * math.pi
 
 
@@ -284,6 +286,14 @@ def plot(cooling, membrane, dpo, levitated, sensing):
     except ImportError:
         print("matplotlib not available, skipping plots")
         return
+    os.makedirs(OUT_DIR, exist_ok=True)
+
+    def save(filename):
+        path = os.path.join(OUT_DIR, filename)
+        plt.tight_layout()
+        plt.savefig(path, dpi=150)
+        plt.close()
+        print(f"Saved {path}")
 
     fig, axes = plt.subplots(1, 2, figsize=(13, 5))
     ax = axes[0]
@@ -307,10 +317,7 @@ def plot(cooling, membrane, dpo, levitated, sensing):
     ax.set_title('Noise budget, resonant phase readout')
     ax.legend()
     ax.grid(True, alpha=0.3)
-    plt.tight_layout()
-    plt.savefig('quantum_lumped_sideband_cooling.png', dpi=150)
-    plt.close()
-    print("Saved quantum_lumped_sideband_cooling.png")
+    save('quantum_lumped_sideband_cooling.png')
 
     fig, ax = plt.subplots(figsize=(7, 5))
     ax.plot(membrane['waists'] * 1e6, membrane['masses'][:, 0] * 1e12, 'bo', label='midpoint grid')
@@ -321,10 +328,7 @@ def plot(cooling, membrane, dpo, levitated, sensing):
     ax.set_title('Membrane (1, 1) mode: beam-spot effective mass')
     ax.legend()
     ax.grid(True, alpha=0.3)
-    plt.tight_layout()
-    plt.savefig('quantum_lumped_membrane.png', dpi=150)
-    plt.close()
-    print("Saved quantum_lumped_membrane.png")
+    save('quantum_lumped_membrane.png')
 
     fig, ax = plt.subplots(figsize=(7, 5))
     for sigma, (squeezed, antisqueezed) in dpo['curves'].items():
@@ -336,10 +340,7 @@ def plot(cooling, membrane, dpo, levitated, sensing):
     ax.set_title(f'DPO output, escape {DPO_ESCAPE}, detection {DPO_DETECTION} (solid: squeezed)')
     ax.legend()
     ax.grid(True, alpha=0.3)
-    plt.tight_layout()
-    plt.savefig('quantum_lumped_dpo.png', dpi=150)
-    plt.close()
-    print("Saved quantum_lumped_dpo.png")
+    save('quantum_lumped_dpo.png')
 
     fig, ax = plt.subplots(figsize=(7, 5))
     ax.loglog(levitated['dampings'], levitated['closed_loop'], 'bo-', label='closed loop (filtered feedback)')
@@ -352,10 +353,7 @@ def plot(cooling, membrane, dpo, levitated, sensing):
     ax.set_title('Feedback cooling of a levitated silica sphere')
     ax.legend()
     ax.grid(True, alpha=0.3, which='both')
-    plt.tight_layout()
-    plt.savefig('quantum_lumped_levitated_feedback.png', dpi=150)
-    plt.close()
-    print("Saved quantum_lumped_levitated_feedback.png")
+    save('quantum_lumped_levitated_feedback.png')
 
     fig, ax = plt.subplots(figsize=(7, 5))
     for overlap, rates in sensing['squeezed'].items():
@@ -367,10 +365,7 @@ def plot(cooling, membrane, dpo, levitated, sensing):
     ax.set_title(f'Beam position, {BEAM_POWER * 1e3:g} mW, detection efficiency {HOMODYNE_EFFICIENCY}')
     ax.legend()
     ax.grid(True, alpha=0.3, which='both')
-    plt.tight_layout()
-    plt.savefig('quantum_lumped_sensing.png', dpi=150)
-    plt.close()
-    print("Saved quantum_lumped_sensing.png")
+    save('quantum_lumped_sensing.png')
 
 
 def run_quantum_lumped_modes():

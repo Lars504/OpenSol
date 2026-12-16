@@ -62,6 +62,7 @@ _THETA_FLOOR = 1e-13            # |theta| below this share of max |theta|: B-nul
 ROUNDING_RESIDUE_RTOL = 1e-12   # assemble_cross_section: operator entries below this share of their row max dropped
 _START_VECTOR_SEED = 4          # ARPACK start vector when the caller gives none
 _GROUP_MIN_OVERLAP = 0.9        # mode_group_indices: a tracked mode below this overlap gives n_group NaN
+_GROUP_EXTRA_MODES = 2          # mode_group_indices: modes returned past the tracked ones (a rank swap over the step)
 GROUP_RELATIVE_STEP = 1e-3      # mode_group_indices: solves at omega (1 +- step)
 # Targeted group-index steps (mode_group_indices): shift-invert at the tracked modes themselves, sigma = (k0' n_eff)^2 at
 # omega' = omega (1 +- step), a few 1e-3 of |beta^2| from the moved mode and ~|beta^2 - beta_other^2| from every other
@@ -810,13 +811,15 @@ def _kept_pml_near_cut(candidates, shift, n_modes, k0):
 
 
 def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None, drop_pml_modes=True,
-                         factorization=None, tolerance_floor=0.0, warm_guard=False, n_required=None, targeted=False):
+                         factorization=None, tolerance_floor=0.0, warm_guard=False, n_required=None, n_extra=0,
+                         targeted=False):
     """CrossSectionSolve of a CrossSectionProblem (solve_cross_section_modes' ranking and PML rule) on `factorization`
     of problem.operator (solve_host, host_bytes, description: e.g. a line-block factor; None = the eigen solver's own:
     SuperLU, cuDSS, MUMPS / PARDISO); ARPACK at machine precision or tolerance_floor (E3: MODE_ARPACK_TOLERANCE_FLOOR),
     at least PML_ARPACK_TOLERANCE_FLOOR on a cross-section with CPML when PML modes are dropped or targeted; warm_guard:
     a random share joins the start vector (E5); n_required: non-PML candidates below which a narrow CPML solve widens
     (None: n_modes; the widening resumes the narrow Krylov decomposition where the device Krylov-Schur ran it);
+    n_extra: modes returned beyond n_modes when the search found them (it is sized by n_modes alone);
     targeted: the shift sits at known modes (mode_group_indices): exactly n_modes eigenpairs, PML modes kept, no
     widening."""
     if isinstance(n_modes, bool) or not isinstance(n_modes, (int, np.integer)) or n_modes < 1:
@@ -893,7 +896,9 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
     else:
         # narrow: the default shift above the spectrum (em_modes n + 4, EME keeping its PML modes n + 6; estimators:
         # wide); a CPML narrow solve may widen, so its route and basis rows are those of the wide basis (resumed)
+        # n_extra never sizes the search: a wider basis would not fit the pool block the main solve freed (both held)
         narrow = problem.default_shift_above_spectrum
+        required = int(n_modes if n_required is None else n_required)
         n_wanted = mode_eigen_count(n_modes, n_unknowns, narrow, keep_pml_modes=not drop_pml_modes)
         wide = mode_eigen_count(n_modes, n_unknowns)
         may_widen = n_wanted < wide and stretched
@@ -901,7 +906,6 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
                                          mode_default_basis(wide, pml_clusters)) if may_widen else 0)
         candidates, n_pml_dropped, applications, converged, n_converged, state = candidates_of(n_wanted,
                                                                                               wider_basis=wide_basis)
-        required = int(n_modes if n_required is None else n_required)
         if may_widen and (
                 len(candidates) < required if drop_pml_modes   # PML modes took the narrow slots
                 else _kept_pml_near_cut(candidates, shift, n_modes, system.k0)):   # S3: a PML mode beyond the cut
@@ -916,11 +920,12 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
     eigen_done = time.perf_counter()
     values = np.array([candidate[0] for candidate in candidates], dtype=np.complex128)
     ranked = _rank_order(values, system.k0)
-    order = ranked[:int(n_modes)]
-    if len(ranked) > int(n_modes):   # the cut splits a degenerate pair: the kept partner is an arbitrary combination
-        kept, cut = values[ranked[int(n_modes) - 1]], values[ranked[int(n_modes)]]
+    n_returned = int(n_modes) + int(n_extra)
+    order = ranked[:n_returned]
+    if len(ranked) > n_returned:   # the cut splits a degenerate pair: the kept partner is an arbitrary combination
+        kept, cut = values[ranked[n_returned - 1]], values[ranked[n_returned]]
         if abs(kept - cut) <= _SPLIT_DEGENERATE_GAP * max(abs(kept), abs(cut)):
-            warnings.append(f'mode {int(n_modes)} is degenerate with mode {int(n_modes) + 1} (n_eff '
+            warnings.append(f'mode {n_returned} is degenerate with mode {n_returned + 1} (n_eff '
                             f'{np.sqrt(complex(kept)) / system.k0:.6g}): n_modes cuts the pair, so the kept mode is '
                             f'an arbitrary mix of the two; raise n_modes by one')
     modes = [_build_mode(system, layout, candidates[index][2], candidates[index][3], candidates[index][1], omega)
@@ -1117,21 +1122,22 @@ def mode_step_betas(cell_widths, boundary_config, pml_dx, materials_at, omega, m
     targeted solve per group_shift_clusters cluster on prepare_at(omega) -> CrossSectionProblem (default:
     prepare_cross_section_modes of materials_at(omega) -> CrossSectionMaterials), reshifted to the cluster's first
     n_eff; modes it misses, or every mode otherwise, come from the full search solve_at(omega, n_modes, start_vector,
-    n_required) -> CrossSectionSolve (default solve_prepared_modes; ModePhysics: line-block batches) of n_modes (None:
-    len(modes) + 2) with the modes as v0, widened only below len(modes) non-PML candidates. The group index takes
+    n_required, n_extra) -> CrossSectionSolve (default solve_prepared_modes; ModePhysics: line-block batches) sized by
+    n_modes (the main solve's, so its basis rows fit the pool block that solve freed; None: len(modes)) with
+    _GROUP_EXTRA_MODES more returned, the modes as v0, widened only below len(modes) candidates. The group index takes
     the steps (+-GROUP_RELATIVE_STEP), em_modes' dispersion mode_dispersion.DISPERSION_STEP_MULTIPLES x its step."""
     modes = list(modes)
     if not modes:
         return [[] for _ in steps], {'solves': [], 'warnings': [], 'targeted': False}
-    n_solve = len(modes) + 2 if n_modes is None else int(n_modes)
+    n_solve = len(modes) if n_modes is None else max(len(modes), int(n_modes))
     if prepare_at is None:
         def prepare_at(shifted_omega):
             return prepare_cross_section_modes(cell_widths, boundary_config, pml_dx, materials_at(shifted_omega),
                                                shifted_omega, n_eff_guess=n_eff_guess, bend=bend)
     if solve_at is None:
-        def solve_at(shifted_omega, count, start_vector, n_required):
+        def solve_at(shifted_omega, count, start_vector, n_required, n_extra):
             return solve_prepared_modes(prepare_at(shifted_omega), count, start_vector=start_vector,
-                                        eigen_solver=eigen_solver, n_required=n_required)
+                                        eigen_solver=eigen_solver, n_required=n_required, n_extra=n_extra)
     clusters = group_shift_clusters(modes)
     targeted = bool(targeted) and group_targeted(len(clusters), main_applications)
 
@@ -1143,7 +1149,7 @@ def mode_step_betas(cell_widths, boundary_config, pml_dx, materials_at, omega, m
                                                 eigen_solver=eigen_solver, targeted=True)
 
     betas, solve_infos, warnings = tracked_betas(
-        modes, omega, steps, lambda shifted_omega: solve_at(shifted_omega, n_solve, modes, len(modes)),
+        modes, omega, steps, lambda shifted_omega: solve_at(shifted_omega, n_solve, modes, len(modes), _GROUP_EXTRA_MODES),
         targeted_search=targeted_search if targeted else None, lost_text=lost_text)
     return betas, {'solves': solve_infos, 'warnings': warnings, 'targeted': targeted}
 

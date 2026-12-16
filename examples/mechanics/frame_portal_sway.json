@@ -1,0 +1,76 @@
+{
+  "title": "Portal frame under a horizontal load (frame, slope-deflection, analytic)",
+  "description": "A 2D steel portal frame with fixed column bases and a rigid girder joint, pushed sideways at a top corner: sway, corner rotation, base moments and base shears against the slope-deflection solution, swept from a flexible to a stiff girder.\n\n### Model\n- 2D model 5 m x 4.5 m; the frame is drawn as three line objects: columns `col_left` and `col_right` (height h = 4 m, I_c) and the girder `girder` (span L = 4 m, I_b); members meeting at the corners are joined rigidly.\n- Two `member` features: `columns` (I_c = 2e-5 m^4) and `beam` (I_b, swept). Both use an area of 100 m^2 so the members barely stretch (the slope-deflection method ignores axial strain; the axial strains here change the sway by ~1e-7).\n- `base_left` and `base_right` fixed supports at the column feet A and D; `push` a horizontal nodal load H = 10 kN at the top-left corner B.\n- The probes `sway` (u_x) and `corner_rotation` (rotation_z) at B; the `forces` table lists N, V and M at every element end, and `shape` draws the deformed frame.\n- Stationary study, sweep of the girder second moment `I_girder` over 5e-6 - 3.2e-4 m^4.\n\n### Analytic\n- With i_c = E I_c / h and i_b = E I_b / L: sway Delta = H h^2 (2 i_c + 3 i_b) / (12 i_c (i_c + 6 i_b)), chord rotation psi = Delta / h.\n- Corner rotation theta = 3 i_c psi / (2 i_c + 3 i_b), clockwise (rotation_z = -theta).\n- Base moments 2 i_c (3 psi - theta) (counterclockwise on the frame), base shears -H / 2 each.\n- Limits: a rigid girder gives Delta = H h^3 / (24 E I_c) (two fixed-fixed columns); a girder of no stiffness gives two cantilevers, H h^3 / (6 E I_c).\n- Nodal loads are exact on the frame elements: the agreement is limited by the axial strains and the single-precision probe values.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `sway` | horizontal displacement of the corner B | ~1e-7 |\n| `theta_B` | rotation of the corner B | ~1e-7 |\n| `M_base` | moment of the left base support (column M_z) | ~1e-7 |\n| `V_base` | horizontal force of the left base support (column F_x) | ~1e-7 |\n\n### Sweep tab\n`sway` vs `I_girder` with the dashed slope-deflection curve `sway_vs_girder`: the sway falls from near the cantilever value towards H h^3 / (24 E I_c) as the girder stiffens.",
+  "version": 1,
+  "parameters": [
+    {"name": "E_frame", "expression": 2e11, "description": "Young's modulus [Pa]"},
+    {"name": "h_col", "expression": 4.0, "description": "column height [m]"},
+    {"name": "L_girder", "expression": 4.0, "description": "girder span [m]"},
+    {"name": "I_col", "expression": 2e-5, "description": "column second moment of area [m^4]"},
+    {"name": "I_girder", "expression": 3e-5, "description": "girder second moment of area [m^4]; swept"},
+    {"name": "A_rigid", "expression": 100.0, "description": "member area [m^2], large: axially rigid members"},
+    {"name": "H_load", "expression": 1e4, "description": "horizontal corner load [N]"},
+    {"name": "i_col", "expression": "E_frame*I_col/h_col", "description": "column stiffness E I / h [N m]"},
+    {"name": "i_girder", "expression": "E_frame*I_girder/L_girder", "description": "girder stiffness E I / L [N m]"},
+    {"name": "sway_ref", "expression": "H_load*h_col**2*(2*i_col + 3*i_girder)/(12*i_col*(i_col + 6*i_girder))", "description": "slope-deflection sway [m]"},
+    {"name": "psi_ref", "expression": "sway_ref/h_col", "description": "column chord rotation [rad]"},
+    {"name": "theta_ref", "expression": "3*i_col*psi_ref/(2*i_col + 3*i_girder)", "description": "clockwise corner rotation [rad]"},
+    {"name": "M_base_ref", "expression": "2*i_col*(3*psi_ref - theta_ref)", "description": "base moment [N m]"}
+  ],
+  "domain": {"size_x": 5.0, "size_y": 4.5},
+  "geometry": [
+    {"name": "col_left", "kind": "line", "params": {"x0": 0.5, "y0": 0.25, "x1": 0.5, "y1": "0.25 + h_col"}},
+    {"name": "girder", "kind": "line", "params": {"x0": 0.5, "y0": "0.25 + h_col", "x1": "0.5 + L_girder", "y1": "0.25 + h_col"}},
+    {"name": "col_right", "kind": "line", "params": {"x0": "0.5 + L_girder", "y0": "0.25 + h_col", "x1": "0.5 + L_girder", "y1": 0.25}},
+    {"name": "A", "kind": "point", "params": {"x": 0.5, "y": 0.25}},
+    {"name": "B", "kind": "point", "params": {"x": 0.5, "y": "0.25 + h_col"}},
+    {"name": "D", "kind": "point", "params": {"x": "0.5 + L_girder", "y": 0.25}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null,
+     "properties": {"youngs_modulus": "E_frame", "poisson_ratio": 0.3, "rho": 7850},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "frame",
+      "type": "frame",
+      "settings": {"theory": "euler_bernoulli"},
+      "features": [
+        {"name": "columns", "type": "member", "selection": ["col_left", "col_right"],
+         "params": {"area": "A_rigid", "second_moment_z": "I_col", "n_elements": 4}, "enabled": true},
+        {"name": "beam", "type": "member", "selection": ["girder"],
+         "params": {"area": "A_rigid", "second_moment_z": "I_girder", "n_elements": 4}, "enabled": true},
+        {"name": "base_left", "type": "fixed", "selection": ["A"], "params": {}, "enabled": true},
+        {"name": "base_right", "type": "fixed", "selection": ["D"], "params": {}, "enabled": true},
+        {"name": "push", "type": "nodal_load", "selection": ["B"], "params": {"F_x": "H_load"}, "enabled": true},
+        {"name": "sway", "type": "frame_probe", "selection": ["B"], "params": {"component": "u_x"}, "enabled": true},
+        {"name": "corner_rotation", "type": "frame_probe", "selection": ["B"], "params": {"component": "rotation_z"},
+         "enabled": true},
+        {"name": "forces", "type": "member_forces", "selection": [], "params": {}, "enabled": true},
+        {"name": "shape", "type": "frame_shape", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": 0.25, "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["frame.u_abs", "frame.bending_moment_z", "frame.axial_force"],
+            "sweep": {"parameter": "I_girder", "values": [5e-6, 2e-5, 8e-5, 3.2e-4]}},
+  "derived_values": [
+    {"name": "sway", "expression": "values", "operation": "last", "source": "frame.sway",
+     "reference": "sway_ref", "tolerance": 1e-5},
+    {"name": "theta_B", "expression": "values", "operation": "last", "source": "frame.corner_rotation",
+     "reference": "-theta_ref", "tolerance": 1e-5},
+    {"name": "M_base", "expression": "M_z", "operation": "last", "source": "frame.base_left",
+     "reference": "M_base_ref", "tolerance": 1e-5},
+    {"name": "V_base", "expression": "F_x", "operation": "last", "source": "frame.base_left",
+     "reference": "-H_load/2", "tolerance": 1e-5}
+  ],
+  "analytic_curves": [
+    {"name": "sway_vs_girder", "target": "sweep", "expression": "sway_ref", "tolerance": 1e-5, "series": "sway"}
+  ]
+}

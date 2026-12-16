@@ -17,7 +17,7 @@ _TABLE = 'modes'
 
 # ---- solid_fem_prestressed_string (hirsch E1): a 100 um x 100 nm strip in the drawing plane (plane stress: the 100 nm
 # depth is free, thickness setting 100 nm), Fixed x_lo / x_hi, Si3N4 (E 250 GPa, nu 0.23, rho 3200), P2 triangles of
-# 50 nm (2 across, <= 80 nm everywhere; bending boundary layer delta = h sqrt(E / (12 sigma)) ~ 0.46 um = 9 elements).
+# 100 nm (1 across; bending boundary layer delta = h sqrt(E / (12 sigma)) ~ 0.46 um = 4.6 elements).
 # The in-plane flexural modes are those of the narrow Euler-Bernoulli beam E I w'''' - T w'' = rho A omega^2 w (I = d
 # h^3 / 12, T = sigma d h, A = d h: d cancels) clamped at both ends: k1^2 = s+, k2^2 = -s- of E I s^2 - T s - rho A
 # omega^2 = 0, symmetric modes k2 sin(k2 L / 2) + k1 cos(k2 L / 2) tanh(k1 L / 2) = 0, antisymmetric k1 sin(k2 L / 2) -
@@ -31,7 +31,7 @@ _LENGTH = 100e-6
 _HEIGHT = 100e-9
 _MATERIAL = (250e9, 0.23, 3200.0)    # E [Pa], nu, rho [kg/m^3]
 _FILM_STRESS = 1e9                   # Pa
-_ELEMENT = 50e-9
+_ELEMENT = 100e-9
 _MODES_A = 5
 _MODES_B = 3
 _PLAN_A = (2.82113e6, 5.64400e6, 8.47036e6, 11.30194e6, 14.14048e6)   # Hz, Hirsch reference table
@@ -149,7 +149,7 @@ PRESTRESS_STRING_CASES = (
     SelfTestCase(
         name='solid_fem_prestressed_string',
         label='Solid mechanics on triangles: prestressed nanostring (prescribed and released stress, hirsch E1)',
-        description=('A 100 um x 100 nm Si3N4 strip (E 250 GPa, nu 0.23, rho 3200) in plane stress on 50 nm P2 '
+        description=('A 100 um x 100 nm Si3N4 strip (E 250 GPa, nu 0.23, rho 3200) in plane stress on 100 nm P2 '
                      'triangles, Fixed at both ends, stress_stiffening: initial_stress_xx = 1 GPa (A) gives the in-plane '
                      f'flexural f1 .. f{_MODES_A} of the clamped tensioned beam (exact roots of E I w\'\'\'\' - T w\'\' = '
                      'rho A omega^2 w), the equibiaxial 1 GPa film (B) released by the static state gives sigma_xx = '

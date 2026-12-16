@@ -169,8 +169,8 @@ def _physics_issues(vctx, settings_values, path, fem, dimensions, materials, res
         periodic = sorted(key for key in ('periodic_x', 'periodic_y', 'periodic_z') if settings_values.get(key))
         if pml or periodic:
             issues.append(Issue('error', path, f"formulation mixed is not available with {', '.join(pml + periodic)} "
-                                               '(an elastic PML of a 3D solid runs in the eigenfrequency study only; '
-                                               'the harmonic output rows assume no periodic map)'))
+                                               '(the 3D mixed u-p blocks of fem.mixed_elasticity3d have no '
+                                               'stretched form; the harmonic output rows assume no periodic map)'))
     return issues
 
 

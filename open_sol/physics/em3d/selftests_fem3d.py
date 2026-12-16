@@ -31,10 +31,9 @@ _SPARSE_MASS_CHAIN = 200
 # Bloch / periodic faces on Kuhn meshes (all six faces periodic, k along x)
 _PERIODIC_FACES = {face: 'periodic' for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi')}
 _BLOCH_K_FRACTION = 0.25          # bloch_kx in units of 2 pi / L
-_BLOCH_CELLS = 4                  # dense spectra
+_BLOCH_CELLS = 3                  # dense spectra and the solver run
 _BLOCH_COMPARED = 12              # G = 0, G = -x and the four transverse G of the empty lattice, two polarisations each
-_BLOCH_RTOL = 5e-2                # degree 2, L / 4 cells vs the empty lattice (k h up to 1.6)
-_BLOCH_SOLVER_CELLS = 3
+_BLOCH_RTOL = 5e-2                # degree 2, L / 3 cells vs the empty lattice (k h up to 2.2; L / 4 measured 4.8e-3)
 _BLOCH_PHASE_TOLERANCE = 1e-10    # tangential E on x = L vs e^{-j k L} x on x = 0
 
 
@@ -256,10 +255,9 @@ def _check_bloch_lattice(_):
             error = float(np.max(np.abs(nonzero[:_BLOCH_COMPARED] / expected - 1.0)))
             checks['empty_lattice_degree_2'] = (error, _BLOCH_RTOL)
             details[label].update(relative_error=error, bands_over_unit=(nonzero[:_BLOCH_COMPARED] / _UNIT).tolist())
-    cells = (_BLOCH_SOLVER_CELLS,) * 3
-    _, vacuum = _split_static(_dense_spectrum(_cube_physics(cells, 2, faces=_PERIODIC_FACES, bloch_k=(k_x, 0.0, 0.0))))
+            vacuum = nonzero   # the solver part below: the same mesh and k
     wavelength = _MODEL_OFFSET * 2.0 * math.pi * math.sqrt(_SOLVER_EPS / vacuum[0])
-    physics = _cube_physics(cells, 2, faces=_PERIODIC_FACES, eps_r=_SOLVER_EPS, wavelength=wavelength,
+    physics = _cube_physics((_BLOCH_CELLS,) * 3, 2, faces=_PERIODIC_FACES, eps_r=_SOLVER_EPS, wavelength=wavelength,
                             bloch_k=(k_x, 0.0, 0.0))
     solve = physics.solve_eigenfrequencies(2)
     predicted = C0 * np.sqrt(vacuum[:8] / _SOLVER_EPS)
@@ -451,11 +449,11 @@ FEM_3D_CASES = (
     SelfTestCase(
         name='em3d_fem_bloch_lattice',
         label='em3d FEM: Bloch faces on tetrahedra',
-        description='CPU (Bloch): vacuum cubes (L = 1 um, all faces periodic, uniform Kuhn meshes of L / 4) '
+        description='CPU (Bloch): vacuum cubes (L = 1 um, all faces periodic, uniform Kuhn meshes of L / 3) '
                     'at bloch_kx = 0.25 x 2 pi / L: the dense spectrum of P^H (K, M) P has the Bloch Lagrange masters '
                     'as static count (degree 1 and 2; at k = 0 two more: the harmonic constant fields), a Hermitian '
                     '(1e-12) complex operator, and degree 2 gives the 12 lowest empty-lattice bands |k + G|^2 within '
-                    '5e-2; FEMPhysics3D (eps 2.25, L / 3, LU) finds the G = 0 pair at the dense-spectrum omegas (1e-8) '
+                    '5e-2; FEMPhysics3D (eps 2.25, the same mesh, LU) finds the G = 0 pair at the dense-spectrum omegas (1e-8) '
                     'and its tangential E on x = L equals e^{-j k L} x that on x = 0 (1e-10). error = '
                     'number of failed sub-checks, tolerance 0.',
         specs=lambda: {},

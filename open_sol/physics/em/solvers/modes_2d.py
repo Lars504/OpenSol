@@ -551,8 +551,8 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         modes = list(solve.modes)
         dispersions = [None] * len(modes)
         warnings = [warning for warning in solve.info['warnings'] if warning not in self.finalize_warnings]
-        tracking = dict(n_eff_guess=self.n_eff_guess, bend=self._bend, eigen_solver=self.eigen_solver,
-                        solve_at=self._solve_at,
+        tracking = dict(n_eff_guess=self.n_eff_guess, bend=self._bend, n_modes=self.n_modes,
+                        eigen_solver=self.eigen_solver, solve_at=self._solve_at,
                         prepare_at=lambda shifted_omega: self._prepared(shifted_omega, self.n_eff_guess, self._bend,
                                                                         check_size=not self._on_device),
                         targeted=self._line_block is None, main_applications=solve.info['operator_applications'])
@@ -571,13 +571,14 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
             self._release_batch()   # every operator of the batch solved
         return modes, solve.info, warnings, dispersions
 
-    def _solve_at(self, omega, n_modes, start_vector=None, n_required=None, tolerance_floor=0.0, warm_guard=False):
+    def _solve_at(self, omega, n_modes, start_vector=None, n_required=None, n_extra=0, tolerance_floor=0.0,
+                  warm_guard=False):
         """CrossSectionSolve at omega of the current materials: the eigen solver's factor (host SuperLU, cuDSS, MUMPS /
         PARDISO), or the line-block batch entry of omega (a rejected solve: SuperLU on the same problem, run-log
-        warning); n_required / tolerance_floor / warm_guard as solve_prepared_modes (defaults: mode_group_indices'
-        full searches)."""
+        warning); n_required / n_extra / tolerance_floor / warm_guard as solve_prepared_modes (mode_group_indices'
+        full searches pass the first two)."""
         options = {'start_vector': start_vector, 'eigen_solver': self.eigen_solver, 'tolerance_floor': tolerance_floor,
-                   'warm_guard': warm_guard, 'n_required': n_required}
+                   'warm_guard': warm_guard, 'n_required': n_required, 'n_extra': n_extra}
         if self._line_block is None:
             problem = self._prepared(omega, self.n_eff_guess, self._bend, check_size=not self._on_device)
             return solve_prepared_modes(problem, n_modes, **options)

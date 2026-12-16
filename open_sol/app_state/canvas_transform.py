@@ -15,9 +15,9 @@ import re
 from dataclasses import dataclass
 
 from ..model.expressions import error_message, evaluate_scalar
-from ..model.geometry import (CAD_KIND, GEOMETRY_KINDS, PRISM_KINDS, SHEET_KIND, Z_PARAM_NAMES, bounding_box,
-                              composite_inputs, consumed_objects, domain_extent, plane_axes, resolve_geometry,
-                              z_param_set)
+from ..model.geometry import (CAD_KIND, GEOMETRY_KINDS, POLYGON_KINDS, PRISM_KINDS, SHEET_KIND, Z_PARAM_NAMES,
+                              bounding_box, composite_inputs, consumed_objects, domain_extent, plane_axes,
+                              resolve_geometry, z_param_set)
 from ..model.schema import fill_defaults, resolve_values
 from ..model.spec import GeometrySpec
 from .canvas_edit import delete_target, to_si
@@ -336,7 +336,7 @@ def _shifted_params(obj, dx, dy, writer) -> dict:
         plane_u, plane_v = plane_axes(axis)
         shape = kind
     du, dv = model_delta[plane_u], model_delta[plane_v]
-    if shape == 'polygon':
+    if shape in POLYGON_KINDS:   # a spline: its points move, the curve with them
         params['points'] = [[writer.shifted(px, du, name, f'point {index + 1} x'),
                              writer.shifted(py, dv, name, f'point {index + 1} y')]
                             for index, (px, py) in enumerate(values['points'])]
@@ -377,7 +377,7 @@ def _mapped_params(obj, affine, writer) -> dict:
     elif kind == 'line':
         point('x0', 'y0')
         point('x1', 'y1')
-    elif shape == 'polygon':
+    elif shape in POLYGON_KINDS:   # a spline maps its points (centripetal Catmull-Rom: exact for similarities)
         params['points'] = [list(writer.point(px, py, affine, name, f'point {index + 1} x', f'point {index + 1} y'))
                             for index, (px, py) in enumerate(values['points'])]
     elif kind in _CORNER_KINDS or shape == 'rectangle':

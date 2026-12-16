@@ -10,7 +10,7 @@ from ...core.fv_diffusion import BCSide
 from ...fem.diffusion3d import FEMDiffusionPhysicsBase3D, coefficient_tensor_3d
 from ...fem.mesh3d import sliver_warnings
 from ...fem.renderer3d import LagrangeSampleRenderer
-from .renderer import HeatRenderer
+from .renderer import FEM_FIELD_INFOS
 from .solver import ANCHOR_TEXT, REMEDY_TEXT
 from .solver_fem import FEMHeatMixin
 
@@ -37,7 +37,7 @@ class FEMHeatPhysics3D(FEMHeatMixin, FEMDiffusionPhysicsBase3D):
         self.finalize_warnings = sliver_warnings(self.domain.mesh)
 
     def renderer(self):
-        return LagrangeSampleRenderer(self, 'heat', HeatRenderer.field_infos, self._time_label)
+        return LagrangeSampleRenderer(self, 'heat', FEM_FIELD_INFOS, self._time_label)
 
     lagrange_field = FEMHeatMixin._field
 

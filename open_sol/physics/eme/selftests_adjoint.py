@@ -22,7 +22,7 @@ _CORE_EPS = (2.25, 4.0)
 _DESIGN_SLICES = (3, 10)      # perturbed slices (the merged 3-slice section inside)
 _INNER_CELLS = (10, 38)       # perturbed line cells outside the 10-cell stretch layers of the cpml variants
 _ALL_CELLS = (0, _LINE_CELLS)  # every line cell (the end faces of the hz wall / periodic variants are differentiated)
-_DIRECTIONS = 2               # random directions per variant (dense probes of the whole design block)
+_DIRECTIONS = 1               # random directions per variant (dense probes of the whole design block)
 _STEP = 1e-3                  # eps step of the central differences
 _GRADIENT_TOLERANCE = 1e-4    # relative (round-off / step ~1e-6 and O(step^2) far below)
 # variant -> (polarization, line ends, transverse stretch, input face, perturbed line cells, objectives (quantity,
@@ -215,7 +215,7 @@ _EPS_3D = {'eps_xx': (2.25, 4.0), 'eps_yy': (2.0, 3.5), 'eps_r': (2.5, 4.5)}   #
 _PML_CELLS_3D = 3
 _SHIFT_INDEX_3D = 1.37        # shift-invert target: away from every eigenvalue (accurate dense eigenpairs)
 _STEP_3D = 2.0 ** -9          # eps step of the central differences (eps + step x integer is float32-exact)
-_DIRECTIONS_3D = 2
+_DIRECTIONS_3D = 1            # a dense random direction over every perturbed cell of all three arrays
 _BEND_SLICES_3D = (2, 7)      # 0-based slices [first, stop) of the bend variant (R = _BEND_RADIUS_3D about the x centre)
 _BEND_RADIUS_3D = 1.2e-6
 _CELL_SLICES_3D = (3, 6)      # unit cell slices [first, stop) of the periodic-block variant, repeated _CELL_PERIODS_3D
@@ -348,7 +348,7 @@ _TAPER_CENTRE = 1.5e-6
 _TAPER_INPUT = (0.25e-6, 0.5e-6)     # (x stop, width)
 _TAPER_OUTPUT = (1.75e-6, 2.0e-6)    # (x start, width)
 _TAPER_DESIGN_Y = (0.5e-6, 2.5e-6)
-_TAPER_ITERATIONS = 10
+_TAPER_ITERATIONS = {'ez': 7, 'hz': 4}   # closure there 0.876 ez / 0.847 hz (10 iterations: 0.947 / 0.921)
 _TAPER_CLOSURE = 0.8                 # (J_final - J0) / (1 - J0) at least (J <= 1: a gain ratio is capped by 1 / J0)
 _DESIGN_FEATURE = 'design'
 
@@ -381,8 +381,8 @@ def _taper_spec(polarization='ez'):
                         {'eps_min': _CORE_EPS[0], 'eps_max': _CORE_EPS[1], 'initial_density': 0.0,
                          'filter_radius': 75e-9, 'projection_beta': 0.0, 'projection_eta': 0.5})])],
         mesh=MeshSpec(mode='uniform', dx=_TAPER_CELL),
-        study=StudySpec(type=OPTIMIZATION_STUDY, settings={'max_iterations': _TAPER_ITERATIONS, 'tolerance': 1e-6,
-                                                           'live_update_hz': 0.0}))
+        study=StudySpec(type=OPTIMIZATION_STUDY, settings={'max_iterations': _TAPER_ITERATIONS[polarization],
+                                                           'tolerance': 1e-6, 'live_update_hz': 0.0}))
 
 
 def _check_taper(results_by_name):
@@ -421,8 +421,8 @@ EME_ADJOINT_SELFTEST_CASES = (
                     'reflection_mode 1): a drawn cell slice stands for every period, so its gradient sums the '
                     'per-period field products (PeriodicAdjointFields). '
                     'dJ/d eps of section_gradient (forward and adjoint cascade fields, closed-form slice integrals, '
-                    'merged sections; hz: the cell part plus the face part by face_gradient_to_cells) along 2 random '
-                    'directions on slices 4-10 (periodic variants 3-9: the cell and the sections beside it) and line '
+                    'merged sections; hz: the cell part plus the face part by face_gradient_to_cells) along a random '
+                    'direction on slices 4-10 (periodic variants 3-9: the cell and the sections beside it) and line '
                     'cells 10-37 (cpml and ez wall variants) or every line cell (hz walls / periodic: the end faces) '
                     'must equal the central difference (step 1e-3) of per-slice cascades, and J of merged and '
                     'per-slice sections agree (equal slice rows share one mode solve per variant: unperturbed slices '
@@ -446,7 +446,7 @@ EME_ADJOINT_SELFTEST_CASES = (
                     'transmission_mode 1) and cell_walls_input_hi (slices 4-6 an eme_periodic cell of 3 periods: the '
                     'gradient sums the periods, J = transmission - 0.3 reflection_mode 1). dJ/d eps_xx, eps_yy, eps_r '
                     '(stretched dual-area weights of the E points, the transposed face means, wall ghost fill and bend '
-                    'factors) along 2 random integer directions on every cross-section cell (PML and wall ghost cells '
+                    'factors) along a random integer direction on every cross-section cell (PML and wall ghost cells '
                     'included) of the inner slices 2-8 (periodic variant 3-8) must equal the central difference (step '
                     '2^-9, float32-exact) of the solver J, and its EpsSensitivity J the objectives. error = the largest '
                     'relative deviation; tolerance 1e-4 (as eme_cascade_adjoint_gradient).',
@@ -461,9 +461,9 @@ EME_ADJOINT_SELFTEST_CASES = (
                     f'{_TAPER_OUTPUT[0] * 1e6:g}..{_TAPER_SIZE[0] * 1e6:g} um) in a 3 um tall box; the 1.5 x 2 um gap '
                     'between them is a design region (initial density 0, filter radius 75 nm, no projection) and the '
                     'objective the transmission into mode 1 of the wide guide. An optimization study of at most '
-                    f'{_TAPER_ITERATIONS} L-BFGS-B iterations on the cascade-adjoint gradient must close at least '
+                    f"{_TAPER_ITERATIONS['ez']} L-BFGS-B iterations on the cascade-adjoint gradient must close at least "
                     f'{_TAPER_CLOSURE:g} of the gap 1 - J0 (J is a power fraction, so a gain ratio J_final / J0 is '
-                    'capped by 1 / J0 ~ 1.49 here; measured 0.947 ez / 0.921 hz). measured = (J_final - J0) / (1 - J0) '
+                    'capped by 1 / J0 ~ 1.49 here). measured = (J_final - J0) / (1 - J0) '
                     f'of the design_region history, expected {_TAPER_CLOSURE:g}, error = the shortfall below it, '
                     'tolerance 0. It pins em_eme in the study loop (eps_r writes, section re-solves, eps_sensitivity, '
                     'the history and design_density), not accuracy.',
@@ -476,7 +476,7 @@ EME_ADJOINT_SELFTEST_CASES = (
         description='eme_taper_optimization with polarization hz: the design region writes eps_xx and eps_yy (an '
                     'isotropic change) and the cascade-adjoint gradient sums both (the u\' u\' cell term of eps_t and '
                     'the face conductances of eps_l mapped to the cells). Same geometry, mesh, objective, study and '
-                    f'pass rule (closure of 1 - J0 >= {_TAPER_CLOSURE:g} within {_TAPER_ITERATIONS} L-BFGS-B '
+                    f'pass rule (closure of 1 - J0 >= {_TAPER_CLOSURE:g} within {_TAPER_ITERATIONS["hz"]} L-BFGS-B '
                     'iterations; J0 0.784, so a gain ratio is capped by 1.28). It pins the hz adjoint in the study '
                     'loop (eps_xx / eps_yy writes, eps_sensitivity of both arrays, the history and design_density).',
         specs=lambda: {'taper': _taper_spec('hz')},

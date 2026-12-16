@@ -249,6 +249,7 @@ _MATERIAL_PROPERTIES = {   # isotropic entries before their components (componen
           for name in POCKELS_TENSOR_ARRAYS),
     ),
 }
+MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: the harmonic type reuses these Param objects
 
 
 # ---- feature texts ----
@@ -1152,25 +1153,28 @@ _HELD_POTENTIAL = te.HeldValues(feature_types=frozenset({'voltage', 'terminal', 
 
 def _make_time_estimate(kind):
     """time_estimate: the DiffusionSystem recipe on the window, re-solved in a time-dependent study only when
-    something changed (coupled); triangles / tetrahedra: at the Lagrange unknowns with their CSR entries per row
-    (fem.diffusion.fem_time_system, uncalibrated); driven-terminal bases and nonlinear electrolyte Newton loops are listed as not estimated."""
+    something changed (coupled); triangles / tetrahedra: at the active elements' Lagrange unknowns with their CSR entries
+    per row (fem.diffusion.fem_time_system); driven-terminal bases and nonlinear electrolyte Newton loops are listed as
+    not estimated."""
     spec = KINDS[kind]
 
     def estimate(settings_values, mesh, context):
         operator_changes = _operator_changes(context, spec)
         if mesh.kind in FREE_MESH_KINDS:
             unknowns, entries = fem_time_system(mesh, element_order(settings_values))
-            return diffusion_time_estimate(context, unknowns, 3 if mesh.kind == TETRAHEDRON_MESH else 2,
-                                           every_step=False, held=_HELD_POTENTIAL, operator_changes=operator_changes,
-                                           entries_per_row=entries)
-        if context.spec.is_3d:   # a 3D tensor mesh: refused by validate
+            linear = diffusion_time_estimate(context, active_dofs(unknowns, _active_fraction(context, mesh, kind)),
+                                             3 if mesh.kind == TETRAHEDRON_MESH else 2,
+                                             every_step=False, held=_HELD_POTENTIAL,
+                                             operator_changes=operator_changes, entries_per_row=entries)
+        elif context.spec.is_3d:   # a 3D tensor mesh: refused by validate
             return te.TimeEstimate(not_estimated=('3D tensor mesh (not supported)',))
-        optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
-        linear = diffusion_time_estimate(context, context.window_cells(),
-                                         cross_term=context.material_sets(spec.coefficient_arrays[2]),
-                                         every_step=False, held=_HELD_POTENTIAL,
-                                         operator_changes=operator_changes or optimization is not None,
-                                         iterations=optimization)
+        else:
+            optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
+            linear = diffusion_time_estimate(context, context.window_cells(),
+                                             cross_term=context.material_sets(spec.coefficient_arrays[2]),
+                                             every_step=False, held=_HELD_POTENTIAL,
+                                             operator_changes=operator_changes or optimization is not None,
+                                             iterations=optimization)
         missing = []
         if spec.with_ions and _driven_waveform_count(context.physics_spec):
             missing.append('driven terminal basis solves (one per waveform after each operator change)')
@@ -1477,7 +1481,9 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Both potential types, then the 'thermo_optic_heater' template, then the selftest loader."""
+    """Both potential types, then the 'thermo_optic_heater' template, then the selftest loader; then
+    electric_currents_ac (definition_ac, which imports this module's sigma_dc / eps_dc Params)."""
+    from .definition_ac import register as register_ac
     registry.register_physics(ELECTRIC_CURRENTS)
     registry.register_physics(ELECTROSTATICS)
     registry.register_template(
@@ -1485,3 +1491,4 @@ def register(registry):
         summary='Electric heater beside a silicon waveguide: a current heats a gold strip, the heat raises the '
                 "waveguide's refractive index, and the guided light gains a phase of about 0.1 rad. Steady state.")
     registry.register_selftests(_selftest_cases)
+    register_ac(registry)
