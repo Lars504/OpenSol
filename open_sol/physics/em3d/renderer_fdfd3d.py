@@ -1,6 +1,7 @@
 """Renderer of em_fdfd_3d: Re / Im / modulus of the six complex Yee components of the selected resonance (raw
 samples), the centre moduli e_abs (primary), e_intensity, h_abs, the electric energy density and eps_r; device_plane
-cuts one x / y / z plane without full-grid temporaries."""
+cuts one x / y / z plane without full-grid temporaries. Its field_infos are the type's output fields, so they also name
+absorbed_power, which only the tetrahedral renderer (renderer_fem3d) has."""
 from dataclasses import replace
 
 import numpy as np
@@ -8,6 +9,7 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import DTYPE, EPS0
 from ...core.renderer import FieldInfo
+from ...model.schema import FREQUENCY_DOMAIN_STUDY
 from ..em.renderer import _MODULUS_FIELD_INFOS
 from ..em.yee_grid import lower_face, lower_face_partner
 from .mode_ports3d import axis_permittivity
@@ -41,6 +43,9 @@ class FDFDRenderer3D(YeeRenderer3D):
         'h_abs': _MODULUS_FIELD_INFOS['h_abs'],
         'w_e': FieldInfo('w_e', 'Electric energy density (time average)', unit='J/m^3', cmap='magma'),
         'eps_r': FieldInfo('eps_r', 'Relative permittivity (eps_zz)', unit='1', cmap='YlOrBr'),
+        # the driven solve's (tetrahedra only: renderer_fem3d); the em_heat_joule / photogeneration registry reads it
+        'absorbed_power': FieldInfo('absorbed_power', 'Absorbed power density (time average)', unit='W/m^3',
+                                    cmap='magma', requires_study=FREQUENCY_DOMAIN_STUDY),
     }
 
     def __init__(self, physics):
@@ -54,6 +59,9 @@ class FDFDRenderer3D(YeeRenderer3D):
         float32 (the run backend's array); eps_r is the MaterialGrid view (of a parked array: the window uploaded)."""
         self.field_info(component)
         xp = self.xp
+        if component == 'absorbed_power':   # validation refuses frequency_domain on the Yee grid
+            raise ValueError('absorbed_power: em_fdfd_3d on a tensor (Yee) mesh solves eigenfrequencies only; the '
+                             "driven solve and its absorbed power run on a 'tetrahedra' mesh")
         if component == 'eps_r':
             return self.domain.materials.device_array('eps_r', self._window(cut))
         if component in ('e_abs', 'e_intensity', 'h_abs'):

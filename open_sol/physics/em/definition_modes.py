@@ -1,5 +1,7 @@
 """Model definition of 'em_modes' (full-vector cross-section modes: settings, material vocabulary, mode table /
 dispersion features) on definition_common, with its templates and self-tests; definition.register calls register."""
+import math
+
 from ...core import time_estimate as te
 from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, MemoryEstimate
@@ -14,7 +16,8 @@ from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EM
                                 apply_pec,
                                 boundary_settings_params, eigen_backend_kwargs, em_material_params, fem_size_issues,
                                 first_solved_wavelength, kept_line_block_factors, make_validate_physics, mesh_kind,
-                                object_result, other_em_physics_labels, physics_counter, raw_settings, role_counter,
+                                object_result, other_em_physics_labels, physics_counter, raw_settings,
+                                resolved_solved_wavelengths, role_counter,
                                 scipy_issues, shortest_solved_wavelength, source_slot_docs, unused_wavelength_issues,
                                 write_dispersive_materials)
 from .cross_section_modes import (BEND_MODELS, GROUP_TARGETED_APPLICATIONS, LINE_BLOCK_BOTH_PERIODIC_TEXT,
@@ -22,13 +25,18 @@ from .cross_section_modes import (BEND_MODELS, GROUP_TARGETED_APPLICATIONS, LINE
                                   mode_eigen_count, size_issue_for)
 from .definition_bloch import bloch_active_axes, bloch_params, fdfd_bloch_issues, fdfd_domain_requirements
 from .definition_quantum_em import cavity_drive_feature, modes_loss_budget_feature, quantum_readout_feature
+from .fibre_coupling import (FIBRE_MODES, FIBRE_POLARIZATIONS, LP11_CUTOFF_V, fibre_coupling_bytes,
+                             fibre_coupling_result, gaussian_fibre, step_index_fibre)
 from .fem_modes import DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, FEM_LU_FILL_FACTOR, PERIODIC_TEXT, estimated_unknowns
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_ARRAYS
 from .memory_estimates import (cross_section_row_entries, fem_modes_polished, modes_memory_estimate,
                                pec_memory_estimate)
+from .mode_dispersion import (DEFAULT_DISPERSION_STEP, DISPERSION_STEP_LIMITS, DISPERSION_STEP_MULTIPLES,
+                              ring_dispersion_result)
 from .mode_methods import DETACHED_FACTORISATIONS_ITEM, FEM_MODE_ASSEMBLY_ITEM, MODE_ASSEMBLY_ITEM
 from .nonlinear_overlap import RING_CRYSTALS, VOIGT_NAMES, shg_overlap_result, voigt_tensor
 from .renderer import ModeRenderer
+from .roughness_loss import AUTOCORRELATIONS, WALL_SETS, roughness_loss_bytes, roughness_loss_result
 from .selftests_carriers import (PN_ELECTROSTATICS_DESCRIPTION, PN_ELECTROSTATICS_LABEL, PN_PRESCRIBED_DESCRIPTION,
                                  PN_PRESCRIBED_LABEL, pn_phase_shifter_depletion_spec,
                                  pn_phase_shifter_electrostatics_spec)
@@ -104,6 +112,33 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
                'time); triangles: first-order perturbation of the pencil, two more assemblies. Off: n_group NaN.',
           tip='Also compute the group index of every mode, which sets the speed of light pulses in the guide.\n\n'
               'Adds two short solves per mode on a rectangular grid, a little longer on a triangle mesh.'),
+    Param('dispersion', 'bool', False, label='Compute dispersion',
+          help='Group-velocity dispersion of every mode from a five-point frequency stencil: the modes are followed by '
+               'overlap (below 0.9: NaN, run-log warning) to omega (1 + s h), s = +-1, +-2 (h = dispersion_step), '
+               'materials re-evaluated at each omega (Drude / Lorentz poles and sigma_e: material dispersion '
+               'included; a plain eps_r has none, so give a Sellmeier material as Lorentz poles). Central differences '
+               'of Re beta: beta1 and n_group = C0 beta1 fourth order (replaces the group_index difference), beta2 = '
+               'd^2 beta / d omega^2 [s^2/m] fourth order, beta3 [s^3/m] second order, D = -(2 pi C0 / lambda^2) '
+               'beta2 [ps/(nm km)] (> 0 anomalous); mode_table / mode_dispersion columns beta2, '
+               'dispersion_parameter, beta3 (NaN when off), ring_dispersion D_int. Cost: four more solves per solve '
+               'as group_index makes them (tensor: targeted short searches or full ones; triangles: full solves). '
+               'Accuracy: the stencil error falls as h^4 while the eigen round-off (~1e-11 relative in beta) grows '
+               'as 1 / h^2; see dispersion_step. Discretisation: beta2 comes from the solved beta(omega), so the mesh '
+               'must resolve the mode well (waveguide dispersion is a small difference of large terms: check by '
+               'refining).',
+          tip='Also compute how the group velocity changes with the wavelength (GVD: beta2 and D in ps/(nm km)) for '
+              'every mode, the number that sets pulse broadening and frequency-comb design.\n\n'
+              'Adds four solves per wavelength. Material dispersion counts only for materials given as poles.'),
+    Param('dispersion_step', 'float', DEFAULT_DISPERSION_STEP, label='Dispersion step', unit='1',
+          min=DISPERSION_STEP_LIMITS[0], max=DISPERSION_STEP_LIMITS[1],
+          help='Relative omega step h of the dispersion stencil (used only with dispersion). Truncation error of beta2 '
+               '~ h^4 omega^4 beta^(6) / 90, of beta3 ~ h^2; round-off of beta2 ~ 5 e / (h omega)^2 for a beta error '
+               'e ~ 1e-11 beta. 1e-2 (default) keeps both near 1e-5 of beta2 for silica fibres and silicon wires; '
+               'lower it (3e-3) near a resonance of a material pole or an anticrossing, raise it (2e-2) when beta2 is '
+               'tiny (near zero dispersion) and noisy. Each solve spans omega (1 +- 2 h): modes must stay guided '
+               'there.',
+          tip='Relative frequency step of the dispersion stencil: 0.01 means the modes are also solved at 1 % and 2 % '
+              'above and below the frequency.\n\nKeep the default unless the results look noisy.'),
     Param('bend_radius', 'float', 0.0, label='Bend radius', unit='m',
           help='Signed radius R of a guide bent in the xz plane (0 = straight), around the y axis (rings in the chip '
                'plane, y vertical). R > 0: centre of curvature at x_ref - R (outer side +x); R < 0: at x_ref + |R| '
@@ -217,13 +252,15 @@ _GYRATION_PROPERTIES = tuple(
 # ---- features ----
 _MODE_SCALARS = (
     'n_eff (Re beta / k0), n_eff_imag (< 0 = loss; exp(+j omega t), exp(-j beta z)), loss_db_per_cm = -20 log10(e) '
-    'Im(beta) / 100 (> 0 for lossy or leaky modes), n_group (C0 d(Re beta) / d(omega); NaN unless group_index or when '
-    'the mode was not followed to the shifted frequencies, run-log warning), te_fraction = int |E_x|^2 dA / int '
-    '(|E_x|^2 + |E_y|^2) dA (1 = E along x, e.g. quasi-TE of a strip on a substrate parallel to xz), '
+    'Im(beta) / 100 (> 0 for lossy or leaky modes), n_group (C0 d(Re beta) / d(omega); NaN unless group_index or '
+    'dispersion, or when the mode was not followed to the shifted frequencies, run-log warning), te_fraction = int '
+    '|E_x|^2 dA / int (|E_x|^2 + |E_y|^2) dA (1 = E along x, e.g. quasi-TE of a strip on a substrate parallel to xz), '
     'effective_area = (int |E|^2 dA)^2 / int |E|^4 dA [m^2] (all three components at the cell centres, '
     'nonlinear-optics definition; whole mode incl. mirror images, as the 1 W normalisation), pml_fraction (share of '
     'the |H|^2 in PML cells: kept modes < 0.5; above ~1e-2 the PML shapes the mode: widen the cladding), delta_beta '
-    '(beta_forward - beta_backward [1/m] of gyration_x / gyration_y materials; 0 without them)')
+    '(beta_forward - beta_backward [1/m] of gyration_x / gyration_y materials; 0 without them), beta2 (d^2 Re beta / '
+    'd omega^2 [s^2/m], > 0 normal dispersion), dispersion_parameter (D = -(2 pi C0 / lambda^2) beta2 [ps/(nm km)], '
+    '> 0 anomalous), beta3 (d^3 Re beta / d omega^3 [s^3/m]) (these three NaN unless the dispersion setting)')
 _MODE_TABLE_DESCRIPTION = (
     "Modes of the last solve (frequency_domain: the last wavelength). Result 'table', one row per mode, ranked as "
     f'n_modes: mode_number, {_MODE_SCALARS}, selected (the mode_number setting); extras wavelength [m], selected_mode. '
@@ -233,11 +270,11 @@ _MODE_DISPERSION_DESCRIPTION = (
     "Scalars of one mode versus vacuum wavelength. Result 'xy' (x = wavelength [m], ascending; one point per solved "
     'wavelength, a mode_analysis study gives one; a re-solved wavelength keeps its latest), series = the mode_table '
     'scalar columns (n_eff, n_eff_imag, loss_db_per_cm, n_group, te_fraction, effective_area, pml_fraction, '
-    'delta_beta) and overlap (|overlap| with the mode followed at the previous solve, 1 at the first; well below 1 = '
-    'the mode changed character or crossed another); extras frequency [Hz], wavelength [m], mode_number. The first '
-    'solve finding mode_number modes picks that rank; later solves follow the largest overlap, keeping identity where '
-    'modes swap order (solve order: the frequency_domain wavelengths list, else wavelength_start to wavelength_stop). '
-    'NaN rows while the mode is not found.')
+    'delta_beta, beta2, dispersion_parameter, beta3) and overlap (|overlap| with the mode followed at the previous '
+    'solve, 1 at the first; well below 1 = the mode changed character or crossed another); extras frequency [Hz], '
+    'wavelength [m], mode_number. The first solve finding mode_number modes picks that rank; later solves follow the '
+    'largest overlap, keeping identity where modes swap order (solve order: the frequency_domain wavelengths list, '
+    'else wavelength_start to wavelength_stop). NaN rows while the mode is not found.')
 _MODE_DISPERSION_PARAMS = (
     Param('mode_number', 'int', 1, label='Mode number', min=1,
           help='Rank (as mode_table) of the followed mode at the first solve that finds that many modes; later solves '
@@ -399,6 +436,256 @@ def _bend_overlap_memory_estimate(values, n_selected_cells, mesh):
         (f'bend_overlap straight modes ({n_modes} x 6 components)', 6 * n_modes * COMPLEX128_BYTES * int(mesh.n_cells))])
 
 
+_ROUGHNESS_TEXT = (
+    'Scattering loss of every mode from sidewall / surface roughness of the selected domains (the waveguide core), '
+    "volume-current method. Result 'table' of the last solve (frequency_domain: the last wavelength), one row per "
+    'mode: mode_number, n_eff, roughness_loss_db_per_cm (power, dB/cm), roughness_alpha (power attenuation [1/m]); '
+    'extras wavelength [m], cladding_index, n_walls, n_faces, sigma [m], correlation_length [m], autocorrelation. '
+    'Model: each wall (a straight run of Yee faces between a selected and an unselected cell) moves by f(z) along its '
+    'normal, f stationary random with variance rms_roughness^2 and the chosen autocorrelation of length '
+    'correlation_length, the same over the wall height (vertical striations, as etched sidewalls), independent between '
+    'walls. The moved shell is a sheet of dipoles from the solved mode (tangential E and normal D, Johnson et al. '
+    '2002) radiating into a homogeneous medium of cladding_index (the core and substrate are ignored for the scattered '
+    'light: the Payne-Lacey / Marcuse approximation; with an oxide substrate and air top cladding expect a factor ~2 '
+    'uncertainty). alpha = sum over walls of the radiated power per length / mode power; first order in sigma (sigma '
+    '<< the wavelength in the core and the wall height; the n_eff change and back-scatter into guided modes are not '
+    'computed, radiation only). A wall spanning a periodic axis is infinite along it (a slab: exactly Payne-Lacey, '
+    'self-test em_modes_roughness_slab; the period must stay below lambda / cladding_index). Tensor meshes only, '
+    'straight guides, no mirror faces, Bloch k = 0, no wall next to a pec_domain (validation / run-time errors). Mesh: '
+    'the fields at the wall decide alpha (~E^2 there): resolve the core edge (~10 nm cells for silicon wires, or '
+    'subpixel smoothing). Cost: per mode and wall an angular sum over its faces (~(64 + 2 k extent + 16 k L_c) polar '
+    'angles), small beside the solve.')
+_ROUGHNESS_PARAMS = (
+    Param('rms_roughness', 'float', 3e-9, label='RMS roughness', unit='m', min=0.0, min_exclusive=True,
+          help='sigma: RMS displacement of a rough wall [m]. Etched silicon wires 1e-9 - 5e-9 m, polished or '
+               'reflowed 0.3e-9 - 1e-9 m. alpha scales as sigma^2.',
+          tip='Average size of the roughness of the waveguide edges, in metres: 3e-9 for 3 nanometres.'),
+    Param('correlation_length', 'float', 50e-9, label='Correlation length', unit='m', min=0.0, min_exclusive=True,
+          help='L_c: correlation length of the roughness along the guide [m], typically 20e-9 - 100e-9 m (etched '
+               'sidewalls). The loss peaks for L_c near 1 / (beta - n_cladding k0).',
+          tip='Typical length of one bump of the roughness along the waveguide, in metres: 50e-9 for 50 nanometres.'),
+    Param('autocorrelation', 'choice', 'exponential', label='Autocorrelation', choices=AUTOCORRELATIONS,
+          choice_labels=(('exponential', 'Exponential'), ('gaussian', 'Gaussian')),
+          help='R(u) = sigma^2 exp(-|u| / L_c) (exponential, spectrum 2 sigma^2 L_c / (1 + L_c^2 Omega^2): the usual '
+               'fit of measured sidewalls) or sigma^2 exp(-u^2 / L_c^2) (gaussian, sqrt(pi) sigma^2 L_c exp(-L_c^2 '
+               'Omega^2 / 4)).',
+          tip='Statistical shape of the roughness; exponential fits most measured etched waveguides.'),
+    Param('walls', 'choice', 'vertical', label='Rough walls', choices=WALL_SETS,
+          choice_labels=(('vertical', 'Sidewalls (normal along x)'), ('horizontal', 'Top and bottom (normal along y)'),
+                         ('all', 'All walls')),
+          help="Which walls of the selected domains are rough: 'vertical' = the sidewalls (x-normal faces; y is "
+               "vertical, the chip plane is xz), 'horizontal' = top and bottom (y-normal), 'all' = both, each wall "
+               'independent with the same statistics. Top / bottom surfaces of a real film are smoother (deposition '
+               'or polishing): give them their own feature with a lower rms_roughness.',
+          tip='Which edges of the waveguide are rough: the etched side walls usually dominate.'),
+    Param('cladding_index', 'float', None, label='Cladding index', unit='1', min=0.0, min_exclusive=True,
+          optional=True,
+          help='Index of the homogeneous medium the scattered light radiates into. Empty: sqrt(Re eps) of the cells '
+               'outside the walls when they all agree (else a run-time error asking for it). Use the dominant '
+               'cladding, e.g. 1.444 for oxide.',
+          tip='Refractive index of the material around the waveguide that the scattered light escapes into; empty '
+              'takes it from the cells next to the walls.'),
+)
+
+
+def _apply_roughness_loss(ctx, solver, feature_spec, values, selection):
+    return solver.add_roughness_loss(ctx.domain_mask(selection.entities), values['rms_roughness'],
+                                     values['correlation_length'], values['autocorrelation'], values['walls'],
+                                     values['cladding_index'])
+
+
+def _whole_cross_section_issues(vctx, physics_spec, feature_spec, name, periodic_ok):
+    """Errors of roughness_loss / fibre_coupling (tensor meshes: the feature's grids): mirror faces, Bloch k != 0
+    (roughness), periodic faces (fibre), a bend (roughness)."""
+    path = feature_path(physics_spec, feature_spec)
+    settings = vctx.values(EM_MODES.settings, raw_settings(physics_spec))
+    issues = []
+    if settings is None:
+        return issues
+    mirrors = [face for face in FACES if settings.get(f'bc_{face}') in MIRROR_SIGNS]
+    if mirrors:
+        issues.append(Issue('error', path, f"{name} needs the whole cross-section, but {', '.join(mirrors)} is a "
+                                           'mirror; model the guide whole (pec, pmc or cpml faces)'))
+    if not periodic_ok and 'periodic' in (settings['bc_x_lo'], settings['bc_y_lo']):
+        issues.append(Issue('error', path, f'{name} needs a non-periodic cross-section: the fibre spot is a single, '
+                                           'unrepeated field'))
+    if periodic_ok and bloch_active_axes(settings):
+        issues.append(Issue('error', path, f'{name} needs Bloch k = 0; set bloch_kx / bloch_ky to 0'))
+    if settings['bend_radius'] != 0.0 and name == 'roughness_loss':
+        issues.append(Issue('error', path, 'roughness_loss is computed for straight guides only: set bend_radius 0'))
+    return issues
+
+
+def _validate_roughness_loss(vctx, physics_spec, feature_spec, values):
+    """Errors: mirror faces, Bloch k != 0, a bend; warning: rms_roughness >= correlation_length."""
+    issues = _whole_cross_section_issues(vctx, physics_spec, feature_spec, 'roughness_loss', periodic_ok=True)
+    if values['rms_roughness'] >= values['correlation_length']:
+        issues.append(Issue('warning', feature_path(physics_spec, feature_spec),
+                            f"rms_roughness {values['rms_roughness']:.3g} m >= correlation_length "
+                            f"{values['correlation_length']:.3g} m: the first-order (small slope) model does not "
+                            'hold'))
+    return issues
+
+
+def _roughness_memory_estimate(values, n_selected_cells, mesh):
+    """Host: the E-point permittivities of one record and one angular chunk (roughness_loss.roughness_loss_bytes)."""
+    return MemoryEstimate.from_items((), build_extra=int(mesh.n_cells),   # build: the device selection mask
+                                     host_items=roughness_loss_bytes(int(mesh.n_cells)))
+
+
+_FIBRE_TEXT = (
+    "Butt coupling of every mode into a fibre facing the chip facet (edge coupler). Result 'table' of the last solve "
+    '(frequency_domain: the last wavelength), one row per mode: mode_number, n_eff, coupling (power coupling '
+    'efficiency, 0..1), coupling_loss_db = -10 log10(coupling), fibre_x / fibre_y (fibre centre [m]) and with a scan '
+    'best_coupling, best_offset_x / best_offset_y [m] (from the centre) and tolerance_1db_x / tolerance_1db_y (full '
+    'width [m] of the lateral offset keeping the loss within 1 dB of the best, through the best point; NaN when the '
+    'scan does not reach 1 dB); extras wavelength, fibre_mode, polarization, fibre_mode_field_diameter [m], v_number, '
+    'with a scan offset_x / offset_y [m] and alignment_map (n_modes, n, n) of the coupling. Coupling = |c_wf c_fw| / '
+    '|c_ww c_ff| (as mode_overlap), the fibre mode a paraxial field psi(r) e_p with a flat phase front (fibre facet at '
+    'its waist) and H = (n / eta0) z x E: eta = |sum E_p psi dA sum psi H_q* dA| / (|sum (E x H*).z dA| int psi^2 dA), '
+    'int psi^2 dA analytic over the whole plane (fibre light beyond the window cannot couple), the mode summed over '
+    'its own Yee points (exact Poynting normalisation of the solved mode, PML cells included). Ignored: Fresnel '
+    'reflection at the facet (index matching; else times 1 - R), a gap, tilt. Fibre: gaussian psi = exp(-r^2 / w^2), w '
+    '= mode_field_diameter / 2, or step_index LP01 (core_radius a, numerical_aperture: V = k0 a NA, u J1(u) / J0(u) = '
+    'w K1(w) / K0(w), J0 in the core, K0 outside; V > 2.405 is multimode: validation warning, LP01 still used). SMF-28 '
+    'at 1550 nm: MFD ~10.4e-6 m, a = 4.1e-6 m, NA 0.14. Tensor meshes only, no mirror or periodic faces. The window '
+    'must hold the fibre spot overlap region: the guide mode decides the sum, so a window a few mode widths wide '
+    'suffices even for a large fibre.')
+_FIBRE_PARAMS = (
+    Param('fibre_mode', 'choice', 'gaussian', label='Fibre mode', choices=FIBRE_MODES,
+          choice_labels=(('gaussian', 'Gaussian (mode-field diameter)'), ('step_index', 'Step-index fibre (LP01)')),
+          help="'gaussian': psi = exp(-r^2 / w^2), w = mode_field_diameter / 2 (lensed fibres, Gaussian beams, "
+               "datasheet MFD). 'step_index': the exact LP01 of core_radius and numerical_aperture at each solve "
+               'wavelength (Marcuse\'s Gaussian fit within ~1 % of it for 1.2 < V < 2.4).',
+          tip='How the fibre mode is described: by its mode-field diameter from the datasheet, or by the core radius '
+              'and numerical aperture of a step-index fibre.'),
+    Param('mode_field_diameter', 'float', 10.4e-6, label='Mode-field diameter', unit='m', min=0.0,
+          min_exclusive=True,
+          help="Gaussian fibre (fibre_mode 'gaussian'): 1/e^2 intensity diameter 2 w [m]. SMF-28: 10.4e-6 m at 1550 "
+               'nm, 9.2e-6 m at 1310 nm; ultra-high-NA fibres ~3e-6 - 4e-6 m; lensed fibres 2e-6 - 3e-6 m.',
+          tip='Diameter of the fibre mode in metres, from the fibre datasheet: 10.4e-6 for standard single-mode fibre '
+              'at 1550 nm.'),
+    Param('core_radius', 'float', 4.1e-6, label='Core radius', unit='m', min=0.0, min_exclusive=True,
+          help="Step-index fibre (fibre_mode 'step_index'): core radius a [m]. SMF-28: 4.1e-6 m.",
+          tip='Radius of the fibre core in metres: 4.1e-6 for standard single-mode fibre.'),
+    Param('numerical_aperture', 'float', 0.14, label='Numerical aperture', unit='1', min=0.0, min_exclusive=True,
+          max=1.0,
+          help="Step-index fibre: NA = sqrt(n_core^2 - n_clad^2). SMF-28: 0.14. V = 2 pi a NA / lambda0.",
+          tip='Numerical aperture of the fibre, from its datasheet: 0.14 for standard single-mode fibre.'),
+    Param('polarization', 'choice', 'x', label='Fibre polarisation', choices=FIBRE_POLARIZATIONS,
+          choice_labels=(('x', 'Along x (quasi-TE)'), ('y', 'Along y (quasi-TM)')),
+          help="Direction of the fibre mode's E: 'x' couples E_x / H_y of the guide mode (quasi-TE of a guide on a "
+               "substrate parallel to xz), 'y' E_y / H_x. The other polarisation's coupling is a separate feature.",
+          tip='Direction of the electric field of the fibre light: along x for the usual TE waveguide modes.'),
+    Param('fibre_x', 'float', None, label='Fibre centre x', unit='m', optional=True,
+          help='x of the fibre axis [m] (physical frame, 0 at the window edge). Empty: the power centroid of each '
+               'mode.',
+          tip='Horizontal position of the fibre axis in metres; empty centres the fibre on each mode.'),
+    Param('fibre_y', 'float', None, label='Fibre centre y', unit='m', optional=True,
+          help='y of the fibre axis [m]. Empty: the power centroid of each mode.',
+          tip='Vertical position of the fibre axis in metres; empty centres the fibre on each mode.'),
+    Param('scan_range', 'float', 0.0, label='Offset scan range', unit='m', min=0.0,
+          help='Half width of a square scan of lateral fibre offsets [m] around the fibre centre (0 = no scan). The '
+               'best coupling, its offset and the 1 dB tolerances come from it; a few mode-field radii, e.g. 5e-6 m, '
+               'reaches the 1 dB points.',
+          tip='How far the fibre is moved sideways and up and down to map the alignment tolerance, in metres; 0 '
+              'computes the centred position only.'),
+    Param('scan_points', 'int', 21, label='Offset scan points', min=3, max=201,
+          help='Scan offsets per axis (odd, so the centre is one of them): scan_points^2 couplings per mode, each a '
+               'sum over the mode (gaussian: two matrix products for the whole scan; step_index: point by point).',
+          tip='Number of fibre positions per direction in the alignment scan; must be odd.'),
+)
+
+
+def _fibre_of(values):
+    """FibreMode (gaussian) or a callable wavelength -> FibreMode (step_index LP01) of the feature values."""
+    if values['fibre_mode'] == 'gaussian':
+        return gaussian_fibre(values['mode_field_diameter'])
+    core_radius, aperture = values['core_radius'], values['numerical_aperture']
+    return lambda wavelength: step_index_fibre(core_radius, aperture, wavelength)
+
+
+def _apply_fibre_coupling(ctx, solver, feature_spec, values, selection):
+    return solver.add_fibre_coupling(_fibre_of(values), values['polarization'], values['fibre_x'], values['fibre_y'],
+                                     values['scan_range'], values['scan_points'])
+
+
+def _validate_fibre_coupling(vctx, physics_spec, feature_spec, values):
+    """Errors: mirror or periodic faces, an even scan_points; warning: a multimode step-index fibre at the shortest
+    solved wavelength."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = _whole_cross_section_issues(vctx, physics_spec, feature_spec, 'fibre_coupling', periodic_ok=False)
+    if values['scan_points'] % 2 == 0:
+        issues.append(Issue('error', path, f"scan_points {values['scan_points']} must be odd (the centre is a scan "
+                                           'point)'))
+    wavelengths = resolved_solved_wavelengths(vctx, physics_spec, EM_MODES)
+    if values['fibre_mode'] == 'step_index' and wavelengths:
+        wavelength = min(wavelengths)
+        v_number = 2.0 * math.pi / float(wavelength) * values['core_radius'] * values['numerical_aperture']
+        if v_number > LP11_CUTOFF_V:
+            issues.append(Issue('warning', path, f'the step-index fibre has V = {v_number:.3g} > {LP11_CUTOFF_V:.4g} '
+                                                 f'at {float(wavelength):.4g} m: it is multimode there; only LP01 is '
+                                                 'coupled'))
+    return issues
+
+
+def _fibre_memory_estimate(values, n_selected_cells, mesh):
+    """Host: one record's weighted fields, LP01 chunk and alignment maps (fibre_coupling.fibre_coupling_bytes)."""
+    points = int(values['scan_points']) if values['scan_range'] > 0.0 else 1
+    return MemoryEstimate.from_items((), host_items=fibre_coupling_bytes(
+        int(mesh.n_cells), points, values['fibre_mode'] == 'step_index'))
+
+
+_RING_TEXT = (
+    'Integrated dispersion of a ring resonator from the dispersion setting (validation error without it): the '
+    'resonances omega_mu = omega_0 + D1 mu + D2 mu^2 / 2 + D3 mu^3 / 6 around the solve frequency omega_0 of mode '
+    'mode_number (rank of the last solve, no tracking), mu the relative azimuthal mode number, from the stencil '
+    'derivatives of beta at the ring radius R: the inverse of mu(omega) = R beta(omega), D1 = 1 / (R beta1) (FSR), D2 '
+    "= -beta2 / (R^2 beta1^3), D3 = (3 beta2^2 - beta1 beta3) / (R^3 beta1^5). Result 'xy' versus mu = -mu_max .. "
+    'mu_max: series d_int = (D2 mu^2 / 2 + D3 mu^3 / 6) / (2 pi) [Hz] (D_int, the frequency-comb solver input) and '
+    'frequency = omega_mu / (2 pi) [Hz]; extras fsr = D1 / (2 pi), d2 = D2 / (2 pi), d3 = D3 / (2 pi) [Hz], '
+    'azimuthal_order (nu = beta R, not rounded), ring_radius [m], frequency_0 [Hz], wavelength [m], n_eff, '
+    'mode_number. R: ring_radius, or |bend_radius| of a bent guide (beta then refers to bend_reference_x: put it at '
+    'the radius the ring is quoted at). A straight-guide solve ignores the bend of the ring (fine for R >> the mode '
+    'width; else solve with bend_radius). Accuracy: a Taylor expansion in mu: D3 mu^3 is second-order accurate (the '
+    'stencil beta3), and terms beyond mu^3 (beta4) are dropped, so keep mu_max D1 within ~the stencil span 2 h '
+    'omega_0.')
+_RING_PARAMS = (
+    Param('mode_number', 'int', 1, label='Mode number', min=1,
+          help='Rank (as mode_table) of the ring mode at each solve; must not exceed n_modes.',
+          tip='Which computed mode circulates in the ring: 1 is the most strongly guided one.'),
+    Param('ring_radius', 'float', None, label='Ring radius', unit='m', min=0.0, min_exclusive=True, optional=True,
+          help='Ring radius R [m] at which beta is quoted. Empty: |bend_radius| (validation error for a straight '
+               'guide).',
+          tip='Radius of the ring resonator in metres; empty uses the bend radius of the guide.'),
+    Param('mu_max', 'int', 50, label='Largest relative mode number', min=1, max=100000,
+          help='The table spans mu = -mu_max .. mu_max (2 mu_max + 1 points).',
+          tip='How many ring resonances on each side of the centre one to list.'),
+)
+
+
+def _apply_ring_dispersion(ctx, solver, feature_spec, values, selection):
+    return solver.add_ring_dispersion(values['mode_number'], values['ring_radius'], values['mu_max'])
+
+
+def _validate_ring_dispersion(vctx, physics_spec, feature_spec, values):
+    """Errors: no dispersion setting, mode_number above n_modes, no radius (straight guide without ring_radius)."""
+    path = feature_path(physics_spec, feature_spec)
+    settings = vctx.values(EM_MODES.settings, raw_settings(physics_spec))
+    if settings is None:
+        return []
+    issues = []
+    if not settings['dispersion']:
+        issues.append(Issue('error', path, "ring_dispersion needs the em_modes setting 'dispersion' (its stencil "
+                                           'gives beta1 - beta3)'))
+    if values['mode_number'] > settings['n_modes']:
+        issues.append(Issue('error', path, f"mode_number {values['mode_number']} exceeds n_modes "
+                                           f"{settings['n_modes']}"))
+    if values['ring_radius'] is None and settings['bend_radius'] == 0.0:
+        issues.append(Issue('error', path, 'ring_dispersion of a straight guide needs ring_radius (or a bend_radius)'))
+    return issues
+
+
 def _apply_mode_table(ctx, solver, feature_spec, values, selection):
     return solver.add_mode_table()
 
@@ -431,6 +718,24 @@ _FEATURES = (
                         'matches the modes of the same guide without the bend, in percent and in decibels.',
                 apply=_apply_bend_overlap, result=object_result(bend_overlap_result),
                 validate=_validate_bend_overlap, memory_estimate=_bend_overlap_memory_estimate),
+    FeatureType('roughness_loss', 'Roughness scattering loss', 'monitor', 'domain', params=_ROUGHNESS_PARAMS,
+                result_kind='table', description=_ROUGHNESS_TEXT,
+                summary='Loss of every mode from rough waveguide walls, in dB/cm, from the roughness amplitude and '
+                        'correlation length. Select the waveguide core.',
+                apply=_apply_roughness_loss, result=object_result(roughness_loss_result),
+                validate=_validate_roughness_loss, memory_estimate=_roughness_memory_estimate),
+    FeatureType('fibre_coupling', 'Fibre coupling', 'monitor', None, params=_FIBRE_PARAMS,
+                result_kind='table', description=_FIBRE_TEXT,
+                summary='How much light of each mode couples into an optical fibre butted against the chip edge, '
+                        'with an optional map of the coupling versus fibre position for the alignment tolerance.',
+                apply=_apply_fibre_coupling, result=object_result(fibre_coupling_result),
+                validate=_validate_fibre_coupling, memory_estimate=_fibre_memory_estimate),
+    FeatureType('ring_dispersion', 'Ring integrated dispersion', 'monitor', None, params=_RING_PARAMS,
+                result_kind='xy', description=_RING_TEXT,
+                summary='Free spectral range and integrated dispersion of a ring resonator built from the guide: '
+                        'how far each ring resonance sits from an evenly spaced comb. Needs the dispersion setting.',
+                apply=_apply_ring_dispersion, result=object_result(ring_dispersion_result),
+                validate=_validate_ring_dispersion, grids=BOTH_GRIDS),
     FeatureType('pec_domain', 'Perfect electric conductor', 'domain_condition', 'domain',
                 description='E_z = 0 in cells whose centre lies in the domains, E_x / E_y = 0 on faces between two '
                             'such cells (eps^-1 = 0), staircased. With solver_defaults.conformal_boundaries '
@@ -494,7 +799,8 @@ def _create(ctx, physics_spec, settings_values):
                                 n_modes=settings_values['n_modes'], mode_index=settings_values['mode_number'],
                                 n_eff_guess=settings_values['n_eff_guess'], group_index=settings_values['group_index'],
                                 eigen_solver=ctx.solvers(physics_spec.name)['eigen'],
-                                order=DISCRETIZATION_ORDERS[settings_values['discretization']])
+                                order=DISCRETIZATION_ORDERS[settings_values['discretization']],
+                                dispersion_step=_dispersion_step(settings_values))
     else:
         solver = ModePhysics(ctx.domain, boundary_config=ctx.domain.boundary_config,
                              wavelength=first_solved_wavelength(ctx, settings_values), n_modes=settings_values['n_modes'],
@@ -504,9 +810,22 @@ def _create(ctx, physics_spec, settings_values):
                              group_index=settings_values['group_index'],
                              eigen_solver=ctx.solvers(physics_spec.name)['eigen'],
                              bend_model=settings_values['bend_model'],
-                             shifted_solver=ctx.solvers(physics_spec.name).get('shifted'))
+                             shifted_solver=ctx.solvers(physics_spec.name).get('shifted'),
+                             dispersion_step=_dispersion_step(settings_values))
     write_dispersive_materials(ctx, physics_spec, solver, MODE_PERMITTIVITY_ARRAYS)
     return solver
+
+
+def _dispersion_step(settings_values):
+    """The dispersion stencil's relative step, None without the dispersion setting."""
+    return float(settings_values['dispersion_step']) if settings_values['dispersion'] else None
+
+
+def _stencil_steps(settings_values) -> int:
+    """Frequency steps per solve beyond the main one: the dispersion stencil's, else group_index's two, else 0."""
+    if settings_values['dispersion']:
+        return len(DISPERSION_STEP_MULTIPLES)
+    return 2 if settings_values['group_index'] else 0
 
 
 def _in_plane_em_issues(vctx, path):
@@ -689,17 +1008,18 @@ def _time_estimate(settings_values, mesh, context):
     """Per mode solve (one, or one per frequency_domain wavelength) the cross-section assemblies and shift-invert
     eigen-solves of the 'eigen' role (cross_section_modes.mode_eigen_count wide 2 n_modes + 10, an upper figure:
     lossless solves ask fewer; a real operator priced as real ARPACK, E1): the main one, one per shg_overlap /
-    bend_overlap, with group_index 2 n_modes targeted searches (or two full ones: group_targeted); host SuperLU or the
-    cuDSS factor of the role; a line_block 'shifted' node factors the main operators and serves all applications (two
-    full group searches; the detached ones on the eigen factor: factorised, applications priced alike); triangle meshes:
-    _triangle_time_estimate."""
+    bend_overlap, with group_index 2 n_modes targeted searches (or two full ones: group_targeted), with dispersion 4
+    n_modes (or four full ones); host SuperLU or the cuDSS factor of the role; a line_block 'shifted' node factors the
+    main operators and serves all applications (full stencil searches; the detached ones on the eigen factor:
+    factorised, applications priced alike); triangle meshes: _triangle_time_estimate."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
     unknowns = 2.0 * int(mesh.n_cells)   # walls and mirrors remove some: an upper figure
     row_entries = cross_section_row_entries(context, settings_values['bend_radius'] != 0.0)
     nnz = row_entries * unknowns
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
-    main = 3.0 if settings_values['group_index'] else 1.0   # omega and omega (1 +- step)
+    steps = _stencil_steps(settings_values)   # group index omega (1 +- step), dispersion omega (1 + s h)
+    main = 1.0 + steps
     detached = float(sum(1 for feature in context.physics_spec.features
                          if feature.enabled and feature.type in _DETACHED_FEATURES))
     # the assembly forms all 9 entries per row before it drops the vanishing h_x - h_y ones
@@ -727,16 +1047,16 @@ def _time_estimate(settings_values, mesh, context):
         if (eigen_factorization(context.solvers) not in CUDSS_FACTORIZATIONS and not device_krylov
                 and real_cross_section_operator(settings_values, context)):
             common['value_bytes'] = 8
-        # group index (mode_group_indices): per step one targeted search per mode (an upper figure: close modes share a
-        # shift), each its own factorisation + GROUP_TARGETED_APPLICATIONS, when group_targeted against the main
-        # solve's priced count; else two full searches as the main one
+        # group index / dispersion (mode_step_betas): per step one targeted search per mode (an upper figure: close
+        # modes share a shift), each its own factorisation + GROUP_TARGETED_APPLICATIONS, when group_targeted against
+        # the main solve's priced count; else one full search per step as the main one
         full_searches, targeted_searches = 1.0 + detached, 0.0
-        if settings_values['group_index']:
+        if steps:
             n_shifts = int(settings_values['n_modes'])
             if group_targeted(n_shifts, APPLICATIONS_PER_BASIS_GUESS * basis):
-                targeted_searches = 2.0 * n_shifts
+                targeted_searches = float(steps * n_shifts)
             else:
-                full_searches += 2.0
+                full_searches += float(steps)
         searches = full_searches + targeted_searches
         applications = (full_searches * APPLICATIONS_PER_BASIS_GUESS * basis
                         + targeted_searches * GROUP_TARGETED_APPLICATIONS)
@@ -759,20 +1079,24 @@ def _time_estimate(settings_values, mesh, context):
 
 def _triangle_time_estimate(settings_values, mesh, context):
     """em_modes on a triangles mesh: per mode solve one FEM assembly (+ 2 with group_index: the perturbation pencils)
-    and one eigen-solve of the estimated unknowns (host SuperLU priced at FEM_LU_FILL_FACTOR x the 2D curve, uncalibrated; the
+    and one eigen-solve (with dispersion + 4 full solves of len(modes) + 2 modes, each its assembly and factor) of the
+    estimated unknowns (host SuperLU priced at FEM_LU_FILL_FACTOR x the 2D curve, uncalibrated; the
     arpack_shift_invert recipe leaves cuDSS in 2D unestimated); a polished mixed LDL^T prices its complex64 basis."""
     order = DISCRETIZATION_ORDERS[settings_values['discretization']]
     unknowns = float(estimated_unknowns(int(mesh.n_elements), int(mesh.n_edges), int(mesh.n_nodes), order))
     nnz = FEM_ENTRIES_PER_ROW[order] * unknowns
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
-    assemblies = 3.0 if settings_values['group_index'] else 1.0   # the Hellmann-Feynman pencils at omega (1 +- step)
+    # dispersion: a full solve per stencil frequency; group_index: the Hellmann-Feynman pencils at omega (1 +- step)
+    extra_solves = float(len(DISPERSION_STEP_MULTIPLES)) if settings_values['dispersion'] else 0.0
+    assemblies = 1.0 + (extra_solves if extra_solves else 2.0 if settings_values['group_index'] else 0.0)
     assembly = (te.HostStream(FEM_MODE_ASSEMBLY_BYTES_PER_ENTRY * nnz), te.PythonCalls(FEM_MODE_ASSEMBLY_CALLS))
     solves = te.TimeEstimate((te.TimeItem(FEM_MODE_ASSEMBLY_ITEM, 'solve', points, 'exact',
                                           tuple((assemblies, op) for op in assembly),
                                           counter=physics_counter(context, 'solves')),))
     host = eigen_backend_kwargs(context)
     return te.combine((solves, context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16,
-                                                   solves=points, factorizations=points,
+                                                   solves=points * (1.0 + extra_solves),
+                                                   factorizations=points * (1.0 + extra_solves),
                                                    eigenpairs=mode_eigen_count(int(settings_values['n_modes'])),
                                                    factor_scale=FEM_LU_FILL_FACTOR, solve_scale=FEM_LU_FILL_FACTOR,
                                                    single_basis=fem_modes_polished(   # its complex64 device basis
@@ -833,8 +1157,10 @@ def _selftest_cases():
     from .selftests_modes_backend import MODES_BACKEND_SELFTEST_CASES
     from .selftests_modes_fem import MODES_FEM_SELFTEST_CASES
     from .selftests_shg_overlap import SHG_OVERLAP_SELFTEST_CASES
+    from .selftests_waveguide_outputs import WAVEGUIDE_OUTPUT_SELFTEST_CASES
     return (*CROSS_SECTION_CPU_SELFTESTS, *EM_MODES_SELFTEST_CASES, *CARRIER_SELFTEST_CASES,
-            *SHG_OVERLAP_SELFTEST_CASES, *MODES_BACKEND_SELFTEST_CASES, *MODES_FEM_SELFTEST_CASES)
+            *SHG_OVERLAP_SELFTEST_CASES, *MODES_BACKEND_SELFTEST_CASES, *MODES_FEM_SELFTEST_CASES,
+            *WAVEGUIDE_OUTPUT_SELFTEST_CASES)
 
 
 def register(registry):

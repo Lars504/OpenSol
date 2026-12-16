@@ -1,5 +1,6 @@
-"""CPU self-test of the A7 nk_fit (physics/em/material_fit, materials.effective_material_data): analytic round trip
-and the library tables (no model run)."""
+"""CPU self-tests of the library optical data (no model run): the A7 nk_fit (physics/em/material_fit,
+materials.effective_material_data: analytic round trip and the library tables) and the library index formulas
+(materials.index_formulas, materials.INDEX_FORMULAS) against tabulated reference indices."""
 import math
 
 import numpy as np
@@ -14,9 +15,9 @@ _ROUND_TRIP_DRUDE = (1.3e16, 6.0e13)
 _ROUND_TRIP_LORENTZ = ((1.5, 5.5e15, 6.0e14), (0.8, 9.0e15, 2.0e15))
 _ROUND_TRIP_BAND = (300e-9, 900e-9, 61)   # start, stop [m], samples
 _ROUND_TRIP_TOLERANCE = 1e-3
-# library material, n_lorentz, fit range [m]
+# library material, n_lorentz, fit range [m]; n_bk7 stands for every formula-only (k = 0) library material
 _LIBRARY_FITS = (('silver', 2, 400e-9, 900e-9), ('gold', 3, 500e-9, 1000e-9), ('aluminum', 3, 400e-9, 1000e-9),
-                 ('silicon', 2, 400e-9, 1000e-9))
+                 ('silicon', 2, 400e-9, 1000e-9), ('n_bk7', 2, 400e-9, 2000e-9))
 _LIBRARY_ERROR_LIMIT = 0.1   # max |eps error| / |eps| a library fit must reach (validation warns above 0.02)
 _CONSISTENCY_TOLERANCE = 1e-5   # expanded poles (DrudePole / LorentzPole chi) vs the PoleFit's own error
 
@@ -87,6 +88,113 @@ def _check_nk_fit(results):
                         'library_poles': library_poles, 'violations': violations}}
 
 
+# (library material, optical property, vacuum wavelength [m], reference index, tolerance, reference): tabulated or
+# catalogue indices independent of the formula transcription; the tolerance covers the spread between sources (tight
+# for glass catalogues, ~0.5 % for semiconductors and films)
+_INDEX_REFERENCES = (
+    ('n_bk7', 'eps_r', 587.56e-9, 1.51680, 3e-5, 'SCHOTT N-BK7 data sheet n_d'),
+    ('n_bk7', 'eps_r', 486.13e-9, 1.52238, 3e-5, 'SCHOTT N-BK7 data sheet n_F'),
+    ('n_bk7', 'eps_r', 656.27e-9, 1.51432, 3e-5, 'SCHOTT N-BK7 data sheet n_C'),
+    ('silica', 'eps_r', 587.56e-9, 1.4585, 1e-4, 'fused silica n_d (Corning 7980, Heraeus Suprasil)'),
+    ('calcium_fluoride', 'eps_r', 587.56e-9, 1.4338, 1e-4, 'CaF2 n_d (crystal suppliers)'),
+    ('barium_fluoride', 'eps_r', 589.3e-9, 1.4744, 3e-4, 'BaF2 n_D (crystal suppliers)'),
+    ('sapphire_z_cut', 'eps_r', 589.3e-9, 1.7681, 2e-4, 'sapphire n_o at the sodium D line'),
+    ('sapphire_z_cut', 'eps_zz', 589.3e-9, 1.7600, 2e-4, 'sapphire n_e at the sodium D line'),
+    ('magnesium_fluoride_z_cut', 'eps_r', 589.3e-9, 1.3777, 2e-4, 'MgF2 n_o at the sodium D line'),
+    ('magnesium_fluoride_z_cut', 'eps_zz', 589.3e-9, 1.3895, 2e-4, 'MgF2 n_e at the sodium D line'),
+    ('rutile_z_cut', 'eps_r', 589.3e-9, 2.613, 5e-3, 'rutile n_omega (mineralogy tables)'),
+    ('rutile_z_cut', 'eps_zz', 589.3e-9, 2.909, 5e-3, 'rutile n_epsilon (mineralogy tables)'),
+    ('aluminum_nitride_z_cut', 'eps_r', 1.55e-6, 2.12, 1e-2, 'AlN n_o of the AlN photonics literature'),
+    ('aluminum_nitride_z_cut', 'eps_zz', 1.55e-6, 2.16, 1e-2, 'AlN n_e of the AlN photonics literature'),
+    ('gallium_nitride', 'eps_r', 632.8e-9, 2.38, 1e-2, 'GaN n_o at 633 nm'),
+    ('gallium_arsenide', 'eps_r', 1.55e-6, 3.374, 5e-3, 'GaAs at 1.55 um (commonly quoted)'),
+    ('indium_phosphide', 'eps_r', 1.55e-6, 3.167, 5e-3, 'InP at 1.55 um (commonly quoted)'),
+    ('germanium_4um', 'eps_r', 10.6e-6, 4.0026, 2e-3, 'Ge at 10.6 um (infrared optics suppliers)'),
+    ('pmma', 'eps_r', 587.56e-9, 1.4905, 5e-4, 'PMMA n_d (polymer tables)'),
+)
+_FORMULA_PROPERTY_TOLERANCE = 1e-4   # |sqrt(library eps) - formula n| at the entry's wavelength (silica: rounded eps_r)
+_FORMULA_TABLE_TOLERANCE = 2e-4      # |table n interpolated at the entry's wavelength - formula n|
+_AFROMOWITZ_GAAS_TOLERANCE = 5e-3    # relative: Afromowitz x = 0 against the Skauli GaAs formula (independent models)
+_AFROMOWITZ_GAAS_WAVELENGTHS = (1.0e-6, 1.3e-6, 1.55e-6)
+_DRUDE_DC_TOLERANCE = 1e-3           # relative: indium_tin_oxide sigma_dc against eps0 omega_p^2 / gamma of its pole
+
+
+def _check_index_formulas(results):
+    from ...core.constants import EPS0
+    from ...materials import INDEX_FORMULAS, REGISTRY
+    from ...materials.index_formulas import afromowitz_algaas
+    violations, reference_errors = [], {}
+
+    # 1. formula values against reference indices (the transcription check)
+    worst = 0.0
+    for name, prop, wavelength, reference, tolerance, source in _INDEX_REFERENCES:
+        index = INDEX_FORMULAS[name][1][prop].index(wavelength)
+        ratio = abs(index - reference) / tolerance
+        reference_errors[f'{name} {prop} {wavelength * 1e9:.2f} nm'] = {
+            'formula': index, 'reference': reference, 'tolerance': tolerance, 'source': source}
+        worst = max(worst, ratio)
+
+    # 2. library entries against their formulas, formula tables against the formulas, ranges enforced
+    for name, (wavelength, formulas) in INDEX_FORMULAS.items():
+        material = REGISTRY[name]
+        for prop, formula in formulas.items():
+            value = (material.optical or {}).get(prop)
+            exact = formula.index(wavelength)
+            if value is None or abs(math.sqrt(value) - exact) > _FORMULA_PROPERTY_TOLERANCE:
+                violations.append(f'{name}: {prop} {value} differs from its formula ({exact ** 2:.6g})')
+            for outside in (formula.wavelength_min_um * 0.99e-6, formula.wavelength_max_um * 1.01e-6):
+                try:
+                    formula.index(outside)
+                    violations.append(f'{name}: {prop} formula accepted {outside * 1e6:.4g} um outside its range')
+                except ValueError:
+                    pass
+        table = material.nk_table
+        if table is not None and 'eps_r' in formulas:
+            formula = formulas['eps_r']
+            ends = (table.wavelengths[0] * 1e6, table.wavelengths[-1] * 1e6)
+            if (abs(ends[0] / formula.wavelength_min_um - 1.0) > 1e-9
+                    or abs(ends[1] / formula.wavelength_max_um - 1.0) > 1e-9):
+                violations.append(f'{name}: table range {ends} differs from the formula range')
+            if any(k != 0.0 for k in table.k):
+                violations.append(f'{name}: a formula table with k != 0')
+            interpolated = float(np.interp(wavelength, table.wavelengths, table.n))
+            if abs(interpolated - formula.index(wavelength)) > _FORMULA_TABLE_TOLERANCE:
+                violations.append(f'{name}: table n {interpolated:.6g} at {wavelength * 1e6:g} um differs from the '
+                                  f'formula {formula.index(wavelength):.6g}')
+
+    # 3. every library entry: finite properties, permittivities >= 1
+    for name, material in REGISTRY.items():
+        for key, value in material.model_properties().items():
+            if not math.isfinite(value):
+                violations.append(f'{name}: {key} = {value} is not finite')
+            elif key in ('eps_r', 'eps_xx', 'eps_yy', 'eps_zz') and value < 1.0:
+                violations.append(f'{name}: {key} = {value} below 1')
+
+    # 4. Afromowitz AlGaAs at x = 0 against the Skauli GaAs formula; compositions outside its range refused
+    gaas, algaas_zero = INDEX_FORMULAS['gallium_arsenide'][1]['eps_r'], afromowitz_algaas(0.0)
+    afromowitz_errors = {f'{wavelength * 1e6:g} um': algaas_zero.index(wavelength) / gaas.index(wavelength) - 1.0
+                         for wavelength in _AFROMOWITZ_GAAS_WAVELENGTHS}
+    violations += [f'Afromowitz x = 0 vs Skauli GaAs at {key}: {error:.3g}' for key, error in afromowitz_errors.items()
+                   if abs(error) > _AFROMOWITZ_GAAS_TOLERANCE]
+    for fraction in (-0.1, 0.5):
+        try:
+            afromowitz_algaas(fraction)
+            violations.append(f'afromowitz_algaas accepted x = {fraction}')
+        except ValueError:
+            pass
+
+    # 5. indium_tin_oxide: its sigma_dc is the DC limit of its (float32-rounded) Drude pole
+    pole = REGISTRY['indium_tin_oxide'].dispersion_models()[0]
+    drude_dc = EPS0 * pole['omega_p'] ** 2 / pole['gamma']
+    sigma_dc = REGISTRY['indium_tin_oxide'].electrical['sigma_dc']
+    if abs(sigma_dc / drude_dc - 1.0) > _DRUDE_DC_TOLERANCE:
+        violations.append(f'indium_tin_oxide: sigma_dc {sigma_dc:.6g} vs Drude DC limit {drude_dc:.6g}')
+
+    return {'measured': worst, 'expected': 0.0, 'error': worst + len(violations), 'tolerance': 1.0,
+            'details': {'reference_errors': reference_errors, 'afromowitz_vs_skauli': afromowitz_errors,
+                        'violations': violations}}
+
+
 MATERIAL_FIT_SELFTEST_CASES = (
     SelfTestCase(
         name='em_nk_fit',
@@ -97,12 +205,34 @@ MATERIAL_FIT_SELFTEST_CASES = (
                     'Drude + 2 Lorentz poles: the exact model is in the search space, so the max |eps error| / |eps| '
                     'must vanish up to the float32 rounding of the pole values and the solver tolerance. Library: '
                     'silver (2 Lorentz, 400-900 nm), gold (3, 500-1000 nm), aluminum (3, 400-1000 nm), silicon (2, '
-                    '400-1000 nm) expanded by materials.effective_material_data must give passive poles (all values '
-                    '>= 0), eps_inf >= 1 (silicon: replacing the library eps_r), the PoleFit error again through '
-                    'make_pole and dispersion.complex_permittivity (the FDFD / FDTD chi, to 1e-5) and a max relative '
+                    '400-1000 nm) and n_bk7 (2, 400-2000 nm; the table from its dispersion formula, k = 0) '
+                    'expanded by materials.effective_material_data must give passive '
+                    'poles (all values >= 0), eps_inf >= 1 (silicon: replacing the library eps_r), the PoleFit error '
+                    'again through make_pole and dispersion.complex_permittivity (the FDFD / FDTD chi, to 1e-5) and a '
+                    'max relative '
                     f'error below {_LIBRARY_ERROR_LIMIT}. error = round-trip error + failed checks; tolerance '
                     f'{_ROUND_TRIP_TOLERANCE}.',
         specs=lambda: {},
         check=_check_nk_fit,
+    ),
+    SelfTestCase(
+        name='em_library_index_formulas',
+        label='Library materials: refractive-index formulas',
+        description='CPU check of the library dispersion formulas (materials.index_formulas, no model run). The '
+                    'formula index of each entry in _INDEX_REFERENCES (glass catalogue n_d / n_F / n_C of N-BK7 to '
+                    '3e-5, fused silica and CaF2 n_d to 1e-4, BaF2 n_D 3e-4, sapphire and MgF2 n_o / n_e at 589.3 nm '
+                    'to 2e-4, rutile 5e-3, AlN at 1.55 um and GaN at 633 nm 1e-2, GaAs and InP at 1.55 um 5e-3, Ge '
+                    'at 10.6 um 2e-3, PMMA n_d 5e-4) against the reference: measured = the largest |n - n_ref| / '
+                    'tolerance. Checked besides (each failure adds 1 to the error): every INDEX_FORMULAS entry holds '
+                    f'its formula values (sqrt of eps_r / eps_zz to {_FORMULA_PROPERTY_TOLERANCE:g}) and refuses '
+                    'wavelengths 1 % outside its range; a formula table spans exactly the formula range, has k = 0 '
+                    f'and interpolates to the formula at the entry wavelength ({_FORMULA_TABLE_TOLERANCE:g}); every '
+                    'library property is finite and every eps_r / eps_xx / eps_yy / eps_zz >= 1; the Afromowitz '
+                    'AlGaAs model at x = 0 agrees with the independent Skauli GaAs formula at 1.0, 1.3 and 1.55 um '
+                    f'(relative {_AFROMOWITZ_GAAS_TOLERANCE:g}) and refuses x = -0.1 and 0.5; indium_tin_oxide\'s '
+                    'sigma_dc is eps0 omega_p^2 / gamma of its Drude pole (relative '
+                    f'{_DRUDE_DC_TOLERANCE:g}). tolerance 1.',
+        specs=lambda: {},
+        check=_check_index_formulas,
     ),
 )

@@ -400,7 +400,9 @@ def _coupling_types(em_types, absorbing_em_types, has_currents):
                     'continued from the previous one; no em_modes or time-domain physics beside it). em_fdtd_hz puts '
                     'each E_x / E_y face loss into its lossy neighbour cells (sigma_e by conductivity, poles to the '
                     "dispersive cells); em_fdfd_hz uses each cell's loss with |E_x|^2, |E_y|^2 averaged over its two "
-                    'faces. Time-stepped EM: leave every null or equal to the heat every (validation warns otherwise). '
+                    'faces; em_fdfd_3d (tetrahedra, frequency_domain only, heat on the same mesh) the element-exact '
+                    'loss of its shown driven column over each element (sigma_m and surface_impedance losses '
+                    'included). Time-stepped EM: leave every null or equal to the heat every (validation warns otherwise). '
                     'A cw window W = every * dt_EM averages cos^2 '
                     'exactly only over whole half optical periods, else up to T_opt / (2 pi W) off, varying per cell '
                     '(validation warns above 1 % naming the nearest whole-half-period every). Transient heat with '

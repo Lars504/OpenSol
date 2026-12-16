@@ -22,6 +22,7 @@ from .definition_common import (BOX_CELLS, EM_FAMILY, FLUX_PARAMS, FREQUENCY_DOM
                                 state_arrays_read, waveform_params, write_dispersive_materials)
 from .definition_feature_validation import _line_cells, _selected_shapes
 from .definition_harmonic_fdtd import HARMONIC_FDTD_TEXT, make_validate_harmonic_fdtd
+from .definition_sparameters import sparameters_feature
 from .definition_resonance import RESONANCE_SUMMARY, em_resonance_probe
 from .fdtd_bor_ports import fdtd_bor_mode_source_result
 from .materials import EM_MATERIAL_SCHEMAS
@@ -291,6 +292,7 @@ _FEATURES = (
                 apply=_apply_mode_monitor, result=object_result(fdtd_bor_mode_result, with_solver=True),
                 validate=_with_wavelength_range(_validate_fdtd_port(source=False)),
                 memory_estimate=fdtd_bor_mode_memory_estimate),
+    sparameters_feature(),
 )
 
 # ---- type ----

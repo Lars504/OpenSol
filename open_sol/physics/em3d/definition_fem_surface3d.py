@@ -9,8 +9,8 @@ import numpy as np
 
 from ...core.constants import C0, FACES_3D, LUMPED_PORT_SHEET, PEC_SHEET, RESISTIVE_SHEET, TETRAHEDRON_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FeatureType, Issue, Param, feature_path,
-                             resolve_values)
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, FeatureType, Issue,
+                             Param, feature_path, resolve_values)
 from .boundaries3d import AXES
 from .definition_fem_ports3d import WAVE_PORT, _PARAMS as _WAVE_PORT_PARAMS
 from .fem_surface_terms3d import (IMPEDANCE_FACE_TYPE, ROUGHNESS_MODELS, LumpedPort3D, SurfaceImpedance3D,
@@ -136,7 +136,9 @@ _TOUCHSTONE_DESCRIPTION = (
     '1.0 or 2.0, RI / MA / DB, at the port reference impedances (lumped ports: real Z0) or renormalised to '
     "reference_impedance (wave ports need it). Result 'table', one row per frequency (ascending): frequency [Hz], "
     'S<i>_<j>_re / _im; arrays frequency, s_re / s_im, z_re / z_im [ohm], y_re / y_im [S] (f, n, n) at the written '
-    'references, references [ohm], labels; export_file / export_text (the file).')
+    'references, references [ohm], labels; export_file / export_text (the file); the shared S-parameter entries of '
+    "core.sparameters (normalization 'power_wave', port_modes, reference_planes, measured_ports, wavelength), read by "
+    'api Results.sparameters / network.')
 
 
 # ---- applies ----
@@ -274,27 +276,23 @@ def touchstone_network(results, reference_impedance=0.0) -> tuple:
 
 def _touchstone_result(values, solver, feature_name) -> dict:
     """'table' of S per frequency plus the Touchstone text, Z and Y arrays (_TOUCHSTONE_DESCRIPTION)."""
-    from ...core.touchstone import s_to_y, s_to_z, touchstone_extension, touchstone_text
+    from ...core.sparameters import SParameters, label_mode_number, sparameter_result
+    from ...core.touchstone import s_to_y, s_to_z
     results = solver.scattering_results()
     if not results:
         raise ValueError(f"touchstone '{feature_name}': no S matrix (run the frequency_domain study with ports)")
     frequencies, s, references, labels = touchstone_network(results, values['reference_impedance'])
-    count = len(labels)
-    comments = [f'open_sol em_fdfd_3d S parameters ({feature_name}): power waves, exp(+j omega t)',
-                'ports: ' + ', '.join(f'{index + 1} = {label}' for index, label in enumerate(labels))]
-    text = touchstone_text(frequencies, s, references, version=values['version'], data_format=values['data_format'],
-                           frequency_unit=values['frequency_unit'], comments=comments)
-    entries = [(i, j) for i in range(count) for j in range(count)]
-    rows = [[float(frequency)] + [float(part) for i, j in entries for part in (matrix[i, j].real, matrix[i, j].imag)]
-            for frequency, matrix in zip(frequencies, s)]
+    references = np.real(np.asarray(references, dtype=np.complex128))
+    network = SParameters(frequencies, s, tuple(labels), tuple(label_mode_number(label) for label in labels),
+                          tuple(f'port feature {label.partition(":")[0]}' for label in labels), 'power_wave',
+                          references, None,
+                          'wave ports: the mode phase at the port plane (fem_ports3d rule); lumped ports: the gap '
+                          'voltage', f'em_fdfd_3d {feature_name}')
     z, y = s_to_z(s, references), s_to_y(s, references)
-    return {'kind': 'table', 'columns': ['frequency'] + [f'S{i + 1}_{j + 1}_{part}' for i, j in entries
-                                                         for part in ('re', 'im')],
-            'units': ['Hz'] + ['1'] * (2 * len(entries)), 'rows': rows, 'labels': list(labels),
-            'frequency': frequencies, 's_re': s.real.copy(), 's_im': s.imag.copy(), 'z_re': z.real.copy(),
-            'z_im': z.imag.copy(), 'y_re': y.real.copy(), 'y_im': y.imag.copy(),
-            'references': np.real(np.asarray(references, dtype=np.complex128)),
-            'export_file': f'{feature_name}{touchstone_extension(count)}', 'export_text': text}
+    result = sparameter_result(network, feature_name, version=values['version'], data_format=values['data_format'],
+                               frequency_unit=values['frequency_unit'])
+    result.update(z_re=z.real.copy(), z_im=z.imag.copy(), y_re=y.real.copy(), y_im=y.imag.copy())
+    return result
 
 
 def _touchstone_callback(session, solver, values, feature_spec, options):
@@ -320,9 +318,10 @@ def _settings(vctx, physics_spec):
 
 def _study_issues(vctx, path, feature_type, eigen_ok=False):
     study = vctx.spec.study.type
-    if study == FREQUENCY_DOMAIN_STUDY or (eigen_ok and study == EIGENFREQUENCY_STUDY):
+    if study in (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY) or (eigen_ok and study == EIGENFREQUENCY_STUDY):
         return []
-    return [Issue('warning', path, f"{feature_type} acts only in a {FREQUENCY_DOMAIN_STUDY} study"
+    return [Issue('warning', path, f"{feature_type} acts only in a {FREQUENCY_DOMAIN_STUDY} or {OPTIMIZATION_STUDY} "
+                                   "study"
                                    f"{' (or frozen at the target in an eigenfrequency study)' if eigen_ok else ''}; "
                                    f'the {study} study ignores it')]
 

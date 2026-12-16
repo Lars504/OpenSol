@@ -1,5 +1,5 @@
 """Material library: REGISTRY of the library Materials, get, effective_material_data (library merge, 'crystal' entry,
-'nk_fit' pole expansion) and fitted_library_poles."""
+'nk_fit' pole expansion), fitted_library_poles and INDEX_FORMULAS (the formulas behind library optical values)."""
 import functools
 
 import numpy as np
@@ -18,12 +18,56 @@ from .heavy_water import HEAVY_WATER
 from .water_532nm import WATER_532NM
 from .gst import GST_225_AMORPHOUS, GST_225_CRYSTALLINE
 from .ce_yig import CE_YIG
+from .n_bk7 import N_BK7, N_BK7_INDEX
+from .calcium_fluoride import CALCIUM_FLUORIDE, CALCIUM_FLUORIDE_INDEX
+from .barium_fluoride import BARIUM_FLUORIDE, BARIUM_FLUORIDE_INDEX
+from .magnesium_fluoride import (MAGNESIUM_FLUORIDE_Z_CUT, MAGNESIUM_FLUORIDE_ORDINARY_INDEX,
+                                 MAGNESIUM_FLUORIDE_EXTRAORDINARY_INDEX)
+from .sapphire import SAPPHIRE_Z_CUT, SAPPHIRE_ORDINARY_INDEX, SAPPHIRE_EXTRAORDINARY_INDEX
+from .rutile import RUTILE_Z_CUT, RUTILE_ORDINARY_INDEX, RUTILE_EXTRAORDINARY_INDEX
+from .aluminum_nitride import (ALUMINUM_NITRIDE_Z_CUT, ALUMINUM_NITRIDE_ORDINARY_INDEX,
+                               ALUMINUM_NITRIDE_EXTRAORDINARY_INDEX)
+from .gallium_nitride import GALLIUM_NITRIDE, GALLIUM_NITRIDE_ORDINARY_INDEX
+from .gallium_arsenide import GALLIUM_ARSENIDE, GALLIUM_ARSENIDE_INDEX
+from .algaas import AL30_GA70_AS, AL30_GA70_AS_INDEX
+from .indium_phosphide import INDIUM_PHOSPHIDE, INDIUM_PHOSPHIDE_INDEX
+from .germanium import GERMANIUM_4UM, GERMANIUM_INDEX, GERMANIUM_WAVELENGTH
+from .pmma import PMMA, PMMA_INDEX
+from .indium_tin_oxide import INDIUM_TIN_OXIDE
+from .silica import SILICA_INDEX
+from .index_formulas import REFERENCE_WAVELENGTH, IndexFormula
 
 
 REGISTRY = {
     m.name: m for m in (GOLD, SILVER, ALUMINUM, SILICON, SILICA, SILICON_NITRIDE, LITHIUM_NIOBATE_Z_CUT,
                         LITHIUM_NIOBATE_X_CUT, AIR, WATER, HEAVY_WATER, WATER_532NM, GST_225_AMORPHOUS,
-                        GST_225_CRYSTALLINE, CE_YIG)
+                        GST_225_CRYSTALLINE, CE_YIG, N_BK7, CALCIUM_FLUORIDE, BARIUM_FLUORIDE,
+                        MAGNESIUM_FLUORIDE_Z_CUT, SAPPHIRE_Z_CUT, RUTILE_Z_CUT, ALUMINUM_NITRIDE_Z_CUT,
+                        GALLIUM_NITRIDE, GALLIUM_ARSENIDE, AL30_GA70_AS, INDIUM_PHOSPHIDE, GERMANIUM_4UM, PMMA,
+                        INDIUM_TIN_OXIDE)
+}
+
+# library material -> (wavelength [m] of its optical dict, {optical property: IndexFormula it was evaluated from});
+# silica's rounded eps_r predates its formula. The self-test em_library_index_formulas checks every entry against its
+# formulas and its nk_table (when it has one) against the 'eps_r' formula.
+INDEX_FORMULAS = {
+    'silica': (REFERENCE_WAVELENGTH, {'eps_r': SILICA_INDEX}),
+    'n_bk7': (REFERENCE_WAVELENGTH, {'eps_r': N_BK7_INDEX}),
+    'calcium_fluoride': (REFERENCE_WAVELENGTH, {'eps_r': CALCIUM_FLUORIDE_INDEX}),
+    'barium_fluoride': (REFERENCE_WAVELENGTH, {'eps_r': BARIUM_FLUORIDE_INDEX}),
+    'magnesium_fluoride_z_cut': (REFERENCE_WAVELENGTH, {'eps_r': MAGNESIUM_FLUORIDE_ORDINARY_INDEX,
+                                                        'eps_zz': MAGNESIUM_FLUORIDE_EXTRAORDINARY_INDEX}),
+    'sapphire_z_cut': (REFERENCE_WAVELENGTH, {'eps_r': SAPPHIRE_ORDINARY_INDEX,
+                                              'eps_zz': SAPPHIRE_EXTRAORDINARY_INDEX}),
+    'rutile_z_cut': (REFERENCE_WAVELENGTH, {'eps_r': RUTILE_ORDINARY_INDEX, 'eps_zz': RUTILE_EXTRAORDINARY_INDEX}),
+    'aluminum_nitride_z_cut': (REFERENCE_WAVELENGTH, {'eps_r': ALUMINUM_NITRIDE_ORDINARY_INDEX,
+                                                      'eps_zz': ALUMINUM_NITRIDE_EXTRAORDINARY_INDEX}),
+    'gallium_nitride': (REFERENCE_WAVELENGTH, {'eps_r': GALLIUM_NITRIDE_ORDINARY_INDEX}),
+    'gallium_arsenide': (REFERENCE_WAVELENGTH, {'eps_r': GALLIUM_ARSENIDE_INDEX}),
+    'al30_ga70_as': (REFERENCE_WAVELENGTH, {'eps_r': AL30_GA70_AS_INDEX}),
+    'indium_phosphide': (REFERENCE_WAVELENGTH, {'eps_r': INDIUM_PHOSPHIDE_INDEX}),
+    'germanium_4um': (GERMANIUM_WAVELENGTH, {'eps_r': GERMANIUM_INDEX}),
+    'pmma': (REFERENCE_WAVELENGTH, {'eps_r': PMMA_INDEX}),
 }
 
 
@@ -127,5 +171,8 @@ __all__ = [
     'Material', 'NkTable', 'fitted_library_poles',
     'GOLD', 'SILVER', 'ALUMINUM', 'SILICON', 'SILICA', 'SILICON_NITRIDE', 'LITHIUM_NIOBATE_Z_CUT',
     'LITHIUM_NIOBATE_X_CUT', 'AIR', 'WATER', 'HEAVY_WATER', 'WATER_532NM', 'GST_225_AMORPHOUS', 'GST_225_CRYSTALLINE',
+    'CE_YIG', 'N_BK7', 'CALCIUM_FLUORIDE', 'BARIUM_FLUORIDE', 'MAGNESIUM_FLUORIDE_Z_CUT', 'SAPPHIRE_Z_CUT',
+    'RUTILE_Z_CUT', 'ALUMINUM_NITRIDE_Z_CUT', 'GALLIUM_NITRIDE', 'GALLIUM_ARSENIDE', 'AL30_GA70_AS',
+    'INDIUM_PHOSPHIDE', 'GERMANIUM_4UM', 'PMMA', 'INDIUM_TIN_OXIDE', 'IndexFormula', 'INDEX_FORMULAS',
     'REGISTRY', 'get', 'effective_material_data', 'crystal_entry', 'crystal_entries',
 ]

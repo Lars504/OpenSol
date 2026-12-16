@@ -32,9 +32,18 @@ matrix of one frequency)."""
 # (r,) diagonal or (r, r) symmetric, invertible); then matrix(omega) is not called and the core factors the bordered
 # system [[A, U], [U^T, -D^-1]] (one factor, symmetric when A is; robust where A alone is singular, e.g. the closed
 # PMC cavity behind a port at its resonances, which Woodbury on A's factor is not). A port's dense rank-n_modes block
-# so never enters the sparse pattern. The reduced sweep applies U D U^T as an operator (fem_driven3d header).
+# so never enters the sparse pattern. The reduced sweep applies U D U^T as an operator (fem_driven3d header). A term
+# whose B is not complex symmetric returns (U, D, V) with B = U D V^T (V (n_dofs, r) like U; periodic ports: V =
+# conj(U)) and sets symmetric False; on Bloch meshes the border is P^H U and V^T P.
+# Bloch wave vector per frequency: bloch_k(fem, omega) may return (kx, ky, kz) [rad/m] the term needs at omega (a
+# periodic port at an incidence angle); FEMPhysics3D.solve_driven sets it (set_bloch_k: components of non-periodic axes
+# ignored) before the assembly, and terms read the current one as fem.bloch_k. Terms asking for different ones raise.
 # Warnings: take_warnings() of terms and monitors (texts raised since the last call, default none) are drained after
 # every frequency and logged by the study as runtime warnings of that frequency.
+# Losses: element_losses(fem, solutions, omega) books the power a passive term dissipates (surface impedance) on mesh
+# elements for the absorbed power (fem_absorption3d: q_abs, the heat source, region totals); a port's power leaves the
+# model and is booked nowhere (default None). The em_power_balance record counts a booking term by its booked loss and
+# every other term by Im(e^H B e) / (2 omega mu0) of its matrix (fem_driven3d DrivenSolve3D.sources_balance).
 # Generated harmonics (fem_nonlinear3d): harmonic_twin() gives the term the solve at n omega uses beside the pump's
 # (self for terms whose state is only the prepared omega; a new instance for terms tracking state across frequencies,
 # as wave ports' modes); default ValueError. Beam envelope (fem_envelope3d header): monitors read the envelope
@@ -83,13 +92,26 @@ class DrivenBoundaryTerm3D(ABC):
 
     def low_rank(self, omega):
         """None (default: matrix() gives B), or (U, D) with B = U D U^T (module header "Low-rank terms"): U (n_dofs, r)
-        scipy sparse or ndarray on the full numbering, D (r,) diagonal or (r, r) symmetric, invertible."""
+        scipy sparse or ndarray on the full numbering, D (r,) diagonal or (r, r) symmetric, invertible; or (U, D, V)
+        with B = U D V^T (symmetric False)."""
+        return None
+
+    def bloch_k(self, fem, omega):
+        """None (default), or the (kx, ky, kz) Bloch wave vector [rad/m] this term needs at omega (module header);
+        called before prepare."""
         return None
 
     def take_warnings(self) -> list:
         """Warning texts raised since the last call (mode tracking, degenerate modes, ...), then forgotten; [] default.
         The core drains it after every frequency (study log, one entry per frequency)."""
         return []
+
+    def element_losses(self, fem, solutions, omega):
+        """None (default: the term dissipates nothing inside the model, e.g. a port's power leaves it), or (elements
+        (k,) int, float64 (k, n_c) [W]) the time-average power the term dissipates per column of the full-numbering
+        solutions (n_dofs, n_c), booked on mesh elements (an element may repeat): absorbed power that heats
+        (fem_absorption3d header; surface impedances)."""
+        return None
 
     def claimed_dofs(self, fem):
         """None, or int64 full-numbering dofs PEC elements touch that must stay free (module header); called at every

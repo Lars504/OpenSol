@@ -9,6 +9,15 @@ attached boundary terms, S matrices per frequency) and FEMRenderer3D (point samp
 # Driven records: per solved omega the DrivenSolve3D outputs without the column solutions (S matrix, source powers,
 # outgoing waves of the sources column, term extras), kept for the feature results of every wavelength; the column
 # solutions of the last solve only (the shown field; snapshots keep host copies through solution_state).
+# Absorbed power (fem_absorption3d): every driven solve integrates the losses of all its columns (absorption, float64
+# per element and column); the shown driven column's density [W/m^3] is the renderer's absorbed_power and the EM loss
+# protocol's take_absorbed_power (em_heat_joule, photogeneration: the sources column after a solve, else the first
+# excitation; a resonance has none). Region totals of the absorbed_power_total features go into the driven record
+# ('absorbed'), the sources column's em_power_balance (worst over the solves) into conservation_records.
+# Coupled wavelength scan (model.study _run_coupled_wavelengths): the omega setter moves the target and step() then
+# solves the driven problem whenever omega or the materials changed since the last solve; without the setter step()
+# does nothing (the eigenfrequency and frequency_domain hooks solve). A shown generated harmonic or mixing channel keeps
+# the pump column's absorbed power (their own losses are not built).
 # Beam envelope (set_beam_envelope, fem_envelope3d) and generated harmonics (add_nonlinear_medium /
 # add_harmonic_generation, fem_nonlinear3d): after a pump frequency's monitors, every harmonic_generation solves its
 # polarisation at n omega (fem3d.solve_generated, twin boundary terms) and records it under driven_records[omega]
@@ -17,17 +26,24 @@ attached boundary terms, S matrices per frequency) and FEMRenderer3D (point samp
 # refactorise the pump's 'driven' factor slot), every nonlinear_mixing iterates its channels on the kept pump channel
 # (solve_driven(keep_channel=True)) and its own factor slots and records under driven_records[omega]['mixing'][label];
 # the pump channel is dropped after the frequency. Mirror faces and Bloch k != 0 are refused for both features.
+# Inverse design (add_design_region / add_objective, fem_design3d / fem_adjoint3d): solve_design (the optimization
+# study's DesignAdjointSolver hook) runs solve_harmonic_adjoint per design wavelength: the driven solve keeps its
+# channel, the adjoint solve runs on its factor before _after_driven (whose mixings / harmonics may refactorise the
+# 'driven' slot), then the usual records; the objectives are driven monitors (recorded in every driven study).
 import math
+import time
 
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import C0, TETRAHEDRON_MESH
+from ...core.constants import C0, DTYPE, TETRAHEDRON_MESH
 from ...core.iteration_log import IterationStream, active_log
 from ...core.solver_base import PhysicsSolver
 from ...fem.mesh3d import POOR_RADIUS_RATIO
 from ..em.materials import material_solution_state, restore_material_solution
 from .fem3d import FEMPhysics3D
+from .fem_absorption3d import element_losses, power_balance_record
+from .fem_adjoint3d import OBJECTIVE_UNITS_3D, adjoint_gradient, is_objective_3d, solve_design
 from .fem_driven3d import SOURCES_COLUMN, PointDipole3D, VolumeCurrent3D
 from .fem_driven_terms3d import DrivenMonitor3D
 from .fem_nonlinear3d import (HarmonicGeneration3D, NonlinearMedium3D, NonlinearPolarizationSource3D,
@@ -45,7 +61,9 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
     mirrors / periodic with Bloch k on matching mesh sides): solve_eigenfrequencies / select_resonance as
     FDFDPhysics3D; solve_harmonic(omega) of the frequency_domain study with add_dipole / add_volume_current sources and
     add_boundary_term terms (ports, impedances: fem_driven_terms3d); PEC and dispersive poles on per-element masks,
-    permittivity slots for the thermo-optic coupling."""
+    permittivity slots for the thermo-optic coupling; the absorbed power of the driven solves (take_absorbed_power,
+    add_absorption_region, conservation_records) and a settable omega with step() for the coupled wavelength scan
+    (module header)."""
 
     name = 'em'
     type_label = 'em_fdfd_3d'
@@ -70,18 +88,46 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.driven_monitors = []      # fem_driven_terms3d.DrivenMonitor3D: record(fem, solve) after each driven solve
         self.host_factor_bytes = None
         self.last_driven_info = None   # DrivenSolve3D.info of the last driven solve
+        self.enable_q_accum = False    # EM loss protocol flag (runner); every driven solve integrates its losses
+        self.absorption = None         # fem_absorption3d.ElementLosses3D of the last driven solve
+        self.absorption_regions = {}   # absorbed_power_total label -> (host bool (n_elements,) mask or None, factor)
+        self.state_revision = 0        # shown-field changes (coupling_term.state_revisions: a new q_abs to transfer)
+        self.n_power_balances = 0      # driven solves with a judged em_power_balance record
+        self._power_balance = None     # worst em_power_balance record (or the first skip) since the build
+        self._shown_absorbed = None    # host float32 (n_elements,) [W/m^3] of the shown driven column, None otherwise
+        self._q_abs = None             # run-backend float32 copy handed out by take_absorbed_power
+        self._q_abs_revision = None    # state_revision _q_abs was copied at
+        self._volumes = None           # host float64 affine element volumes (density = power / volume)
+        self._coupled_scan = False     # the omega setter was used: step() solves (module header)
+        self._solution_current = False   # the last driven solve is of the current omega and materials
+        self._absorption_counters = {'absorption_passes': 0, 'absorption_seconds': 0.0}
         self.nonlinear_media = []      # fem_nonlinear3d.NonlinearMedium3D (chi2_medium / chi3_medium)
         self.harmonic_generations = []   # fem_nonlinear3d.HarmonicGeneration3D, solved after every pump frequency
         self.last_generated_info = {}  # generation label -> DrivenSolve3D.info of its last harmonic solve
         self.nonlinear_mixings = []    # fem_mixing3d.NonlinearMixing3D, iterated after every pump frequency
+        self.design_regions = []       # design_density.ElementDesignRegion (inverse design: fem_design3d)
+        self.objectives = []           # fem_adjoint3d objectives (also driven monitors: recorded every solve)
+        self._sensitivity = None       # EpsSensitivity of the last solve_design
         self.fem = FEMPhysics3D(domain.mesh, boundary_config, materials=self._element_materials,
                                 element_order=element_order, wavelength=wavelength, eigen_solver=eigen_solver,
                                 linear_solver=linear_solver)
 
     @property
     def omega(self) -> float:
-        """Target angular frequency [rad/s] (the wavelength setting)."""
+        """Target angular frequency [rad/s] (the wavelength setting; the coupled wavelength scan sets it)."""
         return self.fem.omega
+
+    @omega.setter
+    def omega(self, omega):
+        """Coupled wavelength scan: the next step() solves the driven problem at omega [rad/s] (module header)."""
+        omega = float(omega)
+        if not (math.isfinite(omega) and omega > 0.0):
+            raise ValueError(f'{type(self).__name__} omega must be finite and > 0 [rad/s], got {omega!r}')
+        if omega != self.fem.omega:
+            self.fem.omega = omega
+            self.fem.system = None   # the eigen assembly belongs to the old target (driven systems are keyed by omega)
+            self._solution_current = False
+        self._coupled_scan = True
 
     @property
     def order(self) -> int:
@@ -104,9 +150,109 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
             f'{POOR_RADIUS_RATIO:g} and an obtuse dihedral angle (smallest ratio {quality.smallest:.3g}): such '
             'slivers worsen the conditioning and the accuracy; check thin gaps in the geometry or set h_min']
 
+    @property
+    def objective_unit(self) -> str:
+        """Unit of J of the adjoint objectives: 'W' (port power), 'V^2/m^2' (field intensity); '' when mixed."""
+        units = {OBJECTIVE_UNITS_3D[item.quantity] for item in self.objectives}
+        return units.pop() if len(units) == 1 else ('W' if not units else '')
+
     def materials_changed(self, names):
         if not set(MATERIAL_ARRAYS).isdisjoint(names):
             self.fem.invalidate()
+            self._solution_current = False
+
+    def step(self, t=None, dt=None):
+        """Coupled wavelength scan (after the omega setter): the driven solve at omega when omega or the materials
+        changed since the last solve; nothing otherwise (module header)."""
+        if self._coupled_scan and not self._solution_current:
+            self.solve_harmonic(self.fem.omega)
+
+    # ---- EM loss protocol (coupling/definitions.py header) ----
+    def take_absorbed_power(self, merge_previous: bool = False):
+        """Absorbed power density [W/m^3] of the shown driven column (float32 run backend (n_elements,), element-exact
+        losses over the affine element volume: fem_absorption3d), overwritten by the next solve; None before a driven
+        solve or while a resonance is shown. merge_previous is ignored (no accumulation window)."""
+        if self._shown_absorbed is None:
+            return None
+        if self._q_abs is None or self._q_abs_revision != self.state_revision:
+            xp = self.xp
+            if self._q_abs is None:
+                self._q_abs = xp.zeros(self.domain.n_elements, dtype=DTYPE)
+            xp.copyto(self._q_abs, xp.asarray(self._shown_absorbed, dtype=DTYPE))
+            self._q_abs_revision = self.state_revision
+        return self._q_abs
+
+    @property
+    def shown_absorbed(self):
+        """Host float32 (n_elements,) absorbed power density [W/m^3] of the shown driven column (read-only by
+        convention), None while a resonance or nothing is shown (renderer_fem3d absorbed_power)."""
+        return self._shown_absorbed
+
+    def element_volumes(self) -> np.ndarray:
+        """Host float64 (n_elements,) affine element volumes [m^3] (kept: the mesh does not change)."""
+        if self._volumes is None:
+            self._volumes = np.asarray(self.domain.mesh.volumes(), dtype=np.float64)
+        return self._volumes
+
+    def add_absorption_region(self, label, mask=None, mirror_factor=1.0):
+        """absorbed_power_total feature: total absorbed power [W] per solved column inside a host bool per-element mask
+        (None: the whole model) times mirror_factor (the images it joins), recorded per frequency in the driven
+        record's 'absorbed' -> label."""
+        label = str(label)
+        if label in self.absorption_regions:
+            raise ValueError(f"absorbed power region '{label}' is already attached")
+        if mask is not None:
+            mask = np.asarray(to_host(mask), dtype=bool)
+            if mask.shape != (self.domain.n_elements,):
+                raise ValueError(f"absorbed power region '{label}': mask {mask.shape} does not match the "
+                                 f'{self.domain.n_elements} elements')
+        mirror_factor = float(mirror_factor)
+        if not (math.isfinite(mirror_factor) and mirror_factor >= 1.0):
+            raise ValueError(f"absorbed power region '{label}': mirror_factor must be >= 1, got {mirror_factor!r}")
+        self.absorption_regions[label] = (mask, mirror_factor)
+        return label
+
+    def conservation_records(self):
+        """ConservationSolver: the worst em_power_balance of the driven solves' sources columns since the build
+        (fem_absorption3d.power_balance_record), or why none was judged; [] before any driven solve."""
+        record = self._power_balance
+        if record is None:
+            return []
+        record = dict(record)
+        if 'skipped' not in record:
+            record['terms'] = {**record['terms'], 'solves_checked': self.n_power_balances}
+        return [record]
+
+    def _note_absorption(self, solve):
+        """Losses of every column of a driven solve (absorption), the sources column's power balance and the region
+        totals of the frequency (driven record 'absorbed')."""
+        started = time.perf_counter()
+        fem = self.fem
+        self.absorption = losses = element_losses(fem, solve.solutions, solve.omega, solve.labels, fem.boundary_terms,
+                                                  envelope=solve.info.get('wave_vector') is not None)
+        record = power_balance_record(losses, solve, fem.pml.active)
+        previous = self._power_balance
+        if 'skipped' in record:
+            if previous is None:
+                self._power_balance = record
+        else:
+            self.n_power_balances += 1
+            if previous is None or 'skipped' in previous or record['residual'] > previous['residual']:
+                self._power_balance = record
+        self._absorption_counters['absorption_passes'] += 1
+        self._absorption_counters['absorption_seconds'] += time.perf_counter() - started
+        return {label: {column: factor * float(total) for column, total in zip(losses.labels, losses.totals(mask))}
+                for label, (mask, factor) in self.absorption_regions.items()}
+
+    def _show_absorbed(self):
+        """_shown_absorbed = the density of the shown driven column (None for a resonance or before a solve); a new
+        shown field (state_revision)."""
+        column = self.fem.shown_column
+        if self.driven_shown and column is not None and self.absorption is not None:
+            self._shown_absorbed = self.absorption.density(column, self.element_volumes()).astype(np.float32)
+        else:
+            self._shown_absorbed = None
+        self.state_revision += 1
 
     def renderer(self):
         return FEMRenderer3D(self)
@@ -115,6 +261,9 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         """Assemblies and their host seconds, driven solves (+ a private eigen / linear solver's counters), the free
         dofs."""
         counters = self.fem.work_counters()
+        counters.update(self._absorption_counters)
+        if self.fem.design_systems is not None:
+            counters.update(self.fem.design_systems.counters)
         if self.nonlinear_mixings:
             for name in ('sweeps', 'channel_solves', 'jacobian_products'):
                 counters[f'mixing_{name}'] = sum(mixing.counters[name] for mixing in self.nonlinear_mixings)
@@ -224,6 +373,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.driven_shown = False
         self.eigen_solve = self.fem.solve_eigenfrequencies(n_resonances)
         self.host_factor_bytes = self.eigen_solve.info['factor_host_bytes']
+        self._show_absorbed()
         return self.eigen_solve
 
     def select_resonance(self, number):
@@ -231,11 +381,13 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.fem.select_resonance(number)
         self.selected_resonance = number
         self.driven_shown = False
+        self._show_absorbed()
 
     # ---- frequency_domain study (solver_hooks.HarmonicSolver) ----
     def solve_harmonic(self, omega):
         """frequency_domain hook: FEMPhysics3D.solve_driven at omega [rad/s] (every source and excitation on one
-        factor); shows column 0 and records the frequency's S matrix / source powers (driven_records)."""
+        factor); shows column 0, integrates the absorbed power of every column (module header) and records the
+        frequency's S matrix / source powers / region totals (driven_records)."""
         self.selected_resonance = None
         self.driven_shown = False
         if self.fem.envelope is not None:
@@ -244,6 +396,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
                 raise ValueError(f'driven monitors {unsafe} read the field itself (voltages, far fields), which the '
                                  'beam envelope does not give (fem_envelope3d header); remove them or the '
                                  'beam_envelope')
+        self.absorption = None
         solve = self.fem.solve_driven(omega, keep_channel=bool(self.nonlinear_mixings))
         try:
             return self._after_driven(omega, solve)
@@ -253,6 +406,9 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
     def _after_driven(self, omega, solve):
         """Records, monitors, nonlinear mixings and harmonic generations of the frequency's pump solve."""
         self.driven_shown = True
+        self._solution_current = float(omega) == self.fem.omega
+        absorbed = self._note_absorption(solve)
+        self._show_absorbed()
         self.host_factor_bytes = solve.info['factor_host_bytes']
         self.last_driven_info = dict(solve.info)
         for warning in solve.info['warnings']:   # size rule: once per run
@@ -261,7 +417,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.driven_records[float(omega)] = {
             'labels': solve.labels, 'scattering': solve.scattering, 'source_powers': dict(solve.source_powers),
             'outgoing': None if solve.outgoing is None else dict(solve.outgoing),
-            'term_results': dict(solve.term_results)}
+            'term_results': dict(solve.term_results), 'absorbed': absorbed}
         raised = list(solve.info.get('term_warnings', ()))
         for monitor in self.driven_monitors:   # far fields: the column solutions exist only now
             monitor.record(self.fem, solve)
@@ -371,6 +527,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.fem.show_driven_column(column)
         self.selected_resonance = None
         self.driven_shown = True
+        self._show_absorbed()
 
     def scattering_results(self) -> list:
         """ScatteringResult3D of every solved frequency, ascending frequency (Touchstone order); [] without
@@ -449,9 +606,13 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
 
     # ---- snapshot solutions (solver_hooks.SolutionStateSolver) ----
     def solution_state(self, materials=False):
-        """Host copies of the shown field (coefficients, its omega and 1 / mu, resonance / driven column); materials:
-        the MaterialGrid arrays the couplings write too."""
-        state = {'shown': self.fem.shown_state(), 'driven_shown': self.driven_shown}
+        """Host copies of the shown field (coefficients, its omega and 1 / mu, resonance / driven column, its absorbed
+        power density, the design densities and sensitivity); materials: the MaterialGrid arrays the couplings
+        write too."""
+        state = {'shown': self.fem.shown_state(), 'driven_shown': self.driven_shown,
+                 'absorbed': None if self._shown_absorbed is None else self._shown_absorbed.copy(),
+                 'design': [(region.density.copy(), region.map.projection_beta) for region in self.design_regions],
+                 'sensitivity': self._sensitivity}   # a frozen EpsSensitivity of host arrays: shared, never written
         if materials:
             state['materials'] = material_solution_state(self, (*self.permittivity_arrays, 'sigma_e'))
         return state
@@ -462,8 +623,93 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.fem.restore_shown(state['shown'])
         self.selected_resonance = state['shown']['selected_resonance']
         self.driven_shown = state['driven_shown']
+        if len(state['design']) != len(self.design_regions):
+            raise RuntimeError(f"em_fdfd_3d restore_solution: {len(state['design'])} design regions in the state, "
+                               f'{len(self.design_regions)} in the solver (a state of another build?)')
+        for region, (density, beta) in zip(self.design_regions, state['design']):
+            region.density = density.copy()
+            region.map.projection_beta = beta
+        self._sensitivity = state['sensitivity']
+        absorbed = state.get('absorbed')
+        self._shown_absorbed = None if absorbed is None else np.asarray(absorbed, dtype=np.float32).copy()
+        self.state_revision += 1
         if 'materials' in state:
             restore_material_solution(self, state['materials'])
+
+    # ---- inverse design (fem_design3d, fem_adjoint3d; optimization study: solver_hooks.DesignAdjointSolver) ----
+    def add_design_region(self, mask, eps_min, eps_max, initial_density=0.5, filter_radius=0.0, projection_beta=0.0,
+                          projection_eta=0.5):
+        """Density design region on the elements of a run-backend bool (n_elements,) mask: writes eps_min + rho_bar
+        (eps_max - eps_min) into every allocated permittivity array (isotropic eps), conic filter over the element
+        centroids; the driven assemblies are then refreshed on the design elements only (fem_design3d.DesignSystems3D:
+        ValueError for design elements in the PML shell or with a Bloch phase)."""
+        from ...core.design_density import ElementDesignRegion
+        from .fem_design3d import DesignSystems3D
+        mesh = self.domain.mesh
+        region = ElementDesignRegion(self.domain, mask, self.permittivity_arrays, mesh.centroids(), mesh.volumes(),
+                                     eps_min, eps_max, initial_density, filter_radius, projection_beta,
+                                     projection_eta, objective_unit=self.objective_unit)
+        if any(region.overlaps(other) for other in self.design_regions):
+            raise ValueError('design regions of one physics must not share elements')
+        elements = np.concatenate([other.elements for other in self.design_regions] + [region.elements])
+        self.fem.design_systems = None   # the old blocks go before the new ones are built
+        self.fem.design_systems = DesignSystems3D(self.fem, elements)
+        self.design_regions.append(region)
+        region.write()
+        self.materials_changed(self.permittivity_arrays)
+        return region
+
+    def add_objective(self, objective):
+        """Attach a fem_adjoint3d objective (PortPowerObjective3D, FieldIntensityObjective3D): recorded after every
+        driven solve (a driven monitor), summed into J by solve_design -> the objective."""
+        if not is_objective_3d(objective):
+            raise TypeError(f'add_objective needs a fem_adjoint3d objective, got {type(objective).__name__}')
+        if any(item.label == objective.label for item in self.objectives):
+            raise ValueError(f"repeated objective label '{objective.label}'")
+        self.objectives.append(objective)
+        self.add_driven_monitor(objective)
+        for region in self.design_regions:
+            region.objective_unit = self.objective_unit
+        return objective
+
+    def solve_design(self):
+        """solver_hooks.DesignAdjointSolver: a driven and an adjoint solve per design wavelength (the objectives'
+        wavelengths, else the wavelength setting; fem_adjoint3d.solve_design) -> EpsSensitivity (also
+        eps_sensitivity())."""
+        self._sensitivity = None
+        for region in self.design_regions:
+            region.objective_unit = self.objective_unit
+        self._sensitivity = solve_design(self)
+        return self._sensitivity
+
+    def solve_harmonic_adjoint(self, omega, objectives) -> tuple:
+        """(J, dJ/d eps per design element) at omega [rad/s] of the objectives: solve_harmonic with the driven channel
+        kept for one adjoint solve on its factor (fem_adjoint3d.adjoint_gradient), then the frequency's records,
+        monitors, mixings and harmonics as solve_harmonic."""
+        self.selected_resonance = None
+        self.driven_shown = False
+        solve = self.fem.solve_driven(omega, keep_channel=True)
+        try:
+            result = adjoint_gradient(self.fem, self.fem.design_systems, solve, self.fem.driven_channel, objectives)
+            self._after_driven(omega, solve)
+        finally:
+            self.fem.release_channel()
+        return result
+
+    def eps_sensitivity(self):
+        """EpsSensitivity of the last solve_design (J, dJ/d eps per element, density per volume); ValueError
+        before one."""
+        if self._sensitivity is None:
+            raise ValueError('eps_sensitivity: no design solve yet (only the optimization study computes the adjoint '
+                             'gradient of em_fdfd_3d)')
+        return self._sensitivity
+
+    def design_density(self):
+        """Host float32 (n_elements,) projected density rho_bar of every design region, 0 elsewhere."""
+        density = np.zeros(self.domain.n_elements, dtype=np.float32)
+        for region in self.design_regions:
+            density[region.elements] = region.physical_density()
+        return density
 
     def _element_materials(self, omega):
         """((m, 3) complex eps, (m,) complex 1 / mu, (m,) bool pec) per element at omega (module header)."""

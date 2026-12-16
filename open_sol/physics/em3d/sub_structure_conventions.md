@@ -167,8 +167,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   they book. Factor lifetimes follow `FEMPhysics3D._kept_factors` (cuDSS / MUMPS / PARDISO kept across wavelengths,
   SuperLU per solve); the Krylov items are sorted by nedelec_krylov's label constants. Boundary-term features book
   their own memory, which no physics step can name (from_items checks the physics' own items).
-- Optional hooks: a term's `claimed_dofs(fem)` (dofs PEC elements touch that must stay free: interior ports; removed
-  from the PEC-element pinning only) and `DrivenMonitor3D` outputs attached by `add_driven_monitor` (record(fem,
+- Optional hooks: a term's `bloch_k(fem, omega)` (the Bloch wave vector it needs at omega: `solve_driven` calls
+  `FEMPhysics3D.set_bloch_k` with it before anything is prepared or assembled, re-phasing the kept dof pairs; terms
+  disagreeing raise; terms read the current one as `fem.bloch_k`), a term's `claimed_dofs(fem)` (dofs PEC elements
+  touch that must stay free: interior ports; removed from the PEC-element pinning only) and `DrivenMonitor3D` outputs attached by `add_driven_monitor` (record(fem,
   solve) after each driven solve: far fields).
 - `wave_amplitudes(omega, e, excitation)`: `excitation` is this term's driven index in that column (subtract the unit
   incident wave there) or None (another term or the volume sources drive it). Loads and amplitudes must be stateless
@@ -193,7 +195,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   frequency, so out-of-order snapshots (band-edge seeds) would change the S phases (tried, dropped). The basis lives on
   the free numbering: a change of the free dofs mid-sweep raises (fixed materials: the study refuses couplings that
   read the harmonic field).
-- Low-rank terms (`low_rank` -> (U, D), fem_driven_terms3d header): the core borders the factored matrix with r
+- Low-rank terms (`low_rank` -> (U, D), or (U, D, V) for B = U D V^T on a term with `symmetric = False`:
+  periodic ports, V = conj(U); fem_driven_terms3d header): the core borders the factored matrix with r
   unknowns (fem_driven3d header: chosen over Woodbury, which fails where the port-closed cavity A is singular); the
   border rows are dropped from the solution, `info['border_rank']` counts them, the reduced sweep applies U D U^T as a
   product, nedelec_krylov keeps the r border unknowns in its coarse space (identity columns appended to the degree-1
@@ -212,9 +215,65 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - The Yee em_fdfd_3d stays eigen-only: validation refuses frequency_domain on a tensor mesh, so FDFDPhysics3D needs no
   HarmonicSolver hook. Not built: an affine / pencil split of S(omega) (window K and M are affine in eps(omega) but the
   PML shell and port blocks are not; the reduced sweep reassembles instead), field probes / flux of the driven field,
-  conformal PEC, a coupled (settable-omega) wavelength scan.
+  conformal PEC.
+- Absorbed power (fem_absorption3d header): every driven solve integrates the losses of all its columns
+  (`FEMResonancePhysics3D._note_absorption`: electric -Im eps_r, magnetic Im(1 / mu_r), and the losses boundary terms
+  book through `DrivenBoundaryTerm3D.element_losses`, today SurfaceImpedance3D) with the assembly's own
+  `nedelec_blocks_3d` blocks at its rule degree, over window non-PEC elements only (PML shell loss = out-flow). Keep
+  them the same blocks: the em_power_balance record checks the element sum against Im(x^H (K - k0^2 M) x) / (2
+  omega mu0) (DrivenChannel3D.sources_balance), exact to round-off only while both integrate alike (a new volume
+  coefficient or envelope term in `_assemble` must reach `element_losses` too). Density = power / affine volume (the
+  tetrahedral heat FEM integrates per-element Q over affine elements). take_absorbed_power / the absorbed_power
+  output read the shown driven column (a shown harmonic or mixing channel keeps the pump column's; a resonance:
+  None); snapshots carry it (`solution_state['absorbed']`). Under a beam envelope the magnetic loss raises (it needs
+  the envelope curl). A new passive term that dissipates inside the model overrides element_losses; ports must not
+  (their power leaves: the balance counts them by Im(e^H B e)).
+- Coupled wavelength scan (em_heat_joule / photogeneration readers in frequency_domain): the settable `omega`
+  marks the solver and `step()` re-solves when omega or the materials changed; `state_revision` counts shown-field
+  changes for coupling_term. Validation refuses absorbed-power readers on a tensor mesh or outside frequency_domain
+  (`_absorbed_power_reader_issues`); drift_diffusion is 2D, so 3D photogeneration from em_fdfd_3d is refused by
+  dimensions (not built).
 - Self-tests `selftests_fem_driven3d` (reciprocity with a probe term, Bloch S(k) = S(-k)^T, reduced vs direct sweep; the
   gpu model current box vs the analytic field and power; the point dipole: em3d_fem_far_field_model), example em/fem_dipole_driven_3d.
+  `selftests_fem_absorption3d`: projected constant field vs the closed-form loss, the balance in a closed impedance-
+  walled box and a PML box, and the em_fdfd_3d -> heat chain on one tetrahedra mesh.
+
+## Periodic ports on tetrahedra (fem_floquet_ports3d, definition_fem_floquet3d)
+- Formulation (harmonics, admittances, B = U D conj(U)^T, loads, power-wave scale, energy identity): the
+  `fem_floquet_ports3d` header. The unconjugated Galerkin product of two Bloch harmonics vanishes, so the port is the
+  first low-rank term with V != U: the factor is a general LU even at normal incidence (a real-basis rewrite of the
+  k_t = 0 case would restore LDL^T; not built), and the estimate (`_driven_memory_estimate`) books it nonsymmetric.
+- Incidence angle per frequency: the incident port's `bloch_k` hook sets k_t = k0 n sin(theta) (cos phi, sin phi) of
+  its own medium at every omega (COMSOL-like fixed angle over a sweep); role incident_fixed_k / a script port without
+  angles keeps the physics' bloch_k instead (the angle then follows the wavelength). Several terms needing different k
+  raise. set_bloch_k caches the periodic dof partners on the FEMPhysics3D (mesh work once).
+- Every port has two excitations (s, p of its (0, 0) order), so `s_parameters` lists the 4 x 4 zero-order
+  polarisation matrix of two ports; the receiving port's columns are solved too (cheap: one factor). Higher orders
+  come from the port as a `DrivenMonitor3D` (`record` after each solve, `records[omega]`): wave_amplitudes cannot
+  tell which column it reads. Scripts call `port.record(fem, solve)` themselves.
+- The order set is recomputed per frequency (propagating range + `evanescent_orders` rows each side), so the border
+  rank, and with it the bordered pattern, can change inside a sweep (a kept factor then meets a new pattern;
+  untested). Orders
+  outside the set see the natural (PMC-like) condition: keep the port where they have decayed. A grazing order
+  (Rayleigh anomaly, |kz| < 1e-6 k) raises: shift the wavelength.
+- Refused at build (and twinned in validate where the spec allows): x / y not both periodic, port face not pmc or not
+  meshed to the window (PML shell), curved port faces, port area != Lx Ly, PEC / non-uniform / anisotropic / lossy port
+  medium. Two incident ports: validate error (scripts: only differing k raise); a second pmc z face without a port
+  warns (it mirrors the transmitted orders). The beam envelope, harmonic generation (no `harmonic_twin`) and
+  nedelec_krylov are refused through their existing Bloch / term refusals.
+- Results ('xy' per port vs wavelength): efficiencies per order and outgoing polarisation, complex power waves,
+  directions, total / loss; loss sums every periodic port's records, so a PML z face shows its transmission as loss.
+  Phases refer to the port plane and x, y from the model origin. Touchstone impedances: 1 / Re Y of the (0, 0) order
+  per polarisation (NaN when it decays).
+- Memory: port border U, V and their restricted / bordered copies, the dense harmonic vectors, face geometry and the
+  chunk temporaries (`definition_fem_floquet3d._memory_estimate`, orders at the shortest wavelength and the largest
+  index of the model). Not booked in the time recipe: the per-frequency harmonic-vector build (dense, port dofs x 2 x
+  orders).
+- Open: no Bloch-periodic gmsh meshes (builtin Kuhn mesh only, as the eigen path), no anisotropic / lossy port media,
+  no oblique cells (rectangular lattices only), no order-resolved Touchstone export.
+- Self-tests `selftests_fem_floquet3d` (interface at oblique incidence and slab at normal incidence vs the
+  transmission-line / Fresnel S, power balance, refusals; binary grating energy balance for s / p / Jones, order sets
+  and directions from the grating equation, loss through a lossy layer; model-level slab with efficiency and loss series).
 
 ## Wave ports on tetrahedra (fem_ports3d, definition_fem_ports3d; surface infrastructure fem.nedelec_faces3d)
 - Formulation, normalisation, phase, reference shift and impedances: `fem_ports3d` header; face sets, traces and the
@@ -285,7 +344,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   there, (n_excitations,), or Touchstone exports refuse it. Touchstone references are real and fixed per port: wave
   ports (impedance varies with frequency) need the touchstone feature's reference_impedance (renormalisation through
   Z, `core.touchstone.renormalize`). The file reaches the run directory as the result's `export_file` /
-  `export_text` (io sub file).
+  `export_text` (io sub file); the result is built by `core.sparameters.sparameter_result` ('power_wave', the shared
+  format: core sub file "S-parameters") plus its z / y arrays.
 - Self-tests `selftests_fem_surface3d` (CPU, script level: lumped-port line vs the TL matrix, resistive sheet, lossy
   waveguide walls, cavity Q on the eigen path, Touchstone round trip); example em/fem_lossy_waveguide_walls_3d.
 - Open: a lumped port with a distributed (non-uniform) field across its width, multi-port lumped elements (R / L / C
@@ -390,6 +450,27 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   (field per watt ~ Z = omega mu0 / beta, concave dispersion), so a phase check at a few % needs a guide long against
   1 / beta (1 m: 1.2 %; 0.25 m gave 4.5 %), not a finer mesh.
 
+## Inverse design on tetrahedra (fem_design3d, fem_adjoint3d, definition_fem_design3d)
+- design_region (per element, `core.design_density.ElementDesignRegion`: conic filter over the element centroids by a
+  k-d tree, tanh projection) writes eps into every allocated permittivity array; the optimization study reaches
+  em_fdfd_3d through `DesignAdjointSolver.solve_design` (one forward + one adjoint solve per design wavelength, J and
+  dJ/d eps summed). Math, held-fixed quantities and refusals: `fem_adjoint3d` header; refresh: `fem_design3d` header.
+- While `fem.design_systems` is set, `fem.driven_system` is `DesignSystems3D.system`: a kept assembly per design
+  wavelength whose mass data are refreshed on the design entries only (slot map on the fixed CSR pattern, base values =
+  everything but sum eps_e M0_e); a change of any non-design material (eps outside the design, mu, PEC) is detected
+  by value and re-assembles. A new driven-matrix term that depends on eps of the design elements (beyond k0^2 eps M)
+  must refresh here too or be refused with a design, else the refreshed operator and the gradient are silently wrong.
+- The adjoint solve reuses the forward factor because A (and the bordered port form) is complex symmetric: anything
+  that breaks A^T = A (Bloch phase, beam envelope, a nonsymmetric boundary term: `channel.symmetric`) must stay refused,
+  and nedelec_krylov (no factor) is refused by validate. `solve_harmonic_adjoint` takes the gradient before
+  `_after_driven`: mixings / harmonic generations refactorise the 'driven' slot.
+- Port modes are held fixed: design elements with a face on a wave port are refused (`check_design_ports`); the
+  PortPowerObjective3D amplitude is re-derived from the port vectors and compared with `WavePort3D.wave_amplitudes`
+  (AssertionError on a port-formula change: update the cotangent with it).
+- Self-tests `selftests_fem_design3d` (refresh vs assembly, adjoint vs central differences for port power and field
+  intensity, filter chain rule, ascent, two kept wavelengths, refusals). Not built: em_eme_3d design regions, a Bloch-
+  phase design (needs the transposed solve), the beam-envelope adjoint, design of sigma_e / poles / mu.
+
 ## em_fdtd_3d on tetrahedra / cuDSS: decision and plan (not built)
 - em_fdtd_3d stays tensor-only (Yee); no tetrahedral time-domain solver, no cuDSS in the stepper.
 - DGTD would be a second solver (not a mesh-kind branch), L-XL (~6-10 kLOC; ~1 KB per tet at p = 3 vs Yee 26 B per
@@ -440,6 +521,20 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   with the labels it books; a new study item of the estimator joins its call.
 - em_fdtd_3d self-tests reuse the helpers of `selftests.py` (courant, time step, dipole spec, flux errors). Durations
   sit just above the validation bound 2 t0 + diagonal x n_max / C0 (warning only); templates keep longer ones.
+- Beam sources (`gaussian_beam3d.BeamSource3D`, features gaussian_beam_source / focused_beam_source in
+  `definition_beam3d`): conventions in the module header. They reuse the mode source's one-sided TFSF plane
+  (`mode_ports3d.plane_coefficients` / `plane_pair_launch`, kernel `_mode_port_pair_3d`; a change there changes both)
+  but only over the physical window (`origin` / `extents`): the beam must fit (rim level warns / refuses), nothing is
+  injected into the CPML. The profile is evaluated once before the first step at f0 in the medium on the axis crossing
+  (isotropic, lossless; PEC / anisotropy raise), scaled to `power` by the discrete flux of the injected planes (mean
+  of the two E layers x cos(omega dt / 2), x 2 per transverse mirror face), so a Yee beam holds 1 / (cos(k dz / 2)
+  cos(omega dt / 2)) of the continuum |E|^2 per W. Periodic axes are refused (not Bloch); a mirror needs the axis in
+  its plane and E along its normal (antisymmetric) or in it (symmetric), `mirror_issue` (validate twin in
+  `definition_beam3d`, whose truncation estimate runs in vacuum: warning only, the build decides). The paraxial
+  Gaussian errs by ~1 / (k w0)^2 (backward leakage is its square): tight foci take the focused (Debye) profile.
+  Off f0 a pulse carries the f0 profile. Self-tests `selftests_beam3d` (their reference propagates the injected
+  fields exactly, so the paraxial error does not enter). Not built: oblique TFSF plane waves in non-periodic boxes,
+  radial / circular polarisation, beams in dispersive or layered source planes (a multilayer Green's function).
 - Metal-guide mode ports: keep the pulse spectrum off the mode cutoff (zero group velocity rings ~t^-1/2, truncating
   the monitors' DFT: ripple in forward power; pec_waveguide_te10_ports_3d at bandwidth 0.4: T / R off by 0.08).
 - Open: ports touching pec / pmc faces are approximate (mode_ports3d header); port PML uses one grading cell for both

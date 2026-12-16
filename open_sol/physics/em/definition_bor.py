@@ -43,6 +43,7 @@ from .definition_feature_validation import (_box_issues, _focused_beam_row_messa
                                             _selected_shapes, _shape_issues, focused_beam_end_wavelengths,
                                             upstream_focus_messages, validate_line_feature)
 from .definition_quantum_em import bor_loss_budget_feature, cavity_drive_feature, quantum_readout_feature
+from .definition_sparameters import sparameters_feature
 from .eigenfrequency import resonance_filter_time_item
 from .focused_beam import MIN_SPAN_CELLS, NORMAL_RANGE
 from ...solvers.line_block import factor_solve_ops
@@ -744,6 +745,7 @@ _FEATURES = (
                         'solved wavelength. With a single mode source it also gives transmission and reflection.',
                 apply=_apply_mode_monitor, result=object_result(bor_mode_monitor_result, with_solver=True),
                 validate=_validate_line_monitor(port=True)),
+    sparameters_feature(),
     FeatureType('far_field', 'Far-field pattern', 'monitor', 'domain', params=_FAR_FIELD_PARAMS,
                 object_kinds=('rectangle',), max_entities=1, result_kind='far_field',
                 description=_FAR_FIELD_DESCRIPTION,

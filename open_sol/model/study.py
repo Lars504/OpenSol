@@ -2333,6 +2333,7 @@ def _selftest_cases():
     from .selftests_progress import PROGRESS_SELFTEST_CASES   # run_clock: progress across a pause
     from .selftests_run_compare import RUN_COMPARE_SELFTEST_CASES   # app_state.run_compare (browser Compare runs)
     from .selftests_quantum_noise import QUANTUM_NOISE_SELFTEST_CASES   # the quantum_noise study skeleton
+    from .selftests_rcwa import RCWA_SELFTEST_CASES   # the rcwa package (no model run)
     from .selftests_snapshot_solutions import SNAPSHOT_SOLUTION_SELFTEST_CASES   # GUI snapshot solutions
     from .selftests_solve_flow_teaching import SOLVE_FLOW_TEACHING_SELFTEST_CASES   # solve flow equations / pictures
     from .selftests_subpixel import SUBPIXEL_SELFTEST_CASES
@@ -2349,7 +2350,8 @@ def _selftest_cases():
             *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
             *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES,
             *RUN_COMPARE_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES,
-            *LAYOUT_IMPORT_SELFTEST_CASES, *QUANTUM_NOISE_SELFTEST_CASES, *APP_SELFTEST_CASES)
+            *LAYOUT_IMPORT_SELFTEST_CASES, *QUANTUM_NOISE_SELFTEST_CASES, *APP_SELFTEST_CASES,
+            *RCWA_SELFTEST_CASES)
 
 
 def register(registry):

@@ -2,8 +2,9 @@
 gradient / cumtrapz and references, windowed reductions, fits (two-term, Richardson), far field, harmonic probe record;
 plus derived values of operation 'expression' over earlier ones (a 1D heat slab sweep on the CPU). Also the complex
 intermediates and complex Bessel functions of model.expressions (expressions_complex), and the closed-form checks of
-the quantum package (quantum_*, run from quantum.selftests) and of the circuit package (circuit_*, run from
-circuit.selftests)."""
+the quantum package (quantum_*, run from quantum.selftests), of the circuit package (circuit_*, run from
+circuit.selftests and circuit.selftests_lle; sparameter_format and circuit_sparameter_network from
+circuit.selftests_sparameter_network) and of the thin-film solver (thin_film_*, run from thin_film.selftests)."""
 import copy
 import math
 
@@ -296,13 +297,35 @@ def _quantum_check(name):
     return check
 
 
-def _circuit_check(name):
-    """Case check running circuit.selftests.<name> (the checks live in circuit, which imports no model outside its
-    selftests module)."""
+def _thin_film_check(name):
+    """Case check running thin_film.selftests.<name> (the checks live in thin_film, which imports no model)."""
     def check(results_by_name):
-        from ..circuit import selftests
+        from ..thin_film import selftests
         checks = SubChecks()
         getattr(selftests, name)(checks.add)
+        return checks.result()
+    check.__name__ = f'_{name}'
+    return check
+
+
+def _circuit_check(name, module='selftests'):
+    """Case check running circuit.<module>.<name> (the checks live in circuit, which imports no model outside its
+    selftests modules)."""
+    def check(results_by_name):
+        import importlib
+        checks = SubChecks()
+        getattr(importlib.import_module(f'..circuit.{module}', __package__), name)(checks.add)
+        return checks.result()
+    check.__name__ = f'_{name}'
+    return check
+
+
+def _circuit_lle_check(name):
+    """Case check running circuit.selftests_lle.<name> (the Lugiato-Lefever comb checks)."""
+    def check(results_by_name):
+        from ..circuit import selftests_lle
+        checks = SubChecks()
+        getattr(selftests_lle, name)(checks.add)
         return checks.result()
     check.__name__ = f'_{name}'
     return check
@@ -706,5 +729,110 @@ ANALYTIC_SELFTEST_CASES = (
                     'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_circuit_check('check_circuit_envelope'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='thin_film_coherent',
+        label='Thin films: Fresnel, Airy films, antireflection, Bragg mirror, energy balance, ellipsometry, GDD',
+        description='CPU checks of the thin_film transfer-matrix solver on coherent stacks (no model run): one '
+                    'interface against the Fresnel coefficients (r, t for s and p, 0-85 deg), the Brewster zero of '
+                    'r_p, total internal reflection (|r| = 1, T = 0, complex-angle phases), a metal substrate; one '
+                    'film against the Airy formula (frustrated total reflection across an air gap, an absorbing film, '
+                    'a metal film) with T; 1 mm of metal and a 100 um evanescent gap without overflow (T = 0, the '
+                    'first interface r); a quarter-wave antireflection layer (R < 1e-24); an 8-pair Bragg mirror '
+                    'against ((n_a n_L^2N - n_s n_H^2N) / (n_a n_L^2N + n_s n_H^2N))^2; R + T + sum A = 1 for a '
+                    'lossy five-layer stack over 400-1600 nm x 0-85 deg (also from a prism past its critical '
+                    'angles), the absorbed-power profile integrated per layer (40-point Gauss-Legendre, 1e-9) and '
+                    '|E_y|^2 continuous; psi = 45 deg, Delta = 180 / 0 deg below / above Brewster, a metal against '
+                    'Fresnel; group delay and GDD of r and t of one film (central differences, 1e-6) against the '
+                    'exact Airy derivatives. Closed forms 1e-12. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_thin_film_check('check_thin_film_coherent'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='thin_film_incoherent',
+        label='Thin films: incoherent thick layers, coated slabs, library indices, refusals',
+        description='CPU checks of the thin_film solver with incoherent layers (no model run): a 1 mm lossless slab '
+                    'against 2 R1 / (1 + R1) and (1 - R1) / (1 + R1) per polarisation (0-70 deg) and against the '
+                    'coherent slab averaged over 64 thicknesses of one fringe (1e-10); a weakly absorbing slab (k = '
+                    '1e-4) against the multiple-reflection sum (1e-6: interface terms of order k / n neglected); an '
+                    'antireflection-coated slab (R = 0.04, T = 0.96; both faces coated: R = 0); R + T + sum A = 1 '
+                    'for a mixed lossy stack with two incoherent layers (also from a prism) and its absorbed-power '
+                    'profile per layer; library indices (silica / silicon model data, the gold table interpolated, '
+                    "the gold Drude pole at 1.55 um ~ -116 - 10.6j, 'auto' refusing a table covering only part of "
+                    'the wavelengths, anisotropic and unknown materials refused) and refusals (gain, absorbing '
+                    'ambient, grazing incidence, negative thickness, psi / group delay of incoherent stacks). '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_thin_film_check('check_thin_film_incoherent'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='circuit_lle_steady',
+        label='Kerr frequency combs: Lugiato-Lefever homogeneous states, instability and soliton steady states',
+        description='CPU checks of circuit.lugiato_lefever (no model run): homogeneous roots of rho (1 + (zeta - '
+                    'rho)^2) = f^2 (f^2 = 3, both Kerr signs; cubic 1e-9, stationary 1e-12); modulational '
+                    'instability closed forms (threshold f^2 = 1 and line 8 at zeta = 1 for d2 = 1/32, line 6 at '
+                    'zeta = 1.5; 1e-12), the Jacobian stable / unstable at f^2 = 1 -+ 1e-4 and its whole spectrum '
+                    '-1 +- sqrt(rho^2 - k_mu^2) at rho = 1.5 (1e-9); the Newton soliton at zeta = 20, f = 4.5, d2 = 0.4 '
+                    '(256 lines): stable, at rest, photon balance sum |psi_mu|^2 = f Re psi_0 (1e-9), peak 2 zeta, '
+                    'FWHM 1.763 sqrt(d2 / (2 zeta)) and tail decay pi w of the sech approximation (15 %), the '
+                    'branch end of the detuning continuation at pi^2 f^2 / 8 (10 %); a 1 THz silicon nitride ring: '
+                    'Kerr conversions (n2, gamma, photon g; 1e-12), D_int from resonances, homogeneous states vs '
+                    'KerrResonator travelling (energy, amplitude, through power; with a thermal shift G = K / 2 vs K '
+                    '+ G; 1e-9), a physical soliton with P = through + drop + kappa_i E (1e-9); refusals. error = '
+                    'number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_lle_check('check_circuit_lle_steady'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='circuit_lle_dynamics',
+        label='Kerr frequency combs: Lugiato-Lefever time integration, sweeps, thermal and Raman shifts',
+        description='CPU checks of circuit.lugiato_lefever (no model run): the ERK4(3) interaction-picture '
+                    'integrator settling on the homogeneous state from zero (a batch of two detunings, both Kerr '
+                    'signs, the physical ring vs KerrResonator; 1e-8), sideband growth at rho = 1.5, zeta = 1 between '
+                    'tau = 10 and 30 at -1 + sqrt(rho^2 - k_mu^2) (1e-3) with line 11 fastest, the photon number with '
+                    'Raman and self-steepening and the Hamiltonian of the lossless unpumped equation (1e-8 over tau = '
+                    '2), fourth order of fixed steps (3.3-4.7) and adaptive steps (1e-6), a linear detuning sweep '
+                    '(trace 1e-12, quasi-static energy 3 %), thermal equilibrium with G = K / 2 after 24 thermal '
+                    'times (1e-6), the Newton soliton as a fixed point (1e-6 over tau = 5), and silica Raman at a '
+                    '200 GHz FSR shifting it to negative lines by 0.5-2 x the first-moment estimate t_R mean((d|psi|^2'
+                    '/dtheta)^2) / 2 after tau = 12, polished by Newton in a moving frame (1e-4). error = number of failed '
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_lle_check('check_circuit_lle_dynamics'),
+        max_wall_time=30.0),
+    SelfTestCase(
+        name='sparameter_format',
+        label='S-parameters: shared result format, Touchstone round trips, port-sweep assembly',
+        description='CPU checks of core.sparameters (no model run) on a random 3-port over 7 frequencies: result '
+                    'entries read back exactly; Touchstone 1.0 / 2.0 in RI / MA / DB parsed back to 1e-11 (13 '
+                    'significant digits) with port names, modes, planes, normalisation and phase reference from the '
+                    'comment lines, a .s3p file and a power-wave 2-port at 50 / 75 ohm likewise; three single-column '
+                    'runs merged into the full matrix exactly (an incomplete merge gets an export note and no file; a '
+                    'column measured twice and other frequencies refused); a mode-monitor column from fractions and '
+                    'phases on descending frequencies with one NaN frequency dropped (1e-12); power normalisation '
+                    '|S_ij|^2 p_i / p_j (1e-12); unitarity, passivity and reciprocity measures of known matrices '
+                    '(1e-12). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_check('check_sparameter_format', 'selftests_sparameter_network'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='circuit_sparameter_network',
+        label='Photonic circuits: cascaded Touchstone guides, Mach-Zehnder, rings, Fabry-Perot',
+        description='CPU checks of circuit.sparameter_network (no model run), guides n_eff 2.4, n_g 4.2 at 1550 nm, 2 '
+                    'dB/cm: two guides (100, 250 um) written to Touchstone files, read back and cascaded equal one '
+                    'guide of 350 um on the table grid (1e-11) and between table points (polar interpolation, 1e-10), '
+                    'extrapolation refused; a Mach-Zehnder of two ideal 3 dB couplers, 100 / 110 um arms and a pi/3 '
+                    'shifter against 0.5 (e1 - e2), -0.5j (e1 + e2) and sin^2 of half the phase difference (1e-10), '
+                    'unitary and reciprocal; an all-pass ring (10 um radius, coupling 0.05) against (t - a e^-j phi) '
+                    '/ (1 - t a e^-j phi) over +-12 nm (1e-10), |S21|^2 at the resonances predicted from n_g equal '
+                    'to ((t - a) / (1 - t a))^2 and half an FSR away ((t + a) / (1 + t a))^2 (1e-9), minima there; '
+                    'an add-drop ring (couplings 0.05 / 0.08) against its through and drop closed forms (1e-10), '
+                    'unitary when lossless; a Fabry-Perot (R 0.7 / 0.5, 50 um lossy guide) against the Airy formula '
+                    '(1e-10), unitary when lossless; a nested lossy network (Y-splitter, the Mach-Zehnder as a '
+                    'sub-circuit, the ring, a lossy reflector before a mirror) passive and reciprocal (1e-12); '
+                    'refusals (loose port, port used twice, mixed normalisations, incomplete tables, an undamped '
+                    'lossless loop on resonance, bad values). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_check('check_sparameter_circuits', 'selftests_sparameter_network'),
         max_wall_time=10.0),
 )

@@ -7,7 +7,8 @@ import numpy as np
 
 from ...core.constants import C0, FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate
-from ...model.schema import FREQUENCY_DOMAIN_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
+from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path,
+                             resolve_values)
 from ...solvers.sparse_direct import scipy_available
 from ..em.definition_common import object_result
 from .boundaries3d import AXES, MIRROR_TYPES_3D
@@ -395,8 +396,9 @@ def _validate_wave_port(vctx, physics_spec, feature_spec, values):
     issues = []
     if not scipy_available():
         issues.append(Issue('error', path, 'wave ports solve their modes with scipy on the host: pip install scipy'))
-    if vctx.spec.study.type != FREQUENCY_DOMAIN_STUDY:   # as definition_fdfd3d._driven_feature_study_issues
-        issues.append(Issue('warning', path, f'{feature_spec.type} acts only in a {FREQUENCY_DOMAIN_STUDY} study '
+    if vctx.spec.study.type not in (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY):   # as _driven_feature_study_issues
+        issues.append(Issue('warning', path, f'{feature_spec.type} acts only in a {FREQUENCY_DOMAIN_STUDY} or '
+                                             f'{OPTIMIZATION_STUDY} study '
                                              f'(driven solve); the {vctx.spec.study.type} study ignores it'))
     settings = _physics_settings(vctx, physics_spec)
     sizes = _domain_sizes(vctx)

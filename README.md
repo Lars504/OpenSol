@@ -13,6 +13,9 @@ Quantum noise: the `quantum_noise` study treats the fluctuations of the solved o
 Gaussian quantum noise (linearised, no non-Gaussian states): laser cooling, readout at the standard quantum limit,
 feedback cooling, squeezed light and loss budgets; its numerics are the host numpy package `open_sol.quantum`, which
 scripts can also call on hand-entered numbers (`examples/multiphysics/quantum_lumped_modes.py`).
+Thin films: `open_sol.thin_film` is a transfer-matrix solver of planar multilayer stacks (coatings, Bragg mirrors,
+thick substrates as incoherent layers) for scripts: reflection, transmission and absorption per layer at any angle and
+polarisation, field profiles, ellipsometric psi / Delta and group delay, with library-material indices.
 Models are JSON files (ModelSpec) that a GUI, a headless API and a CLI all read; scripts can also drive the solvers
 directly.
 

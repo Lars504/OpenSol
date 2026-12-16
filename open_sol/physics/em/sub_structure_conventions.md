@@ -237,6 +237,12 @@ type's vocabulary and refusals are in its help texts and validation.
   env sin). After the first step ports re-solve on material drift (`ModePortSetup`, warnings into the append-only
   `runtime_warnings`). ModeMonitor fraction_* / phase_* need exactly one ModeSource (its sampled S(omega) on the
   monitor's grid).
+- S-parameters of mode ports (`definition_sparameters`, feature 'sparameters' of em_fdfd_ez / _hz, em_fdtd_ez / _hz,
+  em_fdfd_bor, em_fdtd_bor): built only from the mode monitors' own results (fraction_* / phase_*, through
+  `session.feature_result`), so it follows whatever normalisation those use; a new mode-port type with those series
+  only appends `sparameters_feature()`. One run = the column of the one mode_source; validation twins the result's
+  refusals (ports text, monitors, source launching inward, same mode number). em_fdtd_3d mode monitors give fractions
+  without phases: not wired (open). EME imports EXPORT_PARAMS / SPARAMETERS from here for its own feature.
 
 ## em_fdtd_ez / _hz on triangles / cuDSS: decision (nothing implemented)
 - Decision: tensor Yee only, as em_fdtd_3d (em3d sub file "em_fdtd_3d on tetrahedra / cuDSS"); `grids =
@@ -635,7 +641,9 @@ type's vocabulary and refusals are in its help texts and validation.
   `mode_eigen_count` (wide), `mode_default_basis(..., cpml_cross_section(settings))` and
   `memory_estimates.real_cross_section_operator`: a change to the solve's count, basis or real test changes those too.
 - Degenerate pairs (fibre HE11) come back as arbitrary non-orthogonal combinations; separate them with mirrors.
-  `mode_group_indices` tracks by overlap with the modes as v0: targeted steps (`reshifted_problem` at each cluster's
+  Frequency stencils: `tracked_betas` (generic, FEMMode too) follows modes by overlap to omega (1 + step) per step,
+  `mode_step_betas` adds the Yee targeted / full searches, and `mode_group_indices` (steps +-1e-3) and em_modes'
+  dispersion (`mode_dispersion.DISPERSION_STEP_MULTIPLES` x h) both call it. `mode_group_indices` tracks by overlap with the modes as v0: targeted steps (`reshifted_problem` at each cluster's
   own beta, k = its modes, PML modes kept, one pass) where `group_targeted` says they cost fewer applications than the
   main solve, else, or for a mode a targeted shift lost, the full search (pass the solve's n_eff_guess). The time recipe
   (`definition_modes._time_estimate`) and the memory estimate's reshifted operator follow `group_targeted`; a
@@ -650,6 +658,27 @@ type's vocabulary and refusals are in its help texts and validation.
   overriding `eigs` only (eme selftests_adjoint DenseEigenSolver) keeps working.
 - Self-tests: `CROSS_SECTION_CPU_SELFTESTS` (selftests_cross_section: a TE slab matches slab_modes 'ez' to round-off,
   TM matches 'hz' only to discretisation order, dual point set), selftests_bend, model/selftests_conformal_cuts.
+
+## em_modes waveguide outputs (mode_dispersion, roughness_loss, fibre_coupling; selftests_waveguide_outputs)
+- Dispersion: the em_modes setting `dispersion` (+ `dispersion_step` h) makes every `_solve_once` (both meshes) return
+  a 4-tuple (modes, info, warnings, `ModeDispersion` per mode or None); `_ModeStudyMixin._solve` keeps them as
+  `mode_dispersions`, parallel to `modes` (not a CrossSectionMode field). It supersedes group_index (n_group from the
+  fourth-order stencil). Yee: `mode_step_betas` over the four stencil omegas (`ModePhysics._problem_omegas` lists them
+  for line-block batches; the time recipe, the memory estimate's line-block count and `cross_section_mode_method
+  (dispersion_step=)` follow `definition_modes._stencil_steps`); triangles: full `solve_fem_modes` per stencil omega
+  (not Hellmann-Feynman). A new solve path returns the 4-tuple.
+- MODE_TABLE_COLUMNS: beta2, dispersion_parameter, beta3 sit before 'selected', which stays last (mode_dispersion's
+  series are columns [1:-1]); readers look columns up by name or by the indices before delta_beta.
+- Material dispersion enters only through poles / sigma_e (materials re-evaluated per stencil omega): a Sellmeier
+  material is given as lossless Lorentz poles (B, omega_0 = 2 pi C0 / lambda_i).
+- roughness_loss and fibre_coupling read the Yee fields (tensor meshes only), the whole unmirrored cross-section; their
+  monitors raise at record time where validation errors (mirrors; roughness: Bloch k, bend, a wall next to pec;
+  fibre: periodic faces). Roughness radiates into one homogeneous cladding (outer cells must agree, else
+  cladding_index); a wall spanning a periodic axis uses the infinite-wall formula and needs period < lambda /
+  n_cladding. The finite-wall (3D angular) branch has no analytic self-test, only the slab (periodic) branch.
+- Fibre coupling normalisation = mode_overlap's (|S_E S_H| / (|C_ww| I), I analytic): changing CrossSectionMode's Yee
+  areas or the power convention changes it. A step-index fibre is a callable wavelength -> FibreMode, rebuilt per
+  solve (V changes with the wavelength).
 
 ## Conical / out-of-plane k_z (em_fdfd_conical; conical, solvers/fdfd_conical, renderer_conical, definition_conical)
 - Host only. Formulation, symmetrizer D, source and flux conventions (J_F is minus the textbook current): `conical`
@@ -712,7 +741,8 @@ type's vocabulary and refusals are in its help texts and validation.
   gives the raw ARPACK vector.
 - ModePhysics and FEMModePhysics share `modes_2d._ModeStudyMixin`, and FEMMode duck-types the `mode_overlap`
   attributes, so mode_overlap and the table / dispersion monitors serve both: a change there keeps both solvers
-  working. n_group: `fem_group_indices` (Hellmann-Feynman, no tracking) here, the tracked `mode_group_indices` on Yee.
+  working. n_group: `fem_group_indices` (Hellmann-Feynman, no tracking) here, the tracked `mode_group_indices` on Yee;
+  the dispersion setting tracks full solves on both (`tracked_betas`).
 - The pencil is complex symmetric (unconjugated tests, diagonal stretch), as are fem_conical's and fem_bor's:
   conjugated tests or full anisotropic tensors with a non-diagonal stretch lose the LDL^T and the _mixed polish.
   cuDSS in 2D buys device memory / host relief at the largest P2 meshes, not flops. The device B is stored as its

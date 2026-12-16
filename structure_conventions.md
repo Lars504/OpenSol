@@ -56,7 +56,13 @@ open_sol/
 ├── quantum/         # Gaussian quantum-noise numerics on plain numbers (linear open systems, spectra, conditional
 │                    # states, feedback; optomechanics, squeezed light, levitated particles, sensing); core only
 ├── circuit/         # classical coupled-mode circuits on plain numbers (Kerr resonators, networks with delay lines,
-│                    # NLS envelopes) fed by solved S / band / Kerr / Duffing tables; core only (core.circuit: netlists)
+│                    # NLS envelopes, Lugiato-Lefever microring combs, photonic S-parameter circuits:
+│                    # sparameter_network) fed by solved S / band / Kerr / Duffing / D_int tables; core only
+│                    # (core.circuit: netlists; core.sparameters: the shared S format)
+├── thin_film/       # transfer-matrix solver of planar multilayer stacks on plain numbers (coherent / incoherent
+│                    # layers, s / p, profiles, ellipsometry, group delay, library indices); core + materials only
+├── rcwa/            # RCWA (Fourier modal method) of layered periodic stacks on plain numbers: diffraction orders,
+│                    # Jones matrices, fields; scripting API only; core (+ materials inside functions)
 ├── viz/             # Qt-free matplotlib figures, HTML field / mode players, the app page (app_page)
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
 ├── app_state/       # Qt-free state both GUIs share: ModelDocument (undo / redo, file state, node paths, cached
@@ -563,7 +569,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
   grid transfers, mirror planes, cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
   (host parking), resonance finder, run-time estimate, step graphs, damped iteration, iteration log, DiffusionSystem (`fv_diffusion`;
-  heat, potential, magnetic).
+  heat, potential, magnetic), S-parameters (the shared format, port sweeps).
 - `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), iteration log
   streams (recorded / not recorded runtimes), pcg, multigrid,
   line_block, sparse_direct (entry points, cuDSS opt-in and 'auto', defer_check, ordering reuse), banded,
@@ -573,8 +579,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   additive source slots (`slot_sum`).
 - `open_sol/physics/em/`: type catalogue, imports, FDTD and shared EM (engines, sources, boundaries, Bloch, TFSF,
   monitors, slab modes, mode ports), nonlinear / gain and phase-change media, harmonic FDTD, FDFD (ports,
-  eigenfrequency, adjoint, design regions, conducting sheets, focused beams), cross-section modes, conical k_z,
-  em_modes, body of revolution (FDFD, FDTD, focused beams), spherical multipoles, the triangle paths and decisions,
+  eigenfrequency, adjoint, design regions, conducting sheets, focused beams), cross-section modes, em_modes waveguide
+  outputs (dispersion, roughness loss, fibre coupling), conical k_z, em_modes, body of revolution (FDFD, FDTD, focused beams), spherical multipoles, the triangle paths and decisions,
   subpixel smoothing, definitions and self-tests, effective index, quantum features (loss budget and stored photons,
   nonlinear mode coupling and squeezing transfer, cavity drive / quantum readout / parametric source).
 - `open_sol/physics/eme/`: layout, sections / mode cache / normalisation, interfaces and cascade, model layer, meshes
@@ -584,8 +590,9 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - `open_sol/physics/em3d/`: engine (step graphs, materials, Bloch, mirrors, poles, backends, half_storage),
   cylindrical sectors, subpixel smoothing, conformal PEC, em_fdfd_3d (tensor and tetrahedra), the driven solve on
   tetrahedra (boundary-term contract for ports / impedances, add_boundary_term hook, S matrix), RF surface terms
-  (impedance walls, resistive sheets, lumped ports, Touchstone), beam envelope and undepleted harmonic generation on
-  tetrahedra, em_fdtd_3d on tetrahedra (decision), sources / monitors / definition.
+  (impedance walls, resistive sheets, lumped ports, Touchstone), periodic (Floquet) ports and diffraction orders,
+  beam envelope and undepleted harmonic generation on tetrahedra, inverse design on tetrahedra (design refresh,
+  adjoint), em_fdtd_3d on tetrahedra (decision), sources / monitors / definition.
 - `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading, heat_fluid),
   thermal noise (and its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
 - `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes), element meshes, self-tests and open items
@@ -635,7 +642,13 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - `open_sol/quantum/`: units (Hz in / rad/s inside / 1/s levitated), frames and angles, spectra (sided-ness, sideband
   series, Brownian bath), what raises, models and caching, feedback filter, noise budget scope, self-tests.
 - `open_sol/circuit/`: units (rad/s, drive rates, geometries), signs and frames (Kerr vs envelope gamma), what raises,
-  numerics, stage inputs (provisional columns), self-tests.
+  numerics, stage inputs (provisional columns), Lugiato-Lefever combs (signs vs the literature, FFT order, D_int
+  tables, frame velocity, dense Newton, thermal), S-parameter circuits, self-tests.
+- `open_sol/thin_film/`: layout and imports, conventions (exp(+j omega t), k_z branch, r_p sign, fluxes), numerics
+  (bounded recursion), incoherent layers, library materials, self-tests.
+- `open_sol/rcwa/`: scope (scripting only, no cupy, rectangular isotropic), conventions (exp(+j omega t) at the API,
+  one conjugation point, s / p basis, reference planes), numerics (exact staircase coefficients, truncation ties, Wood
+  anomalies, stable amplitudes), self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
   spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations

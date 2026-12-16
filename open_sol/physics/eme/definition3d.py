@@ -27,7 +27,7 @@ from ..em.memory_estimates import cross_section_row_entries, host_factor_items
 from ..em.mode_methods import study_wavelengths
 from ..em3d.boundaries3d import BoundaryConfig3D
 from .definition import (COMPLEX_EPS_HELP, OBJECTIVE_FEATURE, PORTS_FEATURE, SCALAR_OUTPUTS_HELP,
-                         SECTION_TABLE_DESCRIPTION, SIGMA_M_HELP, TRUNCATED_BASIS_HELP,
+                         SECTION_TABLE_DESCRIPTION, SPARAMETERS_FEATURE, SIGMA_M_HELP, TRUNCATED_BASIS_HELP,
                          adjoint_time_estimate, apply_ports, apply_section_table, bend_feature,
                          follow_wavelength_setting, length_sweep_feature, length_sweep_host_items, lossy_materials,
                          other_em_issues, periodic_feature, physics_counter, port_params, scalar_outputs,
@@ -165,6 +165,7 @@ _FEATURES_3D = (
                 summary='The input and output of the device: which mode comes in, and how much of it is reflected '
                         'and transmitted into each mode.',
                 apply=apply_ports, result=object_result(ports_result), validate=validate_ports),
+    SPARAMETERS_FEATURE,
     FeatureType('eme_section_table', 'Section table', 'monitor', None, result_kind='table',
                 description=SECTION_TABLE_DESCRIPTION.replace('along propagation_axis', 'along z')
                             .replace('cell layers', 'z cell layers'),

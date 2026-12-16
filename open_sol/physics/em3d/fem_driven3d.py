@@ -10,7 +10,9 @@ side; FEMPhysics3D.solve_driven calls it)."""
 # -j omega mu0 J_std) and a z dipole of moment I l gives E_theta = -j eta0 k (I l) sin(theta) e^{-jkr} / (4 pi r) in the
 # far field (textbook sign flipped; moduli and powers agree). The mesh-constant part g = int W . J_F dV [A m] is cached
 # per source and dof map, so a frequency only scales it. Power a source delivers: P = 1/2 Re int E . J_F* dV =
-# 1/2 Re(e^T conj(g)) (its radiated + absorbed power; dipole in vacuum eta0 k^2 (I l)^2 / (12 pi)).
+# 1/2 Re(e^T conj(g)) (its radiated + absorbed power; dipole in vacuum eta0 k^2 (I l)^2 / (12 pi)). The same power is
+# Im(e^H (K - k0^2 M + sum B) e) / (2 omega mu0) of the sources column: sources_balance keeps the volume and per-term
+# parts for the em_power_balance record (fem_absorption3d), two sparse products per part.
 # Columns: one 'sources' column (the sum of every volume source, when there are any) then one per excitation of every
 # term in term order; every column is solved on the one factor by one solve_host_block call (SuperLU, MUMPS / PARDISO:
 # one multi-RHS library solve; cuDSS: one upload, the columns on the device). S[i, j] = term_i.wave_amplitudes(omega, e_j, excitation) over the excitation columns. Equilibration of the
@@ -20,7 +22,8 @@ side; FEMPhysics3D.solve_driven calls it)."""
 # curl blocks gain the envelope terms (fem.envelope3d), loads of terms are scaled by e^{+j k.x0} of their face and
 # their wave_amplitudes read e e^{-j k.x0}, volume sources load by envelope_moments; info['wave_vector'] keeps k.
 # Low-rank terms (fem_driven_terms3d header): B = U D U^T enters as a border, [[S, U_f], [U_r, -D^-1]] [x; y] = [f; 0]
-# with U_f = U[free] / P^H U and U_r = U_f^T / U^T P (Bloch), so y = D U_r x and S x + U_f D U_r x = f; one factor of
+# with U_f = U[free] / P^H U and U_r = U_f^T / U^T P (Bloch; a term giving (U, D, V): U_r = V[free]^T / V^T P), so
+# y = D U_r x and S x + U_f D U_r x = f; one factor of
 # the bordered matrix (symmetric without a Bloch phase), its border rows equilibrated by |diag D^-1|^-1/2. Chosen over
 # Woodbury on the factor of S: S alone is singular at the resonances of the structure closed by the natural (PMC)
 # port faces, where the Woodbury capacitance matrix cancels to round-off; the bordered matrix is singular only where
@@ -183,7 +186,10 @@ class DrivenSolve3D:
     labels), solutions (n_dofs, n_c) complex128 full-numbering Nedelec coefficients per column, scattering
     (ScatteringResult3D over the excitation columns, None without excitations), source_powers {source label: W}
     delivered in the sources column, outgoing {term label: (n_exc,) complex b} of the sources column (None without
-    sources), term_results {term label: term.result(omega)}, info (unknowns, timings, back end, warnings)."""
+    sources), term_results {term label: term.result(omega)}, info (unknowns, timings, back end, warnings),
+    sources_balance {'volume': W, 'terms': {term label: W}} of the sources column (None without sources or outside
+    solve_driven_channel_3d): Im(e^H A e) / (2 omega mu0) of the assembled volume operator K - k0^2 M and of each
+    term's matrix / low-rank part (the em_power_balance record: fem_absorption3d.power_balance_record)."""
     omega: float
     labels: tuple
     solutions: np.ndarray
@@ -192,6 +198,7 @@ class DrivenSolve3D:
     outgoing: object
     term_results: dict
     info: dict
+    sources_balance: object = None
 
     @property
     def frequency(self) -> float:
@@ -256,18 +263,34 @@ def _term_matrix(term, omega, n_dofs):
     return matrix
 
 
-def _term_low_rank(term, omega, n_dofs):
-    """(U CSC complex128 (n_dofs, r), D (r, r) complex128) of a low-rank term, None for none; ValueError for a wrong
-    shape, a non-finite entry, an asymmetric or singular D."""
+def _low_rank_vectors(vectors):
     import scipy.sparse
+    return (scipy.sparse.csc_matrix(vectors, dtype=np.complex128) if scipy.sparse.issparse(vectors)
+            else scipy.sparse.csc_matrix(np.asarray(vectors, dtype=np.complex128)))
+
+
+def _term_low_rank(term, omega, n_dofs):
+    """(U CSC complex128 (n_dofs, r), D (r, r) complex128, V CSC like U or None (B = U D U^T)) of a low-rank term,
+    None for none; ValueError for a wrong shape, a non-finite entry, an asymmetric or singular D, or a V on a term
+    flagged symmetric."""
     factors = term.low_rank(omega)
     if factors is None:
         return None
-    vectors, middle = factors
-    vectors = (scipy.sparse.csc_matrix(vectors, dtype=np.complex128) if scipy.sparse.issparse(vectors)
-               else scipy.sparse.csc_matrix(np.asarray(vectors, dtype=np.complex128)))
+    if len(factors) not in (2, 3):
+        raise ValueError(f"boundary term '{term.label}': low_rank must give (U, D) or (U, D, V)")
+    vectors, middle = factors[:2]
+    vectors = _low_rank_vectors(vectors)
     if vectors.ndim != 2 or vectors.shape[0] != n_dofs or vectors.shape[1] < 1:
         raise ValueError(f"boundary term '{term.label}': low_rank U must be ({n_dofs}, r >= 1), got {vectors.shape}")
+    transposed = None
+    if len(factors) == 3:
+        if term.symmetric:
+            raise ValueError(f"boundary term '{term.label}': low_rank (U, D, V) gives a nonsymmetric B; set the term's "
+                             'symmetric to False')
+        transposed = _low_rank_vectors(factors[2])
+        if transposed.shape != vectors.shape or not np.all(np.isfinite(transposed.data)):
+            raise ValueError(f"boundary term '{term.label}': low_rank V must be finite {vectors.shape}, got "
+                             f'{transposed.shape}')
     middle = np.asarray(middle, dtype=np.complex128)
     rank = vectors.shape[1]
     middle = np.diag(middle) if middle.shape == (rank,) else middle
@@ -279,7 +302,7 @@ def _term_low_rank(term, omega, n_dofs):
     scale = float(np.max(np.abs(middle)))
     if not scale > 0.0 or float(np.max(np.abs(middle - middle.T))) > 1e-12 * scale:
         raise ValueError(f"boundary term '{term.label}': low_rank D must be symmetric and nonzero")
-    return vectors, middle
+    return vectors, middle, transposed
 
 
 class _Border:
@@ -326,12 +349,13 @@ class _BorderedOperator:
 
 
 def _restricted_border(factors, free, prolongation):
-    """(U_f CSC (n_free, r), U_r CSR (r, n_free), D) of one low-rank term."""
-    vectors, middle = factors
+    """(U_f CSC (n_free, r), U_r CSR (r, n_free), D) of one low-rank term (U_r from V when the term gives one)."""
+    vectors, middle, transposed = factors
+    rows_from = vectors if transposed is None else transposed
     if prolongation is not None:
-        return ((prolongation.conj().T @ vectors).tocsc(), (vectors.T @ prolongation).tocsr(), middle)
+        return ((prolongation.conj().T @ vectors).tocsc(), (rows_from.T @ prolongation).tocsr(), middle)
     columns = vectors[free].tocsc()
-    return columns, columns.T.tocsr(), middle
+    return columns, (columns.T if transposed is None else transposed[free].T).tocsr(), middle
 
 
 def _joined_border(borders) -> _Border:
@@ -396,10 +420,13 @@ class DrivenChannel3D:
     the sources column), source_moments {label: moments}, excitation_labels; factor / factored_matrix after factorize
     (the caller owns the factor: fem3d keeps cuDSS / MUMPS / PARDISO ones). Loads and border are snapshots of prepare:
     a term shared with another channel (harmonic_twin() is self) may be prepared at another omega since, so outputs
-    and amplitudes need it prepared at this omega again (fem_mixing3d)."""
+    and amplitudes need it prepared at this omega again (fem_mixing3d). volume_parts (K, M, k0^2) of the assembly and
+    term_operators (label, restricted matrix or border (U_f, U_r, D)) per term with one: sources_balance (references
+    to matrices the fem and the operator keep anyway)."""
 
     def __init__(self, fem, omega, terms, sources, wave_vector, free, prolongation, operator, symmetric, row_scale,
-                 border, term_phases, labels, loads, owners, source_moments, excitation_labels):
+                 border, term_phases, labels, loads, owners, source_moments, excitation_labels, volume_parts=None,
+                 term_operators=()):
         self.n_dofs = int(fem.dofs.n_dofs)
         self.omega, self.terms, self.sources, self.wave_vector = omega, terms, sources, wave_vector
         self.free, self.prolongation = free, prolongation
@@ -407,6 +434,7 @@ class DrivenChannel3D:
         self.term_phases = term_phases
         self.labels, self.loads, self.owners = tuple(labels), loads, owners
         self.source_moments, self.excitation_labels = source_moments, tuple(excitation_labels)
+        self.volume_parts, self.term_operators = volume_parts, tuple(term_operators)
         self.factor = None
         self.factored_matrix = None
 
@@ -470,10 +498,32 @@ class DrivenChannel3D:
         excitation: the term's excitation driven at a = 1 in it, else None)."""
         return _amplitudes(self.terms[index], self.omega, _phased(solution, self.term_phases, index), excitation)
 
-    def outputs(self, solutions) -> DrivenSolve3D:
+    def sources_balance(self, free_solution) -> dict:
+        """DrivenSolve3D.sources_balance of the free-numbering sources column x: Im(x^H A x) / (2 omega mu0) of K - k0^2
+        M and of every term's restricted matrix or border (x^H P^H B P x = e^H B e: the full-numbering powers)."""
+        if self.volume_parts is None:
+            raise RuntimeError('driven channel: no assembly parts kept for the power balance')
+        curl, mass, k0_squared = self.volume_parts
+        scale = 1.0 / (2.0 * self.omega * MU0)
+        solution = np.ascontiguousarray(free_solution, dtype=np.complex128)
+
+        def power(product):
+            return scale * float(np.imag(np.vdot(solution, product)))
+
+        volume = power(curl @ solution) - k0_squared * power(mass @ solution)
+        terms = {}
+        for label, operator in self.term_operators:
+            if isinstance(operator, tuple):   # border (U_f, U_r, D): B = U_f D U_r on the free numbering
+                columns, rows, middle = operator
+                terms[label] = power(columns @ (middle @ (rows @ solution)))
+            else:
+                terms[label] = power(operator @ solution)
+        return {'volume': volume, 'terms': terms}
+
+    def outputs(self, solutions, sources_balance=None) -> DrivenSolve3D:
         """DrivenSolve3D of the full solutions (n_dofs, n_columns): S over the excitation columns, term results, the
         sources column's powers and outgoing waves; info: unknowns, columns, symmetric, border_rank, term_warnings,
-        wave_vector (the caller adds timings)."""
+        wave_vector (the caller adds timings); sources_balance as given (DrivenChannel3D.sources_balance)."""
         omega, terms, owners = self.omega, self.terms, self.owners
         scattering = None
         if self.excitation_labels:
@@ -507,7 +557,8 @@ class DrivenChannel3D:
                 'term_warnings': tuple(term_warnings),
                 'wave_vector': None if wave_vector is None else tuple(float(value) for value in wave_vector)}
         return DrivenSolve3D(omega=omega, labels=self.labels, solutions=solutions, scattering=scattering,
-                             source_powers=source_powers, outgoing=outgoing, term_results=term_results, info=info)
+                             source_powers=source_powers, outgoing=outgoing, term_results=term_results, info=info,
+                             sources_balance=sources_balance)
 
 
 def prepare_driven_3d(fem, omega, terms=None, sources=None, excite=True, wave_vector=FROM_FEM,
@@ -538,6 +589,7 @@ def prepare_driven_3d(fem, omega, terms=None, sources=None, excite=True, wave_ve
     free, prolongation = system.free, system.prolongation
     k0_squared = (omega / C0) ** 2
     restricted, symmetric, borders = [], system.symmetric, []
+    term_operators = []   # (label, restricted matrix or border) per term with one: the sources column's term powers
     term_phases = {}   # term index -> e^{-j k . x0} of its face (beam envelope; 1 without)
     dof_points = None if wave_vector is None else fem.dofs.dof_points()
     for index, term in enumerate(terms):
@@ -550,11 +602,13 @@ def prepare_driven_3d(fem, omega, terms=None, sources=None, excite=True, wave_ve
                                                     term.label)
         if factors is not None:   # matrix() is not called for a low-rank term
             borders.append(_restricted_border(factors, free, prolongation))
+            term_operators.append((term.label, borders[-1]))
             symmetric = symmetric and bool(term.symmetric)
             continue
         matrix = _term_matrix(term, omega, n_dofs)
         if matrix is not None:
             restricted.append(restrict_matrix(matrix, free, prolongation))
+            term_operators.append((term.label, restricted[-1]))
             symmetric = symmetric and bool(term.symmetric)
     operator = driven_operator(system.curl, system.mass, k0_squared)
     diagonal = np.abs(system.curl.diagonal()) + k0_squared * np.abs(system.mass.diagonal())
@@ -595,7 +649,8 @@ def prepare_driven_3d(fem, omega, terms=None, sources=None, excite=True, wave_ve
     if not operator.has_canonical_format:
         operator.sum_duplicates()
     return DrivenChannel3D(fem, omega, terms, sources, wave_vector, free, prolongation, operator, symmetric,
-                           row_scale, border, term_phases, labels, loads, owners, source_moments, excitation_labels)
+                           row_scale, border, term_phases, labels, loads, owners, source_moments, excitation_labels,
+                           volume_parts=(system.curl, system.mass, k0_squared), term_operators=term_operators)
 
 
 def solve_driven_channel_3d(fem, omega, factorize, reduced=None, terms=None, sources=None, excite=True,
@@ -623,8 +678,9 @@ def solve_driven_channel_3d(fem, omega, factorize, reduced=None, terms=None, sou
         if reduced is not None:
             reduced.add_block(free_solutions)
     solutions = channel.expand(free_solutions)
+    balance = channel.sources_balance(free_solutions[:, 0]) if channel.sources else None
     del free_solutions, rhs
-    solve = channel.outputs(solutions)
+    solve = channel.outputs(solutions, balance)
     finished = time.perf_counter()
     solve.info.update({
         'assembly_seconds': assembled - started, 'factor_seconds': factored - assembled,

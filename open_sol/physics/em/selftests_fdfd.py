@@ -7,9 +7,9 @@ import numpy as np
 from ...core.constants import C0, EPS0, ETA0, MU0
 from ...model.schema import FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (PERIODIC_Y, available_host_direct, cell_centre, float_list, glass_half_space,
-                                       normalized_result, probe_phasor, single_value, skip_result,
-                                       skip_without_host_direct, solver_role, vertical_line, with_direct_node,
-                                       worst_item)
+                                       max_relative_error, normalized_result, probe_phasor, single_value,
+                                       skip_result, skip_without_host_direct, solver_role, vertical_line,
+                                       with_direct_node, worst_item)
 from ...model.spec import (OUTER_FACES, CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec,
                            MaterialSpec, MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, SolverSpec,
                            StudySpec)
@@ -99,6 +99,8 @@ _FRESNEL_POWER_TOLERANCE = 0.01           # relative, vacuum / medium flux vs th
 _SLAB_PORT_SOURCE = {'mode_number': 1, 'direction': 'positive', 'power': 1.0, 'phase': 0.0}
 _SLAB_STUDY = {'wavelength_start': 1.5e-6, 'wavelength_stop': 1.6e-6, 'n_wavelengths': 2}
 _SLAB_WAVELENGTHS = (1.5e-6, 1.6e-6)      # m, ascending as the mode monitor results list them
+_SLAB_SPARAMETERS = 'ports'               # the sparameters feature of the slab runs
+_SLAB_SPARAMETER_TOLERANCE = 1e-12        # |S|^2 of the sparameters column vs the monitors' own fractions
 _SLAB_FORWARD_TOLERANCE = 0.01            # absolute power fraction
 _SLAB_LEAK_TOLERANCE = 2e-3               # power fraction of a direction that should carry nothing
 _SLAB_INDEX_TOLERANCE = 0.01              # relative n_eff
@@ -350,10 +352,14 @@ def _graded_fresnel_specs():
 
 def _slab_specs():
     """'ez' and 'hz': the selftests_mode_ports slab waveguide with a frequency_domain study at _SLAB_WAVELENGTHS (FDFD
-    monitors: mode_number only)."""
-    return {polarization: slab_waveguide_spec(_PHYSICS_TYPES[polarization], _SLAB_PORT_SOURCE, {},
-                                              StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings=dict(_SLAB_STUDY)))
-            for polarization in _POLARIZATIONS}
+    monitors: mode_number only) and an sparameters feature over the two monitors (the upstream one excited)."""
+    specs = {polarization: slab_waveguide_spec(_PHYSICS_TYPES[polarization], _SLAB_PORT_SOURCE, {},
+                                               StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings=dict(_SLAB_STUDY)))
+             for polarization in _POLARIZATIONS}
+    for spec in specs.values():
+        spec.physics[0].features.append(FeatureSpec(_SLAB_SPARAMETERS, 'sparameters', [], {
+            'ports': f'{_UPSTREAM}:negative, {_DOWNSTREAM}:positive', 'source_port': _UPSTREAM}))
+    return specs
 
 
 def _wall_specs():
@@ -801,9 +807,18 @@ def _check_mode_port_slab(results_by_name):
         err_forward = float(np.max(np.abs(forward - 1.0)))   # NaN propagates
         err_leak = float(np.max(np.abs([reflected, upstream_forward, upstream_backward])))
         err_index = float(np.max(np.abs(n_eff / n_analytic - 1.0)))
+        network = results.result(_PHYSICS_NAME, _SLAB_SPARAMETERS)
+        s = (np.asarray(network['s_re']) + 1j * np.asarray(network['s_im']))[::-1]   # ascending wavelength
+        layout_ok = (list(network['labels']) == [_UPSTREAM, _DOWNSTREAM] and network['normalization'] == 'power'
+                     and list(network['measured_ports']) == [True, False] and 'export_note' in network
+                     and 'export_file' not in network and bool(np.all(np.isnan(s[:, :, 1]))))
+        err_sparameters = (max_relative_error(np.abs(s[:, 1, 0]) ** 2, forward, 1.0)
+                           + max_relative_error(np.abs(s[:, 0, 0]) ** 2, upstream_backward, 1.0)
+                           if layout_ok else math.inf)
         normalized_errors.update({f'{polarization} forward': err_forward / _SLAB_FORWARD_TOLERANCE,
                                   f'{polarization} leak': err_leak / _SLAB_LEAK_TOLERANCE,
-                                  f'{polarization} n_eff': err_index / _SLAB_INDEX_TOLERANCE})
+                                  f'{polarization} n_eff': err_index / _SLAB_INDEX_TOLERANCE,
+                                  f'{polarization} sparameters': err_sparameters / _SLAB_SPARAMETER_TOLERANCE})
         details.update({f'{polarization}_n_eff': float_list(n_eff),
                         f'{polarization}_n_eff_analytic': float_list(n_analytic),
                         f'{polarization}_downstream_fraction_positive': float_list(forward),
@@ -811,7 +826,7 @@ def _check_mode_port_slab(results_by_name):
                         f'{polarization}_upstream_fraction_positive': float_list(upstream_forward),
                         f'{polarization}_upstream_fraction_negative': float_list(upstream_backward),
                         f'{polarization}_err_forward': err_forward, f'{polarization}_err_leak': err_leak,
-                        f'{polarization}_err_index': err_index})
+                        f'{polarization}_err_index': err_index, f'{polarization}_err_sparameters': err_sparameters})
     return normalized_result(normalized_errors, details)
 
 
@@ -1081,6 +1096,10 @@ FDFD_SELFTEST_CASES = (
                     '- n_eff^2), gamma = k0 sqrt(n_eff^2 - n2^2). measured = error = max(|fraction_positive - 1| / '
                     '0.01, leak / 2e-3, |n_eff / n_analytic - 1| / 0.01) over both polarisations and the two '
                     'wavelengths, expected 0, tolerance 1; details list every item per polarisation and wavelength. '
+                    'The sparameters feature over both monitors (upstream:negative excited, downstream:positive) '
+                    'must give |S_21|^2 and |S_11|^2 equal to the downstream fraction_positive / upstream '
+                    'fraction_negative (1e-12: the same numbers), labels and measured_ports [True, False], NaN in the '
+                    'unmeasured column and an export note instead of a file (one column of two). '
                     'Budget: the source and monitor modes are the exact discrete eigenmodes of the line at each '
                     'wavelength (no numerical-frequency or band-edge mismatch as in FDTD), so forward 0.01 and leak '
                     '2e-3 leave room only for the guided-mode CPML reflection and solver round-off; n_eff 0.01 for '
