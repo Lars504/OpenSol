@@ -1,0 +1,26 @@
+"""Library material N_BK7: SCHOTT N-BK7 borosilicate crown glass at 1.55 um from the SCHOTT Sellmeier formula
+(0.3-2.5 um table for nk_fit), with thermal, elastic data."""
+from ._base import Material
+from .index_formulas import IndexFormula, sellmeier
+
+# SCHOTT optical glass data sheet N-BK7 (catalogue Sellmeier: B1..B3, C1..C3 [um^2]), 20 C
+N_BK7_INDEX = IndexFormula(
+    sellmeier(1.0, ((1.03961212, 0.00600069867), (0.231792344, 0.0200179144), (1.01046945, 103.560653))),
+    0.3, 2.5, 'SCHOTT N-BK7 data sheet Sellmeier, 20 C')
+
+N_BK7 = Material(
+    name='n_bk7',
+    optical=dict(eps_r=N_BK7_INDEX.permittivity()),   # n = 1.5007 at 1.55 um
+    # SCHOTT data sheet: thermal conductivity, density, specific heat, expansion (-30..70 C)
+    thermal=dict(k=1.114, rho=2510.0, cp_=858.0, alpha=7.1e-6),
+    mechanical=dict(youngs_modulus=8.2e10, poisson_ratio=0.206),
+    description='SCHOTT N-BK7 optical glass (borosilicate crown) at 20 C, lossless here (its absorption rises below '
+                'about 0.35 um and above about 2 um). eps_r from the SCHOTT catalogue Sellmeier formula (valid 0.3-2.5 '
+                'um, n_d 1.5168 at 587.6 nm); its table (formula values, 0.3-2.5 um, k = 0) serves an nk_fit entry. '
+                'Thermal and elastic data of the SCHOTT data sheet. No dndT (the absolute dn/dT is about 1e-6 to 3e-6 '
+                '1/K, wavelength dependent: set it from the data sheet for thermo-optic models).',
+    summary='N-BK7 optical glass, the common lens and window glass: refractive index 1.501 at 1550 nm (1.517 in the '
+            'visible), no loss.\n\n'
+            'For other wavelengths (300 to 2500 nm) add a tabulated-data fit pole.',
+    nk_table=N_BK7_INDEX.nk_table(),
+)
