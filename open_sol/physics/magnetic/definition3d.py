@@ -6,6 +6,7 @@ template and selftests; registered through definition.py. On a 'tetrahedra' mesh
 import math
 from dataclasses import replace
 
+from .definition_homogenization import inductance_matrix_feature
 from ...core.constants import MU0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
@@ -21,8 +22,9 @@ from ...model.definition_helpers import (CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATIO
                                          reports_model_checks, single_precision_contrast_issues,
                                          validate_points_inside)
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
-                             resolve_values)
+                             feature_path, resolve_values)
 from ...solvers.roles import resolved_precision
+from .coils_general3d import coil_path, coil_path_params
 from .definition_magnetostatics import (_ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURVE_PROPOSAL_ARRAYS, _MU_DC_TIP,
                                         _NONLINEAR_SETTINGS, _bh_curve_material_count, _bh_curve_rows, _coil_result,
                                         _curve_material_issues, _face_setter,
@@ -223,7 +225,16 @@ def _apply_ideal_iron(ctx, solver, feature_spec, values, selection):
 
 def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
-                           values['current'])
+                           values['current'], path=coil_path(values))
+
+
+def _validate_coil_path(vctx, physics_spec, feature_spec, values):
+    """A computed current path needs tetrahedra (error on the tensor grid)."""
+    if values.get('path') == 'computed' and vctx.mesh is not None and vctx.mesh.kind == TENSOR_MESH:
+        return [Issue('error', feature_path(physics_spec, feature_spec),
+                      "path 'computed' (a winding of any shape) needs a tetrahedron mesh; the tensor grid winds "
+                      "around the coil axis only (path 'axis')")]
+    return []
 
 
 _LATTICE_POINT_BYTES = 80   # coil lattice per point: points, element, reference, flags, ramp (uncalibrated)
@@ -608,11 +619,12 @@ _FEATURES = (
                               tip='Current in each turn of the coil; the sign sets the direction.'),
                         Param('turns', 'int', 1, label='Turns', unit='1', min=1,
                               help='Spread over the winding.',
-                              tip='Number of wire turns in the winding.')),
+                              tip='Number of wire turns in the winding.'),
+                        *coil_path_params()),
                 summary='A winding of many thin turns around an axis: drives the current through the selected ring '
                         'and reports its flux linkage and inductance.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=_coil_memory,
-                grids=_GRIDS),
+                validate=_validate_coil_path, grids=_GRIDS),
     FeatureType('thin_layer', 'Thin magnetic layer', 'boundary_condition', 'boundary', allow_outer_faces=False,
                 params=(Param('thickness', 'float', 1e-4, label='Layer thickness', unit='m', min=0.0,
                               min_exclusive=True,
@@ -637,6 +649,7 @@ _FEATURES = (
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
     INFINITE_ELEMENTS_3D,
+    inductance_matrix_feature((TETRAHEDRON_MESH,)),   # MagneticFEMPhysics3D.inductance_matrix
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_3D_FIELD_INFOS.values())
@@ -676,10 +689,12 @@ MAGNETOSTATICS_3D = PhysicsType(
 def _selftest_cases():
     """The 3D (tensor and tetrahedra) magnetostatics SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_3d import SELFTEST_CASES_3D
+    from .selftests_coils3d import COILS_3D_SELFTEST_CASES
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
     from .selftests_infinite import INFINITE_3D_CASES
     from .selftests_thin_layers import THIN_LAYER_3D_CASES
-    return (*SELFTEST_CASES_3D, *FEM_3D_SELFTEST_CASES, *INFINITE_3D_CASES, *THIN_LAYER_3D_CASES)
+    return (*SELFTEST_CASES_3D, *FEM_3D_SELFTEST_CASES, *INFINITE_3D_CASES, *THIN_LAYER_3D_CASES,
+            *COILS_3D_SELFTEST_CASES)
 
 
 def register(registry):

@@ -699,7 +699,42 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   whose T is nonzero inside one raises (its load would need the surface term). No interior 3D sheet (doubled edge
   dofs) yet.
 
+## Coils of any shape, coil matrices, homogenized windings and cores
+- Computed coil path (`coils_general3d.py`, 3D coil Param `path` 'computed' from `coil_path_params()`, tetrahedra
+  only; the tensor magnetostatics_3d add_coil and validation refuse it): every tetrahedron solver gets T per ampere
+  from `coil_per_ampere(..., path)`, so a new 3D solver's add_coil must call that, never coils3d directly. The axis
+  argument is then unused (CoilRegion axis_index stays the Param's value: nothing reads it on tetrahedra).
+- Its T lives on a support S (winding bounding box + SUPPORT_MARGIN element sizes) with T = 0 on S's boundary edges:
+  n x T = 0 there, so the loads (int T . curl W, int grad v . mu T) carry no boundary term. In 'window_face' mode the
+  terminal side's edges stay free: that side MUST be an insulation / antisymmetry face (A solvers: tangential A held, a
+  PMC side would add a boundary term silently; magnetostatics_3d: the Neumann insulation face, not 'symmetry'). Not
+  checked at run time yet.
+- Cost: one KKT (RT0 / P0 + one constraint row) SuperLU on the winding and one SPD normal-equation SuperLU (C^T C on
+  the cotree edges) on S, both host, both outside the memory estimate (coil_memory_3d prices the axis ramp only). A
+  winding whose bounding box spans most of the model makes S the whole window: fine to ~1e5 elements, heavy beyond.
+- inductance_matrix (MagneticFEMPhysics3D) / impedance_matrix (2D tensor and triangles, AC 3D): superposition on the
+  kept factor after the solve, one extra solve per coil (+ one base solve without drive in magnetostatics_3d to remove
+  held / external-field parts); they restore the solver's values / load / n_solves (3D static) or never touch the
+  solution (AC). They read `RecycledFactor.solve` at the current revision: after a recycled (GMRES) solve the revision
+  is the old factor's, so the matrix re-solves by GMRES too (correct, slower). Mirror conventions = coil_results'
+  (2D solid: current x m of the driven conductor; 3D conductors: unfolded current 1 = 1 / current_factor drawn).
+- Homogenization (`homogenization.py`, its header holds the formulas): litz = stranded coil `winding` 'litz' (2D AC
+  tensor and triangles): complex nu on the winding (proximity) and a COMPLEX stranded resistance (skin + local strand
+  field) through `_stranded_resistance` (also the circuit port's series term on triangles); fill from turns x strands.
+  laminated_core (2D AC both grids, AC 3D): complex per-axis nu from the cells' isotropic mu_dc / sigma_dc and
+  sigma_eddy = 0 there (no net sheet current: the sheets' eddy loss is magnetic_loss / q_magnetic, not eddy_loss). Both
+  are rebuilt with the host system (frequency, sigma, mu changes); 2D: applied after the effective_curve nu (the stack
+  permeability, not per sheet), triangles refuse them beside a small-signal (biased) nu_xy, AC 3D refuses
+  effective / small-signal elements inside a lamination. Not done: litz on AC 3D (needs the strand direction for an
+  anisotropic proximity tensor), any transient homogenization (a static equivalent is the user's anisotropic mu_dc: in
+  plane F mu_s + 1 - F, normal 1 / (F / mu_s + 1 - F)), 2D magnetostatics coil matrices.
+
 ## Self-tests
+- Coils / homogenization: `selftests_coils3d.py` (registered by definition3d: the computed drive's leg currents on a
+  Kuhn ring, axis vs computed rings with inductance_matrix and the AC 3D impedance_matrix) and
+  `selftests_homogenization.py` (registered by definition_ac: formula limits, a resolved vs homogenized lamination
+  stack against the exact 1D solution, a 4 x 4 litz bundle, impedance-matrix reciprocity / superposition). Their
+  model tolerances were set before a first run (uncalibrated).
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
   the run's cells (`_planar_line_solution`, `_axisymmetric_line_solution` with the doubled axis conductance), float64
   CG 1e-12, tolerance 1e-6; circuit-row / Poynting identities enter the error scaled by 1e-6 / 1e-10. Triangles

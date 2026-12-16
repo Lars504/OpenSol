@@ -4,6 +4,7 @@ plus its template
 and selftests; shares the face / held-region features, mu_dc Params and validate_magnetic_common with
 definition_magnetostatics. Imports no cupy at module level."""
 
+from .definition_homogenization import impedance_matrix_feature, laminated_core_feature, litz_coil_params
 from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
@@ -227,7 +228,9 @@ _PHYSICS_SUMMARY = ('Alternating magnetic fields with eddy currents, skin and pr
 def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), current=values['current'],
                            phase=values['phase'], turns=values['turns'], conductor=values['conductor'],
-                           drive=values['drive'], voltage=values['voltage'], fill_factor=values['fill_factor'])
+                           drive=values['drive'], voltage=values['voltage'], fill_factor=values['fill_factor'],
+                           winding=values['winding'], strands=values['strands'],
+                           strand_diameter=values['strand_diameter'])
 
 
 def _coil_result(session, solver, coil, feature_spec, options):
@@ -919,7 +922,8 @@ _FEATURES = (
                               help='Conducting share of the cross-section; coil resistance = '
                                    'turns^2 / (fill_factor area^2) times the sum of (path length / sigma_dc) area '
                                    'over its cells (0 where sigma_dc is unset: an ideal winding).',
-                              tip='Share of the winding cross-section that is wire; sets the coil resistance.')),
+                              tip='Share of the winding cross-section that is wire; sets the coil resistance.'),
+                        *litz_coil_params()),
                 summary='A winding of thin turns or a solid conductor carrying an alternating current; reports its '
                         'current, voltage, resistance, inductance and loss.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, validate=_validate_coil,
@@ -969,6 +973,8 @@ _FEATURES = (
     core_loss_feature(_BOTH_GRIDS, False, lambda solver: 'W' if solver.axisymmetric else 'W/m',
                       'time averages; planar per m of length in W/m, axisymmetric whole rings in W; unfolded over the '
                       'model mirror planes'),
+    laminated_core_feature(_BOTH_GRIDS),
+    impedance_matrix_feature(_BOTH_GRIDS, True),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_AC_FIELD_INFOS.values())
@@ -1027,10 +1033,11 @@ def _selftest_cases():
     from .selftests_ac_nonlinear import AC_NONLINEAR_CASES
     from .selftests_backend import AC_BACKEND_SELFTEST_CASES
     from .selftests_core_loss import CORE_LOSS_AC_CASES
+    from .selftests_homogenization import HOMOGENIZATION_SELFTEST_CASES
     from .selftests_infinite import INFINITE_AC_CASES
     from .selftests_thin_layers import THIN_LAYER_AC_CASES
     return (AC_SELFTEST_CASES + AC_BACKEND_SELFTEST_CASES + AC_FEM_SELFTEST_CASES + CORE_LOSS_AC_CASES
-            + AC_NONLINEAR_CASES + INFINITE_AC_CASES + THIN_LAYER_AC_CASES)
+            + AC_NONLINEAR_CASES + INFINITE_AC_CASES + THIN_LAYER_AC_CASES + HOMOGENIZATION_SELFTEST_CASES)
 
 
 def register(registry):

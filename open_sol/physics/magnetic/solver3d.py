@@ -340,9 +340,13 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         values, mask = self._external_ring((float(B_x), float(B_y), float(B_z)))
         self.system.set_fixed(mask, values)
 
-    def add_coil(self, name: str, mask, axis: str, turns: int, current: float) -> CoilRegion3D:
+    def add_coil(self, name: str, mask, axis: str, turns: int, current: float, path=None) -> CoilRegion3D:
         """Stranded coil around axis 'x' / 'y' / 'z' on the masked winding cells (closed around a hole in every slice
-        normal to the axis): T = turns current / h * s along the axis (coils3d), J = curl T."""
+        normal to the axis): T = turns current / h * s along the axis (coils3d), J = curl T. A computed current path
+        (path, coils_general3d) is tetrahedra only."""
+        if path is not None:
+            raise NotImplementedError(f"coil '{name}': a computed current path (any winding shape) needs a tetrahedron "
+                                      'mesh; the tensor grid winds around the coil axis only')
         if int(turns) < 1:
             raise ValueError(f"coil '{name}': turns must be >= 1, got {turns}")
         if axis not in _AXES:

@@ -5,7 +5,7 @@ factor per operator through the 'linear' sparse_direct role. State per element (
 materials (ac_nonlinear): 'effective_curve' (fixed point on ln nu_eff of the J_s / bh_curve elements) or
 'small_signal' (the full in-plane differential reluctivity tensor of a magnetostatics bias on the same mesh)."""
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -26,6 +26,8 @@ from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_s
                            effective_curves, effective_iteration, loss_factor, run_effective_loop)
 from .core_loss import CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_FIELD_NAMES
+from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenized_reluctivities,
+                             litz_resistance_factor, litz_winding)
 from .materials import CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, PERMEABILITY_ARRAYS, SATURATION_ARRAY
 from .saturation import bh_curve
 from .renderer import MAGNETIC_AC_FIELD_INFOS
@@ -42,8 +44,9 @@ NODAL_FIELDS = ('A_re', 'A_im', 'A_abs', 'B_x_re', 'B_x_im', 'B_y_re', 'B_y_im',
 @dataclass(frozen=True, eq=False)
 class FEMACCoilRegion:
     """Runtime object of an AC coil on triangles: host bool window elements, 'stranded' / 'solid', drive, complex value
-    (current [A]; voltage V/m planar, V axisymmetric), turns, fill factor, cross-section area (r-z area) [m^2] and
-    mirror_factor (2 per model mirror plane it reaches: its image joins it, stranded in series, solid in parallel)."""
+    (current [A]; voltage V/m planar, V axisymmetric), turns, fill factor, cross-section area (r-z area) [m^2],
+    mirror_factor (2 per model mirror plane it reaches: its image joins it, stranded in series, solid in parallel),
+    winding ('uniform' / 'litz', homogenization.py) and the litz strand radius [m]."""
     name: str
     elements: np.ndarray
     conductor: str
@@ -53,6 +56,8 @@ class FEMACCoilRegion:
     fill_factor: float
     area: float
     mirror_factor: float = 1.0
+    winding: str = 'uniform'
+    strand_radius: float = 0.0
 
 
 @dataclass(eq=False)
@@ -153,6 +158,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self.fields = ElementFields(AC_FIELD_NAMES, mesh.n_elements, self.xp)
         self._core_losses = CoreLossSet(mesh.n_elements, self._label())
         self.coils = []
+        self.laminations = []        # homogenization.LaminationRegion (laminated_core features)
         self._circuit_devices = {}   # coil name -> CircuitDevice of the coils with drive 'circuit'
         self._bordered = None        # bordered host matrix of the last solve (circuit_solve)
         self.probes = []             # (FieldProbe, node)
@@ -453,11 +459,12 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
 
     def add_coil(self, name: str, mask, current: float = 1.0, phase: float = 0.0, turns: int = 1,
                  conductor: str = 'stranded', drive: str = 'current', voltage: float = 0.0,
-                 fill_factor: float = 1.0) -> FEMACCoilRegion:
+                 fill_factor: float = 1.0, winding: str = 'uniform', strands: int = 1,
+                 strand_diameter: float = 0.0) -> FEMACCoilRegion:
         """Stranded coil (J = turns * I / area, I = current e^(j phase deg)) or solid conductor (circuit row: drive
         'current' prescribes I, 'voltage' the loop voltage, V/m planar, V axisymmetric), as on tensor meshes; drive
         'circuit' (either conductor): an external circuit sets the current through the port protocol of core.circuit
-        (circuit_ports)."""
+        (circuit_ports). A stranded winding 'litz' is homogenized (MagneticACPhysics.add_coil)."""
         drive, value = coil_drive(name, conductor, drive, current, voltage, phase, turns, fill_factor,
                                   allow_circuit=True)
         if any(coil.name == name for coil in self.coils):
@@ -466,8 +473,11 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         area = float(self._area[elements].sum())
         if not area > 0.0:
             raise ValueError(f"coil '{name}' selects no window element")
-        coil = FEMACCoilRegion(name, elements, conductor, drive, value, int(turns), float(fill_factor), area,
-                               self._coil_mirror_factor(name, self._coil_touched_faces(elements), conductor == 'solid'))
+        fill, strand_radius = litz_winding(name, conductor, winding, turns, strands, strand_diameter, fill_factor,
+                                           area)
+        coil = FEMACCoilRegion(name, elements, conductor, drive, value, int(turns), fill, area,
+                               self._coil_mirror_factor(name, self._coil_touched_faces(elements), conductor == 'solid'),
+                               winding, strand_radius)
         if drive == CIRCUIT_DRIVE:
             self._circuit_devices[name] = CircuitDevice(name)
         elif conductor == 'stranded':
@@ -478,6 +488,62 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._host_dirty = True   # stranded elements lose their eddy currents, solid ones add a circuit row
         self._source_dirty = True
         return coil
+
+    def add_lamination(self, name: str, mask, normal: str, stacking_factor: float,
+                       thickness: float) -> LaminationRegion:
+        """Laminated core on the masked window elements (as MagneticACPhysics.add_lamination)."""
+        if normal not in LAMINATION_NORMALS_2D:
+            raise ValueError(f"laminated core '{name}': normal must be one of {LAMINATION_NORMALS_2D}, got {normal!r}")
+        elements = self._element_mask(mask, f"laminated core '{name}'")
+        if not elements.any():
+            raise ValueError(f"laminated core '{name}' selects no window element")
+        region = LaminationRegion(name, elements, normal, float(stacking_factor), float(thickness))
+        self.laminations.append(region)
+        self._host_dirty = True
+        return region
+
+    def impedance_matrix(self) -> tuple:
+        """(coil names, complex Z [n, n]) by superposition on the kept factor, as MagneticACPhysics.impedance_matrix
+        (fixed dofs at 0, unit current per coil; circuit-driven coils count as current-driven, voltage-driven solid
+        conductors are refused)."""
+        if self._n_harmonic_solves == 0 or self._host_dirty or self.system.operator_dirty:
+            raise RuntimeError(f'{self._label()}: the impedance matrix needs a solve of the current model first')
+        host = self._host
+        system = self.system
+        coils = list(self.coils)
+        if not coils:
+            raise ValueError(f'{self._label()}: the impedance matrix needs at least one coil')
+        for coil in coils:
+            if coil.drive == 'voltage':
+                raise ValueError(f"{self._label()}: the impedance matrix drives every coil by its current; solid "
+                                 f"conductor '{coil.name}' is voltage-driven: set its drive to current")
+        ring = self._ring()
+        n_free = host.free.size
+        count = self.domain.mesh.n_elements
+        rows = {conductor.name: k for k, conductor in enumerate(host.conductors)}
+        impedance = np.empty((len(coils), len(coils)), dtype=np.complex128)
+        for j, driven in enumerate(coils):
+            conductors = tuple(replace(conductor, value=complex(conductor.name == driven.name), row_offset=0.0)
+                               for conductor in host.conductors)
+            stranded = driven.conductor == 'stranded'
+            density = np.where(driven.elements, driven.turns / driven.area, 0.0) if stranded else np.zeros(count)
+            loads = block_load(system.blocks, self._point_values(density), system.dofs.n_dofs)
+            matrix, rhs = bordered_system(host.matrix_free, loads[host.free].astype(np.complex128), conductors,
+                                          self.omega)
+            solution = self._factor.solve(matrix, rhs, self._operator_revision)
+            potential = np.zeros(system.dofs.n_dofs, dtype=np.complex128)
+            potential[host.free] = solution[:n_free]
+            integrals = element_integrals(system.blocks, quadrature_values(system.blocks, potential), count)
+            current = 1.0 if stranded else driven.mirror_factor
+            for i, coil in enumerate(coils):
+                if coil.conductor == 'solid':
+                    voltage = ring * complex(solution[n_free + rows[coil.name]])
+                else:
+                    linkage = coil.turns * ring * complex(integrals[coil.elements].sum()) / coil.area
+                    resistance = self._stranded_resistance(coil) if i == j else 0.0
+                    voltage = coil.mirror_factor * (resistance + 1j * self.omega * linkage)
+                impedance[i, j] = voltage / current
+        return tuple(coil.name for coil in coils), impedance
 
     def add_core_loss(self, name, mask, parameters) -> CoreLossRegion:
         """core_loss feature (core_loss.CoreLossParameters) on the masked window elements: its density, integrated on
@@ -709,11 +775,17 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         """Complex current of a stranded coil: prescribed, or the last circuit solve's."""
         return self._circuit_devices[coil.name].circuit_current if coil.drive == CIRCUIT_DRIVE else coil.value
 
-    def _stranded_resistance(self, coil) -> float:
-        """R_dc of the drawn stranded winding [Ohm/m planar, Ohm axisymmetric] from the host sigma_dc."""
+    def _stranded_resistance(self, coil):
+        """R_dc of the drawn stranded winding [Ohm/m planar, Ohm axisymmetric] from the host sigma_dc; a litz winding:
+        times its complex skin factor (homogenization.py), so complex."""
         elements = coil.elements
+        sigma = self._host.sigma[elements]
         path = self._ring() * self._measure[elements]   # x-y area, or 2 pi r over the r-z area
-        return stranded_resistance(coil.turns, coil.fill_factor, coil.area, path, self._host.sigma[elements])
+        resistance = stranded_resistance(coil.turns, coil.fill_factor, coil.area, path, sigma)
+        if coil.winding == 'litz':
+            resistance *= litz_resistance_factor(self.omega, sigma, coil.strand_radius, coil.fill_factor,
+                                                 f"{self._label()}: litz coil '{coil.name}'")
+        return resistance
 
     def _circuit_density(self, count) -> np.ndarray:
         """(count,) complex turns I / area of the circuit-driven stranded coils (J_total; their prescribed J_applied
@@ -868,7 +940,18 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                                  'is not solved')
             if coil.conductor == 'stranded':
                 stranded |= coil.elements
-        sigma_eddy = np.where(held | stranded | excluded, 0.0, sigma)
+        laminated = np.zeros(held.size, dtype=bool)
+        litz = [(coil.name, coil.elements, coil.strand_radius, coil.fill_factor) for coil in self.coils
+                if coil.winding == 'litz']
+        if self.laminations or litz:
+            if nu_xy is not None:
+                raise NotImplementedError(f'{self._label()}: laminated cores and litz windings take the isotropic '
+                                          'permeability of their elements; the small-signal (biased) tensor '
+                                          'reluctivity has an off-diagonal term there: keep them off the biased '
+                                          'region or use a linear model')
+            nu_xx, nu_yy, laminated = homogenized_reluctivities(nu_xx, nu_yy, sigma, self.omega, self.laminations,
+                                                                litz, self._label())
+        sigma_eddy = np.where(held | stranded | excluded | laminated, 0.0, sigma)
         infinite = system.infinite
         if infinite is not None:   # the layer is lossless air: no conductor, mu_dc = 1, no magnetic loss
             beyond = (infinite.layer | infinite.outside) & system.window_elements

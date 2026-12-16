@@ -27,6 +27,7 @@ from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (EXTERNAL_CIRCUIT_FEATURE, circuit_port_count, external_circuit_feature,
                                validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_items, host_ldlt_factor_items
+from .coils_general3d import coil_path, coil_path_params
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import (MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, NEDELEC_FACE_FEATURES, bordered_conductor_rows,
                               coil_memory_3d, conductor_memory_3d, conductor_potential_step, free_unknowns,
@@ -183,7 +184,7 @@ def _amplitude(values):
 def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
                            _amplitude(values), waveform_from_values(values, ctx.parameters),
-                           fill_factor=values['fill_factor'], drive=values['drive'])
+                           fill_factor=values['fill_factor'], drive=values['drive'], path=coil_path(values))
 
 
 COIL_RESULT_COLUMNS = ('current', 'voltage', 'flux_linkage', 'resistance')
@@ -1039,7 +1040,8 @@ _FEATURES = (
                         Param('fill_factor', 'float', 1.0, label='Copper fill factor', unit='1', min=0.0, max=1.0,
                               min_exclusive=True,
                               help='Conducting share of the winding; R_dc = int |J|^2 / (fill_factor sigma_dc).',
-                              tip='Share of the winding cross-section that is wire; sets the coil resistance.')),
+                              tip='Share of the winding cross-section that is wire; sets the coil resistance.'),
+                        *coil_path_params()),
                 summary='A winding of many thin turns; reports its current, voltage and flux linkage at every step.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result,
                 validate=_with_waveform(validate_circuit_drive),

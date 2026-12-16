@@ -51,7 +51,7 @@ from ...fem.sampling3d import evaluate_nedelec_3d
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor
-from .coils3d import coil_edge_drive_per_ampere
+from .coils_general3d import coil_per_ampere
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
 from .harmonic_analysis import PeriodicSteadyState, RunningHarmonics
@@ -673,7 +673,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._host_dirty = True
 
     def add_coil(self, name, mask, axis, turns, amplitude=1.0, waveform='constant', frequency=0.0, phase=0.0,
-                 fill_factor=1.0, drive='current') -> TransientCoil3D:
+                 fill_factor=1.0, drive='current', path=None) -> TransientCoil3D:
         """Stranded coil around axis 'x' / 'y' / 'z' on the masked winding elements (closed around a hole in every
         section normal to the axis, coils3d): J = turns I curl(T per ampere), no eddy current in the winding; drive
         'current' (I = amplitude f(t)), 'voltage' (terminal V = amplitude f(t), V = R_dc I + d(flux linkage)/dt) or
@@ -687,8 +687,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         waveform = as_waveform(waveform, frequency, phase)
         self._refuse_duplicate(name)
         winding = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
-        per_ampere, _length = coil_edge_drive_per_ampere(self.domain.mesh, winding, axis, int(turns),
-                                                         f"coil '{name}'", self.domain.locate)
+        per_ampere, _length = coil_per_ampere(self.domain.mesh, winding, axis, int(turns), f"coil '{name}'",
+                                              self.domain.locate, path)   # path: coils_general3d.CoilPath or None
         coil = TransientCoil3D(name, AXES.index(axis), int(turns), float(fill_factor), winding, per_ampere,
                                self._curl_load(per_ampere), drive, float(amplitude), waveform,
                                mirror_factor=self._coil_mirror_factor(name, self._touched_mirror_faces(winding)))

@@ -6,6 +6,7 @@ transient_3d shares (the symmetry / antisymmetry feature types, the mirror and s
 cupy at module level."""
 import numpy as np
 
+from .definition_homogenization import impedance_matrix_feature, laminated_core_feature
 from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
@@ -24,6 +25,7 @@ from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import circuit_port_count, external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_items, harmonic_direct_method, host_ldlt_factor_items
+from .coils_general3d import coil_path, coil_path_params
 from .circuit import COIL_RESULT_KEYS
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .ac_nonlinear import NO_NONLINEARITY, SMALL_SIGNAL
@@ -113,7 +115,8 @@ def _apply_external_field(ctx, solver, feature_spec, values, selection):
 
 def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
-                           values['current'], values['phase'], values['fill_factor'], values['drive'])
+                           values['current'], values['phase'], values['fill_factor'], values['drive'],
+                           path=coil_path(values))
 
 
 _COIL_UNITS = ('A', 'A', 'V', 'V', 'Ohm', 'H', 'W')
@@ -761,7 +764,8 @@ _FEATURES = (
                         Param('fill_factor', 'float', 1.0, label='Copper fill factor', unit='1', min=0.0, max=1.0,
                               min_exclusive=True,
                               help='Conducting share of the winding; R_dc = int |J|^2 / (fill_factor sigma_dc).',
-                              tip='Share of the winding cross-section that is wire; sets the coil resistance.')),
+                              tip='Share of the winding cross-section that is wire; sets the coil resistance.'),
+                        *coil_path_params()),
                 summary='A winding of many thin turns carrying an alternating current; reports its current, '
                         'voltage, resistance, inductance and loss.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=coil_memory_3d,
@@ -836,6 +840,8 @@ _FEATURES = (
                 validate=validate_points_inside, grids=_GRIDS),
     external_circuit_feature(_DEVICE_FEATURES, _GRIDS),
     core_loss_feature(_GRIDS, False, 'W', 'time averages in W'),
+    impedance_matrix_feature(_GRIDS, False),
+    laminated_core_feature(_GRIDS, three_d=True),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_AC_3D_FIELD_INFOS.values())
