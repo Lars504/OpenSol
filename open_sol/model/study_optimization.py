@@ -1,6 +1,7 @@
 """The 'optimization' StudyType (C7): density topology optimisation of the design_region features of the em_fdfd_* /
-em_eme / em_fdfd_nonlinear physics and the steady diffusion physics (heat, electric_currents, electrostatics:
-core.fv_adjoint), maximising J = the sum of their adjoint_objective terms by scipy L-BFGS-B on the adjoint gradient."""
+em_eme / em_fdfd_nonlinear / em_fdfd_3d (tetrahedra) physics and the steady diffusion physics (heat, electric_currents,
+electrostatics: core.fv_adjoint), maximising J = the sum of their adjoint_objective terms by scipy L-BFGS-B on the
+adjoint gradient."""
 import math
 
 import numpy as np
@@ -14,7 +15,8 @@ from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _Li
 STUDY_NAME = OPTIMIZATION_STUDY
 _DESIGN_FEATURE = 'design_region'          # = physics.em.definition_design feature type (em_eme, nlfd, diffusion too)
 _OBJECTIVE_FEATURE = 'adjoint_objective'   # = physics.em.definition_adjoint / eme / model.definition_diffusion_design
-_PHYSICS_TEXT = 'em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme / heat / electric_currents / electrostatics'
+_PHYSICS_TEXT = ('em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme / em_fdfd_3d (tetrahedra) / heat / '
+                 'electric_currents / electrostatics')
 
 _EVALUATIONS_PER_ITERATION = 5             # L-BFGS-B maxfun = this x max_iterations (line-search trials included)
 _OBJECTIVE_FLOOR = 1e-30                   # |J| (W/m, em_eme 1) of the initial design below it leaves J unscaled
@@ -470,7 +472,11 @@ _DESCRIPTION = (
     'transposed fixed point by GMRES (pump_depleted; no free carriers, and iteration_method newton with a chi3 '
     'medium); chi2 / chi3 tensors and poling stay fixed. em_eme (polarization ez or hz, section_tolerance 0): '
     'design_region (ez: eps_r; hz: eps_xx, eps_yy) and port power fraction objectives (unit 1); each evaluation '
-    're-solves the changed sections, dJ/d eps from the cascade adjoint (exact for n_modes 0).')
+    're-solves the changed sections, dJ/d eps from the cascade adjoint (exact for n_modes 0). em_fdfd_3d (tetrahedra, '
+    'Nedelec FEM): design_region per element (eps_r, eps_xx, eps_yy), port_power (W) and field_intensity objectives '
+    'at their design wavelengths; each evaluation refreshes the design elements\' mass blocks of the kept assembly, '
+    'refactorises and takes dJ/d eps from one adjoint solve on that factor per design wavelength (sparse_direct, no '
+    'Bloch phase or beam_envelope).')
 
 
 def _time_counts(values):

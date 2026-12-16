@@ -19,8 +19,8 @@ unit mass blocks M0_e the adjoint gradient (fem_adjoint3d) contracts."""
 # driven_system cache): least recently used dropped first. Memory per kept frequency: the K and M CSR (as the plain
 # assembly) + base (complex128 per unique design entry) + the material snapshot (3 + 1 complex128 + 1 bool per
 # element); once: the slot map (an int per design entry + an int64 per unique) and the M0 blocks (float64 n_d x
-# n_local^2) when they fit DESIGN_BLOCK_CACHE_BYTES, else recomputed per DESIGN_CHUNK_ELEMENTS chunk at every refresh and
-# gradient (nedelec_blocks_3d of the design elements only: no whole stacks, fem.assembly3d convention).
+# n_local^2) when they fit DESIGN_BLOCK_CACHE_BYTES, else recomputed per DESIGN_CHUNK_ELEMENTS chunk at every refresh
+# and gradient (nedelec_blocks_3d of the design elements only: no whole stacks, fem.assembly3d convention).
 # Beam envelope (fem3d driven_system with a wave vector) and nonsymmetric terms are refused (fem3d / fem_adjoint3d);
 # harmonic / mixing solves at other frequencies pass through system() too (kept up to capacity, least recent first).
 from collections import OrderedDict
