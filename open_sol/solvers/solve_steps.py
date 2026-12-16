@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from .direct_estimates import time_item_labels
 from .host_direct import factor_label
-from .sparse_direct import CUDSS_BACK_ENDS, MIXED_BACK_ENDS
+from .sparse_direct import CUDSS_BACK_ENDS, MIXED_BACK_ENDS, RECYCLE_MAX_ITERATIONS, RECYCLE_RTOL
 
 
 # teaching fields (core.solve_method docstring): the factorisation and its substitutions per kind
@@ -87,6 +87,29 @@ def direct_solve_steps(role, back_end, *, symmetric, solution, factor=(), solve=
     return factorise, solved
 
 
+def recycled_gmres_step(role, *, occasion, what='the matrix', key='recycle'):
+    """MethodStep of a re-solve on a kept host factor (sparse_direct.recycled_gmres: a SuperLU, MUMPS or PARDISO factor
+    of an earlier matrix, sparse_direct.HOST_FACTOR_BACK_ENDS; a cuDSS factor is refactorised instead) by the solver job
+    `role`: when `what` changes while its wavelength / frequency stays (`occasion`: 'at every design iteration'),
+    host GMRES preconditioned by the kept factors, which are refactorised only where it misses RECYCLE_RTOL within
+    RECYCLE_MAX_ITERATIONS rounds. No run-time item of its own (the recipes price a factorisation per change, an
+    upper bound)."""
+    from ..core.solve_method import MethodStep
+    return MethodStep(
+        key, 'Re-solve after a matrix change (GMRES on the kept factors)',
+        f'When {what} changes but the wavelength stays ({occasion}), it is rebuilt and solved by up to '
+        f'{RECYCLE_MAX_ITERATIONS} GMRES rounds that use the kept factors of the earlier matrix as a guide; only when '
+        f'those miss a remaining error of {RECYCLE_RTOL:g} of the sources is it factorised again.',
+        role=role, terms=('gmres',),
+        equation=(r"\tilde{\mathbf{A}}^{-1} \mathbf{A}' \mathbf{x} = \tilde{\mathbf{A}}^{-1} \mathbf{b}, \quad "
+                  r"|\mathbf{b} - \mathbf{A}' \mathbf{x}| \le " + f'{RECYCLE_RTOL:g}' + r" \, |\mathbf{b}|"),
+        symbols=((r"\mathbf{A}'", 'the rebuilt matrix with the new material values'),
+                 (r'\tilde{\mathbf{A}}^{-1}', 'a solve with the kept factors of the earlier matrix: close to the new '
+                                              'one, so a few rounds suffice'),
+                 (r'\mathbf{x}, \mathbf{b}', 'the solution and the sources')),
+        diagram=f'iteration:method=gmres,tol={RECYCLE_RTOL:g}')
+
+
 # labels of a reduced sweep's run-time items (model.definition_helpers.reduced_sweep_time_items prices them)
 REDUCED_BASIS_ITEM = 'reduced model basis and projections'
 REDUCED_FIELDS_ITEM = 'reduced model fields (V y)'
@@ -159,8 +182,10 @@ def frequency_sweep_steps(role, back_end, *, study, solution, factor=(), solve=(
 @dataclass(frozen=True)
 class PencilNotation:
     """How shift_invert_steps writes its eigenproblem, so it reads like the physics' own steps around it: TeX of the
-    two matrices (a, b; matrices: them in words), of the shift and of the eigenvalue (with their words), and the
-    eigen_spectrum diagram's symbols= choice."""
+    two matrices (a, b; matrices: them in words), of the shift and of the eigenvalue (with their words), the
+    eigen_spectrum diagram's symbols= choice and the sign of the shifted matrix: '-' factors a - shift b (eigenvalue
+    = shift + 1 / theta), '+' factors a + shift b (eigenvalue = shift - 1 / theta: em fem_modes, whose pencil is
+    a x = -beta^2 b x)."""
     a: str
     b: str
     matrices: str
@@ -169,6 +194,11 @@ class PencilNotation:
     eigenvalue: str
     eigenvalue_text: str
     spectrum: str
+    sign: str = '-'
+
+    def __post_init__(self):
+        if self.sign not in ('-', '+'):
+            raise ValueError(f"PencilNotation sign must be '-' or '+', got {self.sign!r}")
 
 
 GENERAL_PENCIL = PencilNotation(r'\mathbf{A}', r'\mathbf{B}', 'the two matrices of the eigenproblem A x = λ B x',
@@ -183,7 +213,7 @@ STIFFNESS_MASS_PENCIL = PencilNotation(r'\mathbf{K}', r'\mathbf{M}', 'the stiffn
 def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wanted, n_basis, lanczos,
                        basis_on_device=False, krylov_schur=False, tolerance=0.0, shifts=1, factor=(), applied=(),
                        basis=(), until='', keys=('factorise', 'iterate'), notation=GENERAL_PENCIL,
-                       lowest=False) -> tuple:
+                       lowest=False, refined_once=False) -> tuple:
     """(factorise, iterate) MethodSteps of a shift-invert eigen search (arpack_shift_invert) by the solver job `role`
     on its `factorization`, worded as em's resonance_search_method: unknowns of the shifted matrix, symmetric = a real
     or Hermitian pencil (LDL^T where the library has one), wanted = what each round brings out ('the vibration modes
@@ -191,7 +221,10 @@ def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wa
     eigs on the device Krylov-Schur (krylov_schur; basis_on_device) or host ARPACK; tolerance 0 = machine precision;
     shifts: one factorisation per target; factor / applied / basis = labels of the memory items of the factor, of one
     operator application and of the basis, held through step `until`; notation: how the equations write the pencil
-    (PencilNotation); lowest: the shift is 0 and the lowest eigenvalues are wanted (the spectrum picture)."""
+    (PencilNotation); lowest: the shift is 0 and the lowest eigenvalues are wanted (the spectrum picture);
+    refined_once: a mixed factor's solves take one refinement step each (eigenfrequency.MIXED_EIGS_REFINEMENTS: a
+    polished search, whose eigenvalues are Rayleigh quotients of double precision) instead of refining to double
+    accuracy (the mixed_precision gloss)."""
     from ..core.solve_method import MethodStep
     from .arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, FACTORISATIONS_ITEM,
                                       LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS, MIXED_FACTORIZATIONS,
@@ -202,12 +235,15 @@ def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wa
     on_device = factorization in CUDSS_FACTORIZATIONS
     where = 'on the graphics card' if on_device else 'on the processor'
     shifts = max(int(shifts), 1)
-    pencil = notation.a + ' - ' + notation.shift + r'\,' + notation.b
+    pencil = notation.a + f' {notation.sign} ' + notation.shift + r'\,' + notation.b
+    inverse_sign = '+' if notation.sign == '-' else '-'
     factorise = MethodStep(
         keys[0], f"Factorise the matrix {'once' if shifts == 1 else f'at each of the {shifts} targets'} "
                  f"({'LDL^T' if ldlt else 'LU'}, {library})",
         f'The matrix is split into triangular factors {where}, so that every later solve is quick. The factors are '
-        'the largest object of the solve.',
+        'the largest object of the solve.'
+        + (' Here each solve is corrected only once, not to double accuracy: the eigenvalues are recomputed in double '
+           'precision from their fields instead.' if mixed and refined_once else ''),
         role=role, terms=('ldlt' if ldlt else 'lu',) + (('nested_dissection',) if on_device else ())
         + (('mixed_precision',) if mixed else ()),
         creates=_held(factor, until), work=(FACTORISATIONS_ITEM,), also_work=(PLAN_ITEM, PENCIL_SETUP_ITEM),
@@ -236,7 +272,7 @@ def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wa
         f"{'on the graphics card' if basis_on_device else 'on the processor'} as the basis. " + stops,
         role=role, terms=(term,), creates=_held(tuple(applied) + tuple(basis), until), work=(APPLICATIONS_ITEM,),
         equation=(r'\mathbf{v}_{k+1} &= (' + pencil + r')^{-1}\,' + notation.b + r'\,\mathbf{v}_{k} \\ '
-                  + notation.eigenvalue + r' &\approx ' + notation.shift + r' + \frac{1}{\theta}'),
+                  + notation.eigenvalue + r' &\approx ' + notation.shift + f' {inverse_sign} ' + r'\frac{1}{\theta}'),
         symbols=((r'\mathbf{v}_{k}', 'the latest field of the basis'),
                  (r'\mathbf{v}_{k+1}', 'the next one: one solve with the factors'),
                  (r'\theta', 'an eigenvalue of the small problem on the basis (largest first)'),

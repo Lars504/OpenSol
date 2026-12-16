@@ -1,0 +1,57 @@
+{
+  "title": "Film resistor in an RC network: low-pass response from DC to 1 MHz (electric currents AC + external circuit, analytic)",
+  "description": "A thin-film resistor modelled as a field device is the load of an RC low-pass network; its terminal voltage follows the closed form from DC (0 Hz) through the corner frequency.\n\n### Model\n- `electric_currents_ac` on planar triangles (linear elements, 0.1 mm), out-of-plane thickness t = 2 mm.\n- `film`: a 2 x 1 mm bar (sigma_dc 1 S/m, eps_dc 1), terminal `drive` on the left face (drive 'circuit'), `ground` on the right face: R_bar = L / (sigma W t) = 1 kOhm.\n- `circuit` (external_circuit): V1 (DC 1 V and AC 1 V) feeds node t through R1 = 1 kOhm; C1 = 10 nF from t to ground; the field device X1 (the film) from t to ground.\n- Sweep f = 0 (stationary DC conduction: C1 open, the DC source value) .. 1 MHz; one direct solve per frequency.\n\n### Analytic\n- Bar admittance Y_bar = (sigma + j omega eps0 eps) W t / L (the potential is linear in x: exact in P1).\n- Terminal voltage V_t = V1 / (1 + R1 (Y_bar + j omega C1)), |V_t| = 1 / sqrt((1 + R1 G)^2 + (R1 (omega C1 + B_bar))^2): 0.5 V at DC, corner (1 + R1 G) / (2 pi R1 C1) = 31.8 kHz.\n- The terminal power equals joule_loss (the bar is the only conductor).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `V_t` | terminal voltage amplitude [V] | tolerance 1e-7 |\n| `P_ratio` | terminal power / joule_loss | 1, tolerance 1e-9 |\n\n### Sweep tab\n`V_t` against f with its closed form (log f axis; f = 0 is the DC point).\n\n### Curves & tables\n`currents.circuit` lists every netlist element's voltage and current at the last frequency.",
+  "version": 1,
+  "parameters": [
+    {"name": "f", "expression": 1e4, "description": "frequency [Hz]; swept 0 (DC) .. 1 MHz"},
+    {"name": "sigma_film", "expression": 1.0, "description": "film conductivity [S/m]"},
+    {"name": "eps_film", "expression": 1.0, "description": "film relative permittivity"},
+    {"name": "L_bar", "expression": "2*mm", "description": "bar length between the terminal and the ground [m]"},
+    {"name": "W_bar", "expression": "1*mm", "description": "bar width [m]"},
+    {"name": "t_bar", "expression": "2*mm", "description": "out-of-plane thickness [m]"},
+    {"name": "R1", "expression": 1e3, "description": "series resistor [Ohm] (in the netlist as 1k)"},
+    {"name": "C1", "expression": 1e-8, "description": "shunt capacitor [F] (in the netlist as 10n)"},
+    {"name": "G_bar", "expression": "sigma_film*W_bar*t_bar/L_bar", "description": "bar conductance [S]"},
+    {"name": "B_bar", "expression": "2*pi*f*eps0_const*eps_film*W_bar*t_bar/L_bar", "description": "bar susceptance [S]"},
+    {"name": "V_t_ref", "expression": "1/sqrt((1 + R1*G_bar)**2 + (R1*(2*pi*f*C1 + B_bar))**2)",
+     "description": "analytic terminal voltage amplitude [V]"}
+  ],
+  "domain": {"size_x": "L_bar", "size_y": "W_bar"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "film", "library": null, "properties": {"sigma_dc": "sigma_film", "eps_dc": "eps_film"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents_ac",
+      "settings": {"frequency": "f", "discretization": "linear", "thickness": "t_bar"},
+      "features": [
+        {"name": "drive", "type": "terminal", "selection": ["x_lo"], "params": {"drive": "circuit"}, "enabled": true},
+        {"name": "ground", "type": "ground", "selection": ["x_hi"], "params": {}, "enabled": true},
+        {"name": "circuit", "type": "external_circuit", "selection": [],
+         "params": {"netlist": "* RC low-pass loaded by the film\nV1 in 0 DC 1 AC 1\nR1 in t 1k\nC1 t 0 10n\nX1 t 0 drive"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "0.1*mm"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["currents.V_abs"],
+            "sweep": {"parameter": "f", "values": [0.0, 1e3, 1e4, 3.18e4, 1e5, 1e6]}},
+  "derived_values": [
+    {"name": "V_t", "expression": "sqrt(currents_drive_voltage_re**2 + currents_drive_voltage_im**2)", "selection": [],
+     "operation": "mean", "reference": "V_t_ref", "tolerance": 1e-7},
+    {"name": "P_ratio", "expression": "currents_drive_power/currents_joule_loss", "selection": [],
+     "operation": "mean", "reference": "1", "tolerance": 1e-9}
+  ],
+  "analytic_curves": [
+    {"name": "V_t_vs_f", "target": "sweep", "series": "V_t", "expression": "V_t_ref", "tolerance": 1e-7}
+  ]
+}

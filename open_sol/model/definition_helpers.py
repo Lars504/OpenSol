@@ -633,10 +633,11 @@ FDFD_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double', 
 # ... of drift_diffusion, em_fdfd_bor and em_fdfd_conical: the same back ends, double only (cuDSS: drift_diffusion a
 # real LU of every Newton Jacobian, BOR an LDL^T of its complex symmetric operator, conical of D A; plan reused while
 # the pattern holds; physics/semiconductor and physics/em sub files); back_end 'auto' = cudss on the gpu backend (B1a;
-# BOR / conical drive on tensor meshes only, drift_diffusion also on triangles)
+# BOR / conical drive on tensor meshes only, drift_diffusion also on triangles and tetrahedra)
 CUDSS_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                                setting_choices={'back_end': FDFD_DIRECT_BACK_ENDS},
-                               auto_back_ends={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss'})
+                               auto_back_ends={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss',
+                                               TETRAHEDRON_MESH: 'cudss'})
 # ... of em_fdfd_nonlinear: the FDFD back ends, but no auto_back_ends: 'auto' stays host SuperLU (each channel keeps
 # its factor, recycled by GMRES across picard Kerr / carrier sweeps; ~1e4-unknown strips: a SuperLU solve ~0.2 ms beats
 # cuDSS's per-solve overhead and ~15 ms plan per channel). cudss / cudss_mixed are opt-in for large grids (a device
@@ -722,7 +723,8 @@ _REDUCED_SKETCH_BYTES_PER_UNKNOWN = 40   # fem.reduced_harmonic sketch: 8 int32 
 def frequency_sweep_counts(context) -> dict:
     """Run-time counts of a frequency_response study for a physics' time recipe (StudyType.time_counts + settings):
     method, points, factorizations (+ _kind), back substitutions solves (+ _kind), field_points (frequencies whose fields
-    are built), eigenpairs of the modal basis (0 otherwise) and basis (reduced basis bound, 0 direct)."""
+    are built, fem.reduced_outputs.wants_fields: every one with snapshots 'all', else the last, direct sweeps too),
+    eigenpairs of the modal basis (0 otherwise) and basis (reduced basis bound, 0 direct)."""
     values = context.study.values or {}
     points = float(context.count('harmonic_points', 1) or 1)
     factorizations = float(context.count('harmonic_factorizations', points) or points)
@@ -735,7 +737,7 @@ def frequency_sweep_counts(context) -> dict:
         basis, solves, kind = eigenpairs + 3.0, 4.0, 'bounded'
     else:
         basis, solves, kind, eigenpairs = 0.0, points, 'exact', 0
-    fields_all = method == 'direct' or values.get('snapshots', 'all') == 'all'
+    fields_all = values.get('snapshots', 'all') == 'all'
     return {'method': method, 'points': points, 'factorizations': factorizations,
             'factorizations_kind': 'bounded' if method == 'adaptive' else 'exact', 'solves': solves, 'solves_kind': kind,
             'field_points': points if fields_all else 1.0, 'eigenpairs': eigenpairs, 'basis': basis}

@@ -29,6 +29,7 @@ from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, SHEET_KIND,
                        Z_PARAM_NAMES,
                        z_param_set)
 from .estimates import estimate_model, internal_error_text
+from .app import app_issues
 from .meshing import (MESH_ESTIMATE_ERRORS, PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT_DIVISOR,
                       backend_memory, boundary_config_difference_text, estimate_meshes,
                       awaits_built_mesh, fitted_memory_estimate, has_estimated_counts, largest_adjacent_ratio,
@@ -45,7 +46,7 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DER
                      fill_defaults, get_registry, memory_check_level, output_field_names, param_visible,
                      restricted_feature_precisions, short_repr, solver_backend, solver_grid, solver_misfit,
                      state_field_names, subpixel_smoothing_physics, valid_every)
-from .spec import OUTER_FACES_3D, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS, outer_faces
+from .spec import OUTER_FACES, OUTER_FACES_3D, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS, outer_faces
 from .symmetry_check import symmetry_issues
 from .triangle_meshing import mirror_mismatch
 
@@ -61,9 +62,10 @@ _ENTITY_LISTINGS = {'domain': domain_entities, 'boundary': boundary_entities, 'p
 # studies whose physics share one mesh (S7.2 1.2: they combine the physics' solutions on one grid)
 _ONE_MESH_STUDIES = (THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES, NONLINEAR_STUDY)
 _GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh program (MeshSpec.mesher 'gmsh'), else the PATH
-# physics types whose assembly honours geometry_order 2 (TetrahedronMesh.edge_midpoints: the Nedelec path of
-# fem.assembly3d); every Lagrange assembler (heat, potential, elasticity, magnetostatics, ...) stays affine
-_CURVED_GEOMETRY_TYPES = ('em_fdfd_3d',)
+# physics types that honour geometry_order 2 (TetrahedronMesh.edge_midpoints): the Nedelec path of fem.assembly3d, and
+# the boundary panels / ray walls of acoustics.surface3d (sub-triangles on the P2 faces); every Lagrange assembler
+# (heat, potential, elasticity, magnetostatics, ...) stays affine
+_CURVED_GEOMETRY_TYPES = ('em_fdfd_3d', 'pressure_acoustics_bem_3d', 'ray_acoustics_3d')
 
 
 def validate(spec, registry=None, mesh_estimate=None, mesh_error=None, memory_budget=None, host_budget=None,
@@ -177,6 +179,7 @@ class _Validator:
         self.check_derived_values()
         self.check_analytic_curves()
         self.check_derived_curves()
+        self._delegate_issues(('app',), 'the app check', app_issues, self.spec, self.registry, self.vctx.parameters)
         return self.issues
 
     # ---- issue collection ----
@@ -1192,7 +1195,7 @@ class _Validator:
             affine = [physics.name for physics in self.spec.physics_on(mesh_spec.name)
                       if physics.type not in _CURVED_GEOMETRY_TYPES]
             if affine:
-                self.warning(path, f"geometry_order 2: only {' / '.join(_CURVED_GEOMETRY_TYPES)} assemble on the "
+                self.warning(path, f"geometry_order 2: only {' / '.join(_CURVED_GEOMETRY_TYPES)} use the "
                                    f"curved elements; {', '.join(map(repr, affine))} on this mesh run on the straight "
                                    'elements (the node polyhedron) and pay for the curved mesh for nothing')
         if mesh_spec.face_sizes:
@@ -1202,6 +1205,15 @@ class _Validator:
             else:
                 for index, face_size in enumerate(mesh_spec.face_sizes):
                     self._check_face_size(path, index, face_size)
+        if mesh_spec.boundary_layers:
+            swept = mesh_spec.kind == TETRAHEDRON_MESH and mesh_spec.sweep_axis == 'z'
+            if not (triangles or swept):
+                self.error(path, f"boundary_layers apply to triangle meshes and tetrahedra with sweep_axis 'z' only; "
+                                 f'remove them for kind {mesh_spec.kind}')
+            elif mesh_spec.mesher != 'builtin':
+                self.error(path, "boundary_layers need mesher 'builtin'")
+            for index, layer in enumerate(mesh_spec.boundary_layers):
+                self._check_boundary_layer(path, index, layer)
         if triangles:
             self._check_triangle_mesh(path, mesh_spec)
         elif mesh_spec.kind == TETRAHEDRON_MESH:
@@ -1540,6 +1552,34 @@ class _Validator:
                              f"{', '.join(OUTER_FACES_3D)}, got {short_repr(face)}")
         self._check_number(path, f'{where} size', face_size.size)
         self._check_number(path, f'{where} distance', face_size.distance, strict=False)
+
+    def _check_boundary_layer(self, path, index, layer):
+        """One MeshBoundaryLayerSpec: an x / y outer face (face '', side 'inside') or a domain object (face '' or a
+        bounding-box face x_lo .. y_hi, side inside / outside), first > 0, growth and layers numbers (their ranges
+        are the sizing's)."""
+        where = f'boundary layer {index + 1}'
+        entity, face = layer.entity, layer.face
+        shape = self.vctx.shapes.get(entity) if isinstance(entity, str) else None
+        if entity in OUTER_FACES_3D:
+            if entity in ('z_lo', 'z_hi'):
+                self.error(path, f'{where}: z faces take face_sizes on swept meshes; layers go on x / y faces and '
+                                 'objects')
+            if face or layer.side != 'inside':
+                self.error(path, f"{where}: an outer face takes face '' and side 'inside' (into the window)")
+        elif entity not in self.objects:
+            self.error(path, f'{where}: unknown entity {entity!r}; give an outer face ({", ".join(OUTER_FACES)}) or a '
+                             f'domain object ({_name_list(self.objects)})')
+        elif shape is not None and GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
+            self.error(path, f'{where}: {entity!r} is a {shape.kind} object; layers go along domain objects or outer '
+                             'faces')
+        if entity not in OUTER_FACES_3D and face not in ('', *OUTER_FACES):
+            self.error(path, f"{where}: face must be '' (every side) or one of {', '.join(OUTER_FACES)}, got "
+                             f'{short_repr(face)}')
+        if layer.side not in ('inside', 'outside'):
+            self.error(path, f"{where}: side must be 'inside' or 'outside', got {short_repr(layer.side)}")
+        self._check_number(path, f'{where} first', layer.first)
+        self._check_number(path, f'{where} growth', layer.growth)
+        self._check_number(path, f'{where} layers', layer.layers)
 
     # ---- solvers ----
     def check_solvers(self):

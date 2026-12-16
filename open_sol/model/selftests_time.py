@@ -4,7 +4,7 @@ post-run time_check warnings, every template estimated without a failing recipe)
 import math
 
 from ..core.constants import TRIANGLE_MESH
-from .schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
+from .schema import FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks
 from .spec import (DomainSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, StudySpec,
                    SweepSpec)
@@ -17,11 +17,16 @@ _SECONDS_PER_UNKNOWN = 1e-7
 _DEVICE_FACTOR_RATIO = 0.25               # synthetic cudss_factor_2d_device[_mixed] over the host refactorisation curve
 _SCALARS = {'launch': 1e-6, 'sync': 1e-5, 'python_call': 1e-7}
 _PRICE_RTOL = 1e-9
-_EXPECTED_CURVES = ('fused', 'dot', 'spmv', 'gemm', 'host_gemm', 'gemm_single', 'host_stream', 'host_lu_2d',
+_SECONDS_PER_BESSEL_ARGUMENT = 1e-7       # synthetic 'bessel' curve: J0, J1, Y0 and Y1 at one argument
+_EXPECTED_CURVES = ('fused', 'bessel', 'dot', 'spmv', 'gemm', 'host_gemm', 'gemm_single', 'host_stream', 'host_lu_2d',
                     'host_solve_2d', 'host_lu_2d_complex', 'host_solve_2d_complex', 'host_lu_3d', 'host_solve_3d',
+                    'host_lu_3d_complex', 'host_solve_3d_complex',
                     'block_inverse_32', 'block_inverse_128', 'block_inverse_single_32', 'block_inverse_single_128',
                     'matrix_inverse', 'matrix_inverse_single', 'resonance_fit')
 _BANDWIDTH_RANGE = (0.1e9, 1e12)          # B/s: a fused-kernel bandwidth outside it is a broken benchmark
+# the checked profile run: largest array sizes x scale (quick: 0.1), sizes kept per direct-solver / fit curve (quick then
+# drops the last), timing batch length [s]
+_PROFILE_SCALE, _PROFILE_GRID_SIZES, _PROFILE_BATCH_SECONDS = 0.01, 3, 2e-3
 _SIZE = (4e-6, 4e-6)                      # m
 _DX = 50e-9                               # m
 _DURATION = 1e-13                         # s: ~1000 Yee steps at dx 50 nm
@@ -44,6 +49,7 @@ def _synthetic_profile():
     curves = {name: line(_SECONDS_PER_BYTE) for name in ('fused', 'fused_numba', 'spmv', 'dot', 'transfer',
                                                          'host_stream')}
     curves.update({name: line(_SECONDS_PER_FLOP) for name in ('gemm', 'host_gemm', 'gemm_single')})
+    curves['bessel'] = line(_SECONDS_PER_BESSEL_ARGUMENT)
     for suffix in ('', '_single'):   # dense inverses at 8 b^3 flops per matrix: batched over the batch, single over b
         for block in (32, 128):
             curves[f'block_inverse{suffix}_{block}'] = line(_SECONDS_PER_FLOP * 8.0 * block ** 3)
@@ -114,6 +120,60 @@ def _arithmetic_checks(add, te, profile, bandwidth_seconds):
         [light, heavy, bandwidth_seconds])
 
 
+def _boundary_element_checks(add, te, registry, profile):
+    """pressure_acoustics_bem around a disc (3 frequencies): the field item counts 1 frequency with snapshots 'last' /
+    'none', 3 with 'all'; the Bessel arguments of a solve follow the panels of the disc's bounding box on the size-based
+    mesh, and on the built mesh the panels the solver makes (bem2d.outline_panels); Bessel ops price linearly."""
+    import numpy as np
+
+    from ..physics.acoustics.bem2d import FAR_POINTS, NEAR_FACTOR, NEAR_POINTS, NEAR_SUBPANELS, outline_panels
+    from . import meshing
+    from .spec import FeatureSpec
+    from .time_estimate import estimate_time
+    panels_per_edge, radius = 2, 0.8e-6
+    bessel = te.price(te.BesselFunctions(6e6, launches=3), profile, 'cpu')
+    add('price_bessel', math.isclose(bessel, 6e6 * _SECONDS_PER_BESSEL_ARGUMENT, rel_tol=_PRICE_RTOL), bessel)
+    spec = _spec('pressure_acoustics_bem', StudySpec(type=FREQUENCY_RESPONSE_STUDY,
+                                                     settings={'frequencies': [1e6, 2e6, 3e6]}))
+    spec.solver_defaults.backend = 'cpu'
+    spec.meshes = [MeshSpec(kind=TRIANGLE_MESH, mode='uniform', dx=_TRIANGLE_H)]
+    spec.geometry = [GeometrySpec('disc', 'circle', {'cx': 2e-6, 'cy': 2e-6, 'r': radius})]
+    spec.physics[0].settings = {'panels_per_edge': panels_per_edge}
+    spec.physics[0].features = [FeatureSpec('body', 'vibrating_body', ['disc'], {'normal_velocity': 1e-3})]
+
+    def items(snapshots, meshes=None):
+        model = spec.copy()
+        model.study.settings['snapshots'] = snapshots
+        estimate, _ = estimate_time(model, {}, registry, mesh_estimate=meshes, profile=profile, per_run=True)
+        solves = [item for item in estimate.items if item.counter[-1:] == ('frequency_solves',)]
+        fields = [item for item in estimate.items if item.counter[-1:] == ('field_evaluations',)]
+        return estimate, solves, fields
+
+    def bessel_arguments(item):
+        return sum(op.arguments for op in item.ops if isinstance(op, te.BesselFunctions))
+
+    def matrix_arguments(panels):
+        return panels * (panels * FAR_POINTS + 2.0 * NEAR_FACTOR * NEAR_SUBPANELS * NEAR_POINTS)
+    counts = {}
+    for snapshots in ('all', 'last', 'none'):
+        estimate, solves, fields = items(snapshots)
+        counts[snapshots] = [item.count for item in solves + fields]
+    add('bem_field_count', counts == {'all': [3.0, 3.0], 'last': [3.0, 1.0], 'none': [3.0, 1.0]}
+        and _priced_well(estimate), counts)
+    mesh_name = spec.meshes[0].name
+    sized = meshing.estimate_mesh(spec, {}, registry)
+    sized_panels = panels_per_edge * 8.0 * radius / sized.dx_min
+    sized_arguments = bessel_arguments(items('last', {mesh_name: sized})[1][0])
+    mesh, _ = meshing.element_mesh(spec, {}, registry)
+    built = meshing.with_built_counts(sized, meshing.built_mesh_counts(mesh))
+    body_kind = np.where(mesh.region == mesh.region_names.index('disc'), 0, -1)
+    solver_panels = outline_panels(mesh, body_kind, np.zeros(mesh.n_elements), panels_per_edge, geometry_order=2).count
+    built_arguments = bessel_arguments(items('last', {mesh_name: built})[1][0])
+    add('bem_panels', math.isclose(sized_arguments, matrix_arguments(sized_panels), rel_tol=_PRICE_RTOL)
+        and math.isclose(built_arguments, matrix_arguments(solver_panels), rel_tol=_PRICE_RTOL),
+        {'sized': [sized_arguments, sized_panels], 'built': [built_arguments, solver_panels]})
+
+
 def _priced_well(estimate):
     """Every item priced finite and >= 0, low <= guess <= high."""
     return (all(item.seconds_per_unit is not None and math.isfinite(item.seconds_per_unit)
@@ -122,17 +182,37 @@ def _priced_well(estimate):
             and math.isfinite(estimate.seconds_high))
 
 
+def _short_quick_profile():
+    """run_profile('cpu', quick=True, save=False) with the benchmark sizes and timing batches cut (_PROFILE_*; the module
+    values put back): every curve and code path, two or more points each, timings too short to price with."""
+    from unittest import mock
+
+    from ..core import resonance, time_profile
+    best_seconds = time_profile._best_seconds
+
+    def short_best_seconds(run, synchronize, repeats=5, minimum_seconds=0.02):
+        return best_seconds(run, synchronize, min(repeats, 2), min(minimum_seconds, _PROFILE_BATCH_SECONDS))
+
+    def smallest(grids):   # quick drops the last size
+        return tuple((dimensions, axes[:_PROFILE_GRID_SIZES], dtype, suffix) for dimensions, axes, dtype, suffix in grids)
+    with mock.patch.multiple(time_profile, _best_seconds=short_best_seconds, QUICK_SCALE=_PROFILE_SCALE,
+                             SUPERLU_GRIDS=smallest(time_profile.SUPERLU_GRIDS),
+                             PARDISO_GRIDS=smallest(time_profile.PARDISO_GRIDS)), \
+            mock.patch.object(resonance, 'FIT_BENCHMARK_SAMPLES', resonance.FIT_BENCHMARK_SAMPLES[:_PROFILE_GRID_SIZES]):
+        return time_profile.run_profile('cpu', quick=True, save=False)
+
+
 def _check_quick_profile(results_by_name):
     """Every sub-check pass / fail; error = number of failed sub-checks, tolerance 0."""
     import json
 
-    from ..core.time_profile import profile_from_dict, profile_text, run_profile
+    from ..core.time_profile import profile_from_dict, profile_text
     from .schema import get_registry
     from .time_estimate import estimate_time
 
     checks = SubChecks()
     add = checks.add
-    profile = run_profile('cpu', quick=True, save=False)
+    profile = _short_quick_profile()
     missing = [name for name in _EXPECTED_CURVES if name not in profile.curves]
     add('curves_present', not missing, {'missing': missing, 'curves': sorted(profile.curves)})
     bad_curves = {}
@@ -221,6 +301,7 @@ def _check_recipes(results_by_name):
 
     _time_check_checks(add, te)
     _cudss_2d_checks(add, te, profile)
+    _boundary_element_checks(add, te, registry, profile)
 
     heat = _spec('heat', StudySpec(type=STATIONARY_STUDY))
     estimate, message = estimate_time(heat, {}, registry, profile=profile)
@@ -499,7 +580,8 @@ TIME_SELFTEST_CASES = (
         name='time_profile_quick_cpu',
         label='Run-time estimate: quick cpu machine profile',
         description='CPU (no model run): core.time_profile.run_profile("cpu", quick=True, save=False), so the stored '
-                    'profile is kept. Checks: the fused / dot / spmv / gemm / host stream / resonance fit / host '
+                    f'profile is kept, with array sizes x {_PROFILE_SCALE:g}, the two smallest sizes of the direct-solver '
+                    f'and resonance-fit curves and {1e3 * _PROFILE_BATCH_SECONDS:g} ms timing batches. Checks: the fused / bessel / dot / spmv / gemm / host stream / resonance fit / host '
                     'SuperLU 2D, 2D complex and 3D curves exist with increasing sizes and non-decreasing positive seconds; launch '
                     'and python_call > 0, sync 0 on the cpu; seconds() returns the stored points, lies between '
                     'neighbours at a geometric midpoint, grows at least linearly past the last point and is the '
@@ -520,7 +602,10 @@ TIME_SELFTEST_CASES = (
                     'warning; groups under MIN_CHECK_SECONDS: none); a 2D cuDSS SolverWork (sparse_direct linear and '
                     'arpack eigen, cudss and cudss_mixed, on the synthetic cudss_* curves) fully priced and growing '
                     'from 1e4 to 1e5 unknowns, its device_values factorisations on the device curve (0.25x) and on '
-                    'the host curve when the profile lacks it; stationary heat on a 4 x 4 um, 50 nm mesh fully '
+                    'the host curve when the profile lacks it; pressure_acoustics_bem around a disc at 3 frequencies: '
+                    "1 field evaluation with snapshots 'last' / 'none' and 3 with 'all', its Bessel arguments those of "
+                    "the bounding-box panels before meshing and of the solver's own panels on the built mesh; "
+                    'stationary heat on a 4 x 4 um, 50 nm mesh fully '
                     'estimated, a 3-value sweep 3x one run with the counters cleared; its build / output overheads '
                     'priced, the sweep building 3x and writing once; em_fdtd_ez over 0.1 ps: one '
                     'exact step item of round(duration / dt) counted by ticks; with a resonance_monitor (band 1-2 um) '

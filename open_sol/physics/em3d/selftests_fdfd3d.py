@@ -823,6 +823,5 @@ FDFD_3D_CASES = (
                     'the minimum-degree one; factor / solve seconds and the speed-up in the details. error = number '
                     'of failed sub-checks, tolerance 0. Measured at 24^3 cells: fill ratio 0.84, speed-up 2.0.',
         specs=dict,
-        check=_check_ordering,
-        heavy=True),
+        check=_check_ordering),
 )

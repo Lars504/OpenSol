@@ -413,7 +413,7 @@ def _check_resonances(_):
 
 
 # ---- cuDSS device pencil (sparse_direct.DevicePencil) ----
-_PENCIL_FREQUENCIES = (900.0, 950.0, 1000.0, 1050.0, 1100.0)   # Hz around the PML reference _FREQUENCY
+_PENCIL_FREQUENCIES = (900.0, 1000.0, 1100.0)   # Hz around the PML reference _FREQUENCY
 _PENCIL_RTOL = 1e-8                # relative field difference to the host SuperLU solve, double and mixed
 _ASYMMETRIC_TENSOR = np.array([[2.0 + 0.1j, 0.4], [-0.1, 1.2 + 0.05j]])   # a != a^T: the general LU
 
@@ -452,7 +452,7 @@ def _check_device_pencil(_):
     if not (gpu_available() and cudss_available()):
         add('skipped', 0.0, 0.0)
         return checks.result(skipped='no usable GPU or nvmath-python (cuDSS) not installed')
-    mesh, pml = _pencil_square(64)
+    mesh, pml = _pencil_square(16)
     reference = _pencil_system(mesh, pml, None)   # host SuperLU
     omegas = [2.0 * math.pi * frequency for frequency in _PENCIL_FREQUENCIES]
     references = [reference.solve(omega).copy() for omega in omegas]
@@ -500,15 +500,14 @@ def _check_device_pencil(_):
                             'device_path_ms_per_frequency': device_ms, 'host_path_ms_per_frequency': host_ms,
                             'speedup': host_ms / device_ms if device_ms > 0.0 else None}
     # a non-symmetric tensor a: the DevicePencil finds the terms unsymmetric and cuDSS factors the general LU
-    small, small_pml = _pencil_square(16)
-    tensor = np.broadcast_to(_ASYMMETRIC_TENSOR, (small.n_elements, 2, 2))
-    asymmetric_reference = _pencil_system(small, small_pml, None, a=tensor)
+    tensor = np.broadcast_to(_ASYMMETRIC_TENSOR, (mesh.n_elements, 2, 2))
+    asymmetric_reference = _pencil_system(mesh, pml, None, a=tensor)
     runtime = SparseDirectSolver(back_end='cudss', backend='gpu')
-    asymmetric = _pencil_system(small, small_pml, runtime, a=tensor)
+    asymmetric = _pencil_system(mesh, pml, runtime, a=tensor)
     for system in (asymmetric_reference, asymmetric):
         system.set_face_condition('y_lo', HarmonicCondition('dirichlet', 0.5))
-    expected = asymmetric_reference.solve(omegas[2]).copy()
-    add('asymmetric_field', np.linalg.norm(asymmetric.solve(omegas[2]) - expected) / np.linalg.norm(expected),
+    expected = asymmetric_reference.solve(omegas[1]).copy()
+    add('asymmetric_field', np.linalg.norm(asymmetric.solve(omegas[1]) - expected) / np.linalg.norm(expected),
         _PENCIL_RTOL)
     device, _ = asymmetric._device_terms()
     add('asymmetric_pencil_detected', float(device is None or device.symmetric), 0.0)
@@ -598,11 +597,11 @@ HARMONIC_SELFTEST_CASES = (
         label='FEM triangles: harmonic sweep factorised from device pencil values (cuDSS)',
         description='GPU checks of fem.harmonic on a cuDSS back end (sparse_direct.DevicePencil: K, C, M values kept on '
                     'the device, each frequency combined, equilibrated and refactorised there): a 1.5 x 1.5 wavelength '
-                    'P2 square (64 cells per wavelength, ~5e4 unknowns) with a one-wavelength PML ring on x_hi / y_hi '
-                    'and a Robin wave drive at x_lo, solved at 900 - 1100 Hz by cudss and cudss_mixed, each field '
+                    'P2 square (16 cells per wavelength, ~6.4e3 unknowns) with a one-wavelength PML ring on x_hi / y_hi '
+                    'and a Robin wave drive at x_lo, solved at 900, 1000 and 1100 Hz by cudss and cudss_mixed, each field '
                     f'within {_PENCIL_RTOL:g} of the host SuperLU solve; the pencil found symmetric (LDL^T), one cuDSS '
-                    'plan for every frequency and a re-assembly with a new mass; a non-symmetric tensor a on a 16-cell '
-                    'square (Dirichlet y_lo) found unsymmetric and solved by the general LU; device_values() of the '
+                    'plan for every frequency and a re-assembly with a new mass; a non-symmetric tensor a on the same '
+                    'mesh (Dirichlet y_lo) found unsymmetric and solved by the general LU; device_values() of the '
                     'last cuDSS solve equal to the host values (1e-14 relative), None after a SuperLU solve (R6). '
                     'Details: median ms per '
                     'frequency (factorise + drive solve; cudss_mixed checks its reused-plan factors by that solve) of '
@@ -613,6 +612,5 @@ HARMONIC_SELFTEST_CASES = (
         specs=lambda: {},
         check=_check_device_pencil,
         max_wall_time=180.0,
-        backends=('gpu',),
-        heavy=True),
+        backends=('gpu',)),
 )

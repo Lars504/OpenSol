@@ -6,8 +6,9 @@ from ..model.expressions import ExpressionError
 DEFAULT_TEMPLATE = 'dielectric_cylinder'   # a model.templates name
 ABOUT_TITLE = 'About open_sol'
 WHATS_THIS_TIP = "Click a control or a setting's label to read its description (Shift+F1; Esc cancels)."
-# organisation / application names of the user settings: Qt QSettings (gui.app), the browser GUI's
-# <config>/<organisation>/<application>.json (web.app_settings)
+# the user settings, in core.local_data's SETTINGS_FOLDER: Qt QSettings <organisation>/<application>.ini (gui.app), the
+# browser GUI's <application>.json (web.app_settings)
+SETTINGS_FOLDER = 'settings'
 SETTINGS_ORGANIZATION = 'open_sol'
 SETTINGS_APPLICATION = 'open_sol'
 # a refused edit or request: its message is for the user (ExpressionError is a ValueError, named for the reader)

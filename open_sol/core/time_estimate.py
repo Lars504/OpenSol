@@ -131,6 +131,14 @@ class DenseFlops:
 
 
 @dataclass(frozen=True)
+class BesselFunctions:
+    """J0, J1, Y0 and Y1 (float64, scipy.special / cupyx.scipy.special) at `arguments` points in `launches` equal calls on
+    the run backend: curve 'bessel' over the arguments of one call; a profile without it leaves the item not estimated."""
+    arguments: float
+    launches: int = 1
+
+
+@dataclass(frozen=True)
 class ResonanceFit:
     """One host matrix-pencil pair of core.resonance (harmonic_inversion) at n_samples decimated samples: curve
     'resonance_fit' over n_samples x channel_ratio (stacked probes' work over one probe's); a profile without that
@@ -161,6 +169,13 @@ class HostStream:
 class PythonCalls:
     """Per-call host overhead (a loop of many small launches is bound by it)."""
     count: float
+
+
+@dataclass(frozen=True)
+class Slowest:
+    """Work bound by whichever limit is reached first: alternatives are ops tuples (ops or (multiplicity, op) pairs)
+    pricing the same work under each limit (rows, flops); the dearest one holds."""
+    alternatives: tuple
 
 
 @dataclass(frozen=True)
@@ -218,6 +233,8 @@ class SolverWork:
                                    # single_basis: half the CGS2 bytes, gemm_single flops)
     run_backend: str = 'gpu'      # the run's backend even where `backend` says 'cpu' for host solves (TimeContext
                                    # fills it): the eigen role's device Krylov-Schur around a host SuperLU
+    plans: float = 1.0             # sparse_direct on cuDSS: sparsity patterns the factorisations run on, one plan each
+    plans_per_step: bool = False   # `plans` is per physics time step (a pattern rebuilt as the solution moves)
 
     @property
     def factor_per_step(self) -> bool:
@@ -309,10 +326,11 @@ def diffusion_probe_count(physics_spec) -> int:
 
 def diffusion_time_estimate(context, window_cells, dimensions=2, cross_term=False, transient=False, time_step=None,
                             iterations=None, every_step=True, held=None, operator_changes=None,
-                            entries_per_row=None, face_value_updates=0) -> 'TimeEstimate':
+                            entries_per_row=None, face_value_updates=0, diffusivity=None) -> 'TimeEstimate':
     """Recipe of a DiffusionSystem physics (core.fv_diffusion: heat, electric_currents, electrostatics,
     magnetostatics(_3d)): its 'linear' role on the window system (5 / 9 / 7 entries per row) plus the assembly and the
-    right-hand side. Transient (time_dependent, time_step): one solve per step, one assembly; quasi-static: the
+    right-hand side. Transient (time_dependent, time_step): one solve per step, one assembly (with iterations: one
+    assembly or diagonal refresh, and one factorisation, per solve of every step); quasi-static: the
     study's static solves (fixed point: the first cold, the rest warm, each re-assembled), in a time_dependent study one
     per step of its stride (every_step False: only when something changed, i.e. when coupled). iterations = (guess,
     limit) of a nonlinear loop (Picard / Newton / Anderson) multiplying the solves; held (HeldValues) gives the
@@ -322,7 +340,8 @@ def diffusion_time_estimate(context, window_cells, dimensions=2, cross_term=Fals
     entries_per_row: an FEM operator (window_cells = its unknowns): its stored entries per row, the host / cuDSS factor
     and solves priced on the stencil curves at the unknowns x entries_per_row over the stencil's entries (equal
     unknowns, never inflated ones: the 3D LU curve grows ~n^2). face_value_updates: feature values of t re-set per
-    solve on outer faces (DiffusionSystem.update_face_value, one face row each)."""
+    solve on outer faces (DiffusionSystem.update_face_value, one face row each). diffusivity: the largest c / capacity
+    [m^2/s] of a transient physics; its step's condition estimate then replaces a larger one of held (None: unknown)."""
     cells = float(window_cells)
     stencil_entries = 7 if dimensions == 3 else 9 if cross_term else 5
     entries = stencil_entries if entries_per_row is None else float(entries_per_row)
@@ -336,8 +355,9 @@ def diffusion_time_estimate(context, window_cells, dimensions=2, cross_term=Fals
     stepping = context.time_dependent and (transient or every_step or context.coupled)
     if stepping:
         solves, kind, limit = 1.0, 'exact', None
-        assemblies, assemblies_per_step = 1.0, not transient and (context.coupled if operator_changes is None
-                                                                  else operator_changes)
+        # a transient Newton loop (heat phase change) re-sets the operator's diagonal and the solver at every solve
+        assemblies, assemblies_per_step = 1.0, (iterations is not None if transient else context.coupled
+                                                if operator_changes is None else operator_changes)
     else:
         solves, kind, limit = context.static_solves()
         # fixed-point rounds re-assemble only when the operator follows the state (else the build's factor serves)
@@ -383,6 +403,9 @@ def diffusion_time_estimate(context, window_cells, dimensions=2, cross_term=Fals
                             PythonCalls(FACE_VALUE_UPDATE_CALLS * updates)),
                            limit=limit, per_step=stepping, counter=role_counter + ('solves',)),)
     condition, modes = context.jacobi_conditioning(held) if held is not None else (0.0, 0.0)
+    if stepping and transient and diffusivity is not None and time_step:
+        step_condition, modes = context.implicit_step_conditioning(diffusivity * float(time_step))
+        condition = min(condition, step_condition) if condition > 0.0 else step_condition
     solver = context.solver_work('linear', unknowns=cells, nnz=nnz, value_bytes=value_bytes, dimensions=dimensions,
                                  solves=solves, solves_kind=kind, factorizations=assemblies, factorizations_kind=kind,
                                  per_step=stepping, factorizations_per_step=assemblies_per_step,
@@ -458,6 +481,9 @@ def price(op, profile, backend) -> float:
         else:
             curve = 'host_gemm' if op.host or not on_gpu else 'gemm'
         return profile.seconds(curve, op.flops) if op.flops > 0 else 0.0
+    if isinstance(op, BesselFunctions):
+        launches = max(int(op.launches), 1)
+        return launches * profile.seconds('bessel', op.arguments / launches) if op.arguments > 0 else 0.0
     if isinstance(op, ResonanceFit):
         if profile.has('resonance_fit'):
             return profile.seconds('resonance_fit', op.n_samples) * op.channel_ratio if op.n_samples > 0 else 0.0
@@ -471,6 +497,11 @@ def price(op, profile, backend) -> float:
         return profile.seconds('host_stream', op.bytes) if op.bytes > 0 else 0.0
     if isinstance(op, PythonCalls):
         return op.count * profile.scalar('python_call')
+    if isinstance(op, Slowest):
+        if not op.alternatives:
+            raise ValueError('Slowest op without alternatives')
+        return max(sum(multiplicity * price(inner, profile, backend) for multiplicity, inner in _op_pairs(ops))
+                   for ops in op.alternatives)
     raise TypeError(f'unknown time op {type(op).__name__}')
 
 
@@ -730,13 +761,15 @@ def time_check(estimate, summary) -> dict:
                         'predicted_seconds_per_unit': item.seconds_per_unit, 'group': ' / '.join(key) or 'study'})
     counted_seconds, at_build_seconds = 0.0, 0.0
     for key, group in groups.items():
+        group['seconds_at_build'] = 0.0
         if key:
             group['measured_seconds'] = run_value(key)
             counted_seconds += group['measured_seconds'] or 0.0
             if not rerun:   # cumulative timer before the study: build work (a rerun's start is the earlier runs')
-                at_build_seconds += _summary_value(start, key) or 0.0
+                group['seconds_at_build'] = _summary_value(start, key) or 0.0
+                at_build_seconds += group['seconds_at_build']
     study_seconds += at_build_seconds   # the estimate prices that build-time work as study work
-    rest = groups.setdefault((), {'estimated_seconds': 0.0, 'labels': []})
+    rest = groups.setdefault((), {'estimated_seconds': 0.0, 'labels': [], 'seconds_at_build': 0.0})
     rest['measured_seconds'] = max(study_seconds - counted_seconds, 0.0)
     for group in groups.values():
         measured, estimated = group.get('measured_seconds'), group['estimated_seconds']
@@ -749,7 +782,8 @@ def time_check(estimate, summary) -> dict:
                                                and record['predicted_seconds_per_unit'] is not None else None)
     group_records = [{'group': ' / '.join(key) or 'study', 'items': group['labels'],
                       'estimated_seconds': group['estimated_seconds'], 'measured_seconds': group.get('measured_seconds'),
-                      'unit_ratio': group['unit_ratio']} for key, group in groups.items()]
+                      'seconds_at_build': group['seconds_at_build'], 'unit_ratio': group['unit_ratio']}
+                     for key, group in groups.items()]
     predicted = estimate.seconds_guess
     return {'profile': estimate.profile, 'study_seconds': study_seconds, 'seconds_at_build': at_build_seconds,
             'predicted_seconds': predicted, 'total_ratio': study_seconds / predicted if predicted > 0 else None,
@@ -768,9 +802,10 @@ def merge_time_checks(labelled_records):
     for _, record in pairs:
         for group in record['groups']:
             merged = groups.setdefault(group['group'], {'group': group['group'], 'items': [], 'estimated_seconds': 0.0,
-                                                        'measured_seconds': None})
+                                                        'measured_seconds': None, 'seconds_at_build': 0.0})
             merged['items'] += [label for label in group['items'] if label not in merged['items']]
             merged['estimated_seconds'] += group['estimated_seconds']
+            merged['seconds_at_build'] += group.get('seconds_at_build') or 0.0
             if group['measured_seconds'] is not None:
                 merged['measured_seconds'] = (merged['measured_seconds'] or 0.0) + group['measured_seconds']
     for group in groups.values():

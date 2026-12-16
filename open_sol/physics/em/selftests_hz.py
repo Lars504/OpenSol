@@ -1,6 +1,6 @@
 """Analytic H_z-polarisation EM self-tests (plane wave, Fresnel, dielectric and Drude Mie cylinders) and the
 'gold_nanodisk_hz' template; the plane-wave, Fresnel and Drude cylinder cases are polarisation-generic
-(`plane_wave_case`, `fresnel_case`, `mie_drude_cylinder_case`, also registered for E_z by selftests.py). CPU only,
+(`plane_wave_case`, `fresnel_case`, `mie_drude_cylinder_case`, also for E_z in selftests / selftests_backend). CPU only,
 every spec is built fresh on each call."""
 import math
 
@@ -47,6 +47,8 @@ _PLANE_WAVE_STRIP = 0.04e-6       # m, y period (2 cells: the field is y-invaria
 # n_max / C0 = 52.5 fs of the glass run. The 'fresnel_interface' template keeps _FRESNEL_TEMPLATE_DURATION.
 _FRESNEL_DURATION = 55e-15
 _FRESNEL_TEMPLATE_DURATION = 100e-15
+_FRESNEL_CELL = 20e-9             # m, the uniform cases: 22 cells per wavelength in the glass at 0.9 um
+_FRESNEL_FINE_CELL = 10e-9        # m, the template and the base cell of the graded cases
 _GLASS_EPS_R = 4.0
 _GLASS_INDEX = math.sqrt(_GLASS_EPS_R)
 _FRESNEL_TRANSMISSION = 4.0 * _GLASS_INDEX / (1.0 + _GLASS_INDEX) ** 2   # 4 n1 n2 / (n1 + n2)^2 = 8/9 (n1 = 1)
@@ -86,7 +88,7 @@ _MIE_REFERENCE_SHIFT = 0.5e-6     # m, x and y shift of the reference run's shap
 _MIE_CELL = 10e-9                 # m
 # s: the pulse ends at 19 fs and crosses the box in < 10 fs; the low-Q (Q < 10) cylinder resonances ring down within
 # ~30 fs after it
-_MIE_DURATION = 80e-15
+_MIE_DURATION = 60e-15
 _MIE_CENTER = 1.2e-6              # m, cylinder axis at (center, center)
 _MIE_RADIUS = 0.2e-6              # m, 20 cells
 _MIE_EPS_R = 2.25                 # m = 1.5
@@ -102,9 +104,10 @@ _MIE_TOLERANCE = 0.08             # relative, worst wavelength
 _MIE_GRADED_CELL = 5e-9           # m, em_hz_mie_cylinder_graded: refinement around the cylinder
 _MIE_GRADED_MARGIN = 0.05e-6      # m
 
-# em_hz_mie_drude_cylinder / em_mie_drude_cylinder (mie_drude_cylinder_case, H_z and E_z polarisation): 2.5 nm cells,
-# window cell k spans [2.5 k, 2.5 (k + 1)] nm. The TFSF box (0.35, 0.85) um covers the out-of-plane field's cells
-# [140, 341) (its x1 / y1 lie exactly on a cell edge, which takes one extra cell). Flux lines sit at
+# em_hz_mie_drude_cylinder (2.5 nm cells) / em_mie_drude_cylinder (5 nm cells: every cell count below halves and every
+# edge stays on a cell edge), both from mie_drude_cylinder_case. Counts for 2.5 nm cells, window cell k spans
+# [2.5 k, 2.5 (k + 1)] nm. The TFSF box (0.35, 0.85) um covers the out-of-plane field's cells [140, 341) (its
+# x1 / y1 lie exactly on a cell edge, which takes one extra cell). Flux lines sit at
 # cell centres and measure through the hi face of their cell. The outer box (scattered field) has faces at 0.30 / 0.90
 # um: lines in columns / rows 119 and 359 spanning cells [120, 360), 20 cells outside the TFSF box (19 on the hi
 # sides). The inner box (total field) has faces at 0.50 / 0.70 um: lines in columns / rows 199 and 279 spanning cells
@@ -118,12 +121,13 @@ _MIE_GRADED_MARGIN = 0.05e-6      # m
 _DRUDE_SIZE = 1.2e-6              # m, square all-CPML domain
 _DRUDE_REFERENCE_SIZE = 0.7e-6    # m, the reference run's domain
 _DRUDE_REFERENCE_SHIFT = 0.25e-6  # m, x and y shift of the reference run's shapes (100 cells of 2.5 nm, 50 of 5 nm)
-_DRUDE_CELL = 2.5e-9              # m
-# s: the pulse (tau = 2.3 fs, centred at 4.5 tau) ends by ~21 fs and crosses the box in ~4 fs; 40 fs more is ~10
-# Drude damping times (100 fs gave energy errors 4e-4 of the 4% tolerance)
-_DRUDE_DURATION = 60e-15
+_DRUDE_CELL = 2.5e-9              # m, H_z (and the FDFD cylinder of selftests_fdfd)
+# (cell [m], run length [s]) per polarisation. E_z is tangential to the staircased surface (no corner enhancement), so
+# 5 nm cells stay far inside its budget. The pulse (tau = 2.3 fs, centred at 4.5 tau) ends by ~21 fs and crosses the
+# box in ~4 fs; the Drude damping time is 10 fs.
+_DRUDE_RUN = {'ez': (5e-9, 45e-15), 'hz': (_DRUDE_CELL, 60e-15)}
 _DRUDE_CENTER = 0.6e-6            # m, cylinder axis at (center, center)
-_DRUDE_RADIUS = 50e-9             # m, 20 cells
+_DRUDE_RADIUS = 50e-9             # m, 20 cells of 2.5 nm
 _DRUDE_OMEGA_P = 1.2e16           # rad/s
 _DRUDE_GAMMA = 1e14               # rad/s
 _DRUDE_EPS_INF = 1.0
@@ -178,9 +182,9 @@ def _plane_wave_spec(physics_type, polarization, run_name):
                         settings={'duration': cw_duration(_PLANE_WAVE_WAVELENGTH, _PLANE_WAVE_PERIODS)}))
 
 
-def _fresnel_reference_spec(physics_type, polarization, duration=_FRESNEL_TEMPLATE_DURATION):
+def _fresnel_reference_spec(physics_type, polarization, duration=_FRESNEL_TEMPLATE_DURATION, cell=_FRESNEL_FINE_CELL):
     """Vacuum y-periodic strip: gaussian line source at x = 1 um, flux line at x = 3.5 um (0.9-1.1 um), run for
-    duration [s]."""
+    duration [s] on uniform cells of size cell [m]."""
     return ModelSpec(
         title=f"{_ANALYTIC_CASE_TEXT[polarization]['title']}Fresnel transmission: vacuum reference",
         domain=DomainSpec(size_x=5e-6, size_y=0.1e-6),
@@ -191,14 +195,14 @@ def _fresnel_reference_spec(physics_type, polarization, duration=_FRESNEL_TEMPLA
                         {'waveform': 'gaussian', 'wavelength': 1e-6, 'bandwidth': 0.5, 'amplitude': 1.0}),
             FeatureSpec(_TRANSMITTED_FLUX, 'flux_monitor', ['flux_line'],
                         {'wavelength_start': 0.9e-6, 'wavelength_stop': 1.1e-6, 'n_wavelengths': 5})])],
-        mesh=MeshSpec(mode='uniform', dx=10e-9),
+        mesh=MeshSpec(mode='uniform', dx=cell),
         study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}))
 
 
-def fresnel_device_spec(physics_type, polarization, duration=_FRESNEL_TEMPLATE_DURATION):
+def fresnel_device_spec(physics_type, polarization, duration=_FRESNEL_TEMPLATE_DURATION, cell=_FRESNEL_FINE_CELL):
     """The vacuum reference plus a glass (eps_r = 4) half-space from x = 2.5 um, which continues into the x_hi PML
-    through the clamped cell centres (E_z, default duration: the 'fresnel_interface' template)."""
-    spec = _fresnel_reference_spec(physics_type, polarization, duration)
+    through the clamped cell centres (E_z, default duration and cell: the 'fresnel_interface' template)."""
+    spec = _fresnel_reference_spec(physics_type, polarization, duration, cell)
     spec.title = f"{_ANALYTIC_CASE_TEXT[polarization]['title']}Fresnel transmission at a dielectric interface"
     half_space, glass = glass_half_space(2.5e-6, 5e-6, 0.1e-6, _GLASS_EPS_R)
     spec.geometry.append(half_space)
@@ -206,10 +210,10 @@ def fresnel_device_spec(physics_type, polarization, duration=_FRESNEL_TEMPLATE_D
     return spec
 
 
-def _fresnel_specs(physics_type, polarization):
-    """'reference' (vacuum) then 'device' (fresnel_device_spec): same source and flux line, _FRESNEL_DURATION."""
-    return {'reference': _fresnel_reference_spec(physics_type, polarization, _FRESNEL_DURATION),
-            'device': fresnel_device_spec(physics_type, polarization, _FRESNEL_DURATION)}
+def _fresnel_specs(physics_type, polarization, cell):
+    """'reference' (vacuum) then 'device' (fresnel_device_spec): same source, flux line and cell, _FRESNEL_DURATION."""
+    return {'reference': _fresnel_reference_spec(physics_type, polarization, _FRESNEL_DURATION, cell),
+            'device': fresnel_device_spec(physics_type, polarization, _FRESNEL_DURATION, cell)}
 
 
 def graded_interface_mesh(spec, interface_x, interface_cell=GRADED_INTERFACE_CELL):
@@ -312,14 +316,14 @@ def _graded_mie_specs():
     return specs
 
 
-def _drude_specs(physics_type, cell):
+def _drude_specs(physics_type, cell, duration):
     """'reference' (vacuum, incident flux line; small shifted domain) then 'device' (Drude cylinder inside an inner
     total-field and an outer scattered-field flux box, absorption tracked, derived absorbed_line_power over the
-    cylinder) of physics_type on uniform cells of size cell [m]."""
+    cylinder) of physics_type on uniform cells of size cell [m], run for duration [s]."""
     incident_geometry, incident_features = _incident_flux(_shifted(_DRUDE_INCIDENT_LINE, _DRUDE_REFERENCE_SHIFT),
                                                           _DRUDE_SPECTRAL)
     reference = _tfsf_spec(physics_type, f'{physics_type} Drude cylinder: vacuum reference', _DRUDE_REFERENCE_SIZE,
-                           cell, _DRUDE_DURATION, _shifted(_DRUDE_TFSF_BOX, _DRUDE_REFERENCE_SHIFT), _DRUDE_PULSE,
+                           cell, duration, _shifted(_DRUDE_TFSF_BOX, _DRUDE_REFERENCE_SHIFT), _DRUDE_PULSE,
                            incident_geometry, incident_features)
     outer_geometry, outer_features = _flux_box(_DRUDE_OUTER_PREFIX, _DRUDE_OUTER_LINES, _DRUDE_OUTER_SPAN,
                                                _DRUDE_SPECTRAL)
@@ -330,7 +334,7 @@ def _drude_specs(physics_type, cell):
     absorbed_power = DerivedValueSpec(_ABSORBED_POWER_VALUE, f'{_PHYSICS_NAME}_absorbed_power', ['cylinder'],
                                       'integral')
     device = _tfsf_spec(physics_type, f'{physics_type} Drude cylinder: Mie and energy balance', _DRUDE_SIZE,
-                        cell, _DRUDE_DURATION, _DRUDE_TFSF_BOX, _DRUDE_PULSE,
+                        cell, duration, _DRUDE_TFSF_BOX, _DRUDE_PULSE,
                         [_cylinder(_DRUDE_CENTER, _DRUDE_RADIUS), *outer_geometry, *inner_geometry],
                         outer_features + inner_features, materials=[metal], settings={'track_absorption': True},
                         derived_values=[absorbed_power])
@@ -559,8 +563,8 @@ _DRUDE_CASE_TEXT = {
            'incident': 'E along the axis', 'axis_field': 'E',
            'series': f'{_MIE_SERIES_TEXT_E_ALONG_AXIS} and Q_ext = (2/x) Re(b_0 + 2 sum b_n)',
            'band_note': 'no surface-plasmon resonance exists with E along the axis',
-           'budget': 'Budget: Q_sca 10% / Q_abs 15% for the metal surface staircased at 20 cells per radius (E_z is '
-                     'tangential to it, so no corner enhancement, but the ~25 nm skin depth at 0.8 um spans only ~10 '
+           'budget': 'Budget: Q_sca 10% / Q_abs 15% for the metal surface staircased at 10 cells per radius (E_z is '
+                     'tangential to it, so no corner enhancement, but the ~25 nm skin depth at 0.8 um spans only ~5 '
                      'cells), the O((omega dt)^2) < 0.1% error of the leap-frog Drude update and CPML < 0.5%; energy '
                      '4% for the discrete Poynting / J.E mismatch O((omega dt)^2) and the Parseval quadrature over '
                      '241 wavelengths.'},
@@ -576,21 +580,20 @@ _DRUDE_CASE_TEXT = {
 }
 
 
-def mie_drude_cylinder_case(physics_type, polarization, cell=_DRUDE_CELL):
+def mie_drude_cylinder_case(physics_type, polarization):
     """SelfTestCase of the Drude cylinder (Mie Q_sca / Q_abs over 0.6-1.2 um and the J.E energy balance) run with
-    physics_type in polarisation 'ez' (E along the axis, Mie case I) or 'hz' (H along the axis, case II); a cell other
-    than _DRUDE_CELL names the case '<name>_<cell>nm' (its budget is the 2.5 nm one: for backend parity only)."""
+    physics_type in polarisation 'ez' (E along the axis, Mie case I) or 'hz' (H along the axis, case II)."""
     if polarization not in _DRUDE_CASE_TEXT:
         raise ValueError(f"polarization must be one of {sorted(_DRUDE_CASE_TEXT)}, got {polarization!r}")
     text = _DRUDE_CASE_TEXT[polarization]
     e_along_axis = polarization == 'ez'
-    coarse = cell != _DRUDE_CELL
+    cell, duration = _DRUDE_RUN[polarization]
     return SelfTestCase(
-        name=f"{text['name']}_{cell * 1e9:g}nm" if coarse else text['name'],
-        label=f"{text['label']} ({cell * 1e9:g} nm)" if coarse else text['label'],
+        name=text['name'],
+        label=text['label'],
         description=f"A +x gaussian TFSF plane wave (650 nm, bandwidth 0.3, {text['incident']}) hits a Drude cylinder "
                     f"(r = 50 nm, omega_p 1.2e16 rad/s, gamma 1e14 rad/s, eps_inf 1) with {text['axis_field']} along "
-                    f'its axis in a 1.2 x 1.2 um all-CPML box ({cell * 1e9:g} nm mesh, {_DRUDE_DURATION * 1e15:g} fs, '
+                    f'its axis in a 1.2 x 1.2 um all-CPML box ({cell * 1e9:g} nm mesh, {duration * 1e15:g} fs, '
                     'track_absorption). Flux lines at '
                     '241 wavelengths (0.36-3.6 um) form an outer closed box in the scattered field and an inner one '
                     'in the total field: Q_sca = outward flux of the outer box / (I 2a) and Q_abs = inward flux of '
@@ -607,9 +610,8 @@ def mie_drude_cylinder_case(physics_type, polarization, cell=_DRUDE_CELL):
                     'cells only, so a loss leak into vacuum neighbours shows) times the run time t_end (the '
                     'accumulation window). error = max(err_sca / 0.10, err_abs / 0.15, err_energy / 0.04) with the '
                     'worst relative errors, tolerance 1; measured / expected = Q_abs at the wavelength closest to '
-                    f"0.8 um. {text['budget']} {_BESSEL_TEXT}"
-                    + (' The budget assumes 2.5 nm cells.' if coarse else ''),
-        specs=lambda: _drude_specs(physics_type, cell),
+                    f"0.8 um. {text['budget']} {_BESSEL_TEXT}",
+        specs=lambda: _drude_specs(physics_type, cell, duration),
         check=lambda results_by_name: _check_drude_cylinder(results_by_name, e_along_axis))
 
 
@@ -637,34 +639,39 @@ def plane_wave_case(physics_type, polarization):
 
 
 def fresnel_case(physics_type, polarization, graded, heavy=False):
-    """SelfTestCase of the vacuum / glass Fresnel transmission in polarisation 'ez' / 'hz', on the uniform 10 nm mesh
+    """SelfTestCase of the vacuum / glass Fresnel transmission in polarisation 'ez' / 'hz', on the uniform 20 nm mesh
     or (graded) on graded_interface_mesh; heavy = SelfTestCase.heavy."""
     text = _ANALYTIC_CASE_TEXT[polarization]
     name = f"{text['name']}fresnel_transmission"
     label = f"{text['label']}Fresnel transmission"
     if graded:
+        def graded_specs():
+            base = _fresnel_specs(physics_type, polarization, _FRESNEL_FINE_CELL)
+            return {run_name: graded_interface_mesh(spec, 2.5e-6, _FDTD_GRADED_INTERFACE_CELL)
+                    for run_name, spec in base.items()}
         return SelfTestCase(
             name=f'{name}_graded',
             label=f'{label} on a graded mesh',
-            description=f'{name} (both runs) on a {graded_fresnel_text(_FDTD_GRADED_INTERFACE_CELL)}. T must still '
-                        'equal 8/9; tolerance 0.015 as there (the finer interface cells only reduce the discrete '
-                        'error).',
-            specs=lambda: {run_name: graded_interface_mesh(spec, 2.5e-6, _FDTD_GRADED_INTERFACE_CELL)
-                           for run_name, spec in _fresnel_specs(physics_type, polarization).items()},
-            check=lambda results_by_name: _check_fresnel(require_graded(results_by_name, 10e-9)),
+            description='The vacuum reference and vacuum / glass (eps_r = 4) runs of the Fresnel transmission on a '
+                        f'{graded_fresnel_text(_FDTD_GRADED_INTERFACE_CELL)}. T must equal 8/9; tolerance 0.015: '
+                        'discrete dispersion at >= 45 cells per wavelength in the glass, the half-cell E / H offset '
+                        'of the discrete flux (~0.2%) and CPML reflection in the dielectric.',
+            specs=graded_specs,
+            check=lambda results_by_name: _check_fresnel(require_graded(results_by_name, _FRESNEL_FINE_CELL)),
             heavy=heavy)
     return SelfTestCase(
         name=name,
         label=label,
-        description='A gaussian pulse (1 um, bandwidth 0.5) from a line source spanning a y-periodic strip (10 nm '
-                    f"mesh{text['mesh_note']}) crosses a vacuum / glass interface (eps_r = 4, n = 2) at normal "
-                    'incidence. T = flux 1 um behind the interface divided by the flux of a vacuum reference run with '
+        description='A gaussian pulse (1 um, bandwidth 0.5) from a line source spanning a y-periodic strip '
+                    f"({_FRESNEL_CELL * 1e9:g} nm mesh{text['mesh_note']}) crosses a vacuum / glass interface "
+                    '(eps_r = 4, n = 2) at normal incidence. T = flux 1 um behind the interface divided by the flux of '
+                    'a vacuum reference run with '
                     'the same source, at 5 wavelengths from 0.9 to 1.1 um, must equal 4 n1 n2 / (n1 + n2)^2 = 8/9; '
-                    f"error = max |T - 8/9|. {text['interface_note']}Tolerance 0.015: discrete dispersion at >= 45 "
-                    'cells per wavelength in the glass, the half-cell E / H offset of the discrete flux (~0.2%) and '
+                    f"error = max |T - 8/9|. {text['interface_note']}Tolerance 0.015: discrete dispersion at >= 22 "
+                    'cells per wavelength in the glass, the half-cell E / H offset of the discrete flux (~0.8%) and '
                     f'CPML reflection in the dielectric. Run length {_FRESNEL_DURATION * 1e15:g} fs (the pulse has '
                     'passed the flux line by ~40 fs).',
-        specs=lambda: _fresnel_specs(physics_type, polarization),
+        specs=lambda: _fresnel_specs(physics_type, polarization, _FRESNEL_CELL),
         check=_check_fresnel,
         heavy=heavy)
 

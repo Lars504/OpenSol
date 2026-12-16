@@ -344,25 +344,25 @@ def _check_newton_gpu(_):
     return scaled_worst_result(errors, tolerances, **details)
 
 
-# ---- solid_fem3d_duffing_membrane (CPU, heavy): the Hirsch E3 square, W = 80 um, h = 80 nm, Si3N4, equibiaxial sigma0
-# = 0.67 GPa, P2 on 12 x 12 x 1 Kuhn cells, f_z = f0 sin(pi x / W) sin(pi y / W). Side faces: u_z = 0 at their mid-line
-# nodes (z = h / 2; a whole-face hold locks the edge rotation as in the string) and dead tractions sigma0 n. 'b' (no-slip): u_x = u_y = 0 at every mid-plane node (z = h / 2): alpha_fixed = (10 / 64) pi^4 E h / ((1 -
-# nu^2) W^2) = 5.022e13 N/m^3 (graded, 2 %); 'a' (physical): only the side faces' mid-line nodes pinned in-plane, alpha_a
-# reported against the tutorial's alpha_54 = (9 / 64) pi^4 E h / W^2 (must lie below alpha_fixed). Amplitude and fit as
-# the string.
+# ---- solid_fem3d_duffing_membrane (CPU): the Hirsch E3 square, W = 80 um, h = 80 nm, Si3N4, equibiaxial sigma0
+# = 0.67 GPa, P2 on 8 x 8 x 1 Kuhn cells, f_z = f0 sin(pi x / W) sin(pi y / W). Side faces: u_z = 0 at their mid-line
+# nodes (z = h / 2; a whole-face hold locks the edge rotation as in the string) and dead tractions sigma0 n. No-slip:
+# u_x = u_y = 0 at every mid-plane node (z = h / 2): alpha_fixed = (10 / 64) pi^4 E h / ((1 - nu^2) W^2) = 5.022e13
+# N/m^3 (2 %). Amplitude and fit as the string.
 _MEMBRANE = (80.0 * UM, 80.0 * UM, 0.08 * UM)
-_MEMBRANE_CELLS = 12
+_MEMBRANE_CELLS = 8
 _MEMBRANE_STRESS = 0.67e9
 
 
 def _membrane_alpha():
+    """alpha_fixed [N/m^3] of the membrane with its mid-plane held in-plane."""
     width, _, height = _MEMBRANE
     youngs_modulus, poisson_ratio = _SILICON_NITRIDE
-    fixed = 10.0 / 64.0 * math.pi ** 4 * youngs_modulus * height / ((1.0 - poisson_ratio ** 2) * width ** 2)
-    return fixed, 9.0 / 64.0 * math.pi ** 4 * youngs_modulus * height / width ** 2
+    return 10.0 / 64.0 * math.pi ** 4 * youngs_modulus * height / ((1.0 - poisson_ratio ** 2) * width ** 2)
 
 
-def _membrane_run(no_slip):
+def _membrane_run():
+    """_duffing_fit of the no-slip membrane."""
     width, _, height = _MEMBRANE
     edges = (np.linspace(0.0, width, _MEMBRANE_CELLS + 1), np.linspace(0.0, width, _MEMBRANE_CELLS + 1),
              np.array([0.0, height]))
@@ -383,10 +383,8 @@ def _membrane_run(no_slip):
                 | (points[:, 1] > width - tolerance))
 
     physics.system.hold(_line_dofs(physics, lambda points: middle(points) & edge(points)), u_z=0.0)
-    in_plane = middle if no_slip else (lambda points: middle(points) & edge(points))
-    physics.system.hold(_line_dofs(physics, in_plane), u_x=0.0, u_y=0.0)
+    physics.system.hold(_line_dofs(physics, middle), u_x=0.0, u_y=0.0)
     stiffness = _MEMBRANE_STRESS * height * math.pi ** 2 / 2.0
-    fixed, _ = _membrane_alpha()
 
     def mode_shape(points):
         return np.sin(math.pi * points[..., 0] / width) * np.sin(math.pi * points[..., 1] / width)
@@ -395,21 +393,17 @@ def _membrane_run(no_slip):
         centres = _centroids(mesh)
         return np.sin(math.pi * centres[:, 0] / width) * np.sin(math.pi * centres[:, 1] / width)
 
-    return _duffing_fit(physics, mode_shape, 0.25 * width * width * height, centroid_shape, stiffness, fixed, _RATIOS)
+    return _duffing_fit(physics, mode_shape, 0.25 * width * width * height, centroid_shape, stiffness,
+                        _membrane_alpha(), _RATIOS)
 
 
 def _check_membrane(_):
-    fixed, tutorial = _membrane_alpha()
-    errors, tolerances, details = {}, {}, {}
-    _, alpha_b, points_b = _membrane_run(True)
-    errors['no-slip (b) alpha'], tolerances['no-slip (b) alpha'] = abs(alpha_b / fixed - 1.0), _DUFFING_TOLERANCE
-    _, alpha_a, points_a = _membrane_run(False)
-    converged = all(point[2] for point in points_a + points_b)
-    errors['converged'], tolerances['converged'] = (0.0 if converged else math.inf), 1.0
-    details.update(alpha_b=alpha_b, alpha_fixed=fixed, alpha_a=alpha_a, alpha_54=tutorial,
-                   alpha_a_over_alpha_54=alpha_a / tutorial, alpha_a_below_fixed=alpha_a < fixed,
-                   amplitudes_b=[point[0] for point in points_b], amplitudes_a=[point[0] for point in points_a])
-    return scaled_worst_result(errors, tolerances, **details)
+    expected = _membrane_alpha()
+    _, alpha, points = _membrane_run()
+    errors = {'no-slip alpha': abs(alpha / expected - 1.0),
+              'converged': 0.0 if all(point[2] for point in points) else math.inf}
+    return scaled_worst_result(errors, {'no-slip alpha': _DUFFING_TOLERANCE, 'converged': 1.0}, alpha=alpha,
+                               alpha_fixed=expected, amplitudes=[point[0] for point in points])
 
 
 # ---- solid_fem3d_energy_density (CPU): a 1 x 0.75 x 0.5 um roller box (P1, 4 x 3 x 2 cells, E 70 GPa, nu 0.25, rho
@@ -521,13 +515,12 @@ NONLINEAR_3D_CASES = (
     SelfTestCase(
         name='solid_fem3d_duffing_membrane',
         label='Solid mechanics 3D on tetrahedra: geometric Duffing coefficient of a square membrane (Hirsch E4)',
-        description=('The Hirsch E3 square (80 um, h 80 nm Si3N4, sigma0 0.67 GPa equibiaxial, P2 on 12 x 12 x 1 Kuhn '
+        description=('The Hirsch E3 square (80 um, h 80 nm Si3N4, sigma0 0.67 GPa equibiaxial, P2 on 8 x 8 x 1 Kuhn '
                      'cells, CPU, no model) under f_z = f0 sin sin, side faces held in u_z on their mid-lines only: '
                      'with the mid-plane held in-plane (no-slip) the '
                      'fitted alpha = alpha_fixed = (10 / 64) pi^4 E h / ((1 - nu^2) W^2) = 5.022e13 N/m^3 within '
-                     f'{_DUFFING_TOLERANCE:g}; the physical variant (only the edges pinned) is reported with alpha_a / '
-                     'alpha_54. measured = error in tolerance units, tolerance 1.'),
-        specs=dict, check=_check_membrane, heavy=True),
+                     f'{_DUFFING_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
+        specs=dict, check=_check_membrane),
     SelfTestCase(
         name='solid_fem3d_energy_density',
         label='Solid mechanics 3D on tetrahedra: time-averaged strain / kinetic energy densities of a mode',

@@ -29,6 +29,7 @@ from ..em.definition_harmonic_fdtd import HARMONIC_FDTD_TEXT, make_validate_harm
 from ..em.definition_resonance import RESONANCE_SUMMARY, em_resonance_probe
 from ..em.fdtd_solve_methods import YEE_3D_RECIPE, YEE_3D_STEP_ITEM, fdtd_solve_method
 from ..em.memory_estimates import _harmonic_wavelength_count, _point_trace_items, _study_values
+from ..em.monitors import box_dft_batch_bytes
 from .boundaries3d import AXES, FACE_TYPES_3D, BoundaryConfig3D, cpml_psi_bytes
 from .definition_beam3d import BEAM_FEATURES
 from .definition_sources3d import (SOURCE_FEATURES, SPECTRUM_BLOCK_ITEM, box_corners, box_edge_issues,
@@ -492,8 +493,15 @@ def _flux_plane_memory(values, n_selected_cells, mesh, context):
 
 def _dft_plane_memory(values, n_selected_cells, mesh):
     n_wavelengths = int(values['n_wavelengths'])
-    return MemoryEstimate.from_items(((f'layer spectra (3 x {n_wavelengths} wavelengths x complex64)',
-                                       3 * n_wavelengths * COMPLEX64_BYTES * plane_cells(mesh, 2, window=True)),))
+    cells = plane_cells(mesh, 2, window=True)
+    items = [(f'layer spectra (3 x {n_wavelengths} wavelengths x complex64)',
+              3 * n_wavelengths * COMPLEX64_BYTES * cells)]
+    # em.monitors._BoxDFTBatch: one float32 value per component and cell (the face mean is formed into the slot), real
+    # field set only (Bloch k != 0 doubles it: not known to a feature estimate)
+    batch = box_dft_batch_bytes(n_wavelengths, 3 * cells)
+    if batch:
+        items.append(('layer sample batch (float32 ring, phases, flush chunk)', batch))
+    return MemoryEstimate.from_items(tuple(items))
 
 
 def _pec_memory(values, n_selected_cells, mesh):
@@ -787,6 +795,9 @@ def _memory_estimate(settings_values, mesh, context):
         window = math.prod(mesh.window_axis_cells)
         harmonic = f'harmonic accumulators (3 x {n_wavelengths} wavelengths x complex64)'
         run_items.append((harmonic, 3 * n_wavelengths * COMPLEX64_BYTES * window))
+        batch = box_dft_batch_bytes(n_wavelengths, n_sets * 3 * window)   # harmonic3d's em.monitors._BoxDFTBatch
+        if batch:
+            run_items.append(('harmonic sample batch (float32 ring, phases, flush chunk)', batch))
     index_bytes_per_cell = (_INDEX_VARYING_BYTES_PER_CELL if _materials_vary(context, n_cells)
                             else _INDEX_UNIFORM_BYTES_PER_CELL)
     chunk_cells = min(n_cells, _INDEX_CHUNK_CELLS)
@@ -888,9 +899,9 @@ EM_FDTD_3D = PhysicsType(
 
 def _selftest_cases():
     """The em_fdtd_3d / em_fdfd_3d SelfTestCases (selftests_fem3d: the script-level tetrahedral path), imported on the
-    first registry.selftests()."""
+    first registry.selftests(). PARITY_ONLY_CASES run inside the cpu / gpu parity cases only."""
     from .selftests import SELFTEST_CASES
-    from .selftests_backend import EM3D_BACKEND_SELFTEST_CASES
+    from .selftests_backend import EM3D_BACKEND_SELFTEST_CASES, PARITY_ONLY_CASES
     from .selftests_beam3d import BEAM_3D_CASES
     from .selftests_bloch3d import BLOCH_3D_CASES
     from .selftests_conformal3d import CONFORMAL_3D_CASES
@@ -898,9 +909,12 @@ def _selftest_cases():
     from .selftests_fdfd3d import FDFD_3D_CASES
     from .selftests_fem3d import FEM_3D_CASES
     from .selftests_fem_driven3d import FEM_DRIVEN_3D_CASES
+    from .selftests_fem_envelope3d import FEM_ENVELOPE_3D_CASES
     from .selftests_curved_fem3d import CURVED_FEM_3D_CASES
     from .selftests_fem_far_field3d import FEM_FAR_FIELD_3D_CASES
     from .selftests_fem_krylov3d import FEM_KRYLOV_3D_CASES
+    from .selftests_fem_mixing3d import FEM_MIXING_3D_CASES
+    from .selftests_fem_nonlinear3d import FEM_NONLINEAR_3D_CASES
     from .selftests_fem_ports3d import FEM_PORT_3D_CASES
     from .selftests_fem_surface3d import FEM_SURFACE_3D_CASES
     from .selftests_materials import MATERIAL_CASES
@@ -908,10 +922,13 @@ def _selftest_cases():
     from .selftests_resonance3d import RESONANCE_3D_CASES
     from .selftests_sheets3d import SHEETS_3D_CASES
     from .selftests_sources3d import SOURCE_CASES
-    return (*SELFTEST_CASES, *MATERIAL_CASES, *SOURCE_CASES, *RESONANCE_3D_CASES, *MIRROR_3D_CASES, *BLOCH_3D_CASES,
-            *EM3D_BACKEND_SELFTEST_CASES, *CONFORMAL_3D_CASES, *CYLINDRICAL_3D_CASES, *FDFD_3D_CASES, *FEM_3D_CASES,
-            *FEM_DRIVEN_3D_CASES, *FEM_PORT_3D_CASES, *SHEETS_3D_CASES, *FEM_SURFACE_3D_CASES, *FEM_FAR_FIELD_3D_CASES,
-            *CURVED_FEM_3D_CASES, *FEM_KRYLOV_3D_CASES, *BEAM_3D_CASES)
+    fdtd_cases = (*SELFTEST_CASES, *MATERIAL_CASES, *SOURCE_CASES, *RESONANCE_3D_CASES, *MIRROR_3D_CASES,
+                  *BLOCH_3D_CASES)
+    return (*(case for case in fdtd_cases if case.name not in PARITY_ONLY_CASES), *EM3D_BACKEND_SELFTEST_CASES,
+            *CONFORMAL_3D_CASES, *CYLINDRICAL_3D_CASES, *FDFD_3D_CASES, *FEM_3D_CASES, *FEM_DRIVEN_3D_CASES,
+            *FEM_PORT_3D_CASES, *SHEETS_3D_CASES, *FEM_SURFACE_3D_CASES, *FEM_FAR_FIELD_3D_CASES,
+            *CURVED_FEM_3D_CASES, *FEM_KRYLOV_3D_CASES, *FEM_ENVELOPE_3D_CASES, *FEM_NONLINEAR_3D_CASES,
+            *FEM_MIXING_3D_CASES, *BEAM_3D_CASES)
 
 
 def register(registry):

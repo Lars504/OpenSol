@@ -36,6 +36,7 @@ from .. import __version__
 from ..app_state.defaults import ABOUT_TITLE, WHATS_THIS_TIP, about_html
 from ..app_state.file_rules import WINDOW_TIP, copy_arguments, write_window_copy
 from ..app_state.run_status import QUIT_WAIT_TEXT
+from ..core.local_data import local_data_folder
 from ..model.expressions import error_message
 from .app_settings import WINDOWS
 
@@ -128,8 +129,8 @@ def running_windows(app) -> list:
 # ---- new windows ----
 def _launch(app, arguments) -> dict:
     """Start a server process with `arguments`; {url, pid} once it registered. WindowStartError when it exits or
-    does not register within WINDOW_START_TIMEOUT_S (its output, kept in a temp log file, ends the message). The log
-    file (open_sol_web_window_*.log in tempfile.gettempdir()) holds the window's whole output; the window deletes it
+    does not register within WINDOW_START_TIMEOUT_S (its output, kept in a log file, ends the message). The log file
+    (local_data/window_logs/open_sol_web_window_*.log) holds the window's whole output; the window deletes it
     at a clean exit (--window-log, not on Windows), so it stays after a crash, a failed start or Force quit."""
     if not sys.executable:
         raise RuntimeError('the Python interpreter path is unknown (sys.executable is empty)')
@@ -139,7 +140,9 @@ def _launch(app, arguments) -> dict:
     environment = dict(os.environ)
     environment['PYTHONPATH'] = os.pathsep.join(part for part in (str(_PACKAGE_ROOT), environment.get('PYTHONPATH', ''))
                                                 if part)
-    descriptor, log_path = tempfile.mkstemp(prefix='open_sol_web_window_', suffix='.log')
+    log_folder = local_data_folder('window_logs')
+    os.makedirs(log_folder, exist_ok=True)
+    descriptor, log_path = tempfile.mkstemp(prefix='open_sol_web_window_', suffix='.log', dir=log_folder)
     host = server.server_address[0]
     command = [sys.executable, '-m', 'open_sol.web', *arguments, '--no-browser', '--host', host, '--port', '0']
     if sys.platform != 'win32':   # the window deletes its log at a clean exit (Windows cannot delete an open file)

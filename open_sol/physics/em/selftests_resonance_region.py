@@ -31,6 +31,7 @@ _FRACTION_TOLERANCE = 1e-8         # region fraction of a resonance living in on
 # K(m) = (2 / h) sin(m pi h / (2 L)) is exact. Triangles (quadratic): the drawn walls, cavity 1.6 um, side room 1.04 um,
 # L_y 1.24 um, the continuum K = m pi / L. Target 1.55 um: nearest side room (1, 1), then cavity (2, 1), (1, 1), (1, 2).
 _BOX_CELL = 40e-9                  # m
+_BOX_TRIANGLE_SIZE = 100e-9        # m: element size of the triangles meshes (the PEC column stays one drawn strip)
 _BOX_CELLS = (67, 31)
 _WALL_COLUMN = 40
 _BOX_TARGET_WAVELENGTH = 1.55e-6   # m
@@ -166,7 +167,7 @@ def _box_spec(kind, min_region_fraction):
     settings['wavelength'] = _BOX_TARGET_WAVELENGTH
     mesh = MeshSpec(mode='uniform', dx=_BOX_CELL)
     if kind == TRIANGLE_MESH:
-        mesh = MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_BOX_CELL)
+        mesh = MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_BOX_TRIANGLE_SIZE)
     return ModelSpec(
         title=f'em_fdfd_ez resonance region ({kind}, min_region_fraction {min_region_fraction:g})',
         domain=DomainSpec(size_x=size_x, size_y=size_y),
@@ -265,7 +266,7 @@ RESONANCE_REGION_SELFTEST_CASES = (
             f'on all faces, split by a pec_domain column (x {_WALL_COLUMN * _BOX_CELL * 1e6:g} to '
             f'{(_WALL_COLUMN + 1) * _BOX_CELL * 1e6:g} um) into the cavity (the resonance_table selection) and a side '
             'room; tensor (exact 5-point closed form of both rooms, the walls at cell centres: cavity 40 h, side room '
-            '26 h, L_y 30 h) and triangles (quadratic elements, the continuum modes of the drawn rooms 1.6 / 1.04 x '
+            f'26 h, L_y 30 h) and triangles ({_BOX_TRIANGLE_SIZE * 1e9:g} nm quadratic elements, the continuum modes of the drawn rooms 1.6 / 1.04 x '
             '1.24 um) meshes, cpu backend. min_region_fraction '
             f'{_MIN_REGION_FRACTION:g}: the table lists the cavity resonances nearest the target ((2, 1), (1, 1), '
             '(1, 2); the side-room (1, 1), nearest of all, is dropped); min_region_fraction 0: the nearest of both '

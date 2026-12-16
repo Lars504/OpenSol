@@ -29,7 +29,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   and the setting formulation (sections "Viscoelastic moduli ..." and "Mixed u-p formulation").
   `solid_mechanics_3d` (3D only, separate type like em_fdtd_3d; default 'solid'; same material Params incl. rho; tensor
   meshes: lowest modes only; tetrahedra: target_frequency / search targets / band, 21 c_IJ, piezoelectric (charges in
-  C, static on 'linear' sparse_direct, short / open modes on 'eigen'), frequency_response on 'linear').
+  C, static on 'linear' sparse_direct, short / open modes on 'eigen'), frequency_response on 'linear'; elastic PML in
+  eigenfrequency and frequency_response, waveguide ports: section "Waveguide ports").
 - Exact self-test cases (1e-8 .. 1e-9) need float32-exact material constants (`selftest_helpers.float32_value`); an
   isotropic E / nu pair is not exact even then (its float32 storage shifts frequencies ~7e-9), so exact roller boxes
   use orthotropic c_ij.
@@ -151,6 +152,16 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   shown by `publish_frequency_response`. Readouts of a whole-field weight (physics drives) are HarmonicSystem
   functionals instead (`set_functionals`: `last_functionals` = W^H x on every solve route, reduced models included;
   `solve_columns` for more right-hand sides on the last direct factor), never rows of x.
+- Triangles: `harmonic_coupling` (None) / `harmonic_parts()` are the only hook of the acoustics' structure_coupling
+  (acoustics sub file): set, solve_frequency_response takes (x, A x) from it instead of `_harmonic_solve` and keeps x
+  as `_unpublished_solution`. Keep both additive; the monolithic solve lives in physics/acoustics. Its time-domain
+  twin `transient_coupling` (None) makes step() delegate to `transient_coupling.solid_step(t, dt)`, which publishes
+  through `show_dynamic_state()` (accept_solution with the dynamic residual, outputs, probes); before it step() calls
+  `_check_transient_coupling()` (section "Structural dynamics"). Tetrahedra carry the same four hooks (acoustics
+  structure_coupling3d; piezoelectric solids refuse `harmonic_parts()`); a coupled frequency keeps x in
+  `_unpublished_solution` there too, and the 3D step() has the same order (handover with the check, then
+  `_dynamic_step`). The acoustics coupling validation refuses the dynamics settings that check refuses, so a model
+  fails at check time, not at the first step.
 - azimuthal_order m >= 1 (triangles) is driven by prescribed displacements or a physics drive only (cos(m phi) loads
   are refused); a support's F_x is sum R_r - sum R_phi at m = 1 (the net force along phi = 0), both components 0 at
   m >= 2; its W = sum R u_held takes every component. Triangles: record rows and the residual are solid-map rows, `held` /
@@ -218,6 +229,23 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `guided_by_study` for backward scattering (`definition_optomechanics.backward_scattering`, read by create, validate
   and the estimator) and calls `set_axial_wavenumber(2 Re beta)` after the optical solve; `modal_overlap_data` then
   carries 3 dofs per node.
+- Group velocity / propagation loss (both mesh kinds): the pencil's finish (`guided_modes.with_group_velocities`) adds
+  info['group_velocity'] = Re[u^T K'(k) u / (2 omega u^T M u)] (Hellmann-Feynman; conjugated products for Hermitian
+  Bloch pencils), and `modal.modal_table_result` appends GUIDED_TABLE_COLUMNS (loss_db_per_cm = 20 log10(e) Im omega /
+  |v_g|; 0 undamped, NaN at v_g = 0, so k_z = 0 gives v_g = 0 and NaN loss). The slope is a callable so it is only
+  assembled when the solve converged. Tensor: K'(k) = (K(2k) - K(0)) / (2k) (K is quadratic in k); triangles:
+  `assemble_guided_stiffness(..., derivative=True)` and the K_sigma / loss terms the same way.
+- Triangles (`SolidMechanicsFEMPhysics(axial_wavenumber=...)`, fem/elasticity.py "guided" section): plane strain
+  only; the static system stays 2-component (prestress, thermal rows, PML), the modal pencil is 3-component
+  (GUIDED_COMPONENTS interleaved). While a guided mode is shown, `system.unknown` / the written displacement has 3
+  columns and `_output_wavenumber` routes `_strains` to `guided_element_strains` (6 rows, GUIDED_ROWS); a 2-column
+  static state still writes u_z = 0. Holds on faces / cells also hold W (`_held_axial`, also the clamped PML ring);
+  rollers leave W free. Rigid motions are always allowed in the guided pencil (`_guided_rigid_motions`: 0 at k_z > 0;
+  at k_z = 0 the plane rigid motions + one W translation per region without a held W). The prestress
+  (`_guided_field`) keeps sigma_zz of plane strain; K_sigma adds k^2 sigma_zz N N. Refused: geometric_nonlinearity,
+  periodic axes, anisotropic c_ij (no c44 / c55 in 2D), frequency response, the optomechanical overlap, TED.
+  The elastic PML stretches x, y only and is tuned for the bulk wave at the target: modes near cutoff (small
+  in-plane wavenumber) need a thicker layer.
 
 ## Bloch cells, 2D (`bloch2d.py`, `definition_bloch2d.py`; settings periodic_x / _y, bloch_kx / _ky)
 - One machinery with the tetrahedra cells: a 2D cell is a `bloch3d.BlochCell3D` with z never periodic (convention and
@@ -385,9 +413,9 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   renderer instance drops its `absent_fields` (tensor: the triangle-only Im / pressure fields; triangles:
   om_integrand), since a study without stored_fields stores every field the instance lists.
 - Why the gaps stay open: piezo needs phi on every window element + G on a DofMap (~a piezo_fem.py, would unlock
-  admittance); guided modes need a 3-component guided stiffness; the planar optomechanics overlap is written on Yee
-  faces (needs em_modes on triangles); solid_em_strain_optic has no mesh_transfer (the optical force reaches a
-  triangle solid through em_solid_optical_force's mesh_transfer).
+  admittance); the planar optomechanics overlap is written on Yee faces (needs em_modes on triangles);
+  solid_em_strain_optic has no mesh_transfer (the optical force reaches a triangle solid through
+  em_solid_optical_force's mesh_transfer).
 - cuDSS verdict: static K gains little (2D SuperLU is fast to ~1e6 dofs); eigen (indefinite above omega_1: LDL^T) runs
   on cuDSS double / mixed; frequency response is the best candidate (complex symmetric, one pattern, 100-600
   frequencies: plan reuse). The triangle Automatic on the gpu is cudss_mixed (SOLID_LINEAR_ROLE comment): consumer
@@ -404,7 +432,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   the ring reflects. FrequencyTerm X and the pencil's mass are then complex (DevicePencil term bytes (16, 16)). The
   axis rule continues through the y rings (`_axis_ids`, PML only: the window-only `face_edges` would leave the ring's
   axis free). Physics drives act on window elements only (`_drive_inputs`); modal reduced sweeps refused (complex
-  pencil), adaptive fine. Tetrahedra: still eigen only.
+  pencil), adaptive fine. Tetrahedra: the same rule (`pml3d.py` header, section "Tetrahedron meshes").
 
 ## Tetrahedron meshes (solid_mechanics_3d; `solver_fem3d.py`, `system_fem3d.py`, fem/elasticity3d.py)
 - `_create_solid_3d` builds SolidMechanicsFEMPhysics3D on 'tetrahedra' (every feature declares both grids); what runs
@@ -420,15 +448,54 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Piezoelectric: K_uu is the system's CSR (`system.assemble` still builds holds / active set / rigid check; its K
   factor is never made). Electric outputs are allocated per element on tetrahedra even without piezo (0); the tensor
   solid keeps them out of state_fields (its renderer returns zeros).
-- Not built: PML with piezo (G and its scaling are real) or in frequency response; static periodic solves.
+- Elastic PML shell: eigenfrequency and frequency_response (displacement formulation), one stretch at 2 pi
+  target_frequency in both. Every harmonic term of the shell is stretched: K and loss via `_stiffness_loss`, mass, the
+  viscoelastic groups (`assemble_elastic_stiffness_groups_3d(stretch=)`); a new harmonic term on the solid map takes
+  the stretch too, or the shell reflects. Mixed + PML stays refused (V22: `mixed_elasticity3d` has no stretched form);
+  modal reduced sweeps refused (complex pencil). The sweep reflection check is `definition_common.pml_sweep_issues`
+  (both definitions); the estimators count K / M complex with a PML (`_complex_response_factor`, `stretched=`).
+- Not built: PML with piezo (G and its scaling are real); stationary / time_dependent steps of a Bloch cell or a
+  PML (`step` refuses them).
+- Static state of a PML / Bloch cell (only `solve_static_state`, the prestress of the pencils): every static path goes
+  through the `DirectElasticSystem` hooks `_static_matrix()` (PML: `static_operator`, the unstretched real K of every
+  solid element; `operator` stays the stretched pencil K) and `_periodic_layout()` (Bloch, any k: the phase-1 cell
+  P^T K P, gauge pins on the free rigid motions by `_gauge_columns`, pin reactions checked: unbalanced loads raise).
+  A new static solve must use `_static_correction` / these hooks, never `operator` or `_solve_free` directly, and its
+  factor is never handed to a pencil (another pattern). geometric_nonlinearity keeps that state linear there
+  (`_linear_static_only`): a phased / stretched pencil has no tangent form.
 - mode_shapes (a GUI Compute adds one in the modal studies: model sub file "GUI run features") has no memory estimate:
   r x n_surface x 24 B per value, a fraction of the eigenvectors the eigen items count (a sweep keeps one per value in
   results.npz). A new derived quantity belongs on the page (viz mode_player), a new linear field (e.g. E / D) in
   `mode_surface_tensors`. solid_fem3d_bloch_mode_shapes pins the phase convention (the opposite sign fails by O(1)).
 - Free bodies (`definition_common.free_body_allowed`, also triangles): `rigid_motions_allowed` counts the rigid motions
-  (`n_rigid_motions`) instead of refusing; static solves raise while any is free, the frequency response does not;
+  (`n_rigid_motions`) instead of refusing; static solves raise while any is free (a Bloch cell: gauge pins instead),
+  the frequency response does not;
   mode solvers ask them on top of n + EXTRA_EIGENVALUES and drop them below RIGID_EIGENVALUE_FRACTION. Tensor meshes
   refuse free bodies.
+
+## Waveguide ports (feature waveguide_port; `driven_terms3d.py`, `safe_modes3d.py`, `ports_fem3d.py`, `definition_ports3d.py`)
+- Conventions (SAFE operators, pairing, 1 W reciprocity normalisation R(U_+, U_-) = 4 j / omega, phase rule,
+  ranking, launch, amplitudes, S = B A^-1): the module headers; `selftests_ports3d` pins them (a uniform bar gives S21 =
+  e^{-j k L} only because both ports use the same phase rule on translated trace meshes: change both or neither).
+- Contract: `driven_terms3d.ElasticBoundaryTerm3D` (prepare / load / wave_amplitudes per frequency, one solve column
+  per excitation on the frequency's factor: `HarmonicSystem.solve_block`). `matrix()` must stay None: a term adding to
+  the pencil (impedance boundaries, DtN) is not built and `_solve_boundary_terms` refuses it. Terms run only in the
+  direct elastic displacement sweep (no reduced sweep, piezo, mixed, prestress, periodic axes, harmonic coupling);
+  `definition_ports3d` validation twins those refusals.
+- A port needs pml_<face> on: the launched backward wave and the outgoing waves leave through it, and S = B A^-1
+  removes its residual reflection only when every channel of every port is excited (else leakage is reported).
+- The SAFE solve is dense (2N companion eig, N = 3 x plane dofs <= SAFE_DENSE_UNKNOWNS); its small-|k| accuracy comes
+  from the two-sided refinement, not the eig (K_FLOOR / PAIR_RTOL are loose on purpose). A sparse shift-invert SAFE is
+  the route for larger sections.
+- The 3D traction comes from the device-side slab rows (K + j eta K - omega^2 M, unstretched): a port plane inside a
+  PML or under a hold is refused. Runtime warnings (tracking, extra propagating modes, bi-orthogonality, leakage) go
+  to `solver.runtime_warnings` and the port result's `warnings`.
+- The launch zeroes every outgoing SAFE mode, evanescent ones included (`SectionModes.*_basis`, one N x N LU): a
+  min-norm launch over the propagating modes only leaves an evanescent near field on the launch plane, read through
+  the 3D-vs-SAFE mismatch at first order, which lifts |S_ii| above a 1e-3 PML target. A reorder of the kept pairs must
+  carry `forward_slots` / `backward_slots` (`ports_fem3d._reordered`).
+- Validation beyond the selftests: `examples/mechanics/phononic_stub_resonator_ports.py` (eigen pole of a side stub
+  against the pole fitted to S(f); two dependent runs, so a script, not a selftest: physics never imports api).
 
 ## Prestress, damped modes, complex records (triangles and tetrahedra only)
 - initial_stress_* (`materials.PRESTRESS_ARRAYS` / `_3D`, each allocated when set): static outputs add sigma0
@@ -440,6 +507,50 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   modal pencil: one factor at a time, which the memory phases ('static state', then the eigen ones) assume.
 - Complex records: frequency_probe -> `HarmonicProbeRecord` (`_record_harmonic`); while a response is shown a support's
   result is `frequency_response.reaction_table`. u_*_im fields are `requires_study` frequency_response, not in state().
+
+## Linear buckling (study linear_buckling, `buckling.py`, `definition_buckling.py`; triangles and tetrahedra)
+- `FEMSolidCommon.solve_buckling` runs `solve_static_state(True)` (whatever stress_stiffening says) and reads K_sigma
+  from `_prestress[1]`, so the kept prestress is the buckling one afterwards (an eigen pencil would read the same).
+  K is `system.operator` (never `_pencil_stiffness`: with stress_stiffening that would add K_sigma twice).
+  Per-class hooks `_buckling_refused` / `_show_buckling_shape`; a new FEM solid needs both.
+- Load factor = every load, prescribed displacement, initial stress and thermal strain scaled together. Only positive
+  factors are reported (ARPACK 'LA' on -K_sigma x = mu K x): a new caller wanting the reversed load negates the loads.
+- Estimates: `with_buckling_memory` / `with_buckling_time` wrap the type's estimators, which price the static solve as
+  a stationary one (study type not in MODAL_STUDIES); a branch that starts to special-case linear_buckling there must
+  drop the wrapper's static double count. The wrapper replaces the static method by
+  `definition_methods.buckling_method` (static steps, K_sigma, K factor, Lanczos, modes): the base method must be one
+  with the static keys (assemble / loads / factorise / solve / fields, ValueError otherwise).
+
+## Structural dynamics (setting time_integration; `structural_dynamics.py`, `definition_dynamics.py`; FEM solids)
+- `DynamicSolid` is the FIRST base of SolidMechanicsFEMPhysics / SolidMechanicsFEMPhysics3D. A mixin cannot override a
+  method the solver class defines itself, so each solver calls the hooks explicitly: `_init_dynamics(dynamics)` before
+  prepare, `_reset_dynamics()` at the end of prepare, `_dynamics_materials_changed`, `_reset_dynamic_state` in
+  reset_records, `_dynamic_counters` in work_counters, `_check_rate_field` in the field lookups, and in step()
+  `if self._dynamic_step(t, dt): return`. In step() any transient_coupling handover stays FIRST (it calls
+  `_check_transient_coupling()`, which refuses what its own Newmark step does not carry); `_dynamic_step` comes
+  after it. Per-solver hooks: `_refuse_dynamic_settings`, `_dynamic_held_index`, `_dynamic_nodal`, `_initial_dofs`,
+  `_initial_vector`, `_dynamic_depth` (2D thickness).
+- create passes `dynamics` (definition_dynamics.dynamics_settings) only in a time_dependent study the solid takes:
+  dt_limit is then time_step, and a background physics must keep an infinite dt_limit. `steps_in_time` follows the
+  setting; the runner's end flush step(t, inf) only records probes.
+- `LinearDynamics`: generalised-alpha form (`nonlinear_solid.time_parameters`; newmark = alpha_m = alpha_f = 0). One
+  linear correction per step from the held-value predictor; J_FF is factorised per step size (cached for one dt,
+  released and refactorised when dt changes). A material or held-set change rebuilds the operators (same layout or
+  RuntimeError). Reactions are the end-of-step residual on the held rows (`accept_solution(residual=)`).
+- Its estimate (`with_dynamics_memory`) replaces the static method by `definition_methods.dynamics_method` (assemble
+  K / M / C, start acceleration, J_FF factorised per step size, generalised-alpha steps): the base must hold exactly
+  one method with the static keys; the wrapper's items join through `with_methods(given=)`.
+- Feature values of t: Params flagged `time_dependent` (definition_dynamics.timed). The applies route them through
+  `time_values` + `follow_time_loads` / `follow_time_held` (solver followers evaluated at the END of a dynamic step,
+  at t in a quasi-static one), never through BuildContext.follow_time (evaluated at the step start: wrong for an
+  implicit step). A value of t replaces the reused-sweep follower of that feature. Tensor meshes refuse them.
+- Refused (validation and runtime): mechanical_loss_factor (no causal time form), relaxation branches (internal
+  variables), piezoelectric, stress_stiffening, geometric_nonlinearity (nonlinear_solid has its own dynamics), mixed,
+  PML, periodic, azimuthal order, generalized plane strain, plane stress with a viscosity, free bodies. Viscosity /
+  bulk_viscosity enter as the Kelvin-Voigt V from `_unit_group_stiffness`.
+- Rate fields v_* / a_* live in `_nodal` (probes, snapshots via solution_state / restore_solution);
+  kinetic_energy_density stays the static / harmonic output (0 in a transient). Energies are `scalars()` (scalar
+  outputs, 2D x thickness).
 
 ## Geometric nonlinearity (tetrahedra, triangles)
 - The 'when_slow' held tangent factor (`TangentPolicy`) lives only inside one `_nonlinear_state` (reset there and
@@ -455,10 +566,218 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   rows (`tangent_update.HeldRows`), dropped as soon as an iteration refactorises: the estimate books the full values
   in the 'Newton tangent assembly' phase. The reused factor's lift is rows^T correction, exact only for a symmetric
   tangent: a non-symmetric term (follower loads) must keep the held columns instead.
+- Robustness (`nonlinear_start.ramp`): every Newton step is taken in full (DampingSettings min_relaxation 1). No line
+  search on the free residual norm: on a thin body (solid_fem_nonlinear_curled_film) a correct bending step raises that
+  norm 10^2 - 10^4 x through the membrane strain of its rotation and the next correction removes it, so Armijo on it
+  (or the relaxation halving) stalls Newton at a few % of the load where full steps converge; globalise by the load
+  increment instead. A cold ramp brings sigma0 - beta dT in with the loads (`scaled_stress`: a new
+  StressField object per increment, so the 3D device assembler re-uploads S0 once per increment), and an increment that
+  does not converge is retried from the last converged state at half size (`MAX_STEP_CUTS` per ramp, growing back
+  after each success). `latest` carries the stress fraction: a force kept from a partial-stress increment is never the
+  final residual. `solve_static_state` raises (`_require_converged_state`) on an unconverged state: the pencils never
+  linearise about one; a stationary solve keeps the warning path. duffing_coefficients passes `max_cuts=0` (its
+  amplitude search retries smaller itself).
 - Case gotcha: prescribed_displacement_domain on every node of a 3D selection locks cross-section rotation; a deflection
   hold on a whole end face of a thin structure adds a spurious quartic energy (Duffing alpha + 2 .. 5 %): the Duffing
   self-tests hold mid-plane / mid-line nodes through the API and take k from a linear-load solve (fitting k too trades
   ~1 % against alpha).
+
+## Nonlinear solid (type nonlinear_solid; `nonlinear_solid.py`, `constitutive.py`, `contact.py`, `contact_pair.py`, `contact_search.py`, definition_nonlinear_solid.py, definition_contact.py)
+- Separate 2D type on triangles only (P1 / P2, plane strain or axisymmetric; no plane stress, no tensor meshes; 3D is
+  the type nonlinear_solid_3d, last bullets):
+  one material model per physics (`constitutive.MODELS`), its constants are physics settings, E / nu / rho material
+  properties. Plasticity and creep are small strain (F -> eps = sym(F) - I, P = sigma); neo_hookean / mooney_rivlin are
+  total Lagrangian. Equations, sign conventions and the generalised-alpha residual: module headers.
+- Material models take reduced F rows (fem sub file "Total-Lagrangian kernels") and return (P, A, trial history,
+  Cauchy); history is committed only by `_commit`, so a failed or cut increment never touches it. A new model returns
+  a symmetric A (the 'linear' factor is the symmetric one) or the factorisation must change; it raises
+  FloatingPointError on a local failure (Newton turns it into a step cut), never returns NaN.
+- Time functions: features hand callables of t evaluated at the END of each step (`_time_function`, Param
+  time_dependent), never follow_time setters (those set start-of-step values, wrong for an implicit step).
+- Stationary: everything at t is ramped over load_steps (load factor scales loads, held values and plane motions);
+  creep is inactive there. time_dependent: dt_limit = time_step; history and creep advance with t; dynamics adds
+  M / Rayleigh C; `_march` halves an increment up to max_cuts deep (work counter step_cuts).
+- The deformation history cannot survive a re-assembly: `materials_changed` after a solve and `_assemble` after a
+  solve raise. A sweep must rebuild the physics; a state- or time-dependent E / nu / rho is refused this way.
+- Contact: `RigidPlaneContact` (feature rigid_contact: plane, disc or bore, moving) and `MortarContactPair`
+  (contact_pair: segment-to-segment mortar between two bodies of the physics, multipliers at slave nodes), both with
+  optional Coulomb friction, share one protocol (contact.py header: bind, groups, evaluate -> (force, tangent, record),
+  needs_rounds / round_update, save / restore, accept, refresh_candidates, table_row, curved). `tangent()` returns
+  (members, blocks) per group and is called only where `_newton` factorises: keep Hessians and outer products in it,
+  for the loaded members alone (a pair's W x W node rows over every slave node cost more than the force). `_newton`
+  never looks inside a contact: a new contact kind implements the protocol. The features and their validation live in
+  definition_contact.py; `RigidPlaneContact` keeps its name and argument order (subclassed elsewhere).
+- A body held only by contact fails the rigid-motion check at assembly (validation asks for a support): hold the
+  tangential direction (roller) and drive the normal one by displacement or contact motion. Rigid contact points are
+  the edge nodes (lumped weights int N_a ds), never Gauss points: more points than gap values per edge stalls the
+  augmented-Lagrangian rounds at the contact front. eps uses the local edge length (graded meshes).
+- Friction (Laursen-Simo, symmetrised): the bound mu pbar is frozen within a Newton solve and updated by the rounds
+  (`_increment`), so any friction runs rounds even with the penalty method; stick needs a bound > 0 (no tangential
+  spring off contact). Committed state (s_n / u_n, lambda_T) moves only in `accept`; save / restore wrap the rounds
+  of a failed increment. A stationary study ramps every load at once: sequenced loading (press, then shift) needs
+  time_dependent ramps.
+- Curved obstacles and pairs add p H_g / q H_s: the tangent is indefinite, `_assemble` sets
+  `linear_solver.positive_definite = False` (LDL^T). A new curved contact sets `curved = True`.
+- Pairs: the two bodies must not share nodes; touching bodies are drawn apart by a void clearance (elements of
+  youngs_modulus 0), which the mesher fills (a thin strip can get slivers or a fine boundary split there: the
+  slave-side edge lengths set eps_A, so the penalty patch test needs even slave edges). Candidates (contact_search,
+  facing threshold FACING) are refreshed at the start of every increment and the pattern rebuilt only then
+  (`_refresh_contacts` -> FiniteStrainAssembler.set_extra_groups; the elastic K and the dynamic M / C are recomputed,
+  and the factor needs a new plan: `SolverWork.plans` in the estimate); a node moving more than
+  search margin / 2 within an increment raises ContactSearchStale, which `_newton` turns into a step cut, never a
+  mid-Newton rebuild. m_A and eps_A count only slave edges with a candidate (a side edge at a corner adds nothing).
+  MAX_MASTERS_PER_NODE bounds the node rows (distinct dofs of a node's candidate pairs): strongly graded meshes need an
+  explicit search_distance, and so does an outline with long edges far from the contact (the default margin follows
+  the longest outline edge). Outline edges along a thin clearance can be about half the requested size.
+- Mortar segments: a slave segment is cut by the master segment ends projected along the averaged master vertex
+  normals, except at a master corner (normals more than 30 deg apart), which keeps each edge's own normal (an averaged
+  corner normal tilts the end and puts a 6e-5 relative pressure error on a patch). P2 corner basis functions are
+  negative on half their edge, so a partly covered P2 node can get a weighted gap of the wrong sign: such nodes are
+  active only when their master coverage is complete (`_COVER_TOLERANCE`) and open points are never cut from the
+  segment. Make the smaller (or more finely meshed) surface the slave.
+- linear_elastic (2D and 3D) keeps K per pattern (`_elastic`, set by `_elastic_stiffness` in `_assemble` and at every
+  pattern rebuild, before `_dynamic_matrices`): f_int = K u, tangent = K + contact blocks, and `_newton` returns no point
+  values (`_commit` evaluates F and sigma once). A state-dependent term added to linear_elastic (thermal strain,
+  follower load) must leave this path or add its own force and tangent.
+- Newton (`_newton`): the force scale keeps the first residual of the solve (rigid motion before contact has a
+  round-off external force), the solve also ends when the update falls below ROUND_OFF_STEP x the mesh extent (stiff
+  penalty contact has a round-off residual floor above tolerance x scale: tolerance 1e-9 is the practical floor with
+  contact), and a bisection line search on the potential's slope R . du (curvature condition LINE_SEARCH_CURVATURE,
+  at most LINE_SEARCH_BISECTIONS points, not counted as iterations, work counter line_search_steps) breaks the
+  two-cycles of frozen-bound friction and of a contact set flipping between iterations.
+- Estimates (2D and 3D `_counts`): unknowns, elements and points are the stiff materials' share of the mesh
+  (`definition3d._solid_fraction`), since contact models surround the body with void; `_build_time_estimate` prices the
+  assemblies of `_assemble` (2D: the linear K and the tangent pattern, 3D: the pattern only, K is deferred).
+- Reactions are the end-of-step residual at held dofs (inertia and damping included; `ElasticFEMSystem.accept_solution`
+  with `residual=`), never K u - f.
+- 3D (type nonlinear_solid_3d; `nonlinear_solid3d.py`, `contact3d.py`, definition_nonlinear_solid3d.py, registered by
+  definition_nonlinear_solid.register): a subclass of the 2D physics on tetrahedra (fem.finite_strain3d). Only
+  `_assemble`, features, outputs and probes are 3D; `_newton`, `_march`, `_increment`, `_dynamic_increment` and
+  `_commit` are the 2D ones (edit them dimension-free: loads are (unit vector, factor) pairs, `system.components`,
+  the layout of F from its columns). The material models take full 9-row F there (`constitutive` picks the layout).
+- 3D state, holds and outputs live on the FULL-mesh map (ElasticFEMSystem3D: no solid map); dofs of no solid element
+  are neither free nor loaded (tractions keep only faces beside a solid element; a traction on none raises). The
+  system subclass turns a failed tangent factorisation into a step cut and reuses the factor of the constant
+  linear-elastic Jacobian (no contact) while dt is unchanged (module header): a new state-dependent term in the
+  Jacobian of linear_elastic must disable that reuse. No mean dilatation / F-bar: P1 locks for J2, creep and nearly
+  incompressible hyperelasticity (validation warns). Curved (P2 geometry) meshes are refused.
+- 3D contact points are the face nodes with lumped area weights (P2: A / 12 corners, A / 4 edge nodes, not the
+  consistent 0 / A / 3: inert corners would leave the front unconstrained); pressure_max is the recovered corner
+  pressure, so the P2 corner / edge split never reads as an oscillation.
+- 3D contact is the 2D contact protocol (`RigidPlaneContact3D` only rebinds on faces and writes its own row; extra
+  groups are its scalar `local` dofs, block 3, not `groups`): planes are dimension-free, but friction, disc / bore and
+  contact pairs are 2D only (plane_kernel has no tangent s in 3D; RigidPlaneContact refuses a 3D normal with them,
+  `add_contact_pair` raises, the 3D rigid_contact feature has no such params). Lifting friction to 3D needs a 2D
+  tangent basis (s vector, vector return map) in the protocol. No 3D contact refreshes candidates, so the 3D
+  assembler never sees `set_extra_groups`; the shared settings' contact help mentions friction for both types.
+
+## Beam (type beam; `beam.py`, `definition_beam.py`; 1D models)
+- Beam, plate and shell constructors end with `self.prepare(domain)`: features apply right after create (supports
+  write `held`), before finalize.
+- Straight in-plane beam on the cells of a 1D model (tensor domain, size_y null): dofs (u_x, u_y, theta) per node,
+  node-major, so every operator is banded and solved by `fem.line_fem` (band_solve / line_eigenpairs, equilibrated);
+  no solver roles. Element formulas, internal-force signs (M = E I dtheta/dx, V = dM/dx, N tension > 0) and the
+  in-cell bubbles: module header. A new load type gives its exact consistent element vector AND its bubble, or the
+  centre / probe outputs stop being exact.
+- Timoshenko = the interdependent interpolation element (exact statics, no locking); its mass and geometric stiffness
+  are the Hermite forms (+ rho I): its frequencies and buckling loads are exact only as h -> 0 up to O(phi (r/L)^2).
+- Supports are end holds at zero (fixed / pinned / roller); `_check_supports` and the definition's `_validate` apply
+  the same rigid-motion rule (u_x somewhere, u_y twice or u_y + theta once): change both together.
+- linear_buckling reuses buckling.BucklingSolve / BucklingMode (shapes normalised to a peak translation, not by
+  `peak_normalised`, which would mix rotations in); eigenfrequency returns its own BeamEigenSolve.
+- Loads are callables of t evaluated at the end of each step (as nonlinear_solid); the dynamic step reuses
+  `nonlinear_solid.time_parameters`. Not built: interior supports, prescribed displacements (frames with joints,
+  torsion and interior supports: type frame below).
+
+## Frame (type frame; `frame.py`, `definition_frame.py`; 2D plane and 3D space frames on tensor meshes)
+- The members are geometry, not cells: lines / member_table rows in model coordinates [m] (2D: z = 0); the tensor
+  mesh only supplies (E, nu, rho) at each element midpoint cell and the window the fields are rasterised on (a cell
+  several members cross shows the last one). Element formulas, local axes, signs and section-force formulas: module
+  header. Host numpy / scipy on every backend.
+- Topology (`_build_topology`): member ends and every support / load / probe point within NODE_TOLERANCE x frame size
+  are one node; a node inside another member splits it (T joints, interior supports); crossing members are NOT joined.
+  Points find their node by `id(position)` of the tuple stored at add time (`_node_of`): keep passing the same tuple.
+- Releases are static condensation per element (`condensation`: T_c and the recovery W); a new element matrix or load
+  goes through it (K, M, K_G and the load vectors), or a pinned end carries moment. Nodes whose every element end is
+  rotation-free (truss ends; pinned ends in 2D) get their rotations held (`_auto_held`): those rows are not reactions
+  and a nodal moment there raises.
+- Mechanisms fail loudly in `_factor`: an unsupported connected part, a zero diagonal, or a pivot ratio below
+  PIVOT_FLOOR (the inverse-iteration null vector names the nodes). Keep all three when changing the factorisation.
+  The factor is `plate_shell_dynamics.equilibrated_superlu` (shared with plate and shell; the floors differ).
+- member_load names drawn members (line names) or member groups (`add_members`: member / member_table feature names,
+  `_groups`); the definition validates the feature names, the runtime resolves both at assembly.
+- Mode shapes (eigen, buckling) are scaled to a peak translation of 1; a mode that barely translates (torsion of a
+  straight member) to a peak rotation of 1 rad (`_translation_normalised`).
+- frame_shape's extras (figure 'frame', nodes, segments, displacement, local_axes, truss) are what
+  `viz/frame_figure.py` draws (Hermite curves, node rotations even at released ends); change both together.
+- Not built: prescribed displacements, rigid offsets / eccentric connections, warping torsion, tapered members,
+  P-delta (geometrically nonlinear) statics, member loads other than uniform (point loads go on a point node).
+
+## Plate (type plate; `plate.py`, `definition_plate.py`; Reissner-Mindlin MITC3 on triangles)
+- Flat plate in the x, y plane only: dofs (w, beta_x, beta_y) per mesh point (P1, corners of mesh.triangles; P2
+  geometry nodes unused), beta the normal's in-plane tilt (thin limit beta = -grad w). No membrane dofs (the shell
+  type has them). Shear interpolation (Nedelec edge tying = MITC3) and sign conventions: module header. The element
+  block is `mitc3_blocks` (module level, shared with the shell): change it there and both types move together.
+- Supports' rotation holds are per outer face (beta_y on x faces for 'hard' simply supported, beta_x for symmetry);
+  object outlines hold w only (soft) or everything (clamped): a tangential hold along a slanted outline needs a
+  rotated dof pair (not built). Nodes no plate element touches are held (`_unused`).
+- Host scipy, no solver roles: static solves keep one SuperLU factor of K_ff (`plate_shell_dynamics.host_superlu`,
+  BLAS-limited; quasi_static steps reuse it), eigsh shift-invert for modes; the estimates use the 2D SuperLU
+  heuristics x 3. `_dirty` (features, materials) drops every kept factor.
+- Singular systems (plate and shell): SuperLU factors a K singular to round-off without complaint and the solve
+  returns an arbitrary null-space part, so every `host_superlu` (static, buckling, mass, effective dynamic matrix)
+  factors the equilibrated matrix (symmetric mode: unequilibrated, translation and rotation rows of other units
+  defeat the pivot test, and the fill is 2 - 3x) and refuses a smallest / largest pivot below PIVOT_FLOOR. That floor
+  is a backstop (the round-off pivot of a free motion grows with the mesh): the static and buckling solves first run
+  `_check_rigid_motions` (the 3D solid's Gram rank test per connected part on the held dofs, naming the motion). The
+  dynamics and eigen solves skip it (a free body is valid there; the eigen solve refuses omega^2 <= 0). Validation
+  catches the common cases without a mesh: a shell with no hold on some translation (no symmetry face), a plate held
+  only by simply_supported on one straight face. Rigid motions in the dof conventions: `_check_rigid_motions`.
+- Prestress (settings N_xx, N_yy, N_xy) is a given uniform membrane force, not solved: its K_sigma (on w only) is in
+  `stiffness` for every study (eigenfrequencies and dynamics see it), while linear_buckling pencils the elastic
+  `_elastic` against `_geometric`. No prestress = no buckling (validation error); transverse loads never enter.
+- Plate and shell dynamics share `plate_shell_dynamics.LinearDynamics` (the beam's Newmark / generalised-alpha scheme
+  and `nonlinear_solid.time_parameters` on sparse host operators: free-dof blocks, one effective-matrix factor per
+  dt, at most two kept) and `definition_structural_dynamics.py` (time settings, time functions, initial_values,
+  energy_monitor, energy scalars, mass validation, estimate items): change a setting name there and both types move.
+  The beam keeps its own banded `_dynamic_step` (same formulas). The state (u, v, a) is separate from the shown
+  vector; a re-assembly restarts the acceleration from M a = f - K u - C v; held dofs start at 0 whatever the
+  initial values say; reactions include inertia and damping. Not `structural_dynamics.py` (the FEM solids' dynamics,
+  its own `LinearDynamics` on the 'linear' solver role): the two schemes share only `nonlinear_solid.time_parameters`.
+- Its eigen solve shares the beam's resonance_table feature (`definition_beam.resonance_table_feature`): a change of
+  either eigen-solve record (frequency, omega, info target_frequency) changes both.
+
+## Shell (type shell; `shell.py`, `definition_shell.py`; flat facets on a mapped surface)
+- The 2D triangle mesh is a parameter domain mapped onto the surface (`surface_points` / `surface_frames`: 'flat', a
+  cylinder about Y with x the arc length, a sphere with x, y the longitude / latitude arcs, or 'explicit' Z = f(x, y)
+  with central-difference slopes); there is no 3D surface mesh. A new surface needs both functions and
+  counterclockwise parameter triangles mapping to the outward normal; the symmetry plane normal is the tangent across
+  the face, so a symmetry face needs a parametrisation orthogonal there (explicit: zero slope across it). The sphere
+  parametrisation degenerates at its poles (|y| = pi R / 2, refused): caps go through a hole or 'explicit'.
+  Tetrahedral-model sheets (`fem/sheets3d.py`) are planar EM conditions, not shell meshes.
+- Closed seam (cylinder, sphere; setting closed_seam -> domain_requirements periodic x): `_node_map` sends each x_hi
+  node to its x_lo partner (`fem.mesh.periodic_node_partners`). Element dofs, loads, supports, point constraints and
+  initial values use the partner (`_fold`); geometry and outputs keep the original corners; the x_hi nodes have no
+  element dofs (held via `_unused`) and get their partner's values only in the shown vectors (`_expand`). State
+  vectors (u, v, a) stay unexpanded: K and M have zero x_hi rows, so energies and reactions are unaffected.
+- Six global dofs per node, element blocks built in the facet frame and rotated (T^T K T, R rows e1 e2 e3); e1
+  follows the mesh x direction, so N_11 / M_11 are hoop quantities on the cylinder. Mass and K_sigma are isotropic in
+  the three components and are written straight in global dofs: a non-isotropic term must be rotated like K.
+- The drilling penalty integrates (theta_3 - omega)^2 with theta_3 P1 (edge-midpoint rule): a per-element mean of
+  theta_3 would leave the three-colour checkerboard of a regular triangulation singular. alpha is small; a pure
+  drilling mode in an eigen / buckling result means a support leaves theta_n free on a flat patch.
+- A closed seam removes the symmetry planes of a sector model: the in-plane rigid motions (two translations and the
+  rotation about the axis) need three tangential point holds (two only constrain two combinations: the rigid-motion
+  check refuses the run, section Plate "Singular systems"). Thin closed tubes (R / h = 100) on an unstructured mesh
+  also pick up a few % of inextensional ring modes (n = 2, 3), which a sector's symmetry planes suppress.
+- Symmetry needs an axis-aligned mirror plane on every node of the face (else ValueError); 'constraint' holds any
+  global dofs (diaphragms, hard simple support). Flat + pinned + the along-edge rotation held = the plate exactly
+  (`selftests_shell` compares them to 1e-6).
+- Fields are drawn on the unrolled parameter mesh (FEMFieldRenderer, P0 per element); u_normal uses the exact surface
+  normal at the nodes. Linear buckling: own ARPACK mode-2 solve (host_superlu of the scaled K, 'LA'), not the 'eigen'
+  runtime. Time dependence, loads as callables of t and the shown / state split: as the plate (section Plate).
+- Loads are kept as (vector, factor(t)) terms built per assembly with `scatter_local` (one term per global component
+  of an edge / point load): a new load type adds terms in `_build_load_terms`, never a fixed load vector.
 
 ## Thermoelastic damping (`thermoelastic.py`, feature thermoelastic_damping; definition_common)
 - Formula, sign convention and discretisation: module header; the help text is the user contract (keep both in step).
@@ -533,6 +852,29 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   exact clamp, unlike the deflection-only face hold of "Geometric nonlinearity"); `pinned_duffing_fit` lives in
   duffing.py and the string / membrane cases import it from there.
 
+## Band dispersion and Kerr coefficients (`band_dispersion.py`, `kerr.py`, `definition_band_kerr.py`; tetrahedra)
+- Formulas, conventions and refusals: the module headers; the feature help texts are the user contract (keep both in
+  step). Both are tetrahedron-only post-processing of the last eigenfrequency solve, evaluated on the first result
+  read and cached per `eigen_solve` identity (no solve stage, no solver hook): a re-solve recomputes.
+- Bloch convention as `fem.dofs.bloch_prolongation`: an image crossing n periods is master x e^{-j n k L}, i.e.
+  e^{j(omega t - k x)}; group_velocity > 0 runs toward +axis. The k-derivatives are exact (commutators [N, K] with
+  N = crossed periods per dof from `crossings`, read from dof points; a mesh whose periodic sides are no whole period
+  apart raises). Only images crossing 0 / 1 periods are supported by kerr (a cell one element thick would cross more).
+- `modal_operators` is the one gate (piezo, elastic PML, mechanical_loss_factor, complex K refused). The pencil
+  stiffness is re-read at result time: a residual check (RESIDUAL_LIMIT) catches modes that no longer match it.
+- `BorderedFactor` equilibrates (1 / sqrt|a_ii|, border columns to unit max): K and M-weighted constraints differ by
+  ~1e20 in SI and SuperLU's pivot test fails unscaled. A real factor solves complex rhs as re / im blocks, so keep
+  real q-spaces real (`_Space.real`, `_in_space`): a complex mode in a real space raises.
+- Kerr is about the stress-free state: the pencil stiffness must equal `system.operator` (prestress refused). The
+  static condensation excludes rigid motions (from six candidates, RIGID_TOLERANCE) and the in-play modes; in-play
+  modes return as dynamic terms 1 / (m (omega_n^2 - Omega^2)) and warn near internal resonance. Degenerate pairs drop
+  the phase-sensitive terms (NaN phase_coefficient). Mirror planes unfold the energy (x 2 per plane), not kappa.
+- gamma_nls = -shift_per_energy / (|v_g,i| |v_g,j|) (Agrawal's sign: a hardening mode, kappa > 0, has gamma < 0).
+- Estimates: `band_kerr_time` adds the per-resonance bordered factors / per-q condensations to the modal time; memory
+  is a host item per feature (heuristic fill factors). Self-tests: `selftests_band_kerr.py` (rod analytic, exactness
+  vs centred differences, travelling vs standing rod); the clamped beam's Kerr row vs its ICE Duffing backbone is in
+  `solid_fem3d_duffing_beam`.
+
 ## Reused sweep builds (SweepSpec.reuse_build; model sub file)
 - Followed values: `definition_common.FOLLOWING_LOAD_NAMES` through `following`; their applies add the build value and
   wire `follow_load` / `follow_held_values`. Only the FEM solids are RerunSolvers (`reset_records`), so a tensor solid
@@ -544,6 +886,12 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - `material_params.py`: Params used verbatim by elastic_waves (edit the help there). `strain_optic_index_shift` is
   public (acousto-optic reuses it); `photoelastic_tensor_index_shift` / `photoelastic_shear_permittivity_shift` and
   their rows serve only acoustics: the solid coupling stays isotropic and writes no eps_xy.
+- Triangles: `SolidMechanicsFEMPhysics.set_coupled_traction(edges, t_x, t_y)` (per mesh edge, replaced by each call)
+  is a coupling hook outside the slots (pde_solid_electrostatic_force, electrostatic_solid_force,
+  coupling/definitions_ale.py); it joins the dead loads in `_external_load` and is refused with an azimuthal order
+  like the feature tractions. Tetrahedra: `SolidMechanicsFEMPhysics3D.set_coupled_traction(faces, t_x, t_y, t_z)`
+  (per mesh face), added to the feature tractions on faces beside a solid element. Both solids expose
+  `solid_elements` (read-only, None before the first assembly), which the electrostatic force reads.
 
 ## Memory estimates (definition.py, definition3d.py, definition_estimates.py; model sub file "Memory estimate parts")
 - Every FEM solid estimator books its factors through the shared helpers of `definition_estimates.py`, never items of
@@ -556,6 +904,11 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   a real M float64 in a complex pencil (`mass_bytes`: 16 only with a PML stretch or a Bloch phase), its device M is
   `device_matrix_bytes`; a frequency-response pencil and its factor are real or complex by the rule of section
   "Frequency response" ("Real stays real").
+- Factor time: tetrahedra take the counted fill (`definition3d._tetrahedra_factor_scales`, periodic cells included); the
+  2D tensor solid its Q1 scale (a host factor's; cuDSS prices from the stored entries). Hermitian 3D pencils are priced at
+  LANCZOS_APPLICATIONS_PER_BASIS (one pass).
+- The 2D ElasticSystem binds its cuDSS solver at the first solve: the index maps and value copies are run items, not
+  memory kept by the build.
 - Viscoelastic group terms and mixed u-p blocks: `definition_viscoelastic` (`viscoelastic_counts`,
   `viscoelastic_memory_items`, `viscoelastic_time_items`), shared by both estimators. The factorised pencil of mixed is
   the saddle point: every frequency-response item takes `ViscoelasticCounts.unknowns` / `entries`, the factor fill is
@@ -593,6 +946,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   rewrites the material law found in `_LAWS` (it raises when the law text is gone, so keep `_SOLID_EQUATIONS` and
   `_LAWS` in step), the assemble step takes `_piezo_assembly` / the guided strains / the u-p blocks.
   `prestress_steps(ring=)` adds the hoop terms of K_sigma, `newton_steps(tangent_update=)` the modified-Newton rule.
+  `prestress_steps` follows `solve_static_state`: `refused=` (definition / definition3d `_static_refusal`: the initial
+  stress alone, no static solve), `solved=False` (nothing to solve), `nonlinear=True` (Newton ramp and tangent K_T
+  instead of K + K_sigma; on tetrahedra only `_newton_static`: a Bloch cell or an elastic PML keeps the linear step). `cg_steps(refreshed=True)` when the 2D tensor block-Jacobi pcg is rebound after every
+  assembly (stiffness follows the state).
 - Unverified against counters (no gpu run in selftest_out): the static 'linear' cuDSS items, solid DevicePencils,
   device Newton tangents. Open lead (brillouin_water_2d gpu, mixed u-p frequency response with brillouin_scattering,
   cudss double and cudss_mixed alike): the pool held 1.49 GiB against 1.14 estimated (+31 %, 'unaccounted'), the

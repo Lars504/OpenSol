@@ -1,0 +1,82 @@
+{
+  "title": "Thermoviscous losses in a narrow slit: damped closed-duct response (pressure_acoustics, analytic)",
+  "description": "Air in a 0.2 mm slit, 5 cm long, driven at one end and closed at the other, 100 Hz - 3 kHz (pressure_acoustics, frequency_response): the viscous and thermal boundary layers fill the gap, so the quarter-wave resonance of the lossless duct (1.7 kHz) is damped flat. Compared with the closed-form slit wavenumber.\n\n### Model\n- A 5 cm x 2 mm strip of air (rho 1.2 kg/m^3, c 343 m/s); the drawn width only carries the mesh: the slit gap h = 0.2 mm is the `narrow_region` feature's `gap` (duct_shape slit, air viscosity, conductivity, c_p and gamma at their defaults).\n- `drive`: a held pressure p0 = 1 Pa on x_lo; x_hi and the sides are sound hard.\n- Frequency probes `mid` (x = L / 2) and `end` (1 mm before the closed end).\n- Quadratic triangles, h = 0.5 mm; 30 frequencies 100 Hz - 3 kHz.\n\n### Analytic\nLow reduced frequency slit (Stinson; exp(+j w t)):\n\n- F(k) = tan(k h / 2) / (k h / 2), k_v = sqrt(-j w rho / mu), k_t = sqrt(-j w rho c_p / kappa)\n- rho_eff = rho / (1 - F(k_v)), K_eff = rho c^2 / (1 + (gamma - 1) F(k_t))\n- k_eff = w sqrt(rho_eff / K_eff); the closed duct gives p(x) = p0 cos(k_eff (L - x)) / cos(k_eff L).\n\nAt 1 kHz the viscous layer delta_v = sqrt(2 mu / (w rho)) = 70 um is 0.7 of the half gap: Im k_eff is about as large as Re k_eff, so a wave loses ~half its amplitude per wavelength and the lossless resonance (|p_end| -> infinity at 1.715 kHz) never builds up.\n\n### Curves & tables tab\n`end` p_abs, p_re, p_im and `mid` p_abs with the closed form (`*_closed_form`, dotted); expected within ~1e-3 of the range (tolerance 1e-2).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `p_end_1k` | abs p at the end probe at 1 kHz | ~1e-3 |\n| `p_mid_2k` | abs p at the mid probe at 2 kHz | ~1e-3 |\n\n### Field tab\n`p_abs` along the slit at the last frequency.",
+  "version": 1,
+  "solver_defaults": {"backend": "cpu"},
+  "parameters": [
+    {"name": "rho_a", "expression": 1.2, "description": "air density [kg/m^3]"},
+    {"name": "c_a", "expression": 343.0, "description": "sound speed of air [m/s]"},
+    {"name": "mu_a", "expression": 1.814e-5, "description": "dynamic viscosity of air [Pa s] (the narrow_region default)"},
+    {"name": "kappa_a", "expression": 0.0257, "description": "thermal conductivity of air [W/(m K)] (the narrow_region default)"},
+    {"name": "cp_a", "expression": 1005.0, "description": "heat capacity at constant pressure [J/(kg K)] (the narrow_region default)"},
+    {"name": "gamma_a", "expression": 1.4, "description": "ratio of specific heats (the narrow_region default)"},
+    {"name": "h_s", "expression": "0.2*mm", "description": "slit gap [m]"},
+    {"name": "L_d", "expression": "50*mm", "description": "slit length, driven end to closed end [m]"},
+    {"name": "W_d", "expression": "2*mm", "description": "drawn width of the strip (mesh only) [m]"},
+    {"name": "dx_el", "expression": "0.5*mm", "description": "triangle size [m]"},
+    {"name": "p0", "expression": 1.0, "description": "held pressure at the driven end [Pa]"},
+    {"name": "x_mid", "expression": "L_d/2", "description": "x of the mid probe [m]"},
+    {"name": "x_end", "expression": "L_d - 1*mm", "description": "x of the end probe [m]"},
+    {"name": "f_lo", "expression": 100.0, "description": "lowest frequency [Hz]"},
+    {"name": "f_hi", "expression": 3000.0, "description": "highest frequency [Hz]"},
+    {"name": "f_1", "expression": 1000.0, "description": "frequency of the derived value p_end_1k [Hz]"},
+    {"name": "f_2", "expression": 2000.0, "description": "frequency of the derived value p_mid_2k [Hz]"}
+  ],
+  "domain": {"size_x": "L_d", "size_y": "W_d"},
+  "geometry": [
+    {"name": "mid_point", "kind": "point", "params": {"x": "x_mid", "y": "W_d/2"}},
+    {"name": "end_point", "kind": "point", "params": {"x": "x_end", "y": "W_d/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"rho": "rho_a", "sound_speed": "c_a"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "acoustics",
+      "type": "pressure_acoustics",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "drive", "type": "prescribed_pressure", "selection": ["x_lo"], "params": {"pressure": "p0"},
+         "enabled": true},
+        {"name": "slit", "type": "narrow_region", "selection": ["all"],
+         "params": {"duct_shape": "slit", "gap": "h_s", "dynamic_viscosity": "mu_a", "thermal_conductivity": "kappa_a",
+                    "heat_capacity": "cp_a", "heat_capacity_ratio": "gamma_a"}, "enabled": true},
+        {"name": "mid", "type": "frequency_probe", "selection": ["mid_point"], "params": {}, "enabled": true},
+        {"name": "end", "type": "frequency_probe", "selection": ["end_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_el"}],
+  "study": {"type": "frequency_response",
+            "settings": {"frequency_start": "f_lo", "frequency_stop": "f_hi", "n_frequencies": 30, "log_spacing": false,
+                         "snapshots": "last"},
+            "stored_fields": ["acoustics.p_abs"], "sweep": null},
+  "derived_values": [
+    {"name": "p_end_1k", "expression": "p_abs", "selection": [], "operation": "at", "source": "acoustics.end",
+     "at": "f_1",
+     "reference": "abs(p0*cos(2*pi*f_1*sqrt((1 + (gamma_a - 1)*tan(sqrt(-1j*2*pi*f_1*rho_a*cp_a/kappa_a)*h_s/2)/(sqrt(-1j*2*pi*f_1*rho_a*cp_a/kappa_a)*h_s/2))/((1 - tan(sqrt(-1j*2*pi*f_1*rho_a/mu_a)*h_s/2)/(sqrt(-1j*2*pi*f_1*rho_a/mu_a)*h_s/2))*c_a**2))*(L_d - x_end))/cos(2*pi*f_1*sqrt((1 + (gamma_a - 1)*tan(sqrt(-1j*2*pi*f_1*rho_a*cp_a/kappa_a)*h_s/2)/(sqrt(-1j*2*pi*f_1*rho_a*cp_a/kappa_a)*h_s/2))/((1 - tan(sqrt(-1j*2*pi*f_1*rho_a/mu_a)*h_s/2)/(sqrt(-1j*2*pi*f_1*rho_a/mu_a)*h_s/2))*c_a**2))*L_d))",
+     "tolerance": 5e-3},
+    {"name": "p_mid_2k", "expression": "p_abs", "selection": [], "operation": "at", "source": "acoustics.mid",
+     "at": "f_2",
+     "reference": "abs(p0*cos(2*pi*f_2*sqrt((1 + (gamma_a - 1)*tan(sqrt(-1j*2*pi*f_2*rho_a*cp_a/kappa_a)*h_s/2)/(sqrt(-1j*2*pi*f_2*rho_a*cp_a/kappa_a)*h_s/2))/((1 - tan(sqrt(-1j*2*pi*f_2*rho_a/mu_a)*h_s/2)/(sqrt(-1j*2*pi*f_2*rho_a/mu_a)*h_s/2))*c_a**2))*(L_d - x_mid))/cos(2*pi*f_2*sqrt((1 + (gamma_a - 1)*tan(sqrt(-1j*2*pi*f_2*rho_a*cp_a/kappa_a)*h_s/2)/(sqrt(-1j*2*pi*f_2*rho_a*cp_a/kappa_a)*h_s/2))/((1 - tan(sqrt(-1j*2*pi*f_2*rho_a/mu_a)*h_s/2)/(sqrt(-1j*2*pi*f_2*rho_a/mu_a)*h_s/2))*c_a**2))*L_d))",
+     "tolerance": 5e-3}
+  ],
+  "analytic_curves": [
+    {"name": "end_abs_closed_form", "target": "acoustics.end", "series": "p_abs",
+     "expression": "abs(p0*cos(2*pi*x*sqrt((1 + (gamma_a - 1)*tan(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2))/((1 - tan(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2))*c_a**2))*(L_d - x_end))/cos(2*pi*x*sqrt((1 + (gamma_a - 1)*tan(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2))/((1 - tan(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2))*c_a**2))*L_d))",
+     "tolerance": 1e-2},
+    {"name": "end_re_closed_form", "target": "acoustics.end", "series": "p_re",
+     "expression": "re(p0*cos(2*pi*x*sqrt((1 + (gamma_a - 1)*tan(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2))/((1 - tan(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2))*c_a**2))*(L_d - x_end))/cos(2*pi*x*sqrt((1 + (gamma_a - 1)*tan(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2))/((1 - tan(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2))*c_a**2))*L_d))",
+     "tolerance": 1e-2},
+    {"name": "end_im_closed_form", "target": "acoustics.end", "series": "p_im",
+     "expression": "im(p0*cos(2*pi*x*sqrt((1 + (gamma_a - 1)*tan(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2))/((1 - tan(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2))*c_a**2))*(L_d - x_end))/cos(2*pi*x*sqrt((1 + (gamma_a - 1)*tan(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2))/((1 - tan(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2))*c_a**2))*L_d))",
+     "tolerance": 1e-2},
+    {"name": "mid_abs_closed_form", "target": "acoustics.mid", "series": "p_abs",
+     "expression": "abs(p0*cos(2*pi*x*sqrt((1 + (gamma_a - 1)*tan(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2))/((1 - tan(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2))*c_a**2))*(L_d - x_mid))/cos(2*pi*x*sqrt((1 + (gamma_a - 1)*tan(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a*cp_a/kappa_a)*h_s/2))/((1 - tan(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2)/(sqrt(-1j*2*pi*x*rho_a/mu_a)*h_s/2))*c_a**2))*L_d))",
+     "tolerance": 1e-2}
+  ]
+}

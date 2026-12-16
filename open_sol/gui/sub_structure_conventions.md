@@ -78,7 +78,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   untitled copy (`_open_example_copy`), never titled. A start without a model file or `--copy` reopens the newest
   recent model (`MainWindow.open_last_model`, as Open recent); New window (`--cascade`) starts from the template.
 - PySide6 is imported before pyqtgraph (`gui/__init__`). `app.main` sets `imageAxisOrder='col-major'` (images are
-  `[i, j]`) and the QSettings organisation / application names every bare `QSettings()` relies on.
+  `[i, j]`) and the QSettings names, ini format and folder (local_data/settings) every bare `QSettings()` relies on.
 - Views: defer rebuilds with `QTimer.singleShot(0)` and a pending flag; block an editor's signals before deleting it;
   mutate fns look nodes up by name; catch `helpers.USER_ERRORS` around user edits (`helpers.run_user_operation`; every
   panel's refused edit reaches `MainWindow._report_refused_edit`). File dialogs via `helpers.start_directory` /
@@ -213,7 +213,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
 - Solve flow window (`solve_flow_view.py`): GUI thread, nothing run: it draws `model.solve_flow` from the document's
   cached estimates; measured values (`bridge.last_build_summary` / `last_study_summary`) only while
   `document.results_current(bridge.results_spec)` (the Results panel's out-of-date rule). A box's estimate and
-  measured lines come from `_box_lines` alone, in the same terms (model sub file "Solve flow"), and are elided to the
+  measured lines come from `app_state.flow_view.box_lines` alone, in the same terms (model sub file "Solve flow"), and are elided to the
   box: the tooltip repeats them in full, so a longer line needs no wider box. A physics with a solve method
   (`SolveFlow.method_of`, model sub file "Solve methods") shows its steps in the study boxes of that physics
   (sizes, work and the lifetime grid), a set-up box its "What is done here" list (`FlowStep.actions`); always above
@@ -222,3 +222,15 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   details HTML never put a table right after a list (Qt draws it over the list's text): text or a heading between. A Compute's results_spec is
   `with_gui_run_features` of the model, which results_current also accepts: a new GUI-only run change of the spec
   joins that comparison, or every result of such a run reads as out of date.
+- App form (`app_form.AppWindow`, `python -m open_sol.gui --app MODEL`, `app._app_form`): its own process and
+  WorkerBridge, no ModelDocument (the model is read once; edits belong in the editor). A run is `bridge.run` of
+  `model.app.app_run_spec`, then on `study_finished` one `bridge.call` of `model.app_outputs.collect_app_outputs`
+  writing PNGs into a fresh folder per run (the GUI thread only loads them as QPixmaps); the GUI thread itself calls
+  only `model.app` (light). The form ignores bridge signals while it is not running a job of its own.
+  With a layout the form is built from `model.app_layout.app_layout` (`_build` rebuilds the central widget after
+  App > Edit layout saves; controls register a value getter in `_inputs`, outputs their labels in `_value_labels` /
+  `_image_labels`, which `run` / `_show_outputs` read whatever the arrangement). Markdown blocks are
+  QTextDocument Markdown through `forms.set_markdown`, shown as a rich-text QLabel (Qt 6 always has Markdown, so
+  there is no plain-text fallback). Edit layout writes the whole spec back with `io.model_io.save_model` into the
+  file the form opened (normalised JSON; a main window holding the same file does not notice) and is refused while
+  a run is going.

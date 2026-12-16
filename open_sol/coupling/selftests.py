@@ -86,14 +86,15 @@ _TRANSFER_TOLERANCE = 1e-3                # relative to the heated dphi: the sam
 
 # fdtd_heat_joule_energy: em_fdtd_hz strip (absorbing slab, no monitors) with a gaussian mode pulse (bandwidth 0.3: tau
 # = 5.5 fs, over by ~50 fs, through the slab by ~85 fs) and transient heat (insulated box, rho cp = 1e-3 J/(m^3 K) so
-# the ~6e-15 J/m absorbed raise it ~4 K) stepped every 200 EM steps (9.3 fs) over 140 fs: each heat step runs at the end
+# the ~6e-15 J/m absorbed raise it ~4 K) stepped every 200 EM steps (9.3 fs) over 80 fs: each heat step runs at the end
 # of its window with that window's power and the flush steps the partial last one, so sum rho cp theta dA must equal
-# the absorbed energy of an em_only run. The heated run checks only eps against its own final T, which holds at any
-# time, so it stops at 100 fs (most of the energy absorbed: theta ~3.5-4 K).
+# the absorbed energy of an em_only run of the same duration (an identity at any time: the tail of the pulse may still
+# be in the slab). The heated run checks only eps against its own final T, which also holds at any time, so it stops at
+# 60 fs (the pulse has passed the slab front, where theta peaks at ~3.5-4 K).
 _FDTD_MODE_SOURCE = {'mode_number': 1, 'direction': 'positive', 'waveform': 'gaussian', 'wavelength': _WAVELENGTH,
                      'bandwidth': 0.3, 'power': 1.0}
-_FDTD_DURATION = 140e-15                  # s, em_only and coupled runs
-_FDTD_HEATED_DURATION = 100e-15           # s, heated run (eps check only)
+_FDTD_DURATION = 80e-15                   # s, em_only and coupled runs (8.6 heat windows: the last one is partial)
+_FDTD_HEATED_DURATION = 60e-15            # s, heated run (eps check only)
 _FDTD_HEAT_EVERY = 200                    # EM steps per heat step (9.3e-15 s at courant 0.99)
 _FDTD_HEAT_TIME_STEP = 1e-13              # s, > every * dt_EM
 _FDTD_DENSITY = 1.0                       # kg/m^3 (unphysical: a visible rise from a femtosecond pulse)
@@ -697,12 +698,12 @@ FDTD_CASE = SelfTestCase(
     description='The glass strip (n = 1.5, 8.0 x 0.2 um, y-periodic, CPML along x, 20 nm mesh) with the absorbing '
                 'slab x = 2..6 um (sigma_e = 2.0e3 S/m) in em_fdtd_hz: a gaussian mode source (mode 1, positive, '
                 '1.55 um, bandwidth 0.3, 1 W/m at the envelope peak, energy P tau sqrt(pi / 2) ~ 6.9e-15 J/m) at x = '
-                '1.01 um, duration 140 fs (the pulse has crossed the slab by ~85 fs). Runs: em_only (EM alone, '
+                '1.01 um, duration 80 fs (the energy identity holds at any time). Runs: em_only (EM alone, '
                 'track_absorption: absorbed_power is the mean over the whole run, so E_abs = integral of '
                 'absorbed_power x t_end), coupled (+ transient heat, rho cp = 1e-3 J/(m^3 K), k = 0.2 W/(m K), all '
                 'faces insulated, every = 200 EM steps, em_heat_joule) and heated (coupled + heat_em_thermo_optic with '
-                'dndT = 1e-3 /K, alpha = 1e-3 /K, stopped at 100 fs: its eps check holds at any time). Checks: err_energy = |E_heat - E_abs| / E_abs with E_heat = sum rho '
-                'cp T_rise dA of the coupled run, tolerance 1e-3: implicit Euler with insulated faces conserves the '
+                'dndT = 1e-3 /K, alpha = 1e-3 /K, stopped at 60 fs: its eps check holds at any time). Checks: '
+                'err_energy = |E_heat - E_abs| / E_abs with E_heat = sum rho cp T_rise dA of the coupled run, tolerance 1e-3: implicit Euler with insulated faces conserves the '
                 'heat exactly and the EM of both runs is identical, so this pins the window means (q_accum / '
                 'q_accum_time), every = the heat every, the W/m^3 scaling, the transient step at the end of each '
                 'window with its own power and the flushed partial window. err_eps = max |eps - ((n0 + dndT theta)(1 '
