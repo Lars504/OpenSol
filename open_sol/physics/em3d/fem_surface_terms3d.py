@@ -20,7 +20,9 @@ power waves, port voltage and current) and the conductor surface impedance with 
 # carry no term. Outer faces: the face's boundary type must be natural ('pmc'; a pec face pins its dofs, cpml absorbs).
 # Loss: P = 1/2 Re int_S E . (H* x n) dS = 1/2 Re(1 / Z_s) int_S |E_t|^2 dS = 1/2 Re(1 / Z_s) e^H T e, evaluated from
 # E_t (the trace the discrete condition imposes), so with lossless volumes the power balance sum |b|^2 + losses = sum
-# |a|^2 holds to round-off; the H_t of curl E would add a discretisation difference.
+# |a|^2 holds to round-off; the H_t of curl E would add a discretisation difference. The same loss per face is the
+# term's element_losses (absorbed power that heats: fem_absorption3d), on the conductor element of a member surface,
+# the window element of an outer face, half to each side of a sheet.
 # Lumped port (sheet of kind lumped_port, a rectangle with one side along the port direction d): a source V_src in
 # series with Z0 across the gap; d points from the - to the + terminal, the port voltage is V = -int E . dl along d
 # averaged over the width, V = -(1 / W) g^T e with g_i = int_S W_i . d dS, and the current I = (V_src - V) / Z0 flows
@@ -41,8 +43,9 @@ from ...fem.assembly import scatter_local
 from ...fem.assembly3d import element_blocks_csr
 from ...fem.mesh3d import plane_slack
 from ...fem.nedelec_faces3d import (FACE_CHUNK, _trace_coefficients, assemble_tangential_mass, face_local_dofs,
-                                    face_set)
+                                    face_set, tangential_mass_blocks)
 from ...fem.quadrature3d import triangle_face_rule
+from .fem_absorption3d import quadratic_forms
 from .fem_driven_terms3d import DrivenBoundaryTerm3D, DrivenMonitor3D
 
 ROUGHNESS_MODELS = ('none', 'hammerstad', 'groiss')
@@ -226,6 +229,25 @@ class SurfaceImpedance3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
     def result(self, omega) -> dict:
         """surface_impedance (complex Z_s [ohm]) at omega."""
         return {'surface_impedance': complex(self.impedance(omega))}
+
+    def element_losses(self, fem, solutions, omega):
+        """(elements, float64 (k, n_c) [W]) of the loss 1/2 Re(1 / Z_s) e_f^H T_f e_f per face (module header) booked on
+        the element behind it: the conductor element of a member surface, the owner of an outer face (the wall lies
+        outside the mesh), half to each side of a sheet (all of it on a sheet face of the outer boundary)."""
+        self._build(fem)
+        faces = self.faces
+        conductance = (1.0 / self.impedance(omega)).real
+        local = np.asarray(solutions)[face_local_dofs(faces, fem.dofs)]          # (k, n, n_c) complex
+        values = (0.5 * conductance) * quadratic_forms(tangential_mass_blocks(faces, fem.dofs), local)
+        owners = np.asarray(faces.elements, dtype=np.int64)
+        if self.sheet is None:
+            return owners, values
+        pairs = fem.mesh.face_elements[faces.faces].astype(np.int64)
+        others = np.where(pairs[:, 0] == owners, pairs[:, 1], pairs[:, 0])
+        two_sided = others >= 0
+        shares = np.where(two_sided[:, None], 0.5, 1.0) * values
+        return (np.concatenate([owners, others[two_sided]]),
+                np.concatenate([shares, shares[two_sided]], axis=0))
 
     # ---- DrivenMonitor3D ----
     def record(self, fem, solve) -> None:

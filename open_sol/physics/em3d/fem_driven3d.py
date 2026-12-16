@@ -9,7 +9,9 @@ calls it)."""
 # -j omega mu0 J_std) and a z dipole of moment I l gives E_theta = -j eta0 k (I l) sin(theta) e^{-jkr} / (4 pi r) in the
 # far field (textbook sign flipped; moduli and powers agree). The mesh-constant part g = int W . J_F dV [A m] is cached
 # per source and dof map, so a frequency only scales it. Power a source delivers: P = 1/2 Re int E . J_F* dV =
-# 1/2 Re(e^T conj(g)) (its radiated + absorbed power; dipole in vacuum eta0 k^2 (I l)^2 / (12 pi)).
+# 1/2 Re(e^T conj(g)) (its radiated + absorbed power; dipole in vacuum eta0 k^2 (I l)^2 / (12 pi)). The same power is
+# Im(e^H (K - k0^2 M + sum B) e) / (2 omega mu0) of the sources column: sources_balance keeps the volume and per-term
+# parts for the em_power_balance record (fem_absorption3d), two sparse products per part.
 # Columns: one 'sources' column (the sum of every volume source, when there are any) then one per excitation of every
 # term in term order; every column is solved on the one factor by one solve_host_block call (SuperLU, MUMPS / PARDISO:
 # one multi-RHS library solve; cuDSS: one upload, the columns on the device). S[i, j] = term_i.wave_amplitudes(omega, e_j, excitation) over the excitation columns. Equilibration of the
@@ -165,7 +167,10 @@ class DrivenSolve3D:
     labels), solutions (n_dofs, n_c) complex128 full-numbering Nedelec coefficients per column, scattering
     (ScatteringResult3D over the excitation columns, None without excitations), source_powers {source label: W}
     delivered in the sources column, outgoing {term label: (n_exc,) complex b} of the sources column (None without
-    sources), term_results {term label: term.result(omega)}, info (unknowns, timings, back end, warnings)."""
+    sources), term_results {term label: term.result(omega)}, info (unknowns, timings, back end, warnings),
+    sources_balance {'volume': W, 'terms': {term label: W}} of the sources column (None without sources): Im(e^H A e) /
+    (2 omega mu0) of the assembled volume operator K - k0^2 M and of each term's matrix / low-rank part (the
+    em_power_balance record: fem_absorption3d.power_balance_record)."""
     omega: float
     labels: tuple
     solutions: np.ndarray
@@ -174,6 +179,7 @@ class DrivenSolve3D:
     outgoing: object
     term_results: dict
     info: dict
+    sources_balance: object = None
 
     @property
     def frequency(self) -> float:
@@ -325,6 +331,27 @@ def _joined_border(borders) -> _Border:
     return _Border(columns, rows, scipy.linalg.block_diag(*[border[2] for border in borders]))
 
 
+def _sources_balance(system, k0_squared, omega, solution, term_operators) -> dict:
+    """DrivenSolve3D.sources_balance of the free-numbering sources column x: Im(x^H A x) / (2 omega mu0) of K - k0^2 M
+    and of every term's restricted matrix (CSR) or border (U_f, U_r, D) (x^H P^H B P x = e^H B e: the full-numbering
+    powers)."""
+    scale = 1.0 / (2.0 * omega * MU0)
+    solution = np.ascontiguousarray(solution, dtype=np.complex128)
+
+    def power(product):
+        return scale * float(np.imag(np.vdot(solution, product)))
+
+    volume = power(system.curl @ solution) - k0_squared * power(system.mass @ solution)
+    terms = {}
+    for label, operator in term_operators:
+        if isinstance(operator, tuple):   # border (U_f, U_r, D): B = U_f D U_r on the free numbering
+            columns, rows, middle = operator
+            terms[label] = power(columns @ (middle @ (rows @ solution)))
+        else:
+            terms[label] = power(operator @ solution)
+    return {'volume': volume, 'terms': terms}
+
+
 def _term_load(term, omega, excitation, n_dofs):
     load = np.asarray(term.load(omega, excitation), dtype=np.complex128)
     if load.shape != (n_dofs,) or not np.all(np.isfinite(load)):
@@ -365,15 +392,18 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
             raise TypeError(f'driven solve: boundary terms must be DrivenBoundaryTerm3D, got {type(term).__name__}')
         term.prepare(fem, omega)
     restricted, symmetric, borders = [], system.symmetric, []
+    term_operators = []   # (label, restricted matrix or border) per term with one: the sources column's term powers
     for term in terms:
         factors = _term_low_rank(term, omega, n_dofs)
         if factors is not None:   # matrix() is not called for a low-rank term
             borders.append(_restricted_border(factors, free, prolongation))
+            term_operators.append((term.label, borders[-1]))
             symmetric = symmetric and bool(term.symmetric)
             continue
         matrix = _term_matrix(term, omega, n_dofs)
         if matrix is not None:
             restricted.append(restrict_matrix(matrix, free, prolongation))
+            term_operators.append((term.label, restricted[-1]))
             symmetric = symmetric and bool(term.symmetric)
     operator = driven_operator(system.curl, system.mass, k0_squared)
     diagonal = np.abs(system.curl.diagonal()) + k0_squared * np.abs(system.mass.diagonal())
@@ -431,7 +461,9 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
         if reduced is not None:
             reduced.add_block(free_solutions)
     solutions = expand_vectors(free_solutions, n_dofs, free, prolongation)
-    del free_solutions, rhs
+    sources_balance = (_sources_balance(system, k0_squared, omega, free_solutions[:, 0], term_operators) if sources
+                       else None)
+    del free_solutions, rhs, term_operators
     # outputs: S over the excitation columns, the sources column's powers and outgoing waves
     scattering = None
     if excitation_labels:
@@ -466,4 +498,5 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
             'reduced': factor is None,
             'reduced_residual': None if reduced is None else float(reduced.last_residual)}
     return DrivenSolve3D(omega=omega, labels=tuple(labels), solutions=solutions, scattering=scattering,
-                         source_powers=source_powers, outgoing=outgoing, term_results=term_results, info=info)
+                         source_powers=source_powers, outgoing=outgoing, term_results=term_results, info=info,
+                         sources_balance=sources_balance)
