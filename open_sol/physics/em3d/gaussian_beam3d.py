@@ -482,7 +482,7 @@ class BeamSource3D:
                             'the launch leaks where the plane crosses another material (keep the plane in one uniform '
                             'medium, e.g. the cladding above a grating)')
         layers_span = (min(self.cell, self.cell - self.sign), max(self.cell, self.cell - self.sign) + 1)
-        for _, window, _ in getattr(self.physics, 'dispersive_regions', ()):
+        for _, window, _ in self.physics.dispersive_regions:
             start, stop = window[d].start or 0, window[d].stop
             if stop is None or (start < layers_span[1] and layers_span[0] < stop):
                 warnings.append(f'{self.label}: a dispersive material region reaches the source plane layers; the '
