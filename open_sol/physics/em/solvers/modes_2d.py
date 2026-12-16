@@ -18,7 +18,7 @@ from ..boundaries import solver_boundary_config
 from ..cross_section_modes import (BEND_MODELS, GROUP_RELATIVE_STEP, LINE_BLOCK_BOTH_PERIODIC_TEXT,
                                    MODE_ARPACK_TOLERANCE_FLOOR, CrossSectionMaterials, bloch_wrap_factors,
                                    centre_fields, line_block_layout,
-                                   mode_group_indices, mode_overlap, mode_point_materials,
+                                   mode_group_indices, mode_overlap, mode_point_materials, mode_step_betas,
                                    nonreciprocal_shift, prepare_cross_section_modes, size_issue_for,
                                    solve_prepared_modes)
 from ..fdfd_line_block import WavelengthBatchPlan
@@ -26,11 +26,15 @@ from ....solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInv
 from ....solvers.host_direct import HOST_DIRECT_FACTORIZATIONS, factor_label
 from ....solvers.line_block import LineBlockSolver, RejectedLineBlockSolve, batch_factorizations
 from ....solvers.sparse_direct import scipy_available
+from ..fibre_coupling import FibreCouplingMonitor
 from ..harmonic import cell_permeability, cell_permittivity, write_float32
 from ..materials import GYRATION_ARRAYS, DrudePole, LorentzPole, register_em_arrays
+from ..mode_dispersion import (RingDispersionMonitor, dispersion_lost_text, dispersion_steps,
+                               modes_with_dispersion)
 from ..nonlinear_overlap import ShgOverlapMonitor
 from ..renderer import ModeRenderer
 from ..resonance_budget import guided_mode_budget
+from ..roughness_loss import RoughnessLossMonitor
 from ..subpixel_smoothing import SubpixelSmoothing
 from ..yee_grid import cpml_grading_cell_size, grid_cell_widths
 from .fdtd_2d_base import add_pec_cells, record_dispersive_region
@@ -44,9 +48,11 @@ MODE_FIELD_NAMES = ('ex', 'ey', 'ez', 'hx', 'hy', 'hz', 'e_intensity', 'h_abs', 
 # the mode fields state() serves (couplings, material expressions read them): on the run backend; the other seven are
 # only rendered and stay host numpy (the renderer uploads its read window)
 DEVICE_MODE_FIELDS = frozenset({'e_intensity', 'sz'})
+# beta2 / dispersion_parameter / beta3: the 'dispersion' setting (mode_dispersion; NaN without it); 'selected' stays last
 MODE_TABLE_COLUMNS = ('mode_number', 'n_eff', 'n_eff_imag', 'loss_db_per_cm', 'n_group', 'te_fraction',
-                      'effective_area', 'pml_fraction', 'delta_beta', 'selected')
-MODE_TABLE_UNITS = ('1', '1', '1', 'dB/cm', '1', '1', 'm^2', '1', '1/m', '')
+                      'effective_area', 'pml_fraction', 'delta_beta', 'beta2', 'dispersion_parameter', 'beta3',
+                      'selected')
+MODE_TABLE_UNITS = ('1', '1', '1', 'dB/cm', '1', '1', 'm^2', '1', '1/m', 's^2/m', 'ps/(nm km)', 's^3/m', '')
 _DB_PER_NEPER = 20.0 / math.log(10.0)   # power loss in dB of a field decaying by e^-1
 # factor_kind prefixes of the eigen solver's own MUMPS / PARDISO factor (its description, e.g. 'MUMPS LDL^T')
 HOST_DIRECT_KINDS = tuple(dict.fromkeys(factor_label(name) for name in HOST_DIRECT_FACTORIZATIONS))
@@ -80,18 +86,24 @@ def _complex_text(value):
 
 class _ModeStudyMixin:
     """Mode-study members of ModePhysics and FEMModePhysics: the solve_modes / solve_harmonic hooks, the post-solve
-    bookkeeping (warnings, counters, selection, monitors, timings), n_eff texts, scalars and the table / dispersion
-    monitors; a subclass gives _solve_once(omega) -> (modes, solve info, warnings) and select_mode(number)."""
+    bookkeeping (warnings, counters, selection, monitors, timings), n_eff texts, scalars and the table / dispersion /
+    ring-dispersion monitors; a subclass gives _solve_once(omega) -> (modes, solve info, warnings, mode dispersions:
+    a mode_dispersion.ModeDispersion per mode or None) and select_mode(number)."""
 
-    def _init_mode_study(self, wavelength, n_modes, mode_index, n_eff_guess, group_index):
-        """Mode-study settings and the empty solve record."""
+    def _init_mode_study(self, wavelength, n_modes, mode_index, n_eff_guess, group_index, dispersion_step=None):
+        """Mode-study settings and the empty solve record; dispersion_step = relative omega step h of the dispersion
+        stencil (None = off; mode_dispersion.dispersion_steps validates it)."""
         self.omega = 2.0 * math.pi * C0 / _positive(wavelength, 'wavelength [m]')
         self._setting_omega = self.omega   # omega of the wavelength setting (reset_records)
         self.n_modes = _positive_int(n_modes, 'n_modes')
         self.mode_index = _positive_int(mode_index, 'mode_index')
         self.n_eff_guess = None if n_eff_guess is None else _positive(n_eff_guess, 'n_eff_guess')
         self.group_index = bool(group_index)
+        self.dispersion_step = None if dispersion_step is None else float(dispersion_step)
+        if self.dispersion_step is not None:
+            dispersion_steps(self.dispersion_step)   # ValueError outside the allowed range
         self.modes = []               # modes of the last solve, descending Re beta^2
+        self.mode_dispersions = []    # mode_dispersion.ModeDispersion per mode (None without the dispersion setting)
         self.delta_betas = []         # beta_forward - beta_backward [rad/m] per mode (gyration_x / _y; 0 without)
         self.selected_mode = None     # 1-based number shown (None: no mode)
         self.solved_omega = None
@@ -149,10 +161,11 @@ class _ModeStudyMixin:
         monitors."""
         start = time.perf_counter()
         omega = self.omega
-        modes, info, warnings = self._solve_once(omega)
+        modes, info, warnings, dispersions = self._solve_once(omega)
         label = wavelength_label(2.0 * math.pi * C0 / omega)
         self.runtime_warnings.extend(f'{label}: {warning}' for warning in warnings)
         self.modes = modes
+        self.mode_dispersions = list(dispersions)
         self.delta_betas = self._nonreciprocal_shifts(modes)
         self.solved_omega = omega
         self.last_solve_info = info
@@ -178,6 +191,23 @@ class _ModeStudyMixin:
     def add_mode_dispersion(self, mode_number=1):
         """Scalar data of mode `mode_number` per solved wavelength, followed by overlap (mode_dispersion_result)."""
         return self._add_monitor(ModeDispersionMonitor(mode_number))
+
+    def add_ring_dispersion(self, mode_number=1, ring_radius=None, mu_max=50):
+        """Ring integrated dispersion of mode `mode_number` (mode_dispersion.ring_dispersion_result); ValueError
+        without the dispersion setting."""
+        if self.dispersion_step is None:
+            raise ValueError("ring_dispersion needs the em_modes setting 'dispersion'")
+        return self._add_monitor(RingDispersionMonitor(mode_number, ring_radius, mu_max))
+
+    def _stencil_text(self) -> str:
+        """' with the dispersion' / ' with the group index' / '' of the solve summary."""
+        if self.dispersion_step is not None:
+            return ' with the dispersion'
+        return ' with the group index' if self.group_index else ''
+
+    def _stencil_dispersions(self, modes, omega, step_betas):
+        """(modes with the stencil n_group, ModeDispersion per mode) of the tracked stencil betas."""
+        return modes_with_dispersion(modes, omega, self.dispersion_step, step_betas)
 
     def _add_monitor(self, monitor):
         """Append a monitor; it records the last solve at once when there is one."""
@@ -205,7 +235,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
 
     def __init__(self, domain, boundary_config=None, wavelength=1.55e-6, n_modes=4, mode_index=1, n_eff_guess=None,
                  bend_radius=0.0, bend_reference_x=None, group_index=False, eigen_solver=None, bend_model='exact',
-                 shifted_solver=None):
+                 shifted_solver=None, dispersion_step=None):
         self.domain = domain
         # the build's 'eigen' solver (ctx.solvers), else a private one whose counters work_counters reports
         self._owns_eigen_solver = eigen_solver is None
@@ -225,7 +255,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         self.polarization = MODE_POLARIZATION
         bc = solver_boundary_config(domain, boundary_config, 'ModePhysics')
         self.boundary_config = bc   # Bloch k: phased operator wrap entries (cross_section_modes header)
-        self._init_mode_study(wavelength, n_modes, mode_index, n_eff_guess, group_index)
+        self._init_mode_study(wavelength, n_modes, mode_index, n_eff_guess, group_index, dispersion_step)
         bend_radius = float(bend_radius)
         x_edges = domain.cell_edges()[0]
         reference_x = bend_reference(bend_reference_x, domain.size_x)
@@ -492,7 +522,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
             factor = f'{info["factor_kind"]} factor of the shifted solver ({self._line_block.precision}{batch})'
         return (f'{len(self.modes)} of {self.n_modes} modes at '
                 f'{wavelength_label(2.0 * math.pi * C0 / self.solved_omega)}: {info["n_unknowns"]:,} unknowns, '
-                f'solve {self.last_solve_seconds:.3g} s{" with the group index" if self.group_index else ""} '
+                f'solve {self.last_solve_seconds:.3g} s{self._stencil_text()} '
                 f'({factor}; eigs {info["eigen_seconds"]:.3g} s, '
                 f'{info["operator_applications"]} operator applications, {info["eigenvalues_converged"]} of '
                 f'{info["eigenvalues_requested"]} eigenvalues, {info["pml_modes_dropped"]} PML modes dropped)')
@@ -509,27 +539,37 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         return counters
 
     def _solve_once(self, omega):
-        """(modes, solve info, new warnings) of one solve at omega (group indices when enabled; a line-block batch whose
-        operators are all solved is released). The main solve starts from the last solve's modes (E5: frequency scans,
-        re-solves; a random share guards missed modes) at MODE_ARPACK_TOLERANCE_FLOOR (E3); the group-index solves
-        start from this solve's modes at machine precision (PML floor on CPML), targeted at them unless a line-block
-        batch holds their operators (mode_group_indices; its cost rule reads this solve's applications)."""
+        """(modes, solve info, new warnings, mode dispersions) of one solve at omega (group indices or the dispersion
+        stencil when enabled; a line-block batch whose operators are all solved is released). The main solve starts
+        from the last solve's modes (E5: frequency scans, re-solves; a random share guards missed modes) at
+        MODE_ARPACK_TOLERANCE_FLOOR (E3); the tracked solves (group index: omega (1 +- GROUP_RELATIVE_STEP);
+        dispersion: omega (1 + s h), mode_dispersion.DISPERSION_STEP_MULTIPLES) start from this solve's modes at machine
+        precision (PML floor on CPML), targeted at them unless a line-block batch holds their operators
+        (mode_step_betas; its cost rule reads this solve's applications)."""
         solve = self._solve_at(omega, self.n_modes, start_vector=self.modes or None,
                                tolerance_floor=MODE_ARPACK_TOLERANCE_FLOOR, warm_guard=True)
         modes = list(solve.modes)
+        dispersions = [None] * len(modes)
         warnings = [warning for warning in solve.info['warnings'] if warning not in self.finalize_warnings]
-        if self.group_index and modes:
+        tracking = dict(n_eff_guess=self.n_eff_guess, bend=self._bend, eigen_solver=self.eigen_solver,
+                        solve_at=self._solve_at,
+                        prepare_at=lambda shifted_omega: self._prepared(shifted_omega, self.n_eff_guess, self._bend,
+                                                                        check_size=not self._on_device),
+                        targeted=self._line_block is None, main_applications=solve.info['operator_applications'])
+        if self.dispersion_step is not None and modes:
+            step_betas, step_info = mode_step_betas(
+                self._cell_widths, self.boundary_config, self._pml_dx, self._cross_section_materials, omega, modes,
+                dispersion_steps(self.dispersion_step), lost_text=dispersion_lost_text(), **tracking)
+            modes, dispersions = self._stencil_dispersions(modes, omega, step_betas)
+            warnings.extend(step_info['warnings'])
+        elif self.group_index and modes:
             modes, group_info = mode_group_indices(
                 self._cell_widths, self.boundary_config, self._pml_dx, self._cross_section_materials, omega, modes,
-                n_eff_guess=self.n_eff_guess, bend=self._bend, relative_step=GROUP_RELATIVE_STEP,
-                eigen_solver=self.eigen_solver, solve_at=self._solve_at,
-                prepare_at=lambda shifted_omega: self._prepared(shifted_omega, self.n_eff_guess, self._bend,
-                                                                check_size=not self._on_device),
-                targeted=self._line_block is None, main_applications=solve.info['operator_applications'])
+                relative_step=GROUP_RELATIVE_STEP, **tracking)
             warnings.extend(group_info['warnings'])
         if self._line_block is not None and not self._batch_problems:
             self._release_batch()   # every operator of the batch solved
-        return modes, solve.info, warnings
+        return modes, solve.info, warnings, dispersions
 
     def _solve_at(self, omega, n_modes, start_vector=None, n_required=None, tolerance_floor=0.0, warm_guard=False):
         """CrossSectionSolve at omega of the current materials: the eigen solver's factor (host SuperLU, cuDSS, MUMPS /
@@ -551,8 +591,11 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
             return solve_prepared_modes(problem, n_modes, **options)
 
     def _problem_omegas(self, omega):
-        """Omegas of the shift-invert operators one solve at omega needs: omega, then omega (1 +- step) with the group
-        index (mode_group_indices order; line-block batches only, whose group-index steps are full searches)."""
+        """Omegas of the shift-invert operators one solve at omega needs: omega, then the dispersion stencil omega (1 +
+        s h) or, with the group index, omega (1 +- step) (mode_step_betas order; line-block batches only, whose tracked
+        steps are full searches)."""
+        if self.dispersion_step is not None:
+            return [omega] + [omega * (1.0 + step) for step in dispersion_steps(self.dispersion_step)]
         if not self.group_index:
             return [omega]
         return [omega, omega * (1.0 + GROUP_RELATIVE_STEP), omega * (1.0 - GROUP_RELATIVE_STEP)]
@@ -671,6 +714,20 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         return self._add_monitor(ShgOverlapMonitor(d_tensor, mask, pump_mode, harmonic_mode, n_harmonic_modes,
                                                    harmonic_n_eff_guess, ring_crystal))
 
+    def add_roughness_loss(self, cell_mask, sigma, correlation_length, autocorrelation='exponential',
+                           walls='vertical', cladding_index=None):
+        """Interface roughness loss of every mode per solve on the walls of a device or host bool (nx, ny) cell mask
+        (roughness_loss.RoughnessLossMonitor); its record raises for mirror faces, a Bloch phase or a bend."""
+        mask = np.asarray(to_host(cell_mask), dtype=bool)
+        return self._add_monitor(RoughnessLossMonitor(mask, sigma, correlation_length, autocorrelation, walls,
+                                                      cladding_index))
+
+    def add_fibre_coupling(self, fibre, polarization='x', fibre_x=None, fibre_y=None, scan_range=0.0,
+                           scan_points=21):
+        """Butt coupling of every mode per solve with a fibre_coupling.FibreMode (FibreCouplingMonitor); its record
+        raises for mirror or periodic faces."""
+        return self._add_monitor(FibreCouplingMonitor(fibre, polarization, fibre_x, fibre_y, scan_range, scan_points))
+
     def add_bend_overlap(self, n_straight_modes=4, straight_n_eff_guess=None):
         """Straight-to-bend junction per solve (BendOverlapMonitor); ValueError for a straight guide."""
         if self.bend is None:
@@ -703,6 +760,13 @@ def _mode_scalars(mode):
             float(mode.pml_fraction)]
 
 
+def _dispersion_scalars(dispersion):
+    """[beta2 s^2/m, D ps/(nm km), beta3 s^3/m] of a mode_dispersion.ModeDispersion; NaN without one."""
+    if dispersion is None:
+        return [math.nan] * 3
+    return [float(dispersion.beta2), float(dispersion.dispersion_parameter), float(dispersion.beta3)]
+
+
 class ModeTableMonitor:
     """Rows of every mode of the last solve (MODE_TABLE_COLUMNS) and the selected number."""
 
@@ -713,8 +777,9 @@ class ModeTableMonitor:
     def record(self, physics):
         self.omega = physics.solved_omega
         selected = physics.selected_mode
-        self.rows = [[number, *_mode_scalars(mode), shift, number == selected]
-                     for number, (mode, shift) in enumerate(zip(physics.modes, physics.delta_betas), start=1)]
+        self.rows = [[number, *_mode_scalars(mode), shift, *_dispersion_scalars(dispersion), number == selected]
+                     for number, (mode, shift, dispersion) in enumerate(
+                         zip(physics.modes, physics.delta_betas, physics.mode_dispersions), start=1)]
 
 
 class ModeDispersionMonitor:
@@ -746,10 +811,11 @@ class ModeDispersionMonitor:
             return
         self._followed = modes[index]
         self._records[float(physics.solved_omega)] = (_mode_scalars(modes[index]) + [physics.delta_betas[index]]
+                                                      + _dispersion_scalars(physics.mode_dispersions[index])
                                                       + [overlap])
 
     def recorded(self):
-        """(omega float64 in ascending wavelength order, float64 (n, 9) rows); ValueError before the first solve."""
+        """(omega float64 in ascending wavelength order, float64 (n, 12) rows); ValueError before the first solve."""
         if not self._records:
             raise ValueError('not solved yet: the mode dispersion has no solve (run a mode_analysis or '
                              'frequency_domain study)')
@@ -814,7 +880,7 @@ def mode_table_result(monitor) -> dict:
 
 def mode_dispersion_result(monitor) -> dict:
     """'xy' of a ModeDispersionMonitor vs ascending wavelength [m]: series n_eff (Re), n_eff_imag, loss_db_per_cm,
-    n_group, te_fraction, effective_area, pml_fraction, delta_beta, overlap; extras frequency, wavelength, mode_number."""
+    n_group, te_fraction, effective_area, pml_fraction, delta_beta, beta2, dispersion_parameter, beta3, overlap; extras frequency, wavelength, mode_number."""
     omegas, values = monitor.recorded()
     names = MODE_TABLE_COLUMNS[1:-1] + ('overlap',)
     units = MODE_TABLE_UNITS[1:-1] + ('1',)
