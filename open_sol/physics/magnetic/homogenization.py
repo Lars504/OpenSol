@@ -59,7 +59,7 @@ def strand_polarizability(omega, sigma, radius) -> complex:
 def litz_proximity_permeability(omega, sigma, radius, fill) -> complex:
     """Relative complex permeability mu' - j mu'' of a bundle of round strands (radius [m], conductivity [S/m], fill
     factor = conductor share of the bundle area) at omega [rad/s]: Maxwell Garnett (module header)."""
-    _check_fill(fill)
+    check_litz_fill(fill)
     beta = strand_polarizability(omega, sigma, radius)
     return complex((1.0 + fill * beta) / (1.0 - fill * beta))
 
@@ -80,7 +80,7 @@ def litz_strand_resistivity(omega, sigma, radius, fill) -> complex:
     """Complex resistivity [Ohm m] of a litz winding's conductor (1 / sigma at omega -> 0): pi a^2 times the strand skin
     impedance per unit length with the local-field correction j omega mu0 (ln(1 / fill) / (4 pi) - 1 / (8 pi))
     (module header). The winding impedance is the stranded formula with it in place of 1 / sigma."""
-    _check_fill(fill)
+    check_litz_fill(fill)
     local = 1.0j * omega * MU0 * (math.log(1.0 / fill) / (4.0 * math.pi) - 1.0 / (8.0 * math.pi))
     return complex(math.pi * radius ** 2 * (strand_internal_impedance(omega, sigma, radius) + local))
 
@@ -90,11 +90,43 @@ def litz_fill(turns, strands, strand_diameter, area) -> float:
     return turns * strands * math.pi * (0.5 * strand_diameter) ** 2 / area
 
 
-def _check_fill(fill):
+def check_litz_fill(fill):
     if not 0.0 < fill <= HEXAGONAL_PACKING_FILL:
         raise ValueError(f'litz winding: the strands fill {fill:.4g} of the winding cross-section, outside (0, '
                          f'{HEXAGONAL_PACKING_FILL:.4f}] (hexagonal close packing): check turns, strands, strand '
                          'diameter and the drawn winding area')
+
+
+def litz_winding(name, conductor, winding, turns, strands, strand_diameter, fill_factor, area) -> tuple:
+    """(fill factor, strand radius [m]) of an AC coil's winding model: 'uniform' keeps fill_factor (radius 0); 'litz'
+    (stranded coils only, fill_factor left at 1) computes the fill from turns x strands round strands of
+    strand_diameter [m] in the cross-section area [m^2] (ValueError on any inconsistency)."""
+    if winding not in WINDINGS:
+        raise ValueError(f"coil '{name}': winding must be one of {WINDINGS}, got {winding!r}")
+    if winding == 'uniform':
+        return float(fill_factor), 0.0
+    if conductor != 'stranded':
+        raise ValueError(f"coil '{name}': winding 'litz' needs conductor 'stranded' (a solid conductor resolves its "
+                         'own skin and proximity effects)')
+    if float(fill_factor) != 1.0:
+        raise ValueError(f"coil '{name}': a litz winding computes its fill factor from turns, strands and the strand "
+                         f'diameter: leave fill_factor at 1 (got {fill_factor})')
+    if int(strands) < 1 or not float(strand_diameter) > 0.0:
+        raise ValueError(f"coil '{name}': a litz winding needs strands >= 1 and a strand_diameter > 0, got {strands}, "
+                         f'{strand_diameter}')
+    fill = litz_fill(int(turns), int(strands), float(strand_diameter), area)
+    try:
+        check_litz_fill(fill)
+    except ValueError as error:
+        raise ValueError(f"coil '{name}': {error}") from None
+    return fill, 0.5 * float(strand_diameter)
+
+
+def litz_resistance_factor(omega, sigma_cells, radius, fill, label) -> complex:
+    """sigma x litz_strand_resistivity: the complex factor on a litz winding's DC stranded resistance (its skin effect
+    and the strands' local self field; the proximity loss is in the permeability)."""
+    sigma = litz_conductivity(sigma_cells, label)
+    return sigma * litz_strand_resistivity(omega, sigma, radius, fill)
 
 
 def lamination_ratio(z):
