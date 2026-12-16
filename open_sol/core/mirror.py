@@ -40,7 +40,9 @@ FACE_FEATURE_SIGNS = {**{type_name: ({'symmetry': 1, 'magnetic_insulation': -1},
                                       'magnetic_insulation': -1}, -1)
                          for type_name in ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d')},
                       'magnetostatics_3d': ({'symmetry': -1, 'magnetic_insulation': 1}, 1),
-                      'membrane': ({'symmetry': 1, 'antisymmetry': -1, 'clamped': -1, 'simply_supported': -1}, 1)}
+                      'membrane': ({'symmetry': 1, 'antisymmetry': -1, 'clamped': -1, 'simply_supported': -1}, 1),
+                      # magnetostrictive_vibration: symmetry (u_n = 0, n x H = 0: A even), every unset face natural
+                      'magnetostrictive_vibration': ({'symmetry': 1, 'magnetic_insulation': -1}, 1)}
 # Face features that make their selected outer faces model mirror planes ({type: {feature type: sign}}); parity
 # sectors swap them like the EM bc settings (sector_specs; a feature selecting several sector faces is split per face;
 # a type without a feature of the other sign, e.g. heat, refuses: ValueError). Each 'symmetry' feature is the type's
@@ -57,7 +59,8 @@ MIRROR_FEATURES = {'membrane': {'symmetry': 1, 'antisymmetry': -1},
                        'laminar_flow')},
                    'pressure_acoustics': {'symmetry': 1, 'antisymmetry': -1},   # sound hard / sound soft
                    'thermoviscous_acoustics': {'symmetry': 1},   # slip, adiabatic
-                   'magnetostatics_3d': {'symmetry': -1}}
+                   'magnetostatics_3d': {'symmetry': -1},
+                   'magnetostrictive_vibration': {'symmetry': 1}}
 # Types whose bc_<face> has a 'symmetric' choice but no 'antisymmetric' one (elastic_waves: the slip wall, an even
 # mirror; the staggered layout has no odd face): own_mirror_faces reads the face, sector_specs refuses it
 EVEN_ONLY_BC_TYPES = frozenset({'elastic_waves'})

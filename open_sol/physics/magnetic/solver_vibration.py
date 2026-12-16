@@ -15,7 +15,7 @@ Host numpy / scipy, factors through the 'linear' sparse_direct role."""
 # in air, no eddy-current or inertia nonlinearity: those terms are linear in this model).
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -38,7 +38,7 @@ MIXING_QUANTITIES = ('u_x', 'u_y', 'B_x', 'B_y')
 LINE_SEARCH_HALVINGS = 10       # Newton step halvings before the bias solve gives up
 _FACE_NORMALS = {'x_lo': (-1.0, 0.0), 'x_hi': (1.0, 0.0), 'y_lo': (0.0, -1.0), 'y_hi': (0.0, 1.0)}
 # magnetostriction material values: any non-zero entry makes an element group magnetostrictive (law of Phase 2)
-MAGNETOSTRICTION_ARRAYS = ('magnetostriction', 'magnetostriction_100', 'magnetostriction_111')
+MAGNETOSTRICTION_ARRAYS = ('magnetostriction', 'lambda_100', 'lambda_111')
 MATERIAL_SCHEMA = {'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, 'mechanical_loss_factor': 0.0,
                    'mu_dc_xx': 1.0, 'mu_dc_yy': 1.0, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0}
 OPTIONAL_ARRAYS = ('saturation_polarization',) + MAGNETOSTRICTION_ARRAYS
@@ -99,7 +99,6 @@ class VibrationCoil:
     linkage: np.ndarray = None
     mirror_factor: float = 1.0
     record: HarmonicProbeRecord = None
-    admittance: list = field(default_factory=list)
     bias_flux_linkage: float = math.nan
 
 
@@ -379,6 +378,9 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
         self._check_tone(tone)
         if face not in _FACE_NORMALS:
             raise ValueError(f'{self._label()}: magnetic_field acts on outer faces only, got {face!r}')
+        if face in self.mirror_faces:
+            raise ValueError(f'{self._label()}: magnetic_field on the mirror plane {face} (a symmetry face holds n x H '
+                             '= 0; an applied field there has no mirror image)')
         nx, ny = _FACE_NORMALS[face]
         sign = -1.0 if self.axisymmetric else 1.0
         shape = self.system.edge_load(edges, 1.0)
@@ -454,7 +456,7 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
     def _set_laws(self) -> None:
         """One law per distinct material tuple of the window elements: LinearMagnetoelasticLaw where every
         magnetostriction value is 0, else vibration_system.magnetostrictive_law (isotropic: magnetostriction;
-        cubic along the model axes: magnetostriction_100 / _111, planar only)."""
+        cubic along the model axes: lambda_100 / lambda_111, planar only)."""
         names = ('youngs_modulus', 'poisson_ratio', 'mu_dc_xx', 'mu_dc_yy', 'saturation_polarization',
                  *MAGNETOSTRICTION_ARRAYS)
         columns = np.stack([self._element_values(name) for name in names], axis=1)
@@ -475,7 +477,7 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
                 raise ValueError(f'{self._label()}: a magnetostrictive material needs youngs_modulus > 0')
             cubic = lambda_100 != 0.0 or lambda_111 != 0.0
             if cubic and lambda_s != 0.0:
-                raise ValueError(f'{self._label()}: set either magnetostriction (isotropic) or magnetostriction_100 / '
+                raise ValueError(f'{self._label()}: set either magnetostriction (isotropic) or lambda_100 / '
                                  '_111 (cubic), not both, in one material')
             if cubic and self.axisymmetric:
                 raise ValueError(f'{self._label()}: a cubic magnetostrictive crystal has no axisymmetric form (its '
@@ -608,10 +610,13 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
 
     # --- harmonic solves -------------------------------------------------------
     def _operator_at(self, omega, part):
-        """(K_ff, K_fh) of K(omega) restricted to the free rows (part 0) / free x held columns (part 1)."""
+        """(K_ff, K_fh) of K(omega) restricted to the free rows (part 0) / free x held columns (part 1); omega = 0: the
+        real static tangent (a loss factor is a property of vibration, not of a DC state)."""
         matrices = self._operator[2 + part]
         coefficients = (1.0 + 1j * omega * self.rayleigh_beta, 1j, 1.0, 1.0,
                         -omega * omega + 1j * omega * self.rayleigh_alpha, 1j * omega)
+        if omega == 0.0:
+            coefficients = (1.0, 0.0, 1.0, 1.0, 0.0, 0.0)
         return _combine(matrices, coefficients)
 
     def _solve_harmonic(self, omega, load, held_values, blocked=False):
@@ -673,7 +678,6 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
         for coil in self.coils:
             if coil.current == 0.0:
                 values = {name: complex(math.nan, math.nan) for name in coil.record.components}
-                admittance = complex(math.nan, math.nan)
             else:
                 current = coil.current
                 impedance = self._coil_voltage(coil, x, omega) / current
@@ -681,10 +685,7 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
                                      else complex(math.nan, math.nan))
                 values = {'impedance': impedance, 'impedance_blocked': blocked_impedance,
                           'motional_impedance': impedance - blocked_impedance}
-                admittance = 1.0 / impedance if impedance != 0.0 else complex(math.nan, math.nan)
             coil.record.record(frequency, values)
-            coil.admittance = [(frequency, admittance)] + [entry for entry in coil.admittance
-                                                           if abs(entry[0] - frequency) > 1e-12 * frequency]
         for probe in self.probes:
             probe.record.record(frequency, self._probe_value(x, omega, probe.node, probe.quantity))
         self.selected_resonance = None
@@ -701,7 +702,6 @@ class MagnetostrictiveVibrationPhysics(PhysicsSolver):
     def reset_frequency_response(self):
         for coil in self.coils:
             coil.record.clear()
-            coil.admittance = []
         for probe in self.probes:
             probe.record.clear()
 
