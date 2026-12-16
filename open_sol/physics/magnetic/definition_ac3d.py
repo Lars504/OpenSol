@@ -879,7 +879,9 @@ def _selftest_cases():
     from .selftests_ac_nonlinear import AC_NONLINEAR_3D_CASES
     from .selftests_core_loss import CORE_LOSS_AC_3D_CASES
     from .selftests_mirror3d import MIRROR_AC_3D_CASES
-    return AC_FEM_3D_SELFTEST_CASES + CORE_LOSS_AC_3D_CASES + MIRROR_AC_3D_CASES + AC_NONLINEAR_3D_CASES
+    from .selftests_thin_layers import THIN_LAYER_AC_3D_CASES
+    return (AC_FEM_3D_SELFTEST_CASES + CORE_LOSS_AC_3D_CASES + MIRROR_AC_3D_CASES + AC_NONLINEAR_3D_CASES
+            + THIN_LAYER_AC_3D_CASES)
 
 
 def register(registry):
