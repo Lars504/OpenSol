@@ -28,6 +28,7 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
                              feature_path, resolve_values)
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_PROPERTY_ARRAYS, MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY)
+from .infinite_elements import INFINITE_ELEMENTS_2D
 from .renderer import MAGNETIC_FIELD_INFOS
 from .saturation import (ANDERSON_DEPTH, NONLINEAR_METHODS, TENSOR_NONLINEAR_METHODS, TRIANGLE_NONLINEAR_METHODS,
                          bh_curve)
@@ -201,7 +202,8 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     "physics' mirror plane: normal component 0); A = B_x (y - c_y) - B_y (x - c_x) with the reference point c on "
     'every odd plane (else the window corner), so a half or quarter model in a uniform field is the full model cut; '
     'two odd planes on one axis with a field along them are an error (a uniform field cannot vanish on both). A 1D '
-    'slice (symmetry on both y faces) takes B_y only.')
+    'slice (symmetry on both y faces) takes B_y only. With an infinite_elements layer (triangles) the field is '
+    'applied at infinity instead (no held edge; see that feature).')
 _FIXED_POTENTIAL_DESCRIPTION = (
     'Holds the vector potential on the selected cells for the whole run (they leave the solve; B and H read 0 there). '
     'One held value excludes all flux (a perfect diamagnet or superconductor); regions held at A_1 and A_2 carry the '
@@ -1068,6 +1070,7 @@ _FEATURES = (
                 summary='Records the magnetic vector potential at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_BOTH_GRIDS),
+    INFINITE_ELEMENTS_2D,
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_FIELD_INFOS.values())
@@ -1112,8 +1115,9 @@ def _selftest_cases():
     from .selftests import SELFTEST_CASES
     from .selftests_backend import BACKEND_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
+    from .selftests_infinite import INFINITE_2D_CASES
     from .selftests_mirror_fields import MIRROR_FIELD_CASES
-    return SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES
+    return SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES + INFINITE_2D_CASES
 
 
 def register(registry):

@@ -14,7 +14,7 @@ from ..core.constants import FACES_3D, TETRAHEDRON_MESH
 from ..core.fv_diffusion import BCSide
 from ..core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ..core.monitors import FieldProbe
-from .assembly3d import (assemble_face_load_3d, assemble_face_mass_3d, assemble_lagrange_load_3d,
+from .assembly3d import (SplitCoefficient, assemble_face_load_3d, assemble_face_mass_3d, assemble_lagrange_load_3d,
                          assemble_lagrange_mass_3d, assemble_lagrange_stiffness_3d, assemble_point_load_3d,
                          element_integrals_3d)
 from .diffusion import (EdgeCondition as FaceCondition,   # FaceCondition: the same kinds on faces
@@ -49,6 +49,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         self.surface_conditions = []   # [faces, FaceCondition, sequence] of object interfaces
         self.fixed_dofs = []           # [dof ids, values (per dof), sequence] of add_fixed_dofs (anchors, potentials)
         self.point_sources = []        # (element, reference (3,), power)
+        self.stretch = None            # fem.infinite_elements.InfiniteElementMap of an infinite-element layer, or None
         self.active = None             # bool per element of the last assembly
         self._active_dofs = None       # bool per full dof of the last assembly
         self._window_faces = {}
@@ -157,9 +158,16 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             raise ValueError(f'{self.label()}: no window element conducts, loses or stores (all coefficients 0)')
         self.active = active
         kept = self._terms
+        coefficient, degree = tensor, None
+        if self.stretch is not None:   # infinite-element layer: det F F^-1 C F^-T at its rule points
+            if self.loss_coefficient.any() or capacity_over_dt is not None:
+                raise NotImplementedError(f'{self.label()}: infinite elements carry the stiffness only (no loss or '
+                                          'capacity term)')
+            coefficient = SplitCoefficient(tensor, self.stretch.stiffness_coefficient(tensor), self.stretch.layer)
+            degree = self.stretch.quadrature_degree(2 * self.order)
         # terms whose inputs repeat (k in a radiation / sigma(T) loop) are kept, not re-assembled
-        terms = [kept.term('stiffness', (active, tensor),
-                           lambda: assemble_lagrange_stiffness_3d(full, tensor, elements=active))]
+        terms = [kept.term('stiffness', (active, tensor, self.stretch),
+                           lambda: assemble_lagrange_stiffness_3d(full, coefficient, elements=active, degree=degree))]
         if self.loss_coefficient.any():
             loss = self.loss_coefficient
             terms.append(kept.term('loss', (active, loss),

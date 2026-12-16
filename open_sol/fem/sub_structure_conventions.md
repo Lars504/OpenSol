@@ -475,6 +475,15 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   geometry, anything cached on the system against the mesh must be dropped in set_geometry too. Indicators
   (fem/indicators.py) and point probes stay on the reference geometry (probes follow the moving material point).
 
+## Infinite elements (`infinite_elements.py`)
+- Rational depth map s' = s P / (P - s) (P = pole_distance, 0 = layer thickness: the outer surface at infinity), slope
+  1 at the inner surface. The Jacobian is singular ON the outer surface: never evaluate it at nodes there (rule
+  points only; `rational_depth` raises at s >= P), and layer elements get `quadrature_degree` (+2, capped).
+- Radial kinds need the inner surface to be a circle / sphere about the centre (checked to 1e-6 relative on the inner
+  nodes): a faceted mesh is fine as long as its vertices lie on the surface (curved / gmsh outlines).
+- Consumers: `magnetostatics.curl_quadrature` (2D curl blocks: Piola B' = F B / det F), `diffusion3d` stiffness via
+  `SplitCoefficient` (det F F^-1 C F^-T). Stiffness only: loss / capacity on a stretched layer raise.
+
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh
   parts skip without gmsh. Shared helpers: selftests_mesh_sizes3d (.geo field trees, refusal text, ring specs; grep its

@@ -158,6 +158,13 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._nonlinear_stale = True
         self._bias = None            # small_signal: (bias solver, its revision, elements, (k, 3) pairs) once bound
 
+    def _infinite_changed(self) -> None:
+        """The system's blocks (and their measures) were rebuilt for an infinite-element layer: rebuild the host."""
+        self._measure = self.system.element_measure
+        self._area = self.system.element_area
+        self._kept_curl = None
+        self._host_dirty = True
+
     def finalize(self) -> None:
         """Assemble the host system early: a non-positive permeability, a floating region or an oversized system fails
         before the first solve; so does a coil with drive 'circuit' that no external circuit names."""
@@ -672,6 +679,21 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             if coil.conductor == 'stranded':
                 stranded |= coil.elements
         sigma_eddy = np.where(held | stranded, 0.0, sigma)
+        infinite = system.infinite
+        if infinite is not None:   # the layer is lossless air: no conductor, mu_dc = 1, no magnetic loss
+            beyond = (infinite.layer | infinite.outside) & system.window_elements
+            if (sigma[beyond] != 0.0).any():
+                raise ValueError(f'{self._label()}: sigma_dc is non-zero in the infinite-element layer or beyond it: '
+                                 'the layer represents empty space; keep conductors inside it')
+            layer = infinite.layer & system.window_elements
+            air = 1.0 / MU0
+            if not (np.allclose(nu_xx[layer], air, rtol=1e-9, atol=0.0)
+                    and np.allclose(nu_yy[layer], air, rtol=1e-9, atol=0.0)):
+                raise ValueError(f'{self._label()}: the infinite-element layer must be vacuum / air (mu_dc = 1, no '
+                                 'mu_dc_loss): put magnetic materials inside it')
+            if self._core_losses.regions and beyond[self._core_losses.items].any():
+                raise ValueError(f'{self._label()}: a core_loss region reaches the infinite-element layer or beyond '
+                                 'it: keep lossy cores inside the layer')
         n_rows = sum(1 for coil in self.coils
                      if coil.conductor == 'solid' and coil.drive in ('current', CIRCUIT_DRIVE))
         on_cudss = self.host_solver.back_end in CUDSS_BACK_ENDS   # cuDSS: its own estimate after planning guards it
@@ -742,7 +764,10 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         density = np.where(system.window_elements,
                            _host(self.fields.J_coupled) + _host(self.fields.J_applied_re)
                            + 1j * _host(self.fields.J_applied_im), 0.0)
+        system.check_layer_sources(density)
         loads = block_load(system.blocks, self._point_values(density), system.dofs.n_dofs)
+        if system.infinite is not None and system.external_field is not None:
+            loads = loads + system.background_terms()[1]   # the applied field (phase 0) in the reduced exterior
         matrix, rhs = bordered_system(host.matrix_free, loads[host.free] - host.lift, host.conductors, self.omega)
         self._bordered = matrix
         if self.circuit is None:
@@ -769,6 +794,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         count = self.domain.mesh.n_elements
         window = system.window_elements
         active = np.where(window & ~host.held, 1.0, 0.0)   # held elements: B of the interpolated psi / r only
+        # element means of an infinite-element layer are 0 (mapped fields belong to no drawn point); totals keep it
+        shown = active if system.infinite is None else np.where(system.infinite.layer, 0.0, active)
         drive = np.zeros(count, dtype=np.complex128)
         for coil in self.coils:
             if coil.name in self._conductor_drives:
@@ -800,7 +827,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._element_potential_integrals = element_integrals(blocks, point_potential, count)
         safe = np.where(self._measure > 0.0, self._measure, 1.0)
         mean_flux = element_integrals(blocks, flux, count) / safe[:, None]
-        mean_flux *= active[:, None]
+        mean_flux *= shown[:, None]
         J_conduction = host.sigma_eddy * element_integrals(blocks, field_E, count) / safe
         centroid = np.where(window, self.values[system.full.element_dofs] @ lagrange_basis(self.order, CENTROID)[0][0],
                             0.0)
@@ -813,9 +840,9 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                   'J_conduction_re': J_conduction.real, 'J_conduction_im': J_conduction.imag,
                   'J_total_re': J_total.real, 'J_total_im': J_total.imag, 'J_total_abs': np.abs(J_total),
                   'q_eddy': element_integrals(blocks, q_eddy, count) / safe,
-                  'q_magnetic': element_integrals(blocks, q_magnetic, count) / safe,
-                  'w_mag': element_integrals(blocks, w_mag, count) / safe,
-                  'q_core': self._core_density(blocks, flux, active, count) / safe}
+                  'q_magnetic': shown * element_integrals(blocks, q_magnetic, count) / safe,
+                  'w_mag': shown * element_integrals(blocks, w_mag, count) / safe,
+                  'q_core': shown * self._core_density(blocks, flux, active, count) / safe}
         xp = self.xp
         for name, array in values.items():
             xp.copyto(getattr(self.fields, name), xp.asarray(array, dtype=DTYPE))

@@ -36,6 +36,7 @@ from .fields import MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC
 from .lorentz3d import FORCE_SUFFIXES
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_3D_PROPERTY_ARRAYS, MAGNETIC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
+from .infinite_elements import INFINITE_ELEMENTS_3D
 from .renderer import MAGNETIC_3D_FIELD_INFOS
 from .saturation import TENSOR_NONLINEAR_METHODS
 from .selftests_3d import NEEDLE_3D_DESCRIPTION, NEEDLE_3D_LABEL, needle_3d_spec
@@ -131,7 +132,8 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     "along its normal), along an insulation plane (another physics' mirror plane with this physics' default "
     'insulation: normal component 0); r is then measured from a reference point on every symmetry plane (else the '
     'window corner), so a 1/8 model in a uniform field is the full model cut. Two symmetry planes on one axis with a '
-    'field normal to them are an error (phi_m cannot vanish on both).')
+    'field normal to them are an error (phi_m cannot vanish on both). With an infinite_elements layer (tetrahedra) the '
+    'field is applied at infinity instead (see that feature).')
 _IDEAL_IRON_DESCRIPTION = (
     'Ideal iron (mu -> infinity): phi_m held on the selected cells for the whole run, H = 0 inside, B normal to its '
     'surface; the cells leave the solve (B, H read 0). Two regions at different potentials drive flux between them '
@@ -606,6 +608,7 @@ _FEATURES = (
                         'solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
+    INFINITE_ELEMENTS_3D,
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_3D_FIELD_INFOS.values())
@@ -646,7 +649,8 @@ def _selftest_cases():
     """The 3D (tensor and tetrahedra) magnetostatics SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_3d import SELFTEST_CASES_3D
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
-    return (*SELFTEST_CASES_3D, *FEM_3D_SELFTEST_CASES)
+    from .selftests_infinite import INFINITE_3D_CASES
+    return (*SELFTEST_CASES_3D, *FEM_3D_SELFTEST_CASES, *INFINITE_3D_CASES)
 
 
 def register(registry):

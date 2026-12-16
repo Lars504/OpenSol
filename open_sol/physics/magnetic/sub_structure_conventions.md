@@ -644,6 +644,31 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Coil impedance V / I has no winding resistance; motional = impedance - impedance_blocked (u held at 0, a second
   factorisation per frequency: setting blocked_impedance).
 
+## Infinite elements (`infinite_elements.py` feature, `fem/infinite_elements.py` map)
+- Covered: magnetostatics and magnetic_fields_ac on triangles (planar / axisymmetric, the shared
+  `fem.magnetostatics.curl_quadrature` blocks) and magnetostatics_3d on tetrahedra (scalar potential,
+  `FEMDiffusionSystem3D.stretch`). NOT magnetic_fields_transient (own one-point curl assembly), nor the Nedelec types
+  magnetic_fields_ac_3d / magnetic_fields_transient_3d: `nedelec_blocks_3d` takes diagonal coefficients only, so a
+  radial layer needs a full-tensor curl coefficient nu F^T F / det F first (cartesian layers are diagonal); tensor
+  meshes have no layer either. The feature is not in those types' feature lists: keep it so until they apply the map.
+- The layer is source-free air (mu_dc = 1, no remanence / curve / coil / current / sigma / core_loss / held
+  region): every solver refuses anything else at build, never silently. Elements beyond a radial layer's outer
+  surface (window corners) are held at 0 (`InfiniteElementMap.outside`).
+- External field: unknown = total potential in the inner region (connected component of non-layer elements nearest
+  the centre), reduced (total - applied, relative to the layer centre) in the layer. Loads = the inner-region
+  background term + K_layer g (g = lift on inner dofs only). Never apply the uniform field on the layer itself: the
+  integral over the stretched exterior diverges. Insulation / Dirichlet faces the layer does not reach hold the lift,
+  so the centre must lie on every mirror plane beside an external field (validated); natural faces must be crossed
+  (2D symmetry) / passed (3D insulation) by the field as the mirror rules say.
+- Element-mean fields (B, H, w_mag, q_*) read 0 in the layer; its nodal display and any probe / 'at' value placed in it
+  are the stretched-coordinate field: self-tests read points >= 3 elements inside the inner surface. Totals (energy,
+  losses) include the layer; with an external field its energy is that of the reduced field.
+- A system rebuilds its curl blocks on `set_infinite_elements` (one layer per physics): anything caching
+  `element_measure` / `blocks` (AC `_measure`, `_kept_curl`, Newton `_tangent_pattern`) must refresh in
+  `_infinite_changed`.
+- Self-tests `selftests_infinite.py`: cylinder / sphere in B0 against closed forms (1e-2 B0, 3D 3e-2) and the bifilar
+  energy (5e-3), each with a truncated-window run that must be >= 2x worse.
+
 ## Self-tests
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
   the run's cells (`_planar_line_solution`, `_axisymmetric_line_solution` with the doubled axis conductance), float64

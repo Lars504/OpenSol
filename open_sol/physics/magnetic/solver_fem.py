@@ -123,6 +123,23 @@ class TriangleMagneticBase(MirrorTotals, PhysicsSolver):
                              f'triangle mesh, got {bc.kind} {bc.value!r}')
         self.system.set_face(face, 'dirichlet' if bc.kind == 'dirichlet' else 'natural')
 
+    def set_infinite_elements(self, mask, kind: str, center, pole_distance: float = 0.0):
+        """Infinite-element layer on the masked window elements (fem.infinite_elements.infinite_element_map: kind
+        'cartesian' / 'cylindrical' / 'spherical', centre (x, y) [m], pole_distance [m], 0 = the outer surface at
+        infinity): the system's curl blocks there integrate over the mapped exterior; returns the map."""
+        from ...fem.infinite_elements import infinite_element_map
+        mesh = self.domain.mesh
+        mapping = infinite_element_map(mesh.points, mesh.triangles, self.system.window_elements,
+                                       self._element_mask(mask, 'infinite elements'), kind, center,
+                                       pole_distance=float(pole_distance), axisymmetric=self._axisymmetric,
+                                       label=f'{self._label()} infinite elements')
+        self.system.set_infinite_elements(mapping)
+        self._infinite_changed()
+        return mapping
+
+    def _infinite_changed(self) -> None:
+        """Hook after set_infinite_elements (the system's blocks were rebuilt)."""
+
     def add_probe_node(self, node: int) -> FieldProbe:
         """Record _probe_component (A; AC: |A|) at a mesh node (a point object's node) whenever probes record."""
         node = int(node)
@@ -176,6 +193,8 @@ class TriangleMagneticBase(MirrorTotals, PhysicsSolver):
                 jump[two_sided] -= self._edge_tangential_field(sides, 1, two_sided)
             weights = sides.weights * (sides.points[..., 0] if self._axisymmetric else 1.0)
             add_edge_terms(eta_squared, sides, np.sum(np.abs(jump) ** 2 * weights, axis=1), compliance)
+        if system.infinite is not None:   # unmapped jumps there say nothing about the exterior field: never refine it
+            eta_squared[system.infinite.layer | system.infinite.outside] = 0.0
         return eta_squared
 
 
