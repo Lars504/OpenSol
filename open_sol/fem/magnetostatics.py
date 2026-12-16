@@ -10,6 +10,7 @@ import numpy as np
 
 from .assembly import _element_groups, _tensor_blocks, _to_csr, _weights, append_blocks, scatter_local
 from .elements import element_geometry, lagrange_basis, physical_gradients
+from .quadrature import TRIANGLE_DEGREES, triangle_rule
 
 PLANAR_DEGREES = {1: 2, 2: 4}   # rule degree per Lagrange order (P2: |B| varies within the element); +1 axisymmetric
 
@@ -44,19 +45,35 @@ def curl_operator(values, gradients, points, axisymmetric, axis_radius=0.0) -> n
     return operator
 
 
-def curl_quadrature(dofs, axisymmetric) -> tuple:
+def curl_quadrature(dofs, axisymmetric, infinite=None) -> tuple:
     """CurlBlocks of every element of a Lagrange dof map: Dunavant degree 2 (P1) / 4 (P2), +1 axisymmetric, curved
-    elements at least CURVED_DEGREE (fem.assembly element groups)."""
+    elements at least CURVED_DEGREE (fem.assembly element groups). infinite: a fem.infinite_elements.InfiniteElementMap
+    whose layer elements get blocks of their own at its quadrature_degree, holding the mapped curl B' (operator), the
+    mapped weights (dV' per radian) and the mapped points: every form summed over the blocks then integrates over the
+    unbounded exterior there."""
     degree = PLANAR_DEGREES[dofs.order] + int(axisymmetric)
+    layer = None if infinite is None else np.asarray(infinite.layer, dtype=bool)[dofs.elements]
     blocks = []
     for positions, rule in _element_groups(dofs, degree):
-        elements = dofs.elements[positions]
-        geometry = element_geometry(dofs.mesh, elements, rule.points, dofs.geometry_order)
-        values, reference_gradients = lagrange_basis(dofs.order, rule.points)
-        gradients = physical_gradients(reference_gradients, geometry.inverse)
-        operator = curl_operator(values, gradients, geometry.points, axisymmetric)
-        blocks.append(CurlBlock(elements, dofs.element_dofs[positions], _weights(geometry, rule, axisymmetric),
-                                geometry.points, values, operator))
+        parts = [(positions, rule, False)]
+        if layer is not None:
+            mapped_rule = triangle_rule(min(max(rule.degree, infinite.quadrature_degree(degree)), TRIANGLE_DEGREES[-1]))
+            parts = [(positions[~layer[positions]], rule, False), (positions[layer[positions]], mapped_rule, True)]
+        for chunk, chunk_rule, mapped in parts:
+            if not chunk.size:
+                continue
+            elements = dofs.elements[chunk]
+            geometry = element_geometry(dofs.mesh, elements, chunk_rule.points, dofs.geometry_order)
+            values, reference_gradients = lagrange_basis(dofs.order, chunk_rule.points)
+            gradients = physical_gradients(reference_gradients, geometry.inverse)
+            weights = _weights(geometry, chunk_rule, axisymmetric)
+            points = geometry.points
+            if mapped:
+                operator, factor, points = infinite.curl_transform_2d(values, gradients, geometry.points, axisymmetric)
+                weights = weights * factor
+            else:
+                operator = curl_operator(values, gradients, geometry.points, axisymmetric)
+            blocks.append(CurlBlock(elements, dofs.element_dofs[chunk], weights, points, values, operator))
     return tuple(blocks)
 
 

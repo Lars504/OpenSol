@@ -14,10 +14,12 @@ from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.monitors import FieldProbe
 from ...core.solver_base import quasi_static_step
-from ...fem.assembly3d import assemble_lagrange_gradient_load_3d, rule_values_3d
+from ...fem.assembly3d import assemble_lagrange_gradient_load_3d, assemble_lagrange_stiffness_3d, rule_values_3d
 from ...fem.diffusion3d import FEMDiffusionPhysicsBase3D, coefficient_tensor_3d
 from ...fem.dofs3d import nedelec_dofs_3d
+from ...fem.elements3d import tetrahedron_geometry
 from ...fem.mesh3d import sliver_warnings
+from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d, evaluate_nedelec_3d
 from .coils3d import coil_edge_drive_per_ampere
@@ -86,6 +88,9 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._held = np.zeros(mesh.n_elements, dtype=bool)
         self._external = None           # (dof ids, values) of the applied field on the window faces
         self._external_handle = None
+        self._applied = None            # float64 (3,) applied B [T] of set_external_field, None without one
+        self._infinite = None           # fem.infinite_elements.InfiniteElementMap of an infinite-element layer
+        self._background = None         # (active elements, load) of the applied field with infinite elements
         self._anchor_handle = None
         self._anchor_dof = None
         self._bh_curves = []            # (element mask, saturation.BHCurve), later wins
@@ -220,14 +225,113 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
     def set_external_field(self, B_x: float, B_y: float, B_z: float) -> None:
         """Uniform applied flux density [T]: u = -B . r (r from the window corner) on every dof of the six window
         faces, re-imposed at each assembly so it wins dofs shared with face features and held elements."""
-        system = self.system
-        faces = np.unique(np.concatenate([system.face_faces(face) for face in FACES_3D]))
-        ids = system.full.face_dofs(faces)
-        offsets = system.full.dof_points()[ids] - np.asarray(self.domain.mesh.window[:3], dtype=np.float64)
-        self._external = (ids, -(offsets @ np.array([B_x, B_y, B_z], dtype=np.float64)))
+        self._applied = np.array([B_x, B_y, B_z], dtype=np.float64)
+        self._background = None
+        self._external = self._external_constraint()
         if self._external_handle is None:
-            self._external_handle = system.add_fixed_dofs(*self._external)
+            self._external_handle = self.system.add_fixed_dofs(*self._external)
         self._source_dirty = True
+
+    def _external_constraint(self) -> tuple:
+        """(dof ids, values) the applied field holds: without infinite elements u = -B . r (r from the window corner)
+        on every window face; with them the faces the layer reaches at the far field (reduced u = 0) and the
+        symmetry (u = 0) faces at the background g (_background_lift); an insulation face the layer does not reach
+        must be parallel to the field (ValueError)."""
+        system = self.system
+        if self._infinite is None:
+            faces = np.unique(np.concatenate([system.face_faces(face) for face in FACES_3D]))
+            ids = system.full.face_dofs(faces)
+            offsets = system.full.dof_points()[ids] - np.asarray(self.domain.mesh.window[:3], dtype=np.float64)
+            return ids, -(offsets @ self._applied)
+        reached = set(self._infinite.layer_faces)
+        held_faces = []
+        for face in FACES_3D:
+            if face in reached or self.bcs[face].kind == 'dirichlet':
+                held_faces.append(face)
+            elif self._applied[_AXES.index(face[0])] != 0.0:
+                raise ValueError(f"{self.type_label} '{self.name}': the external field crosses the insulation face "
+                                 f'{face} (field along it there), which the infinite-element layer does not reach: '
+                                 'make the field parallel to that face, or let the layer cover it')
+        if not held_faces:
+            return np.zeros(0, dtype=np.int64), np.zeros(0)
+        ids = system.full.face_dofs(np.unique(np.concatenate([system.face_faces(face) for face in held_faces])))
+        return ids, self._background_lift()[ids]
+
+    def set_infinite_elements(self, mask, kind: str, center, axis: str = 'z', pole_distance: float = 0.0):
+        """Infinite-element layer on the masked window elements (fem.infinite_elements.infinite_element_map: kind
+        'cartesian' / 'cylindrical' (about `axis`) / 'spherical', centre (x, y, z) [m], pole_distance [m], 0 = the
+        outer surface at infinity): its stiffness integrates over the mapped exterior, the elements beyond its outer
+        surface are held at u = 0 (the far field), its energy counts in the totals and its element fields read 0.
+        Air only (mu_dc = 1, no remanence, coil or saturation there: ValueError at assembly). Returns the map."""
+        from ...fem.infinite_elements import infinite_element_map
+        if self._infinite is not None:
+            raise ValueError(f"{self.type_label} '{self.name}': one infinite-element layer per physics (select every "
+                             'part of it in one feature)')
+        mesh = self.domain.mesh
+        window = self.system.window_elements
+        mapping = infinite_element_map(mesh.points, mesh.tets, window, self.element_mask(mask) & window, kind, center,
+                                       axis=axis, pole_distance=float(pole_distance),
+                                       label=f"{self.type_label} '{self.name}' infinite elements")
+        self._infinite = mapping
+        self.system.stretch = mapping
+        if mapping.outside.any():
+            self.system.add_held(mapping.outside, 0.0)
+            self._held |= mapping.outside
+        self._background = None
+        self.system.operator_dirty = True
+        self._source_dirty = True
+        return mapping
+
+    def _background_lift(self) -> np.ndarray:
+        """Full-mesh g: u0 = -B . (x - c) (c = the layer centre) on the dofs of the inner region, 0 elsewhere; the
+        unknown is the total u inside, the reduced u - g in the layer."""
+        full = self.system.full
+        lift = np.zeros(full.n_dofs)
+        ids = np.unique(full.element_dofs_of(self._infinite.inner))
+        lift[ids] = -((full.dof_points()[ids] - np.asarray(self._infinite.center)) @ self._applied)
+        return lift
+
+    def _background_load(self):
+        """(n_dofs,) load of the applied field with infinite elements: -int_inner B . grad v dV + K_layer g (the
+        reduced energy over all space; only dofs next to the inner surface and on mirror faces feel it, never the outer
+        surface, where the uniform-field integral would not converge); cached per active set."""
+        system, mapping = self.system, self._infinite
+        cached = self._background
+        if cached is not None and np.array_equal(cached[0], system.active):
+            return cached[1]
+        full = system.full
+        count = self.domain.mesh.n_elements
+        inner = np.flatnonzero(mapping.inner & system.active)
+        load = -assemble_lagrange_gradient_load_3d(full, np.broadcast_to(self._applied, (count, 3)), elements=inner,
+                                                   degree=RULE_DEGREE)
+        layer = np.flatnonzero(mapping.layer & system.active)
+        if layer.size:
+            stiffness = assemble_lagrange_stiffness_3d(
+                full, mapping.stiffness_coefficient(np.broadcast_to(np.eye(3), (count, 3, 3))), elements=layer,
+                degree=mapping.quadrature_degree(2 * system.order))
+            load += stiffness @ self._background_lift()
+        self._background = (system.active.copy(), load)
+        return load
+
+    def _check_infinite_layer(self) -> None:
+        """The layer is air: mu_dc = 1 on every axis, no remanence, no ideal iron, saturation or coil field there."""
+        layer = self._infinite.layer
+        label = f"{self.type_label} '{self.name}'"
+        if not np.allclose(self._permeability[layer], 1.0, rtol=1e-9, atol=0.0):
+            raise ValueError(f'{label}: the infinite-element layer must be vacuum / air (mu_dc = 1): it represents '
+                             'the unbounded exterior; put magnetic materials inside it')
+        remanence = self._remanence()
+        if remanence is not None and remanence[layer].any():
+            raise ValueError(f'{label}: a remanence reaches the infinite-element layer: keep magnets inside it')
+        if (self._held & layer).any():
+            raise ValueError(f'{label}: an ideal-iron region reaches the infinite-element layer: keep it inside')
+        if self._nonlinear_mask is not None and self._nonlinear is not None and (self._nonlinear_mask & layer).any():
+            raise ValueError(f'{label}: a saturating material reaches the infinite-element layer: keep it inside')
+        edges = self.domain.mesh.element_edges[layer]
+        for coil in self.coils:
+            if np.any(coil.per_ampere[edges] != 0.0):
+                raise ValueError(f"{label}: coil '{coil.name}' has its field T in the infinite-element layer (the "
+                                 'layer cuts through its winding or hole): keep coils inside the layer')
 
     def add_coil(self, name: str, mask, axis: str, turns: int, current: float) -> CoilRegionFEM3D:
         """Stranded coil around axis 'x' / 'y' / 'z' on the masked winding elements (closed around a hole in every
@@ -338,6 +442,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         if full:
             self._update_constraints()
             self._read_permeability()
+            if self._infinite is not None:
+                self._check_infinite_layer()
             self._coil_field_cache = {}
         coefficients = self._permeability.copy()
         if self._log_permeability_state is not None:
@@ -350,6 +456,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         at u = 0 when nothing else anchors (no symmetry face, held element or applied field)."""
         system = self.system
         if self._external is not None:
+            self._external = self._external_constraint()   # face settings may follow the external field feature
             system.set_fixed_dofs(self._external_handle, *self._external)
         needed = (self._external is None and not self._held.any()
                   and all(self.bcs[face].kind == 'neumann' for face in FACES_3D))
@@ -484,13 +591,17 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
 
     def _drive_load(self):
         """int grad v . (mu0 mu T + B_r) dV over the active elements (None without a coil or remanence)."""
+        background = None
+        if self._infinite is not None and self._applied is not None:
+            background = self._background_load()
         remanence = self._remanence()
         if not self.coils and remanence is None:
-            return None
+            return background
         system = self.system
         elements = np.flatnonzero(system.active)
         if not self.coils:   # B_r constant per element
-            return assemble_lagrange_gradient_load_3d(system.full, remanence, elements=elements, degree=RULE_DEGREE)
+            load = assemble_lagrange_gradient_load_3d(system.full, remanence, elements=elements, degree=RULE_DEGREE)
+            return load if background is None else load + background
         coil_dofs = self._coil_dofs()
         load = np.zeros(system.full.n_dofs)
         for start in range(0, elements.size, POST_CHUNK):
@@ -500,7 +611,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             if remanence is not None:
                 vector = vector + remanence[chunk][:, None, :]
             load += assemble_lagrange_gradient_load_3d(system.full, vector, elements=chunk, degree=RULE_DEGREE)
-        return load
+        return load if background is None else load + background
 
     def _chunk_flux(self, chunk, coil_dofs, remanence) -> tuple:
         """(B (m, q, 3) = mu (mu0 T - grad u) + B_r, rule weights (m, q), mu (m, 3), B_r (m, 3)) of the last solve on
@@ -530,10 +641,14 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         return flux_rms
 
     def _field_chunks(self):
-        """Yield (chunk, B, weights, mu, B_r) per POST_CHUNK block of the free elements (active, not held)."""
+        """Yield (chunk, B, weights, mu, B_r) per POST_CHUNK block of the free elements (active, not held, not in an
+        infinite-element layer: _layer_energy)."""
         remanence = self._remanence()
         coil_dofs = self._coil_dofs() if self.coils else None
-        elements = np.flatnonzero(self.system.active & ~self._held)
+        free = self.system.active & ~self._held
+        if self._infinite is not None:
+            free &= ~self._infinite.layer
+        elements = np.flatnonzero(free)
         for start in range(0, elements.size, POST_CHUNK):
             chunk = elements[start:start + POST_CHUNK]
             yield (chunk, *self._chunk_flux(chunk, coil_dofs, remanence))
@@ -566,6 +681,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             values['B_rms'][chunk] = np.sqrt(np.einsum('mqc,mqc,mq->m', flux, flux, weights) / volume)
             energy += float(np.einsum('mqc,mqc,mc,mq->', flux, flux, 0.5 / (MU0 * mu), weights))
             self._coil_linkages(chunk, flux, weights, coil_linkages)
+        if self._infinite is not None:
+            energy += self._layer_energy()
         current_density = {name: self._values[name] for name in MAGNETIC_3D_CURRENT_NAMES if name in self._values}
         self._values = {**values, **current_density}
         self._energy = energy
@@ -576,6 +693,24 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)
         if MAGNETIC_3D_PERMEABILITY_NAME in self._state:
             self._state[MAGNETIC_3D_PERMEABILITY_NAME][...] = xp.asarray(self._assembled.mean(axis=1), dtype=DTYPE)
+
+    def _layer_energy(self) -> float:
+        """int |B'|^2 / (2 mu0) dV' of the infinite-element layer at its rule (B' = -F^-T grad (u - g) of the reduced
+        potential, g the background lift with an applied field): the exterior's energy (with an applied field the
+        energy of the field it scatters)."""
+        mapping, system = self._infinite, self.system
+        elements = np.flatnonzero(system.active & mapping.layer)
+        degree = mapping.quadrature_degree(RULE_DEGREE)
+        reference = tetrahedron_rule(degree).points
+        values = system.values if self._applied is None else system.values - self._background_lift()
+        energy = 0.0
+        for start in range(0, elements.size, POST_CHUNK):
+            chunk = elements[start:start + POST_CHUNK]
+            _, gradient, weights = rule_values_3d(system.full, values, chunk, degree)
+            points = tetrahedron_geometry(self.domain.mesh, chunk).points(reference)
+            physical, volume = mapping.gradient_transform(points, gradient)
+            energy += float(np.einsum('mqc,mqc,mq,mq->', physical, physical, weights, volume)) / (2.0 * MU0)
+        return energy
 
     def _write_current_density(self):
         """J = curl T [A/m^2] per window element (constant on Nedelec-1), host float64 and float32 state."""
