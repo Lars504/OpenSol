@@ -14,6 +14,7 @@ from ...core.backend import to_host
 from ...core.constants import DTYPE, FACES
 from ...core.fv_diffusion import edge_extension_views
 from ...core.monitors import FieldProbe
+from ...core.solver_base import ResultNotSolved
 from ...fem.dofs import bloch_prolongation
 from ...fem.reduced_outputs import field_policy, wants_fields
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
@@ -487,7 +488,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
             force_x, force_y = super().reaction(region)
         else:
             if self._piezo_reaction is None:
-                raise RuntimeError(f'{self.system.label()}: reactions need a solve first')
+                raise ResultNotSolved(f'{self.system.label()}: reactions need a static solve first')
             totals = np.where(to_host(region.dof_mask), self._piezo_reaction, 0.0).sum(axis=(0, 1))
             force_x, force_y = float(totals[0]), float(totals[1])
         depth = 1.0 if self.thickness is None else self.thickness

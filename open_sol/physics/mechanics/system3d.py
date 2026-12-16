@@ -8,6 +8,7 @@ import numpy as np
 from ...core.backend import to_host
 
 from ...core.constants import FACES_3D
+from ...core.solver_base import ResultNotSolved
 from ...solvers.block_eigen import BlockEigenSolver
 from ...solvers.pcg import CG_ITERATIONS_PER_AXIS_CELL, PCGSolver
 from .kernels3d import PRECONDITIONER_DTYPE, BrickKernels, FusedBrickIteration
@@ -467,7 +468,7 @@ class ElasticSystem3D(ElasticSystemBase):
     def reaction(self, dof_mask) -> tuple:
         """(F_x, F_y, F_z) [N] the supports exert on the solid at the masked dofs: sum of K u - f of the last solve."""
         if self.n_solves == 0:
-            raise RuntimeError(f'{self.label()}: reactions need a solve first')
+            raise ResultNotSolved(f'{self.label()}: reactions need a static solve first')
         xp = self.xp
         product = self._solution   # free between solves: K u kept there for the next reaction of the same solve
         key = (self.n_solves, self._assemblies)

@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 
+from ..core.solver_base import ResultNotSolved
 from .analytic import (DEGREE_FIT_OPERATIONS, derived_curve_plots, relative_error, split_key, sweep_derived_xy,
                        sweep_overlay_xy, sweep_quantities, sweep_table_xy)
 from .expressions import ExpressionError, error_message, evaluate_scalar
@@ -205,11 +206,15 @@ def feature_fetcher(session):
 
 def fetch_feature_results(session, keys):
     """{(physics, feature): 1D result dict (dft_fields: metadata only) or error text} of the given features (worker
-    thread); one failing feature does not hide the others (its 'Type: message' text is listed by the panel)."""
+    thread); one failing feature does not hide the others (its 'Type: message' text is listed by the panel); a result
+    the study does not solve for (ResultNotSolved) is a table holding the reason."""
     results = {}
     for physics, feature in keys:
         try:
             results[(physics, feature)] = session.feature_result(physics, feature)
+        except ResultNotSolved as exc:
+            results[(physics, feature)] = {'kind': 'table', 'columns': ['feature', 'note'], 'units': ['', ''],
+                                           'rows': [[feature, str(exc)]]}
         except Exception as exc:   # noqa: BLE001 - any failure of one feature is its listed error text
             results[(physics, feature)] = f'{type(exc).__name__}: {exc}'
     return results

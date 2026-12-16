@@ -7,6 +7,7 @@ import math
 import numpy as np
 from ...core.backend import array_module_of, cp, to_host
 from ...core.kernels import twin
+from ...core.solver_base import ResultNotSolved
 
 from .solver_common import ElasticSystemBase
 
@@ -697,7 +698,7 @@ class ElasticSystem(ElasticSystemBase):
         """(F_x, F_y) [N/m; axisymmetric N, whole ring] the supports exert on the solid at the masked dofs: sum of K u - f
         of the last solve."""
         if self.load_full is None or self.n_solves == 0:
-            raise RuntimeError(f'{self.label()}: reactions need a solve first')
+            raise ResultNotSolved(f'{self.label()}: reactions need a static solve first')
         xp = self.xp
         mask = xp.asarray(dof_mask).reshape(-1)
         if bool(xp.any(mask & (self.free > 0))):   # only the held rows of K are kept (_held_row_block)

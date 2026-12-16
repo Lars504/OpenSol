@@ -7,6 +7,7 @@ order m >= 1 form (three components, K7). numpy at module level, scipy inside fu
 import numpy as np
 
 from ...core.backend import array_module, sparse_module, to_host
+from ...core.solver_base import ResultNotSolved
 from ...fem.dofs import bloch_prolongation, lagrange_dofs
 from ...fem.mesh import side_members
 from ...fem.elasticity import (AZIMUTHAL_COMPONENTS, COMPONENTS, assemble_azimuthal_geometric_stiffness,
@@ -231,7 +232,7 @@ class DirectElasticSystem:
         """(F_x, F_y[, F_z]): sum of K u - f (a nonlinear solve: of its residual f_int - f_ext, the nominal force) over
         the held dofs of dof_mask in the last static solve (the force the support exerts on the solid)."""
         if self.load is None:
-            raise RuntimeError(f'{self.label()}: reactions need a static solve first')
+            raise ResultNotSolved(f'{self.label()}: reactions need a static solve first')
         residual = (self._static_matrix() @ self.unknown.reshape(-1) - self.load if self.residual is None
                     else self.residual).reshape(-1, self.components)
         totals = np.where(self._reaction_mask(dof_mask), residual, 0.0).sum(axis=0)
