@@ -360,6 +360,21 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   there, for both. 3D-only: full-mesh numbering throughout, outer faces on `window_faces`, a Neumann value on a
   two-sided interface face is a sheet source feeding both sides, `add_fixed_dofs` / `set_fixed_dofs` (a set takes a
   new sequence and wins shared dofs), exact point deltas (dropped in inactive elements).
+- `add_periodic_pairs` (3D; 2D through the owner's system): the fixed values propagate through the periodic classes
+  (`_fixed_values`), the assembly reduces the free block (P^T K P) and anchors reduced rows with `any_rows`;
+  `_check_anchors` skips the region test while a reduction exists (ties may anchor a region): the owner anchors
+  explicitly unless the classes fix the constant (antiperiodic).
+
+## Periodic constraints (`periodic_constraints.py`)
+- Master-slave elimination with one +-1 per row of P: `reduce` = P^T K P by a bincount scatter whose slot map is kept
+  per input pattern (one reduced pattern per assembly pattern: cuDSS plan reuse; explicit zeros kept). Entries (i, j)
+  and (j, i) sum in different orders: symmetric to round-off, not bitwise.
+- Order: `propagate` the fixed values through the classes BEFORE `reduction(free)` (a free dof whose root is fixed, or
+  a free dof of a zero class, raises); fixed members of one class must agree to FIXED_AGREEMENT.
+- Matching never guesses: an image farther than MATCH_TOLERANCE x the longest window side, two images on one point, or
+  a destination point that is no image raises. Nedelec-1 pairs also need the two faces triangulated as images (Kuhn
+  boxes: a quarter turn about z with equal x / y cells or a translation pair; a half turn of a face onto itself does
+  not, its diagonals flip). Degree-2 Nedelec face dofs are not mapped (callers refuse).
 
 ## Vector elasticity on tetrahedra (`elasticity3d.py`)
 - Numbering, Voigt rows, patterns, PML stretch: module header. Point evaluations (`element_strains_3d`,

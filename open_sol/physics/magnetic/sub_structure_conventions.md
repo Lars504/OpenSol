@@ -211,6 +211,36 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (A_phi of an axial magnet shell has a 1 / r part, not in P2: needs a convergence tolerance), held regions in any
   triangle self-test.
 
+## Periodic / sector conditions (`periodic.py`; magnetostatics, magnetic_fields_ac, magnetic_fields_transient on triangles, magnetostatics_3d and magnetic_fields_ac_3d on tetrahedra)
+- Feature 'periodic_condition': selection = the destination face, param source_face. Applied at create
+  (`apply_periodic_conditions`) after set_mirror_faces and before coils / conductors (`MirrorTotals._register_periodic`
+  refuses the other order). The solver ties the dofs (fem.periodic_constraints) and eliminates them, x = P y: no
+  extra unknowns, the symmetric direct path stays. Every path that touches free-dof vectors works on the REDUCED size
+  (`host.matrix_free.shape[0]`, `_n_unknowns`): loads / border and circuit columns restricted (P^T), solutions
+  prolonged (P), Newton start values = `masters`, residual norms on reduced rows. A new solve path that indexes
+  `free` directly breaks with a condition present.
+- Totals: `window_mirror_factor` = mirror images x `sector_factor` (cells, or 360 / angle sectors). A coil off the
+  cuts is ONE copy (factor 1: the full machine's other poles are other coils); a coil reaching a periodic cut joins
+  all copies (drawn turns are per copy, the full coil has copies x turns); a coil on an antiperiodic cut, a closed
+  3D winding (T support) on any cut and an AC-3D conductor on a cut raise. Displays and derived values show the
+  window only (no unfolding); no force / torque totals in the static / AC solvers.
+- Rotations map window faces only: 90 deg about the lower corner (y_lo onto x_lo: square window, the two faces sampled
+  alike; the triangle mesher has no rotational pairing, so a model needs matching sampling, else unmatched points
+  raise), 180 deg about a face midpoint (the face onto itself: mesh mirror_x / mirror_y; a Kuhn box is NOT mirrored).
+  A translation asks the mesher for periodic axes (`mesh_periodic_axes` hook).
+- Antiperiodic dofs on a rotation axis / at the corner of two antiperiodic pairs form zero classes; magnetostatics_3d
+  needs no anchor when antiperiodic (the ties fix the constant), still one when periodic. Fixed values (insulation,
+  held regions) propagate through the classes before the free set is formed; disagreeing ones raise.
+- Refused: an external field (a uniform field is no antiperiodic image and is held on the cut faces), the moving band
+  (its annulus couples the full turn), axisymmetric models except a z translation, a PML ring on a cut face, Nedelec
+  degree 2 (face dofs would map by 2 x 2 blocks), magnetic_fields_transient_3d (NotImplementedError, not registered).
+- 3D Nedelec ties edge dofs with sign x orientation (an image edge running high -> low flips); the cut faces become
+  natural (PMC) first. Transient energy bookkeeping stays exact: P^T R = 0 makes dA . R = 0.
+- Self-tests (`selftests_periodic.py`): the full model's mesh is the sector mesh copied by the symmetry (nodes merged,
+  copy 0 first, elements copy-major) with materials and currents copied by sign, so sector vs full agree to round-off
+  (1e-9) or the Newton stop (1e-6). Material arrays are float32: copied remanence must be turned exactly (snapped
+  quarter / half turns), and a copied P2 element keeps its local dof order only while the copy keeps ccw orientation.
+
 ## magnetic_fields_ac
 - Tensor MagneticACPhysics runs the real DiffusionSystem assembly only for the mu_dc check, held cells, ring and the
   anchor check (`_AssemblyOnlySolver`), then assembles complex K in `ac_operator`. Complex face conductances are
