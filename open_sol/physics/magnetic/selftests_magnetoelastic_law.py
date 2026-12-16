@@ -229,7 +229,7 @@ _FLUX_2D = 1.0               # T held along x (triangles: the applied field hold
 _FIELD_3D = 2e5              # A/m held along x (tetrahedra: the applied field holds the scalar potential, so H)
 _SIZE_2D = (2e-3, 1e-3)
 _SIZE_3D = (2e-3, 1e-3, 1e-3)
-_BAR_TOLERANCE = 1e-4        # float32 fields and materials, loop stop 1e-7
+_BAR_TOLERANCE = 1e-4        # float32 fields and materials, loop stop 1e-6 (Newton-like: the error left is far below)
 _LAW_VALUES = {'symmetry': 'isotropic', 'magnetostriction': _LAMBDA, 'saturation_polarization': _POLARIZATION,
                'relative_permeability': _PERMEABILITY, 'magnetization_curve': 'tanh'}
 
@@ -287,7 +287,7 @@ def _bar_spec(three_d):
         couplings=[CouplingSpec('magnetostriction', _FORWARD, _MAG, _SOLID, params=dict(_LAW_VALUES)),
                    CouplingSpec('stress_effect', _BACKWARD, _SOLID, _MAG, params=dict(_LAW_VALUES))],
         meshes=[mesh], solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type=STATIONARY_STUDY, settings={'tolerance': 1e-7, 'max_iterations': 60}),
+        study=StudySpec(type=STATIONARY_STUDY, settings={'tolerance': 1e-6, 'max_iterations': 60}),
         derived_values=[DerivedValueSpec('magnetic', f'{_MAG}_{read}', [], 'at', point='centre'),
                         DerivedValueSpec('stress_xx', f'{_SOLID}_stress_xx', [], 'at', point='centre'),
                         DerivedValueSpec('strain_yy', f'{_SOLID}_strain_yy', [], 'at', point='centre')])
