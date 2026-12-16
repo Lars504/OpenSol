@@ -35,6 +35,10 @@ matrix of one frequency)."""
 # so never enters the sparse pattern. The reduced sweep applies U D U^T as an operator (fem_driven3d header).
 # Warnings: take_warnings() of terms and monitors (texts raised since the last call, default none) are drained after
 # every frequency and logged by the study as runtime warnings of that frequency.
+# Losses: element_losses(fem, solutions, omega) books the power a passive term dissipates (surface impedance) on mesh
+# elements for the absorbed power (fem_absorption3d: q_abs, the heat source, region totals); a port's power leaves the
+# model and is booked nowhere (default None). The em_power_balance record counts a booking term by its booked loss and
+# every other term by Im(e^H B e) / (2 omega mu0) of its matrix (fem_driven3d DrivenSolve3D.sources_balance).
 # Generated harmonics (fem_nonlinear3d): harmonic_twin() gives the term the solve at n omega uses beside the pump's
 # (self for terms whose state is only the prepared omega; a new instance for terms tracking state across frequencies,
 # as wave ports' modes); default ValueError. Beam envelope (fem_envelope3d header): monitors read the envelope
@@ -90,6 +94,13 @@ class DrivenBoundaryTerm3D(ABC):
         """Warning texts raised since the last call (mode tracking, degenerate modes, ...), then forgotten; [] default.
         The core drains it after every frequency (study log, one entry per frequency)."""
         return []
+
+    def element_losses(self, fem, solutions, omega):
+        """None (default: the term dissipates nothing inside the model, e.g. a port's power leaves it), or (elements
+        (k,) int, float64 (k, n_c) [W]) the time-average power the term dissipates per column of the full-numbering
+        solutions (n_dofs, n_c), booked on mesh elements (an element may repeat): absorbed power that heats
+        (fem_absorption3d header; surface impedances)."""
+        return None
 
     def claimed_dofs(self, fem):
         """None, or int64 full-numbering dofs PEC elements touch that must stay free (module header); called at every

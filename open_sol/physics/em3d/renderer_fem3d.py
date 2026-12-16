@@ -1,6 +1,7 @@
 """Renderer of em_fdfd_3d on a 'tetrahedra' mesh: the FDFDRenderer3D field names sampled at points
-(sample(component, points): Re / Im / modulus of E and H, e_abs, e_intensity, h_abs, w_e, eps_r per element; NaN
-outside the mesh), the Session's tetrahedron reads; device_field = the values at the element centroids."""
+(sample(component, points): Re / Im / modulus of E and H, e_abs, e_intensity, h_abs, w_e, eps_r and absorbed_power
+per element; NaN outside the mesh), the Session's tetrahedron reads; device_field = the values at the element
+centroids."""
 import re
 from dataclasses import replace
 
@@ -40,6 +41,11 @@ class FEMRenderer3D(PhysicsRenderer):
         element = np.maximum(elements, 0)
         if component == 'eps_r':
             return np.where(inside, self._host('eps_r')[element], np.nan)
+        if component == 'absorbed_power':   # element-exact density of the shown driven column (fem_absorption3d)
+            density = self.em.shown_absorbed
+            if density is None:
+                return np.where(inside, 0.0, np.nan)
+            return np.where(inside, density[element].astype(np.float64), np.nan)
         if not self.em.has_shown_field:
             return np.where(inside, 0.0, np.nan)
         fields = self.em.fem.fields_located(elements, reference)

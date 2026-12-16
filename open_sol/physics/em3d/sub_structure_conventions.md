@@ -208,9 +208,28 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - The Yee em_fdfd_3d stays eigen-only: validation refuses frequency_domain on a tensor mesh, so FDFDPhysics3D needs no
   HarmonicSolver hook. Not built: an affine / pencil split of S(omega) (window K and M are affine in eps(omega) but the
   PML shell and port blocks are not; the reduced sweep reassembles instead), field probes / flux of the driven field,
-  conformal PEC, a coupled (settable-omega) wavelength scan.
+  conformal PEC.
+- Absorbed power (fem_absorption3d header): every driven solve integrates the losses of all its columns
+  (`FEMResonancePhysics3D._note_absorption`: electric -Im eps_r, magnetic Im(1 / mu_r), and the losses boundary terms
+  book through `DrivenBoundaryTerm3D.element_losses`, today SurfaceImpedance3D) with the assembly's own
+  `nedelec_blocks_3d` blocks at its rule degree, over window non-PEC elements only (PML shell loss = out-flow). Keep
+  them the same blocks: the em_power_balance record checks the element sum against Im(x^H (K - k0^2 M) x) / (2
+  omega mu0) (DrivenChannel3D.sources_balance), exact to round-off only while both integrate alike (a new volume
+  coefficient or envelope term in `_assemble` must reach `element_losses` too). Density = power / affine volume (the
+  tetrahedral heat FEM integrates per-element Q over affine elements). take_absorbed_power / the absorbed_power
+  output read the shown driven column (a shown harmonic or mixing channel keeps the pump column's; a resonance:
+  None); snapshots carry it (`solution_state['absorbed']`). Under a beam envelope the magnetic loss raises (it needs
+  the envelope curl). A new passive term that dissipates inside the model overrides element_losses; ports must not
+  (their power leaves: the balance counts them by Im(e^H B e)).
+- Coupled wavelength scan (em_heat_joule / photogeneration readers in frequency_domain): the settable `omega`
+  marks the solver and `step()` re-solves when omega or the materials changed; `state_revision` counts shown-field
+  changes for coupling_term. Validation refuses absorbed-power readers on a tensor mesh or outside frequency_domain
+  (`_absorbed_power_reader_issues`); drift_diffusion is 2D, so 3D photogeneration from em_fdfd_3d is refused by
+  dimensions (not built).
 - Self-tests `selftests_fem_driven3d` (reciprocity with a probe term, Bloch S(k) = S(-k)^T, reduced vs direct sweep; the
   gpu model current box vs the analytic field and power; the point dipole: em3d_fem_far_field_model), example em/fem_dipole_driven_3d.
+  `selftests_fem_absorption3d`: projected constant field vs the closed-form loss, the balance in a closed impedance-
+  walled box and a PML box, and the em_fdfd_3d -> heat chain on one tetrahedra mesh.
 
 ## Wave ports on tetrahedra (fem_ports3d, definition_fem_ports3d; surface infrastructure fem.nedelec_faces3d)
 - Formulation, normalisation, phase, reference shift and impedances: `fem_ports3d` header; face sets, traces and the
