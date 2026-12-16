@@ -566,6 +566,22 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   omega: one refactorisation per step; moving_band.MovingBand's mechanics would carry over), upwinding (no SUPG for
   edge elements here), JA or solid conductors in moving material.
 
+## Magneto-elastic law (`magnetoelastic_law.py`, `magnetoelastic_writers.py`)
+- One energy for everything magneto-elastic that needs consistency (static two-way coupling, small-signal
+  tangents, second-order mixing): a new consumer takes `MagnetoelasticLaw` (stress / field / tangents /
+  second_order), never a formula of its own. Voigt order xx, yy, zz, yz, xz, xy with ENGINEERING shear strains (the
+  2D solid states hold tensor strain_xy: x 2 on the way in); 2D order (xx, yy, zz, xy), zz = out-of-plane / hoop.
+- second_order has no factor 1/2 (the raw third derivative contracted bilinearly): a mixing caller applies the 1/2 of
+  the Taylor term and of the cosine product itself.
+- The magnetic solvers carry only a per-axis mu_dc and a remanence, so the solid -> magnetic writer passes the full
+  law (shear, off-diagonal dH/dB) as a chord step whose fixed point is exact: never read the written mu_dc as a
+  physical permeability (it is the step's tangent). Its chord guard (Gershgorin of the Jacobi-scaled dH/dB, limit
+  1.9) keeps the step contracting; dropping it can make a sheared or obliquely saturated material diverge.
+- 2D: isotropic solid stiffness only (the 2D c_ij arrays lack the anti-plane entries the law needs); plane stress is
+  condensed over sigma_zz = sigma_yz = sigma_xz = 0, which equals the solid's own zz-only condensation only for
+  stiffnesses without c_I4 / c_I5 (the reason for the isotropic rule). A 3D cubic crystal's stiffness comes from the
+  solid material in MODEL axes (the coupling's Euler angles rotate only the magnetostriction).
+
 ## Self-tests
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
   the run's cells (`_planar_line_solution`, `_axisymmetric_line_solution` with the doubled axis conductance), float64
