@@ -9,9 +9,21 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
 - Library `optical` dicts hold 1.55 um values: a model at another wavelength overrides eps_r / sigma_e (or uses an
   `nk_fit` entry where the material has an `nk_table`). Library Drude poles are optical (near-IR) fits, never far-IR /
   DC ones (those underestimate the near-IR loss 2-3x; sigma_dc stays separate).
-- The one exception: an entry named for its wavelength (`water_532nm`) holds its optical data at that wavelength. Data
-  for another wavelength or regime (GHz moduli of water) goes into such a new entry, never into the plain one
-  (`water`): existing models and examples read the plain entry's values.
+- The one exception: an entry named for its wavelength (`water_532nm`, `germanium_4um`: germanium absorbs at 1.55 um)
+  holds its optical data at that wavelength. Data for another wavelength or regime (GHz moduli of water) goes into such
+  a new entry, never into the plain one (`water`): existing models and examples read the plain entry's values.
+- Formula-backed entries (`index_formulas.IndexFormula`: Sellmeier / custom n^2 with source and validity range,
+  ValueError outside it): the optical value is `formula.permittivity(wavelength)` evaluated at import, never a typed
+  copy, and the entry joins `INDEX_FORMULAS` (materials `__init__`), which the self-test em_library_index_formulas
+  (physics/em/selftests_material_fit) checks against the entry and its table; a new coefficient set also gets an
+  independent reference index in `_INDEX_REFERENCES` there (catches transcription typos). Its `nk_table()` spans
+  exactly the validity range, so nk_fit refuses a fit range outside it. Coefficients not checked against the primary
+  source say so in the description (AlN, PMMA).
+- Uniaxial entries (optic axis along z: `*_z_cut`, eps_r = n_o^2, eps_zz = n_e^2) carry no nk_table: nk_fit drops the
+  whole library optical dict, eps_zz included, so a table would silently make them isotropic.
+- A thermal dict always holds k, rho and cp_ together (or there is none): a material without k does not conduct in
+  heat, which a partial dict would hide. Mechanical: youngs_modulus with poisson_ratio. Leave a property out rather
+  than guess it (the description says what is missing).
 - A library material carries data for every physics in one merged dict (`model_properties`; crystal and nk_fit
   entries expanded by `effective_material_data`, precedence library < crystal < user properties): the builder ignores
   names no physics of the model reads, and validation warns only for user-set ones, never library-merged or

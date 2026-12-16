@@ -1,0 +1,35 @@
+"""Library material ALUMINUM_NITRIDE_Z_CUT: c-axis-oriented aluminium nitride (wurtzite AlN, uniaxial, optic axis along
+z) at 1.55 um from the Pastrnak and Roskovcova 1966 Sellmeier formulas (n_o, n_e); optical data only."""
+from ._base import Material
+from .index_formulas import IndexFormula, sellmeier
+
+# J. Pastrnak and L. Roskovcova, "Refraction index measurements on AlN single crystals", Phys. Status Solidi 14, K5
+# (1966): A, B and the resonance wavelengths [um] (C = wavelength^2), room temperature. Coefficients as quoted by
+# refractiveindex.info, not checked against the paper (see the description).
+ALUMINUM_NITRIDE_ORDINARY_INDEX = IndexFormula(
+    sellmeier(3.1399, ((1.3786, 0.1715 ** 2), (3.861, 15.03 ** 2))), 0.22, 5.0,
+    'Pastrnak and Roskovcova, Phys. Status Solidi 14, K5 (1966), ordinary, room temperature')
+ALUMINUM_NITRIDE_EXTRAORDINARY_INDEX = IndexFormula(
+    sellmeier(3.0729, ((1.6173, 0.1746 ** 2), (4.139, 15.03 ** 2))), 0.22, 5.0,
+    'Pastrnak and Roskovcova, Phys. Status Solidi 14, K5 (1966), extraordinary, room temperature')
+
+ALUMINUM_NITRIDE_Z_CUT = Material(
+    name='aluminum_nitride_z_cut',
+    # n_o = 2.1199 in plane (E_x, E_y), n_e = 2.1602 along the c axis z (E_z)
+    optical=dict(eps_r=ALUMINUM_NITRIDE_ORDINARY_INDEX.permittivity(),
+                 eps_zz=ALUMINUM_NITRIDE_EXTRAORDINARY_INDEX.permittivity()),
+    description='Aluminium nitride (wurtzite AlN) with its c (optic) axis along z, as sputtered or epitaxial c-axis '
+                'films grow, at 1.55 um and room temperature: eps_zz = n_e^2 is seen by E_z (em_fdtd_ez, '
+                'em_fdfd_ez), eps_r = n_o^2 by E_x / E_y. Lossless. n_o and n_e from the single-crystal Sellmeier '
+                'formulas of Pastrnak and Roskovcova 1966 (0.22-5.0 um); the coefficients are as quoted by '
+                'refractiveindex.info, unverified against the paper (their 1.55 um values match the n_o ~ 2.12, n_e '
+                '~ 2.16 of the AlN photonics literature). Film indices depend on the deposition (sputtered films '
+                'are often lower). No table (an nk_fit entry would drop eps_zz); at another wavelength set eps_r / '
+                'eps_zz from materials.aluminum_nitride.ALUMINUM_NITRIDE_ORDINARY_INDEX / _EXTRAORDINARY_INDEX '
+                '.permittivity(lambda). Optical data only: the elastic, piezoelectric and clamped DC tensors come '
+                "from a crystal entry {'model': 'crystal', 'crystal': 'aluminum_nitride', ...} (its own notes on "
+                'their provenance).',
+    summary='Aluminium nitride film with its crystal axis out of the plane, at 1550 nm: refractive index 2.120 for the '
+            'electric field in the plane, 2.160 along z (out of the plane), no loss.\n\n'
+            'For its piezoelectric and elastic data add the aluminium nitride crystal entry.',
+)

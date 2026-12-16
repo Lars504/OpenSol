@@ -1,0 +1,46 @@
+"""Library material GALLIUM_ARSENIDE: GaAs at 1.55 um from the Skauli 2003 dispersion formula (0.97-17 um table for
+nk_fit), with thermal, elastic and drift-diffusion data."""
+from ._base import Material
+from .index_formulas import IndexFormula
+
+# T. Skauli et al., "Improved dispersion relations for GaAs and applications to nonlinear optics", J. Appl. Phys. 94,
+# 6447 (2003), at 22 C: n^2 = A + sum B_i / (C_i^-2 - lambda^-2), C_i and lambda [um] (the temperature terms of the
+# paper are left out)
+_SKAULI_A = 5.372514
+_SKAULI_TERMS = ((27.83972, 0.4431307), (0.031764, 0.8746453), (0.00143636, 36.9166))   # (B_i, C_i [um])
+
+
+def _skauli_n_squared(wavelength):
+    """Skauli 2003 n^2 of GaAs at 22 C, wavelength [um]."""
+    inverse_square = 1.0 / (wavelength * wavelength)
+    return _SKAULI_A + sum(strength / (resonance ** -2 - inverse_square) for strength, resonance in _SKAULI_TERMS)
+
+
+GALLIUM_ARSENIDE_INDEX = IndexFormula(_skauli_n_squared, 0.97, 17.0,
+                                      'Skauli et al., J. Appl. Phys. 94, 6447 (2003), 22 C')
+
+GALLIUM_ARSENIDE = Material(
+    name='gallium_arsenide',
+    optical=dict(eps_r=GALLIUM_ARSENIDE_INDEX.permittivity()),   # n = 3.3702 at 1.55 um
+    # Ioffe semiconductor database (300 K); rho as crystal_tensors 'gallium_arsenide'
+    thermal=dict(k=55.0, rho=5317.0, cp_=330.0, alpha=5.73e-6),
+    # isotropic (Hill) average of the cubic c11, c12, c44 of crystal_tensors 'gallium_arsenide'
+    mechanical=dict(youngs_modulus=1.16e11, poisson_ratio=0.244),
+    # drift_diffusion: n_i at 300 K, low-doping mobilities, radiative B (Ioffe; lifetimes are device-specific: unset)
+    electrical=dict(eps_dc=12.9, n_intrinsic=2.1e12, mobility_n=0.85, mobility_p=0.04,
+                    radiative_recombination=7.2e-16),
+    description='Undoped gallium arsenide at 1.55 um, lossless (transparent below the 1.42 eV gap, i.e. above about '
+                '0.87 um). eps_r from the Skauli et al. 2003 formula (22 C, 0.97-17 um, including the far-IR '
+                'lattice term); its table (formula values, k = 0) serves an nk_fit entry and refuses fit ranges '
+                'below 0.97 um, where the band edge makes GaAs absorbing (no absorbing data here). No dndT (about '
+                '2e-4 1/K near 1.55 um: set it from a measurement for thermo-optic models). Thermal, DC and '
+                'drift-diffusion data (300 K, lightly doped mobilities, radiative recombination) from the Ioffe '
+                'semiconductor database; no sigma_dc (set it for doped GaAs). Elastic data: an isotropic average of '
+                'the cubic crystal; the full elastic, piezoelectric, photoelastic and Pockels tensors come from a '
+                "crystal entry {'model': 'crystal', 'crystal': 'gallium_arsenide', ...}.",
+    summary='Gallium arsenide at 1550 nm: refractive index 3.370 at every wavelength and no loss; it absorbs below '
+            'about 870 nm.\n\n'
+            'For other wavelengths (970 nm to 17 micrometres) add a tabulated-data fit pole. Undoped: set an '
+            'electrical conductivity for doped material.',
+    nk_table=GALLIUM_ARSENIDE_INDEX.nk_table(),
+)

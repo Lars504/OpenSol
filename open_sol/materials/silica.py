@@ -1,16 +1,25 @@
 """Library material SILICA: fused silica at 1.55 um (n = 1.444, lossless, non-dispersive) with thermal, elastic,
-photoelastic and DC data."""
+photoelastic and DC data and its Malitson 1965 formula table."""
 from ._base import Material
+from .index_formulas import IndexFormula, sellmeier
 
+# I. H. Malitson, "Interspecimen comparison of the refractive index of fused silica", J. Opt. Soc. Am. 55, 1205
+# (1965): B and the resonance wavelengths [um] (C = wavelength^2), 20 C
+SILICA_INDEX = IndexFormula(
+    sellmeier(1.0, ((0.6961663, 0.0684043 ** 2), (0.4079426, 0.1162414 ** 2), (0.8974794, 9.896161 ** 2))),
+    0.21, 3.71, 'Malitson, J. Opt. Soc. Am. 55, 1205 (1965), 20 C')
 
 SILICA = Material(
     name='silica',
-    optical=dict(eps_r=2.085),   # n = 1.444 at 1.55 um
+    optical=dict(eps_r=2.085),   # n = 1.444 at 1.55 um (Malitson 1.44402)
     thermal=dict(k=1.38, rho=2200.0, cp_=746.0, dndT=1.0e-5, alpha=5.5e-7),
     mechanical=dict(youngs_modulus=7.3e10, poisson_ratio=0.17, photoelastic_p11=0.121, photoelastic_p12=0.270),
     electrical=dict(eps_dc=3.9),
-    description='Fused silica (SiO2 glass), n = 1.444 lossless (about 1.46 in the visible). Elastic data of bulk '
-                'fused silica (deposited oxide films are often softer, 60-70 GPa).',
+    description='Fused silica (SiO2 glass), n = 1.444 lossless (about 1.46 in the visible). Its table (the Malitson '
+                '1965 Sellmeier formula, 20 C, 0.21-3.71 um, k = 0) serves an nk_fit entry for dispersive silica. '
+                'Elastic data of bulk fused silica (deposited oxide films are often softer, 60-70 GPa).',
     summary='Fused silica glass at 1550 nm: refractive index 1.444 at every wavelength, no loss, an electrical '
-            'insulator.',
+            'insulator.\n\n'
+            'For other wavelengths (210 nm to 3.7 micrometres) add a tabulated-data fit pole.',
+    nk_table=SILICA_INDEX.nk_table(),
 )
