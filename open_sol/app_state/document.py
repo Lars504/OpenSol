@@ -1277,6 +1277,8 @@ class ModelDocument(SpecEstimates):
             'polygon': {'points': [[center_x - half_width_x, center_y - half_width_y],
                                    [center_x + half_width_x, center_y - half_width_y],
                                    [center_x, center_y + half_width_y]]},
+            'spline': {'points': [[center_x - half_width_x, center_y], [center_x, center_y - half_width_y],
+                                  [center_x + half_width_x, center_y], [center_x, center_y + half_width_y]]},
             'point': {'x': center_x, 'y': center_y},
             'line': {'x0': x0 + 0.1 * size_x, 'y0': center_y, 'x1': x0 + 0.9 * size_x, 'y1': center_y},
         }
@@ -1396,10 +1398,11 @@ class ModelDocument(SpecEstimates):
 # ---- module helpers ----
 def results_inputs(spec_dict):
     """Spec dict content a build / run (and the mesh / memory / time estimates) depends on: everything but title,
-    description (free text), the derived values, analytic and derived curves (post-processing of a session); a new
-    top-level dict, spec_dict unchanged."""
+    description (free text), the derived values, analytic and derived curves (post-processing of a session) and the
+    app (model.app: read by the app front ends only); a new top-level dict, spec_dict unchanged."""
     return {key: value for key, value in spec_dict.items()
-            if key not in ('title', 'description', 'derived_values', 'analytic_curves', 'derived_curves')}
+            if key not in ('title', 'description', 'derived_values', 'analytic_curves', 'derived_curves',
+                            'app')}
 
 
 def _budget_moved(old, new):

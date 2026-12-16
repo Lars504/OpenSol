@@ -59,6 +59,15 @@ class MultiShiftEigenSolver(Protocol):
 
 
 @runtime_checkable
+class BucklingSolver(Protocol):
+    """linear_buckling: solve_buckling(n) -> a BucklingSolve (physics/mechanics/buckling.py: the n smallest positive
+    load factors lambda of (K + lambda K_sigma) phi = 0 about the static state of every load, which it solves and
+    shows first), then mode k selected (its shape shown)."""
+    def solve_buckling(self, n_modes): ...
+    def select_buckling_mode(self, number): ...
+
+
+@runtime_checkable
 class FrequencyResponseSolver(Protocol):
     """frequency_response: reset once, then one driven solve per frequency [Hz]."""
     def reset_frequency_response(self): ...
@@ -245,6 +254,55 @@ class ScatteringSolver(Protocol):
     solved frequency with .frequency [Hz], .labels and .s (n, n) complex (em3d fem_driven_terms3d.ScatteringResult3D);
     [] without port excitations."""
     def scattering_results(self): ...
+
+
+@runtime_checkable
+class LorentzForceSolver(Protocol):
+    """3D magnetic solvers (coupling magnetic_solid_lorentz_force_3d): lorentz_force_density() -> (f_x, f_y, f_z)
+    [N/m^3] of the latest solve on the solver's backend (float32): full-grid (nx, ny, nz) cell values on a tensor
+    mesh, (n_elements,) element means on a tetrahedron mesh (0 outside the window and where no current flows); J x B
+    of the total current density (magnetic_fields_ac_3d: the time average Re(J B*) / 2)."""
+    def lorentz_force_density(self): ...
+
+
+@runtime_checkable
+class MagneticStressSolver(Protocol):
+    """Magnetic solvers whose `fields` hold no per-item B / H components (couplings magnetic_solid_maxwell_force_3d,
+    the magnetostriction couplings: physics/magnetic/magnetoelastic.py): magnetic_stress_fields() -> (B, H), each a
+    tuple of 3 per-element arrays (n_elements,) on the solver's backend, element means of the latest solve; real
+    instantaneous values, or complex peak phasors (exp(+j omega t)) of a time-harmonic solver (time averages taken by
+    the reader)."""
+    def magnetic_stress_fields(self): ...
+
+
+@runtime_checkable
+class SteadyStateStopSolver(Protocol):
+    """Optional on a time-stepping solver (time_dependent study): steady_state_stop() -> None (no stop rule), False
+    (rule set, not reached) or True (its periodic steady state is reached: the study may end). The study checks it
+    after every chunk and ends early when at least one physics has a rule and every physics with a rule returns
+    True; the run then ends at that chunk's time (status 'completed', a log line names the time)."""
+    def steady_state_stop(self): ...
+
+
+@runtime_checkable
+class BiasedSolver(Protocol):
+    """Optional on a stationary-study solver (magnetic_fields_ac / _ac_3d with ac_nonlinearity 'small_signal'):
+    bias_physics names the physics whose solved state it linearises about (None or '': none). With one, the stationary
+    study solves that physics and every physics feeding it first, then calls bind_bias(physics_by_name) -> [(log level,
+    text)], then solves the remaining physics with the first group held as inputs (model.study._run_stationary)."""
+    bias_physics: object
+    def bind_bias(self, physics_by_name): ...
+
+
+@runtime_checkable
+class MagneticBiasSource(Protocol):
+    """A static magnetic solver a BiasedSolver reads in bind_bias (magnetostatics on triangles, magnetostatics_3d on
+    tetrahedra): bias_reluctivity() -> (elements (k,) int64, flux (k, d) float64 element B [T], pairs float64 (k, 3)
+    in 2D (xx, yy, xy) / (k, 6) in 3D (xx, yy, zz, xy, xz, yz) differential reluctivity dH/dB [m/H]) of its window
+    elements on a saturating curve at the latest solve; bias_revision() -> int, changed by every solve; its domain."""
+    domain: object
+    def bias_reluctivity(self): ...
+    def bias_revision(self): ...
 
 
 def hook_names(protocol):

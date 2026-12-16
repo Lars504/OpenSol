@@ -1,6 +1,7 @@
 """Self-tests of the em_fdfd_nonlinear adjoint: eps_sensitivity against a central
-difference of the objective (undepleted ez, hz and mixed-polarisation SHG; pump-depleted SHG and SPM; nonlinear sheets
-and free carriers), a short SHG optimization run and the shg_metasurface_optimization template; no physics imports."""
+difference of the objective (undepleted hz and mixed-polarisation SHG; pump-depleted SHG; nonlinear sheets and free
+carriers), the specs and check of the short SHG optimization run of nlfd_cpu_gpu and the shg_metasurface_optimization
+template; no physics imports."""
 import math
 
 from ...model.schema import NONLINEAR_STUDY, OPTIMIZATION_STUDY, SelfTestCase
@@ -40,6 +41,7 @@ _CASES = {'ez': ('ez', 'ez', {'crystal_class': '3m', 'd33': _D, 'orientation': '
 # hz_overlap: the hz case with the objective line inside the block (the W of the objectives' own face fields) and an
 # electric dipole of channel p on the E_y faces of a block cell (the rhs W J of a linear face-current source; its current
 # does not depend on eps, unlike a line source's calibration, which the adjoint holds fixed)
+_GRADIENT_CASES = ('hz', 'mixed', 'hz_overlap')   # checked against finite differences; ez -> ez: depleted_shg below
 _OVERLAP_CASES = ('hz_overlap',)
 _OVERLAP_OBJECTIVE_CELL = 222
 _OVERLAP_DIPOLE_CELL = (221, 1)
@@ -114,7 +116,7 @@ def _cascade_spec(case, block_eps_r, study=NONLINEAR_STUDY, design=False):
 
 def _gradient_specs():
     specs = {}
-    for case in _CASES:
+    for case in _GRADIENT_CASES:
         specs[f'{case}_gradient'] = _cascade_spec(case, _EPS_R)
         specs[f'{case}_plus'] = _cascade_spec(case, _EPS_R + _STEP)
         specs[f'{case}_minus'] = _cascade_spec(case, _EPS_R - _STEP)
@@ -132,7 +134,7 @@ def _check_gradient(results_by_name):
     """Per polarisation set: block integral of eps_sensitivity vs the central difference of J; measured = error = the
     worst relative deviation / 2e-3, tolerance 1."""
     normalized, details = {}, {'unit': 'W/m per unit eps_r', 'step': _STEP}
-    for case in _CASES:
+    for case in _GRADIENT_CASES:
         plus, _ = _objective(results_by_name[f'{case}_plus'])
         minus, _ = _objective(results_by_name[f'{case}_minus'])
         finite_difference = (plus - minus) / (2.0 * _STEP)
@@ -168,54 +170,13 @@ def _check_optimization(results_by_name):
 # Pump-depleted fixed-point adjoint (adjoint.depleted_cotangents) on the same strip, block and objective line:
 # depleted_shg = ez -> ez SHG with a fictitious d33 = 10 nm/V (|E_2w| ~ 0.2 |E_w| at the slab end: back-action and pump
 # depletion change the gradient by ~1e-2, far above the tolerance), picard (chi2 only: no Kerr operator term), J =
-# flux(sh) + 0.5 flux(p); depleted_kerr = one ez channel, chi3 slab with (3/4) chi3 |E|^2 = 0.05 (SPM), newton, J =
-# flux(p). Forward tolerance 1e-9 (the adjoint GMRES runs to it): its FD error ~tol / (2 step x relative sensitivity)
-# <~1e-5 vs the 2e-3 tolerance; central difference as above.
+# flux(sh) + 0.5 flux(p). Forward tolerance 1e-9 (the adjoint GMRES runs to it): its FD error ~tol / (2 step x relative
+# sensitivity) <~1e-5 vs the 2e-3 tolerance; central difference as above. The newton sets (SPM, two-photon absorption,
+# carriers, sheets) are in _EXTENSION_CASES below.
 _DEPLETED_D = 10e-9                  # m/V, fictitious: (omega / (n c)) d |E|^2 L ~ 0.18 |E| in the 0.65 um slab
-_DEPLETED_CHI3 = 0.05 / (0.75 * _AMPLITUDE ** 2)   # m^2/V^2
-_DEPLETED_CASES = {
-    'depleted_shg': (('p', 'sh'), FeatureSpec('chi2', 'chi2_medium', ['chi2_slab'], {
-        'crystal_class': '3m', 'd33': _DEPLETED_D, 'orientation': 'z_cut'}), 'picard', {'sh_flux': 1.0, 'p_flux': 0.5}),
-    'depleted_kerr': (('p',), FeatureSpec('chi3', 'chi3_medium', ['chi2_slab'], {
-        'tensor': 'isotropic', 'strength': 'chi3', 'chi3_real': _DEPLETED_CHI3, 'chi3_imag': 0.0}), 'newton',
-        {'p_flux': 1.0})}
+_DEPLETED_CHI3 = 0.05 / (0.75 * _AMPLITUDE ** 2)   # m^2/V^2: (3/4) chi3 |E|^2 = 0.05
 _DEPLETED_SETTINGS = {'bc_y_lo': 'periodic', 'bc_y_hi': 'periodic', 'coupling_mode': 'pump_depleted',
                       'tolerance': 1e-9, 'max_iterations': 200}
-
-
-def _depleted_spec(case, block_eps_r):
-    """Strip of pump-depleted case `case` (_DEPLETED_CASES) with the block at block_eps_r."""
-    channels, medium, method, weights = _DEPLETED_CASES[case]
-    features = [FeatureSpec('p', 'harmonic_channel', [], {'definition': 'wavelength', 'wavelength': _WAVELENGTH,
-                                                          'polarization': 'ez'})]
-    if 'sh' in channels:
-        features.append(FeatureSpec('sh', 'harmonic_channel', [], {'definition': 'combination', 'combination': '2 p',
-                                                                   'polarization': 'ez'}))
-    features += [medium, FeatureSpec('pump', 'line_source', ['source_line'], {'channel': 'p', 'amplitude': _AMPLITUDE,
-                                                                              'phase': 0.0})]
-    features += [FeatureSpec(name, 'adjoint_objective', ['objective_line'], {
-        'channel': name.split('_')[0], 'quantity': 'flux', 'weight': weight}) for name, weight in weights.items()]
-    return ModelSpec(
-        title=f'Self-test: em_fdfd_nonlinear pump-depleted adjoint ({case})',
-        domain=DomainSpec(size_x=_N_X * _CELL, size_y=_ROWS * _CELL),
-        geometry=[_cell_line('source_line', _SOURCE_CELL), _cell_line('objective_line', _OBJECTIVE_CELL),
-                  _strip('chi2_slab', *_SLAB), _strip('block', *_BLOCK)],
-        materials=[MaterialSpec('medium', properties={'eps_r': _EPS_R}, selection=['all']),
-                   MaterialSpec('block', properties={'eps_r': block_eps_r}, selection=['block'])],
-        physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings={**_DEPLETED_SETTINGS, 'iteration_method': method},
-                             features=features)],
-        mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type=NONLINEAR_STUDY),
-        derived_values=_gradient_derived(block_eps_r))
-
-
-def _depleted_specs():
-    specs = {}
-    for case in _DEPLETED_CASES:
-        specs[f'{case}_gradient'] = _depleted_spec(case, _EPS_R)
-        specs[f'{case}_plus'] = _depleted_spec(case, _EPS_R + _STEP)
-        specs[f'{case}_minus'] = _depleted_spec(case, _EPS_R - _STEP)
-    return specs
 
 
 def _weighted_objective(results, weights):
@@ -223,10 +184,6 @@ def _weighted_objective(results, weights):
     values = {name: single_value(results.result(_PHYSICS, name)['series']['value'], f'{name} objective')
               for name in weights}
     return sum(weight * values[name] for name, weight in weights.items()), values
-
-
-def _check_depleted_gradient(results_by_name):
-    return _check_weighted_gradients(results_by_name, {case: entry[3] for case, entry in _DEPLETED_CASES.items()})
 
 
 def _check_weighted_gradients(results_by_name, weights_by_case):
@@ -253,7 +210,7 @@ def _check_weighted_gradients(results_by_name, weights_by_case):
 # Sheet and free-carrier transposes on the same strip, block, objective line and central difference: sheet_shg = a D3h
 # line sheet (armchair along the line) in cell 240, E_z pump -> H_z SH, undepleted, J = flux(sh) + 1e-9 flux(p);
 # sheet_kerr = one E_z channel through a complex sigma3 Kerr sheet in cell 240 ((3/4) eta0 |sigma3| |E|^2 ~ 0.05),
-# pump_depleted newton, J = flux(p); carriers = one E_z channel in the chi3 slab of depleted_kerr with two-photon
+# pump_depleted newton, J = flux(p); carriers = one E_z channel in a chi3 slab (_DEPLETED_CHI3: SPM) with two-photon
 # absorption (chi3_imag = -0.2 chi3_real) and free carriers (lifetime 0.1 ns: delta eps ~ 1e-2 from N), newton, J =
 # flux(p).
 _SHEET_LINE_CELL = 240
@@ -262,6 +219,9 @@ _SHEET_KERR_SIGMA = (1e-18, 1.5e-18)   # S m^2/V^2 (real, imag)
 _CARRIER_LIFETIME = 1e-10           # s
 _NEWTON_SETTINGS = {**_DEPLETED_SETTINGS, 'iteration_method': 'newton'}
 _EXTENSION_CASES = {   # case -> ({channel: polarization}, nonlinear feature, physics settings, objective weights)
+    'depleted_shg': ({'p': 'ez', 'sh': 'ez'}, FeatureSpec('chi2', 'chi2_medium', ['chi2_slab'], {
+        'crystal_class': '3m', 'd33': _DEPLETED_D, 'orientation': 'z_cut'}),
+        {**_DEPLETED_SETTINGS, 'iteration_method': 'picard'}, {'sh_flux': 1.0, 'p_flux': 0.5}),
     'sheet_shg': ({'p': 'ez', 'sh': 'hz'}, FeatureSpec('sheet', 'sheet_nonlinearity', ['sheet_line'], {
         'sheet_model': 'D3h', 'chi_s': _SHEET_CHI, 'armchair_angle': 0.0}),
         dict(PERIODIC_Y), {'sh_flux': 1.0, 'p_flux': _PUMP_WEIGHT}),
@@ -275,7 +235,7 @@ _EXTENSION_CASES = {   # case -> ({channel: polarization}, nonlinear feature, ph
 
 
 def _extension_spec(case, block_eps_r):
-    """Strip of sheet / carrier case `case` (_EXTENSION_CASES) with the block at block_eps_r."""
+    """Strip of pump-depleted / sheet / carrier case `case` (_EXTENSION_CASES) with the block at block_eps_r."""
     channels, medium, settings, weights = _EXTENSION_CASES[case]
     features = [FeatureSpec('p', 'harmonic_channel', [], {'definition': 'wavelength', 'wavelength': _WAVELENGTH,
                                                           'polarization': channels['p']})]
@@ -287,7 +247,7 @@ def _extension_spec(case, block_eps_r):
     features += [FeatureSpec(name, 'adjoint_objective', ['objective_line'], {
         'channel': name.split('_')[0], 'quantity': 'flux', 'weight': weight}) for name, weight in weights.items()]
     return ModelSpec(
-        title=f'Self-test: em_fdfd_nonlinear sheet / carrier adjoint ({case})',
+        title=f'Self-test: em_fdfd_nonlinear pump-depleted / sheet adjoint ({case})',
         domain=DomainSpec(size_x=_N_X * _CELL, size_y=_ROWS * _CELL),
         geometry=[_cell_line('source_line', _SOURCE_CELL), _cell_line('objective_line', _OBJECTIVE_CELL),
                   _cell_line('sheet_line', _SHEET_LINE_CELL), _strip('chi2_slab', *_SLAB),
@@ -387,7 +347,7 @@ CASCADE_ADJOINT_SELFTESTS = (
         description='y-periodic strip (4 rows, CPML along x, uniform 10 nm mesh, eps_r 2.25), pump channel p at 1.55 '
                     'um (line source 1e7 V/m in cell 100), SH channel sh = 2 p, a 65-cell chi2 slab from cell 200, '
                     'undepleted, nonlinear_frequency_domain study. Two adjoint_objective features on the line in cell '
-                    '365: J = flux(sh) + 1e-9 flux(p). Per polarisation set (ez -> ez with 3m d33; hz -> hz with '
+                    '365: J = flux(sh) + 1e-9 flux(p). Per polarisation set (hz -> hz with '
                     "'general' d22; hz pump -> ez SH with -43m d14 rotated 45 deg; hz_overlap = the hz set with the "
                     f'objective line in block cell {_OVERLAP_OBJECTIVE_CELL} and an electric dipole of p '
                     f'({_OVERLAP_DIPOLE["dipole_moment"]:g} A, E_y faces) in block cell {_OVERLAP_DIPOLE_CELL[0]}, '
@@ -405,42 +365,22 @@ CASCADE_ADJOINT_SELFTESTS = (
         specs=_gradient_specs,
         check=_check_gradient),
     SelfTestCase(
-        name='nlfd_shg_optimization_run',
-        label='NLFD SHG optimization run (cascade adjoint in L-BFGS-B)',
-        description='The ez strip of nlfd_cascade_adjoint_gradient with a design_region on cells [205, 245) of the '
-                    'chi2 slab (eps 2.25 .. 4, initial density 0.5, no filter or projection) in an optimization study '
-                    f'({_OPTIMIZATION_ITERATIONS} L-BFGS-B iterations, tolerance 0): every accepted iterate lowers -J, '
-                    'so the run must accept at least one iteration and end with objective_final > objective_initial '
-                    '(1 + 1e-6). error = the number of failed checks, tolerance 0; measured = J_final / J_initial.',
-        specs=_optimization_specs,
-        check=_check_optimization),
-    SelfTestCase(
         name='nlfd_depleted_adjoint_gradient',
-        label='NLFD pump-depleted adjoint sensitivity vs finite difference',
-        description='The strip of nlfd_cascade_adjoint_gradient (block, objective line and central difference alike) '
-                    'in coupling_mode pump_depleted (forward tolerance 1e-9): '
-                    'depleted_shg = ez -> ez SHG with a '
-                    'fictitious d33 = 10 nm/V (|E_2w| ~ 0.2 |E_w|: back-action and pump depletion matter), picard, J = '
-                    'flux(sh) + 0.5 flux(p); depleted_kerr = one ez channel in a chi3 slab ((3/4) chi3 |E|^2 = 0.05: '
-                    'SPM), newton, J = flux(p). The adjoint is the transposed fixed point (I - T) nu = T(c) by real '
-                    'GMRES plus one gradient sweep (adjoint.depleted_cotangents), exact for the converged discrete '
-                    'fixed point. measured = error = max |adjoint / finite difference - 1| / 2e-3 (inf when a forward '
-                    'solve did not converge), tolerance 1.',
-        specs=_depleted_specs,
-        check=_check_depleted_gradient),
-    SelfTestCase(
-        name='nlfd_sheet_carrier_adjoint_gradient',
-        label='NLFD adjoint of nonlinear sheets and free carriers vs finite difference',
+        label='NLFD pump-depleted, sheet and free-carrier adjoint vs finite difference',
         description='The strip of nlfd_cascade_adjoint_gradient (block, objective line and central difference alike): '
+                    'depleted_shg = ez -> ez SHG with a fictitious d33 = 10 nm/V (|E_2w| ~ 0.2 |E_w|: back-action and '
+                    'pump depletion matter), pump_depleted picard, J = flux(sh) + 0.5 flux(p); '
                     f'sheet_shg = a D3h sheet_nonlinearity (chi_s {_SHEET_CHI:g} m^2/V, armchair along the line) on '
                     f'the vertical line in cell {_SHEET_LINE_CELL}, E_z pump -> H_z SH, undepleted, J = flux(sh) + 1e-9 '
                     'flux(p); sheet_kerr = one E_z channel through a sigma3 Kerr sheet on that line (sigma3 '
                     f'{_SHEET_KERR_SIGMA[0]:g} + {_SHEET_KERR_SIGMA[1]:g} j S m^2/V^2), pump_depleted newton, J = '
-                    'flux(p); carriers = one E_z channel in the chi3 slab of nlfd_depleted_adjoint_gradient with '
-                    'two-photon absorption (chi3_imag = -0.2 chi3_real) and free carriers (lifetime '
+                    'flux(p); carriers = one E_z channel in a chi3 slab ((3/4) chi3 |E|^2 = 0.05: SPM) '
+                    'with two-photon absorption (chi3_imag = -0.2 chi3_real) and free carriers (lifetime '
                     f'{_CARRIER_LIFETIME:g} s), newton, J = flux(p); pump-depleted forward tolerance '
-                    f'{_DEPLETED_SETTINGS["tolerance"]:g}. The gradient back-propagates '
-                    'through the site transposes (sheets.sheet_cotangents) and the carrier transpose '
+                    f'{_DEPLETED_SETTINGS["tolerance"]:g}. The pump-depleted adjoint is the transposed fixed point '
+                    '(I - T) nu = T(c) by real GMRES plus one gradient sweep (adjoint.depleted_cotangents), exact for '
+                    'the converged discrete fixed point; it back-propagates through the site '
+                    'transposes (sheets.sheet_cotangents) and the carrier transpose '
                     '(adjoint.carrier_cotangents). measured = error = max |adjoint / finite difference - 1| / 2e-3 '
                     '(inf when a forward solve did not converge), tolerance 1.',
         specs=_extension_specs,

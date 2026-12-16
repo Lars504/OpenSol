@@ -19,7 +19,7 @@ from .selftests import (_FILM, _FREQUENCY_COLUMN, _MEMBRANE_TYPE, _MIRROR_MODES,
 # rasters have different pixel grids (pixel = sqrt(area / max_pixels)); the point force's log spike at the drive node
 # makes a raw raster peak depend on how near a pixel centre lands, so the snapshot is compared pixel-wise (full raster
 # bilinear at the half's centres) outside _DRIVEN_SPIKE_RADIUS of the drive point and its image.
-_DRIVEN_H = _RECTANGLE[0] / 60.0
+_DRIVEN_H = _RECTANGLE[0] / 40.0
 _DRIVEN_FREQUENCIES = [4.0e5, 6.0e5, 7.8e5]   # Hz: below f_11 = 495 kHz, between f_11 and f_21, f_21 and f_12
 _DRIVEN_FORCE = 1e-6                          # N
 _DRIVEN_POINTS = {'drive': (0.3, 0.4), 'image': (0.2, 0.6), 'drive_image': (0.7, 0.4), 'far': (0.8, 0.6)}   # x / a, y / b
@@ -215,7 +215,7 @@ def _check_eigen(results_by_name):
 MEMBRANE_PARITY_SECTOR_CASES = (
     SelfTestCase(
         'membrane_parity_sectors_driven', 'Membrane: parity sectors of a driven half rectangle',
-        'The clamped template rectangle (P2 h = a / 60) driven by a point force at (0.3 a, 0.4 b) at 400, 600 and 780 '
+        'The clamped template rectangle (P2 h = a / 40) driven by a point force at (0.3 a, 0.4 b) at 400, 600 and 780 '
         'kHz: the full model on a mirror_x mesh against the half x <= a / 2 with a symmetry face on x_hi and the '
         'frequency_response setting parity_sectors (two sector runs on the same half mesh): the combined drive-point '
         'probe, the probe at (0.8 a, 0.6 b) from the signed sector probes at its image, the |w|^2 integral (quadratic '

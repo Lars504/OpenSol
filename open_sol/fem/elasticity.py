@@ -7,13 +7,18 @@ Prestress pieces: StressField, geometric
 stiffness K_sigma, initial-stress force, stress sampling and the total-Lagrangian Green-Lagrange internal force /
 tangent (geometric nonlinearity, K6; Newton iterations on TangentAssembler, a fixed pattern). PML coordinate
 stretches (stretch= of the stiffness / group stiffness / mass / K_sigma, K5) and the azimuthal order m >= 1 form (U_r,
-U_z, U_phi) of the axisymmetric solid (K7). Host numpy, scipy inside functions (via fem.assembly)."""
+U_z, U_phi) of the axisymmetric solid (K7), the guided (2.5D) form at an axial wavenumber k_z (stiffness, its k_z
+derivative, mass, K_sigma, strains). Host numpy, scipy inside functions (via fem.assembly)."""
 # Stretch (the elastic PML, fem.pml): stretch(points (m, q, 2), elements) -> complex (m, q, 2) (s_x, s_y); gradients
 # d/dx_i -> d/dx_i / s_i, weights x s_x s_y, axisymmetric also x radial_ratio(points) = r~ / r and the hoop N / r~;
 # unconjugated (complex symmetric), rule + 2 (planar). Azimuthal order m >= 1: u_r = U_r cos(m phi), u_z = U_z cos(m
 # phi), u_phi = U_phi sin(m phi); Voigt rows rr = U_r,r, zz = U_z,z, tt = (U_r + m U_phi) / r, g_rz = U_r,z + U_z,r (cos
 # parts), g_zt = U_phi,z - m U_z / r, g_rt = -m U_r / r + U_phi,r - U_phi / r (sin parts); the phi integrals of cos^2 and
-# sin^2 are both pi (AZIMUTHAL_RING), dofs 3 d + component.
+# sin^2 are both pi (AZIMUTHAL_RING), dofs 3 d + component. Guided (2.5D) modes of a planar cross-section at k_z:
+# u_x = U_x cos phi, u_y = U_y cos phi, u_z = W sin phi, phi = k_z z - omega t; rows xx = U_x,x, yy = U_y,y, zz = k_z W,
+# g_xy = U_x,y + U_y,x (cos parts), g_yz = W,y - k_z U_y, g_xz = W,x - k_z U_x (sin parts): the azimuthal rows with
+# m / r -> k_z and 1 / r -> 0, real symmetric for orthotropic C (the z average 1/2 of cos^2 / sin^2 dropped from K, M
+# and K_sigma alike), dofs 3 d + component; a PML stretches x, y only.
 import math
 from dataclasses import dataclass
 
@@ -31,6 +36,8 @@ RING = 2.0 * math.pi           # axisymmetric integrals are whole rings
 AZIMUTHAL_COMPONENTS = 3       # (U_r, U_z, U_phi) per scalar dof of an azimuthal order m >= 1
 AZIMUTHAL_RING = math.pi       # = core.metric.ring_angle(m >= 1): the phi integral of cos^2 (m phi) and sin^2 (m phi)
 AZIMUTHAL_ROWS = 6             # Voigt rows rr, zz, tt, g_rz (cos parts), g_zt, g_rt (sin parts) of an order m >= 1
+GUIDED_COMPONENTS = 3          # (U_x, U_y, W) per scalar dof of a guided (2.5D) mode at k_z
+GUIDED_ROWS = 6                # Voigt rows xx, yy, zz, g_xy (cos parts), g_yz, g_xz (sin parts) of a guided mode
 AXIS_TOLERANCE = 1e-12         # r <= this x the mesh extent: on the axis, the hoop strain is d u_r / d r there
 AXISYMMETRIC_DEGREE = 6        # rule of the rational hoop integrands (N_a N_b / r)
 _PLANAR_ROWS = (('c11', 'c12', 'c16'), ('c12', 'c22', 'c26'), ('c16', 'c26', 'c66'))
@@ -126,12 +133,13 @@ def _operator_at(dofs, positions, rule, axisymmetric, stretch=None, radial_ratio
     return geometry, strain_operator(basis, gradients, points, axisymmetric), weights
 
 
-def _material_blocks(operator, material, weights) -> np.ndarray:
+def _material_blocks(operator, material, weights, left=None) -> np.ndarray:
     """(m, r, r) sum over points of w B^T C B: operator B (m, q, k, r), material C (m, k, k), weights (m, q); C B and
-    the sum over (point, row) as batched matmuls."""
+    the sum over (point, row) as batched matmuls; left (m, q, k, r): w L^T C B instead (None: L = B)."""
     count = len(operator)
+    left = operator if left is None else left
     stress_operator = np.matmul(material[:, None], operator)
-    weighted = (operator * weights[:, :, None, None]).reshape(count, -1, operator.shape[-1])
+    weighted = (left * weights[:, :, None, None]).reshape(count, -1, left.shape[-1])
     return weighted.transpose(0, 2, 1) @ stress_operator.reshape(count, -1, stress_operator.shape[-1])
 
 
@@ -875,4 +883,169 @@ def azimuthal_element_strains(dofs, displacement, reference_points, order) -> tu
         strains[chunk, :, 4] = derivative[..., 2, 1] - order * over_radius(u_z, derivative[..., 1, 0])
         strains[chunk, :, 5] = (derivative[..., 2, 0] - over_radius(order * u_r + u_phi, order * derivative[..., 0, 0]
                                                                     + derivative[..., 2, 0]))
+    return values, strains
+
+
+# ---- guided (2.5D) modes of a planar cross-section (module header) ----
+def _check_wavenumber(wavenumber) -> float:
+    value = float(wavenumber)
+    if not (math.isfinite(value) and value >= 0.0):
+        raise ValueError(f'guided modes need a finite axial wavenumber k_z >= 0 [rad/m], got {wavenumber!r}')
+    return value
+
+
+def guided_material_matrix(coefficients, elements) -> np.ndarray:
+    """(m, 6, 6) Voigt stiffness of the guided rows (xx, yy, zz, g_xy, g_yz, g_xz): the orthotropic block of the plane
+    coefficients {c11, c12, c13, c22, c23, c33, c66} and c44 (yz) / c55 (xz), each defaulting to c66 (isotropic). The
+    rows map one to one onto the azimuthal ones (rr, zz, tt, rz, zt, rt), so azimuthal_material_matrix builds it."""
+    return azimuthal_material_matrix(coefficients, elements)
+
+
+def guided_strain_operator(values, gradients, wavenumber) -> np.ndarray:
+    """B (m, q, 6, 3 n) of the guided amplitudes (U_x, U_y, W) at k_z = wavenumber (module header rows; values (q, n),
+    physical gradients (m, q, n, 2), stretched (complex) in a PML; z is never stretched)."""
+    m, q, n, _ = gradients.shape
+    operator = np.zeros((m, q, GUIDED_ROWS, GUIDED_COMPONENTS * n), dtype=gradients.dtype)
+    along_x, along_y, axial = slice(0, None, 3), slice(1, None, 3), slice(2, None, 3)
+    d_x, d_y = gradients[..., 0], gradients[..., 1]
+    operator[..., 0, along_x] = d_x
+    operator[..., 1, along_y] = d_y
+    operator[..., 3, along_x] = d_y
+    operator[..., 3, along_y] = d_x
+    operator[..., 4, axial] = d_y
+    operator[..., 5, axial] = d_x
+    if wavenumber:   # the k_z part (guided_slope_operator) in place
+        scaled = wavenumber * values
+        operator[..., 2, axial] = scaled
+        operator[..., 4, along_y] = -scaled
+        operator[..., 5, along_x] = -scaled
+    return operator
+
+
+def guided_slope_operator(values, shape, dtype) -> np.ndarray:
+    """dB / dk_z (m, q, 6, 3 n) of guided_strain_operator (B is affine in k_z): zz = W, g_yz = -U_y, g_xz = -U_x, the
+    basis values (q, n) broadcast over the (m, q, n, 2) gradient shape."""
+    m, q, n, _ = shape
+    operator = np.zeros((m, q, GUIDED_ROWS, GUIDED_COMPONENTS * n), dtype=dtype)
+    operator[..., 2, 2::3] = values
+    operator[..., 4, 1::3] = -values
+    operator[..., 5, 0::3] = -values
+    return operator
+
+
+def _guided_terms(dofs, positions, rule, stretch):
+    """(geometry, basis (q, n), gradients (m, q, n, 2), weights w det J (m, q)) of the guided form at a rule (a PML
+    stretch: the in-plane gradients / s_i and weights x s_x s_y)."""
+    geometry = element_geometry(dofs.mesh, dofs.elements[positions], rule.points, dofs.geometry_order)
+    basis, reference_gradients = lagrange_basis(dofs.order, rule.points)
+    gradients = physical_gradients(reference_gradients, geometry.inverse)
+    gradients, weights, _ = _stretched(geometry, gradients, _weights(geometry, rule, False), dofs.elements[positions],
+                                       stretch, None, False)
+    return geometry, basis, gradients, weights
+
+
+def _guided_degree(dofs, stretch) -> int:
+    """Rule degree of the guided forms: 2 p (the k_z^2 N_a N_b terms) + the stretch's."""
+    return min(2 * dofs.order + _stretch_degree(stretch), TRIANGLE_DEGREES[-1])
+
+
+def assemble_guided_stiffness(dofs, coefficients, wavenumber, *, stretch=None, derivative=False):
+    """CSR (3 n, 3 n) of int B^T C B dA at k_z = wavenumber [rad/m] (per m of length, the z average of cos^2 / sin^2
+    left out as in the mass); coefficients {c11, c12, c13, c22, c23, c33, c66 (+ c44, c55)} per mesh element; stretch:
+    the PML form (complex symmetric). derivative: dK / dk_z = int (B_k^T C B + B^T C B_k) dA (B_k =
+    guided_slope_operator: K is quadratic in k_z), the Hellmann-Feynman group-velocity operator."""
+    wavenumber = _check_wavenumber(wavenumber)
+    n_vector = GUIDED_COMPONENTS * dofs.n_dofs
+    rows, cols, values = [], [], []
+    for positions, rule in _element_groups(dofs, _guided_degree(dofs, stretch)):
+        _, basis, gradients, weights = _guided_terms(dofs, positions, rule, stretch)
+        operator = guided_strain_operator(basis, gradients, wavenumber)
+        material = guided_material_matrix(coefficients, dofs.elements[positions])
+        if derivative:
+            half = _material_blocks(operator, material, weights,
+                                    left=guided_slope_operator(basis, gradients.shape, gradients.dtype))
+            local = half + half.transpose(0, 2, 1)
+        else:
+            local = _material_blocks(operator, material, weights)
+        _append_component_blocks(rows, cols, values, dofs, positions, local, GUIDED_COMPONENTS)
+    return _to_csr(rows, cols, values, (n_vector, n_vector))
+
+
+def assemble_guided_mass(dofs, density, *, stretch=None):
+    """CSR (3 n, 3 n) consistent mass int rho N_a N_b dA of the three guided amplitudes (stretch: the PML form)."""
+    from scipy.sparse import identity, kron
+
+    return kron(_scalar_mass(dofs, density, False, stretch, None), identity(GUIDED_COMPONENTS), format='csr')
+
+
+def _guided_stress_at(field, dofs, positions, geometry, basis, gradients) -> np.ndarray:
+    """(m, q, 4) static stress (xx, yy, zz, xy) of a guided StressField at the rule points: prescribed - thermal in
+    those rows, + C (eps_xx, eps_yy, 0, g_xy) of the in-plane (n, 2) displacement (plane strain: sigma_zz = c13 eps_xx +
+    c23 eps_yy) with the unstretched gradients."""
+    elements = dofs.elements[positions]
+    stress = fixed_stress_at(field, geometry.points, elements, dofs.mesh.n_elements, strain_rows(True))
+    if field.displacement is not None:
+        displacement = np.asarray(field.displacement, dtype=np.float64).reshape(-1)
+        local = displacement[vector_dofs(dofs.element_dofs[positions])]               # (m, 2 n)
+        planar = np.einsum('mqki,mi->mqk', strain_operator(basis, gradients, geometry.points, False), local)
+        strain = np.zeros(planar.shape[:2] + (4,))
+        strain[..., 0], strain[..., 1], strain[..., 3] = planar[..., 0], planar[..., 1], planar[..., 2]
+        stress = stress + np.einsum('mkl,mql->mqk', material_matrix(field.material, elements, True), strain)
+    return stress
+
+
+def assemble_guided_geometric_stiffness(dofs, stress, wavenumber, *, degree=None, stretch=None, derivative=False):
+    """CSR (3 n, 3 n) K_sigma of a guided mode at k_z: per component int grad N_a . sigma grad N_b + k_z^2 sigma_zz N_a
+    N_b dA (the z averages of the cos / sin products: sigma_xz, sigma_yz of the plane static state are 0); stress a
+    StressField in the rows (xx, yy, zz, xy): prescribed / thermal (n_elements, 4), material {c11 .. c33, c66} and an
+    in-plane static displacement (n, 2) (_guided_stress_at); stretch: the PML form (stress unstretched). derivative:
+    dK_sigma / dk_z = 2 k_z int sigma_zz N_a N_b dA."""
+    wavenumber = _check_wavenumber(wavenumber)
+    field = as_stress_field(stress)
+    rule_degree = _prestress_degree(False, 2 * dofs.order + stress_degree(field, dofs.order) + _stretch_degree(stretch),
+                                    degree)
+    n_vector = GUIDED_COMPONENTS * dofs.n_dofs
+    rows, cols, values = [], [], []
+    for positions, geometry, basis, gradients, weights in _rule_values(dofs, rule_degree, False):
+        stress_values = _guided_stress_at(field, dofs, positions, geometry, basis, gradients)
+        gradients, weights, _ = _stretched(geometry, gradients, weights, dofs.elements[positions], stretch, None, False)
+        axial = _basis_product_blocks(basis, stress_values[..., 2] * weights)
+        if derivative:
+            scalar = 2.0 * wavenumber * axial
+        else:
+            tensor = np.stack([np.stack([stress_values[..., 0], stress_values[..., 3]], axis=-1),
+                               np.stack([stress_values[..., 3], stress_values[..., 1]], axis=-1)], axis=-2)
+            scalar = _tensor_blocks(gradients, gradients, tensor, weights) + wavenumber ** 2 * axial
+        m, n = scalar.shape[:2]
+        blocks = np.zeros((m, GUIDED_COMPONENTS * n, GUIDED_COMPONENTS * n), dtype=scalar.dtype)
+        for component in range(GUIDED_COMPONENTS):
+            blocks[:, component::GUIDED_COMPONENTS, component::GUIDED_COMPONENTS] = scalar
+        _append_component_blocks(rows, cols, values, dofs, positions, blocks, GUIDED_COMPONENTS)
+    return _to_csr(rows, cols, values, (n_vector, n_vector))
+
+
+def guided_element_strains(dofs, displacement, reference_points, wavenumber) -> tuple:
+    """(amplitudes (m, q, 3), Voigt strains (m, q, 6), module header rows) of every element of the map at reference
+    points (q, 2) from nodal guided amplitudes (U_x, U_y, W) (n, 3) at k_z = wavenumber."""
+    wavenumber = _check_wavenumber(wavenumber)
+    displacement = np.asarray(displacement, dtype=np.float64).reshape(dofs.n_dofs, GUIDED_COMPONENTS)
+    reference_points = np.asarray(reference_points, dtype=np.float64)
+    basis, reference_gradients = lagrange_basis(dofs.order, reference_points)
+    m, q = len(dofs.elements), len(reference_points)
+    values = np.empty((m, q, GUIDED_COMPONENTS))
+    strains = np.empty((m, q, GUIDED_ROWS))
+    for start in range(0, m, CHUNK_ELEMENTS):
+        chunk = slice(start, start + CHUNK_ELEMENTS)
+        geometry = element_geometry(dofs.mesh, dofs.elements[chunk], reference_points, dofs.geometry_order)
+        gradients = physical_gradients(reference_gradients, geometry.inverse)
+        local = displacement[dofs.element_dofs[chunk]]                     # (c, n, 3)
+        amplitudes = np.einsum('qn,mnc->mqc', basis, local)
+        derivative = np.einsum('mqnd,mnc->mqcd', gradients, local)         # d U_c / d x_d
+        values[chunk] = amplitudes
+        strains[chunk, :, 0] = derivative[..., 0, 0]
+        strains[chunk, :, 1] = derivative[..., 1, 1]
+        strains[chunk, :, 2] = wavenumber * amplitudes[..., 2]
+        strains[chunk, :, 3] = derivative[..., 0, 1] + derivative[..., 1, 0]
+        strains[chunk, :, 4] = derivative[..., 2, 1] - wavenumber * amplitudes[..., 1]
+        strains[chunk, :, 5] = derivative[..., 2, 0] - wavenumber * amplitudes[..., 0]
     return values, strains

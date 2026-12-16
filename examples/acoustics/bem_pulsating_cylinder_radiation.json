@@ -1,0 +1,74 @@
+{
+  "title": "Pulsating cylinder radiating into open air: boundary elements through an interior resonance (pressure_acoustics_bem, analytic)",
+  "description": "A cylinder of radius 10 cm pulsating with a uniform normal velocity radiates into unbounded air, 100 - 1500 Hz (pressure_acoustics_bem, boundary elements on the outline only, no absorbing layer). Compared with the outgoing Hankel solution, also across k a = 2.405 (1313 Hz), where the plain boundary integral equation has a false resonance and the Burton-Miller combination does not.\n\n### Model\n- Air (settings density 1.2 kg/m^3, sound_speed 343 m/s), unbounded: the 1 m window only carries the mesh and the field display.\n- `body`: vibrating_body on the circle `cylinder` (radius a = 0.1 m), outward normal velocity v0 = 1 mm/s.\n- Outline: the circle's mesh edges (h = 1 cm, ~63 edges) cut into 4 straight panels each (~250 panels); Burton-Miller on.\n- Frequency probes `probe_near` (r = 0.2 m, theta = 0) and `probe_far` (r = 0.35 m, theta = 135 deg).\n- 29 frequencies 100 - 1500 Hz (50 Hz steps).\n\n### Analytic\nOutgoing cylindrical wave (exp(+j w t), H_n = H_n^(2) = J_n - j Y_n):\n\n- p(r) = j rho c v0 H0(k r) / H1(k a), from j w rho v_r = -dp/dr and v_r(a) = v0\n- k a << 1: p ~ (pi / 2) rho w a v0 H0(k r), the line source of flow rate Q = 2 pi a v0 per metre ((w rho Q / 4) H0); k a >> 1: |p| ~ rho c v0 sqrt(a / r) (cylindrical spreading of a plane-like face wave).\n- At k a = j_0,1 = 2.405 (1313 Hz) the interior Dirichlet problem of the circle resonates: the conventional equation alone is singular there (try `burton_miller` off: the curve breaks near 1300 Hz).\n\n### Curves & tables tab\n`probe_near` and `probe_far` p_abs with the closed form (`*_closed_form`, dotted), and `probe_near` p_re / p_im; expected within ~3e-3 of the range (panel length^2 error).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `near_500` | abs p at `probe_near`, 500 Hz | ~3e-3 |\n| `far_1300` | abs p at `probe_far`, 1300 Hz (next to the false resonance) | ~3e-3 |\n\n### Field tab\n`p_abs` around the cylinder at the last frequency.",
+  "version": 1,
+  "solver_defaults": {"backend": "cpu"},
+  "parameters": [
+    {"name": "rho_a", "expression": 1.2, "description": "air density [kg/m^3]"},
+    {"name": "c_a", "expression": 343.0, "description": "sound speed of air [m/s]"},
+    {"name": "a_c", "expression": 0.1, "description": "cylinder radius [m]"},
+    {"name": "x_c", "expression": 0.5, "description": "cylinder centre x [m]"},
+    {"name": "y_c", "expression": 0.5, "description": "cylinder centre y [m]"},
+    {"name": "v0", "expression": 1e-3, "description": "outward normal velocity amplitude [m/s]"},
+    {"name": "r_1", "expression": 0.2, "description": "radius of probe_near [m] (theta = 0)"},
+    {"name": "r_2", "expression": 0.35, "description": "radius of probe_far [m] (theta = 135 deg)"},
+    {"name": "dx_el", "expression": "1*cm", "description": "triangle size [m]: the outline edges"},
+    {"name": "f_lo", "expression": 100.0, "description": "lowest frequency [Hz]"},
+    {"name": "f_hi", "expression": 1500.0, "description": "highest frequency [Hz]"},
+    {"name": "f_1", "expression": 500.0, "description": "frequency of near_500 [Hz] (a swept sample)"},
+    {"name": "f_2", "expression": 1300.0, "description": "frequency of far_1300 [Hz] (a swept sample)"}
+  ],
+  "domain": {"size_x": 1.0, "size_y": 1.0},
+  "geometry": [
+    {"name": "cylinder", "kind": "circle", "params": {"cx": "x_c", "cy": "y_c", "r": "a_c"}},
+    {"name": "near_point", "kind": "point", "params": {"x": "x_c + r_1", "y": "y_c"}},
+    {"name": "far_point", "kind": "point", "params": {"x": "x_c - r_2*sqrt(0.5)", "y": "y_c + r_2*sqrt(0.5)"}}
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "bem",
+      "type": "pressure_acoustics_bem",
+      "settings": {"density": "rho_a", "sound_speed": "c_a", "panels_per_edge": 4, "burton_miller": true,
+                   "field_output": true},
+      "features": [
+        {"name": "body", "type": "vibrating_body", "selection": ["cylinder"], "params": {"normal_velocity": "v0"},
+         "enabled": true},
+        {"name": "probe_near", "type": "frequency_probe", "selection": ["near_point"], "params": {}, "enabled": true},
+        {"name": "probe_far", "type": "frequency_probe", "selection": ["far_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_el"}],
+  "study": {"type": "frequency_response",
+            "settings": {"frequency_start": "f_lo", "frequency_stop": "f_hi", "n_frequencies": 29, "log_spacing": false,
+                         "snapshots": "last"},
+            "stored_fields": ["bem.p_abs"], "sweep": null},
+  "derived_values": [
+    {"name": "near_500", "expression": "p_abs", "selection": [], "operation": "at", "source": "bem.probe_near",
+     "at": "f_1",
+     "reference": "abs(1j*rho_a*c_a*v0*(besselj(0, 2*pi*f_1/c_a*r_1) - 1j*bessely(0, 2*pi*f_1/c_a*r_1))/(besselj(1, 2*pi*f_1/c_a*a_c) - 1j*bessely(1, 2*pi*f_1/c_a*a_c)))",
+     "tolerance": 1e-2},
+    {"name": "far_1300", "expression": "p_abs", "selection": [], "operation": "at", "source": "bem.probe_far",
+     "at": "f_2",
+     "reference": "abs(1j*rho_a*c_a*v0*(besselj(0, 2*pi*f_2/c_a*r_2) - 1j*bessely(0, 2*pi*f_2/c_a*r_2))/(besselj(1, 2*pi*f_2/c_a*a_c) - 1j*bessely(1, 2*pi*f_2/c_a*a_c)))",
+     "tolerance": 1e-2}
+  ],
+  "analytic_curves": [
+    {"name": "near_abs_closed_form", "target": "bem.probe_near", "series": "p_abs",
+     "expression": "abs(1j*rho_a*c_a*v0*(besselj(0, 2*pi*x/c_a*r_1) - 1j*bessely(0, 2*pi*x/c_a*r_1))/(besselj(1, 2*pi*x/c_a*a_c) - 1j*bessely(1, 2*pi*x/c_a*a_c)))",
+     "tolerance": 1e-2},
+    {"name": "near_re_closed_form", "target": "bem.probe_near", "series": "p_re",
+     "expression": "re(1j*rho_a*c_a*v0*(besselj(0, 2*pi*x/c_a*r_1) - 1j*bessely(0, 2*pi*x/c_a*r_1))/(besselj(1, 2*pi*x/c_a*a_c) - 1j*bessely(1, 2*pi*x/c_a*a_c)))",
+     "tolerance": 1e-2},
+    {"name": "near_im_closed_form", "target": "bem.probe_near", "series": "p_im",
+     "expression": "im(1j*rho_a*c_a*v0*(besselj(0, 2*pi*x/c_a*r_1) - 1j*bessely(0, 2*pi*x/c_a*r_1))/(besselj(1, 2*pi*x/c_a*a_c) - 1j*bessely(1, 2*pi*x/c_a*a_c)))",
+     "tolerance": 1e-2},
+    {"name": "far_abs_closed_form", "target": "bem.probe_far", "series": "p_abs",
+     "expression": "abs(1j*rho_a*c_a*v0*(besselj(0, 2*pi*x/c_a*r_2) - 1j*bessely(0, 2*pi*x/c_a*r_2))/(besselj(1, 2*pi*x/c_a*a_c) - 1j*bessely(1, 2*pi*x/c_a*a_c)))",
+     "tolerance": 1e-2}
+  ]
+}

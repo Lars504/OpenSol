@@ -175,16 +175,16 @@ def _check_mirror_mesh(results_by_name):
 
 
 # ---- parity selection rule (em_fdfd_ez on the mirrored mesh) ----
-def _parity_ratios(mirror_axes) -> dict:
-    """{'even drive odd part', 'odd drive even part'}: largest opposite-parity part of E_z over the sample pairs /
-    largest |E_z|, of a point current on the mirror line and of a +I / -I pair at mirror images."""
+def _parity_ratios() -> dict:
+    """{'even drive odd part', 'odd drive even part'} on the mirror_x mesh: largest opposite-parity part of E_z over the
+    sample pairs / largest |E_z|, of a point current on the mirror line and of a +I / -I pair at mirror images."""
     import scipy.sparse.linalg
     from ..model.triangle_meshing import triangulate
     from ..physics.em.boundaries import BoundaryConfig
     from ..physics.em.fem_fdfd import (FEMFDFDMaterials, assemble_fem_fdfd, fem_fdfd_layout, point_fields,
                                        point_load)
 
-    mesh = triangulate(_spec(), {}, sizing=_sizing(mirror_axes, _PARITY_H))
+    mesh = triangulate(_spec(), {}, sizing=_sizing(('x',), _PARITY_H))
     config = BoundaryConfig('cpml', 'cpml', 'cpml', 'cpml')
     config.cpml_npml = _RING[1]
     config.cpml_kappa_max = 1.0
@@ -214,12 +214,11 @@ def _parity_ratios(mirror_axes) -> dict:
 
 
 def _check_parity(results_by_name):
-    """Mirrored mesh: both opposite-parity ratios <= _PARITY_TOLERANCE; the plain mesh's ratios are recorded only."""
-    mirrored = _parity_ratios(('x',))
-    plain = _parity_ratios(())
+    """Mirrored mesh: both opposite-parity ratios <= _PARITY_TOLERANCE."""
+    mirrored = _parity_ratios()
     worst = max(mirrored['even drive odd part'], mirrored['odd drive even part'])
     return {'measured': worst, 'expected': 0.0, 'error': worst, 'tolerance': _PARITY_TOLERANCE,
-            'details': {'mirrored_mesh': mirrored, 'plain_mesh_for_comparison': plain}}
+            'details': {'mirrored_mesh': mirrored}}
 
 
 MESH_SYMMETRY_SELFTEST_CASES = (
@@ -247,8 +246,7 @@ MESH_SYMMETRY_SELFTEST_CASES = (
             'the three discs, vacuum elsewhere, a cpml ring (kappa_max 1) on every face, quadratic, lambda 1 um, h '
             '50 nm, mirror_x mesh, one SuperLU factor. A point current on the mirror line (even drive) and a +I / -I '
             'pair at mirror images (odd drive): the opposite-parity part of E_z over 20 sample pairs (x, 2 um - x) / '
-            f'the largest |E_z| <= {_PARITY_TOLERANCE:g} (rounding only). The same ratios on the '
-            'unmirrored mesh are recorded in details (the mesh asymmetry, ~1e-3 expected).'),
+            f'the largest |E_z| <= {_PARITY_TOLERANCE:g} (rounding only; a mesh without the mirror gives ~1e-3).'),
         specs=lambda: {},
         check=_check_parity,
         max_wall_time=300.0),

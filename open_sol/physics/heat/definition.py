@@ -11,8 +11,9 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BY
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
 from ...core.renderer import FieldInfo
 from ...core.solve_method import HeldObject
-from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, TimeEstimate, TimeItem, Transfer,
-                                   combine as combine_time, diffusion_probe_count, diffusion_time_estimate)
+from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, PythonCalls, Sync, TimeEstimate,
+                                   TimeItem, Transfer, combine as combine_time, diffusion_probe_count,
+                                   diffusion_time_estimate, elementwise)
 from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teaching, cudss_back_end,
                               cudss_diffusion_estimate, diffusion_item_groups, diffusion_solve_method,
                               diffusion_teaching, fem_diffusion_estimate, fem_solve_host_ops, fem_time_system,
@@ -32,7 +33,7 @@ from ...model.definition_helpers import (
 from ...model.definition_diffusion_design import diffusion_design_features, diffusion_optimization_iterations
 from ...model.geometry import expand_entities
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY,
-                             FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path)
+                             FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path, resolve_values)
 from ...model.spec import RESERVED_ENTITY_NAMES
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.line_block import (MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLOCK_MEMORY_FRACTION,
@@ -45,9 +46,10 @@ from .selftests import HEATED_SLAB_TEMPLATE_DESCRIPTION, HEATED_SLAB_TEMPLATE_SU
 from .selftests_3d import HEATED_CHIP_TEMPLATE_DESCRIPTION, HEATED_CHIP_TEMPLATE_SUMMARY, heated_chip_3d_spec
 from .selftests_thermal_noise import (WAVEGUIDE_TEMPLATE_DESCRIPTION, WAVEGUIDE_TEMPLATE_SUMMARY,
                                       waveguide_thermal_noise_spec)
-from .solver import RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, HeatPhysics
+from .solver import PHASE_MAX_ITERATIONS, RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, HeatPhysics
 from .solver_fem import FEMHeatPhysics
 from .solver_fem3d import FEMHeatPhysics3D
+from .surface_radiation import MAX_PATCHES as S2S_MAX_PATCHES, enclosure_build_ops
 from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, INCIDENT_SELECTIONS, STATISTICS,
                             WEIGHTINGS, ThermalNoiseMonitor, thermal_noise_result)
 
@@ -57,15 +59,29 @@ _ILLUMINATION_PHYSICS_TYPES = ('em_fdfd_ez', 'em_fdfd_hz')
 
 # Features that pin the temperature level of a steady solve (convection-type ones only when h > 0).
 _ANCHOR_FEATURES = frozenset({'temperature', 'convection', 'fixed_temperature_domain', 'out_of_plane_convection',
-                              'radiation'})
+                              'radiation', 'surface_to_surface_radiation'})   # s2s: an open enclosure only
 _CONVECTIVE_FEATURES = frozenset({'convection', 'out_of_plane_convection'})
 _BOUNDARY_FEATURES = frozenset({'temperature', 'heat_flux', 'convection'})
 _HELD_FEATURES = frozenset({'temperature', 'fixed_temperature_domain'})   # pin cells (object perimeters / interiors)
 _PERIMETER_FEATURES = frozenset({'heat_flux', 'convection', 'radiation'})   # act on object perimeter cells, ignored
 # where held
 _FACE_FEATURES = _BOUNDARY_FEATURES | {'radiation'}   # act on outer faces (radiation adds to the face condition)
+_S2S_FEATURE = 'surface_to_surface_radiation'
+_RADIATING_FEATURES = frozenset({'radiation', _S2S_FEATURE})   # T^4 losses: re-linearised per solve
 _SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES['heat']: its outer faces are model mirror planes
 _IN_PLANE_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')   # mirror planes of the noise cross-section (x 2 each)
+# transient solves per step with a phase_change (time estimate): ~2 while the front crosses cells, 3 quadratic ones from
+# ~0.1 dT to below PHASE_TOLERANCE dT and the one whose step shows the convergence
+_PHASE_SOLVES_GUESS = 6.0
+# small device calls of one enthalpy Newton iterate on a tensor window beside its assembly and solve (HeatPhysics.
+# _solve_phase_change: enthalpy, capacity, two residuals, one line-search trial) and of one step of the per-cell
+# enthalpy inversion (solver.invert_phase_enthalpy), each group with its host reads; inversion steps: a guess
+_PHASE_ITERATE_CALLS, _PHASE_ITERATE_READS = 110, 3
+_PHASE_INVERSION_CALLS, _PHASE_INVERSION_READS = 33, 1
+_PHASE_INVERSION_STEPS_GUESS = 6
+# solves of a steady radiating loop (time estimate): about one per decade down to RADIATION_TOLERANCE, the cold first
+# solve and the one whose change shows the convergence
+_RADIATION_SOLVES_GUESS = 2.0 - math.log10(RADIATION_TOLERANCE)
 MIN_EM_STEPS_PER_SOLVE = 100     # EM steps per heat solve below which the CG solves dominate the run time
 # a heat boundary feature on an EM mirror plane (definition_helpers.mirror_face_issues; error in thermal_noise, whose
 # x 2 per mirror assumes the even, insulated mirror)
@@ -115,6 +131,14 @@ _SETTINGS = (
 )
 _BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # FeatureType.grids of the features that run on triangle meshes too
 _FEM_GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)   # ... and on tetrahedra (FEMHeatPhysics3D)
+# settings of the physics types sharing heat's features and validators (definition_fluid adds heat_fluid's): feature
+# validators resolve a physics' settings with its own type's params (unknown names would not resolve)
+SETTINGS_BY_TYPE = {PHYSICS_TYPE_NAME: _SETTINGS}
+
+
+def settings_params(physics_spec):
+    """Settings params of a heat-family physics spec (heat's for an unknown type)."""
+    return SETTINGS_BY_TYPE.get(physics_spec.type, _SETTINGS)
 
 
 def _material_property(name, label, unit, minimum=None, help_text='', tip=''):
@@ -324,6 +348,10 @@ def _apply_convection(ctx, solver, feature_spec, values, selection):
         solver.add_surface_convection(ctx.boundary_faces(selection.objects), transfer_coefficient,
                                       ambient_temperature)
         return None
+    if ctx.domain.dimensions == 3:   # voxel object surfaces: a BoxValues of area / cell volume
+        solver.add_perimeter_loss(perimeter_flux_weights(ctx, solver, selection.objects), transfer_coefficient,
+                                  ambient_temperature)
+        return None
     outline = outline_pieces_of(ctx, solver, selection.objects)
     if outline is None:
         weights = perimeter_flux_weights(ctx, solver, selection.objects)
@@ -361,6 +389,16 @@ def _apply_radiation(ctx, solver, feature_spec, values, selection):
         solver.add_surface_radiation(ctx.boundary_faces(selection.objects), emissivity, ambient_temperature)
     else:
         solver.add_radiation(perimeter_flux_weights(ctx, solver, selection.objects), emissivity, ambient_temperature)
+    return None
+
+
+def _apply_surface_to_surface(ctx, solver, feature_spec, values, selection):
+    """Register the selected objects' union as radiating surfaces of the physics' one enclosure (patches, view
+    factors and radiosity are built at finalize, with every such feature)."""
+    if not selection.objects:
+        raise ValueError(f"surface_to_surface_radiation '{feature_spec.name}' needs domain objects")
+    solver.add_surface_to_surface(ctx.domain_mask(selection.objects), values['emissivity'], values['T_amb'],
+                                  values['side'], values['enclosure'], values['shadowing'])
     return None
 
 
@@ -425,6 +463,13 @@ def _apply_out_of_plane_convection(ctx, solver, feature_spec, values, selection)
     """Loss through the top/bottom surfaces of a slab: h_volumetric = h * sides / thickness."""
     volumetric_coefficient = values['h'] * values['sides'] / values['thickness']
     solver.add_volumetric_loss(ctx.domain_mask(selection.entities), volumetric_coefficient, values['T_ext'])
+    return None
+
+
+def _apply_phase_change(ctx, solver, feature_spec, values, selection):
+    """Latent heat on the selected cells / elements (HeatPhysics / FEMHeatMixin.add_phase_change; transient steps
+    only)."""
+    solver.add_phase_change(ctx.domain_mask(selection.entities), values['T_pc'], values['dT'], values['L'])
     return None
 
 
@@ -496,7 +541,8 @@ def _thermorefractive_noise_result(session, solver, monitor, feature_spec, optio
 # ---- validation helpers (CPU only) ----
 def _time_mode(vctx, physics_spec, settings_values=None):
     """Resolved time_mode; the raw setting when the settings do not resolve (reported by the param checks)."""
-    values = settings_values if settings_values is not None else vctx.values(_SETTINGS, physics_spec.settings)
+    values = settings_values if settings_values is not None else vctx.values(settings_params(physics_spec),
+                                                                             physics_spec.settings)
     if values:
         return values.get('time_mode')
     raw_settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
@@ -524,6 +570,194 @@ def _validate_initial_temperature(vctx, physics_spec, feature_spec, values):
     return []
 
 
+_S2S_SHARED = ('side', 'enclosure', 'shadowing')   # one enclosure per physics: every feature agrees on these
+
+
+def _validate_surface_to_surface(vctx, physics_spec, feature_spec, values):
+    """Errors: axisymmetric / polar / spherical / 1D models and 3D sectors (no view factors there), mirror planes (the
+    view factors do not see the image), side / enclosure / shadowing differing from an earlier enabled feature."""
+    issues = []
+    path = feature_path(physics_spec, feature_spec)
+    settings_values = vctx.values(settings_params(physics_spec), physics_spec.settings) or {}
+    if (is_axisymmetric(settings_values) or vctx.spec.dimensions == 1
+            or vctx.spec.domain.coordinates != 'cartesian'):
+        issues.append(Issue('error', path, 'surface-to-surface radiation needs a planar Cartesian 2D or a Cartesian '
+                                           '3D model (no axisymmetric, polar, spherical or 1D view factors)'))
+    if mirror_faces(vctx.spec) or any(feature.enabled and feature.type == _SYMMETRY_FEATURE
+                                      for feature in physics_spec.features):
+        issues.append(Issue('error', path, 'surface-to-surface radiation does not see mirror images: model the whole '
+                                           'enclosure (remove the symmetry / mirror planes)'))
+    if values is not None:
+        for other in physics_spec.features:
+            if other is feature_spec:
+                break
+            if not (other.enabled and other.type == feature_spec.type):
+                continue
+            other_values = vctx.values(HEAT_PHYSICS.feature_type(other.type).params, other.params)
+            if other_values is None:
+                continue
+            differing = [name for name in _S2S_SHARED if other_values[name] != values[name]]
+            if differing:
+                issues.append(Issue('error', path, f"every surface_to_surface_radiation of a physics forms one "
+                                                   f"enclosure: {', '.join(differing)} must equal those of "
+                                                   f"'{other.name}'"))
+        if on_triangles(vctx, physics_spec) or on_tetrahedra(vctx, physics_spec):
+            issues.extend(_s2s_medium_issues(vctx, physics_spec, feature_spec, values, path))
+    return issues
+
+
+_S2S_PREVIEW_CELLS_3D = 48   # xy pixels along the longer side and z layers of the tetrahedra medium check
+
+
+def _surely_conducts(properties, parameters):
+    """True / False when a merged material's k_xx (else k; unset = 0) is a plain number > 0 / <= 0, None when unknown
+    (a field- or state-dependent value, a material whose data does not resolve): the build's conducting test."""
+    if properties is None:
+        return None
+    value = properties.get('k_xx', properties.get('k'))
+    if value is None:
+        return False
+    number = plain_number(value, parameters)
+    return None if number is None else number > 0.0
+
+
+def _selection_raster(shapes, entities, x_centres, y_centres, z):
+    """bool (mx, my) mask of the domain objects of `entities` on the pixel centres (3D: their cross-section at z)."""
+    from ...model.geometry import domain_object_rasterizer
+    import numpy as np
+    mask = np.zeros((x_centres.size, y_centres.size), dtype=bool)
+    if 'all' in entities:
+        mask[...] = True
+        return mask
+    object_mask = domain_object_rasterizer(shapes, x_centres, y_centres, np, z)
+    for entity in entities:
+        try:
+            window_mask = object_mask(entity)
+        except (ValueError, KeyError, TypeError):   # a failed part of a composite: reported at the geometry
+            continue
+        if window_mask is not None:
+            window, cropped = window_mask
+            mask[window] |= cropped
+    return mask
+
+
+def _s2s_preview(vctx, selections):
+    """(material index raster: 2D the preview (mx, my), 3D voxels (mx, my, mz) of the layer previews; one bool raster
+    per selection) on the material preview pixels, None when the preview or a selection does not resolve."""
+    import numpy as np
+    from ...model.geometry import material_preview, preview_pixel_centers
+    spec = vctx.spec
+    try:
+        entity_lists = [expand_entities(spec, selection) for selection in selections]
+    except (ValueError, KeyError, TypeError):   # reported by the selection checks
+        return None
+    if not spec.is_3d:
+        preview = vctx.material_map()
+        if preview is None or not preview[0].size:
+            return None
+        image, _, extent = preview
+        x_centres, y_centres = preview_pixel_centers(extent, image.shape)
+        return image, [_selection_raster(vctx.shapes, entities, x_centres, y_centres, None)
+                       for entities in entity_lists]
+    from ...model.geometry import domain_size_z
+    try:
+        size_z = domain_size_z(spec, vctx.parameters)
+        layers = []
+        for index in range(_S2S_PREVIEW_CELLS_3D):
+            z = np.float32((index + 0.5) * size_z / _S2S_PREVIEW_CELLS_3D)
+            layers.append((z, material_preview(spec, vctx.parameters, max_cells=_S2S_PREVIEW_CELLS_3D,
+                                               shapes=vctx.shapes, z=z)))
+    except (ValueError, KeyError, TypeError, ArithmeticError):   # reported by the geometry / domain checks
+        return None
+    image = np.stack([preview[0] for _, preview in layers], axis=-1)
+    x_centres, y_centres = preview_pixel_centers(layers[0][1][2], image.shape[:2])
+    masks = [np.stack([_selection_raster(vctx.shapes, entities, x_centres, y_centres, z) for z, _ in layers],
+                      axis=-1) for entities in entity_lists]
+    return image, masks
+
+
+def _s2s_medium_issues(vctx, physics_spec, feature_spec, values, path):
+    """Triangles / tetrahedra (surface_radiation.mesh_patches refuses the same at run start): error when a material that
+    surely conducts borders the feature's radiating surfaces on the medium side (the entity condition would act on
+    both conducting sides), or one that surely does not conduct on the owner (solid) side. Judged on the material
+    preview pixels (3D: _S2S_PREVIEW_CELLS_3D layers), so a part thinner than a pixel can escape it."""
+    import numpy as np
+    features = [feature for feature in physics_spec.features
+                if feature.enabled and feature.type == feature_spec.type]
+    if feature_spec not in features:
+        return []
+    preview = _s2s_preview(vctx, [feature.selection for feature in features])
+    if preview is None:
+        return []
+    image, masks = preview
+    union = masks[features.index(feature_spec)]
+    union_all = np.logical_or.reduce(masks)
+    outside = values['side'] == 'outside'
+    owner = union if outside else ~union_all
+    medium = ~union_all if outside else union
+    merged = merged_materials(vctx)
+    states = [_surely_conducts(properties, vctx.parameters) for _, properties, _ in merged]
+    surely = np.array([False] + [state is True for state in states], dtype=bool)   # index 0: no material, k = 0
+    surely_not = np.array([True] + [state is False for state in states], dtype=bool)
+    conducting_medium, insulating_owner = set(), set()
+    for axis in range(image.ndim):
+        lower = tuple(slice(0, -1) if other == axis else slice(None) for other in range(image.ndim))
+        upper = tuple(slice(1, None) if other == axis else slice(None) for other in range(image.ndim))
+        for owner_side, medium_side in ((lower, upper), (upper, lower)):
+            face = owner[owner_side] & medium[medium_side]
+            medium_index = image[medium_side][face]
+            owner_index = image[owner_side][face]
+            conducting_medium.update(int(index) for index in np.unique(medium_index[surely[medium_index]]))
+            insulating_owner.update(int(index) for index in np.unique(owner_index[surely_not[owner_index]]))
+
+    def names(indices):
+        return ', '.join(f"'{merged[index - 1][0].name}'" if index else 'no material' for index in sorted(indices))
+    issues = []
+    if conducting_medium:
+        issues.append(Issue('error', path, f'on a triangle / tetrahedron mesh the radiating medium must not conduct '
+                                           f'(k = 0: the radiation condition on the interface acts on every '
+                                           f'conducting side), but {names(conducting_medium)} with k > 0 borders '
+                                           f"these surfaces on the {values['side']} side: set k = 0 there, or use a "
+                                           'tensor mesh'))
+    if insulating_owner:
+        issues.append(Issue('error', path, f'a radiating surface borders {names(insulating_owner)} without thermal '
+                                           'conductivity on its solid side: set k > 0 there (the surface temperature '
+                                           'is that of the conducting solid)'))
+    return issues
+
+
+def _validate_phase_change(vctx, physics_spec, feature_spec, values):
+    """Info in a steady solve (latent heat only acts in transient steps); error for two enabled phase_change features
+    whose selections may overlap (one transition per cell), and on triangles / tetrahedra for quadratic elements (the
+    per-node enthalpy needs the row-sum lumped capacity of linear elements)."""
+    issues = []
+    path = feature_path(physics_spec, feature_spec)
+    if _is_steady(vctx.study_type, _time_mode(vctx, physics_spec)):
+        issues.append(Issue('info', path, 'latent heat only acts in transient steps (a time-dependent study with '
+                                          "time_mode 'transient'); a steady solve ignores it"))
+    if on_triangles(vctx, physics_spec) or on_tetrahedra(vctx, physics_spec):
+        settings_values = vctx.values(settings_params(physics_spec), physics_spec.settings)
+        # a type without the discretization setting (heat_fluid: always P1 on element meshes) is linear
+        if (settings_values and DISCRETIZATION_PARAM.name in settings_values
+                and element_order(settings_values) != 1):
+            issues.append(Issue('error', path, "phase change on a triangle / tetrahedron mesh needs discretization "
+                                               "'linear': each mesh node carries its own enthalpy on a lumped heat "
+                                               'capacity, and quadratic elements have no positive lumped vertex '
+                                               'capacity'))
+    for other in physics_spec.features:
+        if other is feature_spec:
+            break
+        if (other.enabled and other.type == 'phase_change'
+                and _selections_overlap(other.selection, feature_spec.selection)):
+            issues.append(Issue('error', path, f"its selection may overlap that of phase_change '{other.name}': a "
+                                               'cell has one transition, make the selections disjoint'))
+    return issues
+
+
+def _has_phase_change(physics_spec) -> bool:
+    return any(feature.enabled and feature.type == 'phase_change' for feature in physics_spec.features)
+
+
 def _has_anchor(vctx, physics_spec):
     """True when an enabled feature fixes the temperature level (temperature, h > 0 convection, fixed domain) or an
     antiperiodic phi wrap does (no constant mode)."""
@@ -532,10 +766,13 @@ def _has_anchor(vctx, physics_spec):
     for feature in physics_spec.features:
         if not feature.enabled or feature.type not in _ANCHOR_FEATURES:
             continue
-        if feature.type in _CONVECTIVE_FEATURES or feature.type == 'radiation':
+        if feature.type in _CONVECTIVE_FEATURES or feature.type in ('radiation', 'surface_to_surface_radiation'):
             values = vctx.values(HEAT_PHYSICS.feature_type(feature.type).params, feature.params)
-            strength = 'emissivity' if feature.type == 'radiation' else 'h'
+            strength = 'h' if feature.type in _CONVECTIVE_FEATURES else 'emissivity'
             if values is not None and not values[strength] > 0.0:
+                continue
+            if (feature.type == 'surface_to_surface_radiation' and values is not None
+                    and values['enclosure'] == 'closed'):   # exchange only: no level
                 continue
         return True
     return False
@@ -642,8 +879,9 @@ def _cadence_issues(vctx, physics_spec, settings, steady, path):
 
 
 def _three_d_issues(vctx, physics_spec, settings_values, path):
-    """3D model rules: planar geometry only, boundary features on outer faces only (a tetrahedra mesh: also on object
-    interfaces), no out-of-plane convection, no k_xy, no thermal_noise study on tetrahedra."""
+    """3D model rules: planar geometry only, no out-of-plane convection, no k_xy, no thermal_noise study on tetrahedra
+    (object surfaces: interface faces on tetrahedra, voxel faces of the object union on tensor boxes; 3D sectors refuse
+    perimeter fluxes in mapped_domain_issues)."""
     issues = []
     tetrahedra = on_tetrahedra(vctx, physics_spec)
     if is_axisymmetric(settings_values):
@@ -654,12 +892,7 @@ def _three_d_issues(vctx, physics_spec, settings_values, path):
     for feature in physics_spec.features:
         if not feature.enabled:
             continue
-        if feature.type in _FACE_FEATURES and not tetrahedra and vctx.objects(feature.selection):
-            issues.append(Issue('error', feature_path(physics_spec, feature),
-                                f"{feature.type} on object boundaries needs a 2D model or a tetrahedra mesh; on this "
-                                '3D tensor mesh select outer faces (x_lo ... z_hi) only, and hold an object at a '
-                                'temperature with a Fixed temperature (domain) feature'))
-        elif feature.type == 'out_of_plane_convection':
+        if feature.type == 'out_of_plane_convection':
             issues.append(Issue('error', feature_path(physics_spec, feature),
                                 'out-of-plane convection stands in for the z faces of a 2D model; a 3D model has '
                                 'them: use Convective cooling on z_lo / z_hi instead'))
@@ -804,6 +1037,64 @@ def _thermorefractive_noise_memory(values, n_selected_cells, mesh):
         ('thermal noise vectors (host)', 6 * cells * COMPLEX128_BYTES)))
 
 
+def _phase_change_memory(values, n_selected_cells, mesh):
+    """Device: the per-cell phase arrays (two int64 indices, T_pc, dT, L float64) and the window bool mask kept by the
+    build; per transient step the unknown copy, the Newton iterate, direction and line-search trial / residual (window,
+    float64) and ~12 float64 work vectors per phase cell. Triangles / tetrahedra (FEMHeatMixin, linear elements, host):
+    the element mask, L per element and T_pc / dT per node; the kept lumped diagonal term (CSR + input copy); per step
+    ~10 full-numbering float64 vectors (start, iterate, trial values, latent diagonal, drive, row sums, residual) and
+    ~16 float64 per phase node (the selection's share of the nodes)."""
+    if mesh.kind in FREE_MESH_KINDS:
+        nodes = int(mesh.n_nodes)   # linear elements (validation refuses quadratic ones)
+        elements = max(int(mesh.n_elements), 1)
+        phase_nodes = int(math.ceil(nodes * min(max(int(n_selected_cells), 0) / elements, 1.0)))
+        return MemoryEstimate.from_items(host_items=(
+            ('phase change element and node arrays (host)', elements * (1 + FLOAT64_BYTES) + 2 * nodes * FLOAT64_BYTES),
+            ('phase change lumped capacity diagonal (host, kept term)', nodes * (2 * FLOAT64_BYTES + 2 * 4)),
+            ('phase change Newton vectors (host, transient)',
+             10 * nodes * FLOAT64_BYTES + 16 * phase_nodes * FLOAT64_BYTES)))
+    cells = window_cell_count(mesh)
+    selected = int(n_selected_cells)
+    return MemoryEstimate.from_items(
+        items=(('phase change cell arrays', 5 * selected * FLOAT64_BYTES + cells),),
+        run_items=(('phase change step work', 5 * cells * FLOAT64_BYTES + 12 * selected * FLOAT64_BYTES),))
+
+
+def _surface_to_surface_memory(values, n_selected_cells, mesh):
+    """Host: the dense view factor, radiosity system and response matrices (three n x n float64 at the reduction) of
+    the selection's patch count n (_s2s_patches). Shared by every feature of the enclosure, so each one prices the
+    whole guess (conservative)."""
+    patches = min(_s2s_patches(n_selected_cells, mesh), S2S_MAX_PATCHES)
+    return MemoryEstimate.from_items(host_items=(
+        ('surface-to-surface view factors and radiosity (host)', 3 * patches * patches * FLOAT64_BYTES),))
+
+
+def _on_3d_mesh(mesh) -> bool:
+    return mesh.kind == TETRAHEDRON_MESH or int(getattr(mesh, 'nz', 1)) > 1
+
+
+def _s2s_patches(n_selected_cells, mesh) -> int:
+    """Radiating patches of a selection, guessed as the surface of a compact one (2D: 4 sqrt(cells), 3D:
+    6 cells^(2/3))."""
+    selected = max(int(n_selected_cells), 1)
+    return int(math.ceil(6.0 * selected ** (2.0 / 3.0) if _on_3d_mesh(mesh) else 4.0 * math.sqrt(selected)))
+
+
+def _build_time_estimate(settings_values, mesh, context, shapes):
+    """The surface-to-surface enclosure built at finalize (view factors, obstruction rays, radiosity solve:
+    surface_radiation.enclosure_build_ops) on the patches of every such feature together."""
+    features = [feature for feature in context.physics_spec.features
+                if feature.enabled and feature.type == _S2S_FEATURE]
+    if not features:
+        return TimeEstimate()
+    patches = sum(_s2s_patches(context.selection_cells(feature.selection, shapes), mesh) for feature in features)
+    values = resolve_values(HEAT_PHYSICS.feature_type(_S2S_FEATURE).params, features[0].params, context.parameters)
+    dimensions = 3 if _on_3d_mesh(mesh) else 2
+    ops = enclosure_build_ops(min(patches, S2S_MAX_PATCHES), dimensions, values['side'], values['shadowing'],
+                              primitives_per_patch=2 if dimensions == 3 and mesh.kind == TENSOR_MESH else 1)
+    return TimeEstimate((TimeItem('surface-to-surface view factors and radiosity', 'enclosure', 1.0, 'guess', ops),))
+
+
 def _triangle_issues(vctx, settings_values, path):
     """Rules of heat on a triangle mesh (FEMHeatPhysics): no azimuthal order m != 0, no thermal_noise
     study (its operator is the finite-volume one)."""
@@ -819,7 +1110,7 @@ def _triangle_issues(vctx, settings_values, path):
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
     """symmetry: the shared mirror-feature rules (definition_helpers.mirror_feature_issues)."""
-    return mirror_feature_issues(vctx, physics_spec, feature_spec, _SETTINGS)
+    return mirror_feature_issues(vctx, physics_spec, feature_spec, settings_params(physics_spec))
 
 
 def _validate_heat(vctx, physics_spec, settings_values):
@@ -892,11 +1183,15 @@ def _steps_in_time(settings_values):
     return settings_values['time_mode'] == 'transient'
 
 
+def _radiates(physics_spec) -> bool:
+    return any(feature.enabled and feature.type in _RADIATING_FEATURES for feature in physics_spec.features)
+
+
 def _operator_follows_state(context, transient) -> bool:
     """Whether the run re-assembles or refactorises the heat operator: k (transient: rho, cp) follows a state or t, or a
     radiation feature re-linearises its loss (transient: per step; steady: per re-linearisation), which refreshes the
     diagonal and sets the linear solver up again (multigrid re-setup / direct refactorisation) inside the run."""
-    if any(feature.enabled and feature.type == 'radiation' for feature in context.physics_spec.features):
+    if _radiates(context.physics_spec):
         return True
     return material_follows_state(context, _CONDUCTIVITY_PROPERTIES + (('rho', 'cp') if transient else ()))
 
@@ -923,7 +1218,10 @@ def _memory_estimate(settings_values, mesh, context):
     follows_state = _operator_follows_state(context, transient)
     # a reused sweep build repainting k re-assembles and sets the solver up per value, in the run
     swept = material_follows_sweep(context, _CONDUCTIVITY_PROPERTIES)
-    refactorizes = follows_state or swept
+    # a phase change refreshes the capacity and sets the solver up again per enthalpy Newton iterate (its latent
+    # diagonal changes): HeatPhysics._solve_phase_change (refresh_capacity), FEMHeatPhysics._solve_phase_change
+    phase = transient and _has_phase_change(context.physics_spec)
+    refactorizes = follows_state or swept or phase
     if mesh.kind in FREE_MESH_KINDS:   # FEMHeatPhysics[3D]: T, Q, Q_ext, |q| per element + the FEM system
         estimator = fem_diffusion_estimate if mesh.kind == TRIANGLE_MESH else fem_diffusion_estimate_3d
         order = element_order(settings_values)
@@ -935,7 +1233,7 @@ def _memory_estimate(settings_values, mesh, context):
         n_dofs, entries = fem_time_system(mesh, order)
         return _with_heat_method(estimate, settings_values, mesh, context, transient, follows_state,
                                  active_dofs(n_dofs, fraction), FEM_UNKNOWNS_TEXTS[order], entries,
-                                 sources_work=(FEM_HOST_WORK_ITEM,), fem_order=order, swept=swept)
+                                 sources_work=(FEM_HOST_WORK_ITEM,), fem_order=order, swept=swept, phase=phase)
     fields = MemoryEstimate.from_items((('T, Q, Q_ext (3 x float32)', 3 * FLOAT32_BYTES * int(mesh.n_cells)),))
     precision = linear_solver_precision(context)
     # flux: heat_flux_magnitude (renderer reads, snapshots, error_indicator) after a solve; backend: where a multigrid
@@ -971,8 +1269,9 @@ def _memory_estimate(settings_values, mesh, context):
         noise = _line_block_noise_estimate(mesh, context)
         method = _noise_method(mesh, context, estimate, noise, window_cells, row_entries)
         return replace(combine((estimate, noise)), methods=(method,))
+    phase_work = (PHASE_NEWTON_ITEM,) if phase else ()
     return _with_heat_method(estimate, settings_values, mesh, context, transient, follows_state, window_cells,
-                             _CELL_UNKNOWNS_TEXT, row_entries, swept=swept)
+                             _CELL_UNKNOWNS_TEXT, row_entries, sources_work=phase_work, swept=swept, phase=phase)
 
 
 # what the temperature is on the mesh (completes 'The temperature is ...'), per FEM element order
@@ -980,6 +1279,8 @@ _CELL_UNKNOWNS_TEXT = 'one value per cell of the window'
 FEM_UNKNOWNS_TEXTS = {1: 'one value per mesh node', 2: 'one value per mesh node and per edge midpoint'}
 # run-time item label of the FEM host work per solve (_time_estimate)
 FEM_HOST_WORK_ITEM = 'FEM host work per solve (loads, T, transfers)'
+# ... of the enthalpy Newton beside its assembly and solve on a tensor window (_phase_newton_item)
+PHASE_NEWTON_ITEM = 'phase change: enthalpy Newton iterate (per-cell inversion, line search)'
 # the governing equations (SolveMethod.equation): steady conduction, or with the stored heat (transient); the boundary
 # lines are the conditions the features set
 _HEAT_BOUNDARIES = (r' \\ -k \frac{\partial T}{\partial n} &= h \left( T - T_{\infty} \right) + '
@@ -1039,17 +1340,24 @@ def _with_out_of_plane_loss(words, physics_spec):
 
 
 def _with_heat_method(estimate, settings_values, mesh, context, transient, refactorizes, unknowns, unknowns_text,
-                      row_entries, sources_work=(), fem_order=0, swept=False):
+                      row_entries, sources_work=(), fem_order=0, swept=False, phase=False):
     """The estimate with heat's solve method (fem.diffusion.diffusion_solve_method) in a stationary / time_dependent
     study or as a background physics: what repeats is the time stepping, a k(T) or radiation fixed point, or a coupled
-    source. fem_order: the Lagrange order on an element mesh (0: the finite-volume cells); swept: a reused sweep build
-    repaints k, so the solver is set up per value. An optimization study (forward and adjoint solves per design)
-    declares none yet."""
+    source. refactorizes: _operator_follows_state (a material of the state, or radiation); fem_order: the Lagrange
+    order on an element mesh (0: the finite-volume cells); swept: a reused sweep build repaints k, so the solver is
+    set up per value; phase: a transient phase change (an enthalpy Newton per step, the solver set up per round). An
+    optimization study (forward and adjoint solves per design) declares none yet."""
     from ...model.schema import solver_backend
     if context.spec.study.type == OPTIMIZATION_STUDY:
         return estimate
-    radiation = any(feature.enabled and feature.type == 'radiation' for feature in context.physics_spec.features)
+    radiation = any(feature.enabled and feature.type in _RADIATING_FEATURES
+                    for feature in context.physics_spec.features)
+    surface_radiation = any(feature.enabled and feature.type == 'surface_to_surface_radiation'
+                            for feature in context.physics_spec.features)
     steady_radiation = radiation and not transient
+    # a material value of the state (radiation alone also makes refactorizes True)
+    materials_follow = refactorizes and material_follows_state(
+        context, _CONDUCTIVITY_PROPERTIES + (('rho', 'cp') if transient else ()))
     words = _with_out_of_plane_loss(replace(_HEAT_WORDS, equation=_HEAT_TRANSIENT,
                                             symbols=_HEAT_SYMBOLS + _HEAT_CAPACITY_SYMBOLS) if transient
                                     else _HEAT_WORDS, context.physics_spec)
@@ -1059,22 +1367,35 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
         duration = plain_number(study_settings.get('duration'), context.parameters)
         count = f' ({math.ceil(duration / time_step - 1e-9):,} time steps)' if duration and time_step > 0 else ''
         capacity = r'\mathbf{M}' if fem_order else r'\mathbf{C}'
+        changes = []
+        if materials_follow:
+            changes.append('A material value that follows the temperature rebuilds the matrix and the solver set-up '
+                           'first.')
+        if radiation:
+            changes.append('Radiation is linearised at the temperature of the last step: the diagonal of the matrix '
+                           'changes, so the solver is set up again.')
+        if phase:
+            changes.append('Where a material melts or freezes, each step runs Newton rounds on the heat content '
+                           '(enthalpy), shortened when a round would overshoot, until the phase-change cells settle '
+                           f'(at most {PHASE_MAX_ITERATIONS} rounds): every round refreshes their heat capacity and '
+                           'sets the solver up again (a new factorisation with a direct solver).')
         repeat = (f'Step through time{count} (implicit Euler)',
                   f"'{words.sources_title}', the solve and the write-back repeat at every time step of "
                   f'{time_step:.3g} s, starting from the last temperature. '
-                  + ('A material value that follows the temperature rebuilds the matrix and the solver set-up first.'
-                     if refactorizes else 'The matrix and the solver set-up are kept.')
-                  + (' Radiation is linearised at the temperature of the last step.' if radiation else ''),
+                  + (' '.join(changes) if changes else 'The matrix and the solver set-up are kept.'),
                   dict(equation=(rf'\left( \frac{{{capacity}}}{{\Delta t}} + \mathbf{{K}} \right) '
                                  rf'\mathbf{{T}}^{{n+1}} = \frac{{{capacity}}}{{\Delta t}} \mathbf{{T}}^{{n}} + '
-                                 r'\mathbf{b}^{n+1}'),
+                                 r'\mathbf{b}^{n}'),
                        symbols=((r'\mathbf{T}^{n}', 'temperatures of every unknown at time step n'),
                                 (capacity, 'the heat capacities: ' + ('the capacity (mass) matrix of the elements'
                                                                       if fem_order else
                                                                       'one per cell, on the diagonal')),
                                 (r'\mathbf{K}', 'the conduction matrix built in the assemble step above'),
-                                (r'\mathbf{b}^{n+1}', 'the sources and boundary values at the end of the step'),
+                                (r'\mathbf{b}^{n}', 'the sources and boundary values of the step: values that change '
+                                                    'with time are taken at its start t_n (coupled sources as last '
+                                                    'written), a first-order lag'),
                                 (r'\Delta t', f'time step, {time_step:.3g} s')),
+                       terms=('implicit_euler',) + (('damped_newton',) if phase else ()),
                        diagram='time_steps:scheme=implicit_euler'))
     elif context.spec.study.type == TIME_DEPENDENT_STUDY:
         repeat = ('Solve again at every step of the study',
@@ -1090,17 +1411,21 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
                                  'the matrix with the conductivities of those temperatures')),
                        diagram='iteration'))
     elif steady_radiation:
-        repeat = ('Repeat until the radiation settles (Newton linearisation)',
+        anderson = (' Between surfaces the exchanged heat is taken from the last round, and the surface temperatures '
+                    'it is linearised at are extrapolated from the last few rounds (Anderson mixing).'
+                    if surface_radiation else '')
+        repeat = ('Repeat until the radiation settles ('
+                  + ('linearisation, Anderson mixing)' if surface_radiation else 'Newton linearisation)'),
                   'The radiated heat grows with the fourth power of the temperature: it is linearised at the new '
                   'temperature and the steps from the solver set-up on repeat until the radiating cells change by less '
-                  f'than {RADIATION_TOLERANCE:.0e} (at most {RADIATION_MAX_ITERATIONS} rounds).',
+                  f'than {RADIATION_TOLERANCE:.0e} (at most {RADIATION_MAX_ITERATIONS} rounds).' + anderson,
                   dict(equation=(r'\varepsilon \sigma_{SB} \left( T^{4} - T_{\infty}^{4} \right) \approx '
                                  r'\varepsilon \sigma_{SB} \left( T_{m}^{4} - T_{\infty}^{4} \right) + '
                                  r'4 \varepsilon \sigma_{SB} T_{m}^{3} \left( T - T_{m} \right)'),
                        symbols=(('T_{m}', 'temperature of a radiating cell after round m'),
                                 (r'4 \varepsilon \sigma_{SB} T_{m}^{3}',
                                  'the slope: a conductance to the surroundings added to the diagonal of the matrix')),
-                       diagram='newton'))
+                       terms=('newton',) + (('anderson',) if surface_radiation else ()), diagram='newton'))
     elif any(coupling.enabled and coupling.target == context.physics_spec.name for coupling in context.spec.couplings):
         repeat = ('Repeat while the coupled physics settle',
                   "A coupling changes the heat sources: the sources, the solve and the write-back repeat with the same "
@@ -1258,7 +1583,7 @@ _HELD_TEMPERATURE = HeldValues(feature_types=frozenset({'temperature', 'fixed_te
 
 def _time_estimate(settings_values, mesh, context):
     """The DiffusionSystem recipe on the window (transient: time_step per step); triangles / tetrahedra: the 2D / 3D
-    recipe at the Lagrange unknowns with their CSR entries per row (fem.diffusion.fem_time_system, uncalibrated) plus
+    recipe at the active elements' Lagrange unknowns with their CSR entries per row (fem.diffusion.fem_time_system) plus
     the host work per solve (fem_solve_host_ops); a thermal_noise study: _noise_time_estimate."""
     if context.study.type == THERMAL_NOISE_STUDY:
         return _noise_time_estimate(mesh, context)
@@ -1266,12 +1591,23 @@ def _time_estimate(settings_values, mesh, context):
     held = None if transient else _HELD_TEMPERATURE   # implicit steps: the capacity term is not in the estimate
     # the operator is re-assembled only when k changes (a coupling writing Q leaves the build's factorisation)
     operator_changes = material_follows_state(context, _CONDUCTIVITY_PROPERTIES)
+    iterations = None
+    if transient and _has_phase_change(context.physics_spec):
+        # enthalpy Newton per step: ~_PHASE_SOLVES_GUESS solves (a melting front), each on a refreshed capacity
+        iterations = (_PHASE_SOLVES_GUESS, PHASE_MAX_ITERATIONS)
+    elif _radiates(context.physics_spec):
+        # each solve on a re-linearised T^4 loss (diagonal refresh, refactorisation): a steady loop, once per step
+        iterations = (1.0, 1) if transient else (_RADIATION_SOLVES_GUESS, RADIATION_MAX_ITERATIONS)
+        operator_changes = True
     if mesh.kind in FREE_MESH_KINDS:
         order = element_order(settings_values)
         unknowns, entries = fem_time_system(mesh, order)
-        estimate = diffusion_time_estimate(context, unknowns, 3 if mesh.kind == TETRAHEDRON_MESH else 2,
+        fraction = _active_fraction(context, mesh, transient)
+        estimate = diffusion_time_estimate(context, active_dofs(unknowns, fraction),
+                                           3 if mesh.kind == TETRAHEDRON_MESH else 2,
                                            transient=transient, time_step=settings_values['time_step'], held=held,
-                                           operator_changes=operator_changes, entries_per_row=entries)
+                                           operator_changes=operator_changes, entries_per_row=entries,
+                                           iterations=iterations)
         # the FEM system's host work per solve (loads, T at the centroids, transfers), counted like its rhs
         rhs = next(item for item in estimate.items if item.label == DIFFUSION_RHS_ITEM)
         host = TimeItem(FEM_HOST_WORK_ITEM, 'solve', rhs.count, rhs.count_kind,
@@ -1279,12 +1615,54 @@ def _time_estimate(settings_values, mesh, context):
                         counter=rhs.counter)
         return combine_time((estimate, TimeEstimate((host,))))
     optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
-    return diffusion_time_estimate(context, context.window_cells(), 3 if context.spec.is_3d else 2,
-                                   cross_term=context.material_sets('k_xy'), transient=transient,
-                                   time_step=settings_values['time_step'], held=held,
-                                   operator_changes=operator_changes or optimization is not None,
-                                   iterations=optimization,
-                                   face_value_updates=time_following_values(context.physics_spec))
+    if optimization is not None:   # refuses radiation and transient runs
+        iterations = optimization
+    diffusivity = _largest_diffusivity(context) if transient else None
+    if diffusivity is not None:
+        held = _HELD_TEMPERATURE   # steps long against the diffusion time are conditioned as the steady operator
+    estimate = diffusion_time_estimate(context, context.window_cells(), 3 if context.spec.is_3d else 2,
+                                       cross_term=context.material_sets('k_xy'), transient=transient,
+                                       time_step=settings_values['time_step'], held=held,
+                                       operator_changes=operator_changes or optimization is not None,
+                                       iterations=iterations,
+                                       face_value_updates=time_following_values(context.physics_spec),
+                                       diffusivity=diffusivity)
+    if transient and _has_phase_change(context.physics_spec):
+        return combine_time((estimate, TimeEstimate((_phase_newton_item(estimate, context.window_cells()),))))
+    return estimate
+
+
+def _phase_newton_item(estimate, window_cells):
+    """Run-time item of the enthalpy Newton iterates beside their solves: many small float64 calls on the phase cells
+    (at most the window) with blocking host reads, counted as the diffusion recipe's right-hand sides."""
+    rhs = next(item for item in estimate.items if item.label == DIFFUSION_RHS_ITEM)
+    calls = _PHASE_ITERATE_CALLS + _PHASE_INVERSION_STEPS_GUESS * _PHASE_INVERSION_CALLS
+    reads = _PHASE_ITERATE_READS + _PHASE_INVERSION_STEPS_GUESS * _PHASE_INVERSION_READS
+    ops = (elementwise(window_cells, 2 * calls, calls, FLOAT64_BYTES, launches=calls), PythonCalls(calls), Sync(reads))
+    return TimeItem(PHASE_NEWTON_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit, per_step=rhs.per_step,
+                    counter=rhs.counter)
+
+
+def _largest_diffusivity(context):
+    """Largest k / (rho cp) [m^2/s] of the selected conducting materials; None when one of their values is unset,
+    state-dependent or unresolved, or nothing conducts."""
+    largest = 0.0
+    for _, properties, _ in selected_material_data(context.spec, unresolved=True):
+        if properties is None:
+            return None
+        isotropic = properties.get('k')
+        components = [properties.get(name, isotropic) for name in ('k_xx', 'k_yy', 'k_zz')]
+        conductivities = [plain_number(value, context.parameters) for value in components if value is not None]
+        if None in conductivities:
+            return None
+        conductivity = max(conductivities, default=0.0)
+        if conductivity <= 0.0:
+            continue
+        density, heat_capacity = (plain_number(properties.get(name), context.parameters) for name in ('rho', 'cp'))
+        if not density or not heat_capacity:
+            return None
+        largest = max(largest, conductivity / (density * heat_capacity))
+    return largest or None
 
 
 _NOISE_FEATURE_TYPES = ('thermorefractive_noise', 'particle_noise')
@@ -1636,8 +2014,8 @@ _FEATURES = (
                 summary='Feeds a given heat flow per area in through the selected domain edges or object boundaries.',
                 description='Prescribed heat flux. Outer faces: a Neumann condition; object perimeters: flux * '
                             'perimeter length / cell area into the boundary cells inside the object (true perimeter '
-                            'length to ~2 %; conformal_boundaries: per cut-cell chord of the drawn outline). Does not '
-                            'anchor a steady solve.',
+                            'length to ~2 %; conformal_boundaries: per cut-cell chord of the drawn outline; 3D: '
+                            'perimeter area / cell volume of the voxel faces). Does not anchor a steady solve.',
                 apply=make_apply_inward_flux('flux'), grids=_FEM_GRIDS),
     FeatureType('convection', 'Convective cooling', 'boundary_condition', 'boundary',
                 params=(_heat_transfer_coefficient_param(), _ambient_temperature_param()),
@@ -1646,8 +2024,9 @@ _FEATURES = (
                 description='Convective loss h (T - T_ext) per area. Outer faces: a Robin condition in series with '
                             'the half cell; object perimeters: the boundary cells inside the object lose h * perimeter '
                             'length / cell area * (T - T_ext) (true perimeter length to ~2 %; conformal_boundaries: '
-                            'h L / (1 + h delta / k_n) per cut-cell chord L at distance delta). Anchors a steady solve '
-                            'when h > 0.',
+                            'h L / (1 + h delta / k_n) per cut-cell chord L at distance delta; 3D tensor meshes: h * '
+                            'normal-weighted voxel face area, curved surfaces to a few %). Anchors a steady solve when '
+                            'h > 0.',
                 apply=_apply_convection, grids=_FEM_GRIDS),
     FeatureType('radiation', 'Surface-to-ambient radiation', 'boundary_condition', 'boundary',
                 params=(Param('emissivity', 'float', 0.9, label='Surface emissivity', unit='1', min=0.0, max=1.0,
@@ -1667,9 +2046,59 @@ _FEATURES = (
                             'eps sigma T^3 ~ 5 W/(m^2 K) at 300 K). Adds to the face condition (with convection both '
                             'act). Linearised: a steady solve re-solves until the radiating temperatures change by < '
                             '1e-7 relative (at most 50 solves, then a run warning), a transient step uses its start '
-                            'temperature. Anchors a steady solve when eps > 0. No view factors or surface-to-surface '
-                            'exchange.',
+                            'temperature. Anchors a steady solve when eps > 0. Every surface sees only the ambient; '
+                            'radiation exchanged between surfaces that see each other: surface_to_surface_radiation.',
                 apply=_apply_radiation, grids=_FEM_GRIDS),
+    FeatureType('surface_to_surface_radiation', 'Surface-to-surface radiation', 'boundary_condition', 'boundary',
+                allow_outer_faces=False,
+                params=(Param('emissivity', 'float', 0.9, label='Surface emissivity', unit='1', min=0.0, max=1.0,
+                              help='Hemispherical grey-body eps of the selected surfaces (diffuse, 1 - eps reflected); '
+                                   'other surfaces of the enclosure take their own feature.',
+                              tip='How strongly these surfaces emit and absorb compared with a black body: 1 = black, '
+                                  'polished metal about 0.05.'),
+                        Param('T_amb', 'float', 293.15, label='Ambient temperature', unit='K', min=0.0,
+                              min_exclusive=True,
+                              help="Temperature of the surroundings seen through the ambient view factor 1 - sum_j "
+                                   "F_ij (enclosure 'open'; unused when 'closed').",
+                              tip='Temperature of whatever the surfaces see that is not another selected surface.'),
+                        Param('side', 'choice', 'outside', label='Radiating side', choices=('outside', 'inside'),
+                              choice_labels=(('outside', 'Outside the objects'), ('inside', 'Inside the objects')),
+                              help="outside: the selected objects are solid and radiate into the space around them; "
+                                   'inside: the selected objects are cavities (e.g. a k = 0 gap) whose walls radiate '
+                                   'into them. The same for every such feature of the physics.',
+                              tip='Whether the radiation travels around the selected objects or inside them (a '
+                                  'cavity or gap).'),
+                        Param('enclosure', 'choice', 'open', label='Enclosure', choices=('open', 'closed'),
+                              choice_labels=(('open', 'Open to the ambient'), ('closed', 'Closed')),
+                              help="open: what a surface does not see of the others it sees of the ambient at T_amb "
+                                   "(anchors a steady solve); closed: the view factors are rescaled to sum to 1 (the "
+                                   'selected surfaces enclose the medium completely; anchor the solve otherwise).',
+                              tip='Open when the surfaces also see the surroundings; closed when they fully enclose '
+                                  'the radiating space.'),
+                        Param('shadowing', 'bool', True, label='Shadowing',
+                              help='Test obstruction of every pair by the selected surfaces (ray tests); off for '
+                                   'convex enclosures without obstacles (faster).',
+                              tip='Whether surfaces may hide each other. Turn off only when nothing blocks the view '
+                                  'between any two surfaces.')),
+                summary='Radiation exchanged between surfaces that see each other (and with the surroundings), as '
+                        'between a heater and its shield or across a vacuum gap.',
+                description='Diffuse grey surface-to-surface radiation by the radiosity method. Patches: the faces '
+                            'between the selected objects and the radiating medium (tensor meshes: cell / voxel faces, '
+                            'each owned by its solid cell; triangles / tetrahedra: the interface edges / faces, the '
+                            'medium must not conduct and the solid side must: a validation error judged on the '
+                            'material preview pixels, the run refuses what a sub-pixel part hides). View factors: 2D '
+                            'Hottel crossed strings of the mutually facing '
+                            'parts (pairs partly obstructed: 4 x 4 sub-pairs by their centre rays), 3D the contour '
+                            'integral from 2 x 2 Gauss points (point kernel for pairs straddling a plane, Gauss-point '
+                            'rays for obstruction); A F symmetrised, rows capped at 1 (open) or scaled to 1 (closed). '
+                            'Net loss per patch q = K sigma T^4 - b; linearised per solve like radiation (self slope '
+                            'in the operator, the exchange lagged), a steady solve iterates with Anderson(5) on the '
+                            'patch temperatures until they change by < 1e-7 relative (at most 50 solves, then a run '
+                            'warning). Only the selected surfaces radiate and shadow; one enclosure per physics (side, '
+                            f'enclosure and shadowing shared); at most {S2S_MAX_PATCHES} patches (dense matrices). '
+                            'Planar Cartesian 2D or Cartesian 3D (no axisymmetric, polar or mirror planes).',
+                apply=_apply_surface_to_surface, validate=_validate_surface_to_surface, grids=_FEM_GRIDS,
+                memory_estimate=_surface_to_surface_memory),
     FeatureType(_SYMMETRY_FEATURE, 'Symmetry', 'boundary_condition', 'boundary', allow_interior=False,
                 summary='Makes the selected domain edges mirror planes, so only half (or a quarter) of a structure '
                         'that is the same on both sides of them needs to be drawn.',
@@ -1751,6 +2180,41 @@ _FEATURES = (
                             'only as the starting guess and for cells that neither conduct nor lose heat (validation '
                             'info).',
                 apply=_apply_initial_temperature, validate=_validate_initial_temperature, grids=_FEM_GRIDS),
+    FeatureType('phase_change', 'Phase change (latent heat)', 'domain_condition', 'domain',
+                params=(Param('T_pc', 'float', 273.15, label='Phase change temperature', unit='K', min=0.0,
+                              min_exclusive=True,
+                              help='Centre of the transition (melting point): solid below T_pc - dT / 2, liquid '
+                                   'above T_pc + dT / 2.',
+                              tip='Temperature at which the material melts or solidifies, e.g. 273.15 K for ice.'),
+                        Param('dT', 'float', 1.0, label='Transition interval', unit='K', min=0.0, min_exclusive=True,
+                              help='Width of the smoothed transition; the latent heat is released over it. A few '
+                                   'times the temperature change of one time step keeps the iteration short; a pure '
+                                   'substance melting at one temperature needs dT small against the temperature '
+                                   'differences of interest.',
+                              tip='Temperature range over which the material changes phase. Smaller is sharper but '
+                                  'needs shorter time steps.'),
+                        Param('L', 'float', 3.34e5, label='Latent heat', unit='J/kg', min=0.0,
+                              help='Latent heat of fusion per mass (ice 3.34e5, paraffin ~2e5, aluminium 3.97e5).',
+                              tip='Heat absorbed per kilogram to melt the material (released again when it '
+                                  'freezes).')),
+                summary='Adds the latent heat of melting and solidification to the selected domains, so they '
+                        'absorb heat at their melting temperature without warming up.',
+                description='Enthalpy H = cp T + L alpha(T) per kg with the smoothed liquid fraction alpha = 3 s^2 - 2 '
+                            's^3, s = (T - T_pc) / dT + 1/2 clipped to [0, 1] (output field phase_indicator = alpha, '
+                            '0 outside phase_change domains). Each implicit-Euler step iterates Newton on H (the '
+                            'apparent capacity rho (cp + L d alpha / dT) at the iterate, its temperature recovered '
+                            'per cell from the linearised enthalpy, the step halved until the residual decreases) '
+                            'until no cell moves by more than 1e-6 dT (at most '
+                            '40 solves, then a run warning): energy-conserving for any dT and step. Needs rho and cp; '
+                            'a steady solve ignores it (validation info). One phase_change per cell (overlaps are an '
+                            'error). Triangles (planar or axisymmetric) and tetrahedra: linear elements only (an '
+                            "error for discretization 'quadratic'); the enthalpy is per mesh node on the row-sum "
+                            'lumped capacity of the selected elements (each node: its share of rho cp and rho L), the '
+                            'temperature recovered per node and every Newton solve refactorises; phase_indicator is '
+                            'per element the mean of its nodes\' fractions; features of different T_pc / dT may not '
+                            'share a mesh node (run error).',
+                apply=_apply_phase_change, validate=_validate_phase_change, grids=_FEM_GRIDS,
+                memory_estimate=_phase_change_memory),
     FeatureType('temperature_probe', 'Temperature probe', 'probe', 'point',
                 object_kinds=('point',), max_entities=1, result_kind='timeseries',
                 summary='Records the temperature at a point after every heat solve.',
@@ -1776,7 +2240,7 @@ _FEATURES = (
                 validate=_validate_particle_noise, memory_estimate=_thermorefractive_noise_memory),
     *diffusion_design_features('Thermal conductivity', _CONDUCTIVITY_UNIT, 0.1, 100.0, 'temperature', 'K',
                                refusal=lambda feature: 'radiation makes the steady solve nonlinear'
-                               if feature.type == 'radiation' else None),
+                               if feature.type in _RADIATING_FEATURES else None),
 )
 
 HEAT_PHYSICS = PhysicsType(
@@ -1792,10 +2256,12 @@ HEAT_PHYSICS = PhysicsType(
     summary='Heat conduction in solids, either the steady state or changing in time. Domain edges without a boundary '
             'condition are insulated.',
     description='Anisotropic heat conduction, finite volumes on the rise T - T0, 2D per unit z length or 3D (7-point '
-                'stencil with k_zz; boundary features on outer faces only, no k_xy, no out_of_plane_convection): '
+                'stencil with k_zz; object surfaces = the voxel faces of the object union, convection / heat_flux / '
+                'radiation weighted by the smoothed normal, no k_xy, no out_of_plane_convection): '
                 'steady state or implicit-Euler transient (time_mode), on the physical window (T edge-extended into '
                 'an EM PML ring). Unreferenced outer faces are insulated (a later boundary feature on a face wins). A '
-                'steady solve needs an anchor: a temperature, h > 0 convection, radiation, a fixed-temperature domain '
+                'steady solve needs an anchor: a temperature, h > 0 convection, radiation '
+                '(surface_to_surface_radiation: an open enclosure), a fixed-temperature domain '
                 'or out-of-plane convection. With EM in a time-dependent study set every to a few hundred EM steps '
                 f'(validation warns below {MIN_EM_STEPS_PER_SOLVE}). Triangle meshes (planar or axisymmetric): '
                 'elements of the discretization order on the conducting window elements; object perimeters are '
@@ -1812,7 +2278,7 @@ HEAT_PHYSICS = PhysicsType(
     output_fields=tuple(HeatRenderer.field_infos.values()),
     source_slots={'volumetric_power': ('W/m^3', 'Field Q: each transfer replaces it (PML ring ignored) with the sum '
                                                 'of the heating couplings (em_heat_joule, currents_heat_joule, '
-                                                'fluid_heat_convection).')},
+                                                'fluid_heat_convection, the magnetic and AC loss couplings).')},
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, THERMAL_NOISE_STUDY, OPTIMIZATION_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # linear: the CG solves; shifted: (j omega C + q^2 k_zz A + K) u = w of the noise spectra (sparse_direct =
@@ -1831,6 +2297,7 @@ HEAT_PHYSICS = PhysicsType(
     validate=_validate_heat,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
+    build_time_estimate=_build_time_estimate,
 )
 
 
@@ -1840,25 +2307,34 @@ def _selftest_cases():
     from .selftests_3d import SELFTEST_CASES_3D
     from .selftests_axisymmetric import AXISYMMETRIC_SELFTEST_CASES
     from .selftests_backend import BACKEND_SELFTEST_CASES
+    from .selftests_fluid import FLUID_SELFTEST_CASES
     from .selftests_coordinates import COORDINATE_SELFTEST_CASES
     from .selftests_cylindrical_3d import CYLINDRICAL_3D_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
     from .selftests_multigrid import MULTIGRID_SELFTEST_CASES
+    from .selftests_phase_change import PHASE_CHANGE_SELFTEST_CASES
+    from .selftests_phase_change_fem import PHASE_CHANGE_FEM_SELFTEST_CASES
     from .selftests_radiation import RADIATION_SELFTEST_CASES
+    from .selftests_s2s import S2S_SELFTEST_CASES
+    from .selftests_surfaces_3d import SURFACE_3D_SELFTEST_CASES
     from .selftests_thermal_noise import THERMAL_NOISE_SELFTEST_CASES
     from .selftests_time import TIME_SELFTEST_CASES
     from .selftests_unbounded import UNBOUNDED_SELFTEST_CASES
     return (SELFTEST_CASES + AXISYMMETRIC_SELFTEST_CASES + COORDINATE_SELFTEST_CASES + SELFTEST_CASES_3D
             + CYLINDRICAL_3D_SELFTEST_CASES + UNBOUNDED_SELFTEST_CASES + THERMAL_NOISE_SELFTEST_CASES
             + MULTIGRID_SELFTEST_CASES + BACKEND_SELFTEST_CASES + TIME_SELFTEST_CASES + FEM_SELFTEST_CASES
-            + FEM_3D_SELFTEST_CASES + RADIATION_SELFTEST_CASES)
+            + FEM_3D_SELFTEST_CASES + RADIATION_SELFTEST_CASES + SURFACE_3D_SELFTEST_CASES
+            + PHASE_CHANGE_SELFTEST_CASES + PHASE_CHANGE_FEM_SELFTEST_CASES + S2S_SELFTEST_CASES
+            + FLUID_SELFTEST_CASES)
 
 
 def register(registry):
     """Heat physics type, then its 'heated_slab', 'heated_chip_3d' and 'waveguide_thermal_noise' templates, then its
     selftest loader."""
+    from .definition_fluid import HEAT_FLUID_PHYSICS   # imports this module's features and validators
     registry.register_physics(HEAT_PHYSICS)
+    registry.register_physics(HEAT_FLUID_PHYSICS)
     registry.register_template('heated_slab', 'Heated slab', HEATED_SLAB_TEMPLATE_DESCRIPTION, heated_slab_spec,
                                summary=HEATED_SLAB_TEMPLATE_SUMMARY)
     registry.register_template('heated_chip_3d', 'Heated chip (3D)', HEATED_CHIP_TEMPLATE_DESCRIPTION,

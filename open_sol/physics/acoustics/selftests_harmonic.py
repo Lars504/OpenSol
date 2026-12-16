@@ -2,9 +2,9 @@
 triangles and tetrahedra (impedance, PML, sound-soft and vibrating ends) against the closed forms, the scattered-field
 background in an empty axisymmetric domain and its total-field twin against 2 p0 cos(k z), and the thin rigid disk
 <Delta p> / p0 -> (8 / 3 pi) k a, and the duct as a half model on a symmetry / antisymmetry face (unfolded surface
-totals). CPU backend, each case repeated on the gpu (variant 'gpu': back_end auto = cuDSS
-mixed, B1c). pressure_acoustics_host_direct: the PML duct on the MUMPS /
-PARDISO back ends against SuperLU (skipped without python-mumps / pydiso)."""
+totals). CPU backend, the PML ducts repeated on the gpu (variant 'gpu': back_end auto = cuDSS mixed, B1c).
+pressure_acoustics_host_direct: the PML duct on the MUMPS / PARDISO back ends against SuperLU (skipped without
+python-mumps / pydiso)."""
 import math
 
 import numpy as np
@@ -22,9 +22,9 @@ _STUDY = FREQUENCY_RESPONSE_STUDY
 _AIR_DENSITY = 1.2                 # kg/m^3
 _AIR_SPEED = 343.0                 # m/s
 _AIR = {'rho': _AIR_DENSITY, 'sound_speed': _AIR_SPEED}
-# B1c: every case again on the gpu, where the 'linear' role's back_end auto resolves to cudss_mixed (with nvmath; else
-# SuperLU): the same graded tolerance (checks return errors in tolerance units, tolerance 1)
-_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu'),)
+# B1c: the PML duct again on the gpu (triangles, tetrahedra), where the 'linear' role's back_end auto resolves to
+# cudss_mixed (with nvmath; else SuperLU). Only the linear solve runs there, so the other features need no gpu twin.
+_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu', runs=('pml',)),)
 
 
 def _wavenumber(frequency):
@@ -154,7 +154,8 @@ _DUCT_DESCRIPTION = (
     f'(L - x)) / sin(k L)) or a PML of {_DUCT_PML_CELLS} element sizes (R {_DUCT_PML_REFLECTION:g}); an inward normal '
     f'velocity {_DUCT_VELOCITY:g} m/s on x_lo with the impedance end (rho c v0 exp(-j k x)). Probes at x = 0.05 .. 0.45 '
     f'm: the field runs within {_DUCT_FIELD_TOLERANCE:g} of the peak; the PML run fitted to forward + backward waves, '
-    f'|backward / forward| <= {_DUCT_REFLECTION_TOLERANCE:g} and |forward / p0 - 1| <= {_DUCT_FORWARD_TOLERANCE:g}. '
+    f'|backward / forward| <= {_DUCT_REFLECTION_TOLERANCE:g} and |forward / p0 - 1| <= {_DUCT_FORWARD_TOLERANCE:g}; a '
+    'gpu variant repeats it. '
     'measured = error = the worst item in tolerance units, tolerance 1.')
 
 
@@ -495,13 +496,13 @@ HARMONIC_SELFTEST_CASES = (
     SelfTestCase(
         name='pressure_acoustics_background_empty',
         label='Pressure acoustics: background standing wave in an empty axisymmetric domain',
-        description=_EMPTY_DESCRIPTION, specs=_empty_specs, check=_check_empty, variants=_GPU_VARIANTS),
+        description=_EMPTY_DESCRIPTION, specs=_empty_specs, check=_check_empty),
     SelfTestCase(
         name='pressure_acoustics_duct_mirror',
         label='Pressure acoustics: half-width duct on a symmetry and an antisymmetry face',
-        description=_MIRROR_DESCRIPTION, specs=_mirror_specs, check=_check_mirror, variants=_GPU_VARIANTS),
+        description=_MIRROR_DESCRIPTION, specs=_mirror_specs, check=_check_mirror),
     SelfTestCase(
         name='pressure_acoustics_rigid_disk',
         label='Pressure acoustics: pressure difference across a thin rigid disk in a plane wave',
-        description=_DISK_DESCRIPTION, specs=_disk_specs, check=_check_disk, heavy=True, variants=_GPU_VARIANTS),
+        description=_DISK_DESCRIPTION, specs=_disk_specs, check=_check_disk),
 )

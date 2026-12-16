@@ -29,6 +29,12 @@ _BUCKETED_COPIES = 8               # arrays of at least this many copies rasteri
 # bool result and one float array are window-sized (full broadcast_to operands made 3-4 float64 window temporaries)
 _SEPARABLE_KINDS = ('rectangle', 'box', 'rounded_rectangle', 'circle', 'cylinder_z', 'sphere', 'ellipse', 'cad_solid')
 _PLANE_AXES = {'z': ('x', 'y'), 'x': ('y', 'z'), 'y': ('x', 'z')}   # extrusion axis -> model axes of the shape's (x, y)
+# smooth closed curves: resolved into their sampled polygon (values 'points'; the spec's points in 'control_points'),
+# so every polygon consumer (masks, outlines, meshers, gmsh, prisms, fab layouts) takes them unchanged
+SPLINE_KIND = 'spline'
+POLYGON_KINDS = ('polygon', SPLINE_KIND)   # resolved values['points'] = the closed polygon (implicitly closed)
+SPLINE_CURVES = ('through_points', 'b_spline')
+SPLINE_MAX_VERTICES = 2048   # sampled vertices of one spline at most (the O(n^2) crossing tests of the meshers)
 
 
 def plane_axes(axis) -> tuple:
@@ -177,6 +183,39 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
         description='Polygon (domain object) through its vertices, even-odd fill rule (overlapping parts of a '
                     'self-intersecting polygon are holes), half-open like rectangles (a centre on a left / bottom '
                     'edge is inside, on a right / top edge outside).'),
+    GeometryKind(SPLINE_KIND, 'Smooth closed curve', 'domain', (
+        Param(name='points', kind='points',
+              default=((1.5e-6, 1.5e-6), (2.5e-6, 1.6e-6), (2.4e-6, 2.5e-6), (1.6e-6, 2.3e-6)),
+              label='Points', unit='m',
+              help="Points [(x, y), ...]: at least 3, not all on one line, no point equal to the next (the last "
+                   "connects back to the first). curve 'through_points': the curve passes through them; 'b_spline': "
+                   "control points that pull the curve (it passes inside their polygon).",
+              tip='Points as x, y pairs separated by semicolons: at least 3, not all on one line, no point repeated '
+                  'right after itself.\n\nThe curve closes back to the first point.'),
+        Param(name='curve', kind='choice', default='through_points', label='Curve type', choices=SPLINE_CURVES,
+              choice_labels=(('through_points', 'Through the points (Catmull-Rom)'),
+                             ('b_spline', 'Pulled by control points (B-spline)')),
+              help="'through_points': closed centripetal Catmull-Rom spline through the points (tangent-continuous, "
+                   "no cusps or loops within a span); 'b_spline': closed uniform cubic B-spline of the control "
+                   "points (curvature-continuous, inside the convex hull of every 4 consecutive points).",
+              tip='- Through the points: the curve passes through every point.\n'
+                  '- Pulled by control points: a smoother curve that is pulled toward the points without passing '
+                  'through them.'),
+        Param(name='segments', kind='int', default=16, label='Chords per span', unit='1', min=2.0,
+              help='Straight chords per span between consecutive points: the curve is this polygon everywhere (cell '
+                   'tests, outlines, triangle and tetrahedron meshes, gmsh, fab layouts); every chord end is a mesh '
+                   'vertex. Chord sagitta ~ L^2 / (8 R segments^2) for a span of length L [m] and curvature radius R '
+                   f'[m]. At most {SPLINE_MAX_VERTICES} vertices per curve (points x segments).',
+              tip='How finely the smooth curve is followed: each piece between two points becomes this many straight '
+                  'chords.\n\nMore chords follow the curve more closely but put more mesh nodes on it.'),
+        *_PRISM_3D_PARAMS),
+        summary='Smooth closed curve through (or pulled by) a list of points.',
+        description="Smooth closed curve (domain object): a closed centripetal Catmull-Rom spline through the points "
+                    "(curve 'through_points') or a closed uniform cubic B-spline of control points ('b_spline'), "
+                    "sampled into a polygon of 'segments' chords per span. Every consumer uses that polygon: cell "
+                    "tests (even-odd, half-open like polygon), outlines, the triangle mesher and gmsh (straight "
+                    "element edges on the chords, no curved elements), 3D prisms and tapers, fab layouts. Auto mesh "
+                    "sizes use its smallest curvature radius at the samples like a circle's radius."),
     GeometryKind('point', 'Point', 'point', (
         _length('x', 2e-6, 'x', 'x of the point.',
                 f'x of the point, {_TIP_FROM_ORIGIN}.'),
@@ -375,7 +414,7 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
                     'sheet (inside / surface) sizes the elements on the rectangle bounding it in its plane. 3D models '
                     "with every mesh 'tetrahedra' (no sweep_axis) only."),
 )}
-PRISM_KINDS = ('rectangle', 'rounded_rectangle', 'circle', 'ellipse', 'polygon')   # 2D kinds extruded in 3D
+PRISM_KINDS = ('rectangle', 'rounded_rectangle', 'circle', 'ellipse', 'polygon', SPLINE_KIND)   # 2D kinds in 3D
 CAD_KIND = 'cad_solid'   # imported CAD solid: a box of its gmsh bounds for previews, membership from the mesh
 SHEET_KIND = 'sheet'     # zero-thickness planar sheet (entity kind 'sheet')
 _BOX_LIKE_KINDS = ('rectangle', 'box', CAD_KIND)   # xy tests on (x0, y0, x1, y1) (a CAD solid: its bounding box)
@@ -821,6 +860,8 @@ def _resolve_object_values(obj, parameters, folder='') -> dict:
         raise ValueError(f"polygon needs at least 3 points, got {len(values['points'])}")
     elif kind.name == 'polygon' and _points_on_one_line(values['points']):
         raise ValueError('polygon has zero area (all vertices lie on one line)')
+    elif kind.name == SPLINE_KIND:
+        _resolve_spline(values)
     elif kind.name == 'line' and values['x0'] == values['x1'] and values['y0'] == values['y1']:
         raise ValueError(f"line has zero length (both ends at ({values['x0']:g}, {values['y0']:g}) m)")
     elif kind.composite:
@@ -840,6 +881,76 @@ def _resolve_object_values(obj, parameters, folder='') -> dict:
     if kind.name in PRISM_KINDS:
         _check_prism_3d(kind.name, values)
     return values
+
+
+def _resolve_spline(values):
+    """Sample a spline's curve in place: values['control_points'] = the spec points, values['points'] = the closed
+    polygon of `segments` chords per span (the through points exact), values['curvature_radius'] = the smallest
+    curvature radius [m] at the samples (inf: straight); ValueError for < 3 points, zero area, a repeated point or too
+    many vertices."""
+    points = values['points']
+    if len(points) < 3:
+        raise ValueError(f'spline needs at least 3 points, got {len(points)}')
+    if _points_on_one_line(points):
+        raise ValueError('spline has zero area (all points lie on one line)')
+    segments = int(values['segments'])
+    if len(points) * segments > SPLINE_MAX_VERTICES:
+        raise ValueError(f'spline has {len(points)} points x {segments} segments = {len(points) * segments} vertices, '
+                         f'more than {SPLINE_MAX_VERTICES}; lower segments')
+    vertices, radius = spline_vertices(points, values['curve'], segments)
+    values['control_points'] = [(float(x), float(y)) for x, y in points]
+    values['points'] = [(float(x), float(y)) for x, y in vertices]
+    values['curvature_radius'] = radius
+
+
+def spline_vertices(points, curve, segments) -> tuple:
+    """(float64 (n segments, 2) vertices, smallest curvature radius [m] at them (inf: none curved)) of the closed
+    spline of the n points: 'through_points' a centripetal Catmull-Rom spline (span i from point i to i + 1 as a
+    cubic Hermite with the Barry-Goldman tangents, so vertex i segments is point i exactly), 'b_spline' a uniform cubic
+    B-spline (span i weighs points i - 1 .. i + 2). Vectorised over spans and samples; ValueError for a point equal to
+    the next one or an unknown curve."""
+    control = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    if curve not in SPLINE_CURVES:
+        raise ValueError(f"spline curve must be one of {', '.join(SPLINE_CURVES)}, got {curve!r}")
+    segments = int(segments)
+    if segments < 2:
+        raise ValueError(f'spline segments must be >= 2, got {segments}')
+    previous, following, after = (np.roll(control, shift, axis=0) for shift in (1, -1, -2))
+    chords = np.hypot(*(following - control).T)
+    scale = float(np.abs(control).max()) or 1.0
+    repeated = np.flatnonzero(chords <= 1e-12 * scale)
+    if len(repeated):
+        index = int(repeated[0])
+        raise ValueError(f'spline point {index + 1} repeats point {(index + 1) % len(control) + 1}; remove it')
+    s = np.arange(segments, dtype=np.float64) / segments
+    s2, s3 = s * s, s * s * s
+    if curve == 'through_points':
+        root = np.sqrt(chords)   # centripetal knot steps |P(i+1) - P(i)|^(1/2)
+        dt0, dt1, dt2 = np.roll(root, 1)[:, None], root[:, None], np.roll(root, -1)[:, None]
+        tangent_start = dt1 * ((control - previous) / dt0 - (following - previous) / (dt0 + dt1)
+                               + (following - control) / dt1)
+        tangent_end = dt1 * ((following - control) / dt1 - (after - control) / (dt1 + dt2) + (after - following) / dt2)
+        stack = np.stack([control, tangent_start, following, tangent_end], axis=1)   # (n, 4, 2) Hermite data
+        weights = np.column_stack([2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s, -2.0 * s3 + 3.0 * s2, s3 - s2])
+        first = np.column_stack([6.0 * s2 - 6.0 * s, 3.0 * s2 - 4.0 * s + 1.0, -6.0 * s2 + 6.0 * s, 3.0 * s2 - 2.0 * s])
+        second = np.column_stack([12.0 * s - 6.0, 6.0 * s - 4.0, 6.0 - 12.0 * s, 6.0 * s - 2.0])
+    else:
+        stack = np.stack([previous, control, following, after], axis=1)
+        rest = 1.0 - s
+        weights = np.column_stack([rest ** 3, 3.0 * s3 - 6.0 * s2 + 4.0, -3.0 * s3 + 3.0 * s2 + 3.0 * s + 1.0,
+                                   s3]) / 6.0
+        first = np.column_stack([-rest * rest, 3.0 * s2 - 4.0 * s, -3.0 * s2 + 2.0 * s + 1.0, s2]) * 0.5
+        second = np.column_stack([rest, 3.0 * s - 2.0, 1.0 - 3.0 * s, s])
+    vertices = np.einsum('mk,nkd->nmd', weights, stack).reshape(-1, 2)
+    if curve == 'through_points':
+        vertices[::segments] = control   # span starts: the through points exactly
+    velocity = np.einsum('mk,nkd->nmd', first, stack).reshape(-1, 2)
+    acceleration = np.einsum('mk,nkd->nmd', second, stack).reshape(-1, 2)
+    speed = np.hypot(velocity[:, 0], velocity[:, 1])
+    turning = np.abs(velocity[:, 0] * acceleration[:, 1] - velocity[:, 1] * acceleration[:, 0])
+    curved = turning > 1e-12 * np.maximum(speed, 1e-300) * np.max(np.hypot(*acceleration.T))
+    radius = float(np.min(speed[curved] ** 3 / turning[curved])) if curved.any() else math.inf
+    return vertices, radius
 
 
 def _resolve_sheet(values):
@@ -971,8 +1082,11 @@ def _moved_values(shape, offset) -> dict:
     if shape.kind in ('rectangle', 'rounded_rectangle', 'box'):
         values.update(x0=values['x0'] + shift[first], x1=values['x1'] + shift[first],
                       y0=values['y0'] + shift[second], y1=values['y1'] + shift[second])
-    elif shape.kind == 'polygon':
+    elif shape.kind in POLYGON_KINDS:
         values['points'] = [(point_x + shift[first], point_y + shift[second]) for point_x, point_y in values['points']]
+        if shape.kind == SPLINE_KIND:
+            values['control_points'] = [(point_x + shift[first], point_y + shift[second])
+                                        for point_x, point_y in values['control_points']]
     else:   # circle, ellipse, cylinder_z, sphere
         values.update(cx=values['cx'] + shift[first], cy=values['cy'] + shift[second])
         if shape.kind == 'sphere':
@@ -1020,12 +1134,12 @@ def _check_prism_3d(kind_name, values):
         limit = 0.5 * min(values['x1'] - values['x0'], values['y1'] - values['y0'])
     else:
         limit = {'circle': lambda: values['r'], 'ellipse': lambda: min(values['a'], values['b']),
-                 'polygon': lambda: math.inf}[kind_name]()
+                 'polygon': lambda: math.inf, SPLINE_KIND: lambda: math.inf}[kind_name]()
     if top_offset >= limit:
         raise ValueError(f'sidewall_angle {angle:g} deg collapses the {kind_name} before its top: the inward offset '
                          f'at z1 would be {top_offset:g} m and must stay below {limit:g} m; lower the angle or the '
                          f'height')
-    if kind_name == 'polygon':
+    if kind_name in POLYGON_KINDS:
         _check_polygon_taper(values['points'], top_offset)
 
 
@@ -1247,7 +1361,7 @@ def rasterize(name, resolved, X, Y, xp):
         local_u = (offset_x * cos_angle + offset_y * sin_angle) / values['a']
         local_v = (offset_y * cos_angle - offset_x * sin_angle) / values['b']
         return local_u ** 2 + local_v ** 2 <= 1.0
-    if kind == 'polygon':
+    if kind in POLYGON_KINDS:
         return _polygon_mask(values['points'], X, Y, xp)
     if kind == 'array' and len(values['inputs']) >= _BUCKETED_COPIES:
         mask = _array_mask(shape, resolved, X, Y, xp)
@@ -1466,7 +1580,7 @@ def rasterize_window(name, resolved, x_centres, y_centres, xp, z=None) -> tuple:
     window = (_centre_window(x_centres, x0, x1), _centre_window(y_centres, y0, y1))
     window_shape = _window_shape(window)
     x_window = xp.asarray(x_centres[window[0]])
-    if kind == 'polygon':
+    if kind in POLYGON_KINDS:
         return window, _polygon_mask_grid(values['points'], x_window, y_centres[window[1]], xp)
     y_window = xp.asarray(y_centres[window[1]])
     if kind in _SEPARABLE_KINDS:   # (n, 1) x (1, m) operands: the float temporaries of one axis stay 1D
@@ -1602,7 +1716,7 @@ def bounding_box(name, resolved) -> tuple:
         half_height = math.hypot(a * math.sin(angle), b * math.cos(angle))
         return (values['cx'] - half_width, values['cy'] - half_height,
                 values['cx'] + half_width, values['cy'] + half_height)
-    if kind == 'polygon':
+    if kind in POLYGON_KINDS:
         xs = [px for px, _ in values['points']]
         ys = [py for _, py in values['points']]
         return (min(xs), min(ys), max(xs), max(ys))
@@ -1661,7 +1775,7 @@ def outline(name, resolved, n_segments=128, z=None) -> list:
                                     values['cy'] + local_u * math.sin(angle) + local_v * math.cos(angle)])
         polyline[-1] = polyline[0]
         return [polyline]
-    if kind == 'polygon':
+    if kind in POLYGON_KINDS:
         vertices = np.array(values['points'], dtype=np.float64)
         return [np.vstack([vertices, vertices[:1]])]
     if kind == 'point':
@@ -1739,7 +1853,7 @@ def _widest_offset(values) -> float:
 
 def _plane_offsetter(shape):
     """offset -> _plane_shape(shape, offset), a tapered polygon's mitres computed once (untapered: offsets are 0)."""
-    if shape.kind != 'polygon' or not _taper_tan(shape.values):
+    if shape.kind not in POLYGON_KINDS or not _taper_tan(shape.values):
         return lambda offset: _plane_shape(shape, offset)
     vertices = np.asarray(shape.values['points'], dtype=np.float64)
     mitres = _inward_mitres(vertices)
@@ -2090,7 +2204,7 @@ def _line_intervals(shape, axis, position) -> list:
             return []
         root = math.sqrt(discriminant)
         return [(centre_u + (-linear - root) / (2.0 * quadratic), centre_u + (-linear + root) / (2.0 * quadratic))]
-    if kind == 'polygon':
+    if kind in POLYGON_KINDS:
         points = [_along_across(axis, point_x, point_y) for point_x, point_y in values['points']]
         crossings = []
         for index, (u_a, across_a) in enumerate(points):

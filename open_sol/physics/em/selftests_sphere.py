@@ -98,10 +98,10 @@ def _mie_cross_sections(wavelength, radius, m, orders):
 
 
 def _real_roots(function, x_max, step=2e-3):
-    """Sign-change roots of a real function on (0.05, x_max) (brentq)."""
+    """Sign-change roots of a real function (array argument: one scan call) on (0.05, x_max) (brentq)."""
     from scipy.optimize import brentq
     samples = np.arange(0.05, x_max, step)
-    values = np.array([function(x) for x in samples])
+    values = function(samples)
     return [brentq(function, samples[i], samples[i + 1]) for i in range(samples.size - 1)
             if values[i] * values[i + 1] < 0.0]
 

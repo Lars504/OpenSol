@@ -1,42 +1,51 @@
-"""Straight membrane ports and mode projections: the strip profiles of an outer face (clamped
-walls sin(n pi s / W), one free mirror wall sin / cos((n - 1/2) pi s / W)), their propagation constants, the exact
-Dirichlet-to-Neumann rank-n update with an incident mode, outgoing amplitudes / powers, and the projection a_n of a field
-onto the profiles along a guide (film ports; a face with bending_stiffness takes plate_ports.PlatePort). Host numpy."""
+"""Membrane ports and mode projections: the port edge scan of an outer face (a whole face or a section of it), the
+film port on the numeric strip modes of its cut (guide_modes: per-element tension / density / loss, exact
+Dirichlet-to-Neumann map with every strip mode, incident load, outgoing amplitudes / powers), mirror-wall mode
+numbering, and the projection a_n of a field onto the analytic strip profiles (clamped walls sin(n pi s / W), one free
+mirror wall sin / cos((n - 1/2) pi s / W)) along a guide, or with bending onto the numeric plate strip modes (a face
+with bending_stiffness takes plate_ports.PlatePort). Host numpy."""
 # exp(+j omega t); d = outward distance beyond the port face, s = the coordinate along it from the guide's first wall,
-# W = the guide width (extent of the port's active edges). Outside the domain the guide is assumed straight, uniform
-# and clamped at s = 0, W: w = sum_n a_n phi_n(s) exp(-j beta_n d), phi_n = sin(n pi s / W), beta_n^2 = (rho_s omega^2
-# - T_ss k_n^2) / T_nn (T (1 + j eta)), k_n = n pi / W, branch Im beta <= 0 (outgoing or decaying). A free wall (an even
-# mirror plane, `free_walls`) at s = W gives phi_n = sin(k_n s), at s = 0 phi_n = cos(k_n s), both with
-# k_n = (n - 1/2) pi / W: the odd-numbered modes 2n - 1 of the unfolded guide of width 2 W, same
-# a_n (int over the half of an even field = half the full one). int phi_n^2 ds = W / 2 for every case, so the (2 / W)
-# below and the power hold unchanged; two free walls (a constant mode) are refused. With an incident mode m of
-# amplitude A at the port plane (A phi_m exp(+j beta_m d)) the exact boundary flux is T_nn dw/dn = sum_n -j beta_n T_nn
-# a_n phi_n + 2 j beta_m T_nn A phi_m with a_n = (2 / W) int w phi_n ds: the operator gains sum_n j beta_n T_nn (2 / W) c_n
-# c_n^T (c_n = int phi_n v ds, complex symmetric), the load 2 j beta_m T_nn A c_m. Modes beyond mode_count are left
-# natural (keep the port where their near field has decayed). Outgoing amplitude b_n = a_n - A delta_nm, power P_n =
-# W omega Re(T_nn beta_n) |b_n|^2 / 4 [W] (= 1/2 T omega Re beta |a|^2 for a unit-normalised profile); the discrete power
-# balance is exact (lossless: sum of the outgoing powers = the incident power to round-off). The medium is the mean over
-# the port's elements (the cut); a tension varying along it (e.g. coupled from a solid) is accepted up to the port's
-# tension_tolerance, the modes then being those of the mean guide (reflections of the order of the spread).
+# W = the guide width (extent of the port's active edges). Film port numerics: guide_modes header (strip modes of the
+# cut, numbered by cut-off, normalised to int |phi|^2 ds = W / 2 so a uniform guide reproduces the analytic sin(n pi s /
+# W) amplitudes; all strip modes are absorbed, mode_count only limits the reported / incident modes). The guide outside
+# the domain continues the port cut unchanged in d; its walls: a window face with the symmetry feature (and no hold) is
+# free, every other wall held (w = 0), in particular a section end inside the membrane edge (a port on a section of a
+# face): the outside guide of each section has clamped walls at its ends, so several ports on one face are separate
+# guides outside the domain (meeting at a shared node inside it).
+# Sections: a port takes the window edges of its face with an active element; with section_start / section_end only
+# those inside [start, end] (coordinates along the face). A section end strictly inside an active edge is an error (the
+# mesher puts a node at a point object or a shape corner on the face); the kept edges must form one piece.
+# Analytic profiles (mode projections): phi_n = sin(k_n (s - start)), k_n = n pi / W, a free wall (an even mirror plane,
+# `free_walls`) at s = W gives sin(k_n s), at s = 0 cos(k_n s), both with k_n = (n - 1/2) pi / W: the odd-numbered modes
+# 2n - 1 of the unfolded guide of width 2 W, same a_n; two free walls (a constant mode) are refused.
+# Plate projections (bending_stiffness): the plate strip modes are not orthogonal in L2 and there are 2 n of them for n
+# displacement dofs, so a_n(p) is the least-squares fit of w(p, s) across the guide (the projection's Gauss points) by
+# the displacement shapes of the first mode_count plate strip modes by cut-off at the solution's frequency (Re omega
+# for a resonance), each scaled to peak |w| = 1 (the film profiles' scale). The strip: Hermite cubic on the projection's
+# quadrature segments, the medium of the element at each segment midpoint at that position (one strip eigenproblem per
+# distinct cut and frequency), walls by the window face they lie on, else clamped. The fit depends on mode_count unless
+# only those modes are present (far from sources and discontinuities); numbered on the drawn guide (no sector
+# combination).
 # Mirror walls (a guide wall on a model mirror face: +1 a free symmetry face, -1 a held antisymmetry face): the half
 # guide's mode k is mode unfolded_modes(...) of the unfolded guide (2k - 1 / 2k, signed (-1)^(k-1) / (-1)^k when the
 # mirror is the wall at s = 0, whose image lies before it); incident modes are given in that unfolded numbering
-# (folded_mode) and the powers carry the touch factor 2 per mirror wall (power_factor: the unfolded guide's power).
+# (folded_mode) and the powers carry the touch factor 2 per mirror wall (power_factor: the unfolded guide's power). On a
+# non-uniform guide the half-guide modes keep this unfolded numbering (exact when the even and odd modes of the
+# unfolded guide alternate by cut-off, as on a uniform one).
 import math
 
 import numpy as np
 
 from ...core.harmonic_probe import FREQUENCY_MATCH_RTOL, harmonic_probe_result
-from ...fem.assembly import assemble_edge_load
 from ...fem.diffusion import window_face_edges
 from ...fem.elements import lagrange_values
 from ...fem.mesher import window_inset
 from ...fem.quadrature import gauss_line
 from ...fem.sampling import locator
+from .guide_modes import StripPortTerms, edge_trace_projection, film_guide, film_modes, film_strip
 
-PORT_RULE_DEGREE = 10            # Gauss degree of int phi_n(s) v ds per edge (P2 v, smooth profile)
-# relative spread of the medium over a port's elements still called uniform (density and loss always; the tension
-# parts up to the port's tension_tolerance, whose default this is: above it the cut's mean is used with a warning)
+# shear tension |T_xy| / |T_nn| at a port cut accepted without a warning (the strip modes assume principal axes along
+# the face); the default of the port's tension_tolerance, the largest accepted shear (above it: a build error)
 PORT_UNIFORM_RTOL = 1e-6
 PROJECTION_SEGMENTS_PER_MODE = 4  # mode_projection: composite Gauss segments across the guide per projected mode
 PROJECTION_MIN_SEGMENTS = 16
@@ -97,7 +106,20 @@ def folded_mode(mirror_walls, number):
 
 class PortBase:
     """The guide fields MembranePort and PlatePort share (_init_guide): name, face, edges, start / width along the face,
-    mode_count, merged incident modes, tension tolerance, mirror walls and their power factor, the medium record."""
+    mode_count, merged incident modes, tension tolerance, mirror walls and their power factor, the medium record; the
+    strip nodes of the edges (_edge_nodes, which also orders the edges along s: _edge_order)."""
+
+    def _edge_nodes(self, mesh) -> np.ndarray:
+        """Ascending node coordinates s [m] of the port edges along the face (the strip nodes); sets _edge_order (strip
+        element k = edges[_edge_order[k]], the order of the per-edge media); ValueError unless the edges tile one
+        interval once."""
+        ends = mesh.points[mesh.edges[self.edges]][:, :, self.tangent_axis]
+        lows, highs = ends.min(axis=1), ends.max(axis=1)
+        order = np.argsort(0.5 * (lows + highs), kind='stable')
+        if not np.array_equal(lows[order][1:], highs[order][:-1]):
+            raise ValueError(f"port '{self.name}': its edges do not form one chain along {self.face} (overlap or gap)")
+        self._edge_order = order
+        return np.concatenate([lows[order][:1], highs[order]])
 
     def _init_guide(self, name, face, edges, start, width, mode_count, incidents, tension_tolerance, mirror_walls):
         """Check and keep the shared guide fields (ValueError naming the port)."""
@@ -123,16 +145,38 @@ class PortBase:
         self.mirror_walls = tuple(None if wall is None else int(wall) for wall in mirror_walls)
         self.power_factor = 2.0 ** sum(wall is not None for wall in self.mirror_walls)   # touch factor
         self.tension_spread = math.nan   # largest relative tension spread over the port's elements (set with the medium)
-        self.medium_warning = ''         # text when that spread exceeds PORT_UNIFORM_RTOL but is accepted
+        self.medium_warning = ''         # text when a shear above PORT_UNIFORM_RTOL is accepted
         self.positions = None            # int64 system dofs of the port (set at assembly)
+        self._edge_order = None          # edges in s order (_edge_nodes)
+        self._medium = None              # per-edge medium arrays (set_medium), in edges order
+        self.twin = None                 # an earlier port with the same guide matrices (guide_modes.link_twin_guides)
+        self._twin_guides = None         # (twin's guide, own guide) when linked
+
+    def set_medium(self, *medium) -> None:
+        """Per port edge (in `edges` order) medium arrays (MembranePort / PlatePort.set_medium); the guide is built now
+        when the strip exists, else at the next assembly."""
+        self._medium = tuple(np.asarray(values) for values in medium)
+        self._guide, self._cached = None, None
+        if self.strip is not None:
+            self._build_guide()
+
+    def _build_guide(self) -> None:
+        """The guide of the strip and the medium (in strip element order: _edge_order); ValueError naming the port."""
+        if self._medium is None:
+            raise RuntimeError(f"port '{self.name}': medium not set before the assembly")
+        try:
+            self._guide = self._new_guide(*(values[self._edge_order] for values in self._medium))
+        except ValueError as exc:
+            raise ValueError(f"port '{self.name}': {exc}") from None
+        self._cached = None
 
 
-class MembranePort(PortBase):
-    """Runtime of one port: its face edges, guide start / width along the face [m], modes, incident modes [(half-guide
-    mode, complex amplitude [m])], tension tolerance (relative), free walls (at start, at end: even mirror faces),
-    mirror walls (sign or None; power_factor 2 per mirror wall) and the sector drive scale (result extras);
-    positions / loads (system numbering) are set at assembly, the medium (and its tension spread / warning) by the
-    physics."""
+class MembranePort(StripPortTerms, PortBase):
+    """Runtime of one film port: its face edges, guide start / width along the face [m], modes, incident modes
+    [(half-guide mode, complex amplitude [m])], tension tolerance (largest shear |T_xy| / T_nn), free walls (at start,
+    at end: even mirror faces), mirror walls (sign or None; power_factor 2 per mirror wall) and the sector drive scale
+    (result extras); positions / the strip and its trace map are set at assembly, the medium (guide_modes.FilmGuide)
+    by the physics per coefficient update."""
 
     def __init__(self, name, face, edges, start, width, mode_count, incident_mode=0, amplitude=0.0,
                  tension_tolerance=PORT_UNIFORM_RTOL, free_walls=CLAMPED_WALLS, incidents=None,
@@ -141,71 +185,32 @@ class MembranePort(PortBase):
             incidents = [(int(incident_mode), amplitude)] if int(incident_mode) else []
         self._init_guide(name, face, edges, start, width, mode_count, incidents, tension_tolerance, mirror_walls)
         self.free_walls = tuple(bool(free) for free in free_walls)
+        if all(self.free_walls):
+            raise ValueError(f"port '{self.name}': a guide with two free walls (symmetry on both sides) has a constant "
+                             'mode: not supported, clamp or hold one wall')
         self.drive_scale = float(drive_scale)
-        self.wavenumbers = transverse_wavenumbers(np.arange(1, self.mode_count + 1), self.width, self.free_walls)
-        self.loads = None           # (mode_count, len(positions)) int phi_n v ds
-        self.tension_normal = None  # complex T_nn (1 + j eta) of the port elements [N/m]
-        self.tension_transverse = None
-        self.density = None         # rho_s [kg/m^2]
-
-    def profile(self, coordinates, number) -> np.ndarray:
-        """phi_n at coordinates s [m] along the face (strip_profiles with the port's free walls)."""
-        return strip_profiles(coordinates, self.start, self.width, [number], self.free_walls)[0]
+        self.strip = None           # guide_modes.FilmStrip (built at the first assembly: the edges are fixed)
+        self._trace_map = None      # (n_free, len(positions)): L2 projection of the FE trace onto the free strip space
+        self._guide = None          # guide_modes.FilmGuide (the medium of the cut)
+        self._cached = None         # GuideModes of the last omega
 
     def assemble(self, dofs) -> None:
-        """Positions (the system numbering = the active DofMap's) and the profile loads int phi_n v ds on the port
-        edges (other dofs have no trace there)."""
-        loads = []
-        for number in range(1, self.mode_count + 1):
-            def profile(points, _edges, number=number):
-                return self.profile(points[..., self.tangent_axis], number)
-            loads.append(assemble_edge_load(dofs, self.edges, profile, degree=PORT_RULE_DEGREE))
+        """Positions (the system numbering = the active DofMap's edge dofs of the port), the trace map (the L2
+        projection of the Lagrange trace onto the free film strip of the FE order on the port's edge nodes) and the
+        guide of the medium set (set_medium: T_nn (1 + j eta), T_ss (1 + j eta) [N/m], rho_s [kg/m^2] per edge)."""
+        if self.strip is None:
+            self.strip = film_strip(self._edge_nodes(dofs.mesh), dofs.order,
+                                    tuple(not free for free in self.free_walls))
         self.positions = np.unique(dofs.edge_dofs(self.edges)).astype(np.int64)
-        self.loads = np.array(loads)[:, self.positions]
+        projected = edge_trace_projection(dofs, self.edges, self.positions, self.strip.basis_at, self.tangent_axis)
+        self._trace_map = np.linalg.solve(self.strip.mass, projected)
+        self._build_guide()
 
-    def set_medium(self, tension_normal, tension_transverse, density) -> None:
-        self.tension_normal = complex(tension_normal)
-        self.tension_transverse = complex(tension_transverse)
-        self.density = float(density)
+    def _new_guide(self, tension_normal, tension_transverse, density):
+        return film_guide(self.strip, tension_normal, tension_transverse, density)
 
-    def propagation_constants(self, omega) -> np.ndarray:
-        """Complex beta_n (mode_count,) [rad/m], Im beta <= 0 (module header)."""
-        if self.tension_normal is None:
-            raise RuntimeError(f"port '{self.name}': medium not set (coefficients not applied yet)")
-        squared = (self.density * omega ** 2 - self.tension_transverse * self.wavenumbers ** 2) / self.tension_normal
-        beta = np.sqrt(np.asarray(squared, dtype=np.complex128))
-        return np.where(beta.imag > 0.0, -beta, beta)
-
-    def terms(self, omega) -> tuple:
-        """(dense (k, k) DtN block on positions, (k,) incident load) at omega [rad/s]."""
-        beta = self.propagation_constants(omega)
-        coefficient = 1j * beta * self.tension_normal * 2.0 / self.width
-        block = self.loads.T @ (coefficient[:, None] * self.loads)
-        load = np.zeros(len(self.positions), dtype=np.complex128)
-        for number, amplitude in self.incidents:
-            load += 2j * beta[number - 1] * self.tension_normal * amplitude * self.loads[number - 1]
-        return block, load
-
-    def amplitudes(self, solution) -> np.ndarray:
-        """Complex a_n (mode_count,) = (2 / W) int w phi_n ds of a system-numbering solution (total field)."""
-        return (2.0 / self.width) * (self.loads @ np.asarray(solution)[self.positions])
-
-    def outputs(self, omega, solution) -> dict:
-        """{'beta', 'total', 'outgoing' (b_n), 'power' (P_n [W]), 'incident_power' [W]} at omega [rad/s] (powers of the
-        unfolded guide: power_factor)."""
-        beta = self.propagation_constants(omega)
-        total = self.amplitudes(solution)
-        outgoing = total.copy()
-        incident_power = 0.0
-        for number, amplitude in self.incidents:
-            outgoing[number - 1] -= amplitude
-            incident_power += self._power(omega, beta[number - 1], amplitude)
-        power = np.array([self._power(omega, beta[n], outgoing[n]) for n in range(self.mode_count)])
-        return {'beta': beta, 'total': total, 'outgoing': outgoing, 'power': power, 'incident_power': incident_power}
-
-    def _power(self, omega, beta, amplitude) -> float:
-        return float(0.25 * self.power_factor * self.width * omega * (self.tension_normal * beta).real
-                     * abs(amplitude) ** 2)
+    def _strip_modes(self, omega):
+        return film_modes(self._guide, omega)
 
 
 def port_result(amplitude_record, power_record) -> dict:
@@ -237,9 +242,11 @@ def port_result(amplitude_record, power_record) -> dict:
     return result
 
 
-def port_edges(mesh, face, active) -> tuple:
-    """(window edges of face with an active element, start [m], width [m]) of a port; ValueError when the active edges
-    do not form one contiguous cross-section."""
+def port_edges(mesh, face, active, section=None) -> tuple:
+    """(window edges of face with an active element inside the section, start [m], width [m], inner walls (at start, at
+    end): an active face edge outside the section touches that end, i.e. the membrane edge continues beyond it) of a
+    port; section (low, high) [m] along the face, None = the whole face. ValueError when no edge is kept, a section end
+    lies strictly inside an active edge, or the kept edges do not form one contiguous cross-section."""
     edges = window_face_edges(mesh, face)
     pairs = mesh.edge_elements[edges]
     window = mesh.pml_faces == 0
@@ -249,46 +256,107 @@ def port_edges(mesh, face, active) -> tuple:
     if not len(edges):
         raise ValueError(f'port on {face}: no membrane element (tension / areal density) touches that face')
     tangent = 1 if face[0] == 'x' else 0
+    tolerance = guide_tolerance(mesh.window)
     ends = mesh.points[mesh.edges[edges]][:, :, tangent]
-    start, end = float(ends.min()), float(ends.max())
-    covered = float(np.abs(ends[:, 1] - ends[:, 0]).sum())
-    if abs(covered - (end - start)) > guide_tolerance(mesh.window):
-        raise ValueError(f'port on {face}: the membrane meets that face in more than one piece (covered '
-                         f'{covered:.6g} m of the span {end - start:.6g} m); a port is one clamped guide cross-section')
-    return edges, start, end - start
+    lows, highs = ends.min(axis=1), ends.max(axis=1)
+    inside = np.ones(len(edges), dtype=bool)
+    if section is not None:
+        low, high = (float(value) for value in section)
+        if not high > low:
+            raise ValueError(f'port on {face}: section end {high!r} must exceed its start {low!r}')
+        for value, what in ((low, 'section_start'), (high, 'section_end')):
+            straddling = (lows < value - tolerance) & (highs > value + tolerance)
+            if straddling.any():
+                raise ValueError(f'port on {face}: {what} = {value:.6g} m lies inside a mesh edge of the membrane on '
+                                 'that face; put a mesh node there (a point object, or a shape corner on the face)')
+        inside = (lows >= low - tolerance) & (highs <= high + tolerance)
+        if not inside.any():
+            raise ValueError(f'port on {face}: no membrane edge lies in its section [{low:.6g}, {high:.6g}] m')
+    kept = edges[inside]
+    start, end = float(lows[inside].min()), float(highs[inside].max())
+    covered = float(np.sum(highs[inside] - lows[inside]))
+    if abs(covered - (end - start)) > tolerance:
+        raise ValueError(f'port on {face}: the membrane meets {"its section" if section is not None else "that face"} '
+                         f'in more than one piece (covered {covered:.6g} m of the span {end - start:.6g} m); a port is '
+                         'one guide cross-section: split it into one port per piece (section_start / section_end)')
+    outside = ends[~inside]
+    inner = tuple(bool(np.any(np.abs(outside - value) <= tolerance)) for value in (start, end))
+    return kept, start, end - start, inner
 
 
 class ModeProjector:
-    """Located sample points of one mode projection (built once): apply(values) gives the complex (mode_count,
-    len(positions)) a_n(p) of full-numbering Lagrange values; set_free_walls switches the profiles (solver, before the
-    solve: the symmetry features may be applied after the projection)."""
+    """Located sample points of one mode projection (built once): samples(values) gives the field (len(positions),
+    cross) at the sample points of full-numbering Lagrange values (linear, frequency-independent), project(samples)
+    the complex (mode_count, len(positions)) a_n(p), apply(values) both. Film: the analytic profiles, set_free_walls
+    switches them (solver, before the solve: the symmetry features may be applied after the projection). Plate
+    (set_plate, module header): per position a least-squares fit by the numeric plate strip modes at the frequency of
+    set_frequency."""
 
-    def __init__(self, positions, basis, dofs, cross_axis, cross, cross_weights, cross_start, width, mode_count):
+    def __init__(self, positions, basis, dofs, cross_axis, cross, cross_weights, cross_start, width, mode_count,
+                 segment_edges, segment_elements):
         self.positions = positions                    # [m] along the guide axis
         self.cross_axis = int(cross_axis)             # 0 x / 1 y: the axis across the guide
         self._basis = basis                           # (points x cross, element basis) at the sample points
         self._dofs = dofs                             # full-numbering dofs of each sample point's element
         self._cross, self._cross_weights = cross, cross_weights   # [m] quadrature points / weights across the guide
         self.cross_start, self.width, self.mode_count = float(cross_start), float(width), int(mode_count)
+        self.segment_edges = segment_edges            # [m] (segments + 1,) quadrature segment ends across the guide
+        self.segment_elements = segment_elements      # int64 (len(positions), segments) mesh element at each midpoint
         self.mirror_walls = (None, None)              # sign or None at cross_start / cross_end (set by the solver)
         self.free_walls = None
-        self._weighted_profiles = None                # (mode_count, cross): (2 / W) phi_n(s) x quadrature weight
+        self._weighted_profiles = None                # film (mode_count, cross): (2 / W) phi_n(s) x quadrature weight
+        self.plate = False                            # plate strip modes (set_plate)
+        self.plate_walls = None                       # strip wall kinds of a plate projection (set by the solver)
+        self._plate = None                            # (guides, guide index per position, profiles_of)
+        self._plate_omega = None                      # omega [rad/s] of the plate profiles (len(positions), n, cross)
         self.set_free_walls(CLAMPED_WALLS)
 
+    def set_plate(self, guides, guide_of_position, profiles_of) -> None:
+        """Project onto plate strip modes: guides (distinct cuts), the guide index of each position, profiles_of(guide,
+        omega, count, cross, cross_weights) -> (count, cross) least-squares weights (plate_ports.
+        plate_projection_profiles); the profiles follow at the next set_frequency."""
+        self.plate = True
+        self._plate = (list(guides), np.asarray(guide_of_position, dtype=np.int64), profiles_of)
+        self._plate_omega = None
+        self._weighted_profiles = None
+
     def set_free_walls(self, free_walls) -> None:
-        """Profiles of a guide with free_walls (at cross_start, at cross_end): ports.strip_profiles."""
+        """Profiles of a guide with free_walls (at cross_start, at cross_end): ports.strip_profiles (film only)."""
         free_walls = tuple(bool(free) for free in free_walls)
-        if free_walls == self.free_walls:
+        if free_walls == self.free_walls or self.plate:
+            self.free_walls = free_walls
             return
         profiles = strip_profiles(self._cross, self.cross_start, self.width, np.arange(1, self.mode_count + 1),
                                   free_walls)   # (n, c)
         self._weighted_profiles = (2.0 / self.width) * profiles * self._cross_weights[None, :]
         self.free_walls = free_walls
 
-    def apply(self, values) -> np.ndarray:
+    def set_frequency(self, omega) -> None:
+        """Plate profiles at omega [rad/s] (one strip eigenproblem per distinct guide; kept while omega is unchanged);
+        nothing for a film projection."""
+        if not self.plate or self._plate_omega == float(omega):
+            return
+        guides, guide_of_position, profiles_of = self._plate
+        profiles = np.stack([profiles_of(guide, float(omega), self.mode_count, self._cross, self._cross_weights)
+                             for guide in guides])                           # (guides, n, cross)
+        self._weighted_profiles = profiles[guide_of_position]               # (positions, n, cross)
+        self._plate_omega = float(omega)
+
+    def samples(self, values) -> np.ndarray:
+        """Complex field (len(positions), cross) at the sample points of full-numbering values."""
         field = np.einsum('kn,kn->k', self._basis, np.asarray(values)[self._dofs])
-        field = field.reshape(self.positions.size, -1)
-        return np.einsum('nc,pc->np', self._weighted_profiles, field)
+        return field.reshape(self.positions.size, -1)
+
+    def project(self, samples) -> np.ndarray:
+        """Complex (mode_count, len(positions)) a_n(p) of samples (a plate projection: after set_frequency)."""
+        if self._weighted_profiles is None:
+            raise RuntimeError('mode projection: plate strip profiles not set (set_frequency before projecting)')
+        if self.plate:
+            return np.einsum('pnc,pc->np', self._weighted_profiles, samples)
+        return np.einsum('nc,pc->np', self._weighted_profiles, samples)
+
+    def apply(self, values) -> np.ndarray:
+        return self.project(self.samples(values))
 
 
 class ProjectionRecord:
@@ -344,5 +412,10 @@ def mode_projector(mesh, full_dofs, guide_axis, cross_start, cross_end, position
         raise ValueError(f'mode projection: {int((elements < 0).sum())} sample points lie outside the mesh')
     basis = lagrange_values(full_dofs.order, location.reference)
     positions_of = full_dofs.element_position[elements]
+    middles = np.empty((positions.size, segments, 2))   # the cut's element per segment (plate strip media)
+    middles[:, :, guide_axis] = positions[:, None]
+    middles[:, :, 1 - guide_axis] = 0.5 * (edges[:-1] + edges[1:])[None, :]
+    segment_elements = np.asarray(locator(mesh, full_dofs.geometry_order).locate(middles.reshape(-1, 2)).element,
+                                  dtype=np.int64).reshape(positions.size, segments)
     return ModeProjector(positions, basis, full_dofs.element_dofs[positions_of], 1 - guide_axis, cross, cross_weights,
-                         cross_start, width, mode_count)
+                         cross_start, width, mode_count, edges, segment_elements)

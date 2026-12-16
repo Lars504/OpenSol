@@ -27,6 +27,11 @@ MAGNETIC_FIELD_INFOS = {
 }
 
 
+# core_loss features (core_loss.py): time-averaged iron loss, 0 outside their domains
+_CORE_LOSS_INFO = FieldInfo('q_core', 'Core (iron) loss density of the core_loss features', unit='W/m^3',
+                            cmap='inferno')
+
+
 def _phasor_infos(name, label, unit, parity):
     """(re, im) FieldInfos of one phasor component (both parts share its mirror parity)."""
     return (FieldInfo(f'{name}_re', f'{label}, real part', unit=unit, signed=True, cmap='RdBu_r', parity=parity),
@@ -46,6 +51,7 @@ MAGNETIC_AC_FIELD_INFOS = {info.name: info for info in (
     FieldInfo('q_eddy', 'Ohmic loss density (time average)', unit='W/m^3', cmap='inferno'),
     FieldInfo('q_magnetic', 'Magnetic loss density (time average)', unit='W/m^3', cmap='inferno'),
     FieldInfo('w_mag', 'Magnetic energy density (time average)', unit='J/m^3', cmap='magma'),
+    _CORE_LOSS_INFO,
     MAGNETIC_FIELD_INFOS['J_coupled'],
     *_phasor_infos('J_applied', 'Applied current density', 'A/m^2', 'polar_z'),
     MAGNETIC_FIELD_INFOS['mu_dc_xx'],
@@ -71,6 +77,57 @@ MAGNETIC_3D_FIELD_INFOS = {info.name: info for info in (
     MAGNETIC_FIELD_INFOS['mu_dc_xx'],
     MAGNETIC_FIELD_INFOS['mu_dc_yy'],
     FieldInfo('mu_dc_zz', 'Static relative permeability zz', unit='1', cmap='cividis'),
+)}
+
+
+# magnetic_fields_ac_3d: B = curl A is an axial vector, J a polar one (unfolded over the model mirror planes with
+# the plane signs of core.mirror.FACE_FEATURE_SIGNS: symmetry / perfect magnetic conductor +1, antisymmetry /
+# magnetic insulation -1).
+MAGNETIC_AC_3D_FIELD_INFOS = {info.name: info for info in (
+    FieldInfo('B_abs', 'Magnetic flux density amplitude', unit='T', cmap='viridis', primary=True),
+    *(info for axis in 'xyz'
+      for info in _phasor_infos(f'B_{axis}', f'Magnetic flux density {axis}', 'T', f'axial_{axis}')),
+    FieldInfo('J_abs', 'Current density amplitude (coils, eddy currents, solid conductors)', unit='A/m^2',
+              cmap='inferno'),
+    *(info for axis in 'xyz'
+      for info in _phasor_infos(f'J_{axis}', f'Current density {axis} (coils, eddy currents, solid conductors)',
+                                'A/m^2', f'polar_{axis}')),
+    FieldInfo('q_eddy', 'Ohmic loss density (time average)', unit='W/m^3', cmap='inferno'),
+    FieldInfo('q_magnetic', 'Magnetic loss density (time average)', unit='W/m^3', cmap='inferno'),
+    FieldInfo('w_mag', 'Magnetic energy density (time average)', unit='J/m^3', cmap='magma'),
+    _CORE_LOSS_INFO,
+    MAGNETIC_FIELD_INFOS['mu_dc_xx'],
+    MAGNETIC_FIELD_INFOS['mu_dc_yy'],
+    FieldInfo('mu_dc_zz', 'Static relative permeability zz', unit='1', cmap='cividis'),
+    FieldInfo('sigma_dc_xx', 'Static conductivity xx', unit='S/m', cmap='cividis'),
+)}
+
+# magnetic_fields_transient (triangles; x = r, y = z in axisymmetric models): values at the latest step; A_z nodal, the
+# rest per element. The harmonic_* maps belong to a harmonic_analysis feature (0 without one); their unit and parity
+# here are those of the default field B_x: the solver's renderer replaces them by its analysed field's
+# (MagneticTransientFEMPhysics.renderer), the phase in rad so an odd image adds pi.
+MAGNETIC_TRANSIENT_FIELD_INFOS = {info.name: info for info in (
+    MAGNETIC_FIELD_INFOS['B_abs'],
+    MAGNETIC_FIELD_INFOS['B_x'],
+    MAGNETIC_FIELD_INFOS['B_y'],
+    FieldInfo('A_z', 'Magnetic vector potential z (axisymmetric: phi)', unit='T m', signed=True, cmap='RdBu_r',
+              parity='polar_z'),
+    MAGNETIC_FIELD_INFOS['H_x'],
+    MAGNETIC_FIELD_INFOS['H_y'],
+    FieldInfo('J_z', 'Current density z (axisymmetric: phi; coils and eddy currents)', unit='A/m^2', signed=True,
+              cmap='RdBu_r', parity='polar_z'),
+    FieldInfo('q_eddy', 'Eddy-current loss density', unit='W/m^3', cmap='inferno'),
+    FieldInfo('w_hyst', 'Cumulative magnetic work int H . dB', unit='J/m^3', signed=True, cmap='magma'),
+    _CORE_LOSS_INFO,
+    FieldInfo('harmonic_dc', 'Harmonic analysis: mean of the analysed field', unit='T', signed=True, cmap='RdBu_r',
+              parity='axial_x'),
+    FieldInfo('harmonic_amplitude', 'Harmonic analysis: amplitude of the analysed field', unit='T', cmap='viridis',
+              parity='even'),
+    FieldInfo('harmonic_phase', 'Harmonic analysis: phase of the analysed field (sine convention)', unit='rad',
+              signed=True, cmap='twilight', parity='phase_axial_x'),
+    MAGNETIC_FIELD_INFOS['mu_dc_xx'],
+    MAGNETIC_FIELD_INFOS['mu_dc_yy'],
+    FieldInfo('sigma_dc_xx', 'Static conductivity', unit='S/m', cmap='cividis'),
 )}
 
 
@@ -121,3 +178,33 @@ class MagneticACRenderer(MagneticRenderer):
 
     def time_label(self):
         return f"f = {self.physics.frequency:.4g} Hz, solve {self.physics.n_solves}"
+
+
+# magnetic_fields_transient_3d: values at the latest step; B = curl A axial, J polar (unfolded over the model mirror
+# planes with the magnetic_fields_ac_3d plane signs).
+MAGNETIC_TRANSIENT_3D_FIELD_INFOS = {info.name: info for info in (
+    FieldInfo('B_abs', 'Magnetic flux density magnitude', unit='T', cmap='viridis', primary=True),
+    *(FieldInfo(f'B_{axis}', f'Magnetic flux density {axis}', unit='T', signed=True, cmap='RdBu_r',
+                parity=f'axial_{axis}') for axis in 'xyz'),
+    FieldInfo('H_abs', 'Magnetic field magnitude', unit='A/m', cmap='viridis'),
+    FieldInfo('J_abs', 'Current density magnitude (coils, eddy currents, solid conductors)', unit='A/m^2',
+              cmap='inferno'),
+    *(FieldInfo(f'J_{axis}', f'Current density {axis} (coils, eddy currents, solid conductors)', unit='A/m^2',
+                signed=True, cmap='RdBu_r', parity=f'polar_{axis}') for axis in 'xyz'),
+    FieldInfo('q_eddy', 'Ohmic loss density', unit='W/m^3', cmap='inferno'),
+    FieldInfo('w_mag', 'Magnetic energy density int H . dB (single-valued materials)', unit='J/m^3', cmap='magma'),
+    FieldInfo('w_hyst', 'Cumulative magnetic work int H . dB (hysteretic materials)', unit='J/m^3', signed=True,
+              cmap='magma'),
+    # harmonic_analysis of one element field (NaN without the feature and before its first whole window); unit and
+    # parity of the analysed field: the solver's renderer sets the parity per instance (the phase in rad, so an odd
+    # image adds pi), these static entries carry none
+    FieldInfo('harmonic_dc', 'Harmonic analysis: mean of the analysed field over the last window', signed=True,
+              cmap='RdBu_r'),
+    FieldInfo('harmonic_amplitude', 'Harmonic analysis: amplitude of the chosen order', cmap='viridis'),
+    FieldInfo('harmonic_phase', 'Harmonic analysis: phase of the chosen order (sine convention)', unit='rad',
+              signed=True, cmap='twilight'),
+    MAGNETIC_FIELD_INFOS['mu_dc_xx'],
+    MAGNETIC_FIELD_INFOS['mu_dc_yy'],
+    FieldInfo('mu_dc_zz', 'Static relative permeability zz', unit='1', cmap='cividis'),
+    FieldInfo('sigma_dc_xx', 'Static conductivity xx', unit='S/m', cmap='cividis'),
+)}

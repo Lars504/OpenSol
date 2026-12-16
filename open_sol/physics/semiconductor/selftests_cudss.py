@@ -1,7 +1,7 @@
 """cuDSS 'linear' back ends of drift_diffusion against host SuperLU: a forward-biased abrupt pn junction strip and the
 silicon_pn_photodiode template (reverse bias + generation), each solved by a sparse_direct node pinned to scipy_splu (the
-reference), one per cuDSS back end and the Automatic solver (on the gpu with nvmath-python: the role's cuDSS back end,
-B1a). Registered by definition.register; passes as skipped without nvmath-python. semiconductor_host_direct: the same
+reference) and cuDSS: the strip per back end and by the Automatic solver (on the gpu with nvmath-python: the role's cuDSS
+back end, B1a), the photodiode by cudss_mixed. Registered by definition.register; passes as skipped without nvmath-python. semiconductor_host_direct: the same
 forward junction on the cpu with the MUMPS / PARDISO back ends against SuperLU (skipped without python-mumps / pydiso)."""
 import math
 
@@ -15,6 +15,7 @@ _REFERENCE = 'scipy_splu'           # pinned: the Automatic solver resolves to c
 _AUTOMATIC = 'automatic'            # run label of the Automatic sparse_direct (no node)
 _NODE_PREFIX = 'sparse_direct_'
 _FORWARD_BIAS = 0.4                 # V on the anode (p side): 4 continuation steps of the default max_bias_step 0.1
+_PHOTODIODE_CELL = 2e-8             # m
 _COMPARED_FIELDS = ('V', 'N', 'P')
 _CONTACTS = ('anode', 'cathode')
 # relative to max |SuperLU field| / |SuperLU current| (Newton converges to 1e-8 in max |du|, |dn| / n)
@@ -32,22 +33,29 @@ def _forward_junction_spec():
                                                 semiconductor_selftests._junction_geometry(), features)
 
 
-_MODELS = {'forward_junction': _forward_junction_spec,
-           'photodiode': semiconductor_selftests.silicon_pn_photodiode_spec}
+def _photodiode_spec():
+    """The silicon_pn_photodiode template on _PHOTODIODE_CELL cells (200 x 10; compared on one mesh only)."""
+    spec = semiconductor_selftests.silicon_pn_photodiode_spec()
+    spec.mesh.dx = _PHOTODIODE_CELL
+    return spec
+
+
+_MODELS = {'forward_junction': _forward_junction_spec, 'photodiode': _photodiode_spec}
+# runs against SuperLU per model: the strip every back end, the 2D matrix with generation the single-precision factor
+_COMPARED_RUNS = {'forward_junction': (*_BACK_ENDS, _AUTOMATIC), 'photodiode': ('cudss_mixed',)}
 
 
 def _cudss_specs():
-    """'<model>_scipy_splu' (reference), '<model>_<back end>' and '<model>_automatic' runs; {} without nvmath-python."""
+    """'<model>_scipy_splu' (reference) and '<model>_<run>' per _COMPARED_RUNS; {} without nvmath-python."""
     from ...solvers.cudss_factor import cudss_available
     if not cudss_available():
         return {}
     specs = {}
     for model, factory in _MODELS.items():
-        for back_end in (_REFERENCE, *_BACK_ENDS):
-            specs[f'{model}_{back_end}'] = with_direct_node(factory(), back_end,
-                                                            physics_names=(semiconductor_selftests._PHYSICS,),
-                                                            node_name=_NODE_PREFIX + back_end)
-        specs[f'{model}_{_AUTOMATIC}'] = factory()
+        for back_end in (_REFERENCE, *_COMPARED_RUNS[model]):
+            specs[f'{model}_{back_end}'] = factory() if back_end == _AUTOMATIC else with_direct_node(
+                factory(), back_end, physics_names=(semiconductor_selftests._PHYSICS,),
+                node_name=_NODE_PREFIX + back_end)
     return specs
 
 
@@ -81,7 +89,7 @@ def _check_cudss(results_by_name):
     normalized_errors, details = {}, {}
     for model in _MODELS:
         reference = results_by_name[f'{model}_{_REFERENCE}']
-        for back_end in (*_BACK_ENDS, _AUTOMATIC):
+        for back_end in _COMPARED_RUNS[model]:
             results = results_by_name[f'{model}_{back_end}']
             deviations = _deviations(results, reference)
             for name, deviation in deviations.items():
@@ -170,11 +178,11 @@ CUDSS_SELFTEST_CASES = (
         name='semiconductor_cudss',
         label="Drift-diffusion cuDSS 'linear' back ends vs SuperLU",
         description=('drift_diffusion solved by a sparse_direct node pinned to scipy_splu (host SuperLU, real LU: '
-                     "the reference), by one with back_end cudss and one with cudss_mixed as the 'linear' solver, and by "
-                     "the Automatic sparse_direct (on the gpu the role's cuDSS back end; its record must show a cuDSS "
-                     "back end of an 'auto' runtime with auto_fallbacks 0) (8 runs, gpu): "
-                     f'the semiconductor_cpu_gpu pn junction strip forward-biased to {_FORWARD_BIAS:g} V (1000 x 2 '
-                     'cells) and the silicon_pn_photodiode template (400 x 20 cells, 1 V reverse, generation). '
+                     "the reference) and by cuDSS 'linear' solvers (gpu): the semiconductor_cpu_gpu pn junction strip "
+                     f'forward-biased to {_FORWARD_BIAS:g} V (1000 x 2 cells) with back_end cudss, with cudss_mixed and '
+                     "with the Automatic sparse_direct (on the gpu the role's cuDSS back end; its record must show a "
+                     "cuDSS back end of an 'auto' runtime with auto_fallbacks 0), and the silicon_pn_photodiode "
+                     'template on 200 x 10 cells (1 V reverse, generation) with cudss_mixed. '
                      'cuDSS factorises the L1-equilibrated Newton Jacobian as a real LU and refactorises the last '
                      'factor of the same size in place (plan reused). Per model and back end max |cuDSS - SuperLU| '
                      '/ max |SuperLU| of V, N, P and the relative contact-current deviations must stay below '

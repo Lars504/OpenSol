@@ -44,7 +44,7 @@ as fem.gmsh_io), the .msh 4.1 ASCII tetrahedra read back into a TetrahedronMesh.
 # stays the whole input (one file, the caches key on it); meshing.size_point_function stays the numpy twin.
 # Disk cache (D4): the raw `read_msh_tetrahedra` arrays (normalised coordinates, before clipping / snapping) are kept as
 # .npz per sha256 of (format, gmsh path / size / mtime, .geo text) in OPEN_SOL_MESH_CACHE ('' = off), unset = the
-# user's cache folder (default_mesh_cache_folder, at most MESH_CACHE_MAX_BYTES); off inside the self-tests
+# local_data/mesh_cache (default_mesh_cache_folder, at most MESH_CACHE_MAX_BYTES); off inside the self-tests
 # (default_disk_cache_off) and the profilers (they set OPEN_SOL_MESH_CACHE '').
 # Prisms: a Ruled ThruSections between the bottom and top loops (lines, quarter Circle / Ellipse arcs; points, curves
 # and loops on new tags: newp / newc / newcl, never fixed tags that a primitive's own sub-entities may hold), exact for
@@ -653,8 +653,8 @@ def _cad_membership(unit_nodes, tets, entities, copies) -> np.ndarray:
 
 def mesh_cache_folder(disk_cache=None):
     """Absolute folder of the on-disk gmsh cache, None when off: disk_cache when given ('' = off); else off inside
-    default_disk_cache_off (the self-tests); else OPEN_SOL_MESH_CACHE (read per call; '' = off), unset = the user's
-    cache folder (default_mesh_cache_folder)."""
+    default_disk_cache_off (the self-tests); else OPEN_SOL_MESH_CACHE (read per call; '' = off), unset =
+    default_mesh_cache_folder."""
     if disk_cache is not None:
         folder = os.fspath(disk_cache)
     elif _DEFAULT_CACHE_OFF[0]:
@@ -667,17 +667,9 @@ def mesh_cache_folder(disk_cache=None):
 
 
 def default_mesh_cache_folder() -> str:
-    """The user's gmsh mesh cache folder: %LOCALAPPDATA%/open_sol/mesh_cache on Windows, ~/Library/Caches/open_sol/
-    mesh_cache on macOS, else $XDG_CACHE_HOME (default ~/.cache)/open_sol/mesh_cache."""
-    import sys
-    home = os.path.expanduser('~')
-    if os.name == 'nt':
-        base = os.environ.get('LOCALAPPDATA') or os.path.join(home, 'AppData', 'Local')
-    elif sys.platform == 'darwin':
-        base = os.path.join(home, 'Library', 'Caches')
-    else:
-        base = os.environ.get('XDG_CACHE_HOME') or os.path.join(home, '.cache')
-    return os.path.join(base, 'open_sol', 'mesh_cache')
+    """The gmsh mesh cache folder local_data/mesh_cache next to the package."""
+    from ..core.local_data import local_data_folder
+    return local_data_folder('mesh_cache')
 
 
 @contextlib.contextmanager

@@ -61,13 +61,13 @@ _VS_TENSOR_TOLERANCE = 1e-2        # relative B_gap triangles vs graded tensor
 
 # ---- exact continuous 1D solutions (numpy) ----
 def _gauss_integral(function, breaks, points=3):
-    """int function dx over [breaks[0], breaks[-1]] by Gauss-Legendre on every interval between the breaks."""
+    """int function dx over [breaks[0], breaks[-1]] by Gauss-Legendre on every interval between the breaks (function:
+    1D array -> array)."""
     nodes, weights = np.polynomial.legendre.leggauss(points)
-    total = 0.0
-    for lower, upper in zip(breaks[:-1], breaks[1:]):
-        half = 0.5 * (upper - lower)
-        total += half * float(np.sum(weights * function(lower + half * (nodes + 1.0))))
-    return total
+    breaks = np.asarray(breaks, dtype=np.float64)
+    half = 0.5 * np.diff(breaks)
+    values = function((breaks[:-1, None] + half[:, None] * (nodes + 1.0)).ravel())
+    return float(half @ (np.reshape(values, (half.size, points)) @ weights))
 
 
 def _line_solution(pieces, length=_LENGTH):

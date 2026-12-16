@@ -1,0 +1,626 @@
+"""electric_currents_ac on triangle (planar / axisymmetric) or tetrahedron meshes (PotentialACFEMPhysics): the
+time-harmonic potential -div((sigma + j omega eps0 eps) grad V) = 0 by complex Lagrange P1 / P2 on the window
+elements, a diagonal admittivity per axis from the sigma_dc / eps_dc arrays. Grounds (V = 0) and terminals sit on
+boundaries (outer faces or object outlines / interfaces): a voltage terminal holds its dofs at V e^(j phase); a current
+or circuit terminal ties its dofs to one floating unknown (an equipotential electrode) whose row carries the injected
+current. One complex symmetric host factor per operator through the 'linear' sparse_direct role (magnetic.circuit
+RecycledFactor: LDL^T, recycled GMRES after a material change). Terminal and ground currents are the reactions of the
+full operator (their sum is zero to the solve precision: conservation_records); fields are per element (D12: element
+means), V nodal for display. External circuits (circuit drive) use the port protocol circuit_ports / circuit_solve."""
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from ...core.backend import to_host
+from ...core.constants import DTYPE, EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.fv_diffusion import host_copies, write_host_copies
+from ...core.monitors import FieldProbe
+from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...fem.assembly import assemble_stiffness
+from ...fem.assembly3d import assemble_lagrange_stiffness_3d, rule_values_3d
+from ...fem.dofs import lagrange_dofs
+from ...fem.dofs3d import lagrange_dofs_3d
+from ...fem.elements import element_geometry
+from ...fem.indicators import lagrange_at
+from ...fem.mesh3d import sliver_warnings
+from ...fem.quadrature import triangle_rule
+from ...fem.renderer import FEMFieldRenderer
+from ...fem.renderer3d import LagrangeSampleRenderer
+from ...fem.sampling3d import evaluate_lagrange_3d
+from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
+from ..magnetic.circuit import RecycledFactor
+from .fields_ac import (CONDUCTIVITY_ARRAYS, CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA,
+                        NODAL_FIELDS, OPERATOR_ARRAYS, PERMITTIVITY_ARRAYS, PROBE_COMPONENTS, TERMINAL_DRIVES,
+                        TERMINAL_RESULT_KEYS, element_field_names)
+
+ORDERS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Lagrange order
+POST_CHUNK = 20_000                       # elements per post-processing block (bounds the (m, q, n) temporaries)
+RENDERER_NAME = 'currents_ac'
+_NAN = complex(math.nan, math.nan)
+
+
+@dataclass(eq=False)
+class ACTerminal:
+    """A terminal on boundary dofs (sorted int64, full numbering): drive 'voltage' (value = V [V], held), 'current'
+    (value = I [A] injected into the domain, a floating equipotential) or 'circuit' (an external circuit sets
+    circuit_current); voltage / current hold the last solved phasors (current > 0 into the domain; whole device: 2D
+    planar x thickness, axisymmetric the whole ring)."""
+    name: str
+    dofs: np.ndarray
+    drive: str
+    value: complex
+    circuit_current: complex = 0j
+    voltage: complex = _NAN
+    current: complex = _NAN
+
+
+@dataclass(eq=False)
+class ACGround:
+    """V = 0 on boundary dofs; current holds the last solved current into the domain there [A]."""
+    name: str
+    dofs: np.ndarray
+    current: complex = _NAN
+
+
+@dataclass(frozen=True, eq=False)
+class _HostSystem:
+    """Host arrays of one assembly: the full complex operator over the window elements (reactions), the prolongation
+    unknowns -> dofs (CSR, zero rows on held dofs) and its transpose, the solved matrix P^T K P, the held dofs, the
+    floating terminals (unknown n_free + k each) and the per-element admittivity (n_elements, d) [S/m]."""
+    operator: object
+    prolong: object
+    restrict: object
+    matrix: object
+    held: np.ndarray
+    floating: tuple
+    n_free: int
+    admittivity: np.ndarray
+
+    @property
+    def n_unknowns(self) -> int:
+        return self.n_free + len(self.floating)
+
+
+class PotentialACFEMPhysics(PhysicsSolver):
+    """-div(Y grad V) = 0, Y = sigma + j omega eps0 eps, at one frequency on a fem.domain.TriangleDomain (planar per
+    `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (window elements; dofs no window element
+    touches are held at 0): host complex factor of the reduced system, GMRES on the old factor after an operator
+    change; a frequency change rebuilds."""
+
+    name = 'currents_ac'
+    type_label = 'electric_currents_ac'
+    material_schema = dict(CURRENTS_AC_SCHEMA)
+
+    def __init__(self, domain, frequency: float, discretization: str = 'quadratic', axisymmetric: bool = False,
+                 thickness: float = 1.0, host_solver=None):
+        if not (math.isfinite(frequency) and frequency >= 0.0):
+            raise ValueError(f'{self.type_label} needs a finite frequency >= 0 Hz (0: DC conduction), got {frequency}')
+        if discretization not in ORDERS:
+            raise ValueError(f"discretization must be one of {', '.join(ORDERS)}, got {discretization!r}")
+        if not (math.isfinite(thickness) and thickness > 0.0):
+            raise ValueError(f'{self.type_label}: thickness must be finite and > 0 m, got {thickness}')
+        self.frequency = float(frequency)
+        self.omega = 2.0 * math.pi * self.frequency
+        self.order = ORDERS[discretization]
+        self.axisymmetric = bool(axisymmetric)
+        self.thickness = float(thickness)
+        self._owns_host_solver = host_solver is None
+        self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
+        self._factor = RecycledFactor(self.host_solver)
+        self.circuit = None          # external circuit coupling (core.circuit FieldCircuit), None without one
+        self.finalize_warnings = []
+        self.prepare(domain)
+
+    # --- PhysicsSolver contract ---------------------------------------------
+    def prepare(self, domain) -> None:
+        """Register the conductivity / permittivity arrays, build the dof maps (clears grounds, terminals and probes);
+        assembly is deferred."""
+        self.domain = domain
+        self.xp = domain.xp
+        domain.materials.add_properties(self.material_schema)
+        mesh = domain.mesh
+        if domain.grid_kind == TETRAHEDRON_MESH:
+            if self.axisymmetric:
+                raise ValueError(f"{self.type_label}: geometry 'axisymmetric' needs a 2D triangle mesh")
+            if mesh.edge_midpoints is not None and mesh.curved_elements().any():
+                raise NotImplementedError(f'{self.type_label}: curved (second-order geometry) tetrahedra are not '
+                                          'supported (post-processing uses the affine map): mesh with straight '
+                                          'elements')
+            self.dimensions = 3
+            self.window = np.asarray(mesh.window_elements(), dtype=bool)
+            self.dofs = lagrange_dofs_3d(mesh, self.order)
+            self.element_map = lagrange_dofs_3d(mesh, 0)
+            self.scale = 1.0
+        elif domain.grid_kind == TRIANGLE_MESH:
+            self.dimensions = 2
+            self.window = np.asarray(mesh.pml_faces == 0, dtype=bool)
+            self.dofs = lagrange_dofs(mesh, self.order)
+            self.element_map = lagrange_dofs(mesh, 0)
+            self.scale = 2.0 * math.pi if self.axisymmetric else self.thickness
+        else:
+            raise ValueError(f'{self.type_label} runs on triangle or tetrahedron meshes, got {domain.grid_kind!r}')
+        self.elements = np.flatnonzero(self.window)
+        if self.elements.size == 0:
+            raise ValueError(f'{self.type_label}: the mesh has no window element')
+        self._post_degree = 2 * self.order + int(self.axisymmetric)
+        self._field_names = element_field_names(self.dimensions)
+        self._material_names = (*CONDUCTIVITY_ARRAYS[:self.dimensions], *PERMITTIVITY_ARRAYS[:self.dimensions])
+        self._owner = np.full(self.dofs.n_dofs, -1, dtype=np.int64)   # index into _boundaries per held / tied dof
+        self._boundaries = []        # grounds and terminals in add order
+        self.terminals = []
+        self.grounds = []
+        self.probes = []             # (FieldProbe, element, reference)
+        self.values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
+        self._host = None
+        self._host_dirty = True
+        self._source_dirty = True
+        self._operator_revision = 0
+        self._n_harmonic_solves = 0
+        self._totals = {}
+        n_elements = mesh.n_elements
+        self._element_values = {name: np.zeros(n_elements) for name in self._field_names}
+        self._state = {name: self.xp.zeros(n_elements, dtype=DTYPE) for name in self._field_names}
+
+    def finalize(self) -> None:
+        """Build the host system early (bad materials, oversized systems fail before the first solve). Errors: no
+        ground or voltage terminal (no reference potential), a circuit terminal no external circuit names."""
+        unbound = [terminal.name for terminal in self.terminals
+                   if terminal.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(terminal))]
+        if unbound:
+            raise ValueError(f"{self._label()}: terminal(s) {', '.join(unbound)} have drive 'circuit' but no "
+                             'external_circuit feature names them')
+        if not self.grounds and not any(terminal.drive == 'voltage' for terminal in self.terminals):
+            raise ValueError(f'{self._label()} needs a ground or a voltage-driven terminal: without one the potential '
+                             'has no reference')
+        self._build_host()
+        if self.dimensions == 3:
+            self.finalize_warnings = sliver_warnings(self.domain.mesh)
+
+    def materials_changed(self, names) -> None:
+        if set(names) & OPERATOR_ARRAYS:
+            self._host_dirty = True
+
+    def set_frequency(self, frequency) -> None:
+        """New frequency [Hz] (a reused sweep build): the operator is rebuilt; RecycledFactor solves by GMRES on the
+        old factor or refactorises."""
+        frequency = float(frequency)
+        if not (math.isfinite(frequency) and frequency >= 0.0):
+            raise ValueError(f'{self.type_label} needs a finite frequency >= 0 Hz (0: DC conduction), got {frequency}')
+        if frequency != self.frequency:
+            self.frequency = frequency
+            self.omega = 2.0 * math.pi * frequency
+            self._host_dirty = True
+
+    def reset_records(self) -> None:
+        """RerunSolver (reused sweep build): clear the probe series; the next step re-solves when an input changed."""
+        for probe, _element, _reference in self.probes:
+            probe.clear()
+
+    def step(self, t: float = 0.0, dt: float = math.inf) -> None:
+        """Re-solve only when materials, terminals or the frequency changed (always at the first call); probes sample
+        after a re-solve and at every dt = inf call."""
+        quasi_static_step(t, dt, self._host_dirty or self._source_dirty or self._n_harmonic_solves == 0,
+                          self._re_solve, self._record_probes)
+
+    def _re_solve(self):
+        if self._host_dirty:
+            self._build_host()
+        self._solve()
+        self._publish()
+        self._source_dirty = False
+
+    def dt_limit(self) -> float:
+        return math.inf
+
+    def state(self) -> dict:
+        """The per-element fields plus the conductivity / permittivity arrays of the run's axes."""
+        state = dict(self._state)
+        for array_name in self._material_names:
+            state[array_name] = getattr(self.domain.materials, array_name)
+        return state
+
+    def inject_source(self, name: str, array) -> None:
+        raise ValueError(f"{self.type_label} '{self.name}' has no source slots; got '{name}'")
+
+    def renderer(self):
+        def label():
+            return f'f = {self.frequency:.4g} Hz, solve {self.n_solves}'
+        if self.dimensions == 3:
+            return LagrangeSampleRenderer(self, RENDERER_NAME, CURRENTS_AC_3D_FIELD_INFOS, label)
+        return FEMFieldRenderer(self, RENDERER_NAME, CURRENTS_AC_FIELD_INFOS, label)
+
+    # --- properties and records ------------------------------------------------
+    @property
+    def n_solves(self) -> int:
+        return self._n_harmonic_solves
+
+    @property
+    def host_factor_bytes(self):
+        """Host factor bytes of the last factorisation (Simulation.memory_report), None before one."""
+        return self._factor.factor_bytes
+
+    def scalars(self) -> dict:
+        """joule_loss [W] (time average int sigma |E|^2 / 2), electric_energy [J] (time average int eps0 eps |E|^2 / 4),
+        per terminal <terminal>_<TERMINAL_RESULT_KEYS>, per ground <ground>_current_re / _im; whole device (2D planar x
+        thickness, axisymmetric whole ring); {} before a solve."""
+        if self._n_harmonic_solves == 0:
+            return {}
+        values = dict(self._totals)
+        for terminal in self.terminals:
+            result = self.terminal_results(terminal)
+            values.update({f'{terminal.name}_{key}': result[key] for key in TERMINAL_RESULT_KEYS})
+        for ground in self.grounds:
+            values[f'{ground.name}_current_re'] = ground.current.real
+            values[f'{ground.name}_current_im'] = ground.current.imag
+        return values
+
+    def work_counters(self) -> dict:
+        """Solves; factorisations / recycled GMRES are the 'linear' role's record, or added here for a private
+        (script) solver."""
+        counters = {'solves': self._n_harmonic_solves}
+        if self._owns_host_solver:
+            counters.update(self.host_solver.work_counters())
+        return counters
+
+    def solve_summary(self):
+        """One log line: back end, unknowns, circuit rows, solves, factorisations and recycled solves."""
+        if self._host is None:
+            return None
+        solver = self.host_solver
+        rows = 0 if self.circuit is None else self.circuit.n_rows
+        mesh = 'tetrahedra' if self.dimensions == 3 else 'triangles'
+        return (f'{solver.back_end} P{self.order} {mesh} at {self.frequency:.4g} Hz, {self._host.n_unknowns:,} '
+                f'unknowns + {rows} circuit rows, {self._n_harmonic_solves} solves, {solver.n_factorizations} '
+                f'factorisations, {solver.n_recycled_solves} recycled ({solver.total_recycled_iterations} GMRES '
+                'iterations)')
+
+    def conservation_records(self):
+        """ConservationSolver: terminal_current_sum of the last solve, |sum of the terminal and ground currents| /
+        their gross (every other boundary is insulating, so it is the solve's residual); [] before a solve."""
+        if self._n_harmonic_solves == 0:
+            return []
+        currents = [terminal.current for terminal in self.terminals] + [ground.current for ground in self.grounds]
+        check = 'terminal_current_sum'
+        if len(currents) < 2:
+            return [{'check': check, 'skipped': 'fewer than two terminals / grounds'}]
+        gross = float(sum(abs(current) for current in currents))
+        if not gross > 0.0:
+            return [{'check': check, 'skipped': 'no current flows in the last solve'}]
+        total = complex(sum(currents))
+        return [{'check': check, 'residual': abs(total) / gross, 'label': f'{self.frequency:.6g} Hz',
+                 'terms': {'sum_re': total.real, 'sum_im': total.imag, 'gross': gross},
+                 'note': 'complex phasor currents into the domain [A] (whole device); residual = |sum| / sum |I|'}]
+
+    # --- potential API (the definition callbacks) ---------------------------------
+    def boundary_dofs(self, entities) -> np.ndarray:
+        """Sorted int64 dofs on mesh boundary entities: triangle mesh edges or tetrahedron mesh faces."""
+        entities = np.asarray(entities, dtype=np.int64)
+        if self.dimensions == 3:
+            return self.dofs.face_dofs(entities)
+        return self.dofs.edge_dofs(entities)
+
+    def add_ground(self, name: str, entities) -> ACGround:
+        """V = 0 on boundary entities (triangle edges / tetrahedron faces)."""
+        ground = ACGround(name, self._claim(name, entities))
+        self.grounds.append(ground)
+        self._host_dirty = True
+        return ground
+
+    def add_terminal(self, name: str, entities, drive: str = 'voltage', voltage: float = 1.0, current: float = 1e-3,
+                     phase: float = 0.0) -> ACTerminal:
+        """Terminal on boundary entities: drive 'voltage' (V = voltage e^(j phase deg)), 'current' (I = current e^(j
+        phase deg) into the domain, whole device; a floating equipotential) or 'circuit' (set by an external circuit)."""
+        if drive not in TERMINAL_DRIVES:
+            raise ValueError(f"terminal '{name}': drive must be one of {TERMINAL_DRIVES}, got {drive!r}")
+        value = (float(voltage) if drive == 'voltage' else float(current)) * np.exp(1j * math.radians(float(phase)))
+        terminal = ACTerminal(name, self._claim(name, entities), drive, complex(value))
+        self.terminals.append(terminal)
+        self._host_dirty = True
+        return terminal
+
+    def set_terminal_value(self, terminal: ACTerminal, amplitude: float, phase: float = 0.0) -> None:
+        """New voltage [V] or current [A] amplitude (phase [deg]) of a voltage / current terminal (swept feature
+        values)."""
+        if terminal.drive == 'circuit':
+            raise ValueError(f"terminal '{terminal.name}' is driven by an external circuit; its current is solved")
+        terminal.value = complex(float(amplitude) * np.exp(1j * math.radians(float(phase))))
+        self._source_dirty = True
+
+    def terminal_results(self, terminal: ACTerminal) -> dict:
+        """TERMINAL_RESULT_KEYS of the last solve: voltage and current phasors, Z = V / I, power Re(V I*) / 2 (> 0: the
+        domain absorbs), plus drive."""
+        if self._n_harmonic_solves == 0:
+            raise RuntimeError(f"{self._label()}: terminal '{terminal.name}' needs a solve first")
+        voltage, current = terminal.voltage, terminal.current
+        impedance = voltage / current if current != 0 else _NAN
+        return {'voltage_re': voltage.real, 'voltage_im': voltage.imag, 'current_re': current.real,
+                'current_im': current.imag, 'impedance_re': impedance.real, 'impedance_im': impedance.imag,
+                'power': self._mean_square() * (voltage * np.conj(current)).real, 'drive': terminal.drive}
+
+    def add_probe_at(self, point, component: str = 'V_abs') -> FieldProbe:
+        """Record |V| [V], arg V [deg], |E| [V/m] or |J| [A/m^2] at a point [m] ((x, y) or (x, y, z)) whenever step
+        records."""
+        if component not in PROBE_COMPONENTS:
+            raise ValueError(f'{self.type_label} probe component must be one of {PROBE_COMPONENTS}, got '
+                             f'{component!r}')
+        point = np.asarray(point, dtype=np.float64).reshape(-1)
+        if self.dimensions == 3:
+            elements, reference = self.domain.locate(point[:3].reshape(1, 3))
+        else:
+            location = self.domain.located(point[:2].reshape(1, 2)).location
+            elements, reference = location.element, location.reference
+        element = int(elements[0])
+        if element < 0 or not self.window[element]:
+            raise ValueError(f'{self._label()}: probe at {tuple(float(value) for value in point)} m lies outside the '
+                             'window elements')
+        probe = FieldProbe(element, 0, component)
+        self.probes.append((probe, element, np.array(reference[0], dtype=np.float64)))
+        return probe
+
+    def fem_field(self, component) -> tuple:
+        """(DofMap, host values) of a renderer component: V nodal (re, im, abs), the rest per element (P0 map)."""
+        if component in NODAL_FIELDS:
+            parts = {'V_re': self.values.real, 'V_im': self.values.imag, 'V_abs': np.abs(self.values)}
+            return self.dofs, parts[component]
+        if component in self._element_values:
+            return self.element_map, self._element_values[component]
+        if component in self.material_schema:
+            return self.element_map, np.asarray(to_host(getattr(self.domain.materials, component)),
+                                                dtype=np.float64).reshape(-1)
+        raise KeyError(f"{self._label()} has no field '{component}'")
+
+    lagrange_field = fem_field   # the tetrahedron renderer's name of the same read
+
+    def solution_state(self, materials=False) -> dict:
+        """Host copies of what the display, scalars and results read: V, the element fields and totals, the terminal
+        and ground phasors, the circuit currents; materials: the conductivity / permittivity arrays."""
+        state = {'values': self.values.copy(),
+                 'element_values': {name: values.copy() for name, values in self._element_values.items()},
+                 'totals': dict(self._totals),
+                 'terminals': [(terminal.voltage, terminal.current, terminal.circuit_current)
+                               for terminal in self.terminals],
+                 'grounds': [ground.current for ground in self.grounds]}
+        if materials:
+            state['materials'] = host_copies(self._material_arrays())
+        return state
+
+    def restore_solution(self, state) -> None:
+        self.values = state['values'].copy()
+        self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
+        self._totals = dict(state['totals'])
+        for terminal, (voltage, current, circuit_current) in zip(self.terminals, state['terminals']):
+            terminal.voltage, terminal.current, terminal.circuit_current = voltage, current, circuit_current
+        for ground, current in zip(self.grounds, state['grounds']):
+            ground.current = current
+        xp = self.xp
+        for name in self._field_names:
+            self._state[name][...] = xp.asarray(self._element_values[name], dtype=DTYPE)
+        if 'materials' in state:
+            write_host_copies(self._material_arrays(), state['materials'])
+
+    # --- external circuit port protocol (core.circuit) ----------------------------
+    def circuit_ports(self, host) -> list:
+        """[(terminal, column (n_unknowns,), voltage_scale, series, offset)] of the circuit terminals: the field rhs
+        gains column x I, the port voltage is voltage_scale (column . x) + series I + offset (the floating unknown)."""
+        ports = []
+        for k, terminal in enumerate(host.floating):
+            if terminal.drive == 'circuit':
+                column = np.zeros(host.n_unknowns, dtype=np.complex128)
+                column[host.n_free + k] = 1.0 / self.scale
+                ports.append((terminal, column, self.scale, 0.0, 0.0))
+        return ports
+
+    def circuit_solve(self, rhs) -> np.ndarray:
+        """Solution of the reduced system for a host rhs (n_unknowns,) on the current factor."""
+        return self._factor.solve(self._host.matrix, rhs, self._operator_revision)
+
+    # --- internals ----------------------------------------------------------------
+    def _label(self) -> str:
+        return f"{self.type_label} '{self.name}'"
+
+    def _claim(self, name, entities) -> np.ndarray:
+        """Dofs of a new ground / terminal; ValueError when it selects none or shares dofs with an earlier one (touching
+        electrodes would short)."""
+        dofs = self.boundary_dofs(entities)
+        if dofs.size == 0:
+            raise ValueError(f"{self._label()}: '{name}' selects no boundary of the mesh")
+        owners = self._owner[dofs]
+        if (owners >= 0).any():
+            other = self._boundaries[int(owners[owners >= 0][0])]
+            raise ValueError(f"{self._label()}: '{name}' shares {int((owners >= 0).sum())} mesh dofs with "
+                             f"'{other}' (touching grounds / terminals are one electrode): separate them or merge "
+                             'the selections')
+        self._owner[dofs] = len(self._boundaries)
+        self._boundaries.append(name)
+        return dofs
+
+    def _material_arrays(self) -> dict:
+        materials = self.domain.materials
+        return {name: getattr(materials, name) for name in self._material_names}
+
+    def _host_material(self, name):
+        return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)
+
+    def _admittivity(self):
+        """(n_elements, d) complex sigma_dc + j omega eps0 eps_dc per axis, checked on the window (0 off it)."""
+        d = self.dimensions
+        sigma = np.stack([self._host_material(name) for name in CONDUCTIVITY_ARRAYS[:d]], axis=1)
+        eps = np.stack([self._host_material(name) for name in PERMITTIVITY_ARRAYS[:d]], axis=1)
+        window = self.window
+        if not (np.isfinite(sigma[window]).all() and (sigma[window] >= 0.0).all()):
+            raise ValueError(f'{self._label()}: sigma_dc must be finite and >= 0 in every window element')
+        if not (np.isfinite(eps[window]).all() and (eps[window] > 0.0).all()):
+            raise ValueError(f'{self._label()}: eps_dc must be finite and > 0 in every window element')
+        if self.omega == 0.0 and not (sigma[window] > 0.0).all():
+            raise ValueError(f'{self._label()}: at 0 Hz (DC conduction) every window element needs sigma_dc > 0 on '
+                             'every axis: an insulator leaves its potential undetermined (mesh only the conductors, '
+                             'or use a frequency > 0)')
+        self._permittivity = np.where(window[:, None], EPS0 * eps, 0.0)   # w_e (the admittivity has none at 0 Hz)
+        return np.where(window[:, None], sigma + 1j * self.omega * EPS0 * eps, 0.0)
+
+    @property
+    def stationary(self) -> bool:
+        """0 Hz: DC conduction; the 'phasors' are the DC values, so squared magnitudes are not halved (q_joule = sigma
+        E^2, w_e = eps E^2 / 2, power V I) and external circuits use their sources' DC values."""
+        return self.omega == 0.0
+
+    def _mean_square(self) -> float:
+        """Time average of a squared phasor magnitude: 1 / 2 (peak phasors), 1 at 0 Hz (DC values)."""
+        return 1.0 if self.stationary else 0.5
+
+    def _build_host(self):
+        """Complex operator over the window elements, the reduction (held / tied dofs) and P^T K P."""
+        import scipy.sparse
+        admittivity = self._admittivity()
+        if self.dimensions == 3:
+            operator = assemble_lagrange_stiffness_3d(self.dofs, admittivity, elements=self.elements)
+        else:
+            operator = assemble_stiffness(self.dofs, admittivity, axisymmetric=self.axisymmetric,
+                                          elements=self.window)
+        operator = operator.tocsr()
+        n_dofs = self.dofs.n_dofs
+        held = np.ones(n_dofs, dtype=bool)
+        held[self.dofs.element_dofs[self.elements].ravel()] = False   # dofs no window element touches stay held
+        for ground in self.grounds:
+            held[ground.dofs] = True
+        floating = tuple(terminal for terminal in self.terminals if terminal.drive != 'voltage')
+        tied = np.zeros(n_dofs, dtype=bool)
+        for terminal in self.terminals:
+            if terminal.drive == 'voltage':
+                held[terminal.dofs] = True
+            else:
+                tied[terminal.dofs] = True
+        held &= ~tied
+        free = np.flatnonzero(~held & ~tied)
+        index = np.full(n_dofs, -1, dtype=np.int64)
+        index[free] = np.arange(free.size)
+        for k, terminal in enumerate(floating):
+            index[terminal.dofs] = free.size + k
+        n_unknowns = free.size + len(floating)
+        rows = 0 if self.circuit is None else self.circuit.n_rows
+        self.host_solver.hint_unknowns(n_unknowns + rows)
+        limit = SPLU_3D_LIMIT_UNKNOWNS if self.dimensions == 3 else SPLU_LIMIT_UNKNOWNS
+        if self.host_solver.back_end not in CUDSS_BACK_ENDS and n_unknowns + rows > limit:
+            raise ValueError(f'{self._label()}: {n_unknowns + rows:,} complex unknowns exceed the {limit:,} limit of '
+                             'the host direct solver: coarsen the mesh, use linear elements or run on the gpu with '
+                             'cuDSS')
+        mapped = np.flatnonzero(index >= 0)
+        prolong = scipy.sparse.csr_matrix((np.ones(mapped.size), (mapped, index[mapped])), shape=(n_dofs, n_unknowns))
+        restrict = prolong.T.tocsr()
+        matrix = (restrict @ operator @ prolong).tocsr()
+        self._host = _HostSystem(operator, prolong, restrict, matrix, held, floating, int(free.size), admittivity)
+        self._operator_revision += 1
+        self._host_dirty = False
+        self._source_dirty = True
+        if self.circuit is not None:
+            self.circuit.operator_changed()
+
+    def _held_values(self):
+        """(n_dofs,) complex: the voltage terminals' values on their dofs, 0 elsewhere."""
+        values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
+        for terminal in self.terminals:
+            if terminal.drive == 'voltage':
+                values[terminal.dofs] = terminal.value
+        return values
+
+    def _solve(self):
+        """Solve the reduced system (through the external circuit when one drives terminals), then the terminal and
+        ground phasors from the reactions K V."""
+        host = self._host
+        held_values = self._held_values()
+        rhs = -(host.restrict @ (host.operator @ held_values))
+        for k, terminal in enumerate(host.floating):
+            if terminal.drive == 'current':
+                rhs[host.n_free + k] += terminal.value / self.scale
+        if self.circuit is None:
+            solution = self._factor.solve(host.matrix, rhs, self._operator_revision)
+        else:
+            solution = (self.circuit.solve_stationary(self, host, rhs) if self.stationary
+                        else self.circuit.solve_harmonic(self, host, rhs))
+        solution = np.asarray(solution)[:host.n_unknowns]
+        values = host.prolong @ solution + held_values
+        self.values = values
+        reactions = host.operator @ values
+        for terminal in self.terminals:
+            terminal.voltage = complex(values[terminal.dofs[0]])
+            terminal.current = complex(self.scale * reactions[terminal.dofs].sum())
+        for ground in self.grounds:
+            ground.current = complex(self.scale * reactions[ground.dofs].sum())
+        self._n_harmonic_solves += 1
+
+    def _rule_values(self, chunk):
+        """(V (m, q), grad V (m, q, d), weights (m, q): rule weight x det J, x r when axisymmetric) at the
+        post-processing rule of mesh elements `chunk`."""
+        if self.dimensions == 3:
+            return rule_values_3d(self.dofs, self.values, chunk, self._post_degree)
+        rule = triangle_rule(self._post_degree)
+        reference = np.ascontiguousarray(np.broadcast_to(rule.points, (chunk.size, *rule.points.shape)))
+        potential, gradient = lagrange_at(self.dofs, self.values, chunk, reference)
+        geometry = element_geometry(self.dofs.mesh, chunk, rule.points, self.dofs.geometry_order)
+        weights = rule.weights[None, :] * geometry.determinant
+        if self.axisymmetric:
+            weights = weights * geometry.points[..., 0]
+        return potential, gradient, weights
+
+    def _publish(self):
+        """Element means of V, E, J = Y E, the densities q_joule = sigma |E|^2 / 2 and w_e = eps0 eps |E|^2 / 4 (0 Hz:
+        sigma E^2 and eps0 eps E^2 / 2) and their totals (x scale); float32 state copies."""
+        admittivity = self._host.admittivity
+        mean_square = self._mean_square()
+        values = {name: np.zeros(self.window.size) for name in self._field_names}
+        joule = energy = 0.0
+        axes = 'xyz'[:self.dimensions]
+        for start in range(0, self.elements.size, POST_CHUNK):
+            chunk = self.elements[start:start + POST_CHUNK]
+            potential, gradient, weights = self._rule_values(chunk)
+            volume = weights.sum(axis=1)
+            local = admittivity[chunk]
+            mean_potential = np.einsum('mq,mq->m', potential, weights) / volume
+            mean_field = -np.einsum('mqc,mq->mc', gradient, weights) / volume[:, None]
+            mean_current = local * mean_field
+            squared = np.abs(gradient) ** 2
+            joule_density = mean_square * np.einsum('mqc,mc,mq->m', squared, local.real, weights)
+            energy_density = 0.5 * mean_square * np.einsum('mqc,mc,mq->m', squared, self._permittivity[chunk],
+                                                           weights)
+            values['V_re'][chunk] = mean_potential.real
+            values['V_im'][chunk] = mean_potential.imag
+            values['V_abs'][chunk] = np.abs(mean_potential)
+            for axis, name in enumerate(axes):
+                for field, mean in (('E', mean_field), ('J', mean_current)):
+                    values[f'{field}_{name}_re'][chunk] = mean[:, axis].real
+                    values[f'{field}_{name}_im'][chunk] = mean[:, axis].imag
+            values['E_abs'][chunk] = np.sqrt(np.sum(np.abs(mean_field) ** 2, axis=1))
+            values['J_abs'][chunk] = np.sqrt(np.sum(np.abs(mean_current) ** 2, axis=1))
+            values['q_joule'][chunk] = joule_density / volume
+            values['w_e'][chunk] = energy_density / volume
+            joule += float(joule_density.sum())
+            energy += float(energy_density.sum())
+        self._element_values = values
+        self._totals = {'joule_loss': self.scale * joule, 'electric_energy': self.scale * energy}
+        xp = self.xp
+        for name in self._field_names:
+            self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)
+
+    def _point_values(self, element, reference):
+        """(V, grad V (d,)) complex at one located point."""
+        if self.dimensions == 3:
+            potential, gradient = evaluate_lagrange_3d(self.dofs, self.values, np.array([element]), reference[None, :])
+            return complex(potential[0]), gradient[0]
+        potential, gradient = lagrange_at(self.dofs, self.values, np.array([element]), reference[None, None, :])
+        return complex(potential[0, 0]), gradient[0, 0]
+
+    def _record_probes(self, time, replace_same_time) -> None:
+        for probe, element, reference in self.probes:
+            potential, gradient = self._point_values(element, reference)
+            component = probe.field_component
+            if component == 'V_abs':
+                value = abs(potential)
+            elif component == 'V_phase':
+                value = math.degrees(math.atan2(potential.imag, potential.real))
+            elif component == 'E_abs':
+                value = float(np.sqrt(np.sum(np.abs(gradient) ** 2)))
+            else:
+                value = float(np.sqrt(np.sum(np.abs(self._host.admittivity[element] * gradient) ** 2)))
+            probe.record_value(np.float32(value), time, replace_same_time)

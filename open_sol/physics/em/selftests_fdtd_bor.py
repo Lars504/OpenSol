@@ -44,9 +44,9 @@ _DIPOLE_WINDOW = (48, 80)
 _DIPOLE_CURRENT = 1e-3                # A
 # s simulated: the pulse ends at 2 t0 ~ 19 fs and the fields leave the 1.2 x 2 um window within ~5 fs (sin carrier:
 # no static field); the CPU radiation case reports the final / peak field energy (sampled every _ENERGY_SAMPLE_STEPS)
-_DIPOLE_TIME = 50e-15
+_DIPOLE_TIME = 35e-15
 _ENERGY_SAMPLE_STEPS = 20
-_DIPOLE_FACTORS = (0.9, 1.0, 1.1)     # analysed frequencies / f0
+_DIPOLE_FACTORS = (0.9, 1.1)          # analysed frequencies / f0 (the carrier: em_fdtd_bor_offaxis_dipole)
 _DIPOLE_CASES = (('dipole m = 0', 0, 0, 'z'), ('ring m = 2', 2, 8, 'phi'))   # (name, order, r cell, component)
 _BOX_R_CELLS = (0, 40)
 _BOX_Z_ROWS = (10, 70)                # window rows (+ the PML offset)

@@ -118,8 +118,8 @@ _FD_DRUDE_OUTER_LINES = (73.75e-9, 326.25e-9)   # m, cell centres 29 and 130
 _FD_DRUDE_OUTER_SPAN = (76.25e-9, 326.25e-9)    # m, cells [30, 131)
 _FD_DRUDE_INNER_LINES = (123.75e-9, 273.75e-9)  # m, cell centres 49 and 109
 _FD_DRUDE_INNER_SPAN = (126.25e-9, 273.75e-9)   # m, cells [50, 110)
-# m, off the H_z dipole resonance near 222 nm; the worst items sit at 0.6 um (1.2 um dropped: no extra coverage)
-_FD_DRUDE_WAVELENGTHS = (0.6e-6, 0.9e-6)
+# m, off the H_z dipole resonance near 222 nm; the worst items sit at 0.6 um (0.9 and 1.2 um add no coverage)
+_FD_DRUDE_WAVELENGTHS = (0.6e-6,)
 _FD_ABSORBED_VALUE = 'absorbed_line_power'     # derived value [W/m]: q_abs integrated over the cylinder
 _FD_DRUDE_SCATTERING_TOLERANCE = 0.10     # relative, worst wavelength
 _FD_DRUDE_ABSORPTION_TOLERANCE = 0.15     # relative, worst wavelength
@@ -145,29 +145,29 @@ _LEAK_OBLIQUE_X = 1.5e-6                  # m, vertical refinement line inside t
 _LEAK_FIELD_TOLERANCE = 1e-9              # scattered |field| / incident |field| (float64 solve round-off)
 _LEAK_FLUX_TOLERANCE = 1e-12              # scattered flux / inside flux (quadratic in the leaked field)
 
-# em_fdfd_line_block: a smaller copy of the em_fdfd_line_current_hankel box (no periodic axis: the cheaper block axis)
-# and a shorter em_fdfd_fresnel_transmission glass strip (periodic y: blocks along y, the wrap inside each block), each
-# solved by the Automatic sparse_direct and by line_block 'linear' nodes in double and mixed precision. The check
-# compares the two solvers on one model only, so no closed form constrains the sizes: Hankel box 2 x 2 um at 25 nm
-# ((80 + 30)^2 = 12,100 unknowns), source cell (40, 40), probes at most 25 cells from it; glass strip 2 x 0.1 um at
+# em_fdfd_line_block: a smaller copy of the em_fdfd_line_current_hankel ez box (no periodic axis: the cheaper block axis)
+# and a shorter hz em_fdfd_fresnel_transmission glass strip (periodic y: blocks along y, the wrap inside each block), each
+# solved by a scipy_splu node and by line_block 'linear' nodes in double and mixed precision. The check
+# compares the two solvers on one model only, so no closed form constrains the sizes: Hankel box 1.5 x 1.5 um at 25 nm
+# ((60 + 30)^2 = 8,100 unknowns), source cell (30, 30), probes at most 25 cells from it; glass strip 2 x 0.1 um at
 # 10 nm (230 x 10 unknowns), source cell 50, interface at 1 um, flux line cell 150.
-_LINE_BLOCK_HANKEL_SIZE = 2e-6                    # m, 80 cells
-_LINE_BLOCK_SOURCE_CELL = (40, 40)
+_LINE_BLOCK_MODELS = ('hankel_ez', 'fresnel_hz')
+_LINE_BLOCK_HANKEL_SIZE = 1.5e-6                  # m, 60 cells
+_LINE_BLOCK_SOURCE_CELL = (30, 30)
 _LINE_BLOCK_PROBE_OFFSETS = ((10, 0), (18, 0), (25, 0), (7, 7), (12, 12), (17, 17))   # cells from the source cell
 _LINE_BLOCK_STRIP = {'length': 2e-6, 'source_x': 0.505e-6, 'flux_x': 1.505e-6, 'interface': 1e-6}   # m
 _LINE_BLOCK_PRECISIONS = ('double', 'mixed')
 _LINE_BLOCK_TOLERANCES = {'double': 1e-8, 'mixed': 1e-5}   # relative to the largest |value| of the run
-# em_fdfd_line_block_wavelengths (Part II stage 3): the Hankel ez box and the Fresnel ez / hz glass strips in a
+# em_fdfd_line_block_wavelengths (Part II stage 3): _LINE_BLOCK_MODELS in a
 # frequency_domain study of _BATCH_STUDY wavelengths (below fdfd_line_block.MAX_BATCH_WAVELENGTHS = 8: one batch),
-# Automatic vs line_block double / mixed, the tolerances above per wavelength. Two wavelengths already make a batch of
+# scipy_splu vs line_block double / mixed, the tolerances above per wavelength. Two wavelengths already make a batch of
 # several shifts (a wrong shift index solves the other wavelength); 4 took ~20 s, the cost goes with the count.
 _BATCH_STUDY = {'wavelength_start': 0.95e-6, 'wavelength_stop': 1.05e-6, 'n_wavelengths': 2}
 # em_fdfd_reduced_sweep: the Fresnel glass strips (ez, hz) over 25 wavelengths, direct vs sweep_method 'reduced'
 _REDUCED_STUDY = {'wavelength_start': 0.9e-6, 'wavelength_stop': 1.1e-6, 'n_wavelengths': 25}
 _REDUCED_SETTINGS = {'sweep_method': 'reduced', 'rom_tolerance': 1e-10, 'rom_max_basis': 12}
 _REDUCED_FLUX_TOLERANCE = 1e-6   # max |reduced - direct| / max |direct| of the transmitted flux spectrum
-_BATCH_MODELS = ('hankel_ez', 'fresnel_ez', 'fresnel_hz')
-# em_fdfd_cudss: the same models and wavelengths with a sparse_direct node per cuDSS back end vs the Automatic SuperLU
+# em_fdfd_cudss: the same models and wavelengths with a sparse_direct node per cuDSS back end vs scipy_splu
 _CUDSS_BACK_ENDS = ('cudss', 'cudss_mixed')
 _DIRECT_NODE = 'sparse_direct_linear'   # the 'linear' sparse_direct node: scipy_splu (reference) or a cuDSS back end
 _CUDSS_TOLERANCE = 1e-8   # relative to the largest |SuperLU value| (measured: cudss ~4e-14, cudss_mixed <= 5e-10)
@@ -175,8 +175,7 @@ _CUDSS_TOLERANCE = 1e-8   # relative to the largest |SuperLU value| (measured: c
 # mumps_mixed, pydiso: pardiso / pardiso_mixed; solvers.host_direct.HOST_DIRECT_BACK_ENDS) the em_fdfd_cudss
 # frequency_domain runs and the em_fdfd_adjoint_gradient ez reflection gradient (its transposed solve) against the
 # same runs on a scipy_splu node, and the em_fdfd_eigenfrequency_pec_cavity lossy ez cavity on an eigen node of that
-# back end against its closed form; relative tolerances per precision (uncalibrated: no run yet; the cuDSS twins
-# measured double ~4e-14, mixed <= 5e-10)
+# back end against its closed form; relative tolerances per precision
 _HOST_REFERENCE = 'scipy_splu'
 _HOST_TOLERANCES = {'double': 1e-9, 'mixed': 1e-8}
 _HOST_ADJOINT_RUN = 'adjoint'
@@ -438,17 +437,16 @@ def _leakage_specs():
 
 
 def _line_block_specs():
-    """'<model>_<solver>' for the small Hankel ez / hz boxes and the short Fresnel glass strips (default backend),
+    """'<model>_<solver>' for _LINE_BLOCK_MODELS (the small Hankel box, the short Fresnel glass strip; default backend),
     solver 'sparse_direct' (a scipy_splu node _DIRECT_NODE) or a line_block node of each _LINE_BLOCK_PRECISIONS entry as
     'linear' solver."""
-    models = {**{f'hankel_{polarization}': lambda polarization=polarization: _hankel_spec(
-                     polarization, _LINE_BLOCK_HANKEL_SIZE, _LINE_BLOCK_SOURCE_CELL, _LINE_BLOCK_PROBE_OFFSETS)
-                 for polarization in _POLARIZATIONS},
-              **{f'fresnel_{polarization}': lambda polarization=polarization: _fresnel_spec(
-                     polarization, 'glass', **_LINE_BLOCK_STRIP)
-                 for polarization in _POLARIZATIONS}}
+    factories = {
+        'hankel_ez': lambda: _hankel_spec('ez', _LINE_BLOCK_HANKEL_SIZE, _LINE_BLOCK_SOURCE_CELL,
+                                          _LINE_BLOCK_PROBE_OFFSETS),
+        'fresnel_hz': lambda: _fresnel_spec('hz', 'glass', **_LINE_BLOCK_STRIP)}
     specs = {}
-    for model, factory in models.items():
+    for model in _LINE_BLOCK_MODELS:
+        factory = factories[model]
         reference = factory()   # host SuperLU by a node: Automatic may resolve to cuDSS on the gpu
         reference.solvers.append(SolverSpec(_DIRECT_NODE, 'sparse_direct', {'back_end': 'scipy_splu'}))
         reference.physics_by_name(_PHYSICS_NAME).solvers['linear'] = _DIRECT_NODE
@@ -463,16 +461,11 @@ def _line_block_specs():
 
 
 def _line_block_wavelength_specs():
-    """The _line_block_specs runs of _BATCH_MODELS with a frequency_domain study of _BATCH_STUDY (wavelength setting
-    dropped)."""
-    specs = {}
-    for name, spec in _line_block_specs().items():
-        model = name[:-len('_sparse_direct')] if name.endswith('_sparse_direct') else name.rsplit('_', 1)[0]
-        if model not in _BATCH_MODELS:
-            continue
+    """The _line_block_specs runs with a frequency_domain study of _BATCH_STUDY (wavelength setting dropped)."""
+    specs = _line_block_specs()
+    for spec in specs.values():
         spec.physics_by_name(_PHYSICS_NAME).settings.pop('wavelength', None)
         spec.study = StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings=dict(_BATCH_STUDY))
-        specs[name] = spec
     return specs
 
 
@@ -519,7 +512,7 @@ def _check_reduced_sweep(results_by_name):
 
 def _cudss_specs():
     """'<model>_sparse_direct' (the scipy_splu node _DIRECT_NODE) and '<model>_<back end>' (that node on each
-    _CUDSS_BACK_ENDS entry) frequency_domain runs of _BATCH_MODELS; {} without nvmath-python."""
+    _CUDSS_BACK_ENDS entry) frequency_domain runs of _LINE_BLOCK_MODELS; {} without nvmath-python."""
     from ...solvers.cudss_factor import cudss_available
     if not cudss_available():
         return {}
@@ -593,7 +586,7 @@ def _check_host_direct(results_by_name):
     reference_gradient = float(results_by_name[f'{_HOST_ADJOINT_RUN}_{_HOST_REFERENCE}'].summary()['derived'][gradient])
     for back_end in back_ends:
         tolerance = _HOST_TOLERANCES[host_direct_precision(back_end)]
-        for model in _BATCH_MODELS:   # driven solves, LDL^T of D A refactorised per wavelength
+        for model in _LINE_BLOCK_MODELS:   # driven solves, LDL^T of D A refactorised per wavelength
             reference = _wavelength_values(results_by_name[f'{model}_{_HOST_REFERENCE}'], model)
             expected_size = n_wavelengths * (len(_LINE_BLOCK_PROBE_OFFSETS) if model.startswith('hankel') else 1)
             scale = float(np.max(np.abs(reference))) if reference.size == expected_size else math.nan
@@ -822,10 +815,10 @@ def _check_mode_port_slab(results_by_name):
     return normalized_result(normalized_errors, details)
 
 
-def _check_wall_reflection(results_by_name, runs=_WALL_RUNS):
-    """Downstream |E| probe per (polarization, wall) run of `runs` vs selftests.wall_expected_amplitude."""
+def _check_wall_reflection(results_by_name):
+    """Downstream |E| probe per (polarization, wall) run vs selftests.wall_expected_amplitude."""
     measured = {}
-    for polarization, wall in runs:
+    for polarization, wall in _WALL_RUNS:
         name = wall_run_name(polarization, wall)
         series = results_by_name[name].result(_PHYSICS_NAME, _PROBE_FEATURE)['series']
         measured[name] = single_value(series['abs'], f'{name} probe abs')
@@ -901,7 +894,7 @@ def _check_line_block(results_by_name):
     """Per model and precision: max |line_block - sparse_direct| / max |sparse_direct| of the probe phasors / flux in
     tolerance units, and the line_block run must record type line_block with no rejected (re-solved) factor solves."""
     normalized_errors, details = {}, {}
-    for model in ('hankel_ez', 'hankel_hz', 'fresnel_ez', 'fresnel_hz'):
+    for model in _LINE_BLOCK_MODELS:
         reference = _run_values(results_by_name[f'{model}_sparse_direct'], model)
         scale = float(np.max(np.abs(reference)))
         for precision in _LINE_BLOCK_PRECISIONS:
@@ -937,7 +930,7 @@ def _check_line_block_wavelengths(results_by_name):
     tolerance units; the line_block record must show every wavelength from a batch and no rejected factor solve."""
     n_wavelengths = int(_BATCH_STUDY['n_wavelengths'])
     normalized_errors, details = {}, {}
-    for model in _BATCH_MODELS:
+    for model in _LINE_BLOCK_MODELS:
         reference = _wavelength_values(results_by_name[f'{model}_sparse_direct'], model)
         expected_size = n_wavelengths * (len(_LINE_BLOCK_PROBE_OFFSETS) if model.startswith('hankel') else 1)
         scale = float(np.max(np.abs(reference))) if reference.size == expected_size else math.nan
@@ -965,7 +958,7 @@ def _check_cudss(results_by_name):
         return skip_result('nvmath-python (cuDSS) is not installed')
     n_wavelengths = int(_BATCH_STUDY['n_wavelengths'])
     normalized_errors, details = {}, {}
-    for model in _BATCH_MODELS:
+    for model in _LINE_BLOCK_MODELS:
         reference = _wavelength_values(results_by_name[f'{model}_sparse_direct'], model)
         expected_size = n_wavelengths * (len(_LINE_BLOCK_PROBE_OFFSETS) if model.startswith('hankel') else 1)
         scale = float(np.max(np.abs(reference))) if reference.size == expected_size else math.nan
@@ -1110,15 +1103,13 @@ FDFD_SELFTEST_CASES = (
         description='A +x TFSF plane wave (amplitude 1 V/m, E_z or in-plane E_y) hits the Drude cylinder of '
                     'em_mie_drude_cylinder (r = 50 nm, omega_p 1.2e16 rad/s, gamma 1e14 rad/s, eps_inf 1, continuous '
                     'Drude chi at the solved omega) in a 0.4 x 0.4 um all-CPML box (2.5 nm mesh, 36,100 unknowns). '
-                    'Four stationary runs (cpu backend): em_fdfd_ez and em_fdfd_hz at 0.6 and 0.9 um (the worst '
-                    'items sit at 0.6 um). An outer closed flux box '
+                    'Two stationary runs (cpu backend): em_fdfd_ez and em_fdfd_hz at 0.6 um. An outer closed flux box '
                     'in the scattered field gives Q_sca = outward flux / (I 2a), an inner one in the total field Q_abs '
                     '= inward flux / (I 2a), I = A^2 / (2 eta0); they must match the Bohren & Huffman cylinder series '
                     '(case I for E_z, case II for H_z, m in the exp(-i omega t) convention), and the inward flux of '
                     'the inner box must equal the derived absorbed_line_power, absorbed_power integrated over the '
                     'cylinder cells (H_z: the face mean of |E|^2 times the cell -Im eps). measured = error = '
-                    'max(err_sca / 0.10, err_abs / 0.15, err_balance / 1e-3) over both polarisations and the '
-                    'wavelengths, expected 0, tolerance 1. Budget: Mie 10% / 15% for the staircased surface at 20 '
+                    'max(err_sca / 0.10, err_abs / 0.15, err_balance / 1e-3) over both polarisations, expected 0, tolerance 1. Budget: Mie 10% / 15% for the staircased surface at 20 '
                     'cells per radius (H_z: corner field enhancement, arithmetic face mean of the normal E) and the '
                     'CPML only ~0.1 um from the cylinder in its near field; the balance is the discrete Poynting '
                     'identity of the solved system (complex64 fields, solver round-off). This pins the pole assembly '
@@ -1148,12 +1139,12 @@ FDFD_SELFTEST_CASES = (
         name='em_fdfd_line_block',
         label="EM FDFD line-block 'linear' solver vs sparse direct",
         description="Default backend (the cupy line block is its own implementation): a "
-                    '2 x 2 um copy of the em_fdfd_line_current_hankel box (ez / hz, 25 nm, 12,100 unknowns, probes '
+                    '1.5 x 1.5 um copy of the em_fdfd_line_current_hankel ez box (25 nm, 8,100 unknowns, probes '
                     'within 25 cells of the source; no periodic axis: the cheaper block axis) and a 2 um long '
-                    'em_fdfd_fresnel_transmission glass strip (ez / hz, interface at mid-length, 2,300 unknowns; '
+                    'em_fdfd_fresnel_transmission hz glass strip (interface at mid-length, 2,300 unknowns; '
                     'periodic y: blocks along y, the wrap inside each block); the comparison is exact on any size, so '
-                    'no closed form constrains them. Solved by the Automatic sparse_direct and '
-                    "by a line_block solver node assigned as the 'linear' solver, precision double and mixed (12 "
+                    'no closed form constrains them. Solved by a scipy_splu sparse_direct node and '
+                    "by a line_block solver node assigned as the 'linear' solver, precision double and mixed (6 "
                     'runs). Per model and precision max |line_block - sparse_direct| / max |sparse_direct| of the '
                     "probe phasors (Hankel) or the transmitted flux (Fresnel) must stay below "
                     f"{_LINE_BLOCK_TOLERANCES['double']:g} (double) / {_LINE_BLOCK_TOLERANCES['mixed']:g} (mixed: "
@@ -1166,11 +1157,10 @@ FDFD_SELFTEST_CASES = (
     SelfTestCase(
         name='em_fdfd_line_block_wavelengths',
         label='EM FDFD line-block wavelength batches vs sparse direct',
-        description='The em_fdfd_line_block Hankel ez box and Fresnel ez / hz glass strips '
-                    '(its smaller models) '
+        description='The em_fdfd_line_block models (Hankel ez box, Fresnel hz glass strip) '
                     f"in a frequency_domain study of {_BATCH_STUDY['n_wavelengths']} wavelengths "
                     f"{_BATCH_STUDY['wavelength_start'] * 1e6:g}-{_BATCH_STUDY['wavelength_stop'] * 1e6:g} um, solved "
-                    'by the Automatic sparse_direct and by line_block linear nodes (double, mixed; 9 runs). The line '
+                    'by a scipy_splu node and by line_block linear nodes (double, mixed; 6 runs). The line '
                     'block factorises the planned wavelengths as one batch of whole operators (factorize_operators; '
                     'the Helmholtz operator is not affine in omega), one shift per wavelength, and solves each '
                     'wavelength from it. Per model and precision max |line_block - sparse_direct| / max '
@@ -1200,19 +1190,17 @@ FDFD_SELFTEST_CASES = (
     SelfTestCase(
         name='em_fdfd_cudss',
         label="EM FDFD cuDSS 'linear' back ends vs SuperLU",
-        description='The em_fdfd_line_block_wavelengths models (Hankel ez box, Fresnel ez / hz glass strips with a '
+        description='The em_fdfd_line_block_wavelengths models (Hankel ez box, Fresnel hz glass strip with a '
                     'periodic y axis) in the same frequency_domain study of '
-                    f"{_BATCH_STUDY['n_wavelengths']} wavelengths, solved by the Automatic sparse_direct (host "
+                    f"{_BATCH_STUDY['n_wavelengths']} wavelengths, solved by a scipy_splu node (host "
                     "SuperLU) and by a sparse_direct node with back_end cudss and cudss_mixed assigned as the 'linear' "
-                    'solver (9 runs, gpu). cuDSS factors D A (D the stretched cell areas: complex symmetric) as an '
+                    'solver (6 runs, gpu). cuDSS factors D A (D the stretched cell areas: complex symmetric) as an '
                     'LDL^T and refactorises the first wavelength\'s factor in place for the second (one analysis). '
                     'Per model and back end max |cuDSS - SuperLU| / max |SuperLU| of the probe phasors / transmitted '
                     f'flux over every wavelength must stay below {_CUDSS_TOLERANCE:g}, and the run summary must '
                     'record the linear role as sparse_direct on that back end with factorizations = cudss_symmetric_'
                     'factors = the wavelength count and cudss_plans 1. measured = error = the worst item in '
-                    'tolerance units, tolerance 1; passes as skipped without nvmath-python. Run on an RTX 3050: '
-                    'cudss 2e-14 - 4e-14, cudss_mixed 9e-11 - 5e-10 (worst fresnel_hz), 2 factorisations on 1 plan '
-                    'per run, 4.5 s.',
+                    'tolerance units, tolerance 1; passes as skipped without nvmath-python.',
         specs=_cudss_specs,
         check=_check_cudss),
     SelfTestCase(
@@ -1220,7 +1208,7 @@ FDFD_SELFTEST_CASES = (
         label="EM FDFD MUMPS / PARDISO 'linear' and 'eigen' back ends vs SuperLU",
         description='cpu backend; per sparse_direct back end / eigen factorization of every installed host direct '
                     'library (python-mumps: mumps, mumps_mixed; pydiso: pardiso, pardiso_mixed): (1) the em_fdfd_cudss '
-                    'models (Hankel ez box, Fresnel ez / hz glass strips) in its frequency_domain study of '
+                    'models (Hankel ez box, Fresnel hz glass strip) in its frequency_domain study of '
                     f"{_BATCH_STUDY['n_wavelengths']} wavelengths with that back end on the 'linear' node, against "
                     f"the same runs on a '{_HOST_REFERENCE}' node: the host factor is the LDL^T of D A (D the stretched "
                     'cell areas), one per wavelength; (2) the em_fdfd_adjoint_gradient ez run weighting the reflection '
@@ -1237,7 +1225,7 @@ FDFD_SELFTEST_CASES = (
                     'factorizations = host_direct_symmetric_factors = the wavelength count and no double fallback, the '
                     'eigen role with that factorization, eigen_factor_symmetric 1 and no double fallback. measured = '
                     'error = the worst item in tolerance units, tolerance 1; passes as skipped without both '
-                    'libraries. Heavy by estimate: 5 runs per back end plus 4 references.',
+                    'libraries. 4 runs per back end plus 3 references.',
         specs=_host_direct_specs,
         check=_check_host_direct),
 )

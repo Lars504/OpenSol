@@ -1,0 +1,62 @@
+{
+  "title": "Field step on a copper slab: transient flux diffusion and eddy loss (magnetic fields transient 3D)",
+  "description": "A tangential field H0 is switched on at t = 0 on both sides of a 4 mm copper slab. The flux diffuses into the slab, and the eddy currents it drives decay as the field settles.\n\n### Model\n- `magnetic_fields_transient_3d` on a builtin `tetrahedra` mesh (0.25 mm cube cells, a 2 x 2 x 32 cube column), quadratic edge elements, BDF2 time stepping.\n- `slab`: 4 mm copper (sigma 5.8e7 S/m) across the column, between two 2 mm air layers.\n- `applied`: H_x = 1e3 A/m on z_lo / z_hi, waveform 'constant' (a step at t = 0+).\n- `sides`: perfect magnetic conductor on the x faces. `walls`: insulation on the y faces. Together they make the column a strip of an infinite slab, so the field is 1D, B_x(z, t).\n- 120 steps of 2 us, about 2 tau, with tau = mu0 sigma d^2 / pi^2 = 118 us.\n\n### Analytic\n- Centre field: B_x(t) = mu0 H0 [1 - (4 / pi) sum_n (-1)^n exp(-(2n+1)^2 t / tau) / (2n+1)]. Five terms are used, and the curve is drawn from t = 10 dt, because the series converges slowly for small t and the first steps resolve the sharp front only coarsely.\n- Eddy loss per area: (8 H0^2 / (sigma d)) sum_{k odd} exp(-2 k^2 t / tau). At t_end only the k = 1 and k = 3 terms matter.\n\n### Probes tab\n`centre_B` against `centre_exact`. The agreement is 1e-2 of the swing mu0 H0 (the selftest tolerance for quadratic elements with BDF2).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `P_eddy` | eddy loss at t_end [W] over the 0.5 x 0.5 mm cross-section | series value, tolerance 1e-2 |\n| `E_eddy` | eddy energy over the run [J] | not checked |",
+  "version": 1,
+  "parameters": [
+    {"name": "H0", "expression": 1000.0, "description": "applied tangential field after the step [A/m]"},
+    {"name": "sigma_cu", "expression": 5.8e7, "description": "conductivity of the copper slab [S/m]"},
+    {"name": "d_slab", "expression": "4*mm", "description": "slab thickness [m]"},
+    {"name": "L_side", "expression": "0.5*mm", "description": "column width along x and y [m]"},
+    {"name": "h_el", "expression": "0.25*mm", "description": "cube cell size of the builtin tetrahedra [m]"},
+    {"name": "tau", "expression": "mu0_const*sigma_cu*d_slab**2/pi**2", "description": "slowest diffusion time constant [s]"},
+    {"name": "dt_step", "expression": 2e-6, "description": "time step [s]"},
+    {"name": "t_end", "expression": "120*dt_step", "description": "run duration: about 2 tau [s]"}
+  ],
+  "domain": {"size_x": "L_side", "size_y": "L_side", "size_z": "8*mm"},
+  "geometry": [
+    {"name": "slab", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": "2*mm", "x1": "L_side", "y1": "L_side",
+                                               "z1": "6*mm"}},
+    {"name": "centre_point", "kind": "point", "params": {"x": "L_side/2", "y": "L_side/2", "z": "4*mm"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "copper", "library": null, "properties": {"sigma_dc": "sigma_cu"}, "dispersion": null,
+     "selection": ["slab"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient_3d",
+      "settings": {"time_step": "dt_step", "time_scheme": "bdf2", "discretization": "quadratic"},
+      "features": [
+        {"name": "sides", "type": "perfect_magnetic_conductor", "selection": ["x_lo", "x_hi"], "params": {},
+         "enabled": true},
+        {"name": "walls", "type": "magnetic_insulation", "selection": ["y_lo", "y_hi"], "params": {},
+         "enabled": true},
+        {"name": "applied", "type": "magnetic_field", "selection": ["z_lo", "z_hi"],
+         "params": {"H_x": "H0", "H_y": 0.0, "H_z": 0.0, "waveform": "constant", "frequency": 0.0, "phase": 0.0},
+         "enabled": true},
+        {"name": "centre_B", "type": "probe", "selection": ["centre_point"], "params": {"component": "B_x"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"kind": "tetrahedra", "mode": "uniform", "dx": "h_el", "mesher": "builtin"},
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end"},
+            "stored_fields": ["magnetic.B_abs", "magnetic.q_eddy"], "sweep": null},
+  "derived_values": [
+    {"name": "P_eddy", "expression": "magnetic_eddy_loss", "selection": [], "operation": "mean",
+     "reference": "8*H0**2/(sigma_cu*d_slab)*(exp(-2*t_end/tau) + exp(-18*t_end/tau))*L_side**2", "tolerance": 1e-2},
+    {"name": "E_eddy", "expression": "magnetic_eddy_energy", "selection": [], "operation": "mean"}
+  ],
+  "analytic_curves": [
+    {"name": "centre_exact", "target": "magnetic.centre_B",
+     "expression": "where(t > 9.5*dt_step, mu0_const*H0*(1 - 4/pi*(exp(-t/tau) - exp(-9*t/tau)/3 + exp(-25*t/tau)/5 - exp(-49*t/tau)/7 + exp(-81*t/tau)/9)), sqrt(-1.0))",
+     "tolerance": 1e-2}
+  ]
+}

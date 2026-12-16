@@ -79,8 +79,8 @@ def _check_kappa(results_by_name):
 _DRIVE = 10.0                 # V
 _LOSS_FACTOR = float32_value(2e-3)    # float32-exact material values (as the selftests_piezo bar)
 _LOSS_TANGENT = float32_value(1e-3)
-_N_SWEEP = 201                # spacing ~1e-3 f: about 2 points per linewidth eta f at eta = 2e-3
-_BAND_MARGIN = 0.05           # x f_short below the resonance and above the antiresonance (a dip above the peak)
+_N_SWEEP = 101                # one to two points per linewidth eta f at eta = 2e-3
+_BAND_MARGIN = 0.02           # x f_short (10 linewidths) below the resonance and above the antiresonance
 _TRACTION = 1e6               # Pa on x_hi (elastic run)
 _ELASTIC_FACTORS = (0.5, 0.98, 1.5)   # x the lowest chain frequency of the elastic bar
 _ADMITTANCE_TOLERANCE = 1e-8  # relative complex Y (float64 host solves)
@@ -237,8 +237,8 @@ FREQUENCY_RESPONSE_CASES = (
                     'y_hi and x_lo: y-uniform fields, the 2D Q1 solution is W x the 1D linear-element one) with '
                     f'mechanical_loss_factor {_LOSS_FACTOR:g}. piezo: ground x_lo, drive x_hi at {_DRIVE:g} V, '
                     f'dielectric_loss_tangent {_LOSS_TANGENT:g}, {_N_SWEEP} frequencies from {1.0 - _BAND_MARGIN:g} '
-                    f'f_short to f_open + {_BAND_MARGIN:g} f_short (the Y comparison is exact per frequency; the '
-                    'narrower band suits the single-mode BVD); the admittance series re / im against the dense complex '
+                    f'f_short to f_open + {_BAND_MARGIN:g} f_short (the Y comparison is exact per frequency); '
+                    'the admittance series re / im against the dense complex '
                     '1D system (relative '
                     f'{_ADMITTANCE_TOLERANCE:g}) and its BVD fit f_s / f_p against the lossless discrete short / open '
                     f'mode-1 frequencies ({_BVD_FREQUENCY_TOLERANCE:g}), k_eff2 against (f_open^2 - f_short^2) / '

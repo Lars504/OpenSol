@@ -1,5 +1,7 @@
 """Self-tests of the harmonic FDTD (frequency_domain study of em_fdtd_*): em_fdtd_ez against em_fdfd_ez on one model,
-an em_fdtd_hz slab against the Airy transmission off the pulse carrier; the 'cylinder_harmonic_fdtd' template."""
+an em_fdtd_hz slab against the Airy transmission off the pulse carrier; the 'cylinder_harmonic_fdtd' template. Also
+the batched box DFT (monitors._BoxDFTBatch, which the harmonic accumulators and DFT monitors use) against its
+per-sample kernels (dft_batch_differences, shared with em3d)."""
 import cmath
 import math
 
@@ -236,7 +238,108 @@ def _check_slab_airy(results_by_name):
     return {'measured': worst, 'expected': 0.0, 'error': worst, 'tolerance': 1.0, 'details': details}
 
 
+# em_dft_batch_consistency: synthetic random fields (no stepper) fed to a batched (B = DFT_BATCH_SAMPLES) and a
+# per-sample (B = 1) copy of the same box DFT; _BATCH_RUN_SAMPLES fills two rings and leaves a partial one, which the
+# spectrum read must flush. Frequencies 1..3e14 Hz at dt 1e-16 s (omega dt 0.06..0.19 rad).
+_BATCH_FREQUENCIES = np.linspace(1e14, 3e14, 8)   # n_f 8: the ring cap 2 n_f keeps B = 16
+_BATCH_DT = 1e-16
+_BATCH_RUN_SAMPLES = 37
+_BATCH_TOLERANCE = 1e-5   # max |batched - per sample| / max |per sample| per spectrum: float32 summation order only
+
+
+def dft_batch_differences(build, read, components, grid_shape, imaginary=False, dtype=np.float32, xp=None,
+                          n_samples=_BATCH_RUN_SAMPLES, seed=0):
+    """Feed build(batch_samples) monitors (batch_samples None: the default ring; 1: per-sample kernels) the same random
+    fields (namespace of `components` arrays of grid_shape and dtype on xp, plus an imaginary set when `imaginary`)
+    sampled at t = n dt -> {'difference': max over read(monitor)'s host arrays of max |batched - per sample| / max |per
+    sample|, 'batch_samples': the batched monitor's ring length, 'pending_before_read': its samples still in the ring}.
+    """
+    from types import SimpleNamespace
+    from ...core.backend import array_module_or_default, to_host
+    xp = array_module_or_default(xp)
+    rng = np.random.default_rng(seed)
+
+    def field_set():
+        return SimpleNamespace(**{name: xp.zeros(grid_shape, dtype=dtype) for name in components})
+    fields = field_set()
+    fields.imag = field_set() if imaginary else None
+    batched, per_sample = build(None), build(1)
+    for step in range(n_samples):
+        for field in [fields] + ([fields.imag] if imaginary else []):
+            for name in components:
+                getattr(field, name)[...] = xp.asarray(rng.standard_normal(grid_shape).astype(dtype))
+        for monitor in (batched, per_sample):
+            monitor.update(fields, (step + 1) * _BATCH_DT)
+    pending = int(batched._batch.pending)
+    difference = 0.0
+    for value, reference in zip(read(batched), read(per_sample)):
+        value, reference = np.asarray(to_host(value)), np.asarray(to_host(reference))
+        scale = float(np.max(np.abs(reference)))
+        difference = max(difference, float(np.max(np.abs(value - reference))) / max(scale, 1e-300))
+    return {'difference': difference, 'batch_samples': int(batched._batch.samples), 'pending_before_read': pending}
+
+
+def _dft_batch_2d_cases(xp):
+    """{case: dft_batch_differences} of 2D DFTMonitors: ez box, hz collocated and hz raw faces on a Bloch-phased
+    periodic grid (wrap rows, imaginary set), ez downsampled on float64 fields (the double stepper)."""
+    from .monitors import DFTMonitor
+
+    def monitor(polarization, x_slice, y_slice, **options):
+        return lambda batch_samples: DFTMonitor(x_slice, y_slice, _BATCH_FREQUENCIES, _BATCH_DT,
+                                                polarization=polarization, xp=xp, batch_samples=batch_samples,
+                                                **options)
+
+    def spectra(names):
+        return lambda dft: [getattr(dft, f'{name}_dft') for name in names]
+    bloch = {'periodic_x': True, 'periodic_y': True, 'wrap_angles': (0.7, -1.1)}
+    return {
+        'ez_box': dft_batch_differences(monitor('ez', slice(3, 40), slice(2, 31)), spectra(('ez',)),
+                                        ('ez', 'hx', 'hy'), (44, 34), xp=xp),
+        'hz_bloch': dft_batch_differences(monitor('hz', slice(0, 24), slice(0, 20), **bloch),
+                                          spectra(('hz', 'ex', 'ey')), ('hz', 'ex', 'ey'), (24, 20), imaginary=True,
+                                          xp=xp),
+        'hz_faces_bloch': dft_batch_differences(monitor('hz', slice(0, 24), slice(0, 20), face_samples=True, **bloch),
+                                                spectra(('hz', 'ex', 'ey')), ('hz', 'ex', 'ey'), (24, 20),
+                                                imaginary=True, xp=xp),
+        'ez_downsampled_double': dft_batch_differences(monitor('ez', slice(1, 41), slice(0, 33), downsample=3),
+                                                       spectra(('ez',)), ('ez', 'hx', 'hy'), (44, 34),
+                                                       dtype=np.float64, xp=xp),
+    }
+
+
+def dft_batch_check(cases_of_backend):
+    """Check of a batch consistency case: cases_of_backend(xp) -> {case: dft_batch_differences} on the cpu and (when
+    usable) the gpu; error = worst difference / _BATCH_TOLERANCE, plus 1 per case that did not batch or flush."""
+    from ...core.backend import array_module, gpu_available
+    from .monitors import DFT_BATCH_SAMPLES
+    details, error = {}, 0.0
+    for backend in ('cpu', 'gpu') if gpu_available() else ('cpu',):
+        for name, result in cases_of_backend(array_module(backend)).items():
+            details[f'{backend}.{name}'] = result
+            error = max(error, result['difference'] / _BATCH_TOLERANCE)
+            error += float(result['batch_samples'] != DFT_BATCH_SAMPLES) + float(result['pending_before_read'] == 0)
+    return {'measured': error, 'expected': 0.0, 'error': error, 'tolerance': 1.0, 'details': details}
+
+
+_BATCH_DESCRIPTION = ('Synthetic random fields (no stepper: each sample new standard-normal values, t = n x 1e-16 s, '
+                      '8 frequencies 1-3e14 Hz) go into a batched copy (sample ring of DFT_BATCH_SAMPLES = 16, one '
+                      'gemm per full ring or read) and a per-sample copy (batch_samples 1: the accumulate kernels) of '
+                      'the same box DFT, {cases}; 37 samples fill two rings and leave 5 that the spectrum read must '
+                      'flush. Both see the same float32 sample values and complex64 phases, so they differ only by the '
+                      'float32 summation order: max |batched - per sample| / max |per sample| per spectrum must stay '
+                      'below 1e-5. measured = error = that worst ratio / 1e-5, plus 1 per case whose ring was not 16 '
+                      'long or held no pending samples at the read; tolerance 1. cpu, and the gpu (cuBLAS through cupy '
+                      'matmul) when usable.')
+
 HARMONIC_FDTD_SELFTEST_CASES = (
+    SelfTestCase(
+        name='em_dft_batch_consistency',
+        label='EM box DFT: batched samples vs per-sample kernels',
+        description=_BATCH_DESCRIPTION.format(
+            cases='monitors.DFTMonitor: an E_z box; H_z collocated and H_z raw faces (face_samples) on a '
+                  'Bloch-phased periodic grid (cell-0 wrap rows, imaginary field set); an E_z box downsampled by 3 '
+                  'on float64 fields (the double stepper)'),
+        specs=lambda: {}, check=lambda _results_by_name: dft_batch_check(_dft_batch_2d_cases)),
     SelfTestCase(
         name='em_harmonic_fdtd_vs_fdfd',
         label='EM harmonic FDTD vs FDFD',
