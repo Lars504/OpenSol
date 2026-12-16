@@ -81,7 +81,7 @@ def _check_supported_port(results_by_name):
 
 
 # ---- membrane_plate_port_step: clamped plate guide W (y walls clamped) narrowing to W_n = 0.6 W for x < W (a clamped
-# hole above y = W_n), D = T (W / pi)^2 / 4 (boundary layer sqrt(D / T) = 5 h at h = W / 32). The frequency lies between
+# hole above y = W_n), D = T (W / pi)^2 / 4 (boundary layer sqrt(D / T) = 3.8 h at h = W / 24). The frequency lies between
 # the first cut-off of the narrow guide and the second of the wide one (exact clamped plate strip roots), so one mode
 # propagates on each side. 'ports': in_port on x_lo (incident mode 1, walls the y_lo face and the hole outline), out_port
 # on x_hi at 4 W; 'pml': the same with a plate PML (24 h, 24 element layers: 8 gave R = 6.8) on x_hi instead of out_port
@@ -90,7 +90,7 @@ def _check_supported_port(results_by_name):
 # PML run (the PML's own reflection ~1e-2 in amplitude).
 _STEP_NARROW = 0.6
 _STEP_RIGIDITY = float32_value(0.25 * _TENSION * (_GUIDE_WIDTH / math.pi) ** 2)
-_STEP_H = _GUIDE_WIDTH / 32.0
+_STEP_H = _GUIDE_WIDTH / 24.0
 _STEP_LENGTHS = (1.0, 3.0)        # narrow, wide section / W
 _STEP_PML_CELLS = 24
 _STEP_PORT_MODES = 6
@@ -186,7 +186,7 @@ MEMBRANE_PLATE_PORT_CASES = (
     SelfTestCase(
         'membrane_plate_port_step', 'Membrane: clamped plate step, plate ports against a plate PML',
         f'A clamped plate guide W narrowing to {_STEP_NARROW:g} W over its first W (a clamped hole), D = T (W / pi)^2 / 4, '
-        'h = W / 32, one propagating mode on each side: with ports on both ends the power balance to '
+        'h = W / 24, one propagating mode on each side: with ports on both ends the power balance to '
         f'{_PORT_BALANCE_TOLERANCE:g}, and the transmission against 1 - the reflection of the same step ending in a '
         f'plate PML ({_STEP_PML_CELLS} h) to {_STEP_TRANSMISSION_TOLERANCE:g}.',
         lambda: {name: _step_spec(name) for name in ('ports', 'pml')}, _check_step),

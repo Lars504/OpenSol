@@ -17,7 +17,7 @@
     {"name": "A_src", "expression": 1.0, "description": "line source amplitude [V/m] (normal-incidence calibration)"},
     {"name": "bw", "expression": 0.05,
      "description": "relative pulse bandwidth; narrow, so the spectrum is negligible at the grazing cutoff (1.155 um at 60 deg)"},
-    {"name": "T_run", "expression": "600*fs", "description": "study duration [s] (pulse 2 t0 ~ 190 fs plus transit)"},
+    {"name": "T_run", "expression": "400*fs", "description": "study duration [s] (pulse 2 t0 ~ 190 fs plus transit)"},
     {"name": "eta0", "expression": "mu0_const*c_const", "description": "vacuum impedance [Ohm]"},
     {"name": "cos_i", "expression": "cos(th)", "description": "cosine of the incidence angle"},
     {"name": "cos_t", "expression": "sqrt(1 - (sin(th)/n_glass)**2)", "description": "cosine of the refraction angle"},

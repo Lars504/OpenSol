@@ -19,7 +19,7 @@
     {"name": "A_src", "expression": 1.0, "description": "line source amplitude [V/m] (normal-incidence calibration in the glass)"},
     {"name": "bw", "expression": 0.05,
      "description": "relative pulse bandwidth; narrow, so the spectrum is negligible at the grazing cutoff 2 pi n / ky (1.155 um)"},
-    {"name": "T_run", "expression": "600*fs", "description": "study duration [s] (pulse 2 t0 ~ 190 fs plus the slow x transit c cos(theta) / n)"},
+    {"name": "T_run", "expression": "400*fs", "description": "study duration [s] (pulse 2 t0 ~ 190 fs plus the slow x transit c cos(theta) / n)"},
     {"name": "eta0", "expression": "mu0_const*c_const", "description": "vacuum impedance [Ohm]"},
     {"name": "cos_i", "expression": "cos(th)", "description": "cosine of the incidence angle in the glass"},
     {"name": "q_glass", "expression": "n_glass*k_vac*cos_i", "description": "normal wavenumber in the glass [1/m]"},

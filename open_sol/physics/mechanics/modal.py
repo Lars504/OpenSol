@@ -43,6 +43,12 @@ MODAL_TABLE_UNITS = ('1', 'Hz', 'rad/s')
 # omega), 2 Im omega
 DAMPED_TABLE_COLUMNS = ('frequency_imag', 'q_factor', 'energy_decay_rate')
 DAMPED_TABLE_UNITS = ('Hz', '1', '1/s')
+# appended for guided (2.5D) modes at k_z: Re d omega / d k_z (Hellmann-Feynman, solve info 'group_velocity') and the
+# propagation loss 20 log10(e) Im omega / |v_g| per cm (power, > 0 decays along the energy flow; 0 undamped, NaN at v_g
+# = 0, e.g. k_z = 0: a standing mode has no propagation loss)
+GUIDED_TABLE_COLUMNS = ('group_velocity', 'loss_db_per_cm')
+GUIDED_TABLE_UNITS = ('m/s', 'dB/cm')
+_DB_PER_NEPER = 20.0 / math.log(10.0)   # 20 log10(e): field amplitude e-folds -> power dB
 # loaded modes: Newton steps on the Rayleigh functional of each frozen-pencil mode, stop at |d omega| <= this x |omega|
 NEWTON_STEPS = 30
 NEWTON_TOLERANCE = 1e-15
@@ -961,9 +967,21 @@ class ModalTable:
     """Marker object of a solid resonance_table feature: its result reads SolidMechanicsPhysics.eigen_solve."""
 
 
+def propagation_loss_db_per_cm(frequency_imag, group_velocity) -> float:
+    """Propagation loss [dB/cm] of a guided mode: 20 log10(e) Im omega / |v_g| / 100 (Im omega = 2 pi Im f [rad/s],
+    v_g [m/s]); 0 undamped, NaN at v_g = 0 (a standing mode), < 0 for a growing mode."""
+    omega_imag = 2.0 * math.pi * float(frequency_imag)
+    if omega_imag == 0.0:
+        return 0.0
+    if not (math.isfinite(group_velocity) and group_velocity != 0.0):
+        return math.nan
+    return _DB_PER_NEPER * omega_imag / abs(group_velocity) / 100.0
+
+
 def modal_table_result(table, physics) -> dict:
     """'table' of the last eigenfrequency solve of `physics` (MODAL_TABLE_COLUMNS, + DAMPED_TABLE_COLUMNS with a
-    resistive electrode load, an elastic PML or a loss factor; one target: nearest first, several / a band: frequency
+    resistive electrode load, an elastic PML or a loss factor, + GUIDED_TABLE_COLUMNS for guided modes (solve info
+    'group_velocity'); one target: nearest first, several / a band: frequency
     order); extras target_frequency [Hz] (NaN for several targets or a band), targets [Hz] / band (f_lo, f_hi) /
     expected_count (None for one target), selected_resonance, axial_wavenumber [rad/m] (None = plane strain); ValueError
     before such a solve."""
@@ -971,14 +989,19 @@ def modal_table_result(table, physics) -> dict:
     if solve is None:
         raise ValueError('not solved yet: the resonance table needs an eigenfrequency study')
     damped = bool(solve.info.get('electrode_loads') or solve.info.get('damped'))
+    velocities = solve.info.get('group_velocity')   # guided modes only
     rows = []
     for number, resonance in enumerate(solve.resonances, start=1):
         row = [number, resonance.frequency, resonance.omega]
         if damped:
             row += [resonance.frequency_imag, resonance.q_factor, 4.0 * math.pi * resonance.frequency_imag]
+        if velocities is not None:
+            velocity = velocities[number - 1]
+            row += [velocity, propagation_loss_db_per_cm(resonance.frequency_imag, velocity)]
         rows.append(row)
-    columns = MODAL_TABLE_COLUMNS + (DAMPED_TABLE_COLUMNS if damped else ())
-    units = MODAL_TABLE_UNITS + (DAMPED_TABLE_UNITS if damped else ())
+    guided = velocities is not None
+    columns = MODAL_TABLE_COLUMNS + (DAMPED_TABLE_COLUMNS if damped else ()) + (GUIDED_TABLE_COLUMNS if guided else ())
+    units = MODAL_TABLE_UNITS + (DAMPED_TABLE_UNITS if damped else ()) + (GUIDED_TABLE_UNITS if guided else ())
     band = solve.info.get('band')
     return {'kind': 'table', 'columns': list(columns), 'units': list(units), 'rows': rows,
             'target_frequency': float(solve.info['target_frequency']), 'selected_resonance': physics.selected_resonance,

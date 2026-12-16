@@ -71,7 +71,8 @@ def footprint_sizing(sizing):
         object_sizes=dict(sizing.object_sizes),
         pml_widths={face: float(sizing.pml_widths.get(face) or 0.0) for face in FACES},
         pml_layers=int(sizing.pml_layers), mesher=sizing.mesher,
-        periodic_axes=tuple(axis for axis in sizing.periodic_axes if axis in ('x', 'y')))
+        periodic_axes=tuple(axis for axis in sizing.periodic_axes if axis in ('x', 'y')),
+        boundary_layers=tuple(sizing.boundary_layers))
 
 
 def footprint_size_field(triangle_sizing, footprint, edge_sizes):
@@ -233,7 +234,8 @@ def swept_estimate(spec, parameters, shapes, sizing) -> tuple:
     mesh: footprint triangles by meshing.triangle_counts (as meshing._triangle_estimate, with the edge sizes), times
     3 per layer of sizing.layer_edges (exact); nodes / edges by fem.prism_layers.swept_counts from the disc Euler
     counts; elements spread over (pixel, layer)."""
-    from .meshing import _thin_source_density, _thin_sources, triangle_counts, triangle_raster, triangle_size_field
+    from .meshing import (_thin_source_density, _thin_sources, boundary_layer_triangles, triangle_counts,
+                          triangle_raster, triangle_size_field)
     size_x, size_y = (float(length) for length in domain_size(spec, parameters))
     footprint = footprint_shapes(shapes)
     triangle_sizing = footprint_sizing(sizing)
@@ -249,14 +251,16 @@ def swept_estimate(spec, parameters, shapes, sizing) -> tuple:
         density = np.maximum(density, _thin_source_density(triangle_sizing, thin, centres, pixel_sides))
     counted_2d = triangle_counts(density, pixel_sides, triangle_sizing.pml_widths, triangle_sizing.pml_layers)
     per_pixel, along, corner_columns = counted_2d['per_pixel'], counted_2d['along'], counted_2d['corner_columns']
-    n_triangles = max(int(math.ceil(counted_2d['window'])) + counted_2d['ring'], 2)
+    layer_triangles, thinnest = boundary_layer_triangles(triangle_sizing, footprint.outlined, (size_x, size_y))
+    n_triangles = max(int(math.ceil(counted_2d['window'])) + counted_2d['ring'] + layer_triangles, 2)
     n_boundary = sum(along.values()) + 2 * corner_columns   # outer boundary edges (the ring keeps the side counts)
     n_points = (n_triangles + n_boundary) // 2 + 1          # Euler of a triangulated disc: n = (t + b) / 2 + 1
     n_edges = (3 * n_triangles + n_boundary) // 2
     z_edges = np.asarray(sizing.layer_edges, dtype=np.float64)
     n_layers = len(z_edges) - 1
     counted = swept_counts(n_triangles, n_points, n_edges, n_layers)
-    smallest = float(min(size.min(), np.diff(z_edges).min(), *(thin_size for _, thin_size in thin.values())))
+    smallest = float(min(size.min(), np.diff(z_edges).min(), thinnest,
+                         *(thin_size for _, thin_size in thin.values())))
     window_triangles = max(float(per_pixel.sum()), 1e-300)
     elements = per_pixel[:, :, None] * np.full(n_layers, counted['elements'] / (window_triangles * n_layers))
     raster = [centres[0], centres[1], 0.5 * (z_edges[1:] + z_edges[:-1])]

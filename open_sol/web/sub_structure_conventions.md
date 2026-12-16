@@ -523,7 +523,7 @@ there and in `static/` together.
   the model to `file_rules.window_copy_directory()` and passes `--copy`, as gui.app). Every process registers
   {url, port, model, started} under its pid in app_settings `web_windows` (dead pids pruned on read); the page opens
   the new tab before the request (a later `window.open` is a blocked popup). Its output goes to
-  `<tempdir>/open_sol_web_window_*.log`, deleted by the window at a clean exit (`--window-log`, not on Windows).
+  `local_data/window_logs/open_sol_web_window_*.log`, deleted by the window at a clean exit (`--window-log`, not on Windows).
 - Build issues' revision and Save run's model file are `app.job_request`, recorded by `_cmd_build` / `_cmd_compute`
   under doc_lock with the submit (MainWindow._start_job), never read in a hook (an Open may land before it).
 - `POST /api/shutdown` = Quit: stops the job, waits for the worker (`shutdown` events {state: 'waiting' |

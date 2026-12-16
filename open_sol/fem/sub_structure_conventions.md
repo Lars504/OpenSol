@@ -33,6 +33,14 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Periodic sides (`TriangleSizing.periodic_axes`): side nodes match exactly (`periodic_pslg` + paired splits); gmsh
   pins them by `Transfinite Curve = 2` (`write_geo`). A mirror axis pairs through the reflection (only the other axis
   is paired in the half mesh). No periodic size field.
+- Boundary layers (`boundary_layers.py`, rules in its header): the layer nodes are fixed PSLG vertices placed before
+  refinement; `mesh_pslg(layers=)` keeps refinement out of the zone quads (no centre inside, zone triangles never bad)
+  and splits an `exempt` (layered) segment only when it is no Delaunay edge: beside a corner where the rows converge
+  (mitred column) the row nodes lie inside the circle of a long side, which then halves towards the corner (below
+  h_min: raises). Zone triangles (`LayerSet.zone_triangles`): structural (chain / row / column neighbours) plus, with
+  points, a centroid inside a cell (the split cells), so a stretched cell is never re-flagged as a quality failure;
+  the quality report and size-ratio checks skip `layer_elements`. A new constraint near a zone goes through
+  `_check_zones`. Built-in mesher only (gmsh refuses).
 
 ## gmsh (optional)
 - An external process (never imported, linked or vendored): rules in the `gmsh_io` / `gmsh3d` headers (pinned output
@@ -73,13 +81,13 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   pressure dofs, never a re-assembly on other rules): its mean normal stress goes in as B^T M_p^-1 int N_p s dV, since
   the non-P1 part of tr eps carries no bulk stiffness and a plain point drive excites it (elastic_drives header). Its
   normal rows must stay the rows `mixed_elasticity` sums into tr eps (fem_elastic_drive_pressure_projection).
-- Stable patterns: `_to_csr`, `blocks_csr`, `element_blocks_csr` and FixedPatternCsr keep explicit zeros, so every
-  assembly over one dof map (same free / fixed split) has one CSR pattern whatever the coefficients: the precondition
-  of cuDSS plan reuse. Never `eliminate_zeros` such an operator; sum terms per root "Solver contract"
+- Stable patterns: `_to_csr`, `blocks_csr`, `element_blocks_csr`, `assemble_nedelec_parts_3d` and FixedPatternCsr keep
+  explicit zeros, so every assembly over one dof map (same free / fixed split) has one CSR pattern whatever the
+  coefficients: the precondition of cuDSS plan reuse. Never `eliminate_zeros` such an operator; sum terms per root "Solver contract"
   (`pattern_sum`). `CsrAccumulator` adds its batches with `+` (exact-zero sums drop): not for a pattern refreshed in
   place.
-- FixedPatternCsr (`fixed_pattern.py` header and docstrings: numba row sum / block scatter, cold thresholds, kept
-  patterns and free restrictions): kept objects share their index arrays (`kept_pattern`, `with_groups`,
+- FixedPatternCsr (`fixed_pattern.py` header and docstrings: numba row sum / slot search / block scatter, cold
+  thresholds, kept patterns and free restrictions): kept objects share their index arrays (`kept_pattern`, `with_groups`,
   `free_restriction`, `full()` / `reduced()` results): never sort / eliminate_zeros / sum_duplicates such a CSR in
   place or write into its index arrays (`full(copy_pattern=True)` / `TangentAssembler3D.tangent()` give own copies,
   e.g. for pencils). The reduced CSR is canonical: hand it to
@@ -87,6 +95,13 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   the whole matrix make each bincount O(nnz) (root bincount rule). The numba paths are host twins compared by
   fem_fixed_pattern_row_sum_numba / fem_elastic_assembly_numba; in a cold process the first numba user pays the import
   + cache load (~1 s: on a 3D P2 profile it sat inside the pattern build).
+- Nedelec volume matrices (assembly3d header): repeated assemblies (em_fdfd_3d per driven frequency, magnetic AC 3D
+  per solve) go through `assemble_nedelec_parts_3d` (blocks streamed per chunk into the dof map's kept pattern / slot
+  maps), never whole-mesh `nedelec_blocks_3d` stacks into `element_blocks_csr` (degree 2, 64k elements: 13 s and > 2 GB
+  per call); a caller that edits blocks does it in its chunk function (magnetic AC small-signal bias). One element list
+  per dof map is tracked: its digest covers the part order and the chunk size, so keep both fixed across calls; another
+  list assembled between them (a one-off subset) restarts the NEDELEC_REUSE_CALLS count, and each new list keeps a base
+  pattern (`fixed_pattern.KEPT_BASE_PATTERNS` per dof map, oldest dropped).
 - Block patterns (`FixedPatternCsr(block=3)`, interleaved vector dofs 3 d + component): which 3D terms share the kept
   base per mesh (stiffness, TangentAssembler3D, geometric stiffness, compact scalar mass): elasticity3d header;
   `check=False` rule: `FixedPatternCsr.add_elements`.
@@ -137,6 +152,17 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   regions, losses and materials re-assemble; Dirichlet / Robin-external values refresh the lift on the next solve and
   Neumann values are read every solve, so a fixed-dt transient factors once. Terms whose inputs repeat (KeptTerms,
   SlotSum, ReducedSplit) are reused, so a radiation or sigma(T) loop re-assembles only what moved, on one pattern.
+- Lumped capacity (heat phase change, both dims): `assemble(capacity_over_dt, lumped=element mask, nodal_capacity=)`
+  keeps the consistent mass off the lumped elements and adds a FULL-numbering diagonal (explicit zeros: stable
+  pattern; `row_sum_masses` = assemble_load of the masked density, order 1 only: P2 row sums are <= 0).
+  `solve(extra_load=)` is full numbering too. Nonlinear loops use `reduced_residual(values)` and `set_free_values`
+  (also extends the ring / shell padding). On a moving mesh `row_sum_masses` integrates on the current view (2D: an
+  all-element map on the view, scattered to `full`; 3D: `full` already is on the view).
+- `FEMDiffusionSystemCommon.extra_operator` (None by default): a callable (element ids, their dofs, n_dofs, tensor)
+  -> host CSR summed into every assembly (2D and 3D); heat_fluid's convection. It must have zero row sums (it anchors
+  nothing) and, when nonsymmetric, the owner must clear symmetric_known / positive_definite and use a general LU.
+  It combines with the lumped capacity (heat_fluid phase change): both are terms of one assembly, so the reduced
+  operator, `reduced_residual` and the factor include it.
 - Outer faces act on the WINDOW EDGE (`face_edges`), not the mesh's outer face tags (the harmonic systems do the
   opposite). Object outlines = `BuildContext.boundary_edges`; a flux there is a line source feeding both sides (unlike
   tensor perimeter cells inside the object).
@@ -218,6 +244,11 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   Points missed by the k-d tree passes (graded meshes: a large element's centroid lies far away) fall to a vectorised
   grid over the element boxes (built on first miss, at most BUCKET_ENTRY_CAP entries per element); a point on a face
   may land in either element.
+- Lagrange face operators (`assembly3d.assemble_face_mass_3d` / `_load_3d` / `_stiffness_3d`) evaluate the trace by
+  the face-local basis `_face_basis` on the face's ascending nodes, matched by `DofMap3D.face_local_dofs` (nodes, then
+  edges ab, ac, bc): any face operator, also one coupling two maps on one mesh (acoustics structure_coupling3d), uses
+  that pair, never element-local traces. The face stiffness (surface gradient) assumes affine faces (one metric per
+  face) and raises on degenerate ones.
 - `fem.assembly.congruence(T, A)` = T^T A T (a diagonal T scales A's pattern, explicit zeros kept): use it for
   electrode / dof maps instead of `T.T @ A @ T` (two SpGEMMs).
 - gmsh3d (header: fragmenting and clipping, size fields, composite / surface sizes, cylinder ramps, caches): its
@@ -247,6 +278,15 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   copies, so `_split_cad_copies` / `_cad_membership` run on the RAW arrays (also from the disk cache) before clipping;
   the copies' place (CAD_COPY_SHIFT) bounds how far a CAD shape may reach beyond the box (refused beyond). The file's
   size / mtime sit in a .geo comment: without them an edited CAD file would hit the cached mesh.
+- `assembly3d.nedelec_curl_tangent_blocks_3d(dofs, tensor, elements)`: curl-curl blocks with a symmetric 3 x 3
+  tensor per element and quadrature point (m, q, 6 pairs in the order xx, yy, zz, xy, xz, yz), at the
+  tetrahedron_rule(degree) points (default 2 x the Nedelec degree; `rule_values_3d` at that degree gives the curls). These are the Newton tangents of magnetic_fields_transient_3d.
+  Affine only: it raises on a curved mesh, so it is not on the curved-tetrahedra list below. With a diagonal
+  tensor it equals `nedelec_blocks_3d` (self-test fem_nedelec_tangent_blocks).
+- Field values at rule points (`rule_values_3d`, called per step by the 3D post-processing) contract the coefficients
+  with the REFERENCE basis first and map the (m, q, 3) result per point (the Piola maps are linear): forming the
+  (m, q, n, 3) physical basis cost 6x on P2. Thin products like (m, n <= 20) x (n, q 3) go through einsum, not a
+  BLAS matmul: a threaded BLAS spins on them (measured 10x slower on a loaded 4-core machine).
 
 ## Nedelec surface terms on tetrahedra (`nedelec_faces3d.py`: ports, impedance, ABC)
 - Orientation rule (module header): traces use face data only (surface barycentric gradients), and every face-local
@@ -291,11 +331,14 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   changes nodes or edges must drop or rebuild the midpoints (build_tetrahedron_mesh does not carry them; `replace`
   does: never `replace` points on a curved mesh).
   The digest includes the midpoints.
-- Who honours it: `assembly3d.nedelec_blocks_3d` (split once per call, curved part point by point at the degree +
+- Who honours it: `assembly3d.nedelec_blocks_3d` (split once per call, i.e. per streamed chunk of
+  `assemble_nedelec_parts_3d`, curved part point by point at the degree +
   CURVED_EXTRA_DEGREE; `curved_nedelec_blocks` is the curved path, equal to the affine one on chord midpoints),
   `sampling3d.evaluate_nedelec_3d` / `nedelec_at_reference` (affine locate, Newton to P2 coordinates),
   `nedelec_faces3d` (curved rows: P2 face points / weights / point normals, owner traces), the em3d far field and
-  `PointLocator3D` (which element's P2 image holds a point; it still returns that element's AFFINE coordinates).
+  `PointLocator3D` (which element's P2 image holds a point; it still returns that element's AFFINE coordinates),
+  `envelope3d.envelope_blocks_3d` (the beam-envelope curl terms: same split and element order as nedelec_blocks_3d,
+  so its blocks add to the curl blocks before the sparse sum).
   Everything else (Lagrange assembly and sampling, `rule_values_3d`, 3D error indicators, dissection counts) stays
   affine on a curved
   mesh: a new Nedelec-path consumer of element geometry must branch on
@@ -305,6 +348,11 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   elements at build (det J sampled on a degree-CHECK_LATTICE lattice plus rule points: a sampled bound, not a proof). An element with all four nodes on one surface (two curved faces bulging into each other) cannot
   stay valid: the plain Kuhn split of a cube mapped to a ball has them along the cube edges (selftests_curved3d
   `ball_mesh` splits per octant from the inner corner instead); gmsh meshes rarely do.
+
+- Box method (`voronoi3d.py`): circumcentric dual per element (signed facet area / length per LOCAL_EDGES edge,
+  signed corner shares summing to |K|), not the P1 cotangent stiffness (`p1_gradients_3d`). Element pieces are not
+  exact for linear fields; only their sum around an interior node closes. Signs are the consumer's call: Kuhn splits
+  give no negative piece (tensor FV exactly), Delaunay alone only non-negative summed weights inside one material.
 
 ## Scalar diffusion on tetrahedra (`diffusion3d.py`)
 - FEMDiffusionSystem3D / FEMDiffusionPhysicsBase3D mirror the 2D classes through `diffusion.FEMDiffusionSystemCommon`
@@ -320,6 +368,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - `elements3d.lagrange_basis_3d` returns memoised READ-ONLY arrays: never write into a basis / gradient table; the
   memo lookup stays inside the function (root "Selftest reuse"). Callers that need no gradients pass
   `gradients=False` (the P2 (p, 10, 3) table cost most of a located-sample evaluation).
+- Every elastic assembler a harmonic pencil uses takes `stretch=` (single and `_groups_3d`, rule degree + 2): a new
+  one without it leaves the PML shell unstretched (it reflects). physics/mechanics/safe_modes3d reads the private
+  `assembly3d._face_basis` / `_face_basis_derivatives` and `FaceSet.gradients[:, 1:3]` (the face-local order of
+  `DofMap3D.face_local_dofs`): a change there trips its section mass self-check.
 
 ## Complex scalar harmonic systems (`harmonic.py`, `harmonic3d.py`, `pml.py`, resonances)
 - Contract (operator, pencil and pattern reuse, cuDSS / MUMPS / PARDISO pencils, conditions, PML, resonances): the
@@ -360,6 +412,12 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   would evict K's kept block pattern). `embedded` / `saddle_coupling` keep explicit zeros (index shifts and
   pattern_sum, no bmat).
 
+## Thermoviscous v-p-T (`thermoviscous.py`; the thermoviscous_acoustics pencil)
+- Every block carries the elasticity ring weights (x 2 pi r): K_v / M_rho / B from elasticity and mixed_elasticity,
+  the P1 masses M_beta and C_a from `assemble_mixed_mass` (elasticity `_groups` / `_weights`); the fem.assembly K_T /
+  M_T carry x r only and are scaled by RING. Per-element coefficients (beta, a) are 0 off the fluid, never inf.
+- Layout [v interleaved | p | T on the velocity's P2 map]; blocks placed by `embedded`, summed by `pattern_sum`.
+
 ## Squeeze film (`squeeze_film.py`; runtimes: physics/mechanics/squeeze_film.py tets, physics/membrane/squeeze_film.py)
 - Equation, units, vents and the two routes of w: module header. A shape that is not the film's own full coefficients
   goes through the volume source on the ACTIVE dof map (never the full map: a boundary dof's support outside the film
@@ -385,6 +443,37 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - 2D K + K_sigma have different patterns: `pattern_sum` where a factor is refreshed (3D shares the kept block
   pattern). `initial_stress_force[_3d]` has the sign of the thermal load; nonlinear reactions come from the internal
   force, not K u - f.
+
+## Total-Lagrangian kernels (`finite_strain.py`; mechanics nonlinear_solid)
+- Reduced F = (F_xx, F_xy, F_yx, F_yy, F_zz) rows (module header): the material models (mechanics constitutive.py)
+  take and return that order, P (n_points, 5) and A (n_points, 5, 5); a new kinematic term edits `_operator` and
+  `deformation` together. Points are numbered group by group (`_element_groups` order), so material history arrays
+  are tied to one assembler: rebuild both together.
+- Extra block groups (contact edges) share the solid's FixedPatternCsr: their dofs must be solid-map dofs, and
+  `add_blocks` indexes them after the element groups; `members=` adds blocks for some rows of a group only
+  (`FixedPatternCsr.add(elements=)`, one bincount). G is rebuilt per call, never cached. `set_extra_groups`
+  replaces them (a new pattern; the point data stay): anything computed on the old pattern (elastic K, mass, damping,
+  solver analyses) must be rebuilt by the caller.
+- 3D (`finite_strain3d.py`; nonlinear_solid_3d): full F rows (9, F_iJ at 3 i + J) on the FULL-mesh map of the
+  solid elements (no solid map: inactive dofs are simply outside the pattern and the free set). The pattern is
+  `kept_pattern(block=3)` whose groups are SCALAR element / face dofs (blocks (m, 3 r, 3 r) interleaved 3 d + c), one
+  group per CHUNK_ELEMENTS chunk, extra groups (contact faces) after them: a face group must touch a solid element.
+  Rules: P1 one point, P2 the 4-point degree-2 rule (not TangentAssembler3D's 14), mass from the exact reference
+  products; the tangent multiplies only the lower column groups (A must be symmetric). Affine elements only.
+
+## Coefficient-form spaces (`coefficient_pde.py`; runtime: physics/pde)
+- `CoefficientSpace` blocks are (m, N r, N r) with local row N p + k (field k of dof p), matching
+  `FixedPatternCsr(block=N)`; flux / source arrays are per quadrature point (m, q, N[, d]), the caller evaluates the
+  coefficients. One pattern group per chunk of CHUNK_ELEMENTS: assemble chunk by chunk, never the whole mesh at once.
+- `DeformedMesh` is an immutable view (points and midside points moved; P2 geometry stays straight on tetrahedra):
+  the geometry cache is keyed by the view object, so make a new view per displacement. `BoundaryTrace` sorts and
+  de-duplicates its entities: index anything per entity by `trace.entities`, not the caller's order.
+- Diffusion systems on a moving mesh (`FEMDiffusionPhysicsCommon.set_mesh_displacement` -> `set_geometry(view)`):
+  2D keeps `full` / `element_map` on the reference mesh (state numbering, faces, PML ring) and builds the active
+  assembly map on the view; 3D swaps `full` to a Lagrange map on the view (same numbering; `reference_full` keeps
+  the PML shell locations). Both drop the KeptTerms: anything cached per dof map or per kept term follows the
+  geometry, anything cached on the system against the mesh must be dropped in set_geometry too. Indicators
+  (fem/indicators.py) and point probes stay on the reference geometry (probes follow the moving material point).
 
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh

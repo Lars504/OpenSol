@@ -1,6 +1,8 @@
 """Elastic PML shell of solid_mechanics_3d on a tetrahedron mesh: complex coordinate
-stretches over the mesh's shell beyond the PML faces, their strength from a target reflection at the eigenfrequency
-target, and the mesh padding the definition requests (PMLPadding). Host numpy."""
+stretches over the mesh's shell beyond the PML faces, their strength from a target reflection at 2 pi
+target_frequency (the eigenfrequency target, and the reference of a frequency response: one stretch for every
+frequency of the sweep, the reflection R^(f / target) at f), and the mesh padding the definition requests (PMLPadding).
+Host numpy."""
 # Stretch (exp(+j omega t)): s_i = 1 - j beta_f (d / w)^2 at depth d into the shell of face f (thickness w) along its
 # axis, 1 elsewhere; an outgoing wave exp(-j k x) becomes exp(-j k x - k beta_f d^3 / (3 w^2)). beta_f is frequency
 # independent (a fixed complex coordinate map, so K(s) u = omega^2 M(s) u stays linear in omega^2): beta_f = 3 ln(1 /
@@ -71,8 +73,8 @@ def elastic_pml_shell_3d(mesh, faces, omega_target, wave_speed, reflection=DEFAU
     """ElasticPMLShell3D of the mesh's shell on `faces` (module header strength at omega_target [rad/s] > 0 and the
     fastest wave_speed [m/s] of the shell); ValueError when the shell and the PML faces disagree."""
     if not (math.isfinite(omega_target) and omega_target > 0.0):
-        raise ValueError(f'an elastic PML needs an eigenfrequency target > 0 (its strength is set there), got omega = '
-                         f'{omega_target!r} rad/s')
+        raise ValueError(f'an elastic PML needs target_frequency > 0 (the eigenfrequency target or the frequency '
+                         f'response reference: its strength is set there), got omega = {omega_target!r} rad/s')
     if not (0.0 < reflection < 1.0):
         raise ValueError(f'pml_reflection must lie in (0, 1), got {reflection!r}')
     bounds, window = mesh.bounds, tuple(float(value) for value in mesh.window)

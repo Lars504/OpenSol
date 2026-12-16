@@ -1,9 +1,13 @@
 """Tangent refresh rule and Newton proposal of the total-Lagrangian solids (2D triangles, 3D tetrahedra): full Newton
-or modified Newton that keeps the factorised tangent while the residual falls fast. Tangent data of a device
-TangentAssembler3D go to the system's device solve. The full tangent data are dropped before each factorisation:
-only its free-free values reach the factor, and modified Newton keeps the held-dof rows of the factor's tangent on the
-host (`HeldRows`: enough for the lift onto a load step's held values, the tangent being symmetric). numpy only."""
+or modified Newton that keeps the factorised tangent while the residual falls fast; full steps (no line search: on a thin
+body a good bending step raises the free residual norm 10^2 - 10^4 x through the membrane strain of its rotation, which
+the next correction removes, so a residual-norm line search stalls it; nonlinear_start halves load increments
+instead). Tangent data of a device TangentAssembler3D go to the system's device solve. The
+full tangent data are dropped before each factorisation: only its free-free values reach the factor, and modified
+Newton keeps the held-dof rows of the factor's tangent on the host (`HeldRows`: enough for the lift onto a load step's
+held values, the tangent being symmetric). numpy only."""
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -112,29 +116,50 @@ class HeldRows:
         return np.bincount(self.columns, weights=weights, minlength=self.n)
 
 
+def scaled_stress(field, fraction):
+    """A fem.elasticity.StressField of the fixed stress (sigma0 - beta dT, no displacement part) times fraction (a
+    cold Newton ramp brings it in with the loads); None and fraction 1 return the field itself (the device tangent
+    assembler keeps its S0 per object: one object per load step)."""
+    if field is None or fraction == 1.0:
+        return field
+    if field.displacement is not None:
+        raise ValueError('scaled_stress: a fixed stress has no displacement part')
+    prescribed = field.prescribed
+    if callable(prescribed):
+        def prescribed(points, elements, source=field.prescribed):
+            return fraction * np.asarray(source(points, elements))
+    elif prescribed is not None:
+        prescribed = fraction * np.asarray(prescribed, dtype=np.float64)
+    thermal = None if field.thermal is None else fraction * np.asarray(field.thermal, dtype=np.float64)
+    return replace(field, prescribed=prescribed, thermal=thermal)
+
+
 def newton_proposer(policy, assembler, system, fixed_stress, held, free, scale, floor, latest):
-    """propose_for(load, held_values) -> propose(current) of the Newton loop on the fixed-pattern tangent assembler:
-    tangent + force (or the force alone on a reused factor), the held dofs lifted onto the step's values, one solve.
-    The full tangent data are dropped before the factorisation (its free-free copy and, modified Newton, the host
-    HeldRows values live on)."""
+    """propose_for(load, held_values, stress_fraction=1) -> propose(current) of the Newton loop on the fixed-pattern
+    tangent assembler: tangent + force (or the force alone on a reused factor), the held dofs lifted onto the step's
+    values, one solve (fixed stress x stress_fraction: a cold ramp brings sigma0 - beta dT in with the loads); latest
+    holds the state, internal force and stress fraction propose saw. The full tangent data are dropped before the
+    factorisation (its free-free copy and, modified Newton, the host HeldRows values live on)."""
     held_rows = HeldRows(assembler, held) if policy.tangent_update == 'when_slow' else None
 
-    def propose_for(load, held_values):
+    def propose_for(load, held_values, stress_fraction=1.0):
         policy.start_step()
+        fraction = float(stress_fraction)
+        step_stress = scaled_stress(fixed_stress, fraction)
 
         def propose(current):
             data = None
             if policy.may_reuse():
-                force = assembler.force(current, initial_stress=fixed_stress)
+                force = assembler.force(current, initial_stress=step_stress)
             else:
-                force, data = assembler.force_and_tangent(current, initial_stress=fixed_stress)
-            latest.update(state=current.copy(), force=force)
+                force, data = assembler.force_and_tangent(current, initial_stress=step_stress)
+            latest.update(state=current.copy(), force=force, fraction=fraction)
             residual = force - load
             reuse = policy.reuse(residual[free])
             if not reuse:   # the held rows of a dead factor: freed before a new tangent is assembled
                 policy.data = None
             if not reuse and data is None:   # the residual fell too slowly: the tangent at this state after all
-                _, data = assembler.force_and_tangent(current, initial_stress=fixed_stress)
+                _, data = assembler.force_and_tangent(current, initial_stress=step_stress)
             correction = np.where(held, held_values - current, 0.0)   # the held dofs onto this step's values
             if correction.any():   # first iteration of a load step (a reused factor lifts with its own held rows)
                 residual += (held_rows.lift(policy.data, correction) if reuse

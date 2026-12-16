@@ -15,10 +15,10 @@
     {"name": "rate_1", "expression": "pi**2*a_diff/L_cube**2",
      "description": "slab first-mode decay rate [1/s]; 0.0235, the cube's first mode decays at 3 rate_1 (tau 14 s)"},
     {"name": "dt_step", "expression": 0.025, "description": "implicit-Euler time step [s]"},
-    {"name": "t_end", "expression": 40.0, "description": "study duration [s]; ~2.8 first-mode decay times"},
+    {"name": "t_end", "expression": 20.0, "description": "study duration [s]; ~1.4 first-mode decay times"},
     {"name": "t_check", "expression": 10.0, "description": "time of the derived value theta_centre_check [s]"},
     {"name": "S_mid_end", "expression": "4/pi*(exp(-rate_1*t_end) - exp(-9*rate_1*t_end)/3 + exp(-25*rate_1*t_end)/5)",
-     "description": "slab series factor at mid-plane at t_end; higher terms < 1e-12"}
+     "description": "slab series factor at mid-plane at t_end; higher terms < 1e-10"}
   ],
   "domain": {"size_x": "L_cube", "size_y": "L_cube", "size_z": "L_cube"},
   "geometry": [

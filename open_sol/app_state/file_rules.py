@@ -8,6 +8,7 @@ import re
 import tempfile
 from dataclasses import dataclass
 
+from ..core.local_data import local_data_folder
 from .result_pages import file_stem
 
 INVALID_NAME_CHARACTERS = '<>:"/\\|?*'   # not allowed in a Windows file name (also no path separators)
@@ -96,7 +97,7 @@ def run_saved_text(path) -> str:
 def window_copy_directory():
     """Folder of the model copies Duplicate in new window hands to the new process (`--copy`, which deletes its copy
     once read and refuses a file anywhere else)."""
-    return os.path.join(tempfile.gettempdir(), 'open_sol_window_copies')
+    return local_data_folder('window_copies')
 
 
 def copy_path_problem(path) -> str:

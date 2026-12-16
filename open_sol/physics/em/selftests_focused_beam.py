@@ -3,7 +3,8 @@ against the continuum angular-spectrum integral, and solve_moved_beam against a 
 discrete residual of the incident wave; em_fdfd_bor's Debye beam: its power with the standing-wave ring weight and its
 leakage, the focal field against the direct Debye integral, and solve_moved_beam / drive_fields against a rebuilt focus
 (model runs on the cpu; the moved cases scripted); physics and materials imports inside the functions. Exports the
-focused_beam FeatureSpec builder of the Brillouin self-tests and the power specs of the cpu-gpu parity cases."""
+focused_beam FeatureSpec builder of the Brillouin self-tests and the power specs of the cpu-gpu parity cases
+(em_bor_cpu_gpu also runs the BOR power check)."""
 import math
 
 from ...core.constants import C0, EPS0, MU0
@@ -43,13 +44,14 @@ _MOVED_OFFSET = (0.113e-6, -0.071e-6)   # m (5.65 and -3.55 cells)
 _MOVED_TOLERANCE = 1e-10           # relative: identical operators and right-hand sides on SuperLU (round-off)
 
 # ---- em_fdfd_bor (bor_focused_beam) model runs ----
-_BOR_CELL = 16e-9
-_BOR_CELLS = (120, 120)            # window cells (r, z); 140 x 160 = 22,400 cells, 67,200 unknowns with the CPML
-_BOR_PML = 20
-_BOR_LINE_ROW = 20                 # z = 0.328 um (the TFSF interface is its lo face)
-_BOR_FOCUS_ROW = 60                # z = 0.968 um, 0.64 um downstream
-_BOR_DOWNSTREAM_ROW, _BOR_UPSTREAM_ROW = 100, 8   # flux rows: z = 1.616 um (19 rows below the PML); scattered field
-_BOR_POWER = 1.0                   # W of the linearly polarised beam (the m = 1 standing wave)
+# cell [m], window cells (r, z), CPML cells per face and the rows of the beam line (the TFSF interface is its lo face),
+# the focus 0.64 um downstream and the flux monitors (the upstream one in the scattered field). Both windows have a
+# radius of 1.92 um. Power: 16.6 cells per wavelength in water, 92 x 104 cells = 28,700 unknowns; Debye: 24.9 cells per
+# wavelength, 135 x 105 cells = 42,500 unknowns
+_BOR_POWER_LAYOUT = {'cell': 24e-9, 'cells': (80, 80), 'pml': 12, 'line_row': 13, 'focus_row': 40,
+                     'downstream_row': 67, 'upstream_row': 5}
+_BOR_DEBYE_LAYOUT = {'cell': 16e-9, 'cells': (120, 75), 'pml': 15, 'line_row': 10, 'focus_row': 50}
+_BOR_POWER = 1.0                  # W of the linearly polarised beam (the m = 1 standing wave)
 _BOR_POWER_BEAM = {'numerical_aperture': 0.8, 'fill_factor': 0.5}   # pupil edge at exp(-4) of its centre
 # high NA: a strong E_z; pupil edge exp(-4): the hard edge's side-lobe tail cut at the line end biases the focal E_z
 # linearly in its end level (fill 0.6, edge exp(-2.8): E_z / E_r 1.2 % low at 16 and 8 nm alike, 0.7 % with 1.5x the
@@ -63,10 +65,10 @@ _BOR_PROBES = (('er_axis', 'er', 0), ('ephi_axis', 'ephi', 0), ('ez_ring', 'ez',
 
 # ---- em_bor_focused_beam_moved (scripted, cpu; the beam of _BOR_POWER_BEAM) ----
 _BOR_MOVED_CELL = 20e-9
-_BOR_MOVED_CELLS = (60, 80)        # 72 x 104 = 7,488 cells, 22,464 unknowns with the CPML
-_BOR_MOVED_PML = 12
-_BOR_MOVED_LINE_ROW = 12
-_BOR_MOVED_FOCUS_ROW = 45
+_BOR_MOVED_CELLS = (45, 50)        # 53 x 66 = 3,498 cells, 10,494 unknowns with the CPML (algebraic checks only)
+_BOR_MOVED_PML = 8
+_BOR_MOVED_LINE_ROW = 10
+_BOR_MOVED_FOCUS_ROW = 32
 _BOR_MOVED_OFFSET = (0.0, 0.0731e-6)   # m (dr, dz): 3.655 cells along z
 _BOR_AXIS_TOLERANCE = 1e-12        # drive_fields A_phi (axis cell) / A_r (axis edge) + 1: the recovered axis E_r
 
@@ -128,12 +130,13 @@ def _beam_spec(polarization, aperture=None, probes=False):
 
 
 def focused_beam_power_specs():
-    """{polarization: spec} of em_fdfd_focused_beam_power (no backend set: em_fdfd_cpu_gpu reuses them per backend)."""
+    """{polarization: spec} of the em_fdfd_focused_beam_power layout without probes and aperture (em_fdfd_cpu_gpu runs
+    them per backend)."""
     return {polarization: _beam_spec(polarization) for polarization in _POLARIZATIONS}
 
 
 def _focus_specs():
-    """{polarization: spec} of em_fdfd_focused_beam_focus: the probes, hz with its numerical aperture."""
+    """{polarization: spec} of em_fdfd_focused_beam_power: the probes, hz with its numerical aperture."""
     return {polarization: _beam_spec(polarization, _FOCUS_APERTURES[polarization], probes=True)
             for polarization in _POLARIZATIONS}
 
@@ -143,28 +146,20 @@ def _flux(results, feature):
     return single_value(results.result(_PHYSICS_NAME, feature)['power'], f'{feature} flux')
 
 
-def _check_power(results_by_name):
+def _check_power_and_focus(results_by_name):
     """Per polarisation: (downstream - upstream flux) / power vs 1 (whatever the PML reflects passes both lines, so the
-    difference is the injected power exactly) and |upstream flux| / power vs 0, in tolerance units."""
-    normalized, details = {}, {'power': _BEAM_POWER, 'unit': 'W/m'}
+    difference is the injected power exactly), |upstream flux| / power vs 0, |u| at the focus vs the continuum beam of
+    the same power, waist and aperture (focused_beam.continuum_focus_amplitude), and the focus cell above its four
+    neighbours (peak within dx / 2), in tolerance units."""
+    from .focused_beam import continuum_focus_amplitude
+    omega = 2.0 * math.pi * float(C0) / _BEAM_WAVELENGTH
+    normalized, details = {}, {'power': _BEAM_POWER, 'power_unit': 'W/m'}
     for polarization in _POLARIZATIONS:
         results = results_by_name[polarization]
         downstream, upstream = _flux(results, _DOWNSTREAM), _flux(results, _UPSTREAM)
         normalized[f'{polarization} power balance'] = (abs((downstream - upstream) / _BEAM_POWER - 1.0)
                                                        / _POWER_TOLERANCE)
         normalized[f'{polarization} upstream'] = abs(upstream) / _BEAM_POWER / _UPSTREAM_TOLERANCE
-        details[polarization] = {'downstream': downstream, 'upstream': upstream}
-    return normalized_result(normalized, details)
-
-
-def _check_focus(results_by_name):
-    """Per polarisation: |u| at the focus vs the continuum beam of the same power, waist and aperture
-    (focused_beam.continuum_focus_amplitude), and the focus cell above its four neighbours (peak within dx / 2)."""
-    from .focused_beam import continuum_focus_amplitude
-    omega = 2.0 * math.pi * float(C0) / _BEAM_WAVELENGTH
-    normalized, details = {}, {}
-    for polarization in _POLARIZATIONS:
-        results = results_by_name[polarization]
         values = [abs(probe_phasor(results, _PHYSICS_NAME, _probe_name(index)))
                   for index in range(len(_PROBE_OFFSETS))]
         flux_material = float(MU0) if polarization == 'ez' else float(EPS0) * _water_eps_r()
@@ -172,7 +167,8 @@ def _check_focus(results_by_name):
                                              _FOCUS_APERTURES[polarization], flux_material, _BEAM_POWER)
         normalized[f'{polarization} focal amplitude'] = abs(values[0] / expected - 1.0) / _FOCUS_TOLERANCE
         normalized[f'{polarization} peak at the focus'] = 0.0 if values[0] > max(values[1:]) else math.inf
-        details[polarization] = {'focus': values[0], 'neighbours': values[1:], 'continuum': expected,
+        details[polarization] = {'downstream': downstream, 'upstream': upstream, 'focus': values[0],
+                                 'neighbours': values[1:], 'continuum': expected,
                                  'unit': 'V/m' if polarization == 'ez' else 'A/m'}
     return normalized_result(normalized, details)
 
@@ -254,31 +250,30 @@ def _check_moved(_results_by_name):
 
 
 # ---- em_fdfd_bor ----
-def _bor_beam_spec(beam, monitors=True, probes=()):
-    """The BOR model-run layout (module constants): em_fdfd_bor at azimuthal_order 1 with a focused_beam of `beam`
-    (numerical_aperture, fill_factor), (monitors) both flux monitors and the field probes (name, component, r cell) in
-    the focal row."""
-    focal_z = cell_centre(_BOR_FOCUS_ROW, _BOR_CELL)
+def _bor_beam_spec(layout, beam, probes=()):
+    """em_fdfd_bor at azimuthal_order 1 on `layout` (_BOR_POWER_LAYOUT / _BOR_DEBYE_LAYOUT) with a focused_beam of
+    `beam` (numerical_aperture, fill_factor), the flux monitors of the layout's rows and the field probes (name,
+    component, r cell) in the focal row."""
+    cell = layout['cell']
+    focal_z = cell_centre(layout['focus_row'], cell)
     feature = focused_beam_feature(_BOR_POWER, **beam, focus_z=focal_z)
-    points = [(name, f'{name}_point', component, cell_centre(cell, _BOR_CELL), focal_z)
-              for name, component, cell in probes]
-    rows = ((_DOWNSTREAM, _BOR_DOWNSTREAM_ROW), (_UPSTREAM, _BOR_UPSTREAM_ROW)) if monitors else ()
+    points = [(name, f'{name}_point', component, cell_centre(r_cell, cell), focal_z)
+              for name, component, r_cell in probes]
+    rows = [(name, layout[f'{name}_row']) for name in (_DOWNSTREAM, _UPSTREAM) if f'{name}_row' in layout]
     return _water_beam_spec('Self-test: em_fdfd_bor focused beam in water', 'em_fdfd_bor', {
-        'wavelength': _BEAM_WAVELENGTH, 'azimuthal_order': 1, 'pml_cells': _BOR_PML, 'bc_x_hi': 'cpml',
-        'bc_y_lo': 'cpml', 'bc_y_hi': 'cpml'}, _BOR_CELL, _BOR_CELLS, _BOR_LINE_ROW, feature, rows, points)
+        'wavelength': _BEAM_WAVELENGTH, 'azimuthal_order': 1, 'pml_cells': layout['pml'], 'bc_x_hi': 'cpml',
+        'bc_y_lo': 'cpml', 'bc_y_hi': 'cpml'}, cell, layout['cells'], layout['line_row'], feature, rows, points)
 
 
-def bor_focused_beam_power_specs():
-    """{'bor': spec} of em_bor_focused_beam_power (no backend set: em_bor_cpu_gpu reuses it per backend)."""
-    return {'bor': _bor_beam_spec(_BOR_POWER_BEAM)}
+def bor_focused_beam_power_spec():
+    """The BOR power run (BOR_POWER_TEXT) of em_bor_cpu_gpu, which sets the backend."""
+    return _bor_beam_spec(_BOR_POWER_LAYOUT, _BOR_POWER_BEAM)
 
 
-def _check_bor_power(results_by_name):
-    """Standing-wave power = (downstream - upstream flux) x ring_angle(1) / (2 pi) vs power (flux_monitor counts the
-    travelling exp(-j phi) wave with 2 pi, the linearly polarised beam rings carry pi) and
-    the upstream leakage |upstream| / (downstream - upstream), in tolerance units."""
+def _check_bor_power(results):
+    """BOR_POWER_CHECK_TEXT on one run: the standing-wave power vs power and the upstream leakage |upstream| /
+    (downstream - upstream), in tolerance units."""
     from ...core.metric import ring_angle
-    results = results_by_name['bor']
     downstream, upstream = _flux(results, _DOWNSTREAM), _flux(results, _UPSTREAM)
     travelling = downstream - upstream
     standing = travelling * ring_angle(1) / (2.0 * math.pi)
@@ -330,7 +325,7 @@ def _check_bor_debye(results_by_name):
     / E_r (E_z of cell _BOR_EZ_PROBE_CELL: the +2 j I01 sign), relative, in tolerance units."""
     results = results_by_name['bor']
     na, fill = _BOR_DEBYE_BEAM['numerical_aperture'], _BOR_DEBYE_BEAM['fill_factor']
-    h = _BOR_CELL
+    h = _BOR_DEBYE_LAYOUT['cell']
     probes = {name: probe_phasor(results, _PHYSICS_NAME, name) for name, _, _ in _BOR_PROBES}
     axis_r = 0.5 * (_debye_reference(0.0, 0.0, na, fill)[0] + _debye_reference(h, 0.0, na, fill)[0])
     axis_phi = 1j * _debye_reference(0.5 * h, 0.0, na, fill)[1]
@@ -405,39 +400,52 @@ _LAYOUT_TEXT = (f'water (eps_r of library water_532nm, n 1.335), vacuum waveleng
                 f'{_BEAM_CELLS[1]} cell window with {_BEAM_PML}-cell '
                 f'CPML; a focused_beam over the window width (+y, waist {_BEAM_WAIST * 1e6:g} um) focused '
                 f'{_FOCUS_CELL[1] - _LINE_ROW} cells downstream of its line on a cell centre; cpu backend, stationary')
-_BOR_LAYOUT_TEXT = (f'water (eps_r of library water_532nm, n 1.335), vacuum wavelength {_BEAM_WAVELENGTH * 1e9:g} '
-                    f'nm, uniform {_BOR_CELL * 1e9:g} nm mesh (24.9 cells per wavelength in water), a {_BOR_CELLS[0]} '
-                    f'x {_BOR_CELLS[1]} cell (r, z) window with '
-                    f'{_BOR_PML}-cell CPML on r_hi and both z faces; a focused_beam (+z) from a line over the window '
-                    f'radius in row {_BOR_LINE_ROW}, focused on the axis {_BOR_FOCUS_ROW - _BOR_LINE_ROW} rows '
-                    'downstream at a row centre; cpu backend, stationary')
+
+
+def _bor_layout_text(layout):
+    """Description text of a BOR focused-beam layout."""
+    return (f'water (eps_r of library water_532nm, n 1.335), vacuum wavelength {_BEAM_WAVELENGTH * 1e9:g} nm, uniform '
+            f'{layout["cell"] * 1e9:g} nm mesh, a {layout["cells"][0]} x {layout["cells"][1]} cell (r, z) window with '
+            f'{layout["pml"]}-cell CPML on r_hi and both z faces; a focused_beam (+z) from a line over the window '
+            f'radius in row {layout["line_row"]}, focused on the axis {layout["focus_row"] - layout["line_row"]} rows '
+            'downstream at a row centre; stationary')
+
+
+# the power run and its check, for the description of em_bor_cpu_gpu
+BOR_POWER_TEXT = (f'azimuthal_order 1, {_bor_layout_text(_BOR_POWER_LAYOUT)}, numerical_aperture '
+                  f'{_BOR_POWER_BEAM["numerical_aperture"]:g}, fill_factor {_BOR_POWER_BEAM["fill_factor"]:g}, flux '
+                  'monitors from the axis over the window radius downstream (beyond the focus) and upstream: the '
+                  'focused_beam TFSF slice and its host active vector')
+BOR_POWER_CHECK_TEXT = (
+    'it is the linearly polarised m = 1 standing wave (E_r, E_z ~ cos phi, E_phi ~ sin phi), whose rings carry '
+    'core.metric.ring_angle(1) = pi where flux_monitor weights the travelling exp(-j phi) wave with 2 pi, so (downstream '
+    f'- upstream) x ring_angle(1) / (2 pi) must equal power ({_BOR_POWER_TOLERANCE:g}: pins the ring weight of the '
+    'incident power the brillouin_scattering normalisation divides by), and the upstream flux, the leakage of the launch '
+    f'plus the CPML reflection, stays below {_BOR_LEAKAGE_TOLERANCE:g} of it (the z dependence is Yee-exact, the radial '
+    'Bessel profiles are continuum: O((k NA h)^2)).')
+
 
 FOCUSED_BEAM_SELFTEST_CASES = (
     SelfTestCase(
         name='em_fdfd_focused_beam_power',
-        label='EM FDFD focused beam: injected power and one-sided launch',
-        description=f'em_fdfd_ez and em_fdfd_hz, {_LAYOUT_TEXT}; flux monitors over the window width downstream (beyond '
-                    'the focus) and upstream. The beam power is the discrete Yee flux of the injected incident '
+        label='EM FDFD focused beam: injected power, one-sided launch and focal field',
+        description=f'em_fdfd_ez and em_fdfd_hz (with numerical_aperture {_FOCUS_APERTURES["hz"]:g}: the cut at 3.5e-6 '
+                    f'of the Gaussian), {_LAYOUT_TEXT}; flux monitors over the window width downstream (beyond '
+                    'the focus) and upstream, field probes of the out-of-plane field at the focus cell and its four '
+                    'neighbours. The beam power is the discrete Yee flux of the injected incident '
                     'field through the interface face, and whatever the far PML reflects crosses both lines, so '
                     f'(downstream - upstream) / power must be 1 ({_POWER_TOLERANCE:g}; discrete flux conservation of '
                     'the uniform lossless medium, the line ends at ~3e-7 of the beam); the upstream flux is only that '
                     f'reflection (the launch is discrete-exact): |upstream| / power below {_UPSTREAM_TOLERANCE:g} '
-                    '(the CPML reflection of the beam spectrum). measured = error = the worst in '
-                    'tolerance units, tolerance 1.',
-        specs=lambda: cpu_specs(focused_beam_power_specs()), check=_check_power),
-    SelfTestCase(
-        name='em_fdfd_focused_beam_focus',
-        label='EM FDFD focused beam: focal field vs the continuum angular spectrum',
-        description=f'The runs of em_fdfd_focused_beam_power ({_LAYOUT_TEXT}) with field probes of the out-of-plane '
-                    'field at the focus cell and its four neighbours; em_fdfd_hz with numerical_aperture '
-                    f'{_FOCUS_APERTURES["hz"]:g} (the cut at 3.5e-6 of the Gaussian). The focus must be the largest '
-                    'of the five (peak within dx / 2) and |u| there must equal the continuum beam of the same power, '
+                    '(the CPML reflection of the beam spectrum). The focus must be the largest of the five probes '
+                    '(peak within dx / 2) and |u| there must equal the continuum beam of the same power, '
                     'waist and aperture, sqrt(P / P_unit) (1 / 2 pi) int A dk with P_unit = (1 / 2 pi) int A^2 '
                     'kappa / (2 omega m) dk (m = mu0 for E_z, eps0 eps for H_z), to '
                     f'{_FOCUS_TOLERANCE:g} relative: the waves meet in phase at the focus by construction, so only the '
                     'discrete flux (E at the centre, H on the face: sin(kappa h) / h, ~(k h)^2 / 12 = 5e-3 in |u|) '
-                    'and the discrete propagating cut remain.',
-        specs=lambda: cpu_specs(_focus_specs()), check=_check_focus),
+                    'and the discrete propagating cut remain. measured = error = the worst in tolerance units, '
+                    'tolerance 1.',
+        specs=lambda: cpu_specs(_focus_specs()), check=_check_power_and_focus),
     SelfTestCase(
         name='em_fdfd_focused_beam_moved',
         label='EM FDFD focused beam: moved focus vs a rebuilt one',
@@ -450,29 +458,13 @@ FOCUSED_BEAM_SELFTEST_CASES = (
                     'side: round-off only). Also the discrete residual max |A u_inc| / max |c u_inc| of the incident '
                     'wave continued over the window rows (interior cells, c the cell term) must stay below it: the '
                     'waves solve the uniform rows exactly, so the launch is one-sided to round-off. Bookkeeping: the '
-                    'shown solution and n_solves untouched, extra_solves 1, offset 0 returns the solution itself. Not '
-                    'yet run.',
+                    'shown solution and n_solves untouched, extra_solves 1, offset 0 returns the solution itself.',
         specs=no_runs, check=_check_moved),
-    SelfTestCase(
-        name='em_bor_focused_beam_power',
-        label='EM BOR focused beam: standing-wave power (ring weight pi) and one-sided launch',
-        description=f'em_fdfd_bor at azimuthal_order 1, {_BOR_LAYOUT_TEXT}, numerical_aperture '
-                    f'{_BOR_POWER_BEAM["numerical_aperture"]:g}, fill_factor {_BOR_POWER_BEAM["fill_factor"]:g}; flux '
-                    'monitors from the axis over the window radius downstream (beyond the focus) and upstream. The '
-                    'beam is the linearly polarised m = 1 standing wave (E_r, E_z ~ cos phi, E_phi ~ sin phi), whose '
-                    'rings carry core.metric.ring_angle(1) = pi where flux_monitor weights the travelling exp(-j phi) '
-                    'wave with 2 pi, so (downstream - upstream) x ring_angle(1) / (2 pi) must equal power '
-                    f'({_BOR_POWER_TOLERANCE:g}): this pins the ring weight of the incident power that the '
-                    'brillouin_scattering normalisation divides by. The upstream flux is the '
-                    'leakage of the launch plus the CPML reflection: |upstream| / (downstream - upstream) below '
-                    f'{_BOR_LEAKAGE_TOLERANCE:g} (the z dependence is Yee-exact, the radial Bessel profiles are '
-                    'continuum: O((k NA h)^2)). measured = error = the worst in tolerance '
-                    'units, tolerance 1.',
-        specs=lambda: cpu_specs(bor_focused_beam_power_specs()), check=_check_bor_power),
     SelfTestCase(
         name='em_bor_focused_beam_debye',
         label='EM BOR focused beam: focal field vs the direct Debye integral',
-        description=f'em_fdfd_bor at azimuthal_order 1, {_BOR_LAYOUT_TEXT}, numerical_aperture '
+        description=f'em_fdfd_bor (cpu backend) at azimuthal_order 1, {_bor_layout_text(_BOR_DEBYE_LAYOUT)}, '
+                    'numerical_aperture '
                     f'{_BOR_DEBYE_BEAM["numerical_aperture"]:g}, fill_factor {_BOR_DEBYE_BEAM["fill_factor"]:g} (a '
                     'strong axial field; the pupil edge at exp(-4) keeps the side-lobe tail the line end cuts small: '
                     'it biases the focal E_z linearly in the end level, 1.2 % at fill_factor 0.6 on any mesh); field '
@@ -484,7 +476,7 @@ FOCUSED_BEAM_SELFTEST_CASES = (
                     'defines power, ~(k h)^2 / 8 off the continuum one), E_phi / E_r on the axis (E_phi = j A_phi, '
                     'A_phi -> -A_r) and E_z / E_r (the +2 j I01 sign of the axial field); the ratios cancel the '
                     'propagation phase.',
-        specs=lambda: cpu_specs({'bor': _bor_beam_spec(_BOR_DEBYE_BEAM, monitors=False, probes=_BOR_PROBES)}),
+        specs=lambda: cpu_specs({'bor': _bor_beam_spec(_BOR_DEBYE_LAYOUT, _BOR_DEBYE_BEAM, probes=_BOR_PROBES)}),
         check=_check_bor_debye),
     SelfTestCase(
         name='em_bor_focused_beam_moved',

@@ -1,0 +1,57 @@
+{
+  "title": "Heat carried by a uniform flow: 1D advection-diffusion boundary layer (analytic)",
+  "description": "Steady heat in a flowing liquid (heat_fluid with a prescribed velocity): the outlet temperature diffuses upstream against the flow only over a thin layer, checked against the exact exponential profile.\n\n### Model\n- Water strip `L_ch` long, `H_ch` high (top and bottom insulated, so 1D).\n- `flow`: velocity feature u_x = `U_flow` on the whole strip, chosen so that the Peclet number rho cp U L / k = `Pe` = 20.\n- `inflow` / `outflow`: T held at `T_in` (x = 0) and `T_out` (x = L).\n- Convection scheme `exponential_fitting`: exact at the cell centres for this problem at any cell Peclet number (here Pe / 100 = 0.2).\n\n### Analytic\n- T(x) = T_in + (T_out - T_in) (exp(Pe x / L) - 1) / (exp(Pe) - 1)\n- without flow the profile would be linear; with Pe = 20 the rise happens within ~L / Pe of the outlet.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `theta_probe` | (T - T_in) / (T_out - T_in) at x = `x_probe` (a cell centre) | ~1e-5 (nodally exact scheme) |\n\n### Line profile tab\n`T_profile` along the strip: the exponential boundary layer (line sampling interpolates between cell centres: ~0.5 %).\n\nTry `upwind`: the layer smears by the numerical diffusion rho cp U dx / 2 (10 % of k here).",
+  "version": 1,
+  "parameters": [
+    {"name": "k_w", "expression": 0.6, "description": "thermal conductivity [W/(m K)]"},
+    {"name": "rho_w", "expression": 1000.0, "description": "density [kg/m^3]"},
+    {"name": "cp_w", "expression": 4000.0, "description": "specific heat [J/(kg K)]"},
+    {"name": "L_ch", "expression": "1*mm", "description": "strip length [m]"},
+    {"name": "dx_mesh", "expression": "L_ch/100", "description": "cell size [m]"},
+    {"name": "H_ch", "expression": "2*dx_mesh", "description": "strip height [m]"},
+    {"name": "Pe", "expression": 20.0, "description": "Peclet number rho cp U L / k"},
+    {"name": "U_flow", "expression": "Pe*k_w/(rho_w*cp_w*L_ch)", "description": "flow speed [m/s]; 3 mm/s"},
+    {"name": "T_in", "expression": 293.15, "description": "inflow temperature [K]; also T0"},
+    {"name": "T_out", "expression": 303.15, "description": "outflow face temperature [K]"},
+    {"name": "x_probe", "expression": "90.5*dx_mesh", "description": "probe position [m]; a cell centre in the layer"}
+  ],
+  "domain": {"size_x": "L_ch", "size_y": "H_ch"},
+  "geometry": [
+    {"name": "probe_point", "kind": "point", "params": {"x": "x_probe", "y": "H_ch/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "water", "library": null, "properties": {"k": "k_w", "rho": "rho_w", "cp": "cp_w"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "heat_fluid",
+      "type": "heat_fluid",
+      "settings": {"T0": "T_in", "stabilization": "exponential_fitting"},
+      "features": [
+        {"name": "flow", "type": "velocity", "selection": ["all"],
+         "params": {"u_x": "U_flow", "u_y": 0.0, "u_z": 0.0}, "enabled": true},
+        {"name": "inflow", "type": "temperature", "selection": ["x_lo"], "params": {"temperature": "T_in"},
+         "enabled": true},
+        {"name": "outflow", "type": "temperature", "selection": ["x_hi"], "params": {"temperature": "T_out"},
+         "enabled": true},
+        {"name": "probe", "type": "temperature_probe", "selection": ["probe_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_mesh", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["heat_fluid.T"], "sweep": null},
+  "derived_values": [
+    {"name": "theta_probe", "expression": "(values - T_in)/(T_out - T_in)", "selection": [], "operation": "last",
+     "source": "heat_fluid.probe", "reference": "(exp(Pe*x_probe/L_ch) - 1)/(exp(Pe) - 1)", "tolerance": 1e-4}
+  ],
+  "analytic_curves": [
+    {"name": "T_profile", "target": "line",
+     "expression": "T_in + (T_out - T_in)*(exp(Pe*x/L_ch) - 1)/(exp(Pe) - 1)", "tolerance": 0.01,
+     "line": ["dx_mesh/2", "H_ch/2", "L_ch - dx_mesh/2", "H_ch/2"], "field": "heat_fluid.T"}
+  ]
+}

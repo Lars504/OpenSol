@@ -1,5 +1,5 @@
-"""Self-tests of em_fdfd_bor on triangle meshes (fem_bor, solvers/fdfd_bor_fem): CPU cases on fem_bor directly (PEC
-and uniaxial cylinder cavities vs Bessel zeros, a dielectric sphere with PML vs its Mie poles), a GPU cuDSS case and a
+"""Self-tests of em_fdfd_bor on triangle meshes (fem_bor, solvers/fdfd_bor_fem): CPU cases on fem_bor directly (a
+uniaxial PEC cylinder cavity vs Bessel zeros, a dielectric sphere with PML vs its Mie poles), a GPU cuDSS case and a
 cpu-backend model run (PEC sphere cavity, curved pec_domain wall); physics imports inside the checks only."""
 import math
 
@@ -18,15 +18,15 @@ _PHYSICS = 'em'
 _TABLE = 'resonances'
 _EIGEN_STUDY = EIGENFREQUENCY_STUDY
 
-# ---- PEC cylinder cavity on triangles (radius = height = 1 um, pec r_hi / z_lo / z_hi, the em_bor_pec_cylinder closed
-# forms): the three axis classes m = 0, 1, 2; quadratic elements at h = 50 nm (k h ~ 0.2), linear at the same mesh for
-# m = 2 (no axis layer: the clean order-2 check).
+# ---- uniaxial PEC cylinder cavity on triangles (radius = height = 1 um, pec r_hi / z_lo / z_hi, the fill and closed
+# forms of em_bor_pec_cylinder): the three axis classes m = 0, 1, 2 on quadratic elements at h = 100 nm (k error ~3e-5,
+# order 4), linear ones at 50 nm for m = 2 (no axis layer: the clean order-2 check, ~1e-3 against 1e-2 and the 3e-3
+# spurious band of _match).
 _CAVITY_SIZE = 1.0e-6
-_CAVITY_H = 50e-9
+_CAVITY_H = {2: 100e-9, 1: 50e-9}     # per element degree
 _CAVITY_TARGET = 1.5e-6
 _CAVITY_ORDERS = (0, 1, 2)
-_UNIAXIAL_ORDERS = (0, 2)
-_UNIAXIAL_EPS = (2.0, 3.0)            # eps_rr = eps_phiphi, eps_zz
+_CAVITY_EPS = (2.0, 3.0)              # eps_rr = eps_phiphi, eps_zz
 _CAVITY_RESONANCES = 8
 _CAVITY_CHECKED = 4
 _QUADRATIC_TOLERANCE = 1e-4           # relative k
@@ -34,15 +34,15 @@ _LINEAR_ORDER = 2
 _LINEAR_TOLERANCE = 1e-2
 
 # ---- dielectric sphere (n 2, radius 1 um) in vacuum, quarter (r, z) disk with a pmc z_lo mirror, 0.8 um cylindrical PML
-# rings (12 layers, pml_kappa_max 1: radiating fields) on r_hi and z_hi, m = 4: every computed resonance with Q >=
+# rings (8 layers, pml_kappa_max 1: radiating fields) on r_hi and z_hi, m = 4: every computed resonance with Q >=
 # _MIE_MIN_Q among those nearest the target is matched to the Mie pole (TE / TM, l >= 4) its secant refinement
 # reaches; tolerances on Re omega and Q (PML reflection, mesh)
 _MIE_RADIUS = 1.0e-6
 _MIE_INDEX = 2.0
 _MIE_WINDOW = 1.6e-6
-_MIE_RING = (0.8e-6, 12)
+_MIE_RING = (0.8e-6, 8)
 _MIE_CPML = {'cpml_npml': 8, 'cpml_kappa_max': 1.0, 'cpml_sigma_factor': 1.0}
-_MIE_H = 60e-9
+_MIE_H = 110e-9                        # 8 quadratic elements per wavelength in the sphere
 _MIE_ORDER = 4
 _MIE_TARGET = 1.75e-6
 _MIE_RESONANCES = 6
@@ -53,8 +53,9 @@ _MIE_TOLERANCES = (2e-3, 5e-2)        # relative Re omega, relative Q
 _CUDSS_TOLERANCE = 1e-9               # relative omega to the SuperLU solve
 
 # ---- model run: PEC sphere cavity (radius 1 um, pec_domain outside the circle, pmc z_lo mirror) at m = 1 on a
-# triangles mesh (h = a / 16, quadratic, isoparametric wall): every table resonance vs the PEC sphere roots
+# triangles mesh (h = a / 10, quadratic, isoparametric wall: ~3e-5): every table resonance vs the PEC sphere roots
 _SPHERE_RADIUS = 1.0e-6
+_SPHERE_H = _SPHERE_RADIUS / 10.0
 _SPHERE_WINDOW = 1.05e-6
 _SPHERE_ORDER = 1
 _SPHERE_TARGET = 2.0 * math.pi * _SPHERE_RADIUS / 4.0   # k a = 4
@@ -63,11 +64,11 @@ _SPHERE_TOLERANCE = 2e-4              # relative k
 _SPHERE_MAX_DEGREE = 8
 
 
-def _cavity_mesh():
-    """Uniform triangles mesh (builtin mesher) of the empty 1 x 1 um cylinder window."""
+def _cavity_mesh(degree):
+    """Uniform triangles mesh (builtin mesher, _CAVITY_H of the element degree) of the empty 1 x 1 um cylinder."""
     from ...model.triangle_meshing import triangulate
     spec = ModelSpec(title='Self-test: FEM BOR cylinder', domain=DomainSpec(size_x=_CAVITY_SIZE, size_y=_CAVITY_SIZE))
-    return triangulate(spec, {}, sizing=_sizing(_CAVITY_H))
+    return triangulate(spec, {}, sizing=_sizing(_CAVITY_H[degree]))
 
 
 def _isotropic_materials(n_elements, eps):
@@ -77,12 +78,13 @@ def _isotropic_materials(n_elements, eps):
                         pec=np.zeros(n_elements, dtype=bool))
 
 
-def _cavity_solves(mesh, degree, eps_transverse, eps_axial, orders):
-    """{order: EigenSolve} of the PEC cylinder (fem_bor directly, one assembly) at the cavity target."""
+def _cavity_solves(mesh, degree, orders):
+    """{order: EigenSolve} of the uniaxial PEC cylinder (fem_bor directly, one assembly) at the cavity target."""
     from .body_of_revolution import BORMaterials
     from .boundaries import BoundaryConfig
     from .fem_bor import FEMBORAssembly, fem_bor_layout, solve_fem_bor_resonances
     n = mesh.n_elements
+    eps_transverse, eps_axial = _CAVITY_EPS
     transverse = np.full(n, eps_transverse, dtype=np.complex128)
     materials = BORMaterials(eps=transverse, mu=np.ones(n, dtype=np.complex128), pec=np.zeros(n, dtype=bool),
                              eps_rr=transverse, eps_zz=np.full(n, eps_axial, dtype=np.complex128))
@@ -91,16 +93,17 @@ def _cavity_solves(mesh, degree, eps_transverse, eps_axial, orders):
     return {order: solve_fem_bor_resonances(assembly.system(order), _CAVITY_RESONANCES) for order in orders}
 
 
-def _cavity_case(orders, eps_transverse, eps_axial, linear):
-    """Normalised errors of the quadratic cavity per order (and the linear m = _LINEAR_ORDER check)."""
-    mesh = _cavity_mesh()
+def _check_cavity(results_by_name):
+    """Uniaxial PEC cylinder on triangles vs the closed form: quadratic at _CAVITY_ORDERS, linear at _LINEAR_ORDER."""
     k_target = 2.0 * math.pi / _CAVITY_TARGET
-    normalized, details = {}, {'elements': int(mesh.n_elements)}
-    runs = [(2, orders, _QUADRATIC_TOLERANCE)] + ([(1, (_LINEAR_ORDER,), _LINEAR_TOLERANCE)] if linear else [])
-    for degree, run_orders, tolerance in runs:
-        for order, solve in _cavity_solves(mesh, degree, eps_transverse, eps_axial, run_orders).items():
+    normalized, details = {}, {}
+    for degree, orders, tolerance in ((2, _CAVITY_ORDERS, _QUADRATIC_TOLERANCE),
+                                      (1, (_LINEAR_ORDER,), _LINEAR_TOLERANCE)):
+        mesh = _cavity_mesh(degree)
+        details[f'elements, degree {degree}'] = int(mesh.n_elements)
+        for order, solve in _cavity_solves(mesh, degree, orders).items():
             computed = [resonance.omega.real / C0 for resonance in solve.resonances]
-            analytic = _analytic_cavity(order, _CAVITY_SIZE, _CAVITY_SIZE, eps_transverse, eps_axial)
+            analytic = _analytic_cavity(order, _CAVITY_SIZE, _CAVITY_SIZE, *_CAVITY_EPS)
             worst, spurious = _match(computed, analytic, k_target, _CAVITY_CHECKED)
             key = f"{'quadratic' if degree == 2 else 'linear'} m = {order}"
             normalized[key] = worst / tolerance if not spurious else math.inf
@@ -109,16 +112,6 @@ def _cavity_case(orders, eps_transverse, eps_axial, linear):
                             'max_abs_imag_omega': float(max((abs(resonance.omega.imag) for resonance
                                                              in solve.resonances), default=0.0))}
     return _report(normalized, details)
-
-
-def _check_cavity(results_by_name):
-    """Vacuum PEC cylinder on triangles vs the Bessel closed form (quadratic m = 0..2, linear m = 2)."""
-    return _cavity_case(_CAVITY_ORDERS, 1.0, 1.0, linear=True)
-
-
-def _check_uniaxial(results_by_name):
-    """z-uniaxial filling (eps_rr = eps_phiphi != eps_zz) of the cylinder on triangles vs the closed form."""
-    return _cavity_case(_UNIAXIAL_ORDERS, *_UNIAXIAL_EPS, linear=False)
 
 
 # ---- Mie poles (exp(-i omega t), outgoing h1; the em3d selftests_fdfd3d form, which physics/em may not import) ----
@@ -261,7 +254,7 @@ def _sphere_model_specs():
                   GeometrySpec('metal', 'difference', {'base': 'box', 'subtract': ['cavity']})],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[
             FeatureSpec(_TABLE, 'resonance_table'), FeatureSpec('wall', 'pec_domain', ['metal'])])],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=radius / 16.0)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_SPHERE_H)],
         study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': _SPHERE_RESONANCES}))
     spec.solver_defaults.backend = 'cpu'
     return {'sphere': spec}
@@ -289,29 +282,20 @@ BOR_FEM_SELFTEST_CASES = (
         name='em_bor_fem_pec_cylinder',
         label='EM body of revolution on triangles: PEC cylinder cavity',
         description=(
-            'CPU check of physics/em/fem_bor (no model run): the em_bor_pec_cylinder cavity (vacuum, radius = height '
-            f'= 1 um, pec r_hi / z_lo / z_hi) on a uniform {_CAVITY_H * 1e9:g} nm triangles mesh (builtin mesher), '
+            'CPU check of physics/em/fem_bor (no model run): the em_bor_pec_cylinder cavity (radius = height = 1 um, '
+            f'pec r_hi / z_lo / z_hi, eps_rr = eps_phiphi = {_CAVITY_EPS[0]:g}, eps_zz = {_CAVITY_EPS[1]:g}) on '
+            'uniform triangles meshes (builtin mesher), '
             f'squared-Cayley shift-invert near {_CAVITY_TARGET * 1e6:g} um, {_CAVITY_RESONANCES} resonances per order. '
-            f'Quadratic elements at m = {", ".join(map(str, _CAVITY_ORDERS))} (the three axis classes: w = r E_phi '
+            f'Quadratic elements of {_CAVITY_H[2] * 1e9:g} nm at m = {", ".join(map(str, _CAVITY_ORDERS))} '
+            '(the three axis classes: w = r E_phi '
             'fixed on the axis, E_z there too for |m| >= 1, the 1 / r penalty of the axis layer): the '
             f'{_CAVITY_CHECKED} analytic resonances nearest the target each matched within {_QUADRATIC_TOLERANCE:g} '
-            f'relative k, no computed one in that band matching none (spurious modes); linear elements at m = '
-            f'{_LINEAR_ORDER} within {_LINEAR_TOLERANCE:g}. One assembly serves every order (K0 + m K1 + m^2 K2). '
+            'relative k, no computed one in that band matching none (spurious modes); linear elements of '
+            f'{_CAVITY_H[1] * 1e9:g} nm at m = {_LINEAR_ORDER} within {_LINEAR_TOLERANCE:g}. One assembly serves every '
+            'order (K0 + m K1 + m^2 K2). Pins eps_rr on E_r, eps_phiphi on w and eps_zz on E_z. '
             'measured = error = the worst item in tolerance units, tolerance 1.'),
         specs=lambda: {},
         check=_check_cavity,
-        max_wall_time=120.0),
-    SelfTestCase(
-        name='em_bor_fem_uniaxial_cavity',
-        label='EM body of revolution on triangles: uniaxial cylinder cavity',
-        description=(
-            'CPU check of the diagonal anisotropy of physics/em/fem_bor: the em_bor_fem_pec_cylinder cavity filled with '
-            f'eps_rr = eps_phiphi = {_UNIAXIAL_EPS[0]:g}, eps_zz = {_UNIAXIAL_EPS[1]:g}, quadratic elements, orders '
-            f'{", ".join(map(str, _UNIAXIAL_ORDERS))}, matched to the TE / TM closed forms of em_bor_uniaxial_cavity '
-            f'within {_QUADRATIC_TOLERANCE:g} (no spurious resonance). Pins eps_rr on E_r, eps_phiphi on w and eps_zz '
-            'on E_z.'),
-        specs=lambda: {},
-        check=_check_uniaxial,
         max_wall_time=120.0),
     SelfTestCase(
         name='em_bor_fem_mie_sphere',
@@ -348,7 +332,7 @@ BOR_FEM_SELFTEST_CASES = (
         description=(
             'Model run of em_fdfd_bor on a triangles mesh (cpu backend, no gmsh): a PEC sphere cavity of radius '
             f'{_SPHERE_RADIUS * 1e6:g} um as the vacuum quarter disk inside a pec_domain (window box minus the circle, '
-            f'{_SPHERE_WINDOW * 1e6:g} um square, pmc z_lo mirror, pec r_hi / z_hi), h = a / 16, discretization '
+            f'{_SPHERE_WINDOW * 1e6:g} um square, pmc z_lo mirror, pec r_hi / z_hi), h = a / 10, discretization '
             f'quadratic, m = {_SPHERE_ORDER}, eigenfrequency study ({_SPHERE_RESONANCES} resonances near k a = 4). '
             'Expected: every resonance_table row matches a PEC sphere root (TE: j_l(k a) = 0, TM: (x j_l(x))\' = 0, '
             f'l = 1 .. {_SPHERE_MAX_DEGREE}) within {_SPHERE_TOLERANCE:g} relative k, at least '
