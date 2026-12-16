@@ -1123,7 +1123,8 @@ def _selftest_cases():
     from .selftests_backend import BACKEND_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_mirror_fields import MIRROR_FIELD_CASES
-    return SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES
+    from .selftests_periodic import PERIODIC_SELFTEST_CASES
+    return SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES + PERIODIC_SELFTEST_CASES
 
 
 def register(registry):
