@@ -68,6 +68,15 @@ class BucklingSolver(Protocol):
 
 
 @runtime_checkable
+class PeriodicSteadyStateSolver(Protocol):
+    """periodic_steady_state: solve_periodic_steady_state(options) -> an outcome with .labels (one text per stored
+    sample of the period) and .summary (log line), from rest (the study's param dict: period, highest_order,
+    harmonics, time_points, n_samples, newton_tolerance, newton_max_iterations); then sample k (1-based) selected."""
+    def solve_periodic_steady_state(self, options): ...
+    def select_periodic_sample(self, number): ...
+
+
+@runtime_checkable
 class FrequencyResponseSolver(Protocol):
     """frequency_response: reset once, then one driven solve per frequency [Hz]."""
     def reset_frequency_response(self): ...

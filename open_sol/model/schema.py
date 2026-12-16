@@ -653,6 +653,7 @@ NONLINEAR_STUDY = 'nonlinear_frequency_domain'   # the cascaded chi(n) study (mo
 THERMAL_NOISE_STUDY = 'thermal_noise'
 MODE_ANALYSIS_STUDY = 'mode_analysis'
 LINEAR_BUCKLING_STUDY = 'linear_buckling'   # critical load factors of a prestress (model.study_buckling)
+PERIODIC_STEADY_STATE_STUDY = 'periodic_steady_state'   # harmonic balance of periodic drives (model.study_periodic)
 
 
 @dataclass(frozen=True)
