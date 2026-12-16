@@ -132,7 +132,8 @@ def yee_point_coordinates(edges, centres, polarization):
 
 def mode_cross_power(mode) -> complex:
     """C_ww = sum (E x H*).z dA of a mode over its Yee points (twice mode_overlap's c_aa)."""
-    return complex(np.sum(mode.ex * np.conj(mode.hy) * mode.x_face_area - mode.ey * np.conj(mode.hx) * mode.y_face_area))
+    return complex(np.sum(mode.ex * np.conj(mode.hy) * mode.x_face_area)
+                   - np.sum(mode.ey * np.conj(mode.hx) * mode.y_face_area))
 
 
 def power_centroid(mode, edges, centres) -> tuple:
@@ -198,6 +199,19 @@ def fibre_coupling_map(mode, fibre, polarization, edges, centres, centre, offset
     return np.abs(sum_e * sum_h) / denominator
 
 
+def fibre_coupling_bytes(n_cells, scan_points, step_index, max_modes=100) -> list:
+    """[(label, host bytes)] of one FibreCouplingMonitor record on a grid of n_cells (memory estimate): the weighted
+    E / H arrays and point grids (~6 complex128 per cell), an LP01 chunk (radii, psi: 3 float64 per entry), the kept
+    alignment maps of up to max_modes modes (float64)."""
+    points = int(scan_points)
+    items = [('fibre_coupling weighted mode fields (complex128)', 6 * 16 * int(n_cells)),
+             (f'fibre_coupling alignment maps (up to {int(max_modes)} modes x {points} x {points}, float64)',
+              8 * int(max_modes) * points * points)]
+    if step_index:
+        items.append(('fibre_coupling LP01 field chunk (float64)', 3 * 8 * _ENTRIES_PER_CHUNK))
+    return items
+
+
 def tolerance_width(offsets, couplings, best_index, drop_db=1.0) -> float:
     """Full width [m] of the offset range around couplings[best_index] whose loss stays within drop_db of it (linear
     interpolation of the dB loss between scan points); NaN when the scan does not reach drop_db on both sides."""
@@ -222,8 +236,10 @@ def tolerance_width(offsets, couplings, best_index, drop_db=1.0) -> float:
 
 
 class FibreCouplingMonitor:
-    """Fibre coupling of every mode of the last solve: a FibreMode, polarisation, fibre centre (fibre_x / fibre_y [m],
-    None: each mode's power centroid) and an optional square offset scan of scan_points per axis over +-scan_range [m]."""
+    """Fibre coupling of every mode of the last solve: fibre = a FibreMode or a callable vacuum wavelength [m] ->
+    FibreMode (a step-index LP01 changes with the wavelength; called per solve), polarisation, fibre centre (fibre_x /
+    fibre_y [m], None: each mode's power centroid) and an optional square offset scan of scan_points per axis over
+    +-scan_range [m]."""
 
     def __init__(self, fibre, polarization='x', fibre_x=None, fibre_y=None, scan_range=0.0, scan_points=21):
         if polarization not in FIBRE_POLARIZATIONS:
@@ -234,7 +250,12 @@ class FibreCouplingMonitor:
             raise ValueError(f'fibre_coupling scan_range must be finite and >= 0 [m], got {scan_range!r}')
         if int(scan_points) != scan_points or int(scan_points) < 3 or int(scan_points) % 2 == 0:
             raise ValueError(f'fibre_coupling scan_points must be an odd integer >= 3, got {scan_points!r}')
-        self.fibre, self.polarization = fibre, polarization
+        if not (isinstance(fibre, FibreMode) or callable(fibre)):
+            raise TypeError(f'fibre_coupling fibre must be a FibreMode or a callable wavelength -> FibreMode, got '
+                            f'{type(fibre).__name__}')
+        self._fibre_at = fibre if not isinstance(fibre, FibreMode) else (lambda wavelength: fibre)
+        self.fibre = fibre if isinstance(fibre, FibreMode) else None   # the last solve's (set by record)
+        self.polarization = polarization
         self.fibre_x = None if fibre_x is None else float(fibre_x)
         self.fibre_y = None if fibre_y is None else float(fibre_y)
         self.offsets = (np.linspace(-scan_range, scan_range, int(scan_points)) if scan_range > 0.0
@@ -247,8 +268,11 @@ class FibreCouplingMonitor:
         """Rows (FIBRE_COLUMNS) and alignment maps of the last solve; ValueError for mirror or periodic faces."""
         bc = physics.boundary_config
         if bc.ghost_faces or bc.periodic_x or bc.periodic_y:
-            raise ValueError('fibre_coupling needs the whole, non-periodic cross-section (no mirror or periodic faces): '
-                             'the fibre spot is a single, unmirrored field')
+            raise ValueError('fibre_coupling needs the whole, non-periodic cross-section (no mirror or periodic '
+                             'faces): the fibre spot is a single, unmirrored field')
+        fibre = self._fibre_at(2.0 * math.pi * C0 / float(physics.solved_omega))
+        if not isinstance(fibre, FibreMode):
+            raise TypeError(f'fibre_coupling: the fibre callable returned {type(fibre).__name__}, not a FibreMode')
         domain = physics.domain
         edges, centres = domain.cell_edges(), domain.cell_centers()
         scanning = self.offsets.size > 1
@@ -264,7 +288,7 @@ class FibreCouplingMonitor:
             if None in centre:
                 centroid = power_centroid(mode, edges, centres)
                 centre = [centroid[axis] if value is None else value for axis, value in enumerate(centre)]
-            couplings = fibre_coupling_map(mode, self.fibre, self.polarization, edges, centres, centre, self.offsets,
+            couplings = fibre_coupling_map(mode, fibre, self.polarization, edges, centres, centre, self.offsets,
                                            self.offsets)
             coupling = float(couplings[middle, middle])
             loss = -10.0 * math.log10(coupling) if coupling > 0.0 else math.inf
@@ -276,7 +300,7 @@ class FibreCouplingMonitor:
                         tolerance_width(self.offsets, couplings[index_x, :], index_y)]
             rows.append([number, n_eff, coupling, loss, float(centre[0]), float(centre[1]), *best])
             maps.append(couplings)
-        self.omega, self.rows, self.maps = physics.solved_omega, rows, maps
+        self.omega, self.rows, self.maps, self.fibre = physics.solved_omega, rows, maps, fibre
 
 
 def fibre_coupling_result(monitor) -> dict:

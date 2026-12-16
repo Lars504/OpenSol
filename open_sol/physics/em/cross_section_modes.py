@@ -1149,7 +1149,8 @@ def mode_step_betas(cell_widths, boundary_config, pml_dx, materials_at, omega, m
                                                 eigen_solver=eigen_solver, targeted=True)
 
     betas, solve_infos, warnings = tracked_betas(
-        modes, omega, steps, lambda shifted_omega: solve_at(shifted_omega, n_solve, modes, len(modes), _GROUP_EXTRA_MODES),
+        modes, omega, steps,
+        lambda shifted_omega: solve_at(shifted_omega, n_solve, modes, len(modes), _GROUP_EXTRA_MODES),
         targeted_search=targeted_search if targeted else None, lost_text=lost_text)
     return betas, {'solves': solve_infos, 'warnings': warnings, 'targeted': targeted}
 

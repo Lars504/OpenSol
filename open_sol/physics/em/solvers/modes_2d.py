@@ -48,7 +48,7 @@ MODE_FIELD_NAMES = ('ex', 'ey', 'ez', 'hx', 'hy', 'hz', 'e_intensity', 'h_abs', 
 # the mode fields state() serves (couplings, material expressions read them): on the run backend; the other seven are
 # only rendered and stay host numpy (the renderer uploads its read window)
 DEVICE_MODE_FIELDS = frozenset({'e_intensity', 'sz'})
-# beta2 / dispersion_parameter / beta3: the 'dispersion' setting (mode_dispersion; NaN without it); 'selected' stays last
+# beta2 / dispersion_parameter / beta3: the 'dispersion' setting (mode_dispersion; NaN without it); 'selected' last
 MODE_TABLE_COLUMNS = ('mode_number', 'n_eff', 'n_eff_imag', 'loss_db_per_cm', 'n_group', 'te_fraction',
                       'effective_area', 'pml_fraction', 'delta_beta', 'beta2', 'dispersion_parameter', 'beta3',
                       'selected')
@@ -881,7 +881,8 @@ def mode_table_result(monitor) -> dict:
 
 def mode_dispersion_result(monitor) -> dict:
     """'xy' of a ModeDispersionMonitor vs ascending wavelength [m]: series n_eff (Re), n_eff_imag, loss_db_per_cm,
-    n_group, te_fraction, effective_area, pml_fraction, delta_beta, beta2, dispersion_parameter, beta3, overlap; extras frequency, wavelength, mode_number."""
+    n_group, te_fraction, effective_area, pml_fraction, delta_beta, beta2, dispersion_parameter, beta3, overlap;
+    extras frequency, wavelength, mode_number."""
     omegas, values = monitor.recorded()
     names = MODE_TABLE_COLUMNS[1:-1] + ('overlap',)
     units = MODE_TABLE_UNITS[1:-1] + ('1',)

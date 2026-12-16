@@ -229,17 +229,17 @@ def wall_radiated_power(wall, dipoles, omega, beta, cladding_index, sigma, corre
     extent = float(np.max(np.hypot(positions[:, 0], positions[:, 1]), initial=0.0))
     n_theta = 64 + int(math.ceil(2.0 * k * extent)) + int(math.ceil(16.0 * k * float(correlation_length)))
     if n_theta > _MAX_ANGLE_NODES:
-        raise ValueError(f'roughness_loss: {n_theta} polar angles needed (wall extent {extent:.3g} m, correlation length '
-                         f'{correlation_length:.3g} m at k = {k:.4g} 1/m) exceed {_MAX_ANGLE_NODES}')
+        raise ValueError(f'roughness_loss: {n_theta} polar angles needed (wall extent {extent:.3g} m, correlation '
+                         f'length {correlation_length:.3g} m at k = {k:.4g} 1/m) exceed {_MAX_ANGLE_NODES}')
     nodes, weights = np.polynomial.legendre.leggauss(n_theta)
     theta = 0.5 * math.pi * (nodes + 1.0)
     weights = 0.5 * math.pi * weights
     spectrum = roughness_spectrum(float(beta) - k * np.cos(theta), sigma, correlation_length, autocorrelation)
     if wall.period is not None:
         if 2.0 * math.pi / wall.period <= k:
-            raise ValueError(f'roughness_loss: a wall spans the periodic axis of period {wall.period:.4g} m >= lambda / '
-                             f'n_cladding = {2.0 * math.pi / k:.4g} m, so higher diffraction orders would radiate (not '
-                             'modelled); use a shorter period (a uniform slab needs only a few cells)')
+            raise ValueError(f'roughness_loss: a wall spans the periodic axis of period {wall.period:.4g} m >= '
+                             f'lambda / n_cladding = {2.0 * math.pi / k:.4g} m, so higher diffraction orders would '
+                             'radiate (not modelled); use a shorter period (a uniform slab needs only a few cells)')
         span_axis = 1 - wall.normal_axis
         if span_axis == 1:   # x-normal wall along y: directions phi = 0, pi
             in_plane = np.array([[1.0, 0.0], [-1.0, 0.0]])
@@ -294,8 +294,8 @@ def mode_roughness_alpha(mode, point_materials, walls, periodic, sigma, correlat
     """(alpha [1/m] power attenuation of a CrossSectionMode from the uncorrelated walls (WallFaces list), the cladding
     index used); NaN for an evanescent mode; ValueError without walls or for a mirror-cut mode."""
     if not walls:
-        raise ValueError('roughness_loss: the selected domains have no wall of the chosen orientation inside the window '
-                         '(an interface with another material)')
+        raise ValueError('roughness_loss: the selected domains have no wall of the chosen orientation inside the '
+                         'window (an interface with another material)')
     if float(mode.mirror_factor) != 1.0:
         raise ValueError('roughness_loss needs the whole cross-section: the mode is cut by mirror faces')
     parts = [wall_dipoles(wall, mode, point_materials, periodic, wrap_factors) for wall in walls]
@@ -353,6 +353,19 @@ class RoughnessLossMonitor:
                                                 physics.wrap_factors)
             rows.append([number, complex(mode.n_eff).real, _DB_PER_NEPER_POWER * alpha / 100.0, alpha])
         self.omega, self.rows, self.used_cladding_index = physics.solved_omega, rows, index
+
+
+# host bytes per cell of one record: ModePointMaterials (six complex128 arrays) with the cross-section materials it is
+# built from (~five), the tangential E collocated to the centres (one)
+_RECORD_COMPLEX_PER_CELL = 12
+_CHUNK_BYTES_PER_ENTRY = 48     # phase argument (float64, 2 terms + sum) and its complex exponential, per chunk entry
+
+
+def roughness_loss_bytes(n_cells) -> list:
+    """[(label, host bytes)] of one RoughnessLossMonitor record on a grid of n_cells (memory estimate)."""
+    return [('roughness_loss permittivities of the E points (complex128)',
+             _RECORD_COMPLEX_PER_CELL * 16 * int(n_cells)),
+            ('roughness_loss radiation angle chunk (complex128 phases)', _CHUNK_BYTES_PER_ENTRY * _CHUNK_ENTRIES)]
 
 
 def _host(array):

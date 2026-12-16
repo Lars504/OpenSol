@@ -11,8 +11,8 @@ the ring integrated dispersion D_int and the ring_dispersion monitor with its re
 # Round-off: a beta error e (the main solve keeps |d beta^2| <= 1e-10 |beta^2 - shift|: e ~ 1e-11 beta; the stencil
 # solves run at machine precision or the PML floor 1e-12) enters beta2 as up to ~5 e / d^2 and beta3 as ~3 e / d^3; the
 # truncation falls as h^4 (h^2 for beta3). For beta2 omega^2 / beta ~ 5e-3 (bulk silica at 1.55 um) h = 1e-2 balances
-# them near a few 1e-5 relative; strongly guiding wires (~0.1) are better. Larger h risks losing a mode near cutoff or an
-# anticrossing (tracking below overlap 0.9: NaN and a run-log warning), smaller h amplifies round-off as 1 / h^2.
+# them near a few 1e-5 relative; strongly guiding wires (~0.1) are better. Larger h risks losing a mode near cutoff or
+# an anticrossing (tracking below overlap 0.9: NaN and a run-log warning), smaller h amplifies round-off as 1 / h^2.
 import math
 from dataclasses import dataclass
 
@@ -93,8 +93,8 @@ def modes_with_dispersion(modes, omega, relative_step, step_betas):
 
 def bulk_dispersion(eps_derivatives, omega):
     """(beta, beta1, beta2, beta3) of a plane wave beta = (omega / C0) n(omega) in a medium of eps(omega) given as
-    (eps, eps', eps'', eps''') [eps', ... per rad/s^k], real and positive eps: n' = eps' / (2 n), n'' = (eps'' - 2 n'^2) /
-    (2 n), n''' = (eps''' - 6 n' n'') / (2 n), beta_k = (k n^(k-1) + omega n^(k)) / C0 (self-test reference)."""
+    (eps, eps', eps'', eps''') [eps', ... per rad/s^k], real and positive eps: n' = eps' / (2 n), n'' = (eps'' - 2
+    n'^2) / (2 n), n''' = (eps''' - 6 n' n'') / (2 n), beta_k = (k n^(k-1) + omega n^(k)) / C0 (self-test reference)."""
     eps, d1, d2, d3 = (float(value) for value in eps_derivatives)
     n = math.sqrt(eps)
     n1 = d1 / (2.0 * n)
