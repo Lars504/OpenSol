@@ -359,6 +359,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._state = {name: self.xp.zeros(mesh.n_elements, dtype=DTYPE) for name in TRANSIENT_FIELD_NAMES}
         self._loss_energy = np.zeros(mesh.n_elements)   # J/m^3 per element since the last take_loss_power
         self._loss_time = 0.0
+        self._periodic = None        # periodic_fem.PeriodicSteadyState of a periodic_steady_state study (else None)
 
     def _set_active(self, active) -> None:
         """The FEM elements (window minus a moving band) and their point rule: planar one point per element (B of P1
@@ -464,6 +465,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         for conductor in self.conductors:
             conductor.current = conductor.voltage = conductor.drive_value = 0.0
         self._element_drive[...] = 0.0
+        self._periodic = None
         if self._ja is not None:
             self._ja.reset()
         if self.band is not None:
@@ -483,6 +485,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             return
         if not dt > 0.0:
             raise ValueError(f'{self._label()}: a step needs dt > 0, got {dt}')
+        if self._periodic is not None:
+            raise ValueError(f'{self._label()}: a time step after a periodic steady-state solve (its state is no '
+                             'time-step history): reset the solver first')
         self._advance(t + float(dt), float(dt))
         self._record_probes(t + float(dt))
 
@@ -550,7 +555,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         _voltage / _flux_linkage (the unfolded terminal values), per solid conductor <conductor>_current / _voltage
         (terminal), a moving band's <band>_torque [N m], _angle [deg], _speed [rpm], _mechanical_work [J] (dynamic
         also _kinetic_energy, _friction_energy, _load_energy [J]), per core_loss <feature>_loss [W], a
-        harmonic_analysis's <feature>_steady / _steady_time / _change; {} before a step."""
+        harmonic_analysis's <feature>_steady / _steady_time / _change; {} before a step. After a periodic
+        steady-state solve: its period-mean values (periodic_fem.PeriodicSteadyState.scalars)."""
+        if self._periodic is not None:
+            return self._periodic.scalars()
         if self.n_steps == 0:
             return {}
         factor = self.window_mirror_factor
@@ -585,11 +593,35 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             counters['motion_iterations'] = self.band.motion_iterations
         if self.band is not None:
             counters['condensed_angles'] = self._condensed_angles
+        if self._periodic is not None:
+            counters.update(self._periodic.work_counters())
         if self._owns_host_solver:
             counters.update(self.host_solver.work_counters())
         return counters
 
+    def solve_periodic_steady_state(self, options):
+        """PeriodicSteadyStateSolver (the periodic_steady_state study): the periodic steady state of the drives by
+        harmonic balance (periodic_fem.PeriodicSteadyState; options: its keyword arguments, PERIODIC_OPTIONS) from
+        rest; -> its PeriodicOutcome (one label per stored sample of the period)."""
+        from .periodic_fem import PeriodicSteadyState   # lazy: only the periodic study needs it
+        self.reset_records()
+        self._build_linear()
+        self._periodic = PeriodicSteadyState(self, **options)
+        try:
+            return self._periodic.solve()
+        except Exception:
+            self._periodic = None
+            raise
+
+    def select_periodic_sample(self, number) -> None:
+        """Show sample `number` (1..n_samples) of the solved period: fields, coil / conductor values, a probe sample."""
+        if self._periodic is None:
+            raise ValueError(f'{self._label()}: select_periodic_sample before solve_periodic_steady_state')
+        self._periodic.select_sample(number)
+
     def solve_summary(self):
+        if self._periodic is not None and self._periodic.results is not None:
+            return f'{self.host_solver.back_end} P1 triangles: {self._periodic.summary()}'
         if self._matrix_free is None and self._condensed is None:
             return None
         solver = self.host_solver
