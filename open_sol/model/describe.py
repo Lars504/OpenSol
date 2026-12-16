@@ -10,7 +10,8 @@ from ..core.constants import FACE_LABELS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGL
 from ..core.renderer import primary_field_info
 from ..materials import REGISTRY as MATERIAL_LIBRARY
 from ..materials.crystal_tensors import CRYSTALS
-from ..viz.field_viewer import FIGURE_CHOICES, FIGURE_COLORS, FIGURE_RANGES
+from ..viz.mode_player import MODE_FIGURE_KEYS
+from ..viz.page_common import FIGURE_CHOICES, FIGURE_COLORS, FIGURE_RANGES
 from .expressions import (BUILTIN_CONSTANTS, CONSTANT_DESCRIPTIONS, COORDINATE_NAMES, FUNCTION_ARITY,
                           FUNCTION_DESCRIPTIONS, MAX_EXPRESSION_LENGTH, RESERVED_NAMES)
 from .analytic import (CURVE_FUNCTION_DESCRIPTIONS, CURVE_RESULT_KINDS, DERIVED_RESULT_KINDS, FIT_QUANTITIES,
@@ -1551,13 +1552,16 @@ _RESULTS_NOTES = (
         'else the swept parameter), coloured by displacement or, with the kept stress / strain, stress, strain and '
         "energy measures; fields = a list of 'stress' / 'strain' (None = every kept one, ValueError for one not "
         'kept); max_bytes: viz.mode_player.ModePageTooLarge (a ValueError with .sizes per group) when the mode '
-        'data would pass it, nothing written; fields / max_bytes on another page: ValueError.',
+        'data would pass it, nothing written; fields / max_bytes on another page: ValueError. A model with mirror '
+        'planes shows the whole body, with the images of the displacement, stress and strain (a Mirror button shows '
+        'the simulated part alone).',
         '  - geometry (field and 2D dft_fields pages): the model objects at the built parameters (ValueError '
         'without the model spec: pass geometry=False); mirror planes add the mirror images. Large data is thinned '
         '(named in the page subtitle).',
-        "  - figure (field and dft_fields pages): {setting: value} the page's Plot settings panel opens with (its "
-        'Copy settings gives this dict; None / missing = automatic; ValueError on a mode_shapes page, for an '
-        f"unknown key, a value outside its choices / range or min >= max): font_size (px, "
+        "  - figure: {setting: value} the page's Plot settings panel opens with (its Copy settings gives this dict; "
+        'None / missing = automatic; ValueError for an unknown key, a value outside its choices / range or min >= '
+        f"max). A mode_shapes page takes only {', '.join(MODE_FIGURE_KEYS)} (its colour values are normalised to the "
+        'largest of the mode, so color_min / color_max / contour_step are fractions of it). Settings: font_size (px, '
         f"{_figure_range('font_size')}, default 11), title_size (px, {_figure_range('title_size')}, default 26), "
         f"title {_figure_choices('title')}, color_min / "
         'color_max (field unit; a signed field with one of them stays symmetric about 0), x_min / x_max / y_min / '

@@ -1603,6 +1603,8 @@ RESULT_KIND_DOCS = {
         ('bloch_k', 'Bloch wavenumber per axis (x, y, z) of the solve, float64 (3,), rad/m; 0 off the periodic axes'),
         ('periodic', '1 per Bloch-periodic axis, else 0, int8 (3,)'),
         ('period', 'cell length L per axis (the mesh extent), float64 (3,), m'),
+        ('window', 'domain window (x0, y0, z0, x1, y1, z1) without any PML shell, float64 (6,), m: the mirror planes of '
+                   'a half / quarter model lie on its faces'),
         ('phase_convention', "Bloch phase and time convention of the displacement, str, e.g. 'u(x + L) = u(x) "
                              "exp(-j k L), time exp(+j omega t)'"),
         ('unit', "unit of nodes and the displacement, str ('m')"),

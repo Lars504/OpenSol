@@ -10,8 +10,8 @@ optional `ViewerGeometry` adds the model objects: their outlines on every layer 
 `ViewerMirror`s let the page draw the mirror images of a half / quarter model (a Mirror button); a `ViewerMotion`
 with per-layer displacements lets it draw the deformed shape (solids in plane, membranes out of plane) and animate it
 (modes oscillate); a `ViewerVolume` per frame puts the whole 3D field on the page (a float16 3D texture the page
-ray-marches: slices, isosurfaces, shells, a cloud). `figure_settings` checks the Plot settings a page opens with (font
-sizes, colour and axis limits, colour bar and label places). 2D maps whose layers carry `ViewerVectors` (with a
+ray-marches: slices, isosurfaces, shells, a cloud). `page_common.figure_settings` checks the Plot settings a page opens
+with (font sizes, colour and axis limits, colour bar and label places). 2D maps whose layers carry `ViewerVectors` (with a
 `ViewerFlow` naming them) get flow arrows or moving particles (a Flow button). A `ViewerRevolution` marks a 2D map as
 the meridional half plane of a body of revolution: the page can turn it about the rotation axis into a 3D view inside
 see-through surfaces of revolution (its 3D button; the far half is the map's mirror image across the axis, when
@@ -19,14 +19,13 @@ the caller passes that ViewerMirror).
 """
 
 import math
-import re
 from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from .common import time_unit
 from .mode_player import _b64, length_scale
-from .page_common import render_page, write_page
+from .page_common import FIGURE_MATERIALS, OUTER_FACES, figure_rules, figure_settings, render_page, write_page
 
 TEMPLATE_FILE = 'field_viewer.html'
 DATA_MARKER = '/*__FIELD_DATA__*/null'
@@ -63,31 +62,6 @@ MIN_VOLUME_SAMPLES = 24_000           # many frames: the lattice is never coarse
 MAX_VOLUME_FRAMES = 60                # frames a caller reads volumes for (each one a whole 3D field read)
 MAX_VOLUME_SIDE = 256                 # lattice samples along one axis (WebGL2's guaranteed 3D texture size)
 _UNIFORM_TOLERANCE = 1e-3             # relative spread of the centre steps below which a volume axis is uniform
-_OUTER_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi')
-# Plot settings of the page (its panel edits the same keys; the page reads these rules from DATA.figure_rules)
-FIGURE_CHOICES = {
-    'title': ('top_left', 'top_center', 'top_right', 'off'),                     # heading: frame label and field
-    'colorbar': ('bottom_right', 'bottom_left', 'top_right', 'top_left', 'right', 'left', 'top', 'bottom', 'off'),
-    'horizontal_axis': ('bottom', 'top'),                                        # axis labels of a face-on map
-    'vertical_axis': ('left', 'right'),
-    'scale_bar': ('off', 'on'),                                                  # on: in place of the axes
-    'scale_bar_color': ('auto', 'white', 'black'),
-    'legend_color': ('auto', 'white', 'black'),                                  # material legend text
-    'background': ('theme', 'white'),
-    'export_scale': (1, 2, 4),                                                   # PNG pixels per screen pixel
-    'contour_labels': ('on', 'off'),                                             # values written into labelled lines
-    'contour_label_every': ('auto', 1, 2, 3, 4, 5, 10),                          # contour lines per labelled one
-}
-FIGURE_RANGES = {'font_size': (6.0, 40.0), 'title_size': (8.0, 72.0),            # CSS px
-                 'colorbar_length': (0.1, 1.0),                                  # fraction of the view side
-                 'contour_width': (0.5, 8.0)}                                    # CSS px, the ordinary contour lines
-FIGURE_LIMITS = ('color', 'x', 'y', 'z')   # <name>_min / <name>_max: colour limits (field unit), axis limits (m)
-FIGURE_LENGTHS = ('scale_bar_length',)     # positive lengths (m)
-FIGURE_VALUES = ('contour_step',)          # positive values in the field unit (contour_step: the interval between
-#                                            contour lines on a linear colour scale; None = automatic)
-FIGURE_COLORS = {'contour_color': ('auto', 'black', 'white')}   # one of the words or '#rrggbb'
-FIGURE_MATERIALS = 'materials'             # {material name: {'color': '#rrggbb', 'alpha': 0 .. 1}} (each key optional)
-_HEX_COLOR = re.compile(r'#[0-9a-fA-F]{6}')
 MOTION_COMPONENTS = ('u', 'v', 'n')        # displacement along a layer's first / second axis and along its normal
 
 
@@ -729,8 +703,8 @@ def _geometry_data(geometry, layers, scale, mirrors=()):
 def mirror_plane(spans, face):
     """Position (m) of the outer face 'x_lo' ... on its axis: the extent edge of the spans [(axes, extent (u0, u1,
     v0, v1))] holding that axis (the window edges), None when none does; ValueError when they disagree."""
-    if face not in _OUTER_FACES:
-        raise ValueError(f'mirror face {face!r} is not one of {_OUTER_FACES}')
+    if face not in OUTER_FACES:
+        raise ValueError(f'mirror face {face!r} is not one of {OUTER_FACES}')
     axis, side = face.split('_')
     edges, reach = [], 0.0
     for axes, extent in spans:
@@ -835,8 +809,8 @@ def _mirror_data(mirrors, scale):
         raise ValueError(f'mirror faces repeat: {faces}')
     data = []
     for mirror in mirrors:
-        if mirror.face not in _OUTER_FACES or int(mirror.value_sign) not in (1, -1):
-            raise ValueError(f'mirror {mirror.face!r} sign {mirror.value_sign!r}: faces {_OUTER_FACES}, signs +1 / -1')
+        if mirror.face not in OUTER_FACES or int(mirror.value_sign) not in (1, -1):
+            raise ValueError(f'mirror {mirror.face!r} sign {mirror.value_sign!r}: faces {OUTER_FACES}, signs +1 / -1')
         if int(mirror.flow_sign) not in (1, -1):
             raise ValueError(f'mirror {mirror.face!r} flow_sign {mirror.flow_sign!r}: +1 / -1')
         data.append({'face': mirror.face, 'axis': mirror.face[0], 'position': float(mirror.position) / scale,
@@ -993,8 +967,8 @@ def _check_motion(frames, motion):
             components, key=MOTION_COMPONENTS.index):
         raise ValueError(f'motion components {components!r}: an ordered subset of {MOTION_COMPONENTS}')
     for face, sign in motion.mirror_signs.items():
-        if face not in _OUTER_FACES or int(sign) not in (1, -1):
-            raise ValueError(f'motion mirror sign {face!r}: {sign!r}: faces {_OUTER_FACES}, signs +1 / -1')
+        if face not in OUTER_FACES or int(sign) not in (1, -1):
+            raise ValueError(f'motion mirror sign {face!r}: {sign!r}: faces {OUTER_FACES}, signs +1 / -1')
     for index, frame in enumerate(frames):
         for layer in frame.layers:
             channels = layer.displacement
@@ -1120,89 +1094,6 @@ def _volume_bytes(values, offset, scale, masked):
     return _b64(codes.astype('<f2'))
 
 
-def figure_settings(figure) -> dict:
-    """The checked Plot settings {key: value} of a page (FIGURE_CHOICES / _RANGES / _LIMITS / _LENGTHS / _VALUES keys
-    and FIGURE_COLORS / FIGURE_MATERIALS; None values = automatic, dropped); ValueError for an unknown key, a value outside its choices /
-    range or min >= max, a material entry other than {'color': '#rrggbb', 'alpha': 0 .. 1} (viewer_data checks the
-    names against the page's materials)."""
-    figure = dict(figure or {})
-    limit_keys = tuple(f'{name}_{end}' for name in FIGURE_LIMITS for end in ('min', 'max'))
-    known = (*FIGURE_CHOICES, *FIGURE_RANGES, *limit_keys, *FIGURE_LENGTHS, *FIGURE_VALUES, *FIGURE_COLORS,
-             FIGURE_MATERIALS)
-    unknown = sorted(set(figure) - set(known))
-    if unknown:
-        raise ValueError(f"unknown figure setting(s) {', '.join(map(repr, unknown))}; known: {', '.join(known)}")
-    checked = {}
-    for key, value in figure.items():
-        if value is None:
-            continue
-        if key == FIGURE_MATERIALS:
-            materials = _material_settings(value)
-            if materials:
-                checked[key] = materials
-            continue
-        if key in FIGURE_COLORS:
-            if not isinstance(value, str) or (value not in FIGURE_COLORS[key] and not _HEX_COLOR.fullmatch(value)):
-                raise ValueError(f"figure setting {key} = {value!r} is not one of {FIGURE_COLORS[key]} or '#rrggbb'")
-            checked[key] = value.lower()
-            continue
-        if key in FIGURE_CHOICES:
-            if isinstance(value, bool) or value not in FIGURE_CHOICES[key]:
-                raise ValueError(f'figure setting {key} = {value!r} is not one of {FIGURE_CHOICES[key]}')
-            checked[key] = value if isinstance(value, str) else int(value)
-            continue
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            raise ValueError(f'figure setting {key} = {value!r} is not a number') from None
-        if not math.isfinite(number):
-            raise ValueError(f'figure setting {key} = {value!r} is not finite')
-        if key in FIGURE_RANGES and not FIGURE_RANGES[key][0] <= number <= FIGURE_RANGES[key][1]:
-            raise ValueError(f'figure setting {key} = {number:g} is outside {FIGURE_RANGES[key]}')
-        if key in FIGURE_LENGTHS and not number > 0.0:
-            raise ValueError(f'figure setting {key} = {number:g} is not a positive length')
-        if key in FIGURE_VALUES and not number > 0.0:
-            raise ValueError(f'figure setting {key} = {number:g} is not a positive value')
-        checked[key] = number
-    for name in FIGURE_LIMITS:
-        low, high = checked.get(f'{name}_min'), checked.get(f'{name}_max')
-        if low is not None and high is not None and not low < high:
-            raise ValueError(f'figure settings {name}_min = {low:g} is not below {name}_max = {high:g}')
-    return checked
-
-
-def _material_settings(value) -> dict:
-    """Checked FIGURE_MATERIALS {name: {'color': '#rrggbb', 'alpha': float}} (None entries and values dropped)."""
-    if not isinstance(value, dict):
-        raise ValueError(f"figure setting {FIGURE_MATERIALS} must be {{material name: {{'color': '#rrggbb', "
-                         f"'alpha': 0 .. 1}}}}, got {type(value).__name__}")
-    checked = {}
-    for name, entry in value.items():
-        if entry is None:
-            continue
-        if not isinstance(name, str) or not isinstance(entry, dict):
-            raise ValueError(f"figure setting {FIGURE_MATERIALS}[{name!r}] must be a dict {{'color': '#rrggbb', "
-                             "'alpha': 0 .. 1}")
-        unknown = sorted(set(entry) - {'color', 'alpha'})
-        if unknown:
-            raise ValueError(f"figure setting {FIGURE_MATERIALS}[{name!r}]: unknown key(s) {unknown}; known: "
-                             "'color', 'alpha'")
-        style = {}
-        if entry.get('color') is not None:
-            if not isinstance(entry['color'], str) or not _HEX_COLOR.fullmatch(entry['color']):
-                raise ValueError(f"figure setting {FIGURE_MATERIALS}[{name!r}] color {entry['color']!r} is not "
-                                 "'#rrggbb'")
-            style['color'] = entry['color'].lower()
-        if entry.get('alpha') is not None:
-            alpha = entry['alpha']
-            if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not 0.0 <= float(alpha) <= 1.0:
-                raise ValueError(f"figure setting {FIGURE_MATERIALS}[{name!r}] alpha {alpha!r} is not in [0, 1]")
-            style['alpha'] = float(alpha)
-        if style:
-            checked[name] = style
-    return checked
-
-
 def viewer_data(frames, quantity, title='', subtitle='', frame_kind='labelled', view=None, plan=None,
                 max_bytes=MAX_BYTES, max_frames=MAX_FRAMES, geometry=None, mirrors=None, figure=None, flow=None,
                 motion=None, revolution=None):
@@ -1314,9 +1205,7 @@ def viewer_data(frames, quantity, title='', subtitle='', frame_kind='labelled', 
         'dimensions': 3 if any(layer.plane is not None for layer in first) else 2,
         'length_unit': unit, 'length_scale': float(scale),   # m per length unit of the page
         'figure': figure or None,
-        'figure_rules': {'choices': FIGURE_CHOICES, 'ranges': FIGURE_RANGES, 'limits': FIGURE_LIMITS,
-                         'lengths': FIGURE_LENGTHS, 'values': FIGURE_VALUES,
-                         'colors': FIGURE_COLORS},
+        'figure_rules': figure_rules(),
         'quantity': {'label': quantity.label, 'unit': quantity.unit, 'signed': bool(quantity.signed),
                      'phase': bool(quantity.phase)},
         'layers': [_layer_geometry(layer, scale) for layer in first],
