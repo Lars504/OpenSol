@@ -14,7 +14,7 @@ from ..model.expressions import error_message
 from ..model.meshing import built_mesh_estimates, line_block_hint, mesh_transfers, mesh_values, physics_settings
 from ..model.schema import (FREQUENCY_DOMAIN_STUDY, ISSUE_LEVELS, Issue, get_registry, resolve_values,
                             resolved_solvers, solver_backend)
-from ..model.validate import refused_on_estimated_counts, validate
+from ..model.validate import over_on_estimated_counts, validate
 from ..solvers.roles import resolved_precision
 from .common import _apply_backend, _as_spec, _issue_record, _model_file, apply_parameters
 
@@ -36,10 +36,10 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
     """CPU-only report of a spec (issues, mesh, memory and run-time estimates, time step and step count); out_dir ->
     <out_dir>/check.json. parameters {name: expression} overrides parameter expressions (an unknown name is an issue
     at ('parameters',)); memory_budget [bytes] (e.g. a run's summary gpu_budget) adds the GPU memory check,
-    host_budget [bytes] (e.g. core.host_memory.available_bytes(); the CLI passes it) the host RAM check (an estimate
-    over a budget on size-based element counts: the triangle / tetrahedron meshes are built first and the report is
-    on their counts, as a build judges); backend ('auto' | 'gpu' | 'cpu') overrides solver_defaults.backend;
-    max_wall_time [s]: a warning when even the shortest estimated run time exceeds it."""
+    host_budget [bytes] (e.g. core.host_memory.available_bytes(); the CLI passes it) the host RAM check (a budget or
+    direct-solver size limit exceeded on estimated element counts: the triangle / tetrahedron meshes are built first
+    and the report is on their counts, as a build judges); backend ('auto' | 'gpu' | 'cpu') overrides
+    solver_defaults.backend; max_wall_time [s]: a warning when even the shortest estimated run time exceeds it."""
     registry = get_registry()
     meshes, mesh_errors, study, memory, solvers, transfers = {}, {}, None, None, None, []
     time_record = None
@@ -61,11 +61,21 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
         estimates = estimate_model(model_spec, registry, memory_budget, host_budget)
         if estimates.meshes_ok:
             transfers = mesh_transfers(model_spec, registry, estimates.meshes)
-        if refused_on_estimated_counts(model_spec, estimates.meshes, estimates.study_memory, memory_budget,
-                                       host_budget):
-            estimates, override_issues = _judged_estimates(model_spec, registry, estimates, override_issues)
-        issues = override_issues + validate(model_spec, registry, memory_budget=memory_budget, host_budget=host_budget,
-                                            estimates=estimates)
+
+        def validated():
+            return override_issues + validate(model_spec, registry, memory_budget=memory_budget,
+                                              host_budget=host_budget, estimates=estimates)
+
+        issues = validated()
+        over = over_on_estimated_counts(model_spec, estimates.meshes, estimates.study_memory, memory_budget,
+                                        host_budget)   # study_memory: the fit may have left a factor out on them
+        if (over or any(issue.awaits_mesh for issue in issues)) and not any(issue.level == 'error' for issue in issues):
+            built, mesher_issue = _built_mesh_estimates(model_spec, registry, estimates)
+            if mesher_issue is None:
+                estimates = built
+                issues = validated()
+            else:
+                issues.append(mesher_issue)
         if solver_backend(model_spec) == 'gpu' and not gpu_available():   # a valid model, but not on this machine
             issues.append(Issue('warning', ('solvers',), "backend 'gpu' but this machine has no usable GPU (cupy and "
                                                          "a CUDA device): a run here fails at its start; use backend "
@@ -104,18 +114,15 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
     return report
 
 
-def _judged_estimates(spec, registry, estimates, issues):
-    """(estimates, issues) for the final memory judgement of check: the element meshes built and counted
-    (meshing.built_mesh_estimates, then ModelEstimates.with_meshes) unless the model has another error; a mesher
-    failure keeps the estimates and adds its error Issue."""
-    if any(issue.level == 'error' for issue in validate(spec, registry, estimates=estimates)):
-        return estimates, issues   # no mesher run for a model that fails anyway
+def _built_mesh_estimates(spec, registry, estimates):
+    """(estimates on the built element meshes, None) for the final memory / size judgement of check
+    (meshing.built_mesh_estimates, then ModelEstimates.with_meshes), or (None, the error Issue of a mesher failure)."""
     try:
         built = built_mesh_estimates(spec, estimates.parameters, registry, estimates.meshes, estimates.shapes)
     except Exception as exc:   # a mesher failure (gmsh, a refused geometry) is reported, never raised
-        return estimates, issues + [Issue('error', ('meshes',), 'the element meshes could not be built for the memory '
-                                                                f'check: {error_message(exc)}')]
-    return estimates.with_meshes(built), issues
+        return None, Issue('error', ('meshes',), 'the element meshes could not be built for the size and memory '
+                                                 f'checks: {error_message(exc)}')
+    return estimates.with_meshes(built), None
 
 
 def _time_report(estimates, max_wall_time=None):

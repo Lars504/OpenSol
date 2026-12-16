@@ -588,11 +588,12 @@ def _build(spec, registry, log, live_parameters):
     # build estimates; a failed stage is validate's to report.
     estimates = estimate_model(spec, registry, budget, host_budget)
     meshing_seconds = 0.0
-    if estimates.study_memory is not None and estimates.awaits_built_meshes():
+    if estimates.awaits_built_meshes():
         # element meshes not yet built: size-based counts (a size-field integral: too high or too low, e.g. 0.36x on a
         # graded 5 mm mesh) and factor fills without a mesh to count on (MeshEstimate.dissection): every other error
-        # first (no budgets: no mesher run for a model that fails anyway), then the meshes are built (kept for the
-        # domain stage, so no second mesher run) and the memory judgement and ledger check are on their counts
+        # first (no budgets, size limits only warn (Issue.awaits_mesh): no mesher run for a model that fails anyway),
+        # then the meshes are built (kept for the domain stage, so no second mesher run; one that cannot fit in the RAM
+        # is refused before its mesher runs) and the memory and size judgements and the ledger check are on their counts
         _raise_errors(validate(spec, registry, estimates=estimates))
         meshing_start = time.perf_counter()
         estimates = _built_estimates(spec, registry, estimates, log)

@@ -65,7 +65,9 @@ Root rules: structure_conventions.md "Solver roles".
   type in `opt_in_types`), so neither reaches other physics by default.
 - Size rules: `direct_estimates.diffusion_size_issue` / `vector_3d_size_issue` at validation (the diffusion and 2D solid
   linear roles through `definition_helpers.cg_solver_issues`, counting `SolverRole.direct_components` per cell / node);
-  DiffusionDirectSolver refuses above the limit and the fit guard then resolves a study default without the study.
+  DiffusionDirectSolver refuses above the limit and the fit guard then resolves a study default without the study. On
+  an element mesh not built yet validate turns the error into a warning (model sub file "No refusal on estimated
+  element counts").
 - Estimators and physics validate callbacks read the resolution through the definition_helpers readers
   (`linear_solver_precision`, `resolved_back_end`, `resolved_stepper_precision`, ...; `vctx.solvers` is None when it
   does not resolve), a create reads its runtimes (`explicit_kernels.stepper_precision(ctx.solvers(name))`).

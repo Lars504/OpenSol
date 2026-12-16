@@ -17,6 +17,7 @@ from ..core import host_memory
 from ..core.constants import C0, FACES, FACES_3D, FREE_MESH_KINDS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH, Z_FACES
 from ..core.domain import Domain, containing_cell
 from ..core.domain3d import Domain3D
+from ..core.gpu_memory import format_bytes
 from ..core.grid import DEFAULT_COURANT_FACTOR, courant_time_step, edges_from_widths, uniform_cell_count
 from ..core.grid3d import courant_time_step_3d
 from ..core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine, grid_transfer_estimate,
@@ -32,7 +33,8 @@ from .geometry import (GEOMETRY_KINDS, SHEET_KIND, SPLINE_KIND, axis_parallel_fa
                        material_selections, paint_material_index, point_z, rasterize_window, resolve_geometry,
                        sheet_plane, z_extent)
 from .schema import (MESH_KIND_DEFAULTS, MESH_PARAMS, DomainRequirements, array_owner, get_registry,
-                     permittivity_arrays, resolve_values, resolved_solvers, solver_backend, study_default_roles)
+                     memory_check_level, permittivity_arrays, resolve_values, resolved_solvers, solver_backend,
+                     study_default_roles)
 from .spec import REFINEMENT_PLACES
 from .boundary_locator import conformal_memory_estimate
 from .definition_helpers import dynamic_material_values
@@ -654,10 +656,11 @@ def element_window_size(spec, parameters, kind) -> tuple:
     return size + (domain_size_z(spec, parameters),) if kind == TETRAHEDRON_MESH else size
 
 
-def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log=None):
+def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log=None, estimate=None):
     """(fem TriangleMesh | TetrahedronMesh, reused) of a 'triangles' / 'tetrahedra' mesh (its name; None =
     default_mesh_name); reused True = the kept mesh of the same element_mesh_key (remember_element_meshes); log(level,
-    text) gets the mesher stage times."""
+    text) gets the mesher stage times; estimate (its mesh estimate): ValueError before meshing when the mesh cannot
+    fit in the available RAM (mesh_memory_problem; a warning to log with memory_check 'warning')."""
     registry = registry if registry is not None else get_registry()
     mesh_spec = spec.mesh_by_name(default_mesh_name(spec) if mesh is None else mesh)
     shapes = resolve_geometry(spec, parameters) if shapes is None else shapes
@@ -671,15 +674,30 @@ def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log
         mesher = partial(triangulate, log=log)   # logs its stage times (time_estimate mesh items)
         sizing = triangle_sizing(spec, mesh_spec, parameters, registry, shapes)
     if _kept_element_meshes is None:
+        _refuse_unbuildable_mesh(spec, mesh_spec.name, estimate, log)
         return mesher(spec, parameters, registry, mesh_spec.name, shapes=shapes, sizing=sizing), False
     key = element_mesh_key(sizing, element_window_size(spec, parameters, kind), shapes)
     kept = _kept_element_meshes.pop(mesh_spec.name, None)   # a stale mesh is dropped before meshing (host memory)
     if kept is not None and kept[0] == key:
         _kept_element_meshes[mesh_spec.name] = kept
         return kept[1], True
+    kept = None
+    _refuse_unbuildable_mesh(spec, mesh_spec.name, estimate, log)
     built = mesher(spec, parameters, registry, mesh_spec.name, shapes=shapes, sizing=sizing)
     _kept_element_meshes[mesh_spec.name] = (key, built)
     return built, False
+
+
+def _refuse_unbuildable_mesh(spec, name, estimate, log):
+    """ValueError (memory_check 'warning': a warning to log) when mesh_memory_problem names one for the RAM available
+    now; estimate None: not judged."""
+    problem = '' if estimate is None else mesh_memory_problem(estimate, host_memory.available_bytes())
+    if not problem:
+        return
+    if memory_check_level(spec) == 'error':
+        raise ValueError(f"mesh '{name}': {problem}")
+    if log is not None:
+        log('warning', f"mesh '{name}': {problem} (Solvers memory_check 'warning': meshing anyway)")
 
 
 def built_mesh_counts(mesh) -> dict:
@@ -723,14 +741,55 @@ def awaits_built_mesh(estimate) -> bool:
     return getattr(estimate, 'kind', TENSOR_MESH) in FREE_MESH_KINDS and not estimate.counts_built
 
 
+def with_smallest_counts(estimate):
+    """The element mesh estimate with the counts of the smallest mesh (one quad / one brick): a refusal that stays on
+    these counts does not come from the estimated element count (validate)."""
+    counts = (dict(n_elements=6, n_nodes=8, n_edges=19, n_faces=18) if estimate.kind == TETRAHEDRON_MESH
+              else dict(n_elements=2, n_nodes=4, n_edges=5))
+    element_ratio = counts['n_elements'] / max(estimate.n_elements, 1)
+    return replace(estimate, **counts, material_elements={name: count * element_ratio for name, count
+                                                          in estimate.material_elements.items()})
+
+
+# host bytes of the fem.mesh.TriangleMesh / fem.mesh3d.TetrahedronMesh arrays per entity (connectivity, tags; the
+# tetrahedra's + 8: their radius ratios)
+_TRIANGLE_ARRAY_BYTES = dict(n_elements=32, n_nodes=16, n_edges=36)
+_TETRAHEDRON_ARRAY_BYTES = dict(n_elements=60 + 8, n_nodes=24, n_edges=8, n_faces=20)
+_EDGE_MIDPOINT_BYTES = 24   # TetrahedronMesh.edge_midpoints (geometry_order 2) per edge
+
+
+def element_mesh_bytes(estimate) -> int:
+    """Host bytes of an element mesh's own arrays from its counts: a lower bound of what meshing needs (the mesher's
+    work arrays and the gmsh program come on top)."""
+    tetrahedra = estimate.kind == TETRAHEDRON_MESH
+    entity_bytes = _TETRAHEDRON_ARRAY_BYTES if tetrahedra else _TRIANGLE_ARRAY_BYTES
+    total = sum(count_bytes * int(getattr(estimate, name)) for name, count_bytes in entity_bytes.items())
+    if tetrahedra and estimate.sizing.geometry_order == 2:
+        total += _EDGE_MIDPOINT_BYTES * int(estimate.n_edges)
+    return total
+
+
+def mesh_memory_problem(estimate, host_budget) -> str:
+    """Why an element mesh not built yet cannot be built: its arrays alone exceed host_budget [bytes] (None: not
+    judged); '' when they fit."""
+    if host_budget is None or not awaits_built_mesh(estimate):
+        return ''
+    mesh_bytes = element_mesh_bytes(estimate)
+    if mesh_bytes <= host_budget:
+        return ''
+    return (f'the mesh itself does not fit in memory: ~{estimate.n_elements:,} {estimate.kind} (estimated) need at '
+            f'least {format_bytes(mesh_bytes)} of host memory, {format_bytes(host_budget)} is available; use larger '
+            'elements (dx, refinement sizes) or a smaller domain')
+
+
 def built_mesh_estimates(spec, parameters, registry, mesh_estimates, shapes=None, log=None) -> dict:
-    """mesh_estimates {mesh name: estimate} with every element mesh built (element_mesh: a kept one is reused) and
-    its counts in place (with_built_counts: its MeshDissection attached): the numbers a memory judgement is final
-    on."""
+    """mesh_estimates {mesh name: estimate} with every element mesh built (element_mesh: a kept one is reused, one
+    that cannot fit in memory raises ValueError) and its counts in place (with_built_counts: its MeshDissection
+    attached): the numbers a memory or size judgement is final on."""
     built = {}
     for name, estimate in mesh_estimates.items():
         if awaits_built_mesh(estimate):
-            mesh, _reused = element_mesh(spec, parameters, registry, name, shapes=shapes, log=log)
+            mesh, _reused = element_mesh(spec, parameters, registry, name, shapes=shapes, log=log, estimate=estimate)
             estimate = with_built_counts(estimate, built_mesh_counts(mesh))
         built[name] = estimate
     return built

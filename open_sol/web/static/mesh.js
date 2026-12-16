@@ -132,7 +132,9 @@
       const which = [verdict.gpu_over ? 'graphics card' : '', verdict.host_over ? 'processor' : ''].filter(Boolean).join(' and ');
       parts.push(h('div', { class: 'mesh-bad', text:
         `Over the ${which} memory budget (largest part: mesh '${verdict.mesh}').` +
-        (est.override.on ? ' Overridden: the model is built and run anyway.' : ' Compute is refused until it fits or the warning is overridden.') }));
+        (est.override.on ? ' Overridden: the model is built and run anyway.'
+          : verdict.pending.length ? ' This is an estimate: Compute makes the mesh first and then decides on its real size.'
+            : ' Compute is refused until it fits or the warning is overridden.') }));
     }
     if (verdict && verdict.pending.length) {
       parts.push(h('div', { class: 'mesh-warn', text:

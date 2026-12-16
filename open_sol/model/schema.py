@@ -819,8 +819,13 @@ class Issue:
     # optional package / program ('gmsh', 'nvmath-python', ...) whose absence on this machine alone raises the issue:
     # selftest examples_validate counts such an error as skipped (the model file is fine), check and the GUI as an error
     missing_package: str = ''
+    # a size or memory refusal on element counts estimated without the built mesh, reported as a warning: the build
+    # meshes first and refuses on the real counts (an error then)
+    awaits_mesh: bool = False
 
     def __post_init__(self):
+        if self.awaits_mesh and self.level != 'warning':
+            raise ValueError(f"Issue awaits_mesh needs level 'warning', got {self.level!r}")
         if self.level not in ISSUE_LEVELS:
             raise ValueError(f"Issue level must be one of {', '.join(ISSUE_LEVELS)}, got {self.level!r}")
         if not isinstance(self.path, tuple):
@@ -859,6 +864,17 @@ class ValidationContext:
             yield self
         finally:
             self.mesh, self.mesh_error, self.mesh_name = previous
+
+    @contextmanager
+    def on_estimates(self, meshes):
+        """Within the block meshes / mesh are the estimates {used mesh name: estimate}; the previous ones return
+        afterwards."""
+        previous = (self.meshes, self.mesh)
+        self.meshes, self.mesh = meshes, meshes.get(self.mesh_name)
+        try:
+            yield self
+        finally:
+            self.meshes, self.mesh = previous
 
     @cached_property
     def domain_size(self):

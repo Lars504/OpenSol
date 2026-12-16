@@ -16,7 +16,7 @@ from .expressions import evaluate_parameters
 from .geometry import resolve_geometry
 from .mesh_refinement import (adaptive_mesh_problem, adaptive_mesh_spec, frozen_mesh_spec, refined_axes,
                               uniform_mesh_spec, window_cells, window_widths)
-from .meshing import backend_memory, estimate_mesh, fitted_memory_estimate
+from .meshing import awaits_built_mesh, backend_memory, built_mesh_estimates, estimate_mesh, fitted_memory_estimate
 from .schema import memory_check_level, solver_backend
 from .session import live_snapshot_index, snapshot_solution_names
 from .solver_hooks import ErrorIndicatorSolver, ScatteringSolver
@@ -204,7 +204,8 @@ def _level_record(level, estimates, meshes, summary, target, previous_levels, se
 
 def _next_level(session, level_spec, setup, estimates, registry, emit, indicator_totals=None):
     """(next level's spec, its {mesh: estimate}, None, '') or (None, None, stop reason, message): refined meshes, then
-    the growth, max_cells and memory-budget checks of that spec (CPU estimates); indicator_totals (a dict) gets the
+    the growth, max_cells and memory-budget checks of that spec (CPU estimates; element meshes over the budget are
+    built first and judged on their counts); indicator_totals (a dict) gets the
     raw eta^2 sum per (mesh, physics) of the 'adaptive' indicators."""
     adaptation = setup.adaptation
     try:
@@ -229,17 +230,24 @@ def _next_level(session, level_spec, setup, estimates, registry, emit, indicator
             next_spec.meshes = [refined if mesh_spec.name == name else mesh_spec for mesh_spec in next_spec.meshes]
         next_estimates = {mesh_spec.name: estimate_mesh(next_spec, setup.parameters, registry, mesh_spec.name)
                           for mesh_spec in next_spec.used_meshes()}
-        # as the level's build judges it: an over-budget study default resolves without its study (D1 4b)
-        memory = fitted_memory_estimate(next_spec, setup.parameters, registry, next_estimates,
-                                        gpu_memory.budget_bytes())[0]
+        current = sum(estimate.n_cells for estimate in estimates.values())
+        planned = sum(estimate.n_cells for estimate in next_estimates.values())
+
+        def memory_problem(level_estimates):   # as the level's build judges it: an over-budget study default resolves
+            return _memory_problem(level_spec, fitted_memory_estimate(   # without its study (D1 4b)
+                next_spec, setup.parameters, registry, level_estimates, gpu_memory.budget_bytes())[0])
+
+        problem = memory_problem(next_estimates)
+        if (problem and any(awaits_built_mesh(estimate) for estimate in next_estimates.values())
+                and next_level_stop(current, planned, adaptation.max_cells)[0] is None):
+            # over the budget on estimated counts only: mesh the level (kept for its build), judge the real counts
+            problem = memory_problem(built_mesh_estimates(next_spec, setup.parameters, registry, next_estimates,
+                                                          log=lambda level, text: emit(LogEvent(level, text))))
     except Exception as exc:
         if gpu_memory.is_out_of_memory(exc):
             raise
         return None, None, 'failed', f'the next level could not be planned: {_failure_message(exc)}'
-    current = sum(estimate.n_cells for estimate in estimates.values())
-    planned = sum(estimate.n_cells for estimate in next_estimates.values())
-    stop_reason, message = next_level_stop(current, planned, adaptation.max_cells,
-                                           _memory_problem(level_spec, memory))
+    stop_reason, message = next_level_stop(current, planned, adaptation.max_cells, problem)
     return (next_spec, next_estimates, None, '') if stop_reason is None else (None, None, stop_reason, message)
 
 

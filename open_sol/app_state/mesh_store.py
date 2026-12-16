@@ -171,13 +171,14 @@ class ElementMeshStore:
             return ''
         spec, parameters = source.spec.copy(), dict(source.parameters())
         kind = spec.mesh_by_name(mesh_name).kind
+        estimate = source.mesh_estimate(mesh_name)[0]   # a mesh that cannot fit in the RAM is refused, not started
 
         def run():
             from ..model.meshing import element_mesh
             start = time.perf_counter()
             shapes = resolve_geometry(spec, parameters)
             resolved = time.perf_counter()
-            mesh, reused = element_mesh(spec, parameters, None, mesh_name, shapes=shapes)
+            mesh, reused = element_mesh(spec, parameters, None, mesh_name, shapes=shapes, estimate=estimate)
             meshed = time.perf_counter()
             data = mesh_data(mesh, kind)
             seconds = [['geometry', resolved - start], ['mesh', meshed - resolved],

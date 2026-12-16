@@ -133,5 +133,6 @@ def sweep_status(document, estimates, mesh_name, store=None, running=None):
         size = f'{int(mesh.n_cells):,} cells'
     over = verdict is not None and verdict.over
     memory_text = memory_estimate_text(memory, source.memory_budget, source.host_memory_budget, backend)
-    return SweepStatus(f'{where}: {size}. {memory_text}' + (': over the limit.' if over else '.'), over, element,
-                       enabled)
+    over_text = ': over the limit (estimated; the built mesh decides).' if over and verdict.pending else (
+        ': over the limit.' if over else '.')
+    return SweepStatus(f'{where}: {size}. {memory_text}{over_text}', over, element, enabled)

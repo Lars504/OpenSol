@@ -1,16 +1,18 @@
 """CPU self-tests of the mesh spec: the S7.1 tensor-grid options (anisotropic refinements, coordinate bands, per-axis
 max_ratio, custom edges / segment profiles (2D and z), outer grading) and the S7.2 / S7.5 / S7.7 spec (named meshes per
 physics, their validation, the triangle size estimate, adaptation); mesh estimates and validation, plus builtin-mesher
-triangle meshes for the element-count estimate."""
+triangle meshes for the element-count estimate and the refusals judged on the built mesh."""
 import math
+from dataclasses import replace
 
 import numpy as np
 
-from ..core.constants import TRIANGLE_MESH
+from ..core.constants import TENSOR_MESH, TRIANGLE_MESH
 from .schema import STATIONARY_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks
-from .spec import (AdaptationSpec, AnalyticCurveSpec, CouplingSpec, DerivedValueSpec, DomainSpec, GeometrySpec, MeshAxisSpec,
-                   MeshBandSpec, MeshSegmentSpec, MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec, StudySpec)
+from .spec import (AdaptationSpec, AnalyticCurveSpec, CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec,
+                   GeometrySpec, MaterialSpec, MeshAxisSpec, MeshBandSpec, MeshSegmentSpec, MeshSpec, ModelSpec,
+                   ParameterSpec, PhysicsSpec, RefinementSpec, SolverDefaultsSpec, SolverSpec, StudySpec, SweepSpec)
 
 _SIZE = (10e-6, 4e-6)                # m
 _BASE, _FINE, _BAND = 100e-9, 20e-9, 25e-9   # m
@@ -287,6 +289,122 @@ def _check_triangle_estimate(results_by_name):
             'details': {'ratios': ratios, 'counts': counts}}
 
 
+def _direct_heat_spec(mesh_kind, element_size=_TRIANGLE_H):
+    """Steady heat conduction on one mesh of parameter size h, cpu backend, on a sparse_direct node (never swapped by
+    the fit guard: the factor stays in the memory estimate)."""
+    spec = _meshes_spec([PhysicsSpec('heat', 'heat', solvers={'linear': 'direct'}, features=[
+        FeatureSpec('cold', 'temperature', ['x_lo'], {'temperature': 293.15})])],
+                        [MeshSpec(kind=mesh_kind, mode='uniform', dx='h')])
+    spec.parameters = [ParameterSpec('h', element_size)]
+    spec.materials = [MaterialSpec('solid', properties={'k': 1.0, 'rho': 1000.0, 'cp': 1000.0}, selection=['all'])]
+    spec.solvers = [SolverSpec('direct', 'sparse_direct', {})]
+    spec.solver_defaults = SolverDefaultsSpec(backend='cpu')
+    spec.study = StudySpec(type=STATIONARY_STUDY)
+    return spec
+
+
+def _check_mesh_before_refusal(results_by_name):
+    """Every sub-check pass / fail; error = number of failed sub-checks, tolerance 0."""
+    from unittest import mock
+
+    from .. import api
+    from ..core import host_memory
+    from ..solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS
+    from .builder import ModelError, build
+    from .meshing import backend_memory, built_mesh_estimates, element_mesh_bytes, estimate_memory, estimate_meshes
+    from .schema import get_registry
+    from .validate import validate
+
+    registry = get_registry()
+    checks = SubChecks()
+    add = checks.add
+    mesh_path, physics_path = ('mesh', 'mesh'), ('physics', 'heat')
+
+    def findings(issues, path, text):   # [[level, awaits_mesh], ...] of the issues at path containing text
+        return [[issue.level, issue.awaits_mesh] for issue in issues if issue.path == path and text in issue.message]
+
+    def n_errors(issues):
+        return sum(1 for issue in issues if issue.level == 'error')
+
+    def host_bytes(spec, size):
+        return backend_memory(spec, estimate_memory(spec, {'h': size}, registry)).host
+
+    warned, refused = [['warning', True]], [['error', False]]
+    spec = _direct_heat_spec(TRIANGLE_MESH)
+    sized = estimate_meshes(spec, {'h': _TRIANGLE_H}, registry)
+    built = built_mesh_estimates(spec, {'h': _TRIANGLE_H}, registry, sized)
+    mesh_bytes = element_mesh_bytes(sized['mesh'])
+    budget = 2 * mesh_bytes   # room for the mesh, none for the solve
+    solve_bytes = host_bytes(spec, _TRIANGLE_H)
+    add('model_is_valid', n_errors(validate(spec, registry)) == 0,
+        [issue.message for issue in validate(spec, registry) if issue.level == 'error'])
+    add('budget_between_mesh_and_solve', budget < solve_bytes, {'budget': budget, 'solve': solve_bytes})
+
+    # memory: a warning on the size-based counts, an error on the built ones
+    issues = validate(spec, registry, mesh_estimate=sized, host_budget=budget)
+    add('memory_waits_for_the_mesh', findings(issues, mesh_path, 'estimated host memory') == warned
+        and n_errors(issues) == 0, findings(issues, mesh_path, 'estimated host memory'))
+    issues = validate(spec, registry, mesh_estimate=built, host_budget=budget)
+    add('memory_refused_on_built_counts', findings(issues, mesh_path, 'estimated host memory') == refused,
+        findings(issues, mesh_path, 'estimated host memory'))
+    tensor = _direct_heat_spec(TENSOR_MESH)
+    issues = validate(tensor, registry, host_budget=host_bytes(tensor, _TRIANGLE_H) // 2)
+    add('memory_refused_on_tensor_mesh', findings(issues, mesh_path, 'estimated host memory') == refused,
+        findings(issues, mesh_path, 'estimated host memory'))
+
+    # direct-solver size limit of a definition: the same on counts above it
+    large = {'mesh': replace(sized['mesh'], n_nodes=SPLU_LIMIT_UNKNOWNS, n_edges=SPLU_LIMIT_UNKNOWNS)}
+    issues = validate(spec, registry, mesh_estimate=large)
+    add('size_limit_waits_for_the_mesh', findings(issues, physics_path, 'exceed the') == warned
+        and n_errors(issues) == 0, findings(issues, physics_path, 'exceed the'))
+    issues = validate(spec, registry, mesh_estimate={'mesh': replace(large['mesh'], counts_built=True)})
+    add('size_limit_refused_on_built_counts', findings(issues, physics_path, 'exceed the') == refused,
+        findings(issues, physics_path, 'exceed the'))
+    # another error of the same callback stays one on estimated counts
+    unanchored = _direct_heat_spec(TRIANGLE_MESH)
+    unanchored.physics[0].features = []
+    issues = validate(unanchored, registry, mesh_estimate=large)
+    add('other_errors_stay', findings(issues, physics_path, 'temperature anchor') == refused
+        and findings(issues, physics_path, 'exceed the') == warned, findings(issues, physics_path, ''))
+
+    # a mesh that does not fit by itself is refused before meshing
+    issues = validate(spec, registry, mesh_estimate=sized, host_budget=mesh_bytes // 2)
+    add('unbuildable_mesh_refused', findings(issues, mesh_path, 'the mesh itself does not fit') == refused,
+        findings(issues, mesh_path, 'the mesh itself does not fit'))
+
+    # sweep value h / 2 over a budget the base model meets
+    for name, model, expected in (('triangles', spec, 'warning'), ('tensor', tensor, 'error')):
+        swept = model.copy()
+        swept.study.sweep = SweepSpec('h', [_TRIANGLE_H, 0.5 * _TRIANGLE_H])
+        levels = [issue.level for issue in validate(swept, registry, host_budget=host_bytes(model, _TRIANGLE_H) + 1)
+                  if issue.path == ('study',) and 'sweep value 2' in issue.message]
+        add(f'sweep_value_{name}', levels == [expected], levels)
+
+    # check and build: the mesh is made, then the model refused on its counts
+    report = api.check(spec, host_budget=budget)
+    add('check_judges_built_counts', report['n_errors'] == 1
+        and report['mesh']['n_elements'] == built['mesh'].n_elements,
+        [report['n_errors'], report['mesh']['n_elements'], built['mesh'].n_elements])
+
+    def refused_build(available):   # (texts of the refusal, log lines) of a build with that much RAM available
+        lines = []
+        with mock.patch.object(host_memory, 'available_bytes', return_value=available):
+            try:
+                build(spec, registry, log=lambda level, text: lines.append(text)).close()
+            except ModelError as exc:
+                return [issue.message for issue in exc.issues], lines
+        return [], lines
+
+    for name, available, text, meshed in (('build_meshes_then_refuses', budget, 'estimated host memory', True),
+                                          ('build_refuses_unbuildable_mesh', mesh_bytes // 2,
+                                           'the mesh itself does not fit', False)):
+        messages, lines = refused_build(available)
+        add(name, len(messages) == 1 and text in messages[0]
+            and any('built before the memory check' in line for line in lines) == meshed, messages)
+
+    return checks.result()
+
+
 MESH_SELFTEST_CASES = (
     SelfTestCase(
         name='mesh_tensor_options',
@@ -338,5 +456,21 @@ MESH_SELFTEST_CASES = (
                     'passes at <= 0.15.',
         specs=lambda: {},
         check=_check_triangle_estimate,
+        max_wall_time=60.0),
+    SelfTestCase(
+        name='mesh_before_refusal',
+        label='A model is refused on its built mesh, not on an estimated element count',
+        description='CPU (no run, no GPU): steady heat conduction on a 10 x 4 um window, triangles of 250 nm, on a '
+                    'sparse_direct node. With a RAM budget of twice the mesh arrays (below what the solve needs) '
+                    'validation gives a warning that awaits the mesh (Issue.awaits_mesh) and no error on the '
+                    'estimated counts, an error on the counts of the built mesh; the same for node and edge counts '
+                    'above the host SuperLU limit (a missing temperature anchor stays an error beside it). A tensor '
+                    'mesh over its budget is an error at once, and so is a mesh whose arrays alone exceed the budget. '
+                    'A sweep value of half the element size over the budget warns on triangles and is an error on a '
+                    'tensor mesh. api.check reports one error on the built element count; builder.build with the '
+                    'available RAM patched to the budget meshes first and then refuses, and refuses without meshing '
+                    'when the mesh cannot fit. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_mesh_before_refusal,
         max_wall_time=60.0),
 )

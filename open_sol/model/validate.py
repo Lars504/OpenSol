@@ -2,8 +2,9 @@
 validate() never raises for model errors; physics / feature / coupling rules come from the types' validate callbacks."""
 import math
 import os
+import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -33,7 +34,8 @@ from .app import app_issues
 from .meshing import (MESH_ESTIMATE_ERRORS, PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT_DIVISOR,
                       backend_memory, boundary_config_difference_text, estimate_meshes,
                       awaits_built_mesh, fitted_memory_estimate, has_estimated_counts, largest_adjacent_ratio,
-                      memory_by_owner, memory_owner_text, plain_roles_text, size_points_problem)
+                      memory_by_owner, memory_owner_text, mesh_memory_problem, plain_roles_text, size_points_problem,
+                      with_smallest_counts)
 from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS,
                      GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, NONLINEAR_STUDY, OPTOMECHANICAL_STUDIES,
                      SOURCE_FREE_DERIVED_OPERATIONS, INTERFACE_PROJECTIONS, INTERFACE_SIDES, INTERFACE_VARIABLES,
@@ -119,14 +121,19 @@ def memory_verdict(spec, mesh_estimates, estimate, memory_budget=None, host_budg
     return MemoryVerdict(mesh, gpu_over, host_over, pending)
 
 
-def refused_on_estimated_counts(spec, mesh_estimates, estimate, memory_budget=None, host_budget=None) -> bool:
-    """True when the budget check would refuse the model (memory_check 'error') on element counts that are only
-    size-based: the caller builds those meshes (meshing.built_mesh_estimates) and judges on their counts."""
+def over_on_estimated_counts(spec, mesh_estimates, estimate, memory_budget=None, host_budget=None) -> bool:
+    """True when a memory estimate that decides something (memory_check 'error') exceeds a budget on meshes not built
+    yet: the caller builds them (meshing.built_mesh_estimates) and judges on their counts."""
     if (not mesh_estimates or estimate is None or memory_check_level(spec) != 'error'
             or any(mesh is None for mesh in mesh_estimates.values())):
         return False
     verdict = memory_verdict(spec, mesh_estimates, estimate, memory_budget, host_budget)
     return verdict.over and bool(verdict.pending)
+
+
+def _issue_key(issue) -> tuple:
+    """(path, message without its numbers): the same finding on other element counts."""
+    return tuple(issue.path), re.sub(r'\d[\d.,e+-]*', '#', issue.message)
 
 
 class _Validator:
@@ -218,15 +225,37 @@ class _Validator:
             return None
 
     def _delegate_issues(self, path, owner, callback, *args):
-        """Append the Issues returned by a type's validate callback (iterated inside the exception guard)."""
+        """Append the Issues returned by a type's validate callback (iterated inside the exception guard); its size
+        refusals on estimated element counts await the built mesh (_awaiting_mesh)."""
         result, ok = self._call(path, owner, lambda: list(callback(*args) or ()))
         if not ok:
             return
-        for issue in result:
+        for issue in self._awaiting_mesh(result, callback, args):
             if isinstance(issue, Issue):
                 self.append(issue)
             else:
                 self.error(path, f'internal error in {owner}: returned {issue!r} instead of an Issue')
+
+    def _awaiting_mesh(self, issues, callback, args):
+        """issues with the errors that come from an estimated element count alone (gone when the callback sees the
+        smallest mesh: direct-solver size limits) as awaits_mesh warnings: the build meshes, then validates on the
+        built counts."""
+        meshes = self.vctx.meshes
+        estimated = [name for name, mesh in meshes.items() if has_estimated_counts(mesh)]
+        if not estimated or not any(isinstance(issue, Issue) and issue.level == 'error' for issue in issues):
+            return issues
+        smallest = {name: with_smallest_counts(mesh) if name in estimated else mesh for name, mesh in meshes.items()}
+        try:
+            with self.vctx.on_estimates(smallest):
+                kept = {_issue_key(issue) for issue in callback(*args) or () if issue.level == 'error'}
+        except Exception:   # the counts cannot be told apart from the other causes: every error stands
+            return issues
+        mesh_names = ', '.join(repr(name) for name in estimated)
+        return [replace(issue, level='warning', awaits_mesh=True,
+                        message=f'{issue.message}. Not refused yet: the element count of mesh {mesh_names} is '
+                                'estimated; Compute makes the mesh first and then decides on its real size')
+                if isinstance(issue, Issue) and issue.level == 'error' and _issue_key(issue) not in kept else issue
+                for issue in issues]
 
     def check_symmetry(self):
         """Symmetry 2.7: geometry drawn beyond a mirror plane / the (r, z) axis vs its mirror image (warnings); none on a
@@ -1232,6 +1261,9 @@ class _Validator:
         mesh = self.vctx.meshes.get(mesh_spec.name)
         if mesh is None:
             return
+        mesh_problem = mesh_memory_problem(mesh, self.host_budget)
+        if mesh_problem:   # no mesh, no real counts: the one size refusal that stands on the estimated counts
+            self.add(memory_check_level(self.spec), path, mesh_problem)
         if mesh.note:   # meshing: why the grid differs from the requested mode
             self.info(path, mesh.note)
         self._check_element_floor(path, mesh_spec, mesh)
@@ -1453,11 +1485,10 @@ class _Validator:
         """The memory estimate of every used mesh (estimates.memory, fitted) against memory_budget and host_budget
         (above: an issue at memory_check_level, error by default; warning above MEMORY_WARN_FRACTION; no GPU budget: no
         GPU check; no host budget: LARGE_HOST_BYTES warning), at the ('mesh', name) of memory_verdict (the largest
-        part); on the cpu backend the device estimate counts against host_budget too. An error on size-based element
-        counts says so: build always meshes first and judges the built counts, api.check when
-        refused_on_estimated_counts. Roles the fit guard resolved without their study default get an info line at
-        their physics. An estimate or fit that crashed is an error at ('meshes',); a model error in them is reported at
-        its own node."""
+        part); on the cpu backend the device estimate counts against host_budget too. While element meshes await
+        their build an error is an awaits_mesh warning: build and api.check mesh first and refuse on the built counts.
+        Roles the fit guard resolved without their study default get an info line at their physics. An estimate or
+        fit that crashed is an error at ('meshes',); a model error in them is reported at its own node."""
         for physics_name in dict.fromkeys(physics for physics, _ in sorted(self.vctx.plain_roles)):
             self.info(('physics', physics_name), plain_roles_text(
                 [entry for entry in self.vctx.plain_roles if entry[0] == physics_name]))
@@ -1479,15 +1510,21 @@ class _Validator:
                                  self.estimates.memory_parts)
         path = ('mesh', verdict.mesh)
         refuses = memory_check_level(self.spec) == 'error'
-        over_issue = self.error if refuses else self.warning
+        awaits = refuses and bool(verdict.pending)
+
+        def over_issue(issue_path, message):
+            self.append(Issue('error' if refuses and not awaits else 'warning', issue_path, message,
+                              awaits_mesh=awaits))
+
         if not refuses:
             override = " (Solvers memory_check 'warning': running anyway, the runtime memory guards decide)"
-        elif verdict.pending:   # not final yet: element counts from the sizes or factor fills without the mesh
+        elif awaits:   # not final yet: element counts from the sizes or factor fills without the mesh
             pending_names = ', '.join(f"'{name}'" for name in verdict.pending)
             sized = any(has_estimated_counts(self.vctx.meshes[name]) for name in verdict.pending)
             what = ('element count' if sized else 'direct-solver factor size')
-            override = (f'. The {what} of mesh {pending_names} is estimated without the built mesh: a build makes the '
-                        f'mesh first and judges on its real counts (GUI: Build mesh on the mesh node)')
+            override = (f'. Not refused yet: the {what} of mesh {pending_names} is estimated without the built mesh; '
+                        'Compute makes the mesh first and then decides on its real size (GUI: Build mesh on the mesh '
+                        'node shows it beforehand)')
         else:
             override = ''
         if gpu_close:
@@ -2162,7 +2199,8 @@ class _Validator:
     def _sweep_value_problem(self, parameter, value):
         """(text, issue level) of the first model problem the sweep value brings to a valid base model (parameters,
         geometry, domain size, mesh estimate: 'error'; memory estimate over memory_budget / host_budget:
-        memory_check_level), as the study builds it (expression replaced by the value); None without one."""
+        memory_check_level, a warning while the value's element meshes await their build, which decides on the built
+        counts), as the study builds it (expression replaced by the value); None without one."""
         parameter_errors, geometry_errors = {}, {}
         parameters = evaluate_parameters([(item.name, repr(float(value)) if item.name == parameter else item.expression)
                                           for item in self.spec.parameters], errors=parameter_errors)
@@ -2187,6 +2225,11 @@ class _Validator:
             meshes = estimate_meshes(self.spec, parameters, self.registry, shapes)
         except MESH_ESTIMATE_ERRORS as exc:
             return f'mesh estimate failed: {error_message(exc)}', 'error'
+        level = memory_check_level(self.spec)
+        for name, mesh in meshes.items():
+            mesh_problem = mesh_memory_problem(mesh, self.host_budget)
+            if mesh_problem:
+                return f"mesh '{name}': {mesh_problem}", level
         gpu_budget = None if solver_backend(self.spec) == 'cpu' else self.memory_budget   # check_memory's rule
         if not gpu_budget and self.host_budget is None:
             return None
@@ -2196,14 +2239,17 @@ class _Validator:
                                                                         host_budget=self.host_budget)[0])
         except MESH_ESTIMATE_ERRORS as exc:
             return f'memory estimate failed: {error_message(exc)}', 'error'
-        level = memory_check_level(self.spec)
+        pending = ''
+        if level == 'error' and any(awaits_built_mesh(mesh) for mesh in meshes.values()):
+            level, pending = 'warning', ('. Not refused yet: estimated without the built mesh; the sweep makes the mesh '
+                                         'of this value first and skips the value only when its real size does not fit')
         if gpu_budget and estimate.device_peak > gpu_budget:
             return (f'estimated GPU memory {format_bytes(estimate.device_peak)} at the peak exceeds the GPU budget '
                     f'{format_bytes(self.memory_budget)} (held at the peak by '
                     f'{_memory_steps_text(estimate.peak_items())}); narrow the sweep range or reduce the cell '
-                    f'count'), level
+                    f'count{pending}'), level
         if self.host_budget is not None and estimate.host > self.host_budget:
-            return f'{_host_memory_text(estimate, self.host_budget)}, or narrow the sweep range', level
+            return f'{_host_memory_text(estimate, self.host_budget)}, or narrow the sweep range{pending}', level
         return None
 
     # ---- derived values and analytic curves ----
