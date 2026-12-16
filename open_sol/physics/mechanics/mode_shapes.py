@@ -120,7 +120,8 @@ def mode_shapes_result(solver, shapes) -> dict:
                                     for resonance in resonances], dtype=np.float64),
               'displacement_re': real, 'displacement_im': imaginary,
               'bloch_k': np.array(wavenumbers, dtype=np.float64), 'periodic': np.array(periodic, dtype=np.int8),
-              'period': bounds[3:] - bounds[:3], 'phase_convention': PHASE_CONVENTION, 'unit': 'm',
+              'period': bounds[3:] - bounds[:3], 'window': np.array(mesh.window, dtype=np.float64),
+              'phase_convention': PHASE_CONVENTION, 'unit': 'm',
               'density': solver.mode_surface_density(surface.dofs)}
     if shapes.fields == 'displacement':
         return result

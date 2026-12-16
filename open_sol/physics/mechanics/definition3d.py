@@ -2325,7 +2325,8 @@ MODE_SHAPES_FEATURE = FeatureType(
         "'mode_shapes': nodes (n, 3) m, triangles (m, 3), resonance_number / frequency [Hz] / q_factor (NaN "
         'undamped) in resonance_table order, displacement_re / _im (r, n, 3) float32 m (peak node |u| = 1 m, its '
         'largest component real positive; real modes _im = 0), bloch_k (3,) rad/m (0 off periodic axes), periodic '
-        '(3,) 0 / 1, period (3,) m, phase_convention (the neighbour cell at x + L = this times exp(-j k L), time exp(+j '
+        '(3,) 0 / 1, period (3,) m, window (6,) m (low and high corner, no PML shell), '
+        'phase_convention (the neighbour cell at x + L = this times exp(-j k L), time exp(+j '
         'omega t)), density (n,) kg/m^3 (node mean). fields stress adds stress_re / _im (r, n, 6) float32 Pa and, '
         'piezoelectric, potential_re / _im (r, n) V; stress_strain also strain_re / _im (r, n, 6): components xx, yy, '
         'zz, xy, xz, yz (tensor shear), the node averages the selected mode shows (no thermal part, no initial '

@@ -44,10 +44,14 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
 
 - Both pages are self-contained on purpose (hand-written WebGL2, data embedded at `DATA_MARKER`, work offline in a
   talk): no external scripts, fonts or CDNs. JavaScript both pages run lives once in `page_common.js` (base64
-  helpers, `CMAPS` / `CMAP_CHOICES`, vector math and `eyeDir` / `viewMatrix` / `projMatrix`, the MP4 encoder and
+  helpers, `CMAPS` / `CMAP_CHOICES`, vector math and the camera matrices, `mirrorImages`, the Plot settings store and
+  panel glue, bounds / axis limits / stretch, axes, heading, colour bar, movable overlay parts, the MP4 encoder and
   muxer with `video`), spliced in at each page's `/*__PAGE_COMMON__*/` line by `page_common.render_page` when the page
   is written (never a `<script src>`); a page keeps its own orbit frame, camera fit and Record button glue. Its top
-  level declares only functions and constants that read nothing of the page, and it never holds a closing script tag
+  level declares only functions, constants and state with plain start values that read nothing of the page; its functions
+  read page globals by name when called (the list is its header comment: a page must declare every one of them before
+  the first call). Page and common code share one scope: a page `const` / `let` of a common name is a SyntaxError (blank
+  page), a page function of a common name silently replaces it. It never holds a closing script tag
   or a data marker (render_page refuses both). A new page file joins pyproject's package-data, as page_common.js.
   The web GUI serves page_common.js too, wrapped in a function as /static/video.js (web.animation_api: its MP4
   recorder for canvas movies; `recordVideo` awaits `step`, which may return a Promise): its top-level rule holds there.
@@ -64,21 +68,31 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   `keptView` / `restoreView`; dropped after `VIEW3D_HOURS`). A new view control (camera, what is drawn) joins
   `currentView` and `restoreView`; what belongs to the field (levels, colours, limits, frame) stays out. Without a kept
   view a volume page opens on 'cloud', signed or not.
-- Plot settings (field_viewer only): the page takes the keys and checks from `DATA.figure_rules` (`FIGURE_CHOICES` /
-  `_RANGES` / `_LIMITS` / `_LENGTHS` / `_VALUES` / `_COLORS` of field_viewer.py; `_COLORS` keys take a word or '#rrggbb'
-  (a select with 'Custom' beside a colour picker); `_VALUES` and colour limits are in the field unit
+- Plot settings (both pages): a page takes the keys and checks from `DATA.figure_rules` (`FIGURE_CHOICES` /
+  `_RANGES` / `_LIMITS` / `_LENGTHS` / `_VALUES` / `_COLORS` of page_common.py; `_COLORS` keys take a word or '#rrggbb'
+  (a select with 'Custom' beside a colour picker); `_VALUES` and colour limits are in the field unit (mode_player:
+  normalised, fractions of the mode's largest value)
   and remembered per file only for the same quantity, `fieldUnitKey`; a numeric choice ('auto' | 4) is read back from
   its select by `FIGURE_CHOICES`); a new setting also needs its default in the page's
   `FIGURE_STYLE`, an `fs_<key>` panel input and a line in describe's export_html entry (choices and ranges there are
-  read from `FIGURE_*`; defaults are prose). `FIGURE_MATERIALS` ({name: {color, alpha}}) is the exception: no
+  read from `FIGURE_*`; defaults are prose). mode_player offers the subset `MODE_FIGURE_KEYS` (any other key raises): a
+  setting joins it only with its input and default on that page. `FIGURE_MATERIALS` ({name: {color, alpha}}) is
+  field_viewer's exception: no
   `FIGURE_STYLE` entry or fs_<key> input; the page keeps it in `matStyle` (geometry block: per-file memory, Materials
   rows built in the Plot settings block, `changedSettings` adds it) and every material colour / opacity is read through
   `materialRgb` / `materialCss` / `materialAlpha` / `materialHidden` / `materialSolid`, never `GEOM.materials[i].color`
   directly. Opacity 1 is solid: `drawGeometry` / `drawRevolution(view, proj, solid=true)` draw those surfaces opaque
   with depth writes (polygon offset, so edges and rings stay on top) before flow and everything see-through; the
   see-through passes skip them.
-- Contours: the labelled lines are the bold (major) ones of `contourLevels`; their labels are traced on the CPU
-  (`contourLines`, cached on the shown values) and placed per draw (`placeContourLabels`, before the field pass and
+- Mirror images of the mode page: `PlayerMirror` planes sit on the result's `window` (outer faces without PML; a result
+  saved without it gets a RuntimeWarning and no Mirror button), never on the mesh bounds (a body may end short of the
+  plane). The shader images the linear quantities itself: displacement s a u, normal stress / strain s, shear s a_i a_j,
+  potential s; energies and invariants keep their value, so `quantityLimit` needs no images. A new quantity that is not
+  an invariant needs its image rule there. A Bloch-periodic axis never mirrors; the cells tile the mirrored body.
+- mode_player draws true coordinates (`vPlace`: image, cell, displacement) minus `center`, then the stretch: the axis
+  limits cut the moving shape, the box and the axes stand on the rest shape.
+- Contours (field_viewer; the mode page has the lines without labels): the labelled lines are the bold (major) ones of
+  `contourLevels`; their labels are traced on the CPU (`contourLines`, cached on the shown values) and placed per draw (`placeContourLabels`, before the field pass and
   after `setMotionUniforms`, so they follow the deformed shape); the field shader cuts each label's box out of the
   lines (`uLab[CONTOUR_LABEL_MAX]`: the GLSL array size must match) and `drawContourLabels` writes the text. Lines and
   labels share one colour, `contourRgb` (Plot settings contour_color), never a per-pixel contrast ink. A new
@@ -91,15 +105,16 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
   updateReadout) that read another block's state: such state is declared with the page constants near the top (as
   the waves `PHASOR` / `SMOOTH_OK` / `wave`), never inside a later block (a `const` read before its line throws and
   the page stays blank).
-- Everything a picture must hold is drawn on the overlay canvas (`drawOverlay`), never as DOM over the view (PNG and
-  recordings take the canvases only); a new overlay part also reserves its room in `viewInsets`, a new movable part
+- Everything a picture must hold is drawn on the overlay canvas (field_viewer `drawOverlay`, mode_player the end of
+  `draw`), never as DOM over the view (PNG and recordings take `composite`, the canvases only); a new overlay part also
+  reserves its room in `viewInsets` (a 3D view: `fitBoxCorners`), a new movable part
   is a `MOVABLE` entry plus a `placePart` call in its draw function.
 - No help text over the view: the mouse help is the tooltip of the [A] corner button (lower left, both pages; a click
-  resets the view as a double-click does). field_viewer's colour bar text is `BAR_FONT_SCALE` x the Plot settings font
-  size; its default place is 'right' (upright).
+  resets the view as a double-click does). The colour bar's text is `BAR_FONT_SCALE` x the Plot settings font size; its
+  default place is 'right' (upright) in field_viewer, 'bottom_right' in mode_player.
 - Key bindings live in each block's own keydown listener; taken: V flow, Shift+V arrows / particles (2D flow pages)
   and view cycling (3D volume pages; never on the same page), C contours, R 3D (revolution pages), D deform animation,
-  G objects, M mirror.
+  G objects, M mirror. mode_player (one listener): M, C, B box, A axes, T stretch, S spin, L mesh, G rest shape.
 - Planar maps have no value relief (removed: it never earned its place); the only lifted / lit planar map is the
   deformed shape (motion: Deform amplitude, an out-of-plane membrane lit by `uShade`). The 3D button exists only on
   revolution pages and is the revolve turn. A revolution page opens on the drawn half (Mirror off), then mirrors and

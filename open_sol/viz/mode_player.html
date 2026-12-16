@@ -5,8 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mode player</title>
 <!-- open_sol mode player: one self-contained page (no network). viz/mode_player.py fills the data block below
-     and splices viz/page_common.js (base64 helpers, colour maps, camera matrices, MP4 encoder: shared with
-     viz/field_viewer.html) in at the PAGE_COMMON marker. -->
+     and splices viz/page_common.js (base64 helpers, colour maps, camera matrices, mirror images, Plot settings, axes and
+     colour bar, MP4 encoder: shared with viz/field_viewer.html) in at the PAGE_COMMON marker. The Plot settings (fig)
+     take their keys and checks from DATA.figure_rules; their defaults (FIGURE_STYLE) and the panel's fs_<key> inputs are
+     the page's own. -->
 <style>
 :root {
   --bg: #f4f5f7;
@@ -106,15 +108,32 @@ header p { margin: 2px 0 0; color: var(--ink-3); font-size: 13px; }
 .view { background: linear-gradient(180deg, var(--view-top), var(--view-bottom)); }
 #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
 #gl:active { cursor: grabbing; }
-.readout { position: absolute; left: 18px; top: 14px; pointer-events: none; }
-.readout .f { font-size: 30px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.1; }
-.readout .f small { font-size: 16px; font-weight: 500; color: var(--ink-2); margin-left: 4px; }
-.readout .m { color: var(--ink-2); font-size: 13px; margin-top: 2px; }
-.legend { position: absolute; right: 18px; bottom: 16px; width: 210px; pointer-events: none; font-size: 13px;
-          color: var(--ink-3); }
-.legend .bar { height: 11px; border-radius: 4px; margin-bottom: 3px; }
-.legend .ticks { display: flex; justify-content: space-between; }
-.legend .name { color: var(--ink-2); margin-bottom: 4px; }
+#axes { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+/* Plot settings: a panel over the view (the canvas keeps its size, so the picture is exported as shown) */
+.settings { position: absolute; right: 14px; bottom: 14px; width: 310px; max-height: calc(100% - 28px); overflow: auto;
+            background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; box-shadow: var(--shadow);
+            font-size: 12px; color: var(--ink-2); z-index: 3; }
+.settings[hidden] { display: none; }
+.settings .head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 6px 12px;
+                  border-bottom: 1px solid var(--rule); color: var(--ink); font-weight: 600; cursor: move;
+                  touch-action: none; user-select: none; }
+.settings .rows { display: grid; grid-template-columns: auto 1fr 1fr; gap: 6px 8px; align-items: center;
+                  padding: 10px 12px 12px; }
+.settings .rows label { white-space: nowrap; }
+.settings .rows h2 { grid-column: 1 / 4; margin: 6px 0 0; font-size: 11px; font-weight: 600; color: var(--ink-3); }
+.settings .rows h2:first-child { margin-top: 0; }
+.settings .wide { grid-column: 2 / 4; }
+.settings input[type="number"], .settings select { width: 100%; min-width: 0; font: inherit; font-size: 12px;
+  color: var(--ink); background: var(--panel-2); border: 1px solid var(--rule); border-radius: 6px; padding: 3px 6px; }
+.settings input:disabled { opacity: 0.45; }
+.settings input[type="color"] { width: 100%; min-width: 0; height: 24px; padding: 1px 2px; background: var(--panel-2);
+                                border: 1px solid var(--rule); border-radius: 6px; cursor: pointer; }
+.settings input.bad { border-color: #e5484d; }
+.settings textarea { grid-column: 1 / 4; width: 100%; height: 52px; resize: vertical; color: var(--ink-2);
+                     font: 11px ui-monospace, "Cascadia Mono", Consolas, monospace; background: var(--panel-2);
+                     border: 1px solid var(--rule); border-radius: 6px; padding: 4px 6px; }
+.settings .buttons { grid-column: 1 / 4; display: flex; gap: 8px; justify-content: flex-end; }
+.settings button { font-size: 12px; padding: 4px 9px; }
 /* the [A] corner button: resets the view (as a double-click); the mouse help is its tooltip, never text over the view */
 .resetview { position: absolute; left: 10px; bottom: 10px; z-index: 2; width: 24px; height: 24px; padding: 0;
              font-size: 12px; font-weight: 700; line-height: 22px; border-radius: 6px; color: var(--ink-3); opacity: 0.75; }
@@ -131,6 +150,7 @@ header p { margin: 2px 0 0; color: var(--ink-3); font-size: 13px; }
 button, select { font: inherit; font-size: 13px; color: var(--ink); background: var(--panel-2);
                  border: 1px solid var(--rule); border-radius: 8px; padding: 5px 10px; cursor: pointer; }
 button:hover, select:hover { border-color: var(--ink-3); }
+button:disabled, select:disabled { opacity: 0.45; cursor: default; }
 button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); min-width: 76px;
                  font-weight: 600; }
 button.icon { padding: 5px 8px; min-width: 32px; }
@@ -142,16 +162,13 @@ input[type="range"] { width: 110px; accent-color: var(--accent); }
          padding: 24px; }
 .empty[hidden] { display: none; }   /* the author display above would beat [hidden]: the empty overlay must not
                                       cover the canvas and take its pointer input */
-body.present .controls, body.present header p, body.present .resetview { display: none; }
+body.present .controls, body.present header p, body.present .resetview, body.present .settings { display: none; }
 body.present .app { padding: 10px; gap: 10px; }
 @media (max-width: 820px) {
   .app { height: auto; min-height: 100vh; }
   .main { grid-template-columns: 1fr; }
   .view { aspect-ratio: 4 / 3; order: -1; }
   .bands { height: 320px; }
-  .readout .f { font-size: 24px; }
-  .legend { width: 120px; }
-  .legend .name { display: none; }
 }
 </style>
 </head>
@@ -170,13 +187,64 @@ body.present .app { padding: 10px; gap: 10px; }
     </section>
     <section class="card view" aria-label="Mode shape">
       <canvas id="gl"></canvas>
-      <div class="readout"><div class="f num" id="rf"></div><div class="m num" id="rm"></div></div>
-      <div class="legend" id="legend"><div class="name" id="lgname"></div><div class="bar" id="lgbar"></div>
-        <div class="ticks num"><span id="lglo"></span><span id="lgmid"></span><span id="lghi"></span></div></div>
+      <canvas id="axes"></canvas>
       <button type="button" class="resetview" id="resetview" aria-label="Reset the view" title="Reset the view (as a double-click on the view)
-Drag to rotate · Shift-drag to pan · Scroll to zoom · Double-click to reset">A</button>
+Drag to rotate · Right- or Shift-drag to pan · Scroll to zoom · Double-click to reset · Drag the colour bar to move it">A</button>
       <div class="rec" id="rec">REC</div>
       <div class="empty" id="empty" hidden></div>
+      <div class="settings" id="settings" hidden>
+        <div class="head" id="settingshead"><span>Plot settings</span>
+          <button class="icon" id="settingsclose" title="Close">&#215;</button></div>
+        <div class="rows">
+          <h2>Font size (px)</h2>
+          <label for="fs_font_size">Axes, colour bar</label>
+          <input type="number" id="fs_font_size" class="wide" min="6" max="40" step="1" title="Font size of the axis ticks and the axis titles; the colour bar's text is 1.3 times it (6 - 40 px; applied as typed)">
+          <label for="fs_title_size">Heading</label>
+          <input type="number" id="fs_title_size" min="8" max="72" step="1" title="Font size of the heading (8 - 72 px; applied as typed)">
+          <select id="fs_title" title="Where the heading (frequency and mode) is drawn">
+            <option value="top_left">Top left</option><option value="top_center">Top centre</option>
+            <option value="top_right">Top right</option><option value="off">Off</option></select>
+          <h2>Colour limits (fraction of the mode's largest value)</h2>
+          <label for="fs_color_min">Min / max</label>
+          <input type="number" id="fs_color_min" step="any" title="Lowest value of the colour scale, normalised (empty: automatic, the grey value; Enter applies). Back to automatic when another quantity is shown">
+          <input type="number" id="fs_color_max" step="any" title="Highest value of the colour scale, normalised (empty: automatic, the grey value; Enter applies). Back to automatic when another quantity is shown">
+          <label for="fs_colorbar">Colour bar</label>
+          <select id="fs_colorbar" class="wide" title="Where the colour bar is drawn">
+            <option value="bottom_right">Bottom right</option><option value="bottom_left">Bottom left</option>
+            <option value="top_right">Top right</option><option value="top_left">Top left</option>
+            <option value="right">Right side</option><option value="left">Left side</option>
+            <option value="top">Top</option><option value="bottom">Bottom</option><option value="off">Off</option></select>
+          <label for="fs_colorbar_length">Bar length</label>
+          <input type="number" id="fs_colorbar_length" class="wide" min="0.1" max="1" step="0.05" placeholder="auto" title="Length of the colour bar as a fraction of the view, 0.1 - 1 (empty: automatic; applied as typed)">
+          <h2>Contour lines</h2>
+          <label for="fs_contour_step">Step</label>
+          <input type="number" id="fs_contour_step" class="wide" step="any" min="0" placeholder="auto" title="Interval between contour lines, normalised as the colour limits (empty: automatic, the Contours density; a log scale keeps its decades; Enter applies)">
+          <label for="fs_contour_color">Colour</label>
+          <select id="fs_contour_color" title="One colour for every contour line; Auto: black over a colour map whose middle is light, else white">
+            <option value="auto">Auto</option><option value="black">Black</option><option value="white">White</option>
+            <option value="custom">Custom</option></select>
+          <input type="color" id="fs_contour_custom" title="A colour of your own for the contour lines">
+          <label for="fs_contour_width">Width (px)</label>
+          <input type="number" id="fs_contour_width" class="wide" min="0.5" max="8" step="0.1" title="Width of the contour lines, 0.5 - 8 px (the bolder ones 1.7 x as wide; applied as typed)">
+          <h2 id="fs_axishead">Axis limits</h2>
+          <label for="fs_x_min">x min / max</label>
+          <input type="number" id="fs_x_min" step="any" title="Empty: automatic, the grey value; Enter applies"><input type="number" id="fs_x_max" step="any" title="Empty: automatic, the grey value; Enter applies">
+          <label for="fs_y_min">y min / max</label>
+          <input type="number" id="fs_y_min" step="any" title="Empty: automatic, the grey value; Enter applies"><input type="number" id="fs_y_max" step="any" title="Empty: automatic, the grey value; Enter applies">
+          <label for="fs_z_min">z min / max</label>
+          <input type="number" id="fs_z_min" step="any" title="Empty: automatic, the grey value; Enter applies"><input type="number" id="fs_z_max" step="any" title="Empty: automatic, the grey value; Enter applies">
+          <h2>Export</h2>
+          <label for="fs_background">Background</label>
+          <select id="fs_background" class="wide" title="Background of the view and of the saved picture">
+            <option value="theme">As the theme</option><option value="white">White</option></select>
+          <label for="fs_export_scale">PNG size</label>
+          <select id="fs_export_scale" class="wide" title="Pixels of the saved PNG per pixel of the view (texts and lines scale with it)">
+            <option value="1">As shown</option><option value="2">2 ×</option><option value="4">4 ×</option></select>
+          <textarea id="fs_text" readonly title="The changed settings, as Results.export_html(figure=...) takes them (lengths in m)"></textarea>
+          <div class="buttons"><button id="fs_reset" title="Back to the settings this page was written with">Reset</button>
+            <button id="fs_copy" title="Copy the settings above for Results.export_html(figure=...)">Copy settings</button></div>
+        </div>
+      </div>
     </section>
   </div>
   <div class="controls">
@@ -194,11 +262,27 @@ Drag to rotate · Shift-drag to pan · Scroll to zoom · Double-click to reset">
     <div class="group"><label for="color">Colour</label>
       <select id="color" title="What the surface is coloured by (stress / strain: as the mode_shapes feature kept them)"></select>
       <select id="cmap" title="Colour map (sequential for magnitudes, diverging for signed components)"></select>
+      <button id="log" aria-pressed="false" title="Logarithmic colour scale (magnitudes)">Log</button>
+      <select id="decades" title="Decades shown on the log scale">
+        <option value="2">2 dec</option><option value="3" selected>3 dec</option><option value="4">4 dec</option>
+        <option value="6">6 dec</option></select>
     </div>
-    <div class="group"><button id="lines" aria-pressed="true" title="Mesh lines (L)">Mesh</button>
-      <button id="ghost" aria-pressed="false" title="Undeformed outline (G)">Rest shape</button></div>
+    <div class="group"><label for="range">Range</label>
+      <input type="range" id="range" min="0.02" max="1" step="0.01" value="1" title="Colour limit as a fraction of the largest value (saturates hot spots)">
+      <span class="val num" id="rangev"></span></div>
+    <div class="group"><button id="contours" aria-pressed="false" title="Contour lines at round values (decades on a log scale) (C)">Contours</button>
+      <select id="contourn" title="Number of contour levels over the colour range">
+        <option value="coarse">Coarse</option><option value="normal" selected>Normal</option><option value="fine">Fine</option></select></div>
+    <div class="group"><button id="mirror" aria-pressed="true">Mirror</button>
+      <button id="lines" aria-pressed="true" title="Mesh lines (L)">Mesh</button>
+      <button id="ghost" aria-pressed="false" title="Undeformed outline (G)">Rest shape</button>
+      <button id="box" aria-pressed="false" title="Box around the rest shape, or the axis limits (B)">Box</button>
+      <button id="axesbtn" aria-pressed="false" title="Coordinate axes with ticks (A)">Axes</button>
+      <button id="stretch" aria-pressed="false">Stretch</button>
+      <button id="spin" aria-pressed="false" title="Turn the view (S)">Spin</button></div>
     <div class="spacer"></div>
     <div class="group">
+      <button id="settingsbtn" aria-pressed="false">Plot settings</button>
       <button id="png" title="Save the view as PNG">PNG</button>
       <button id="record" title="Record a few periods of the view as video">Record</button>
       <button id="present" title="Presentation mode (P)">Present</button>
@@ -221,11 +305,11 @@ function store(key, value) { try { const s = key === 'theme' ? localStorage : se
 function niceStep(span, count) { const raw = span / Math.max(count, 1); const p = Math.pow(10, Math.floor(Math.log10(raw)));
   const r = raw / p; return (r < 1.5 ? 1 : r < 3 ? 2 : r < 7 ? 5 : 10) * p; }
 function fmt(v, digits) { if (!isFinite(v)) return '-'; return Number(v.toPrecision(digits || 4)).toString(); }
-const PREFIXES = [[1e12, 'T'], [1e9, 'G'], [1e6, 'M'], [1e3, 'k'], [1, '']];
-function freqUnit(maxF) { for (const [s, p] of PREFIXES) if (maxF >= s) return [s, p + 'Hz']; return [1, 'Hz']; }
+function freqUnit(maxF) { for (const [s, p] of PREFIXES) if (s >= 1 && maxF >= s) return [s, p + 'Hz']; return [1, 'Hz']; }
 
-// ---------- shared with the other page (viz/page_common.js: base64 helpers, colour maps, camera matrices, MP4
-// encoder): spliced in here when the page is written ----------
+// ---------- shared with the other page (viz/page_common.js: base64 helpers, units, colour maps, camera matrices,
+// mirror images, Plot settings, bounds, axes / heading / colour bar, MP4 encoder): spliced in here when the page is
+// written ----------
 /*__PAGE_COMMON__*/
 // What the surface can be coloured by: code = the shaders' uColor, needs = data groups (DATA.fields, 'density'),
 // signed = diverging map over [-limit, limit]; every value is drawn normalised by its largest magnitude over the
@@ -267,16 +351,24 @@ const NNODE = POS.length / 3;
 const NTRI = TRI.length / 3;
 const lattice = DATA.lattice || null;
 const MODES = DATA.modes.map((m, i) => Object.assign({ index: i }, m));
-const lengthUnit = DATA.length_unit || 'm';
-const up = geo.up || (geo.dimensions === 2 ? [0, 0, 1] : [0, 0, 1]);
+const lengthUnit = niceUnit(DATA.length_unit || 'm');
+const LENGTH_SCALE = DATA.length_scale || 1;   // m per length unit of the page
+const up = geo.up || [0, 0, 1];
 const is2d = geo.dimensions === 2;
+const PLANAR = false, NORMAL = 2, PLANE_AXES = [0, 1];   // page_common.js: never drawn as a face-on map
 
-// bounding box of one cell
-const bmin = [Infinity, Infinity, Infinity], bmax = [-Infinity, -Infinity, -Infinity];
+// bounding box of the simulated part (one cell); what is shown (images, cells): dataBounds
+const hmin = [Infinity, Infinity, Infinity], hmax = [-Infinity, -Infinity, -Infinity];
 for (let i = 0; i < NNODE; i++) for (let c = 0; c < 3; c++) { const v = POS[3 * i + c];
-  if (v < bmin[c]) bmin[c] = v; if (v > bmax[c]) bmax[c] = v; }
-const center = [0, 1, 2].map((c) => 0.5 * (bmin[c] + bmax[c]));
-const cellSize = Math.max(bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]) || 1;
+  if (v < hmin[c]) hmin[c] = v; if (v > hmax[c]) hmax[c] = v; }
+const cellSize = Math.max(hmax[0] - hmin[0], hmax[1] - hmin[1], hmax[2] - hmin[2]) || 1;
+
+// mirror planes (DATA.mirrors): the images of a half / quarter model, drawn as reflected copies of the surface. An image
+// shows the mode times its sign s: u' = s a u (a: -1 on the mirrored axes), stress / strain s a_i a_j sigma_ij, the
+// potential s phi; magnitudes keep their values, so the colour limits do not change
+const MIRRORS = DATA.mirrors || [];
+const MIRROR_IMAGES = mirrorImages(MIRRORS);
+const CAN_MIRROR = MIRROR_IMAGES.length > 1;
 
 const GROUPS = new Set(DATA.fields || []);
 const DENSITY = DATA.density ? f32(DATA.density) : null;
@@ -288,7 +380,10 @@ const state = {
   mode: Math.min(Math.max(DATA.default_mode || 0, 0), MODES.length - 1),
   playing: true, speed: 0.5, amp: 0.35, cells: lattice ? 5 : 1, color: 1,
   cmaps: { sequential: store('cmap') || 'viridis', diverging: store('cmap_signed') || 'coolwarm' },
-  lines: true, ghost: false, theta: 0,
+  lines: true, ghost: false, theta: 0, mirror: CAN_MIRROR, stretch: false, spin: false,
+  box: store('box') === 'on', axes: store('axes') === 'on', log: false, decades: 3, range: 1,
+  contours: store('contours') === 'on',
+  contourDensity: ['coarse', 'normal', 'fine'].includes(store('contour_density')) ? store('contour_density') : 'normal',
 };
 for (const kind of ['sequential', 'diverging']) {
   if (!CMAP_CHOICES[kind].some(([key]) => key === state.cmaps[kind])) state.cmaps[kind] = CMAP_CHOICES[kind][0][0];
@@ -314,6 +409,61 @@ function fillCmapChoices() {
 }
 const savedTheme = store('theme');
 if (savedTheme === 'light' || savedTheme === 'dark') document.documentElement.dataset.theme = savedTheme;
+
+// ---------- plot settings (the Plot settings panel; keys and values as viz.page_common.figure_settings) ----------
+// fig: lengths in m, colour limits and contour step normalised (fractions of the mode's largest value), null = automatic
+const FIGURE_STYLE = { font_size: 11, title_size: 26, title: 'top_left', colorbar: 'bottom_right', colorbar_length: null,
+  background: 'theme', export_scale: 1, contour_color: 'auto', contour_width: 1.6 };
+const FIGURE_CHOICES = DATA.figure_rules.choices;
+const FIGURE_RANGES = DATA.figure_rules.ranges;
+const FIGURE_LENGTHS = DATA.figure_rules.lengths;
+const FIGURE_VALUES = DATA.figure_rules.values;
+const FIGURE_COLORS = DATA.figure_rules.colors;
+const LIMIT_KEYS = DATA.figure_rules.limits.flatMap((name) => [name + '_min', name + '_max']);
+const FILE_KEYS = [...LIMIT_KEYS, ...FIGURE_LENGTHS, ...FIGURE_VALUES];   // values of this model: remembered per file
+function fieldUnitKey(k) { return k.startsWith('color') || FIGURE_VALUES.includes(k); }   // kept only for the same quantity
+const FIGURE_DEFAULTS = Object.assign({}, FIGURE_STYLE, Object.fromEntries(FILE_KEYS.map((k) => [k, null])));
+const LIMITS_STORE = 'limits:' + location.pathname;
+function quantityKey() { return QUANTITY[state.color].label; }
+const fig = openingFigure();
+
+// ---------- what is shown: mirror images, cells, axis limits, colour limits ----------
+function images() { return state.mirror ? MIRROR_IMAGES : [IDENTITY_IMAGE]; }
+function cellCount() { return lattice ? state.cells : 1; }
+function dataBounds(mirrored) {
+  // [lo, hi] of the rest shape: the images, then the cells along the lattice axis (never a mirrored one)
+  const list = mirrored ? MIRROR_IMAGES : [IDENTITY_IMAGE];
+  const lo = [0, 1, 2].map((c) => Math.min(...list.map((I) => I.a[c] > 0 ? hmin[c] + I.b[c] : I.b[c] - hmax[c])));
+  const hi = [0, 1, 2].map((c) => Math.max(...list.map((I) => I.a[c] > 0 ? hmax[c] + I.b[c] : I.b[c] - hmin[c])));
+  if (lattice) for (const c of [0, 1, 2]) {
+    const reach = lattice.axis[c] * lattice.period * (cellCount() - 1);
+    lo[c] += Math.min(0, reach); hi[c] += Math.max(0, reach);
+  }
+  return [lo, hi];
+}
+dropMissedLimits(dataBounds(CAN_MIRROR));
+setBounds(state.mirror);
+function stretch() { return state.stretch ? AUTO_STRETCH : [1, 1, 1]; }
+function displacementScale() { return state.amp * 0.25 * cellSize; }   // length units of the largest displacement (max |U| = 1)
+function shownSpan() { const f = stretch(), room = 2 * displacementScale(); return SPAN.map((s, c) => (s + room) * f[c]); }   // the fit's box
+function logOffered() { return state.color !== 5 && !isSigned(state.color); }
+function logShown() { return state.log && logOffered(); }
+function autoLimits() {
+  // normalised colour limits [lo, hi] of the Range slider (log: the decades below it)
+  if (isSigned(state.color)) return [-state.range, state.range];
+  return [logShown() ? state.range * Math.pow(10, -state.decades) : 0, state.range];
+}
+function limits() {
+  // the automatic limits unless the Plot settings give a colour minimum / maximum (a signed quantity with one of them
+  // stays symmetric; a log scale needs a positive minimum, else the decades below the maximum)
+  const auto = autoLimits(), lo = fig.color_min, hi = fig.color_max;
+  if (lo === null && hi === null) return auto;
+  let out;
+  if (isSigned(state.color) && (lo === null || hi === null)) { const m = Math.abs(lo === null ? hi : lo); out = [-m, m]; }
+  else out = [lo === null ? auto[0] : lo, hi === null ? auto[1] : hi];
+  if (logShown() && !(lo > 0)) out[0] = out[1] * Math.pow(10, -state.decades);
+  return out[1] > out[0] ? out : auto;
+}
 
 // ---------- WebGL ----------
 const canvas = $('gl');
@@ -356,26 +506,33 @@ in vec3 aPos; in vec3 aRe; in vec3 aIm; in vec3 aBary;
 // potential im); attributes of absent groups stay disabled (read 0)
 in vec3 aSr0; in vec3 aSr1; in vec3 aSi0; in vec3 aSi1; in vec3 aEr0; in vec3 aEr1; in vec3 aEi0; in vec3 aEi1; in vec3 aX;
 uniform mat4 uView; uniform mat4 uProj;
-uniform float uTheta; uniform float uCellPhase; uniform float uAmp; uniform float uCells; uniform float uPeriod;
-uniform vec3 uAxis; uniform vec3 uCenter; uniform int uColor; uniform float uRest; uniform float uLimit; uniform int uSigned;
-out vec3 vBary; out float vScalar; out vec3 vViewPos;
+uniform float uTheta; uniform float uCellPhase; uniform float uAmp; uniform float uPeriod;
+uniform vec3 uAxis; uniform vec3 uCenter; uniform vec3 uStretch; uniform int uColor; uniform float uRest; uniform float uLimit;
+uniform float uLo; uniform float uHi; uniform int uLog;   // shown range of the value normalised by uLimit
+uniform vec3 uMirA; uniform vec3 uMirB; uniform float uValSign;   // mirror image: a x + b, sign of the mode in it
+out vec3 vBary; out float vScalar; out float vVal; out vec3 vViewPos; out vec3 vPlace;
 ${TENSOR_GLSL}
 void main() {
   float idx = float(gl_InstanceID);
   float psi = uCellPhase * idx + uTheta;   // x = Re[X exp(j (cell_phase n + omega t))] for every linear quantity
   float c = cos(psi), sn = sin(psi);
-  vec3 u = aRe * c - aIm * sn;
-  vec3 p = aPos - uCenter + uAxis * (uPeriod * (idx - 0.5 * (uCells - 1.0))) + (1.0 - uRest) * uAmp * u;
+  vec3 u = uValSign * uMirA * (aRe * c - aIm * sn);   // the image's displacement: the reflected vector times its sign
+  vec3 shear = uValSign * vec3(uMirA.x * uMirA.y, uMirA.x * uMirA.z, uMirA.y * uMirA.z);   // ... its xy, xz, yz components
+  // true coordinates of the (mirrored, tiled, deformed) point: the axis limits cut on them
+  vPlace = aPos * uMirA + uMirB + uAxis * (uPeriod * idx) + (1.0 - uRest) * uAmp * u;
+  vec3 p = (vPlace - uCenter) * uStretch;
   float v = 0.0;
   if (uColor == 0) v = sqrt(dot(aRe, aRe) + dot(aIm, aIm));
   else if (uColor == 1) v = length(u);
   else if (uColor <= 4) v = u[uColor - 2];
-  else if (uColor >= 10 && uColor < 20) v = stressValue(uColor, aSr0 * c - aSi0 * sn, aSr1 * c - aSi1 * sn);
-  else if (uColor >= 20 && uColor < 30) v = strainValue(uColor, aEr0 * c - aEi0 * sn, aEr1 * c - aEi1 * sn);
+  else if (uColor >= 10 && uColor < 20) v = stressValue(uColor, uValSign * (aSr0 * c - aSi0 * sn), shear * (aSr1 * c - aSi1 * sn));
+  else if (uColor >= 20 && uColor < 30) v = strainValue(uColor, uValSign * (aEr0 * c - aEi0 * sn), shear * (aEr1 * c - aEi1 * sn));
   else if (uColor == 30) v = dot(aSr0, aEr0) + dot(aSi0, aEi0) + 2.0 * (dot(aSr1, aEr1) + dot(aSi1, aEi1));
   else if (uColor == 31) v = aX.x * (dot(aRe, aRe) + dot(aIm, aIm));
-  else if (uColor == 40) v = aX.y * c - aX.z * sn;
-  vScalar = uSigned == 1 ? 0.5 + 0.5 * v / uLimit : v / uLimit;
+  else if (uColor == 40) v = uValSign * (aX.y * c - aX.z * sn);
+  v /= uLimit;
+  if (uLog == 1) { float lv = log(max(v, 1e-30)); vScalar = (lv - log(uLo)) / (log(uHi) - log(uLo)); vVal = lv * 0.4342944819; }
+  else { vScalar = (v - uLo) / (uHi - uLo); vVal = v; }   // vVal: what the contour levels count (log10 on a log scale)
   vBary = aBary;
   vec4 vp = uView * vec4(p, 1.0);
   vViewPos = vp.xyz;
@@ -384,8 +541,11 @@ void main() {
 const FS = `#version 300 es
 precision highp float;
 precision highp int;
-in vec3 vBary; in float vScalar; in vec3 vViewPos;
+in vec3 vBary; in float vScalar; in float vVal; in vec3 vViewPos; in vec3 vPlace;
 uniform vec3 uStops[9]; uniform int uColor; uniform float uLines; uniform vec3 uPlain; uniform vec4 uLineColor;
+uniform int uFlat;                       // 1: the plain line colour (the box)
+uniform vec3 uClipLo; uniform vec3 uClipHi;
+uniform int uContour; uniform float uC0; uniform float uCStep; uniform float uCMajor; uniform float uCWidth; uniform vec3 uCInk;
 out vec4 outColor;
 vec3 cmap(float t) {
   t = clamp(t, 0.0, 1.0) * 8.0;
@@ -393,7 +553,12 @@ vec3 cmap(float t) {
   return mix(uStops[i], uStops[i + 1], t - float(i));
 }
 void main() {
+  // derivatives before any discard (undefined after it)
   vec3 n = normalize(cross(dFdx(vViewPos), dFdy(vViewPos)));
+  float level = (vVal - uC0) / uCStep, levelWidth = fwidth(level);
+  float e = min(min(vBary.x, vBary.y), vBary.z), edgeWidth = fwidth(e);
+  if (any(lessThan(vPlace, uClipLo)) || any(greaterThan(vPlace, uClipHi))) discard;   // outside the axis limits
+  if (uFlat == 1) { outColor = uLineColor; return; }
   vec3 v = normalize(-vViewPos);
   vec3 key = normalize(vec3(0.45, 0.75, 0.55));
   vec3 fill = normalize(vec3(-0.6, -0.25, 0.5));
@@ -401,9 +566,17 @@ void main() {
   float sp = pow(max(dot(n, normalize(key + v)), 0.0), 40.0);
   float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
   vec3 base = (uColor == 5) ? uPlain : cmap(vScalar);
+  if (uContour == 1 && levelWidth > 1e-4 && vScalar > 0.0 && vScalar < 1.0) {
+    // isolines at uC0 + k uCStep, every uCMajor-th one bolder, as field_viewer.html: none on a plateau or where the
+    // levels crowd closer than ~2 px
+    float d = abs(fract(level + 0.5) - 0.5) / levelWidth;   // px to the nearest level
+    bool major = abs(mod(floor(level + 0.5), uCMajor)) < 0.5;
+    float hw = (major ? 0.85 : 0.5) * uCWidth;
+    float a = (1.0 - smoothstep(hw - 0.5, hw + 0.5, d)) * (1.0 - smoothstep(0.25, 0.5, levelWidth)) * (major ? 0.9 : 0.6);
+    base = mix(base, uCInk, a);
+  }
   vec3 col = base * (0.36 + 0.58 * dk + 0.16 * df) + vec3(0.20) * sp + vec3(0.06) * rim;
-  float e = min(min(vBary.x, vBary.y), vBary.z);
-  float edge = 1.0 - smoothstep(0.0, fwidth(e) * 1.1, e);
+  float edge = 1.0 - smoothstep(0.0, edgeWidth * 1.1, e);
   col = mix(col, uLineColor.rgb, edge * uLines * uLineColor.a);
   outColor = vec4(col, 1.0);
 }`;
@@ -411,22 +584,27 @@ void main() {
 // Rest shape: a hidden-line drawing of the undeformed surface, never its mesh. Candidate edges are the surface edges
 // that are creases (feature angle), open boundaries or non-manifold, plus every non-flat edge, which the vertex
 // shader keeps only while it is a silhouette (one face toward the eye, one away). Lines are screen-space quads (one
-// instance per edge, one draw per lattice cell); edges in the lattice end planes show only at the ends of the tiled
-// row (between cells they are seams, not edges of the body).
+// instance per edge, one draw per mirror image and lattice cell); edges in the lattice end planes show only at the ends
+// of the tiled row, smooth ones in a mirror plane only without the mirror images (else they are seams, not edges of the
+// body).
 const LS = `#version 300 es
 precision highp float;
 in vec2 aCorner; in vec3 aA; in vec3 aB; in vec3 aN1; in vec3 aN2; in float aFlag;
 uniform mat4 uView; uniform mat4 uProj; uniform float uIdx; uniform float uCells; uniform float uPeriod;
-uniform vec3 uAxis; uniform vec3 uCenter; uniform vec2 uViewport; uniform float uWidth;
-out float vSide;
+uniform vec3 uAxis; uniform vec3 uCenter; uniform vec3 uStretch; uniform vec2 uViewport; uniform float uWidth;
+uniform vec3 uMirA; uniform vec3 uMirB; uniform int uMirrored;
+out float vSide; out vec3 vPlace;
 void main() {
   int flag = int(aFlag + 0.5);
-  bool seam = ((flag & 2) != 0 && uIdx > 0.5) || ((flag & 4) != 0 && uIdx < uCells - 1.5);
-  vec3 shift = uAxis * (uPeriod * (uIdx - 0.5 * (uCells - 1.0))) - uCenter;
-  vec4 va = uView * vec4(aA + shift, 1.0), vb = uView * vec4(aB + shift, 1.0);
+  bool seam = ((flag & 2) != 0 && uIdx > 0.5) || ((flag & 4) != 0 && uIdx < uCells - 1.5) || ((flag & 8) != 0 && uMirrored == 1);
+  vec3 shift = uAxis * (uPeriod * uIdx) + uMirB;
+  vec3 pa = aA * uMirA + shift, pb = aB * uMirA + shift;
+  vPlace = aCorner.x < 0.5 ? pa : pb;
+  vec4 va = uView * vec4((pa - uCenter) * uStretch, 1.0), vb = uView * vec4((pb - uCenter) * uStretch, 1.0);
   vec3 mid = 0.5 * (va.xyz + vb.xyz);
   mat3 rot = mat3(uView);
-  bool silhouette = dot(rot * aN1, mid) * dot(rot * aN2, mid) <= 0.0;
+  vec3 turn = uMirA / uStretch;           // normals of the mirrored, stretched faces (direction only)
+  bool silhouette = dot(rot * (aN1 * turn), mid) * dot(rot * (aN2 * turn), mid) <= 0.0;
   if (seam || ((flag & 1) == 0 && !silhouette)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vSide = 0.0; return; }
   vec4 ca = uProj * va, cb = uProj * vb;
   vec2 sa = ca.xy / ca.w * uViewport, sb = cb.xy / cb.w * uViewport;   // twice the pixel coordinates
@@ -441,9 +619,11 @@ void main() {
 }`;
 const LFS = `#version 300 es
 precision highp float;
-in float vSide; uniform vec4 uLineColor; uniform float uWidth; uniform int uPart;
+in float vSide; in vec3 vPlace; uniform vec4 uLineColor; uniform float uWidth; uniform int uPart;
+uniform vec3 uClipLo; uniform vec3 uClipHi;
 out vec4 outColor;
 void main() {
+  if (any(lessThan(vPlace, uClipLo)) || any(greaterThan(vPlace, uClipHi))) discard;   // outside the axis limits
   float a = clamp(0.5 * uWidth + 0.5 - abs(vSide), 0.0, 1.0);
   if (a <= 0.0 || (uPart == 0) != (a > 0.99)) discard;   // part 0: line cores, 1: anti-aliasing fringes
   outColor = vec4(uLineColor.rgb, uLineColor.a * a);
@@ -451,9 +631,19 @@ void main() {
 const FEATURE_COS = Math.cos(35 * Math.PI / 180);   // crease when neighbouring faces turn by more than this
 const FLAT_COS = 0.9999;                             // flatter edges can never be a silhouette worth a line
 
+function mirrorSeam(i, j, faceNormals) {
+  // the edge (nodes i, j; normals of its one or two faces) lies in a mirror plane and the body passes smoothly through it
+  // there: but for the cap on the plane (normal along the axis) it has one face, which meets its image without a crease
+  return MIRRORS.some((M) => {
+    const c = AXIS_NAMES.indexOf(M.axis), tol = 1e-5 * cellSize;
+    if (Math.abs(POS[3 * i + c] - M.position) > tol || Math.abs(POS[3 * j + c] - M.position) > tol) return false;
+    const sides = faceNormals.filter((n) => Math.abs(n[c]) < 0.999);
+    return sides.length < 2 && sides.every((n) => 1 - 2 * n[c] * n[c] >= FEATURE_COS);
+  });
+}
 function restEdges() {
   // per candidate edge: end points, the two face normals (an open edge repeats its one) and flags 1 = always drawn,
-  // 2 / 4 = in the lattice lo / hi end plane
+  // 2 / 4 = in the lattice lo / hi end plane, 8 = a seam of the mirror images (mirrorSeam)
   const normals = new Float32Array(NTRI * 3);
   for (let t = 0; t < NTRI; t++) {
     const a = 3 * TRI[3 * t], b = 3 * TRI[3 * t + 1], c = 3 * TRI[3 * t + 2];
@@ -488,6 +678,7 @@ function restEdges() {
       if (Math.abs(along[i] - lo) < tol && Math.abs(along[j] - lo) < tol) flag |= 2;
       else if (Math.abs(along[i] - hi) < tol && Math.abs(along[j] - hi) < tol) flag |= 4;
     }
+    if (flag && e - s <= 2 && mirrorSeam(i, j, e - s === 1 ? [n1] : [n1, n2])) flag |= 8;
     if (flag || c < FLAT_COS) rows.push(i, j, f1, f2, flag);
     s = e;
   }
@@ -503,7 +694,8 @@ function restEdges() {
   return { data: out, count };
 }
 
-let prog = null, vao = null, buf = {}, uni = {}, ready = false;
+let prog = null, vao = null, buf = {}, uni = {}, ready = false, boxVao = null, boxBuf = null;
+const BOX_VERTICES = 24;   // 12 edges (page_common.js boxLines)
 let lineProg = null, lineVao = null, lineUni = {}, nEdges = 0;
 function compile(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
@@ -517,7 +709,7 @@ function link(vs, fs) {
 function setupLines() {
   lineProg = link(LS, LFS);
   for (const name of ['uView', 'uProj', 'uIdx', 'uCells', 'uPeriod', 'uAxis', 'uCenter', 'uViewport', 'uWidth',
-                      'uLineColor', 'uPart']) lineUni[name] = gl.getUniformLocation(lineProg, name);
+                      'uLineColor', 'uPart', 'uStretch', 'uMirA', 'uMirB', 'uMirrored', 'uClipLo', 'uClipHi']) lineUni[name] = gl.getUniformLocation(lineProg, name);
   lineVao = gl.createVertexArray();
   gl.bindVertexArray(lineVao);
   const corner = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, corner);
@@ -536,8 +728,10 @@ function setupLines() {
 }
 function setupGL() {
   prog = link(VS, FS);
-  for (const name of ['uView', 'uProj', 'uTheta', 'uCellPhase', 'uAmp', 'uCells', 'uPeriod', 'uAxis', 'uCenter', 'uColor',
-                      'uStops', 'uLines', 'uPlain', 'uLineColor', 'uRest', 'uLimit', 'uSigned'])
+  for (const name of ['uView', 'uProj', 'uTheta', 'uCellPhase', 'uAmp', 'uPeriod', 'uAxis', 'uCenter', 'uColor',
+                      'uStops', 'uLines', 'uPlain', 'uLineColor', 'uRest', 'uLimit', 'uLo', 'uHi', 'uLog', 'uStretch',
+                      'uMirA', 'uMirB', 'uValSign', 'uFlat', 'uClipLo', 'uClipHi', 'uContour', 'uC0', 'uCStep', 'uCMajor',
+                      'uCWidth', 'uCInk'])
     uni[name] = gl.getUniformLocation(prog, name);
   vao = gl.createVertexArray();
   gl.bindVertexArray(vao);
@@ -555,6 +749,8 @@ function setupGL() {
   }
   if (DENSITY || GROUPS.has('potential')) buf.aX = attribute('aX', new Float32Array(nv * 3));
   vertexScratch = new Float32Array(nv * 3);
+  boxVao = gl.createVertexArray(); gl.bindVertexArray(boxVao);   // positions only: no displacement, no value
+  boxBuf = attribute('aPos', boxLines());
   gl.bindVertexArray(null);
   setupLines();
   gl.enable(gl.DEPTH_TEST);
@@ -690,95 +886,127 @@ function quantityLimit(m, code) {
 const UP = norm(up);
 const E1 = norm(Math.abs(UP[0]) < 0.9 ? cross(cross(UP, [1, 0, 0]), UP).map((v) => -v) : cross([0, 1, 0], UP));
 const E2 = cross(UP, E1);
-const cam = { az: 0, el: 0, dist: 1, target: [0, 0, 0] };
+const cam = { az: 0, el: 0, dist: 1, target: [0, 0, 0], moved: false };   // moved: panned / zoomed by hand since the last fit
 function resetCamera() {
   if (is2d) { cam.az = -Math.PI / 2; cam.el = 89.4 * Math.PI / 180; }
   else { cam.az = -0.95; cam.el = 0.42; }
   if (geo.view) { cam.az = geo.view[0] * Math.PI / 180; cam.el = geo.view[1] * Math.PI / 180; }
-  cam.target = [0, 0, 0];
   fitDistance();
 }
-function sceneHalfSpans() {
-  // half sizes of the drawn box about uCenter: the tiled cells, plus the largest displacement (uAmp, max |U| = 1)
-  const span = [bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]];
-  if (lattice) { const ax = lattice.axis; const extra = lattice.period * (state.cells - 1);
-    for (let c = 0; c < 3; c++) span[c] += Math.abs(ax[c]) * extra; }
-  const pad = state.amp * 0.25 * cellSize;
-  return span.map((s) => 0.5 * s + pad);
-}
-const FIT_MARGIN = 1.06;   // the fitted box's projection fills the view up to 1 / FIT_MARGIN
 function fitDistance() {
-  // smallest distance at which the 8 box corners project inside the view, seen from the current direction (a rotated
-  // flat body fills the frame instead of the bounding sphere's guess)
-  const tanY = Math.tan(30 * Math.PI / 360), tanX = tanY * canvas.width / Math.max(canvas.height, 1);
-  const toEye = eyeDir(), forward = toEye.map((v) => -v);
-  let side = norm(cross(forward, UP)); if (!isFinite(side[0])) side = E1;
-  const upward = cross(side, forward), half = sceneHalfSpans();
-  let distance = 0;
-  for (let corner = 0; corner < 8; corner++) {
-    const p = [0, 1, 2].map((c) => ((corner >> c) & 1 ? half[c] : -half[c]) - cam.target[c]);
-    const depth = dot(p, toEye);   // toward the eye: the corner is that much closer than the target
-    distance = Math.max(distance, depth + Math.abs(dot(p, side)) / tanX, depth + Math.abs(dot(p, upward)) / tanY);
-  }
-  cam.dist = (distance > 0 ? distance : Math.hypot(...half) || 1) * FIT_MARGIN;
+  // the shown box, with room for the largest displacement, centred in the area the heading, the colour bar and the
+  // axis labels leave free (page_common.js fitBoxCorners), starting from its bounding sphere
+  const span = shownSpan(), aspect = canvas.width / Math.max(canvas.height, 1);
+  cam.target = [0, 0, 0]; cam.moved = false;
+  cam.dist = (0.5 * Math.hypot(span[0], span[1], span[2]) || 1) / (Math.tan(15 * Math.PI / 180) * Math.min(aspect, 1));
+  fitBoxCorners();
 }
 
 // ---------- drawing ----------
-function cssColor(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-function cssRgb(name) { const v = cssColor(name); if (v.startsWith('#')) return hexRgb(v);
-  const m = v.match(/[\d.]+/g); return m ? [m[0] / 255, m[1] / 255, m[2] / 255] : [0.5, 0.5, 0.5]; }
+const axesCanvas = $('axes'), actx = axesCanvas.getContext('2d');   // the overlay: axes, heading, colour bar
+const MAX_DRAW = gl ? Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), 8192) : 4096;   // canvas px per side
+const MOVABLE = { colorbar: movablePart('colorbar') };
+function overlayCentre() { return [0.5 * canvas.width, 0.5 * canvas.height]; }
 let themeColors = null;
-function readTheme() { const dark = getComputedStyle(document.documentElement).colorScheme === 'dark';
-  themeColors = { clearTop: cssRgb('--view-top'), clearBottom: cssRgb('--view-bottom'), dark,
+function readTheme() {
+  // Plot settings background 'white': a white view with dark texts in either theme (a picture for print)
+  const white = fig.background === 'white';
+  const dark = !white && getComputedStyle(document.documentElement).colorScheme === 'dark';
+  const top = cssRgb('--view-top'), bottom = cssRgb('--view-bottom');
+  themeColors = { clear: white ? [1, 1, 1] : bottom.map((v, i) => 0.5 * (v + top[i])), dark,
     line: dark ? [0.02, 0.03, 0.05, 0.38] : [0.06, 0.08, 0.12, 0.18],
+    box: dark ? [0.75, 0.8, 0.9, 0.55] : [0.25, 0.3, 0.4, 0.55],
     ghost: dark ? [0.86, 0.9, 0.98] : [0.1, 0.13, 0.2],
-    plain: dark ? [0.62, 0.68, 0.78] : [0.66, 0.71, 0.80] }; }
-function resize() {
-  const r = canvas.getBoundingClientRect(); const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-  const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    plain: dark ? [0.62, 0.68, 0.78] : [0.66, 0.71, 0.80],
+    headText: white ? '#16181d' : cssColor('--ink'), axisText: white ? '#2b303a' : cssColor('--ink-2'),
+    axisTick: white ? '#5d6472' : cssColor('--ink-3'), font: getComputedStyle(document.body).fontFamily };
+}
+const CONTOUR_COUNTS = { coarse: 6, normal: 12, fine: 24 };   // levels over the colour range, about
+function contourStepGiven() { return fig.contour_step !== null && !logShown(); }   // the Plot settings step applies
+function contourLevels(lo, hi, logScale) {
+  // { c0, step, major }: levels c0 + k step in the value the shader counts (log10 on a log scale), every major-th bold;
+  // null without a range or with more lines than pixels
+  const a = logScale ? Math.log10(lo) : lo, b = logScale ? Math.log10(hi) : hi;
+  if (!(b > a) || !isFinite(a) || !isFinite(b)) return null;
+  const bold = logScale ? Math.max(1, niceUp((b - a) / 4)) : niceUp((b - a) / 4);
+  let step, major;
+  if (contourStepGiven()) {
+    step = fig.contour_step; major = Math.max(1, Math.round(bold / step));
+    if ((b - a) / step > 1e5) return null;
+  } else {
+    const n = CONTOUR_COUNTS[state.contourDensity]; major = 1;
+    for (const part of [2, 4, 5, 10]) if (Math.abs((b - a) * part / bold - n) < Math.abs((b - a) * major / bold - n)) major = part;
+    step = bold / major;
+  }
+  return { c0: Math.floor(a / (step * major)) * step * major, step, major };
+}
+function setImage(u, I) { gl.uniform3fv(u.uMirA, I.a); gl.uniform3fv(u.uMirB, I.b); if (u.uValSign) gl.uniform1f(u.uValSign, I.sign); }
+function drawSurfaces(n) {
+  // the surface of every shown image and cell with the current uniforms of prog
+  for (const I of images()) { setImage(uni, I); gl.drawArraysInstanced(gl.TRIANGLES, 0, NTRI * 3, n); }
 }
 function draw() {
   if (!gl || !ready) return;
   resize();
   gl.viewport(0, 0, canvas.width, canvas.height);
-  const bg = themeColors.clearBottom.map((v, i) => 0.5 * (v + themeColors.clearTop[i]));
+  const bg = themeColors.clear;
   gl.clearColor(bg[0], bg[1], bg[2], 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
   gl.useProgram(prog); gl.bindVertexArray(vao);
-  const m = MODES[state.mode];
+  const m = MODES[state.mode], view = viewMatrix(), proj = projMatrix();
+  const [lo, hi] = limits(), logScale = logShown();
   const stops = CMAPS[currentCmap()].map(hexRgb).flat();
-  gl.uniformMatrix4fv(uni.uView, false, viewMatrix()); gl.uniformMatrix4fv(uni.uProj, false, projMatrix());
+  gl.uniformMatrix4fv(uni.uView, false, view); gl.uniformMatrix4fv(uni.uProj, false, proj);
   gl.uniform1f(uni.uTheta, state.theta);
   gl.uniform1f(uni.uCellPhase, lattice ? (m.cell_phase || 0) : 0);
-  gl.uniform1f(uni.uAmp, state.amp * 0.25 * cellSize);
-  gl.uniform1f(uni.uCells, lattice ? state.cells : 1);
+  gl.uniform1f(uni.uAmp, displacementScale());
   gl.uniform1f(uni.uPeriod, lattice ? lattice.period : 0);
   gl.uniform3fv(uni.uAxis, lattice ? lattice.axis : [1, 0, 0]);
-  gl.uniform3fv(uni.uCenter, center);
+  gl.uniform3fv(uni.uCenter, center); gl.uniform3fv(uni.uStretch, stretch());
+  gl.uniform3fv(uni.uClipLo, clipLo); gl.uniform3fv(uni.uClipHi, clipHi);
   gl.uniform1i(uni.uColor, state.color);
   gl.uniform1f(uni.uLimit, quantityLimit(m, state.color));
-  gl.uniform1i(uni.uSigned, isSigned(state.color) ? 1 : 0);
+  gl.uniform1f(uni.uLo, lo); gl.uniform1f(uni.uHi, hi); gl.uniform1i(uni.uLog, logScale ? 1 : 0);
   gl.uniform3fv(uni.uStops, new Float32Array(stops));
   gl.uniform1f(uni.uLines, state.lines ? 1 : 0);
   gl.uniform3fv(uni.uPlain, themeColors.plain);
   gl.uniform4fv(uni.uLineColor, themeColors.line);
-  gl.uniform1f(uni.uRest, 0);
-  const n = lattice ? state.cells : 1;
+  gl.uniform1f(uni.uRest, 0); gl.uniform1i(uni.uFlat, 0);
+  const C = state.contours && state.color !== 5 ? contourLevels(lo, hi, logScale) : null;
+  gl.uniform1i(uni.uContour, C ? 1 : 0);
+  gl.uniform1f(uni.uC0, C ? C.c0 : 0); gl.uniform1f(uni.uCStep, C ? C.step : 1); gl.uniform1f(uni.uCMajor, C ? C.major : 1);
+  gl.uniform1f(uni.uCWidth, fig.contour_width * pixelRatio); gl.uniform3fv(uni.uCInk, contourInk(currentCmap()));
+  const n = cellCount();
   gl.disable(gl.BLEND);
   // surfaces sit a little behind their own depth so lines on them (rest edges, silhouettes) pass the depth test
   gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2, 4);
-  gl.drawArraysInstanced(gl.TRIANGLES, 0, NTRI * 3, n);
-  if (state.ghost && nEdges) drawRestShape(n);
+  drawSurfaces(n);
+  if (state.box) drawBox();
+  if (state.ghost && nEdges) drawRestShape(n, view, proj);
   gl.disable(gl.POLYGON_OFFSET_FILL);
+  gl.bindVertexArray(null);
+  drawAxes(view, proj);                      // clears the overlay
+  drawHeading(actx);
+  if (state.color === 5) MOVABLE.colorbar.box = null;
+  else drawColorbar(actx, { lo, hi, logScale, label: QUANTITY[state.color].label + ' (normalised)', unit: '',
+                            stops: CMAPS[currentCmap()] });
 }
-function drawRestShape(n) {
+function drawBox() {
+  // the rest shape's bounds or the axis limits themselves: drawn uncut
+  gl.bindVertexArray(boxVao); setImage(uni, IDENTITY_IMAGE);
+  gl.uniform1i(uni.uFlat, 1); gl.uniform1f(uni.uRest, 1); gl.uniform4fv(uni.uLineColor, themeColors.box);
+  gl.uniform3fv(uni.uClipLo, NO_CLIP_LO); gl.uniform3fv(uni.uClipHi, NO_CLIP_HI);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.drawArrays(gl.LINES, 0, BOX_VERTICES);
+  gl.disable(gl.BLEND);
+  gl.uniform1i(uni.uFlat, 0); gl.uniform3fv(uni.uClipLo, clipLo); gl.uniform3fv(uni.uClipHi, clipHi);
+}
+function drawRestShape(n, view, proj) {
   // 1. depth = moving body + rest surface: the rest edges in front of both, full strength;
   // 2. depth = the rest surface alone: its edges toward the eye that the moving body covers, faint.
   // Every pixel takes one line fragment (stencil 0 -> 1), cores before fringes: overlapping line ends and pass 1's
   // lines under pass 2 are not blended twice (no dots at the joints).
   const surface = () => { gl.useProgram(prog); gl.bindVertexArray(vao); gl.uniform1f(uni.uRest, 1);
-    gl.colorMask(false, false, false, false); gl.drawArraysInstanced(gl.TRIANGLES, 0, NTRI * 3, n);
-    gl.colorMask(true, true, true, true); };
+    gl.colorMask(false, false, false, false); drawSurfaces(n); gl.colorMask(true, true, true, true); };
   const lines = (alpha) => {
     gl.useProgram(lineProg); gl.bindVertexArray(lineVao);
     gl.uniform4fv(lineUni.uLineColor, themeColors.ghost.concat([alpha]));
@@ -786,18 +1014,23 @@ function drawRestShape(n) {
     gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.EQUAL, 0, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
     for (const part of [0, 1]) {
       gl.uniform1i(lineUni.uPart, part);
-      for (let i = 0; i < n; i++) { gl.uniform1f(lineUni.uIdx, i); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, nEdges); }
+      for (const I of images()) {
+        setImage(lineUni, I);
+        for (let i = 0; i < n; i++) { gl.uniform1f(lineUni.uIdx, i); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, nEdges); }
+      }
     }
     gl.disable(gl.STENCIL_TEST); gl.depthMask(true); gl.disable(gl.BLEND);
   };
   gl.useProgram(lineProg);
-  gl.uniformMatrix4fv(lineUni.uView, false, viewMatrix()); gl.uniformMatrix4fv(lineUni.uProj, false, projMatrix());
+  gl.uniformMatrix4fv(lineUni.uView, false, view); gl.uniformMatrix4fv(lineUni.uProj, false, proj);
+  gl.uniform3fv(lineUni.uStretch, stretch()); gl.uniform1i(lineUni.uMirrored, images().length > 1 ? 1 : 0);
+  gl.uniform3fv(lineUni.uClipLo, clipLo); gl.uniform3fv(lineUni.uClipHi, clipHi);
   gl.uniform1f(lineUni.uCells, n);
   gl.uniform1f(lineUni.uPeriod, lattice ? lattice.period : 0);
   gl.uniform3fv(lineUni.uAxis, lattice ? lattice.axis : [1, 0, 0]);
   gl.uniform3fv(lineUni.uCenter, center);
   gl.uniform2f(lineUni.uViewport, canvas.width, canvas.height);
-  gl.uniform1f(lineUni.uWidth, 1.6 * Math.min(window.devicePixelRatio || 1, 2.5));
+  gl.uniform1f(lineUni.uWidth, 1.6 * pixelRatio);
   surface();
   lines(1);
   gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -805,7 +1038,7 @@ function drawRestShape(n) {
   lines(themeColors.dark ? 0.34 : 0.3);
 }
 
-// ---------- readout and legend ----------
+// ---------- heading (drawn by drawHeading) and the automatic values the Plot settings panel shows ----------
 const allF = MODES.map((m) => m.frequency).concat(DATA.bands ? DATA.bands.frequencies.flat() : []).filter(isFinite);
 const [FS_, FU] = freqUnit(Math.max(...allF.map(Math.abs), 1));
 function modeText(m) {
@@ -819,14 +1052,49 @@ function modeText(m) {
 }
 function updateReadout() {
   const m = MODES[state.mode];
-  $('rf').innerHTML = fmt(m.frequency / FS_, 5) + '<small>' + FU + '</small>';
-  $('rm').textContent = modeText(m);
-  const signed = isSigned(state.color);
-  $('legend').style.display = state.color === 5 ? 'none' : '';
-  $('lgname').textContent = QUANTITY[state.color].label + ' (normalised)';
-  $('lgbar').style.background = 'linear-gradient(90deg,' + CMAPS[currentCmap()].join(',') + ')';
-  $('lglo').textContent = signed ? '−1' : '0'; $('lgmid').textContent = signed ? '0' : ''; $('lghi').textContent = signed ? '+1' : '1';
+  heading.main = fmt(m.frequency / FS_, 5) + ' ' + FU;
+  const parts = [modeText(m)].filter(Boolean);
+  if (state.stretch && CAN_STRETCH) parts.push('stretched ' + STRETCH_TEXT);
+  if (state.mirror && CAN_MIRROR) parts.push('mirrored at ' + MIRRORS.map((M) => M.face).join(', '));
+  heading.meta = parts.join('  ·  ');
+  const [lo, hi] = autoLimits();
+  $('fs_color_min').placeholder = String(Number(lo.toPrecision(3)));   // grey: the automatic value
+  $('fs_color_max').placeholder = String(Number(hi.toPrecision(3)));
 }
+
+// ---------- Plot settings panel: every key of fig has the input 'fs_<key>' ----------
+const SETTING_KEYS = Object.keys(FIGURE_DEFAULTS);
+function syncSettings() {
+  syncLimitInputs();
+  const changed = Object.fromEntries(SETTING_KEYS.filter((k) => fig[k] !== FIGURE_DEFAULTS[k]).map((k) => [k, fig[k]]));
+  $('fs_text').value = JSON.stringify(changed).replace(/,"/g, ', "').replace(/":/g, '": ');
+  const limited = LIMIT_KEYS.some((k) => fig[k] !== null);
+  $('settingsbtn').textContent = 'Plot settings' + (limited ? ' •' : '');
+  $('settingsbtn').title = 'Font sizes, colour and axis limits, colour bar place, contour lines and background of the picture'
+    + (limited ? ' (limits are set)' : '');
+  syncContourColor(contourInk(currentCmap()));
+}
+function applySettings(boundsChanged) {
+  // after fig changed: remember it, refit unless the view was panned / zoomed by hand (new bounds always refit)
+  saveFigure(); readTheme();
+  if (boundsChanged) { setBounds(state.mirror); writeBox(); }
+  if (boundsChanged || !cam.moved) fitDistance();
+  updateReadout(); syncControls(); syncSettings();
+}
+bindSettings((k) => {
+  if (k === 'colorbar') homePart(MOVABLE.colorbar);   // a new place: the drag offset belonged to the old one
+  applySettings(/^[xyz]_/.test(k));
+});
+$('fs_axishead').textContent = 'Axis limits (' + lengthUnit + ')';
+$('settingsbtn').onclick = () => { $('settings').hidden = !$('settings').hidden; syncControls(); };
+$('settingsclose').onclick = () => { $('settings').hidden = true; syncControls(); };
+$('fs_reset').onclick = () => {
+  Object.assign(fig, FIGURE_DEFAULTS, DATA.figure || {});
+  homePart(MOVABLE.colorbar);
+  applySettings(true);
+};
+$('fs_copy').onclick = copySettings;
+movablePanel($('settings'), $('settingshead'));
 
 // ---------- band diagram ----------
 const svg = $('bandsvg');
@@ -973,6 +1241,22 @@ function syncControls() {
   $('cellsv').textContent = String(state.cells);
   $('lines').setAttribute('aria-pressed', String(state.lines));
   $('ghost').setAttribute('aria-pressed', String(state.ghost));
+  $('rangev').textContent = Math.round(state.range * 100) + ' %';
+  $('range').disabled = state.color === 5 || fig.color_max !== null || (isSigned(state.color) && fig.color_min !== null);
+  $('log').style.display = logOffered() ? '' : 'none';
+  $('log').setAttribute('aria-pressed', String(state.log));
+  $('decades').style.display = logShown() ? '' : 'none';
+  $('contours').setAttribute('aria-pressed', String(state.contours)); $('contours').disabled = state.color === 5;
+  $('contourn').value = state.contourDensity;
+  $('contourn').disabled = !state.contours || state.color === 5 || contourStepGiven();
+  $('mirror').setAttribute('aria-pressed', String(state.mirror));
+  $('box').setAttribute('aria-pressed', String(state.box));
+  $('axesbtn').setAttribute('aria-pressed', String(state.axes));
+  $('stretch').setAttribute('aria-pressed', String(state.stretch));
+  $('stretch').style.display = CAN_STRETCH ? '' : 'none';   // the thin axes change with the images and the cells
+  $('stretch').title = 'Stretch the thin axes (' + STRETCH_TEXT + '); off: true proportions (T)';
+  $('spin').setAttribute('aria-pressed', String(state.spin));
+  $('settingsbtn').setAttribute('aria-pressed', String(!$('settings').hidden));
   $('present').setAttribute('aria-pressed', String(document.body.classList.contains('present')));
 }
 $('cellsgroup').style.display = lattice ? '' : 'none';
@@ -982,13 +1266,31 @@ $('prev').onclick = () => neighbour(-1, 0);
 $('next').onclick = () => neighbour(1, 0);
 $('speed').oninput = (e) => { state.speed = +e.target.value; syncControls(); };
 $('amp').oninput = (e) => { state.amp = +e.target.value; syncControls(); };
-$('cells').oninput = (e) => { state.cells = +e.target.value; fitDistance(); syncControls(); };
+function boundsChanged() {   // after the images or the cells changed: the new box, fitted
+  setBounds(state.mirror); writeBox(); fitDistance(); updateReadout(); syncControls(); syncSettings();
+}
+$('cells').oninput = (e) => { state.cells = +e.target.value; boundsChanged(); };
 $('color').onchange = (e) => { state.color = +e.target.value; store('quantity', String(state.color));
-  fillCmapChoices(); uploadMode(); updateReadout(); };
+  for (const k of FILE_KEYS) if (fieldUnitKey(k)) fig[k] = null;   // the colour limits and contour step were the old quantity's
+  saveFigure(); fillCmapChoices(); uploadMode(); updateReadout(); syncControls(); syncSettings(); };
 $('cmap').onchange = (e) => { const kind = cmapKind(); state.cmaps[kind] = e.target.value;
-  store(kind === 'diverging' ? 'cmap_signed' : 'cmap', e.target.value); updateReadout(); };
+  store(kind === 'diverging' ? 'cmap_signed' : 'cmap', e.target.value); syncSettings(); };
+$('log').onclick = () => { state.log = !state.log; updateReadout(); syncControls(); };
+$('decades').onchange = (e) => { state.decades = +e.target.value; updateReadout(); };
+$('range').oninput = (e) => { state.range = +e.target.value; updateReadout(); syncControls(); };
+$('contours').onclick = () => { state.contours = !state.contours; store('contours', state.contours ? 'on' : 'off'); syncControls(); };
+$('contourn').onchange = (e) => { state.contourDensity = e.target.value; store('contour_density', state.contourDensity); };
+$('mirror').style.display = CAN_MIRROR ? '' : 'none';
+$('mirror').title = 'Mirror images across the symmetry planes: the whole structure, not only the simulated part ('
+  + MIRRORS.map((M) => M.face + (M.sign < 0 ? ': antisymmetric' : '')).join(', ') + ') (M)';
+$('mirror').onclick = () => { state.mirror = !state.mirror; boundsChanged(); };
 $('lines').onclick = () => { state.lines = !state.lines; syncControls(); };
 $('ghost').onclick = () => { state.ghost = !state.ghost; syncControls(); };
+$('box').onclick = () => { state.box = !state.box; store('box', state.box ? 'on' : 'off'); syncControls(); };
+$('axesbtn').onclick = () => { state.axes = !state.axes; store('axes', state.axes ? 'on' : 'off');
+  if (!cam.moved) fitDistance(); syncControls(); };   // room for the labels
+$('stretch').onclick = () => { state.stretch = !state.stretch; fitDistance(); updateReadout(); syncControls(); };
+$('spin').onclick = () => { state.spin = !state.spin; syncControls(); };
 $('present').onclick = () => { document.body.classList.toggle('present'); syncControls(); setTimeout(layout, 0); };
 $('theme').onclick = () => {
   const dark = getComputedStyle(document.documentElement).colorScheme === 'dark';
@@ -998,9 +1300,15 @@ $('theme').onclick = () => {
 function fileStem() { return (DATA.title || 'mode').replace(/[^\w.-]+/g, '_').slice(0, 60); }
 function download(href, name) { const a = document.createElement('a'); a.href = href; a.download = name;
   document.body.appendChild(a); a.click(); a.remove(); }
-$('png').onclick = () => { draw(); download(canvas.toDataURL('image/png'), fileStem() + '.png'); };
+$('png').onclick = () => {
+  // one draw at the Plot settings PNG size (the canvases take that many pixels for it), then back to the screen's
+  renderScale = fig.export_scale; draw();
+  const url = composite(document.createElement('canvas')).toDataURL('image/png');
+  renderScale = 1; draw();
+  download(url, fileStem() + '.png');
+};
 // ---------- video: the Record button (videoConfig, recordVideo and the MP4 muxer: page_common.js) ----------
-let recorder = null;
+let recorder = null, recordCanvas = null;   // recordings capture the composite (view + overlay), refreshed after each draw
 const RECORD_PERIODS = 3;
 $('record').onclick = async () => {
   if (recorder) { recorder.stop(); return; }
@@ -1012,9 +1320,10 @@ $('record').onclick = async () => {
   if (!config) { video = null; recordRealtime(); return; }
   state.playing = true; syncControls();
   $('rec').classList.add('on'); $('record').textContent = 'Stop';
+  const shot = document.createElement('canvas');
   try {
     const blob = await recordVideo(config, RECORD_PERIODS / Math.max(state.speed, 0.05), (dt) => { advance(dt); draw(); },
-                                   () => canvas, $('record'));
+                                   () => composite(shot), $('record'));
     if (blob) download(URL.createObjectURL(blob), fileStem() + '.mp4');
   } catch (err) { alert('Recording failed: ' + err.message); }
   finally { video = null; $('rec').classList.remove('on'); $('record').textContent = 'Record'; }
@@ -1022,22 +1331,25 @@ $('record').onclick = async () => {
 function recordRealtime() {
   // MediaRecorder fallback (no WebCodecs H.264): real time, the browser's format (MP4 or WebM)
   if (!canvas.captureStream || !window.MediaRecorder) { alert('This browser cannot record the canvas.'); return; }
+  recordCanvas = document.createElement('canvas');
+  draw(); composite(recordCanvas);
   const types = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'];
   const type = types.find((t) => MediaRecorder.isTypeSupported(t)) || '';
   const chunks = [];
-  recorder = new MediaRecorder(canvas.captureStream(60), type ? { mimeType: type, videoBitsPerSecond: 16e6 } : {});
+  recorder = new MediaRecorder(recordCanvas.captureStream(60), type ? { mimeType: type, videoBitsPerSecond: 16e6 } : {});
   recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
   recorder.onstop = () => {
     const blob = new Blob(chunks, { type: recorder.mimeType || 'video/webm' });
     download(URL.createObjectURL(blob), fileStem() + (blob.type.includes('mp4') ? '.mp4' : '.webm'));
-    recorder = null; $('rec').classList.remove('on'); $('record').textContent = 'Record';
+    recorder = null; recordCanvas = null; $('rec').classList.remove('on'); $('record').textContent = 'Record';
   };
   state.playing = true; syncControls();
   recorder.start(); $('rec').classList.add('on'); $('record').textContent = 'Stop';
   setTimeout(() => { if (recorder) recorder.stop(); }, 1000 * RECORD_PERIODS / Math.max(state.speed, 0.05));
 }
 window.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
+  if (e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;   // browser shortcuts (copy, select all) are not view keys
   const k = e.key;
   if (k === ' ') { state.playing = !state.playing; syncControls(); e.preventDefault(); }
   else if (k === 'ArrowLeft') { neighbour(-1, 0); e.preventDefault(); }
@@ -1048,44 +1360,66 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'f' || k === 'F') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); }
   else if (k === 'l' || k === 'L') $('lines').click();
   else if (k === 'g' || k === 'G') $('ghost').click();
+  else if ((k === 'm' || k === 'M') && CAN_MIRROR) $('mirror').click();
+  else if (k === 'b' || k === 'B') $('box').click();
+  else if (k === 'a' || k === 'A') $('axesbtn').click();
+  else if ((k === 't' || k === 'T') && CAN_STRETCH) $('stretch').click();
+  else if (k === 's' || k === 'S') $('spin').click();
+  else if (k === 'c' || k === 'C') $('contours').click();   // (a disabled button takes no click)
 });
 
 // ---------- pointer: orbit, pan, zoom ----------
 const pointers = new Map(); let pinch = 0;
-canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, [e.clientX, e.clientY, e.shiftKey || e.button === 2]); });
-canvas.addEventListener('pointerup', (e) => { pointers.delete(e.pointerId); pinch = 0; });
-canvas.addEventListener('pointercancel', (e) => { pointers.delete(e.pointerId); pinch = 0; });
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  if (startPartDrag(e)) return;              // the colour bar (page_common.js)
+  pointers.set(e.pointerId, [e.clientX, e.clientY, e.shiftKey || e.button === 2]);
+});
+canvas.addEventListener('pointerup', (e) => { endPartDrag(e); pointers.delete(e.pointerId); pinch = 0; });
+canvas.addEventListener('pointercancel', (e) => { endPartDrag(e); pointers.delete(e.pointerId); pinch = 0; });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointermove', (e) => {
-  if (!pointers.has(e.pointerId)) return;
+  if (movePartDrag(e)) return;
+  if (!pointers.has(e.pointerId)) { canvas.style.cursor = partUnder(e) ? 'move' : ''; return; }
   const [px, py, pan] = pointers.get(e.pointerId); const dx = e.clientX - px, dy = e.clientY - py;
   pointers.set(e.pointerId, [e.clientX, e.clientY, pan]);
   if (pointers.size === 2) {
     const [a, b] = [...pointers.values()]; const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-    if (pinch) cam.dist *= pinch / d; pinch = d; return;
+    if (pinch) { cam.dist *= pinch / d; cam.moved = true; }
+    pinch = d; return;
   }
   if (pan) {
-    const f = norm(eyeDir().map((v) => -v)); const s = norm(cross(f, UP)); const u = cross(s, f);
+    const { s, u } = cameraAxes();
     const k = cam.dist * 0.0018;
-    cam.target = cam.target.map((t, i) => t - (s[i] * dx - u[i] * dy) * k);
+    cam.target = cam.target.map((t, i) => t - (s[i] * dx - u[i] * dy) * k); cam.moved = true;
   } else {
     cam.az -= dx * 0.008; cam.el = Math.max(-1.55, Math.min(1.56, cam.el + dy * 0.008));
   }
 });
-canvas.addEventListener('wheel', (e) => { e.preventDefault(); cam.dist *= Math.exp(e.deltaY * 0.0012); }, { passive: false });
-canvas.addEventListener('dblclick', () => resetCamera());
+canvas.addEventListener('wheel', (e) => { e.preventDefault(); cam.dist *= Math.exp(e.deltaY * 0.0012); cam.moved = true; }, { passive: false });
+canvas.addEventListener('dblclick', (e) => {   // on the colour bar: back to its home place; elsewhere the view
+  const part = partUnder(e);
+  if (part) homePart(part); else resetCamera();
+});
 // the [A] corner button; it gives the focus back (a later Space / key goes to the page's keys, not a second reset)
 document.getElementById('resetview').addEventListener('click', (e) => { resetCamera(); e.currentTarget.blur(); });
 
 // ---------- loop ----------
 function layout() { resize(); fitDistance(); drawBands(); }
 let last = performance.now();
+const SPIN_RATE = 2 * Math.PI / 12;          // one turn in 12 s
 // the page's clocks by dt seconds; a recording calls advance + draw per frame instead of frame(), so anything that
 // moves with time goes here or recordings miss it
-function advance(dt) { if (state.playing) state.theta = (state.theta + 2 * Math.PI * state.speed * dt) % (2 * Math.PI); }
+function advance(dt) {
+  if (state.playing) state.theta = (state.theta + 2 * Math.PI * state.speed * dt) % (2 * Math.PI);
+  if (state.spin) cam.az -= SPIN_RATE * dt;
+}
 function frame(now) {
   const dt = Math.min((now - last) / 1000, 0.1); last = now;
-  if (!video) { advance(dt); draw(); }   // an MP4 recording steps and draws on its own clock
+  if (!video) {   // an MP4 recording steps and draws on its own clock
+    advance(dt); draw();
+    if (recordCanvas) composite(recordCanvas);
+  }
   requestAnimationFrame(frame);
 }
 readTheme();
@@ -1100,8 +1434,8 @@ window.addEventListener('message', (event) => {
 });
 window.addEventListener('resize', () => { drawBands(); });
 if (gl) { try { setupGL(); } catch (err) { $('empty').hidden = false; $('empty').textContent = 'WebGL error: ' + err.message; } }
-fillColorChoices(); fillCmapChoices(); syncControls(); resize(); resetCamera(); uploadMode(); updateReadout(); drawBands();
-window.modePlayer = { state, select, draw, cam };
+fillColorChoices(); fillCmapChoices(); syncControls(); resize(); resetCamera(); uploadMode(); updateReadout(); syncSettings(); drawBands();
+window.modePlayer = { state, select, draw, cam, limits, figure: fig };
 requestAnimationFrame(frame);
 })();
 </script>

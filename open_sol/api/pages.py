@@ -17,10 +17,10 @@ from ..model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINE
                             get_registry)
 from ..viz.field_viewer import (MAX_VOLUME_FRAMES, ViewerFlow, ViewerFrame, ViewerGeometry, ViewerLayer, ViewerMirror,
                                 ViewerMotion, ViewerQuantity, ViewerRevolution, ViewerVectors, ViewerVolume,
-                                figure_settings,
                                 layer_from_field, mirror_plane, plan_frames, reduced_volume, snap_to_mirrors,
                                 strided_layer, time_label, write_field_viewer)
 from ..viz.mode_player import mode_player_from_results
+from ..viz.page_common import figure_settings
 
 # web page deformed shapes (2D models): physics type -> (ViewerMotion components, displacement fields, their imaginary
 # parts when the run has them, the stiffness field whose cells <= 0 are void or ''), and the studies whose states
@@ -284,12 +284,12 @@ class ResultsPages:
         pass it (its sizes per group let a caller choose fields). None = the only mode_shapes result. geometry (field pages):
         the model objects (built parameters) go on the page, the outlines on every map / cut plane and in 3D the
         object edges and surfaces, shown or hidden there. A model with mirror planes (field pages:
-        core.mirror.unfold_faces, also the rotation axis of an axisymmetric field; 2D DFT maps): the page draws the
-        mirror images of the field (its parity's signs) and objects too,
+        core.mirror.unfold_faces, also the rotation axis of an axisymmetric field; 2D DFT maps; mode_shapes pages):
+        the page draws the mirror images of the field (its parity's signs) and objects, or of the mode, too,
         the whole structure, with a Mirror button to show the simulated part alone. Large data is thinned (grid
-        stride, evenly kept frames; the page subtitle says so). figure (field and DFT pages; ValueError on a
-        mode_shapes page): {setting: value} the page's Plot settings panel opens with (viz.field_viewer
-        figure_settings: font sizes, colour and axis limits, colour bar and label places, PNG size). Other result
+        stride, evenly kept frames; the page subtitle says so). figure: {setting: value} the page's Plot settings
+        panel opens with (viz.page_common.figure_settings: font sizes, colour and axis limits, colour bar and label
+        places, PNG size; a mode_shapes page takes viz.mode_player.MODE_FIGURE_KEYS of them). Other result
         kinds (curves, tables) raise ValueError: they are figures (figure())."""
         kinds = self._result_kinds()
         if what is None:
@@ -303,11 +303,9 @@ class ResultsPages:
         if not field_keys:
             kind = kinds[what]
             if kind == 'mode_shapes':
-                if figure:
-                    raise ValueError(f'figure= sets the Plot settings of a field page; {what!r} is a mode_shapes '
-                                     'result (the mode animation has none)')
+                faces = {} if self.spec is None else self._page_mirror_faces(what.partition('.')[0])
                 return mode_player_from_results(self, path, key=what, title=title, fields=fields,
-                                                max_bytes=max_bytes)
+                                                max_bytes=max_bytes, mirror_faces=faces, figure=figure)
             if fields is not None or max_bytes is not None:
                 raise ValueError(f'fields= / max_bytes= choose the kept groups of a mode_shapes page; {what!r} is a '
                                  f'{kind} result')

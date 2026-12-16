@@ -352,7 +352,8 @@ _SHAPES_EXACT_TOLERANCE = 1e-12   # relative: copies of the same float64 numbers
 _SHAPES_DTYPES = {'nodes': ('float64', 2), 'triangles': ('int32', 2), 'resonance_number': ('int32', 1),
                   'frequency': ('float64', 1), 'q_factor': ('float64', 1), 'displacement_re': ('float32', 3),
                   'displacement_im': ('float32', 3), 'bloch_k': ('float64', 1), 'periodic': ('int8', 1),
-                  'period': ('float64', 1), 'density': ('float64', 1), 'stress_re': ('float32', 3),
+                  'period': ('float64', 1), 'window': ('float64', 1), 'density': ('float64', 1),
+                  'stress_re': ('float32', 3),
                   'stress_im': ('float32', 3), 'strain_re': ('float32', 3), 'strain_im': ('float32', 3)}
 _SHAPES_HOOKE_TOLERANCE = 1e-5    # of the peak |stress|: sigma = lambda tr(eps) I + 2 mu eps on float32 stress / strain
 
@@ -385,7 +386,7 @@ def _contract_problems(shapes):
     expected_shapes = {'nodes': (n_nodes, 3), 'triangles': (shapes['triangles'].shape[0], 3),
                        'resonance_number': (count,), 'q_factor': (count,), 'displacement_re': (count, n_nodes, 3),
                        'displacement_im': (count, n_nodes, 3), 'bloch_k': (3,), 'periodic': (3,), 'period': (3,),
-                       'density': (n_nodes,), **{f'{tensor}_{part}': (count, n_nodes, 6) for tensor in
+                       'window': (6,), 'density': (n_nodes,), **{f'{tensor}_{part}': (count, n_nodes, 6) for tensor in
                                                  ('stress', 'strain') for part in ('re', 'im')}}
     problems += [f'{key}: shape {shapes[key].shape}, expected {shape}' for key, shape in expected_shapes.items()
                  if shapes[key].shape != shape]
@@ -428,8 +429,10 @@ def _check_mode_shapes(results_by_name):
     expected_volume = _TEMPLATE_CORE * (_TEMPLATE_PERIOD * _TEMPLATE_CORE
                                         + 0.5 * _TEMPLATE_PERIOD * (_TEMPLATE_WIDTH - _TEMPLATE_CORE))
     errors['outward_surface_volume'] = abs(volume / expected_volume - 1.0)
+    cell_size = [_TEMPLATE_PERIOD, _TEMPLATE_WIDTH, _TEMPLATE_CORE]
     cell = np.concatenate([shapes['bloch_k'] / np.array([wavenumber, 1.0, 1.0]) - [1.0, 0.0, 0.0],
-                           shapes['period'] / [_TEMPLATE_PERIOD, _TEMPLATE_WIDTH, _TEMPLATE_CORE] - 1.0])
+                           shapes['period'] / cell_size - 1.0,
+                           (shapes['window'][3:] - shapes['window'][:3]) / cell_size - 1.0])   # no PML: the window
     errors['cell'] = (float(np.abs(cell).max()) if np.array_equal(shapes['periodic'], [1, 0, 0]) else math.inf)
     # one isotropic material: the nodal averages of stress and strain keep Hooke's law exactly (columns xx, yy, zz,
     # xy, xz, yz, tensor shear strain), complex parts each

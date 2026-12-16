@@ -5,21 +5,26 @@ optionally the complex stress / strain / potential per mode and the nodal densit
 period) into `mode_player.html`, a single page with no network use (hand-written WebGL2, data embedded as base64); the
 page derives what it colours by from them (components, von Mises, principal stresses, energy densities).
 `mode_player_from_results` reads it from an api.Results (duck-typed: viz never imports api or model), from a saved run
-or a live session.
+or a live session. `PlayerMirror`s let the page draw the mirror images of a half / quarter model (its Mirror button).
 """
 
 import base64
 import math
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from .page_common import render_page, write_page
+from .page_common import OUTER_FACES, figure_rules, figure_settings, render_page, write_page
 
 TEMPLATE_FILE = 'mode_player.html'
 DATA_MARKER = '/*__MODE_DATA__*/null'
 FORMAT = 'open_sol.mode_player'
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2                     # 2: length_scale, mirrors, figure (Plot settings)
+# Plot settings this page offers (page_common rules); colour values are normalised: fractions of the mode's largest
+MODE_FIGURE_KEYS = ('font_size', 'title_size', 'title', 'color_min', 'color_max', 'colorbar', 'colorbar_length',
+                    'contour_step', 'contour_color', 'contour_width', 'x_min', 'x_max', 'y_min', 'y_max', 'z_min',
+                    'z_max', 'background', 'export_scale')
 _INT16_MAX = 32767
 # optional per-mode groups beside the displacement: page group -> (PlayerMode attribute, components per node); the
 # piezoelectric potential travels with the stress (the mode_shapes feature keeps both or neither)
@@ -44,6 +49,15 @@ class PlayerMode:
     stress: np.ndarray | None = None       # complex (n_nodes, 6): xx, yy, zz, xy, xz, yz (only its shape is drawn)
     strain: np.ndarray | None = None       # complex (n_nodes, 6), same order, tensor shear strain
     potential: np.ndarray | None = None    # complex (n_nodes,)
+
+
+@dataclass(eq=False)
+class PlayerMirror:
+    """A mirror plane the page can unfold across: outer face 'x_lo' ... 'z_hi' at position (m) on its axis. sign of the
+    mode about it: +1 symmetric (the image displacement is the reflected vector), -1 antisymmetric (its negative)."""
+    face: str
+    position: float
+    sign: int = 1
 
 
 @dataclass(eq=False)
@@ -124,12 +138,40 @@ class ModePageTooLarge(ValueError):
                          f'{max_bytes / 1e6:.0f} MB): choose fewer fields (fields=)')
 
 
+def _mirror_data(mirrors, positions, scale, lattice_axis):
+    """JSON of the PlayerMirrors (positions in length units); ValueError for an unknown or repeated face, a sign other
+    than +-1, a plane inside the body or one across the lattice axis (None: no lattice)."""
+    faces = [mirror.face for mirror in mirrors]
+    if len(set(faces)) != len(faces):
+        raise ValueError(f'mirror faces repeat: {faces}')
+    data = []
+    tolerance = 1e-6 * (float(np.max(np.ptp(positions, axis=0))) or 1.0)
+    for mirror in mirrors:
+        if mirror.face not in OUTER_FACES or mirror.sign not in (1, -1):
+            raise ValueError(f'mirror {mirror.face!r} sign {mirror.sign!r}: faces {OUTER_FACES}, signs +1 / -1')
+        axis, side = mirror.face.split('_')
+        index = 'xyz'.index(axis)
+        coordinates = positions[:, index]
+        beyond = mirror.position - coordinates.min() if side == 'lo' else coordinates.max() - mirror.position
+        if beyond > tolerance:
+            raise ValueError(f'mirror {mirror.face} at {mirror.position:g} m cuts the body: it reaches {beyond:g} m '
+                             'past the plane')
+        if lattice_axis is not None and abs(lattice_axis[index]) > 1e-9:
+            raise ValueError(f'mirror {mirror.face} lies across the lattice axis: a periodic cell has no mirror there')
+        data.append({'face': mirror.face, 'axis': axis, 'position': float(mirror.position) / scale,
+                     'sign': int(mirror.sign)})
+    return data
+
+
 def player_data(positions, triangles, modes, bands=None, lattice_period=None, lattice_axis=(1.0, 0.0, 0.0),
-                title='', subtitle='', dimensions=3, up=(0.0, 0.0, 1.0), view=None, default_mode=0, density=None):
+                title='', subtitle='', dimensions=3, up=(0.0, 0.0, 1.0), view=None, default_mode=0, density=None,
+                mirrors=(), figure=None):
     """The JSON-able dict the page reads. positions (n, 3) in m (2D: z = 0), triangles (m, 3) node indices,
     modes [PlayerMode] (a stress / strain / potential group goes on the page when every mode has it, else none may),
     bands BandTable or None, lattice_period (m) with lattice_axis tiles the cell (None: one cell). view = (azimuth,
-    elevation) degrees about `up`, None = the page default. density (n,) kg/m^3 or None: the kinetic energy density."""
+    elevation) degrees about `up`, None = the page default. density (n,) kg/m^3 or None: the kinetic energy density.
+    mirrors [PlayerMirror]: the planes of the Mirror button. figure: the Plot settings (MODE_FIGURE_KEYS) it opens with."""
+    figure = figure_settings(figure, MODE_FIGURE_KEYS)
     positions = np.asarray(positions, dtype=np.float64).reshape(-1, 3)
     triangles = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
     if not len(modes):
@@ -166,6 +208,9 @@ def player_data(positions, triangles, modes, bands=None, lattice_period=None, la
         out_modes.append(entry)
     data = {
         'format': FORMAT, 'version': FORMAT_VERSION, 'title': title, 'subtitle': subtitle, 'length_unit': unit,
+        'length_scale': float(scale),   # m per length unit of the page
+        'figure': figure or None, 'figure_rules': figure_rules(MODE_FIGURE_KEYS),
+        'mirrors': _mirror_data(list(mirrors), positions, scale, lattice_axis if lattice_period else None),
         'geometry': {'dimensions': int(dimensions), 'positions': _b64((positions / scale).astype('<f4')),
                      'triangles': _b64(triangles.astype('<u4')), 'up': [float(v) for v in up]},
         'lattice': None, 'bands': None, 'modes': out_modes, 'fields': groups, 'density': None,
@@ -302,12 +347,37 @@ def _group_values(entry, group, j):
     return np.asarray(real, dtype=np.float64) + 1j * np.asarray(imaginary, dtype=np.float64)
 
 
-def mode_player_from_results(results, path, key=None, title=None, subtitle=None, fields=None, max_bytes=None) -> str:
+def _result_mirrors(entry, mirror_faces, periodic):
+    """PlayerMirrors of {face: sign} on the window faces of a mode_shapes result dict; RuntimeWarning for what is not
+    offered (a result without its window, a face across a Bloch-periodic axis)."""
+    if not mirror_faces:
+        return []
+    window = entry.get('window')
+    if window is None:
+        warnings.warn('web page mirror images: not offered (this mode_shapes result is from before the domain window '
+                      'was kept with it: compute again)', RuntimeWarning, stacklevel=4)
+        return []
+    mirrors, across = [], []
+    for face, sign in sorted(mirror_faces.items()):
+        index = 'xyz'.index(face[0])
+        if periodic[index]:
+            across.append(face)
+            continue
+        mirrors.append(PlayerMirror(face, float(window[index + (3 if face.endswith('_hi') else 0)]), int(sign)))
+    if across:
+        warnings.warn(f"web page mirror images: not across {', '.join(across)} (a Bloch-periodic axis of the cell)",
+                      RuntimeWarning, stacklevel=4)
+    return mirrors
+
+
+def mode_player_from_results(results, path, key=None, title=None, subtitle=None, fields=None, max_bytes=None,
+                             mirror_faces=None, figure=None) -> str:
     """Write the player page of a mode_shapes result (key 'physics.feature'; None = the only one) of a Results,
     live or loaded: in a sweep every successful value on the same surface mesh, its Bloch wavenumber as the band
     diagram abscissa (another swept parameter otherwise); fields = the stored PAGE_FIELDS to put on the page (None =
-    every stored one); max_bytes: ModePageTooLarge (nothing written) when the mode data would pass it. Returns the
-    written path."""
+    every stored one); max_bytes: ModePageTooLarge (nothing written) when the mode data would pass it. mirror_faces
+    {face: sign}: the model's mirror planes (core.mirror); figure: player_data's. Returns the written path."""
+    figure_settings(figure, MODE_FIGURE_KEYS)   # a wrong setting raises before any mode is read
     key = _mode_key(results, key)
     entries = _mesh_entries(results, key)
     first = entries[-1][1]
@@ -376,4 +446,5 @@ def mode_player_from_results(results, path, key=None, title=None, subtitle=None,
                                        'lattice_axis': tuple(float(i == axis) for i in range(3))}
     return write_mode_player(path, first['nodes'], first['triangles'], modes, bands=bands, title=title,
                              subtitle=subtitle, dimensions=dimensions, default_mode=middle,
-                             density=first.get('density'), **lattice)
+                             density=first.get('density'), figure=figure,
+                             mirrors=_result_mirrors(first, mirror_faces, periodic), **lattice)

@@ -5,9 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Field viewer</title>
 <!-- open_sol field viewer: one self-contained page (no network). viz/field_viewer.py fills the data block below
-     and splices viz/page_common.js (base64 helpers, colour maps, camera matrices, MP4 encoder: shared with
-     viz/mode_player.html) in at the PAGE_COMMON marker. The Plot settings (fig) take their keys and checks from
-     DATA.figure_rules; their defaults (FIGURE_STYLE) and the panel's fs_<key> inputs are the page's own. -->
+     and splices viz/page_common.js (base64 helpers, colour maps, camera matrices, mirror images, Plot settings, axes and
+     colour bar, MP4 encoder: shared with viz/mode_player.html) in at the PAGE_COMMON marker. The Plot settings (fig)
+     take their keys and checks from DATA.figure_rules; their defaults (FIGURE_STYLE) and the panel's fs_<key> inputs are
+     the page's own. -->
 <style>
 :root {
   --bg: #f4f5f7;
@@ -319,13 +320,6 @@ const $ = (id) => document.getElementById(id);
 function store(key, value) { try { const s = key === 'theme' || key === 'view3d' ? localStorage : sessionStorage;
   if (value === undefined) return s.getItem('field_viewer.' + key);
   s.setItem('field_viewer.' + key, value); } catch (e) { return null; } return null; }
-function niceUnit(u) { return (u || '').replace(/^u(?=[a-zA-Z])/, 'µ'); }
-const PREFIXES = [[1e12, 'T'], [1e9, 'G'], [1e6, 'M'], [1e3, 'k'], [1, ''], [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p']];
-function prefixable(unit) {
-  // no SI prefix on units that start with one (kg, mT, mol), whose first factor has a power (m^2) or that take
-  // none (a.u., dB, deg, rad, %)
-  return !!unit && !/^[TGMkmµunp][A-Za-z]/.test(unit) && !/^[^/]*(\^|²|³)/.test(unit) && !/^(a\.u\.|1|dB|deg|rad|%)$/.test(unit);
-}
 function fmtValue(v, unit) {
   // a value with an SI prefix on a plain unit (V/m -> kV/m), else scientific
   if (!isFinite(v)) return '–';
@@ -337,20 +331,10 @@ function fmtValue(v, unit) {
   const t = (a >= 1e-2 && a < 1e4) ? Number(v.toPrecision(3)).toString() : v.toExponential(1).replace('e+', 'e');
   return t + (unit ? ' ' + unit : '');
 }
-function superscript(n) { return String(n).replace(/[-0-9]/g, (ch) => '⁻⁰¹²³⁴⁵⁶⁷⁸⁹'['-0123456789'.indexOf(ch)]); }
-function barScale(lo, hi, unit) {
-  // one factor for every tick label of the colour bar, named with the unit: an SI prefix on a plain unit (MPa),
-  // else a power of 1000 (×10⁻⁶ m^2)
-  const a = Math.max(Math.abs(lo), Math.abs(hi));
-  if (!(a > 0) || !isFinite(a)) return { factor: 1, unit: unit || '' };
-  if (prefixable(unit) && a >= 1e-12 && a < 1e15) for (const [s, p] of PREFIXES) if (a >= s) return { factor: s, unit: p + unit };
-  if (a >= 1e-2 && a < 1e4) return { factor: 1, unit: unit || '' };
-  const e = 3 * Math.floor(Math.log10(a) / 3);
-  return { factor: Math.pow(10, e), unit: '×10' + superscript(e) + (unit ? ' ' + unit : '') };
-}
 
-// ---------- shared with the other page (viz/page_common.js: base64 helpers, colour maps, camera matrices, MP4
-// encoder): spliced in here when the page is written ----------
+// ---------- shared with the other page (viz/page_common.js: base64 helpers, units, colour maps, camera matrices,
+// mirror images, Plot settings, bounds, axes / heading / colour bar, MP4 encoder): spliced in here when the page is
+// written ----------
 /*__PAGE_COMMON__*/
 
 // ---------- data ----------
@@ -390,7 +374,7 @@ const SCALAR_KIND = (() => {
 const KIND_CMAP = { temperature: 'inferno', potential: 'plasma', density: 'viridis', other: 'viridis' };
 function cmapStoreKey() { return DIVERGING ? 'cmap_signed' : SCALAR_KIND === 'other' ? 'cmap' : 'cmap:' + SCALAR_KIND; }
 
-// ---------- plot settings (the Plot settings panel; keys and values as viz.field_viewer.figure_settings) ----------
+// ---------- plot settings (the Plot settings panel; keys and values as viz.page_common.figure_settings) ----------
 // fig: lengths in m, colour limits in the field's unit, null = automatic. Start: the defaults, then what this browser
 // tab remembers (the style for every page; the limits for this file and field, so a rewritten page of the same model
 // keeps them), then DATA.figure (Results.export_html(figure=...))
@@ -399,7 +383,7 @@ const FIGURE_STYLE = { font_size: 11, title_size: 26, title: 'top_left', colorba
   horizontal_axis: 'bottom', vertical_axis: 'left', scale_bar: 'on', scale_bar_color: 'auto', legend_color: 'auto',
   background: 'theme', export_scale: 1, contour_labels: 'on', contour_label_every: 'auto', contour_color: 'auto',
   contour_width: 1.6 };
-// the rules come from Python (viz.field_viewer FIGURE_CHOICES / _RANGES / _LIMITS / _LENGTHS), the defaults are the page's
+// the rules come from Python (viz.page_common FIGURE_CHOICES / _RANGES / _LIMITS / _LENGTHS), the defaults are the page's
 const FIGURE_CHOICES = DATA.figure_rules.choices;
 const FIGURE_RANGES = DATA.figure_rules.ranges;
 const FIGURE_LENGTHS = DATA.figure_rules.lengths;   // positive lengths (m)
@@ -410,35 +394,9 @@ const FILE_KEYS = [...LIMIT_KEYS, ...FIGURE_LENGTHS, ...FIGURE_VALUES];   // val
 function fieldUnitKey(k) { return k.startsWith('color') || FIGURE_VALUES.includes(k); }   // kept only for the same quantity
 const FIGURE_DEFAULTS = Object.assign({}, FIGURE_STYLE, Object.fromEntries(FILE_KEYS.map((k) => [k, null])));
 const LIMITS_STORE = 'limits:' + location.pathname;
-const QUANTITY_KEY = Q.label + '|' + (Q.unit || '');
-function validSetting(k, v) {
-  if (k in FIGURE_COLORS) return FIGURE_COLORS[k].includes(v) || (typeof v === 'string' && /^#[0-9a-f]{6}$/.test(v));
-  if (k in FIGURE_CHOICES) return FIGURE_CHOICES[k].includes(v);
-  if (v === null) return FIGURE_DEFAULTS[k] === null;
-  if (typeof v !== 'number' || !isFinite(v)) return false;
-  if (FIGURE_LENGTHS.includes(k) || FIGURE_VALUES.includes(k)) return v > 0;
-  return !(k in FIGURE_RANGES) || (v >= FIGURE_RANGES[k][0] && v <= FIGURE_RANGES[k][1]);
-}
-function storedJson(key) { try { const v = JSON.parse(store(key) || 'null'); return v && typeof v === 'object' ? v : {}; }
-  catch (e) { return {}; } }
-const rememberedLimits = new Set();            // limit keys taken from the browser (dropped when they miss the data)
-const fig = (() => {
-  const out = Object.assign({}, FIGURE_DEFAULTS), style = storedJson('style'), kept = storedJson(LIMITS_STORE);
-  for (const k of Object.keys(FIGURE_STYLE)) if (k in style && validSetting(k, style[k])) out[k] = style[k];
-  for (const k of FILE_KEYS) if (typeof kept[k] === 'number' && validSetting(k, kept[k])
-      && (!fieldUnitKey(k) || kept.quantity === QUANTITY_KEY)) { out[k] = kept[k]; rememberedLimits.add(k); }
-  for (const [k, v] of Object.entries(DATA.figure || {})) if (k in FIGURE_DEFAULTS && validSetting(k, v)) {
-    out[k] = v; rememberedLimits.delete(k); }
-  return out;
-})();
+function quantityKey() { return Q.label + '|' + (Q.unit || ''); }
+const fig = openingFigure();
 function scaleBarOffered() { return PLANAR && fig.scale_bar === 'on'; }   // one plane (a 3D view keeps its axes); face-on or tilted
-function saveFigure() {
-  // only what differs from the defaults, so a page with new defaults is not held to the old ones
-  store('style', JSON.stringify(Object.fromEntries(Object.keys(FIGURE_STYLE).filter((k) => fig[k] !== FIGURE_STYLE[k]).map((k) => [k, fig[k]]))));
-  const kept = { quantity: QUANTITY_KEY };
-  for (const k of FILE_KEYS) if (fig[k] !== null) kept[k] = fig[k];
-  store(LIMITS_STORE, JSON.stringify(kept));
-}
 
 // layer geometry: positions (n, 3) in length units, triangles, optional edges for mesh lines
 const LAYERS = DATA.layers.map((L, index) => {
@@ -477,8 +435,6 @@ const LAYERS = DATA.layers.map((L, index) => {
   return { index, name: L.name || '', n, pos, tri, edges, normal, axis: iw, position: w, visible: true };
 });
 
-const AXIS_NAMES = ['x', 'y', 'z'];
-
 // planar: a 2D map, or 3D cut planes all in one plane (a single cut): shown face-on as the GUI canvas shows it (u to
 // the right, v up); NORMAL = the axis it faces, PLANE_AXES = its (u, v)
 // (a page with the whole 3D field, DATA.volume, is never planar: its one cut is then a plane in the volume's box)
@@ -488,20 +444,10 @@ const PLANE_AXES = [AX[DATA.layers[0].axes[0]], AX[DATA.layers[0].axes[1]]];
 const FACE_ON = { 0: [Math.PI, 0], 1: [Math.PI / 2, 0], 2: [Math.PI / 2, 89.4 * Math.PI / 180] };   // (az, el)
 
 // mirror planes (DATA.mirrors): the images of a half / quarter model drawn as reflected copies of every layer and
-// object (x' = 2 p - x on each mirrored axis; field values times the face's sign, an odd phase shifted by pi); both
-// faces of one axis give one image each side (as core.mirror.unfold_field), products across axes; a planar view keeps
-// its one plane (no images along its normal)
+// object (page_common.js mirrorImages; field values times the image's sign, an odd phase shifted by pi); a planar view
+// keeps its one plane (no images along its normal)
 const MIRRORS = (DATA.mirrors || []).filter((M) => !(PLANAR && AX[M.axis] === NORMAL));
-const IDENTITY_IMAGE = { a: [1, 1, 1], b: [0, 0, 0], sign: 1 };
-const MIRROR_IMAGES = (() => {
-  let images = [IDENTITY_IMAGE];
-  for (const c of [0, 1, 2]) {
-    const faces = MIRRORS.filter((M) => AX[M.axis] === c);
-    if (faces.length) images = images.flatMap((I) => [I, ...faces.map((M) => {
-      const a = I.a.slice(), b = I.b.slice(); a[c] = -1; b[c] = 2 * M.position; return { a, b, sign: I.sign * M.sign }; })]);
-  }
-  return images;
-})();
+const MIRROR_IMAGES = mirrorImages(MIRRORS);
 const CAN_MIRROR = MIRROR_IMAGES.length > 1;
 // revolution block state (`// ---- revolution ----`), here because stretch(), resetCamera() and fitDistance() read it
 // from start-up on: DATA.revolution of a 2D map that is a meridional half plane (axis: the u of the rotation axis)
@@ -553,51 +499,13 @@ const REST_SPAN = Math.max(...PLANE_AXES.map((c) => hmax[c] - hmin[c])) || 1;   
 // (the bounds stay those of the rest shape, room for the deformation would change the Stretch of thin bodies: a
 // face-on fit leaves the room around the map instead, motionInplaneReach)
 
-// thin geometries: the GUI canvas gives them unequal scales (and its side views a Stretch z); here an axis whose span is
-// below 1 / MAX_ASPECT of the largest is stretched by a 1-2-5 factor, named on its axis title and in the readout
-const MAX_ASPECT = 4;
-function niceUp(x) { const p = Math.pow(10, Math.floor(Math.log10(x)));
-  for (const m of [1, 2, 5]) if (m * p >= x * (1 - 1e-9)) return m * p; return 10 * p; }
-let bmin, bmax, center, SPAN, LARGEST, AUTO_STRETCH, CAN_STRETCH, STRETCH_TEXT;
-let clipLo, clipHi;                           // the axis limits the shaders cut at (length units; +-1e30 = none)
+// bmin, bmax, center, SPAN, AUTO_STRETCH, clipLo / clipHi: page_common.js setBounds, from these bounds
 function dataBounds(mirrored) {
   const images = mirrored ? MIRROR_IMAGES : [IDENTITY_IMAGE];
   return [[0, 1, 2].map((c) => Math.min(...images.map((I) => I.a[c] > 0 ? hmin[c] + I.b[c] : I.b[c] - hmax[c]))),
           [0, 1, 2].map((c) => Math.max(...images.map((I) => I.a[c] > 0 ? hmax[c] + I.b[c] : I.b[c] - hmin[c])))];
 }
-function limitedRange(c, lo, hi) {
-  // axis c's range [lo, hi] under its Plot settings limits (which may reach past the data, as plot limits do):
-  // { lo, hi, cutLo, cutHi }, null when the limits leave nothing or the axis is a planar view's normal
-  if (PLANAR && c === NORMAL) return null;
-  const a = fig[AXIS_NAMES[c] + '_min'], b = fig[AXIS_NAMES[c] + '_max'];
-  const out = { lo: a === null ? lo : a / LENGTH_SCALE, hi: b === null ? hi : b / LENGTH_SCALE, cutLo: a !== null, cutHi: b !== null };
-  return out.hi > out.lo ? out : null;
-}
-function setBounds(mirrored) {
-  [bmin, bmax] = dataBounds(mirrored);
-  clipLo = [-1e30, -1e30, -1e30]; clipHi = [1e30, 1e30, 1e30];
-  const slack = 1e-5 * (Math.max(...bmax.map((v, c) => v - bmin[c])) || 1);   // a cut exactly on a layer keeps it
-  for (const c of [0, 1, 2]) {
-    const R = limitedRange(c, bmin[c], bmax[c]);
-    if (!R) continue;
-    if (R.cutLo) { bmin[c] = R.lo; clipLo[c] = R.lo - slack; }
-    if (R.cutHi) { bmax[c] = R.hi; clipHi[c] = R.hi + slack; }
-  }
-  center = [0, 1, 2].map((c) => 0.5 * (bmin[c] + bmax[c]));
-  SPAN = [0, 1, 2].map((c) => bmax[c] - bmin[c]);
-  LARGEST = Math.max(...SPAN) || 1;
-  AUTO_STRETCH = SPAN.map((s) => (s > 0 && s * MAX_ASPECT < LARGEST) ? niceUp(LARGEST / (MAX_ASPECT * s)) : 1);
-  CAN_STRETCH = AUTO_STRETCH.some((f) => f > 1);
-  STRETCH_TEXT = AUTO_STRETCH.map((f, c) => f > 1 ? AXIS_NAMES[c] + ' ×' + f : '').filter(Boolean).join(', ');
-}
-{ // remembered axis limits that miss the data (another geometry under the same file name) would show nothing: dropped
-  const [lo, hi] = dataBounds(CAN_MIRROR);
-  for (const c of [0, 1, 2]) {
-    const keys = [AXIS_NAMES[c] + '_min', AXIS_NAMES[c] + '_max'], R = limitedRange(c, lo[c], hi[c]);
-    if (keys.some((k) => rememberedLimits.has(k)) && (!R || R.lo >= hi[c] || R.hi <= lo[c]))
-      for (const k of keys) if (rememberedLimits.has(k)) fig[k] = null;
-  }
-}
+dropMissedLimits(dataBounds(CAN_MIRROR));
 // the 3D view goes from page to page: every field of a model is a page of its own, so a 3D page opens as the last one of
 // the same box was left (camera, volume mode, slices, shown cut planes, mirror, stretch, box, axes, objects): written by
 // saveView while the page runs, taken up by the volume block and restoreView. What belongs to the field (levels, colours,
@@ -778,13 +686,6 @@ void main() {
   outColor = vec4(col, 1.0);
 }`;
 let prog = null, uni = {}, ready = false, boxVao = null, boxBuf = null, boxCount = 0;
-function boxLines() {
-  const c = [[bmin[0], bmin[1], bmin[2]], [bmax[0], bmin[1], bmin[2]], [bmax[0], bmax[1], bmin[2]], [bmin[0], bmax[1], bmin[2]],
-             [bmin[0], bmin[1], bmax[2]], [bmax[0], bmin[1], bmax[2]], [bmax[0], bmax[1], bmax[2]], [bmin[0], bmax[1], bmax[2]]];
-  const order = [0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7];
-  return new Float32Array(order.flatMap((i) => c[i]));
-}
-function writeBox() { if (!gl || !ready) return; gl.bindBuffer(gl.ARRAY_BUFFER, boxBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, boxLines()); }
 function compile(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
   if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
 function vertexBuffer(loc, data, size, usage) { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
@@ -861,18 +762,6 @@ function resetCamera() {
   fitDistance();
 }
 function faceOn() { return PLANAR && Math.abs(eyeDir()[NORMAL]) > 0.99; }
-// the parts drawn on the overlay canvas around the view (drawOverlay), sized by the Plot settings; device px
-const PAD = 16;                                // CSS px between the canvas edge and those parts
-const TOP_SPOT = { top_left: 'left', top_center: 'center', top_right: 'right', top: 'center' };
-function headingHeight() { return fig.title === 'off' ? 0 : 1.85 * fig.title_size * pixelRatio; }
-const BAR_FONT_SCALE = 1.3;   // the colour bar's text over the Plot settings font size (the axis ticks')
-function barMetrics() {
-  // colour bar: F text px, bar thickness, tick length; height of a horizontal bar (name, bar, ticks, labels) and
-  // width of an upright one (bar, ticks, labels over `labels` px, turned name)
-  const F = BAR_FONT_SCALE * fig.font_size * pixelRatio, thick = Math.round(0.9 * F), tick = Math.round(0.4 * F);
-  const labels = 4.2 * F;
-  return { F, thick, tick, labels, height: 1.4 * F + thick + tick + 1.25 * F, width: thick + tick + 0.3 * F + labels + 1.6 * F };
-}
 function viewInsets() {
   // device px a face-on map leaves free on each side: the heading, the colour bar, the axis ticks and titles on the
   // sides the Plot settings put them, and the [A] reset button's corner
@@ -919,13 +808,8 @@ function fitDistance() { const fov = 30 * Math.PI / 180, tan = Math.tan(fov / 2)
   const h = r / tan, w = r / (tan * Math.min(aspect, 1.0));
   cam.dist = Math.max(h, w) * (PLANAR ? 0.92 : 0.86);
   if (!PLANAR) fitBoxCorners(); }
-function cameraAxes() { const f = norm(eyeDir().map((v) => -v)); let s = norm(cross(f, UP)); if (!isFinite(s[0])) s = E1;
-  return { f, s, u: cross(s, f) }; }
 
 // ---------- drawing ----------
-function cssColor(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-function cssRgb(name) { const v = cssColor(name); if (v.startsWith('#')) return hexRgb(v);
-  const m = v.match(/[\d.]+/g); return m ? [m[0] / 255, m[1] / 255, m[2] / 255] : [0.5, 0.5, 0.5]; }
 let themeColors = null;
 function readTheme() {
   // Plot settings background 'white': a white view with dark texts in either theme (a picture for print)
@@ -937,17 +821,7 @@ function readTheme() {
     box: dark ? [0.75, 0.8, 0.9, 0.55] : [0.25, 0.3, 0.4, 0.55],
     headText: white ? '#16181d' : cssColor('--ink'), axisText: white ? '#2b303a' : cssColor('--ink-2'),
     axisTick: white ? '#5d6472' : cssColor('--ink-3'), font: getComputedStyle(document.body).fontFamily }; }
-let pixelRatio = 1;                          // device px per CSS px of the canvases
-let renderScale = 1;                         // > 1 while a PNG is drawn (Plot settings PNG size): texts and lines scale too
 const MAX_DRAW = gl ? Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), 8192) : 4096;   // canvas px per side
-function resize() {
-  const r = canvas.getBoundingClientRect();
-  const dpr = Math.min(Math.min(window.devicePixelRatio || 1, 2.5) * renderScale, MAX_DRAW / Math.max(r.width, r.height, 1));
-  const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
-  pixelRatio = dpr;
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  if (axesCanvas.width !== w || axesCanvas.height !== h) { axesCanvas.width = w; axesCanvas.height = h; }
-}
 function draw() {
   if (!gl || !ready) return;
   resize();
@@ -1017,18 +891,9 @@ function draw() {
   drawOverlay(view, proj);
   if (renderScale === 1) placeGrip(view, proj);
 }
-const NO_CLIP_LO = [-1e30, -1e30, -1e30], NO_CLIP_HI = [1e30, 1e30, 1e30];
 
-// ---------- axes: ticks and labels on the overlay canvas (true coordinates; composited into PNG and recordings) ----------
+// the overlay canvas: axes, heading, colour bar (page_common.js), material legend, scale bar, contour labels
 const axesCanvas = $('axes'), actx = axesCanvas.getContext('2d');
-function project(point, view, proj) {
-  // a point in length units -> [x, y] device px of the canvas (as the vertex shader places it), null behind the eye
-  const f = stretch(), p = [0, 1, 2].map((c) => (point[c] - center[c]) * f[c]);
-  const v = [0, 1, 2, 3].map((r) => view[r] * p[0] + view[4 + r] * p[1] + view[8 + r] * p[2] + view[12 + r]);
-  const c = [0, 1, 3].map((r) => proj[r] * v[0] + proj[4 + r] * v[1] + proj[8 + r] * v[2] + proj[12 + r] * v[3]);
-  if (!(c[2] > 1e-12)) return null;
-  return [(c[0] / c[2] + 1) * 0.5 * canvas.width, (1 - c[1] / c[2]) * 0.5 * canvas.height];
-}
 // ---------- the plot frame of a face-on map: zoom / pan move the axis limits inside it, the grip resizes it ----------
 function mapNavigable() { return PLANAR && faceOn(); }
 function planeCorner(u, v, view, proj) {
@@ -1117,202 +982,9 @@ const endGripDrag = (e) => { if (gripDrag && gripDrag.id === e.pointerId) { grip
 grip.addEventListener('pointerup', endGripDrag);
 grip.addEventListener('pointercancel', endGripDrag);
 grip.addEventListener('dblclick', () => { setPlotScale(1); fitDistance(); gripText = ''; });
-function niceTicks(lo, hi, count) {
-  // 1-2-5 ticks inside [lo, hi] and the decimals their labels need
-  const raw = (hi - lo) / Math.max(count, 1), p = Math.pow(10, Math.floor(Math.log10(raw)));
-  const step = [1, 2, 5, 10].map((m) => m * p).find((s) => s >= raw * (1 - 1e-9));
-  const first = Math.ceil(lo / step - 1e-9), ticks = [];
-  for (let k = first; k * step <= hi + 1e-9 * step; k++) ticks.push(k === 0 ? 0 : k * step);
-  return { ticks, decimals: Math.max(0, -Math.floor(Math.log10(step) + 1e-9)) };
-}
-function axisEdge(a, view, proj, middle) {
-  // of the box edges along axis a, the one furthest out from the box centre on screen (ties: bottom for an axis
-  // drawn across, left for one drawn upwards); null when every edge is behind the eye or seen end-on
-  const [b, c] = [0, 1, 2].filter((k) => k !== a);
-  let best = null;
-  for (const vb of [bmin[b], bmax[b]]) for (const vc of [bmin[c], bmax[c]]) {
-    const p0 = [0, 0, 0]; p0[a] = bmin[a]; p0[b] = vb; p0[c] = vc;
-    const p1 = p0.slice(); p1[a] = bmax[a];
-    const s0 = project(p0, view, proj), s1 = project(p1, view, proj);
-    if (!s0 || !s1) continue;
-    const dx = s1[0] - s0[0], dy = s1[1] - s0[1], len = Math.hypot(dx, dy);
-    if (len < 8 * pixelRatio) continue;
-    let n = [-dy / len, dx / len];
-    let out = (0.5 * (s0[0] + s1[0]) - middle[0]) * n[0] + (0.5 * (s0[1] + s1[1]) - middle[1]) * n[1];
-    if (out < 0) { n = [-n[0], -n[1]]; out = -out; }
-    // one plane has two edges per axis: the Plot settings side decides (below / above, left / right)
-    const side = Math.abs(dx) >= Math.abs(dy) ? (fig.horizontal_axis === 'top' ? -n[1] : n[1])
-                                              : (fig.vertical_axis === 'right' ? n[0] : -n[0]);
-    const score = PLANAR ? out + 1e6 * Math.sign(side) : out + 0.05 * len * (Math.abs(dx) >= Math.abs(dy) ? n[1] : -n[0]);
-    if (!best || score > best.score) best = { score, p0, n, len, s0, s1 };
-  }
-  return best;
-}
-function drawAxes(view, proj) {
-  actx.clearRect(0, 0, axesCanvas.width, axesCanvas.height);
-  if (!state.axes) return;
-  const middle = project(center, view, proj);
-  if (!middle) return;
-  const px = pixelRatio, fontPx = fig.font_size * px, font = fontPx + 'px ' + themeColors.font;
-  const tick = 5 * px, gap = 3 * px, f = stretch();
-  actx.lineWidth = px; actx.strokeStyle = themeColors.axisTick; actx.fillStyle = themeColors.axisText;
-  for (const a of (PLANAR ? PLANE_AXES : [0, 1, 2])) {
-    if (!(SPAN[a] > 0)) continue;
-    const edge = axisEdge(a, view, proj, middle);
-    if (!edge) continue;
-    const n = edge.n, across = Math.abs(n[1]) >= Math.abs(n[0]);   // labels below / above the edge, else beside it
-    const { ticks, decimals } = niceTicks(bmin[a], bmax[a], Math.max(2, Math.min(8, Math.round(edge.len / (8 * fontPx)))));
-    actx.font = font;
-    actx.textAlign = across ? 'center' : (n[0] > 0 ? 'left' : 'right');
-    actx.textBaseline = across ? (n[1] > 0 ? 'top' : 'bottom') : 'middle';
-    let widest = 0;
-    actx.beginPath();
-    for (const t of ticks) {
-      const p = edge.p0.slice(); p[a] = t;
-      const s = project(p, view, proj);
-      if (!s) continue;
-      actx.moveTo(s[0], s[1]); actx.lineTo(s[0] + n[0] * tick, s[1] + n[1] * tick);
-      const text = t.toFixed(decimals);
-      actx.fillText(text, s[0] + n[0] * (tick + gap), s[1] + n[1] * (tick + gap));
-      widest = Math.max(widest, actx.measureText(text).width);
-    }
-    actx.stroke();
-    // axis title beyond the tick labels, turned along an axis drawn upwards; a stretched axis names its factor
-    const title = AXIS_NAMES[a] + ' (' + lengthUnit + ')' + (f[a] > 1 ? '  ×' + f[a] : '');
-    const reach = tick + gap + (across ? 1.3 * fontPx : widest + 0.9 * fontPx);
-    const mx = 0.5 * (edge.s0[0] + edge.s1[0]) + n[0] * reach, my = 0.5 * (edge.s0[1] + edge.s1[1]) + n[1] * reach;
-    actx.font = '600 ' + font;
-    actx.save(); actx.translate(mx, my);
-    if (across) { actx.textAlign = 'center'; actx.textBaseline = n[1] > 0 ? 'top' : 'bottom'; }
-    else { actx.rotate(n[0] > 0 ? Math.PI / 2 : -Math.PI / 2); actx.textAlign = 'center'; actx.textBaseline = 'middle'; }
-    actx.fillText(title, 0, 0);
-    actx.restore();
-  }
-}
-// ---------- heading, colour bar and material legend: on the overlay canvas too, so pictures hold them as shown ----------
-const heading = { main: '', meta: '' };      // updateReadout
+// ---------- material legend and scale bar (heading, axes, colour bar: page_common.js) ----------
 let materialsShown = false;                  // syncGeometry
-function barTicks(lo, hi, logScale, factor, count) {
-  // round values along the colour bar [{ t in 0..1, text }], lowest first: 1-2-5 steps, on a log scale the decades
-  // (round values when fewer than two decades fit). The limits are labelled only when they are round themselves;
-  // the caller drops labels that would run into another
-  const l0 = Math.log10(lo), l1 = Math.log10(hi);
-  const place = (v) => Math.min(1, Math.max(0, logScale ? (Math.log10(v) - l0) / (l1 - l0) : (v - lo) / (hi - lo)));
-  if (logScale) {
-    const decades = [];
-    for (let k = Math.ceil(l0 - 1e-9); k <= l1 + 1e-9; k++)
-      decades.push({ t: place(Math.pow(10, k)), text: factor === 1 && Math.abs(k) >= 3 ? '10' + superscript(k)
-                                                  : Number((Math.pow(10, k) / factor).toPrecision(3)).toString() });
-    if (decades.length >= 2) return decades;
-  }
-  let out = [];
-  for (let n = count; n <= 8 * count && out.length < 2; n *= 2) {   // a narrow range: finer steps until two fit
-    const { ticks, decimals } = niceTicks(lo / factor, hi / factor, n);
-    out = ticks.map((v) => ({ t: place(v * factor), text: v.toFixed(decimals) }));
-  }
-  return out;
-}
-function drawHeading(c) {
-  if (fig.title === 'off') return;
-  const px = pixelRatio, size = fig.title_size * px, pad = PAD * px, spot = TOP_SPOT[fig.title];
-  const x = spot === 'left' ? pad : spot === 'right' ? canvas.width - pad : overlayCentre()[0];
-  c.textAlign = spot; c.textBaseline = 'top';
-  c.font = '600 ' + size + 'px ' + themeColors.font; c.fillStyle = themeColors.headText;
-  c.fillText(heading.main, x, pad - 0.1 * size);
-  c.font = 0.5 * size + 'px ' + themeColors.font; c.fillStyle = themeColors.axisText;
-  c.fillText(heading.meta, x, pad + 1.2 * size);
-}
-function drawColorbar(c) {
-  // home = the Plot settings place; dragged like the other MOVABLE parts (its offset is relative to that home)
-  const where = fig.colorbar;
-  MOVABLE.colorbar.box = null;
-  if (where === 'off') return;
-  const px = pixelRatio, W = canvas.width, H = canvas.height, pad = PAD * px, B = barMetrics(), F = B.F, gap = 0.6 * F;
-  const [lo, hi] = limits(), logScale = state.log && LOG_OK;
-  const decadeTicks = logScale && Math.floor(Math.log10(hi) + 1e-9) - Math.ceil(Math.log10(lo) - 1e-9) >= 1;
-  const S = decadeTicks ? { factor: 1, unit: Q.unit || '' } : barScale(lo, hi, Q.unit);   // decades: labelled 10ⁿ
-  const name = Q.label + (S.unit ? ' (' + S.unit + ')' : '') + (logScale ? ', log scale' : '');
-  const upright = where === 'left' || where === 'right', centred = where === 'top' || where === 'bottom';
-  const length = Math.min(fig.colorbar_length !== null ? fig.colorbar_length * (upright ? H : W)
-    : (upright ? 0.7 * H : centred ? 0.5 * W : Math.min(18 * F, 0.45 * W)), (upright ? H : W) - 2 * pad);
-  const ticks = barTicks(lo, hi, logScale, S.factor, Math.max(2, Math.min(8, Math.round(length / (5 * F)))));
-  const stops = CMAPS[state.cmap], [cx, cy] = overlayCentre(), taken = [];
-  const free = (a, b, margin) => !taken.some(([p, q]) => a < q + margin && b > p - margin);
-  c.font = F + 'px ' + themeColors.font; c.lineWidth = px; c.strokeStyle = themeColors.axisTick;
-  if (!upright) {
-    // name, bar, ticks and labels from the top down
-    const headH = headingHeight();
-    const homeX = where.endsWith('left') ? pad : where.endsWith('right') ? W - pad - length
-      : Math.max(pad, Math.min(cx - 0.5 * length, W - pad - length));
-    const homeY = where.startsWith('bottom') ? H - pad - B.height
-      : pad + (headH && TOP_SPOT[fig.title] === TOP_SPOT[where] ? headH + gap : 0);
-    const [x0, y0] = placePart(MOVABLE.colorbar, homeX, homeY, Math.max(length, c.measureText(name).width), B.height);
-    const barY = y0 + 1.4 * F, labelY = barY + B.thick + B.tick + 0.2 * F;
-    const gradient = c.createLinearGradient(x0, 0, x0 + length, 0);
-    stops.forEach((s, i) => gradient.addColorStop(i / (stops.length - 1), s));
-    c.fillStyle = gradient; c.fillRect(x0, barY, length, B.thick); c.strokeRect(x0, barY, length, B.thick);
-    c.fillStyle = themeColors.axisText; c.textAlign = 'left'; c.textBaseline = 'top';
-    c.fillText(name, x0, y0);
-    c.beginPath();
-    for (const T of ticks) {
-      const x = x0 + T.t * length, w = c.measureText(T.text).width;
-      const a = x - 0.5 * w;
-      if (!free(a, a + w, 0.5 * F)) continue;
-      taken.push([a, a + w]);
-      c.moveTo(x, barY + B.thick); c.lineTo(x, barY + B.thick + B.tick);
-      c.fillText(T.text, a, labelY);
-    }
-    c.stroke();
-    return;
-  }
-  // upright: from the canvas edge inwards the turned name, the labels, the ticks, the bar (lowest value at the bottom)
-  const right = where === 'right', dir = right ? 1 : -1;
-  const homeY = Math.max(pad, Math.min(cy - 0.5 * length, H - pad - length));
-  const homeLeft = right ? W - pad - B.width : pad;   // the block: bar, ticks, labels and turned name, B.width wide
-  const [left, y0] = placePart(MOVABLE.colorbar, homeLeft, homeY, B.width, length), y1 = y0 + length;
-  const barX = right ? left : left + B.width - B.thick, tickX = right ? barX + B.thick : barX;
-  const gradient = c.createLinearGradient(0, y1, 0, y0);
-  stops.forEach((s, i) => gradient.addColorStop(i / (stops.length - 1), s));
-  c.fillStyle = gradient; c.fillRect(barX, y0, B.thick, length); c.strokeRect(barX, y0, B.thick, length);
-  c.fillStyle = themeColors.axisText; c.textAlign = right ? 'left' : 'right'; c.textBaseline = 'top';
-  let widest = 0;
-  c.beginPath();
-  for (const T of ticks) {
-    const y = y1 - T.t * length;
-    const a = y - 0.5 * F;
-    if (!free(a, a + F, 0.25 * F)) continue;
-    taken.push([a, a + F]);
-    c.moveTo(tickX, y); c.lineTo(tickX + dir * B.tick, y);
-    c.fillText(T.text, tickX + dir * (B.tick + 0.3 * F), a);
-    widest = Math.max(widest, c.measureText(T.text).width);
-  }
-  c.stroke();
-  c.save();
-  c.translate(tickX + dir * (B.tick + 0.3 * F + widest + 0.9 * F), 0.5 * (y0 + y1));   // right after the widest label
-  c.rotate(-Math.PI / 2); c.textAlign = 'center'; c.textBaseline = 'middle';
-  c.fillText(name, 0, 0);
-  c.restore();
-}
-// overlay parts moved by dragging them (pointer handlers below; double-click puts one back): the colour bar, the
-// material legend and the scale bar. offset = CSS px from the part's home place, remembered per file like the limits;
-// box = where it was last drawn (device px), null while it is not shown
-function movablePart(name) {
-  const storeKey = name + ':' + location.pathname, v = storedJson(storeKey);
-  return { storeKey, box: null,
-    offset: Array.isArray(v) && v.length === 2 && v.every((n) => typeof n === 'number' && isFinite(n)) ? v : [0, 0] };
-}
 const MOVABLE = { colorbar: movablePart('colorbar'), legend: movablePart('legend'), scaleBar: movablePart('scale_bar') };
-function placePart(part, homeLeft, homeTop, width, height) {
-  // top left (device px) of a movable part of that size: home plus its offset, kept inside the canvas; the offset
-  // follows, so a drag past an edge turns back at once
-  const px = pixelRatio;
-  const left = Math.max(0, Math.min(homeLeft + part.offset[0] * px, canvas.width - width));
-  const top = Math.max(0, Math.min(homeTop + part.offset[1] * px, canvas.height - height));
-  if (part.offset[0] !== 0 || part.offset[1] !== 0) part.offset = [(left - homeLeft) / px, (top - homeTop) / px];
-  part.box = [left, top, left + width, top + height];
-  return [left, top];
-}
-function homePart(part) { part.offset = [0, 0]; store(part.storeKey, JSON.stringify(part.offset)); }
 function overlayColor(choice, themed) { return choice === 'white' ? '#ffffff' : choice === 'black' ? '#000000' : themed; }
 function drawMaterials(c) {
   // the material colours of the drawn objects; home: below the heading / colour bar of the top right corner
@@ -1374,13 +1046,11 @@ function drawScaleBar(c, view, proj) {
   c.fillText(text, left + 0.5 * width, top);
   c.fillRect(left + 0.5 * (width - bar), top + 1.3 * F, bar, thick);
 }
-function drawOverlay(view, proj) { drawContourLabels(actx); drawHeading(actx); drawColorbar(actx); drawMaterials(actx); drawScaleBar(actx, view, proj); }
-function composite(target) {
-  // the GL view with its overlay (axes, heading, colour bar) on a 2D canvas: call right after draw() (the GL buffer
-  // is not preserved)
-  if (target.width !== canvas.width || target.height !== canvas.height) { target.width = canvas.width; target.height = canvas.height; }
-  const c = target.getContext('2d'); c.drawImage(canvas, 0, 0); c.drawImage(axesCanvas, 0, 0);
-  return target;
+function drawOverlay(view, proj) {
+  const [lo, hi] = limits();
+  drawContourLabels(actx); drawHeading(actx);
+  drawColorbar(actx, { lo, hi, logScale: state.log && LOG_OK, label: Q.label, unit: Q.unit, stops: CMAPS[state.cmap] });
+  drawMaterials(actx); drawScaleBar(actx, view, proj);
 }
 
 // ---------- model objects (DATA.geometry): outlines on the layers, 3D edges and see-through surfaces ----------
@@ -1398,7 +1068,7 @@ const GEOM_MODES = !(GEOM_LINES.length || GEOM_FACES.length) ? [] : [
 state.geom = !GEOM_MODES.length ? 'off' : (!PLANAR && HAS_EDGES ? 'edges' : 'outline');
 state.geomColor = ['auto', 'white', 'black', 'material'].includes(store('geom_color')) ? store('geom_color') : 'auto';
 // per-material colour and opacity (Plot settings 'Materials' rows; Python: figure setting 'materials', checked by
-// viz.field_viewer.figure_settings): matStyle { name: { color: '#rrggbb', alpha: 0 .. 1 } }, a missing key =
+// viz.page_common.figure_settings): matStyle { name: { color: '#rrggbb', alpha: 0 .. 1 } }, a missing key =
 // automatic (the page's colour; each use's own opacity). Start: this browser tab's memory for this file, then
 // DATA.figure.materials. color: outlines (Objects colour Material), edges, see-through surfaces, legend swatch; alpha:
 // the opacity of the material's surfaces (Glass faces, revolved bodies' sidewalls): 1 draws them solid (opaque, depth
@@ -2823,34 +2493,6 @@ function restoreView() {   // at start-up, after resetCamera
   }
 }
 window.addEventListener('pagehide', () => { savedViewTime = -Infinity; saveView(performance.now()); });
-function fitBoxCorners() {
-  // a 3D view: distance and target such that the projected box corners fill the area the heading, the colour bar,
-  // the [A] button and the axis labels leave free, centred in it (refined a few times: perspective is not linear)
-  const tan = Math.tan(15 * Math.PI / 180), half = shownSpan().map((v) => 0.5 * v);
-  const px = pixelRatio, F = fig.font_size * px, pad = PAD * px, B = barMetrics(), W = canvas.width, H = canvas.height;
-  const bar = fig.colorbar, labels = state.axes ? 4.5 * F : F;
-  const top = pad + Math.max(headingHeight(), bar.startsWith('top') ? B.height : 0) + labels;
-  const bottom = pad + (bar.startsWith('bottom') ? B.height : 20 * px) + labels;
-  const left = pad + (bar === 'left' ? B.width : 0) + labels, right = pad + (bar === 'right' ? B.width : 0) + labels;
-  const freeW = Math.max(W - left - right, 0.3 * W), freeH = Math.max(H - top - bottom, 0.3 * H);
-  const fx = left + 0.5 * (W - left - right), fy = top + 0.5 * (H - top - bottom);
-  for (let iter = 0; iter < 8; iter++) {
-    const view = viewMatrix(), proj = projMatrix();
-    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-    for (let i = 0; i < 8; i++) {
-      const p = [0, 1, 2].map((c) => ((i >> c) & 1) ? half[c] : -half[c]);
-      const v = [0, 1, 2, 3].map((r) => view[r] * p[0] + view[4 + r] * p[1] + view[8 + r] * p[2] + view[12 + r]);
-      const cw = proj[3] * v[0] + proj[7] * v[1] + proj[11] * v[2] + proj[15] * v[3];
-      if (!(cw > 1e-9)) return;               // a corner behind the eye: keep the plain fit
-      const sx = (proj[0] * v[0] / cw + 1) * 0.5 * W, sy = (1 - proj[5] * v[1] / cw) * 0.5 * H;
-      x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); y0 = Math.min(y0, sy); y1 = Math.max(y1, sy);
-    }
-    const { s, u } = cameraAxes(), perPixel = 2 * cam.dist * tan / Math.max(H, 1);
-    const dx = 0.5 * (x0 + x1) - fx, dy = 0.5 * (y0 + y1) - fy;
-    cam.target = cam.target.map((t, i) => t + (s[i] * dx - u[i] * dy) * perPixel);
-    cam.dist *= Math.max((x1 - x0) / freeW, (y1 - y0) / freeH);
-  }
-}
 window.fieldViewer3d = { volume: volState, setMode: setVolumeMode, finishIntro, sync: syncVolume,
                          fullQuality() { volumePinned = true; } };   // scripted views
 // ---- end fields3d ----
@@ -2888,31 +2530,13 @@ function updateReadout() {
 
 // ---------- Plot settings panel: every key of fig has the input 'fs_<key>' ----------
 const SETTING_KEYS = Object.keys(FIGURE_DEFAULTS);
-function shownPer(k) { return /^[xyz]_/.test(k) || FIGURE_LENGTHS.includes(k) ? 1 / LENGTH_SCALE : 1; }   // panel value per stored value (lengths: m -> length units)
 function changedSettings() {
   const out = Object.fromEntries(SETTING_KEYS.filter((k) => fig[k] !== FIGURE_DEFAULTS[k]).map((k) => [k, fig[k]]));
   if (Object.keys(matStyle).length) out.materials = matStyle;   // the Materials rows (figure setting 'materials')
   return out;
 }
 function syncSettings() {
-  for (const k of SETTING_KEYS) {
-    const el = $('fs_' + k);
-    el.value = fig[k] === null ? '' : el.tagName === 'SELECT' ? String(fig[k]) : String(Number((fig[k] * shownPer(k)).toPrecision(7)));
-    el.classList.remove('bad');
-  }
-  // a pair that leaves nothing is not applied: marked
-  const colourBad = fig.color_min !== null && fig.color_max !== null && !(fig.color_max > fig.color_min);
-  $('fs_color_min').classList.toggle('bad', colourBad); $('fs_color_max').classList.toggle('bad', colourBad);
-  const [lo, hi] = dataBounds(state.mirror);
-  for (const c of [0, 1, 2]) {
-    const lower = $('fs_' + AXIS_NAMES[c] + '_min'), upper = $('fs_' + AXIS_NAMES[c] + '_max');
-    const flat = PLANAR && c === NORMAL;       // one plane: no range along its normal
-    const bad = !flat && (lower.value !== '' || upper.value !== '') && !limitedRange(c, lo[c], hi[c]);
-    lower.disabled = upper.disabled = flat;
-    lower.classList.toggle('bad', bad); upper.classList.toggle('bad', bad);
-    lower.placeholder = flat ? '' : String(Number(lo[c].toPrecision(4)));
-    upper.placeholder = flat ? '' : String(Number(hi[c].toPrecision(4)));
-  }
+  syncLimitInputs();
   $('fs_text').value = JSON.stringify(changedSettings()).replace(/,"/g, ', "').replace(/":/g, '": ');
   const limited = LIMIT_KEYS.some((k) => fig[k] !== null);
   $('settingsbtn').textContent = 'Plot settings' + (limited ? ' •' : '');
@@ -2920,9 +2544,7 @@ function syncSettings() {
     + (limited ? ' (limits are set)' : '');
   $('range').disabled = fig.color_max !== null || (DIVERGING && fig.color_min !== null);   // the limit it scales is given
   syncScalars();                               // the Contours density gives way to a contour step
-  // the contour colour: a word in its select, a colour of its own as 'Custom' with the picker showing it
-  $('fs_contour_color').value = FIGURE_COLORS.contour_color.includes(fig.contour_color) ? fig.contour_color : 'custom';
-  $('fs_contour_custom').value = '#' + contourRgb().map((v) => Math.round(255 * v).toString(16).padStart(2, '0')).join('');
+  syncContourColor(contourRgb());
 }
 function applySettings(boundsChanged) {
   // after fig changed: remember it, refit unless the view was panned / zoomed by hand (new bounds always refit)
@@ -2931,31 +2553,13 @@ function applySettings(boundsChanged) {
   if (boundsChanged || !cam.moved) fitDistance();
   updateReadout(); syncControls(); syncSettings();
 }
-for (const k of SETTING_KEYS) {
-  const el = $('fs_' + k);
-  const take = (typing) => {
-    // typing: a ranged number (font sizes, bar length) is applied while typed, once it is a valid value; the limits
-    // wait for Enter / leaving the field (half-typed numbers would crop and refit the view)
-    let value;
-    if (k in FIGURE_COLORS) value = el.value === 'custom' ? $('fs_contour_custom').value.toLowerCase() : el.value;
-    else if (el.tagName === 'SELECT') value = FIGURE_CHOICES[k].includes(el.value) ? el.value : +el.value;   // 'auto' or 4
-    else if (el.value.trim() === '') value = null;
-    else value = Number((+el.value / shownPer(k)).toPrecision(7));
-    if (value === null && FIGURE_DEFAULTS[k] !== null) { if (!typing) syncSettings(); return; }   // a size cannot be empty: as before
-    if (!validSetting(k, value)) { el.classList.add('bad'); return; }
-    if (value === fig[k]) { el.classList.remove('bad'); return; }
-    fig[k] = value;
-    if (k === 'scale_bar') state.axes = !scaleBarOffered();   // the bar stands in for the axes (the Axes button brings them back)
-    if (k === 'colorbar') homePart(MOVABLE.colorbar);         // a new place: the drag offset belonged to the old one
-    applySettings(/^[xyz]_/.test(k));
-  };
-  el.addEventListener('change', () => take(false));
-  if (k in FIGURE_RANGES) el.addEventListener('input', () => take(true));
-}
+bindSettings((k) => {
+  if (k === 'scale_bar') state.axes = !scaleBarOffered();   // the bar stands in for the axes (the Axes button brings them back)
+  if (k === 'colorbar') homePart(MOVABLE.colorbar);         // a new place: the drag offset belonged to the old one
+  applySettings(/^[xyz]_/.test(k));
+});
 $('fs_colorhead').textContent = 'Colour limits' + (Q.unit ? ' (' + Q.unit + ')' : '');
 $('fs_contourhead').textContent = 'Contour lines' + (Q.unit ? ' (' + Q.unit + ')' : '');
-$('fs_contour_custom').addEventListener('input', () => {   // picking a colour makes it the custom one
-  $('fs_contour_color').value = 'custom'; $('fs_contour_color').dispatchEvent(new Event('change')); });
 $('fs_axishead').textContent = 'Axis limits (' + lengthUnit + ')';
 $('fs_scalehead').textContent = 'Scale bar (' + lengthUnit + ')';
 // what needs one plane seen face-on (axis label sides, the scale bar) is offered for planar views only; the material
@@ -3009,28 +2613,8 @@ $('fs_reset').onclick = () => {
   setPlotScale(1);                             // and the plot size of the corner grip
   applySettings(true);
 };
-$('fs_copy').onclick = () => {
-  const area = $('fs_text'); area.select();
-  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(area.value).catch(() => document.execCommand('copy'));
-  else document.execCommand('copy');
-};
-{ // the panel is moved by its head, inside the view
-  const panel = $('settings'), head = $('settingshead'); let grab = null;
-  head.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('button')) return;
-    const r = panel.getBoundingClientRect(), frame = panel.parentElement.getBoundingClientRect();
-    grab = { dx: e.clientX - r.left, dy: e.clientY - r.top, frame, w: r.width, h: r.height };
-    head.setPointerCapture(e.pointerId);
-  });
-  head.addEventListener('pointermove', (e) => {
-    if (!grab) return;
-    const x = Math.max(0, Math.min(e.clientX - grab.frame.left - grab.dx, grab.frame.width - grab.w));
-    const y = Math.max(0, Math.min(e.clientY - grab.frame.top - grab.dy, grab.frame.height - grab.h));
-    panel.style.left = x + 'px'; panel.style.top = y + 'px'; panel.style.right = 'auto'; panel.style.bottom = 'auto';
-  });
-  head.addEventListener('pointerup', () => { grab = null; });
-  head.addEventListener('pointercancel', () => { grab = null; });
-}
+$('fs_copy').onclick = copySettings;
+movablePanel($('settings'), $('settingshead'));
 
 // ---------- controls ----------
 function syncControls() {
@@ -3398,34 +2982,16 @@ if (MOTION_INPLANE) state.stretch = false;   // a deformed shape is a picture of
 
 // ---------- pointer: orbit, pan, zoom ----------
 const pointers = new Map(); let pinch = 0;
-let partDrag = null;                         // { part, id, x, y (last client px) } while a movable overlay part is dragged
-function partUnder(e) {
-  // the movable overlay part (MOVABLE) under the pointer, or null: the overlay canvas takes no pointer input itself
-  const r = canvas.getBoundingClientRect(), reach = 4 * pixelRatio;
-  const x = (e.clientX - r.left) * canvas.width / Math.max(r.width, 1), y = (e.clientY - r.top) * canvas.height / Math.max(r.height, 1);
-  return Object.values(MOVABLE).find((P) => P.box && x >= P.box[0] - reach && x <= P.box[2] + reach
-                                                  && y >= P.box[1] - reach && y <= P.box[3] + reach) || null;
-}
-function endPartDrag(e) {
-  if (!partDrag || partDrag.id !== e.pointerId) return;
-  store(partDrag.part.storeKey, JSON.stringify(partDrag.part.offset)); partDrag = null;
-}
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
-  const part = e.button === 0 && !partDrag ? partUnder(e) : null;
-  if (part) { partDrag = { part, id: e.pointerId, x: e.clientX, y: e.clientY }; return; }
+  if (startPartDrag(e)) return;              // a movable overlay part (page_common.js)
   pointers.set(e.pointerId, [e.clientX, e.clientY, e.shiftKey || e.button === 2]);
 });
 canvas.addEventListener('pointerup', (e) => { endPartDrag(e); pointers.delete(e.pointerId); pinch = 0; });
 canvas.addEventListener('pointercancel', (e) => { endPartDrag(e); pointers.delete(e.pointerId); pinch = 0; });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointermove', (e) => {
-  if (partDrag && partDrag.id === e.pointerId) {
-    const P = partDrag.part;
-    P.offset = [P.offset[0] + e.clientX - partDrag.x, P.offset[1] + e.clientY - partDrag.y];
-    partDrag.x = e.clientX; partDrag.y = e.clientY;
-    return;
-  }
+  if (movePartDrag(e)) return;
   if (!pointers.has(e.pointerId)) { canvas.style.cursor = partUnder(e) ? 'move' : ''; return; }
   const [px, py, pan] = pointers.get(e.pointerId); const dx = e.clientX - px, dy = e.clientY - py;
   pointers.set(e.pointerId, [e.clientX, e.clientY, pan]);
@@ -3714,15 +3280,7 @@ function contourLabelText(v, logScale, scale) {
   const x = Number((v / scale.factor).toPrecision(6));
   return (x === 0 ? '0' : String(x)) + (scale.unit ? ' ' + scale.unit : '');
 }
-function contourRgb() {
-  // the colour of every contour line and label (Plot settings contour_color): a word, '#rrggbb', or 'auto' (black over
-  // a colour map whose middle is light, else white: one colour that reads over most of the map)
-  const v = fig.contour_color;
-  if (v.startsWith('#')) return hexRgb(v);
-  const [r, g, b] = hexRgb(CMAPS[state.cmap][4]);
-  const dark = v === 'black' || (v === 'auto' && 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5);
-  return dark ? [0.06, 0.07, 0.09] : [1, 1, 1];
-}
+function contourRgb() { return contourInk(state.cmap); }
 function placeContourLabels(C, lo, hi, logScale, view, proj) {
   contourLabels = [];
   if (!C || fig.contour_labels !== 'on' || contourLabelsAnimating()) return;
