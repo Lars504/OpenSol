@@ -356,15 +356,16 @@ class MagneticFEMSystem:
             return self._background
         mapping, dofs = self.infinite, self.dofs
         B_x, B_y = self.external_field
-        for face, kind in self.face_kinds.items():   # symmetry faces: the uniform field must cross them normally
-            tangential = B_y if face[0] == 'x' else B_x
-            if kind == 'natural' and tangential != 0.0:
-                raise ValueError(f'{self.label()}: the external field has a component along the symmetry face {face} '
-                                 '(field normal there): with infinite elements the applied field must cross every '
-                                 'symmetry face at right angles')
         points = dofs.dof_points()
         inner_rows = np.flatnonzero(mapping.inner[dofs.elements])
         ids = np.unique(dofs.element_dofs[inner_rows])
+        for face, kind in self.face_kinds.items():   # symmetry faces of the inner region: crossed normally
+            tangential = B_y if face[0] == 'x' else B_x
+            if (kind == 'natural' and tangential != 0.0
+                    and np.intersect1d(dofs.edge_dofs(self.face_edges(face)), ids).size):
+                raise ValueError(f'{self.label()}: the external field has a component along the symmetry face {face} '
+                                 '(field normal there): with infinite elements the applied field must cross every '
+                                 'symmetry face of the modelled region at right angles')
         lift = np.zeros(dofs.n_dofs)
         center_x, center_y = mapping.center
         lift[ids] = (0.5 * B_y * points[ids, 0] if self.axisymmetric

@@ -299,9 +299,10 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
 
     def _external_constraint(self) -> tuple:
         """(dof ids, values) the applied field holds: without infinite elements u = -B . (r - c) on the window faces
-        that are no model mirror plane (set_external_field); with them the faces the layer reaches at the far field (reduced u = 0) and the
-        symmetry (u = 0) faces at the background g (_background_lift); an insulation face the layer does not reach
-        must be parallel to the field (ValueError)."""
+        that are no model mirror plane (set_external_field); with them the faces the layer reaches at the far field
+        (reduced u = 0) and the symmetry (u = 0) faces at the background g (_background_lift); an insulation face of
+        the inner region must be parallel to the field (ValueError; faces only the layer or the held outside reach are
+        free)."""
         from .mirror_fields import reference_point
         system = self.system
         if self._infinite is None:
@@ -315,11 +316,13 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             ids = system.full.face_dofs(np.unique(np.concatenate([system.face_faces(face) for face in held_faces])))
             return ids, -((system.full.dof_points()[ids] - centre) @ self._applied)
         reached = set(self._infinite.layer_faces)
+        inner_dofs = system.full.element_dofs_of(self._infinite.inner)
         held_faces = []
         for face in FACES_3D:
             if face in reached or self.bcs[face].kind == 'dirichlet':
                 held_faces.append(face)
-            elif self._applied[_AXES.index(face[0])] != 0.0:
+            elif (self._applied[_AXES.index(face[0])] != 0.0
+                  and np.intersect1d(system.full.face_dofs(system.face_faces(face)), inner_dofs).size):
                 raise ValueError(f"{self.type_label} '{self.name}': the external field crosses the insulation face "
                                  f'{face} (field along it there), which the infinite-element layer does not reach: '
                                  'make the field parallel to that face, or let the layer cover it')
@@ -529,8 +532,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         if self._external is not None:
             self._external = self._external_constraint()   # face settings may follow the external field feature
             system.set_fixed_dofs(self._external_handle, *self._external)
-        needed = (self._external is None and not self._held.any()
-                  and all(self.bcs[face].kind == 'neumann' for face in FACES_3D))
+        needed = ((self._external is None or not self._external[0].size) and not self._held.any()
+                  and all(self.bcs[face].kind == 'neumann' for face in FACES_3D))   # empty: a field at infinity
         if self._anchor_handle is None and not needed:
             return
         if self._anchor_dof is None:
