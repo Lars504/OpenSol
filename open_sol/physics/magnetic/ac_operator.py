@@ -1,6 +1,7 @@
 """Host (numpy / scipy) complex operator of the time-harmonic magnetic solve on the window: the 5-point finite-volume
 operator of complex coefficients (same face rules as core.fv_diffusion: harmonic face means, held-free faces = the
-free half cell, Dirichlet half cells times a factor), plus a per-cell diagonal; flat index i * ny + j."""
+free half cell, Dirichlet half cells times a factor, optional per-half x lengths as the system's half-cell ratios),
+plus a per-cell diagonal; flat index i * ny + j."""
 from dataclasses import dataclass
 
 import numpy as np
@@ -20,16 +21,24 @@ class HostOperator:
     face_terms: dict
 
 
-def face_conductances(c_xx, c_yy, dx, dy, held):
+def _x_half_lengths(dx, half_x):
+    """(toward x_lo, toward x_hi) host lengths of each cell's x halves: half_x (the system's half-cell ratios times
+    dx: the axisymmetric psi form), else dx for both."""
+    return (dx, dx) if half_x is None else half_x
+
+
+def face_conductances(c_xx, c_yy, dx, dy, held, half_x=None):
     """Series conductances (complex allowed, Re > 0) of interior x / y faces; a held-free face gets the free half cell
-    2 c_free L / w_free (as core.fv_diffusion.face_conductances)."""
+    2 c_free L / w_free (as core.fv_diffusion.face_conductances); half_x as _x_half_lengths."""
+    toward_lo, toward_hi = _x_half_lengths(dx, half_x)
+    width_left, width_right = toward_hi[:-1, None], toward_lo[1:, None]   # each cell's half toward the face
     c_left, c_right = c_xx[:-1, :], c_xx[1:, :]
-    conductance_x = 2.0 * c_left * c_right * dy[None, :] / (dx[:-1, None] * c_right + dx[1:, None] * c_left)
+    conductance_x = 2.0 * c_left * c_right * dy[None, :] / (width_left * c_right + width_right * c_left)
     c_below, c_above = c_yy[:, :-1], c_yy[:, 1:]
     conductance_y = 2.0 * c_below * c_above * dx[:, None] / (dy[None, :-1] * c_above + dy[None, 1:] * c_below)
     held_left, held_right = held[:-1, :], held[1:, :]
-    conductance_x = np.where(held_left & ~held_right, 2.0 * c_right * dy[None, :] / dx[1:, None],
-                             np.where(held_right & ~held_left, 2.0 * c_left * dy[None, :] / dx[:-1, None],
+    conductance_x = np.where(held_left & ~held_right, 2.0 * c_right * dy[None, :] / width_right,
+                             np.where(held_right & ~held_left, 2.0 * c_left * dy[None, :] / width_left,
                                       conductance_x))
     held_below, held_above = held[:, :-1], held[:, 1:]
     conductance_y = np.where(held_below & ~held_above, 2.0 * c_above * dx[:, None] / dy[None, 1:],
@@ -38,12 +47,15 @@ def face_conductances(c_xx, c_yy, dx, dy, held):
     return conductance_x, conductance_y
 
 
-def boundary_terms(face, bc, c_xx, c_yy, dx, dy):
+def boundary_terms(face, bc, c_xx, c_yy, dx, dy, half_x=None):
     """(conductance, rhs) along one outer face: dirichlet bc.conductance_factor * 2 c L / w and its value drive, neumann
-    none and value * L (inward flux); robin raises (no magnetic feature sets it)."""
+    none and value * L (inward flux); robin raises (no magnetic feature sets it); half_x as _x_half_lengths (w = the
+    boundary cell's half toward the face)."""
     cells = _FACE_CELLS[face]
     if face in ('x_lo', 'x_hi'):
-        c_boundary, face_length, normal_width = c_xx[cells], dy, dx[cells[0]]
+        toward_lo, toward_hi = _x_half_lengths(dx, half_x)
+        c_boundary, face_length = c_xx[cells], dy
+        normal_width = (toward_lo if face == 'x_lo' else toward_hi)[cells[0]]
     else:
         c_boundary, face_length, normal_width = c_yy[cells], dx, dy[cells[1]]
     if bc.kind == 'dirichlet':
@@ -54,12 +66,12 @@ def boundary_terms(face, bc, c_xx, c_yy, dx, dy):
     raise NotImplementedError(f"face {face}: a robin condition has no magnetic meaning (use dirichlet / neumann)")
 
 
-def assemble_operator(c_xx, c_yy, dx, dy, held, bcs, diagonal_extra):
+def assemble_operator(c_xx, c_yy, dx, dy, held, bcs, diagonal_extra, half_x=None):
     """HostOperator of -div(c grad u) + diagonal_extra u on the window (c complex window arrays, host widths, held
-    bool window mask, bcs = {face: BCSide}, each with its conductance_factor)."""
+    bool window mask, bcs = {face: BCSide}, each with its conductance_factor; half_x as _x_half_lengths)."""
     import scipy.sparse
     nx, ny = c_xx.shape
-    conductance_x, conductance_y = face_conductances(c_xx, c_yy, dx, dy, held)
+    conductance_x, conductance_y = face_conductances(c_xx, c_yy, dx, dy, held, half_x)
     diagonal = np.array(diagonal_extra, dtype=np.complex128)
     diagonal[:-1, :] += conductance_x
     diagonal[1:, :] += conductance_x
@@ -68,7 +80,7 @@ def assemble_operator(c_xx, c_yy, dx, dy, held, bcs, diagonal_extra):
     boundary_rhs = np.zeros((nx, ny), dtype=np.complex128)
     face_terms = {}
     for face, bc in bcs.items():
-        conductance, rhs = boundary_terms(face, bc, c_xx, c_yy, dx, dy)
+        conductance, rhs = boundary_terms(face, bc, c_xx, c_yy, dx, dy, half_x)
         cells = _FACE_CELLS[face]
         diagonal[cells] += conductance
         boundary_rhs[cells] += rhs

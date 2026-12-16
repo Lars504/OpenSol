@@ -188,8 +188,8 @@ _SYMMETRY_DESCRIPTION = (
     'and x_hi (the cylinder r = r_max has no mirror image).')
 _EXTERNAL_FIELD_DESCRIPTION = (
     "Uniform applied flux density (B_x, B_y), selection 'all' only, one per physics: the outermost window cells are "
-    'held at the external potential (planar A = B_x y - B_y x, exact for a uniform field; axisymmetric psi = B_y r^2 / '
-    '2, exact on uniform r cells only: graded r cells add a first-order error). Keep objects several object sizes from '
+    'held at the external potential (planar A = B_x y - B_y x; axisymmetric psi = B_y r^2 / 2; both exact for a '
+    'uniform field on any cell widths). Keep objects several object sizes from '
     'the edges (the ring holds the undisturbed field). The ring cells leave the solve: B and H read 0 there and '
     'outer-face features do nothing. Triangle mesh: A held on the window-edge nodes, no ring (the whole window is '
     'free). Anchors the solve. Typical: the Earth field ~5e-5 T, a Helmholtz coil 1e-4 - 1e-2 T.')

@@ -373,7 +373,9 @@ class MagneticACPhysics(MagneticPhysics):
                 stranded |= coil.mask_window
         sigma_eddy = np.where(stranded | held, 0.0, sigma)
         cell_area = np.outer(dx, dy)
-        sigma_weight = sigma_eddy * cell_area / radius   # sigma A / r [c]
+        # sigma A / r_c [c]: the midpoint of int sigma A_phi dA = int sigma psi / r dA, exact for A_phi linear in r
+        # across the cell (the uniform-field mode psi = B r^2 / 2 on any r widths)
+        sigma_weight = sigma_eddy * cell_area / radius
         bcs = {face: getattr(self.bcs, face) for face in FACES}   # axisymmetric x_lo: conductance_factor 2 (axis)
         operator = self._operator_with(nu_xx, nu_yy, held, bcs, radius, 1j * self.omega * sigma_weight)
         held_flat = held.ravel()
@@ -412,8 +414,9 @@ class MagneticACPhysics(MagneticPhysics):
         if not (kept is not None and kept[3] == bc_key and np.array_equal(kept[0], nu_xx)
                 and np.array_equal(kept[1], nu_yy) and np.array_equal(kept[2], held)):
             system = self.system
+            # axisymmetric: the psi-form half cells of the real system (_half_x, MagneticPhysics._bind_geometry)
             base = assemble_operator(nu_yy / radius, nu_xx / radius, system.dx_window, system.dy_window, held, bcs,
-                                     np.zeros(held.shape))
+                                     np.zeros(held.shape), self._half_x)
             kept = self._kept_operator = (nu_xx, nu_yy, held, bc_key, base)
         base = kept[4]
         # every diagonal entry is stored (the stencil's COO lists each cell): a new data array on the same index arrays

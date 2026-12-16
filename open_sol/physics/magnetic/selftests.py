@@ -49,6 +49,20 @@ _UNIFORM_DOMAIN = (0.5e-3, 0.2e-3)   # m, axisymmetric empty box (50 x 20 cells)
 
 _REMANENCE = 1.0                   # T along y in the band: H = -B_r t / (mu0 L) = -1.59e5 A/m, B 0.8 / -0.2 T
 
+# Axisymmetric psi-form half cells (magnet_axisymmetric_graded, magnet_ac_axisymmetric_graded): each half cell is the
+# ring integral int r / nu dr, so a B_z piecewise uniform in r (faces between materials on cell faces) is the discrete
+# solution itself on any r widths and mu contrast: the closed forms below are discrete identities.
+_AXI_GRADED_SIZE = (0.5e-3, 0.05e-3)   # m (r, z): 10 um base cells, 5 rows
+_AXI_LINE = 0.02e-3                    # m, the r refinement line of the graded runs (dx_y stays the base cell)
+_AXI_FINE = 1e-6                       # m, r cells on the line: the cells grow 1 -> 10 um on both sides
+_AXI_MARGIN = 0.1e-3                   # m, grading reach of the line (the axis cells lie in the ramp)
+_AXI_MAGNET_RADIUS = 0.1e-3            # m, remanent cylinder r < a (its face inside the ramp: unequal cells)
+_AXI_CORE_SIZE = (0.3e-3, 0.05e-3)     # m (r, z), uniform _CELL cells (30 x 5)
+_AXI_CORE_RADIUS = 2e-5                # m, iron core of two cells: the radial interface one cell beyond the axis cell
+_AXI_CORE_PERMEABILITY = 1000.0
+_AXI_HELD_PSI = 2.5e-10                # T m^2 held on the last cell column (B ~1e-3 T in the air)
+_AXI_RUNS = ('uniform_field', 'magnet', 'iron_core')
+
 # Saturation (stage 4): iron mu_dc 1000 with J_s = 1 T (Frohlich-Kennelly curve, a = mu0 (mu - 1) / J_s = 1.255e-3 m/A).
 # _SATURATING_FIELD: the applied B_x of the flux-driven slabs of selftests_fem (B uniform whatever nu). Current-
 # driven: J = 1e7 A/m^2 in the band, insulation x_lo, symmetry x_hi and y faces, iron everywhere: face H = -(current to
@@ -107,25 +121,52 @@ def _planar_line_solution(edges, current_density, permeability, remanence=None):
             'energy_per_width': 0.5 * float(np.sum(drop ** 2 / resistance))}
 
 
-def _axisymmetric_line_solution(edges, current_density):
-    """Exact discrete (mu = 1) psi(r) between the axis (psi = 0, doubled half-cell conductance) and an insulation x_hi
-    (psi = 0, plain half-cell conductance), solved densely: psi [T m^2], A_phi, B_z [T] at the centres and energy per m
-    of height [J/m]."""
+def _axisymmetric_line_solution(edges, current_density=None, permeability=None, remanence=None, held_value=None,
+                                exact_halves=True):
+    """Exact discrete psi(r) of the axisymmetric psi = r A_phi operator in 1D (symmetry z faces), solved densely in
+    float64: psi = 0 on the axis through the axis half cell r_c^2 / (2 nu) (the doubled half-cell conductance), every
+    other half cell the ring integral int r / nu dr = (w / 2)(r_c -+ w / 4) / nu (exact_halves=False: the plain
+    (w / 2) r_c / nu of the earlier scheme, to report what it missed), psi = 0 on x_hi through the last cell's outer
+    half, or the last cell held at held_value (the free neighbour's half alone). Per cell: J_phi [A/m^2] (default 0),
+    mu_dc (1), remanence B_r,z [T] (0; drive r B_r integrated over the same halves, the axis half B_r r_c^2 / 2).
+    Returns, over the n_free free cells, psi [T m^2], A = psi / r_c, B_y = B_z and H_y = H_z at the centres (the
+    centre mean of the face flows, as the solver), the face flows [A/m per m of height] and energy_per_height [J/m]
+    = pi sum g dpsi^2 (the operator identity without the drive terms)."""
     widths = np.diff(edges)
     radii = 0.5 * (edges[:-1] + edges[1:])
-    reluctivity = 1.0 / MU0
-    coefficient = reluctivity / radii                        # c = nu / r_c
-    conductance = np.empty(widths.size + 1)                  # faces 0..n per m of height
-    conductance[0] = 2.0 * (2.0 * coefficient[0] / widths[0])
-    conductance[1:-1] = 1.0 / (0.5 * widths[:-1] / coefficient[:-1] + 0.5 * widths[1:] / coefficient[1:])
-    conductance[-1] = 2.0 * coefficient[-1] / widths[-1]
+    count = widths.size
+    current_density = np.zeros(count) if current_density is None else np.asarray(current_density, dtype=np.float64)
+    permeability = np.ones(count) if permeability is None else np.asarray(permeability, dtype=np.float64)
+    remanence = np.zeros(count) if remanence is None else np.asarray(remanence, dtype=np.float64)
+    reluctivity = 1.0 / (MU0 * permeability)
+    quarter = 0.25 * widths if exact_halves else 0.0
+    lower_weight = 0.5 * widths * (radii - quarter)          # int r dr over the half toward x_lo
+    upper_weight = 0.5 * widths * (radii + quarter)          # ... toward x_hi
+    lower_weight[0] = 0.25 * widths[0] * radii[0]            # the axis half r_c^2 / 2 (both schemes)
+    n_free = count if held_value is None else count - 1
+    outside = 0.0 if held_value is None else float(held_value)
+    resistance = np.empty(n_free + 1)                        # faces 0..n_free per m of height, the axis first
+    drive = np.empty(n_free + 1)                             # psi_L - psi_R offsets: int r B_r dr over both halves
+    resistance[0] = lower_weight[0] / reluctivity[0]
+    drive[0] = lower_weight[0] * remanence[0]
+    resistance[1:-1] = (upper_weight[:n_free - 1] / reluctivity[:n_free - 1]
+                        + lower_weight[1:n_free] / reluctivity[1:n_free])
+    drive[1:-1] = upper_weight[:n_free - 1] * remanence[:n_free - 1] + lower_weight[1:n_free] * remanence[1:n_free]
+    resistance[-1] = upper_weight[n_free - 1] / reluctivity[n_free - 1]   # x_hi half, or toward the held cell
+    drive[-1] = upper_weight[n_free - 1] * remanence[n_free - 1]
+    conductance = 1.0 / resistance
+    # face flow toward +r F = g (psi_L - psi_R + D); cell balance F_out - F_in = J w
     matrix = (np.diag(conductance[:-1] + conductance[1:]) - np.diag(conductance[1:-1], 1)
               - np.diag(conductance[1:-1], -1))
-    psi = np.linalg.solve(matrix, current_density * widths)
-    padded = np.concatenate(([0.0], psi, [0.0]))
-    flux = conductance * (padded[:-1] - padded[1:])          # toward +r per m of height (= -H_z)
-    return {'psi': psi, 'A': psi / radii, 'B_y': -0.5 * (flux[:-1] + flux[1:]) / reluctivity,
-            'energy_per_height': math.pi * float(np.sum(flux ** 2 / conductance))}
+    rhs = current_density[:n_free] * widths[:n_free] + conductance[:-1] * drive[:-1] - conductance[1:] * drive[1:]
+    rhs[-1] += conductance[-1] * outside
+    psi = np.linalg.solve(matrix, rhs)
+    padded = np.concatenate(([0.0], psi, [outside]))
+    flux = conductance * (padded[:-1] - padded[1:] + drive)   # toward +r per m of height (= -H_z at the face)
+    field = -0.5 * (flux[:-1] + flux[1:])
+    return {'psi': psi, 'A': psi / radii[:n_free], 'H_y': field,
+            'B_y': field / reluctivity[:n_free] + remanence[:n_free], 'flux': flux,
+            'energy_per_height': math.pi * float(np.sum(conductance * (padded[:-1] - padded[1:]) ** 2))}
 
 
 def _curve_flux_density(field):
@@ -254,6 +295,53 @@ def _remanent_slab_specs():
         [FeatureSpec('walls', 'magnetic_insulation', ['x_lo', 'x_hi']), _mirror_y()],
         materials=[MaterialSpec('magnet', properties={'remanence_y': _REMANENCE}, selection=['band'])],
         geometry=[_band_rectangle('band', *_BAND)])}
+
+
+def axisymmetric_psi_model(type_name, title, features, materials=(), geometry=(), derived_values=(), graded=False,
+                           settings=None):
+    """Stationary axisymmetric model of the psi-form runs: graded (_AXI_GRADED_SIZE, r refinement line _AXI_LINE) or
+    the uniform _AXI_CORE_SIZE window of _CELL cells; float64 exact CG for magnetostatics (magnetic_fields_ac: its
+    host direct solve)."""
+    size = _AXI_GRADED_SIZE if graded else _AXI_CORE_SIZE
+    geometry, mesh = list(geometry), MeshSpec(mode='uniform', dx=_CELL)
+    if graded:
+        geometry.append(GeometrySpec('refine_axis', 'line', {'x0': _AXI_LINE, 'y0': 0.0, 'x1': _AXI_LINE,
+                                                             'y1': size[1]}))
+        mesh = MeshSpec(mode='nonuniform', dx=_CELL,
+                        refinements=[RefinementSpec('refine_axis', _AXI_FINE, _AXI_MARGIN, dx_y=_CELL)])
+    spec = ModelSpec(
+        title=title, domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=geometry, materials=list(materials),
+        physics=[PhysicsSpec(_MAGNETIC, type_name, settings={'geometry': 'axisymmetric', **(settings or {})},
+                             features=list(features))],
+        mesh=mesh, study=StudySpec(type=STATIONARY_STUDY), derived_values=list(derived_values))
+    return with_exact_cg(spec) if type_name == MAGNETOSTATICS_TYPE_NAME else spec
+
+
+def axisymmetric_psi_specs(type_name=MAGNETOSTATICS_TYPE_NAME, settings=None, runs=_AXI_RUNS):
+    """{run: spec} of the psi-form half-cell runs: 'uniform_field' (external axial field, graded r), 'magnet'
+    (remanent cylinder r < _AXI_MAGNET_RADIUS, insulation x_hi, symmetry z faces, graded r), 'iron_core' (mu_dc 1000
+    for r < _AXI_CORE_RADIUS, psi held on the last cell column, symmetry z faces, uniform r)."""
+    label = f'({type_name}, axisymmetric)'
+    builders = {
+        'uniform_field': lambda: axisymmetric_psi_model(
+            type_name, f'Self-test: uniform axial field on graded r {label}',
+            [FeatureSpec('applied', 'external_field', ['all'], {'B_x': 0.0, 'B_y': _APPLIED_FIELD})],
+            derived_values=[_energy_value()], graded=True, settings=settings),
+        'magnet': lambda: axisymmetric_psi_model(
+            type_name, f'Self-test: remanent cylinder on graded r {label}', [_mirror_y()],
+            materials=[MaterialSpec('magnet', properties={'remanence_y': _REMANENCE}, selection=['magnet'])],
+            geometry=[_band_rectangle('magnet', 0.0, _AXI_MAGNET_RADIUS, _AXI_GRADED_SIZE[1])], graded=True,
+            settings=settings),
+        'iron_core': lambda: axisymmetric_psi_model(
+            type_name, f'Self-test: iron core near the axis {label}',
+            [_mirror_y(), FeatureSpec('held', 'fixed_potential', ['outer_column'], {'potential': _AXI_HELD_PSI})],
+            materials=[MaterialSpec('iron', properties={'mu_dc': _AXI_CORE_PERMEABILITY}, selection=['core'])],
+            geometry=[_band_rectangle('core', 0.0, _AXI_CORE_RADIUS, _AXI_CORE_SIZE[1]),
+                      _band_rectangle('outer_column', _AXI_CORE_SIZE[0] - _CELL, _AXI_CORE_SIZE[0],
+                                      _AXI_CORE_SIZE[1])],
+            derived_values=[_energy_value()], settings=settings),
+    }
+    return {name: builders[name]() for name in runs}
 
 
 def _iron(selection):
@@ -455,6 +543,160 @@ def _check_remanent_slab(results_by_name):
                    B_outside_T=float(np.min(exact['B_y'])), n_cells=list(potential.shape))
 
 
+def _cylinder_flux_function(radii, radius, inner_flux_density, outer_flux_density):
+    """psi = int_0^r B_z r' dr' [T m^2] of B_z = inner_flux_density for r < radius, outer_flux_density beyond."""
+    return np.where(radii <= radius, 0.5 * inner_flux_density * radii ** 2,
+                    0.5 * inner_flux_density * radius ** 2 + 0.5 * outer_flux_density * (radii ** 2 - radius ** 2))
+
+
+def _leading_cells(edges, mask, label):
+    """Count of the leading True cells of mask (a material from the axis); ValueError unless they are contiguous."""
+    count = int(np.sum(mask))
+    if count == 0 or not np.all(mask[:count]):
+        raise ValueError(f'{label}: expected the material in the first cells from the axis, got the cells '
+                         f'{np.flatnonzero(mask).tolist()} of {edges.size - 1}')
+    return count
+
+
+def _psi_fields(results, suffix, shape=None, graded=False):
+    """{name: float64 window values} of A, B_y, B_x (H_y when present) + suffix ('' magnetostatics, '_re' the real
+    phasor part; '_im' added with it), the x edges and the y centres."""
+    names = ['A', 'B_y', 'B_x'] + (['A_im', 'B_y_im'] if suffix else ['H_y'])
+    fields = {}
+    for name in names:
+        component = name if name.endswith('_im') else f'{name}{suffix}'
+        values, edges, y_centres = _window_field(results, component, shape=shape or _N_CELLS, graded=graded)
+        fields[name] = values
+    return fields, edges, y_centres
+
+
+def _imaginary_errors(fields):
+    """{} for a static run; a phasor run (real drive, no conductor): max |A_im|, |B_z,im| over the real maxima."""
+    if 'A_im' not in fields:
+        return {}
+    return {'A_im': max_relative_error(fields['A_im'], 0.0, float(np.max(np.abs(fields['A'])))),
+            'B_z_im': max_relative_error(fields['B_y_im'], 0.0, float(np.max(np.abs(fields['B_y']))))}
+
+
+def _check_psi_uniform_field(results, suffix='', energy_factor=1.0):
+    """Graded r, external axial field B: A_phi = B r_c / 2, B_z = B, B_r = 0 in every free cell (axis column
+    included) and the energy B^2 / (2 mu0) pi r_f^2 h of the free cylinder (r_f the ring's inner face, h the free
+    height; x energy_factor: 1/2 for a time average of the phasor amplitude)."""
+    fields, edges, y_centres = _psi_fields(results, suffix, graded=True)
+    free = (slice(0, -1), slice(1, -1))   # the ring: x_hi column and both z rows (x_lo is the axis)
+    radii = 0.5 * (edges[:-1] + edges[1:])
+    y_edges = cell_edges(y_centres, 0.0)
+    energy_closed = (energy_factor * _APPLIED_FIELD ** 2 / (2.0 * MU0) * math.pi * edges[-2] ** 2
+                     * (y_edges[-2] - y_edges[1]))
+    energy = _derived_value(results, 'W')
+    errors = {'B_z': max_relative_error(fields['B_y'][free], _APPLIED_FIELD, _APPLIED_FIELD),
+              'B_z_axis': max_relative_error(fields['B_y'][0, 1:-1], _APPLIED_FIELD, _APPLIED_FIELD),
+              'B_r': max_relative_error(fields['B_x'][free], 0.0, _APPLIED_FIELD),
+              'A': max_relative_error(fields['A'][free], 0.5 * _APPLIED_FIELD * radii[:-1, None],
+                                      0.5 * _APPLIED_FIELD * edges[-1]),
+              'energy': relative_error(energy, energy_closed), **_imaginary_errors(fields)}
+    widths = np.diff(edges)
+    return errors, {'energy_J': energy, 'energy_closed_J': energy_closed, 'n_cells': list(fields['A'].shape),
+                    'dr_min_um': float(np.min(widths)) * 1e6, 'dr_max_um': float(np.max(widths)) * 1e6,
+                    'dr_axis_cell_um': float(widths[0]) * 1e6}
+
+
+def _check_psi_magnet(results, suffix=''):
+    """Graded r, remanent cylinder r < a (mu 1) between the axis and insulation x_hi (psi(R) = 0: zero net flux):
+    uniform H_0 = -B_r a^2 / (mu0 R^2), B_z = B_r (1 - a^2 / R^2) inside, -B_r a^2 / R^2 outside, psi their
+    integral, B_r = 0; a = the magnet cells' outer face. Also the dense discrete chain against the closed form and,
+    reported, the error of the earlier plain-half-cell scheme."""
+    fields, edges, _ = _psi_fields(results, suffix, graded=True)
+    radii = 0.5 * (edges[:-1] + edges[1:])
+    magnet = _in_range(edges, 0.0, _AXI_MAGNET_RADIUS)
+    radius, outer = edges[_leading_cells(edges, magnet, 'magnet')], edges[-1]
+    inside = _REMANENCE * (1.0 - radius ** 2 / outer ** 2)
+    outside = -_REMANENCE * radius ** 2 / outer ** 2
+    field_closed = outside / MU0
+    flux_density = np.where(magnet, inside, outside)
+    potential = _cylinder_flux_function(radii, radius, inside, outside) / radii
+    remanence = np.where(magnet, _REMANENCE, 0.0)
+    discrete = _axisymmetric_line_solution(edges, remanence=remanence)
+    previous = _axisymmetric_line_solution(edges, remanence=remanence, exact_halves=False)
+    potential_scale = float(np.max(np.abs(potential)))
+    errors = {'A': max_relative_error(fields['A'], potential[:, None], potential_scale),
+              'B_z': max_relative_error(fields['B_y'], flux_density[:, None], _REMANENCE),
+              'B_r': max_relative_error(fields['B_x'], 0.0, _REMANENCE),
+              'closed_vs_discrete_A': max_relative_error(discrete['A'], potential, potential_scale),
+              'closed_vs_discrete_B_z': max_relative_error(discrete['B_y'], flux_density, _REMANENCE)}
+    if 'H_y' in fields:
+        errors['H_z'] = max_relative_error(fields['H_y'], field_closed, abs(field_closed))
+    errors.update(_imaginary_errors(fields))
+    return errors, {'B_inside_T': inside, 'B_outside_T': outside, 'magnet_radius_m': radius,
+                    'previous_scheme_A_error': max_relative_error(previous['A'], potential, potential_scale),
+                    'previous_scheme_H_error': max_relative_error(previous['H_y'], field_closed, abs(field_closed)),
+                    'n_cells': list(fields['A'].shape)}
+
+
+def _check_psi_iron_core(results, suffix='', energy_factor=1.0):
+    """Uniform r, iron (mu_r) for r < a, psi_h held on the last column (the free cells end at its inner face r_f),
+    symmetry z faces: H_0 = 2 psi_h / (mu0 (mu_r a^2 + r_f^2 - a^2)) uniform, B_z = mu0 mu_r H_0 in the iron and mu0
+    H_0 in the air (ratio mu_r), psi their integral, B_r = 0 in the free cells, the energy pi h (mu0 H_0^2 / 2)(mu_r
+    a^2 + r_f^2 - a^2) x 4 (the z mirror planes; x energy_factor); the dense discrete chain against the closed form
+    and, reported, the earlier scheme's errors (its half cells (w / 2) r_c / nu miss (w / 2)(w / 4) / nu on the iron
+    side of r = a and at the held face)."""
+    shape = tuple(round(size / _CELL) for size in _AXI_CORE_SIZE)
+    fields, edges, _ = _psi_fields(results, suffix, shape=shape)
+    radii = 0.5 * (edges[:-1] + edges[1:])
+    iron = _in_range(edges, 0.0, _AXI_CORE_RADIUS)
+    radius, held_face = edges[_leading_cells(edges, iron, 'iron core')], edges[-2]
+    permeability = np.where(iron, _AXI_CORE_PERMEABILITY, 1.0)
+    reluctance = 0.5 * MU0 * (_AXI_CORE_PERMEABILITY * radius ** 2 + held_face ** 2 - radius ** 2)
+    field_closed = _AXI_HELD_PSI / reluctance
+    inside, outside = MU0 * _AXI_CORE_PERMEABILITY * field_closed, MU0 * field_closed
+    free = slice(0, -1)
+    flux_density = np.where(iron, inside, outside)[free]
+    potential = (_cylinder_flux_function(radii, radius, inside, outside) / radii)[free]
+    energy_closed = (energy_factor * _Y_MIRROR_FACTOR * math.pi * _AXI_CORE_SIZE[1] * field_closed ** 2
+                     * reluctance)
+    discrete = _axisymmetric_line_solution(edges, permeability=permeability, held_value=_AXI_HELD_PSI)
+    previous = _axisymmetric_line_solution(edges, permeability=permeability, held_value=_AXI_HELD_PSI,
+                                           exact_halves=False)
+    potential_scale = float(np.max(np.abs(potential)))
+    energy = _derived_value(results, 'W')
+    measured_ratio = float(np.mean(fields['B_y'][0])) / float(np.mean(fields['B_y'][-2]))
+    errors = {'A': max_relative_error(fields['A'][free], potential[:, None], potential_scale),
+              'B_z': max_relative_error(fields['B_y'][free], flux_density[:, None], inside),
+              'B_r': max_relative_error(fields['B_x'][free], 0.0, inside),
+              'B_ratio': relative_error(measured_ratio, _AXI_CORE_PERMEABILITY),
+              'energy': relative_error(energy, energy_closed),
+              'closed_vs_discrete_A': max_relative_error(discrete['A'], potential, potential_scale),
+              'closed_vs_discrete_B_z': max_relative_error(discrete['B_y'], flux_density, inside),
+              'closed_vs_discrete_energy': relative_error(
+                  energy_factor * _Y_MIRROR_FACTOR * _AXI_CORE_SIZE[1] * discrete['energy_per_height'],
+                  energy_closed)}
+    if 'H_y' in fields:
+        errors['H_z'] = max_relative_error(fields['H_y'][free], field_closed, field_closed)
+    errors.update(_imaginary_errors(fields))
+    return errors, {'B_iron_T': inside, 'B_air_T': outside, 'B_ratio': measured_ratio, 'energy_J': energy,
+                    'energy_closed_J': energy_closed,
+                    'previous_scheme_B_iron_error': relative_error(float(previous['B_y'][0]), inside),
+                    'previous_scheme_A_error': max_relative_error(previous['A'], potential, potential_scale),
+                    'n_cells': list(fields['A'].shape)}
+
+
+def check_axisymmetric_psi(results_by_name, suffix='', energy_factor=1.0):
+    """The psi-form runs present (axisymmetric_psi_specs) against their closed forms; suffix / energy_factor as
+    _psi_fields / _check_psi_uniform_field (a phasor run, suffix '_re', also needs A_im = B_z,im = 0)."""
+    checks = {'uniform_field': lambda results: _check_psi_uniform_field(results, suffix, energy_factor),
+              'magnet': lambda results: _check_psi_magnet(results, suffix),
+              'iron_core': lambda results: _check_psi_iron_core(results, suffix, energy_factor)}
+    errors, details = {}, {}
+    for name, check in checks.items():
+        if name not in results_by_name:
+            continue
+        run_errors, run_details = check(results_by_name[name])
+        errors.update({f'{name}_{item}': value for item, value in run_errors.items()})
+        details[name] = run_details
+    iron = details.get('iron_core', {})
+    return _report(iron.get('B_ratio', math.nan), _AXI_CORE_PERMEABILITY, errors, **details)
+
+
 def _check_saturating_sheet(results_by_name, sheet_density=_SATURATING_CURRENT_DENSITY,
                             curve_flux_density=_curve_flux_density):
     """H_y = -(current to the right) at the faces, centre mean exact; B_y = B(H_y) of the curve in every cell."""
@@ -654,6 +896,28 @@ _BUDGET_TEXT = (f'tolerance {_TOLERANCE:g}: the expectation is the exact finite-
                 'fluxes from Ampere / conservation, A summed over the half-cell reluctances), so only the CG residual '
                 'and the float32 field storage (~1e-7) remain; the energy scalar comes from the float64 solution')
 
+AXISYMMETRIC_PSI_TEXT = (
+    "Axisymmetric (geometry 'axisymmetric') psi = r A_phi on the planar operator with c = nu / r_c, every half cell "
+    'the ring integral int r / nu dr = (dr / 2)(r_c -+ dr / 4) / nu (the axis half r_c^2 / (2 nu): the doubled x_lo '
+    'conductance), the remanence drive int r B_r dr over the same halves, so a B_z piecewise uniform in r (material '
+    'faces on cell faces) is the exact discrete solution on any r widths and mu contrast. uniform_field: an empty '
+    f'{_AXI_GRADED_SIZE[0] * 1e3:g} x {_AXI_GRADED_SIZE[1] * 1e3:g} mm (r, z) box, external_field B_y = '
+    f'{_APPLIED_FIELD:g} T, r graded by a refinement line on r = {_AXI_LINE * 1e3:g} mm (dr {_AXI_FINE * 1e6:g} um '
+    f'growing to the {_CELL * 1e6:g} um base within {_AXI_MARGIN * 1e3:g} mm, so the axis cells grade too; z '
+    f'{_CELL * 1e6:g} um): A_phi = B r_c / 2, B_z = B, B_r = 0 in every free cell (axis column included) and the '
+    'energy B^2 / (2 mu0) pi r_f^2 h of the free cylinder. magnet (same graded mesh, symmetry z faces, insulation '
+    f'x_hi): remanence_y = {_REMANENCE:g} T for r < {_AXI_MAGNET_RADIUS * 1e3:g} mm (its face inside the ramp): psi(R) '
+    '= 0 gives H_0 = -B_r a^2 / (mu0 R^2), B_z = B_r (1 - a^2 / R^2) inside and -B_r a^2 / R^2 outside. iron_core '
+    f'(uniform {_CELL * 1e6:g} um, {_AXI_CORE_SIZE[0] * 1e3:g} x {_AXI_CORE_SIZE[1] * 1e3:g} mm, symmetry z faces): '
+    f'mu_dc {_AXI_CORE_PERMEABILITY:g} for r < {_AXI_CORE_RADIUS * 1e6:g} um (the radial interface one cell beyond '
+    f'the axis cell), psi = {_AXI_HELD_PSI:g} T m^2 held on the last cell column: H_0 = 2 psi_h / (mu0 (mu_r a^2 + '
+    'r_f^2 - a^2)), B_z = mu0 mu_r H_0 in the iron and mu0 H_0 outside (ratio mu_r), the energy pi h (mu0 H_0^2 / '
+    '2)(mu_r a^2 + r_f^2 - a^2) x 4 (the z mirror planes). A_phi = psi / r_c of the integral of B_z and B_r = 0 in '
+    'every free cell; a = the material cells\' outer face (edges rebuilt from the float64 centres). The dense 1D '
+    'discrete chain (selftests._axisymmetric_line_solution) is checked against the closed forms too; the details '
+    'report the error of the earlier plain half cells (dr / 2) r_c / nu (iron core: ~5 % in B_z, the iron side of '
+    'r = a and the held face).')
+
 SELFTEST_CASES = (
     SelfTestCase(
         name='magnet_slab_current_sheet_graded', label='Magnetostatics: planar current sheet on a graded mesh',
@@ -681,9 +945,10 @@ SELFTEST_CASES = (
                      f'J_phi = {_CURRENT_DENSITY:g} A/m^2 in the winding r in [{_BAND[0] * 1e3:g}, '
                      f'{_BAND[1] * 1e3:g}] mm, symmetry on both z faces, magnetic insulation (psi = 0) on x_hi (a '
                      'symmetry face is refused on the r_max cylinder: it has no mirror image). Exact: the 1D chain '
-                     'of the planar operator with c = nu / r_c (psi = 0 on the axis with the doubled half-cell '
-                     'conductance 8 nu / dr^2 of the axis cell, psi = 0 on x_hi with the plain half cell), solved '
-                     'densely: A_phi = psi / r_c, B_z from the face fluxes (uniform inside and outside the winding, '
+                     'of the planar operator with c = nu / r_c, every half cell the ring integral (dr / 2)(r_c -+ dr '
+                     '/ 4) / nu (psi = 0 on the axis with the doubled half-cell conductance 8 nu / dr^2 of the axis '
+                     'cell, psi = 0 on x_hi through the outer half), solved densely: A_phi = psi / r_c, B_z from '
+                     'the face fluxes (uniform inside and outside the winding, '
                      'the jump B_z(axis column) - B_z(x_hi column) = mu0 J (b - a) = '
                      f'{MU0 * _CURRENT_DENSITY * (_BAND[1] - _BAND[0]):.6g} T by Ampere), B_r = 0, the energy pi h '
                      'sum F^2 / G times 4 (the z faces are model mirror planes). error = max of the relative A_phi, '
@@ -710,12 +975,19 @@ SELFTEST_CASES = (
         name='magnet_uniform_field_axisymmetric', label='Magnetostatics: uniform axial field (axisymmetric)',
         description=(f'Axisymmetric magnetostatics in an empty {_UNIFORM_DOMAIN[0] * 1e3:g} x '
                      f'{_UNIFORM_DOMAIN[1] * 1e3:g} mm (r, z) box of {_CELL * 1e6:g} um cells: external_field B_y = '
-                     f'{_APPLIED_FIELD:g} T (axial). The ring holds psi = B r^2 / 2 on both z rows and the exact '
-                     'half-cell value (B / 2) r_c (2 r_face - r_c) on x_hi; x_lo is the axis. Exact in every free '
+                     f'{_APPLIED_FIELD:g} T (axial). The ring holds psi = B r^2 / 2 on both z rows (at the centres) '
+                     'and on x_hi (at its inner face); x_lo is the axis. Exact in every free '
                      'cell including the axis column: B_z = B, B_r = 0, A_phi = B r_c / 2. error = max of the '
                      f'relative B_z, axis B_z, B_r and A_phi errors; {_BUDGET_TEXT}. Pins the axisymmetric ring '
                      'values and the axis conductance.'),
         specs=_uniform_field_axisymmetric_specs, check=_check_uniform_field_axisymmetric),
+    SelfTestCase(
+        name='magnet_axisymmetric_graded',
+        label='Magnetostatics: axisymmetric half cells on graded r and at interfaces',
+        description=AXISYMMETRIC_PSI_TEXT + (
+            f' Float64 CG to {EXACT_CG_TOLERANCE:g}. The H_z of the magnet and the iron core are checked too. error = '
+            f'max of all relative errors; measured = the iron / air B_z ratio (expected mu_r); {_BUDGET_TEXT}.'),
+        specs=axisymmetric_psi_specs, check=check_axisymmetric_psi),
     SelfTestCase(
         name='magnet_remanent_slab', label='Magnetostatics: remanent slab between insulating faces',
         description=(f'Magnetostatics through {_LAYOUT_TEXT}: remanence_y = {_REMANENCE:g} T (mu_dc 1) in the band, '

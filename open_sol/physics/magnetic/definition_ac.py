@@ -388,7 +388,8 @@ def _ac_teaching(axisymmetric, triangles, frequency, rows) -> dict:
         cell = (r'\sum_{f} g_{f} \left( \psi_{P} - \psi_{N} \right) + \frac{\mathrm{j} \omega \sigma_{P}}{r_{P}} '
                 r'V_{P} \psi_{P} &= J_{P} V_{P}')
         cell_symbols = ((r'\psi_{P}', 'complex flux function of cell P'),
-                        ('g_{f}', 'face conductance of nu / r: the two half cells in series'),
+                        ('g_{f}', 'face conductance of nu / r: the two half cells in series, each the exact '
+                                  'integral of r / nu across its ring'),
                         ('r_{P}', 'radius of the centre of cell P'))
         curl = r'\nabla \times \left( A_{\varphi} \hat{\varphi} \right)'
     symbols = (unknown,
@@ -729,9 +730,10 @@ MAGNETIC_FIELDS_AC = PhysicsType(
 
 def _selftest_cases():
     """The magnetic_fields_ac SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
+    from .selftests_ac import AC_SELFTEST_CASES
     from .selftests_ac_fem import AC_FEM_SELFTEST_CASES
     from .selftests_backend import AC_BACKEND_SELFTEST_CASES
-    return AC_BACKEND_SELFTEST_CASES + AC_FEM_SELFTEST_CASES
+    return AC_SELFTEST_CASES + AC_BACKEND_SELFTEST_CASES + AC_FEM_SELFTEST_CASES
 
 
 def register(registry):

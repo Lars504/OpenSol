@@ -8,7 +8,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - `definition.py` registers magnetostatics, magnetic_fields_ac (reusing the magnetostatics mu_dc Params, face /
   held-region FeatureTypes and `validate_magnetic_common`; `sigma_dc` Params and arrays shared with electric_currents),
   then magnetostatics_3d (own per-axis mu_dc Params, the 2D saturation / bh_curve / nonlinear settings objects).
-  `selftests_coupled.py` is registered by coupling/definitions_magnetic; `selftests_ac.py` has no cases of its own.
+  `selftests_coupled.py` is registered by coupling/definitions_magnetic; `selftests_ac.py` holds only
+  `magnet_ac_axisymmetric_graded` (the psi-form cases of `selftests.py` run through the AC solver).
 - Every solver of both 2D types and the 3D type dispatches on `ctx.domain.grid_kind` in its definition's create:
   tensor (MagneticPhysics / MagneticACPhysics / MagneticPhysics3D), triangles (MagneticFEMPhysics /
   MagneticACFEMPhysics), tetrahedra (MagneticFEMPhysics3D).
@@ -63,13 +64,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   into assembly, flux, energy, the remanence face drive and face_inward_flux, and ac_operator's `boundary_terms` reads
   it. Never add an axis term elsewhere (extra_diag stays unused). The axis remanence drive is halved, so uniform B_z
   keeps psi = B r^2 / 2 discrete-exact.
-- Open (graded r, radial material interfaces): every psi-form half cell uses resistance (dr / 2) r_c / nu, the exact
-  ring integral (dr / 2)(r_c +- dr / 4) / nu; the +-dr / 4 cancel only for equal neighbour dr AND equal nu, so uniform
-  B_z, the remanence drive and the x_hi ring value are exact on UNIFORM r only (face flux error ~(dr_L - dr_R) / (8 r),
-  worst near the axis; ac_operator alike), and a radial interface with a mu contrast is off by up to dr / (4 r) of the
-  dominant half (~20 % one and a half cells off the axis). flux_concentrator_needle (+ _ac) grades r; every
-  axisymmetric self-test is uniform. Fix: per-face half-cell resistances (a conductance hook or a 1 / r WindowMetric
-  in core.fv_diffusion), mirrored in ac_operator and face_drive_terms, plus graded-r / radial-interface self-tests.
+- Exact psi-form half cells (graded r, radial interfaces): each x half cell has resistance int r / nu dr =
+  (dr / 2)(r_c -+ dr / 4) / nu, set by `_bind_geometry` as `DiffusionSystem.set_half_cell_ratios(0, 1 - dr / (4 r_c),
+  1 + dr / (4 r_c))` with the AXIS cell's lower ratio 1 (conductance_factor 2 already carries its exact r_c / 2; never
+  both). The same half lengths (`self._half_x`) go to ac_operator (`half_x=`) and `face_drive_terms` (remanence
+  r_c B_r integrated per half; the axis half still halved), and the x_hi ring holds psi = B r_f^2 / 2 at the ring's
+  inner face. So B_z piecewise uniform in r (interfaces on x faces) is discrete-exact for any grading and mu contrast.
+  y (z) faces keep the midpoint 1 / r_c, and the AC eddy mass sigma A_cell / r_c is the midpoint rule (exact for
+  A_phi linear in r across the cell). The core refuses half ratios with c_xy, held walls and cut-cell apertures: an
+  axisymmetric anisotropic or cut-cell tensor run raises there.
 - w_mag differs by mesh kind in saturating material: tensor 2D / 3D and tetrahedra the secant nu B^2 / 2, triangles
   the curve energy int_0^B H dB (Newton's energy). Unifying on int H dB needs the curve terms per centre |B| in the
   tensor `_update_fields` (and a choice for `field_energy`, which stays the secant identity W = I Lambda / 2).
@@ -193,4 +196,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   CG 1e-12, tolerance 1e-6; circuit-row / Poynting identities enter the error scaled by 1e-6 / 1e-10. Triangles
   (`selftests_fem.py`) use the CONTINUOUS closed forms (P2 holds piecewise-quadratic A exactly). No tensor
   flux-driven saturation case; Anderson deep saturation is the example `bh_curve_table_core.json`.
+- Psi form (`magnet_axisymmetric_graded`, `magnet_ac_axisymmetric_graded`): graded-r uniform field, a graded-r
+  magnet cylinder and an iron core one cell off the axis, all against CLOSED forms (piecewise-uniform B_z is
+  discrete-exact); the details also report the old midpoint-half error (`exact_halves=False`) for comparison.
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).
