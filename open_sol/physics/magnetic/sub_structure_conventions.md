@@ -265,6 +265,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Off-diagonal nu (triangles `_FEMHostSystem.nu_xy`, 3D `_HostSystem3D.nu_cross` (xy, xz, yz), None without a
   bias): every reader of host nu (energy / loss densities, H = nu B in `_edge_tangential_field` and
   `magnetic_stress_fields`) must add the cross terms; the kept triangle curl matrix keys on nu_xy too.
+- `magnetic_stress_fields()` (both meshes; the magneto-elastic couplings read it before `fields`) -> ((B_x, B_y),
+  (H_x, H_y)) complex64 peak phasors of the last solve, H = nu B with the solve's own host nu (mu_dc_loss,
+  effective_curve nu_eff, the small-signal tensor with nu_xy); tensor: full grid, the window nu edge-padded into the
+  ring (B = 0 there). Never rebuild H from mu_dc: nu is what the solve used. Raises before a solve.
 
 ## magnetic_fields_ac_3d (MagneticACFEMPhysics3D, tetrahedra only)
 - `definition_ac3d.py` (registered last by definition.py) reuses the magnetostatics_3d mu_dc Params and the 2D AC
@@ -443,6 +447,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   q_core holds the last closed window (0 before the first). Elements in the moving band are refused. Overlapping
   core_loss selections raise. Densities from the region parameters only: a core with sigma_dc or Jiles-Atherton also
   has that loss resolved, so the heat coupling would count it twice.
+- `magnetic_stress_fields()` -> ((B_x, B_y), (H_x, H_y)) float32 element means of the latest step (`_state`, the
+  constitutive H of `_finish_step`: nu (B - B_r), the curve H per point, JA H of the mean B, band elements B / mu0;
+  axisymmetric means r-weighted); restored with the solution state. Without it the magneto-elastic couplings had no
+  B / H on this solver.
 
 ## magnetic_fields_transient_3d (MagneticTransientFEMPhysics3D, tetrahedra only)
 - On `nedelec_common3d.NedelecMagnetics3D` with the AC 3D solver (helpers, conductor binding, mirror planes and
@@ -605,4 +613,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   JA cube (balance of the vector and component models, the vector model's loss over the second half turn read from the
   derived_series of each half turn; vector on the cpu, component on the gpu: cuDSS refactorises on its plan per Newton iteration, at
   ~5 ms even on this small mesh; the JA law stays on the host).
+- `selftests_magnetoelastic.py` (registered by coupling/definitions_magnetoelastic when every magnetic type and both
+  solids are): the Maxwell force, magnetostriction and Villari couplings from every source type and mesh kind in
+  uniform fields (exact in every discretisation, closed-form references). Tensor force checks skip the held ring and
+  its neighbour cells (B = H = 0 in the ring); FEM ones use the mean force density over an iron layer touching the far
+  face (its outer face carries the iron stress, so the mean is -p / thickness, ring weights cancel). magnetostatics_3d
+  holds H = B / mu0 (scalar potential), so a normal B through iron is not uniform there: use a tangential field.
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).
