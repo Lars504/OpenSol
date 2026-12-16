@@ -1,8 +1,13 @@
 """Import contracts of the package (the layering and lazy-import rules, as data) and their AST check, run as the api
 built-in selftest import_contracts. Standard library only; no package module is imported."""
 import ast
+import hashlib
+import os
+import pickle
+import sys
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from functools import lru_cache
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]   # the open_sol folder
@@ -66,6 +71,8 @@ TEMPLATE_SOURCES = (
     ('physics.nlfd.definition', 'physics.nlfd.selftests'),
     ('physics.nlfd.definition', 'physics.nlfd.selftests_adjoint'),
     ('physics.nlfd.definition', 'physics.nlfd.selftests_sheets'),
+    ('physics.pde.definition', 'physics.pde.selftests'),
+    ('physics.pde.definition_forms', 'physics.pde.selftests_forms'),
     ('physics.potential.definition', 'physics.potential.selftests'),
     ('physics.semiconductor.definition', 'physics.semiconductor.selftests'),
 )
@@ -210,6 +217,16 @@ CONTRACTS = (
     Contract('quantum_importers', 'open_sol.quantum is imported only through model.quantum_seam (the one caller; '
              'selftests modules may compare against it)', importers=('*',), never=tree('quantum'),
              skip=tree('quantum') + ('model.quantum_seam',) + SELFTEST_MODULES),
+    Contract('circuit_pure', 'open_sol.circuit (the classical coupled-mode circuit numerics) imports only itself and '
+             'core: never physics, model, api, gui or io (its selftests module compares against physics inside its '
+             'checks)', importers=tree('circuit'), only=tree('circuit', 'core'), skip=SELFTEST_MODULES),
+    Contract('circuit_module_level', 'open_sol.circuit imports only core.constants and itself at module level (numpy '
+             'there, scipy inside functions): the package imports light (its selftests module follows '
+             'selftests_module_level)', importers=tree('circuit'), scope='module',
+             only=('core.constants',) + tree('circuit'), skip=SELFTEST_MODULES),
+    Contract('circuit_importers', 'open_sol.circuit is imported by no package module but selftests modules (a seam '
+             'that feeds it solved results becomes its one caller here)', importers=('*',), never=tree('circuit'),
+             skip=tree('circuit') + SELFTEST_MODULES),
     Contract('quantum_seam_below_runtime', 'model.quantum_seam / definition_quantum (plain records and calls, imported '
              'by physics definitions and the quantum_noise study) never import the model runtime or physics',
              importers=('model.quantum_seam', 'model.definition_quantum'),
@@ -223,6 +240,9 @@ CONTRACTS = (
     Contract('thin_film_module_level', 'open_sol.thin_film imports only core.constants and itself at module level '
              '(open_sol.materials inside functions: it imports physics.em)', importers=tree('thin_film'),
              scope='module', only=('core.constants',) + tree('thin_film')),
+    Contract('thin_film_importers', 'open_sol.thin_film is imported by no package module but selftests modules (an '
+             'analytic reference of EM self-tests; a model seam feeding it would become its one caller here)',
+             importers=('*',), never=tree('thin_film'), skip=tree('thin_film') + SELFTEST_MODULES),
     Contract('physics_materials_lazy', 'physics imports open_sol.materials only inside functions (materials imports '
              'physics.em)', importers=tree('physics'), scope='module', never=tree('materials')),
     Contract('physics_init_no_definition', 'physics/<name>/__init__ never imports its definition modules',
@@ -284,6 +304,7 @@ CONTRACTS = (
 )
 
 
+@lru_cache(maxsize=None)   # few distinct (module, rule patterns) pairs, asked once per import
 def _matches(name, patterns):
     return any(fnmatchcase(name, pattern) for pattern in patterns)
 
@@ -313,6 +334,49 @@ def _internal_targets(base, names, modules):
 
 
 _RAW_IMPORTS = {}   # path -> ((mtime_ns, size), raw import records): a re-check parses only edited files
+_IMPORTS_STORE = PACKAGE_DIR / '__pycache__' / 'import_records.pickle'   # _RAW_IMPORTS kept between processes
+
+
+def _store_key():
+    """Python version, package folder and sha1 of this file: another parser or record rule invalidates the store."""
+    return sys.version, str(PACKAGE_DIR), hashlib.sha1(Path(__file__).read_bytes()).hexdigest()
+
+
+def _read_store():
+    """{path text: ((mtime_ns, size), records)} of _IMPORTS_STORE; {} when missing, damaged or of another _store_key."""
+    try:
+        with open(_IMPORTS_STORE, 'rb') as store:
+            saved = pickle.load(store)
+    except (OSError, EOFError, pickle.UnpicklingError, ValueError):   # every file is parsed, the store rewritten
+        return {}
+    if not isinstance(saved, dict) or saved.get('key') != _store_key() or not isinstance(saved.get('files'), dict):
+        return {}
+    return saved['files']
+
+
+def _write_store(files):
+    """Replace _IMPORTS_STORE atomically; a concurrent selftest holding it open (Windows) keeps the old one."""
+    _IMPORTS_STORE.parent.mkdir(exist_ok=True)
+    temporary = f'{_IMPORTS_STORE}.{os.getpid()}.tmp'
+    with open(temporary, 'wb') as store:
+        pickle.dump({'key': _store_key(), 'files': files}, store, protocol=pickle.HIGHEST_PROTOCOL)
+    try:
+        os.replace(temporary, _IMPORTS_STORE)
+    except PermissionError:   # the next run rewrites it if still stale
+        os.remove(temporary)
+
+
+def _package_edges(modules):
+    """ImportEdges of every module, the unchanged files' records taken from _IMPORTS_STORE (rewritten on a change)."""
+    stored = _read_store()
+    for path, _ in modules.values():
+        if path not in _RAW_IMPORTS and str(path) in stored:
+            _RAW_IMPORTS[path] = stored[str(path)]   # _raw_imports checks its (mtime, size)
+    edges = [edge for parts in modules for edge in module_imports(parts, modules)]
+    files = {str(path): _RAW_IMPORTS[path] for path, _ in modules.values()}
+    if files != stored:
+        _write_store(files)
+    return edges
 
 
 def _raw_imports(path):
@@ -407,12 +471,14 @@ def check(contracts=CONTRACTS):
     = importer patterns matching no module and exceptions no import used (a rule out of date with the code)."""
     modules = _module_files()
     names = [_module_name(parts, modules) for parts in modules]
-    edges = [edge for parts in modules for edge in module_imports(parts, modules)]
+    edges = _package_edges(modules)
     violations, stale = {}, []
     for contract in contracts:
         used = set()
+        importers = {name for name in names
+                     if _matches(name, contract.importers) and not _matches(name, contract.skip)}
         for edge in edges:
-            if not _matches(edge.importer, contract.importers) or _matches(edge.importer, contract.skip):
+            if edge.importer not in importers:
                 continue
             if not _breaks(contract, edge):
                 continue

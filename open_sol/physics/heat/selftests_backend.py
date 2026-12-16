@@ -217,8 +217,10 @@ def _kept_operator_differences(system):
     unknown = np.asarray(to_host(system.unknown), dtype=np.float64)
     crossing = mask[rows] & ~mask[indices]
     reference_outflow = float(np.sum(data[crossing] * (unknown[indices[crossing]] - unknown[rows[crossing]])))
-    outflow = float(crossing_outflow(system.unknown2d, system.fixed_user, system.face_conductances,
-                                     system.wrap_conductance, system.wrap_sign, system.cross))
+    reference_magnitude = float(np.sum(np.abs(data[crossing] * (unknown[indices[crossing]] - unknown[rows[crossing]]))))
+    outflow, magnitude = (float(value) for value in crossing_outflow(
+        system.unknown2d, system.fixed_user, system.face_conductances, system.wrap_conductance, system.wrap_sign,
+        system.cross))
 
     def relative(values, reference):
         return float(np.max(np.abs(values - reference), initial=0.0)) / max(float(np.max(np.abs(reference),
@@ -226,7 +228,8 @@ def _kept_operator_differences(system):
     return {'full_operator_eliminated': relative(eliminated, np.asarray(to_host(system.A_solve.data), np.float64)),
             'full_operator_rhs_offset': relative(free * (rhs_drive - coupling), rhs_offset),
             'off_diagonal_rhs_offset': relative(free * (rhs_drive - product), rhs_offset),
-            'crossing_outflow': abs(outflow - reference_outflow) / max(abs(reference_outflow), 1e-300)}
+            'crossing_outflow': abs(outflow - reference_outflow) / max(abs(reference_outflow), 1e-300),
+            'crossing_magnitude': abs(magnitude - reference_magnitude) / max(reference_magnitude, 1e-300)}
 
 
 def _fused_window(checks, backend, label, widths, axisymmetric=False, azimuthal_order=0):

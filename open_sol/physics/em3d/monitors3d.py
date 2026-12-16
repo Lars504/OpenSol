@@ -13,7 +13,8 @@ from ...core.mirror import touch_factor
 from ...core.monitors import FieldProbe
 from ...solvers.explicit_kernels import SPECTRUM_PRECISIONS
 from ..em.monitors import (_IMAG_BLOCK_KERNELS, _IMAG_KERNELS, _IMAG_LINE_KERNELS, _REAL_BLOCK_KERNELS, _REAL_KERNELS,
-                           _REAL_LINE_KERNELS, _centre_pairs, _check_frequencies, _dft_phase, _field_sets)
+                           _REAL_LINE_KERNELS, _BoxDFTBatch, _centre_pairs, _check_frequencies, _dft_phase,
+                           _dft_snapshot, _dft_snapshot_pair_block, _field_sets)
 from ..em.results import _per_cw, shared_waveform_spectrum
 from .boundaries3d import AXES
 
@@ -299,9 +300,12 @@ class DFTPlane3D:
     """Running DFT (complex64, array module xp) of E_x, E_y, E_z averaged to the cell centres of window layer
     k_grid. On a Bloch-phased periodic axis (wrap_angles = engine bloch_angles k L) cell 0's lo face is the wrapped
     last face times e^{+j k L}: x / y accumulate own and wrapped face apart (intensity() averages them), z (layer 0)
-    folds the factor into the DFT phases."""
+    folds the factor into the DFT phases. Samples are batched (em.monitors._BoxDFTBatch; batch_samples as
+    dft_batch_samples' requested, 1 = per-sample kernels): read the spectra through `spectra` / spectrum() (they flush
+    first), never `_spectra` / `_wrapped`."""
 
-    def __init__(self, window, k_grid, frequencies, dt, periodic, nz, xp=None, wrap_angles=(0.0, 0.0, 0.0)):
+    def __init__(self, window, k_grid, frequencies, dt, periodic, nz, xp=None, wrap_angles=(0.0, 0.0, 0.0),
+                 batch_samples=None):
         xp = array_module_or_default(xp)
         self.window = window[:2]
         self.k_grid = int(k_grid)
@@ -325,9 +329,10 @@ class DFTPlane3D:
         self._x_pairs, self._y_pairs = pairs
         self._k_lower = self.k_grid - 1 if self.k_grid >= 1 else (nz - 1 if periodic[2] else self.k_grid)
         spectrum_shape = (self.n_freqs,) + self.shape
-        self.spectra = {name: xp.zeros(spectrum_shape, dtype=np.complex64) for name in ('ex', 'ey', 'ez')}
+        self._spectra = {name: xp.zeros(spectrum_shape, dtype=np.complex64) for name in ('ex', 'ey', 'ez')}
         self._omega_dev = xp.asarray(2.0 * np.pi * self.frequencies)
         self._phases = xp.empty(self.n_freqs, dtype=np.complex64)
+        self._batch = _BoxDFTBatch(self.n_freqs, self._omega_dev, xp, batch_samples)
         # layer 0 of a Bloch-phased periodic z axis: E_z of its own face x ph / 2 plus the wrapped last face x
         # e^{+j k L} ph / 2 (the factor folded into the phases: no extra spectra)
         self._z_wrap = None   # (e^{+j k L} / 2, half phases, wrapped phases)
@@ -341,6 +346,9 @@ class DFTPlane3D:
         self.e_scale = float(e_scale)
 
     def update(self, fields, t):
+        if self._batch.bind(fields, self._batch_terms):
+            self._batch.add({'e': t}, self.dt * self.sample_interval)
+            return
         _dft_phase(self._omega_dev, t, self.dt * self.sample_interval, self._phases)
         phases = self._phases[:, None, None]
         if self._z_wrap is not None:
@@ -352,17 +360,17 @@ class DFTPlane3D:
         for field_set, (accumulate, accumulate_pair) in _field_sets(fields, _REAL_KERNELS, _IMAG_KERNELS):
             for faces, partners, box in self._x_pairs:
                 accumulate_pair(field_set.ex[faces, ys, k][None], field_set.ex[partners, ys, k][None], phases,
-                                self.spectra['ex'][:, box, :])
+                                self._spectra['ex'][:, box, :])
             for faces, partners, box in self._y_pairs:
                 accumulate_pair(field_set.ey[xs, faces, k][None], field_set.ey[xs, partners, k][None], phases,
-                                self.spectra['ey'][:, :, box])
+                                self._spectra['ey'][:, :, box])
             if self._z_wrap is None:
                 accumulate_pair(field_set.ez[xs, ys, k][None], field_set.ez[xs, ys, self._k_lower][None], phases,
-                                self.spectra['ez'])
+                                self._spectra['ez'])
             else:
-                accumulate(field_set.ez[xs, ys, k][None], half_phases[:, None, None], self.spectra['ez'])
+                accumulate(field_set.ez[xs, ys, k][None], half_phases[:, None, None], self._spectra['ez'])
                 accumulate(field_set.ez[xs, ys, self._k_lower][None], wrapped_phases[:, None, None],
-                           self.spectra['ez'])
+                           self._spectra['ez'])
             if 'ex' in self._wrapped:
                 _, own, wrapped = self._wrapped['ex']
                 accumulate(field_set.ex[0:1, ys, k][None], phases, own)
@@ -372,10 +380,62 @@ class DFTPlane3D:
                 accumulate(field_set.ey[xs, 0:1, k][None], phases, own)
                 accumulate(field_set.ey[xs, -1:, k][None], phases, wrapped)
 
+    def _batch_terms(self, fields):
+        """_BoxDFTBatch terms of one sample, as update's launches: the face means (in float: no float16 arithmetic
+        of half_storage fields), the z wrap's own / wrapped face with the factors 1/2 and e^{+j k L} / 2, the
+        Bloch-phased x / y cell-0 rows into their own / wrapped spectra; both field sets, time t."""
+        xs, ys = self.window
+        k = self.k_grid
+        spectra = self._spectra
+        terms = []
+        for set_index, (field_set, _) in enumerate(_field_sets(fields, _REAL_KERNELS, _IMAG_KERNELS)):
+            imaginary = set_index == 1
+            for faces, partners, box in self._x_pairs:
+                terms.append((('ex', repr(box)), spectra['ex'][:, box, :], _dft_snapshot_pair_block,
+                              (field_set.ex[faces, ys, k], field_set.ex[partners, ys, k]), 'e', None, imaginary))
+            for faces, partners, box in self._y_pairs:
+                terms.append((('ey', repr(box)), spectra['ey'][:, :, box], _dft_snapshot_pair_block,
+                              (field_set.ey[xs, faces, k], field_set.ey[xs, partners, k]), 'e', None, imaginary))
+            if self._z_wrap is None:
+                terms.append(('ez', spectra['ez'], _dft_snapshot_pair_block,
+                              (field_set.ez[xs, ys, k], field_set.ez[xs, ys, self._k_lower]), 'e', None, imaginary))
+            else:
+                factor = self._z_wrap[0]
+                terms.append(('ez', spectra['ez'], _dft_snapshot, (field_set.ez[xs, ys, k],), 'e',
+                              np.complex64(0.5), imaginary))
+                terms.append(('ez', spectra['ez'], _dft_snapshot, (field_set.ez[xs, ys, self._k_lower],), 'e',
+                              factor, imaginary))
+            if 'ex' in self._wrapped:
+                _, own, wrapped = self._wrapped['ex']
+                terms.append(('ex_own', own, _dft_snapshot, (field_set.ex[0:1, ys, k],), 'e', None, imaginary))
+                terms.append(('ex_wrapped', wrapped, _dft_snapshot, (field_set.ex[-1:, ys, k],), 'e', None,
+                              imaginary))
+            if 'ey' in self._wrapped:
+                _, own, wrapped = self._wrapped['ey']
+                terms.append(('ey_own', own, _dft_snapshot, (field_set.ey[xs, 0:1, k],), 'e', None, imaginary))
+                terms.append(('ey_wrapped', wrapped, _dft_snapshot, (field_set.ey[xs, -1:, k],), 'e', None,
+                              imaginary))
+        return terms
+
+    def flush(self) -> None:
+        self._batch.flush()
+
+    @property
+    def spectra(self) -> dict:
+        """{'ex' | 'ey' | 'ez': complex64 (n_f, nx, ny) centre spectrum} with the batched samples added (flush first;
+        a Bloch-phased cell-0 row of ex / ey is completed only by spectrum())."""
+        self._batch.flush()
+        return self._spectra
+
+    def __getstate__(self):
+        self.flush()
+        return self.__dict__.copy()
+
     def spectrum(self, name, index):
         """complex128 host centre phasor of component `name` at frequency `index` (stored units; the Bloch cell-0
         mean = (own + e^{+j k L} wrapped) / 2)."""
-        values = to_host(self.spectra[name][index]).astype(np.complex128)
+        self._batch.flush()
+        values = to_host(self._spectra[name][index]).astype(np.complex128)
         if name in self._wrapped:
             factor, own, wrapped = self._wrapped[name]
             first = (slice(0, 1), slice(None)) if name == 'ex' else (slice(None), slice(0, 1))

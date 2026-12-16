@@ -6,10 +6,10 @@ only; the formulas live in each module's header and docstrings.
 ## Layout and imports
 - `stack` (Layer, Stack, media indices, design helpers) <- `tmm` (solver, results, profiles, group delay);
   `analytic` (closed forms) imports neither, so the self-tests compare two independent codes: keep it that way.
-- Plain-number package like quantum: no PhysicsType, study or GUI node; scripts use `open_sol.thin_film` (the root
-  `__init__` does not import it). Module level: core.constants and itself only; `open_sol.materials` inside functions
-  (contracts `thin_film_pure` / `thin_film_module_level`). Anyone may import it (e.g. an EM self-test using `solve` as
-  the analytic reference of a 1D em_fdfd slab), but inside functions.
+- Plain-number package like quantum / circuit: no PhysicsType, study or GUI node; scripts use `open_sol.thin_film`
+  (the root `__init__` does not import it). Module level: core.constants and itself only; `open_sol.materials` inside
+  functions (contracts `thin_film_pure` / `thin_film_module_level`). Inside the package only selftests modules import
+  it (`thin_film_importers`; e.g. an EM self-test using `solve` as the analytic reference of a 1D em_fdfd slab).
 
 ## Conventions
 - exp(+j omega t) as the rest of the package: absorbing N = n - j k, Im eps <= 0. An index with Im > 0 raises (gain

@@ -15,13 +15,14 @@ _HEAT = 'heat'
 _TABLE = 'mode_table'
 _N_EFF_COLUMN = 1                       # mode_table row index of n_eff
 _HEATED_RUNS = {'cpu': 'heated_cpu', 'gpu': 'heated_gpu'}
-# heated strip: 500 x 220 nm silicon in silica, 1.6 x 1.2 um window, uniform 20 nm cells (+15 cpml cells per side),
-# Q in the core with the y_lo face held (a few K of rise), a small pec block in a corner (the cpu PEC mask path). The
-# case compares cpu with gpu on one model, so the window only has to hold the core and the block, not converge.
-_HEATED_CELL = 20e-9                    # m
+# heated strip: 520 x 240 nm silicon in silica, 1.6 x 1.2 um window, uniform 40 nm cells (+15 cpml cells per side,
+# 4,200 cells; every edge on cell faces), Q in the core with the y_lo face held (a few K of rise), a small pec block in a
+# corner (the cpu PEC mask path). The case compares cpu with gpu on one model, so neither the window nor the 11 cells per
+# wavelength in silicon have to converge.
+_HEATED_CELL = 40e-9                    # m
 _HEATED_DOMAIN = (1.6e-6, 1.2e-6)       # m
-_HEATED_CORE = (0.56e-6, 0.50e-6, 1.06e-6, 0.72e-6)   # m, (x0, y0, x1, y1)
-_HEATED_METAL = (0.10e-6, 0.90e-6, 0.30e-6, 1.10e-6)  # m
+_HEATED_CORE = (0.56e-6, 0.48e-6, 1.08e-6, 0.72e-6)   # m, (x0, y0, x1, y1)
+_HEATED_METAL = (0.12e-6, 0.88e-6, 0.32e-6, 1.08e-6)  # m
 _HEATED_POWER_DENSITY = 1e14            # W/m^3 in the core (~11 W/m)
 _HEATED_MODES = 2
 _TOLERANCE = 1e-5   # relative n_eff, max-normalised e_intensity / T rise: SuperLU vs cuDSS at 1e-10, float32 inputs ~1e-7
@@ -112,7 +113,7 @@ MODES_BACKEND_SELFTEST_CASES = (
         label='EM modes: CPU backend vs GPU',
         description=('em_modes on solver_defaults.backend cpu (numpy mode fields and MaterialGrid, host SuperLU + '
                      'ARPACK) against the gpu (eigen Automatic = cuDSS factor, device Krylov-Schur): a heated strip (a '
-                     '500 x 220 nm silicon core in silica, '
+                     '520 x 240 nm silicon core in silica, '
                      f'{_HEATED_DOMAIN[0] * 1e6:g} x {_HEATED_DOMAIN[1] * 1e6:g} um window, uniform '
                      f'{_HEATED_CELL * 1e9:g} nm cells, Q = {_HEATED_POWER_DENSITY:g} W/m^3 in the core, y_lo held, '
                      'exact pcg heat, heat_em_thermo_optic into em_modes, a small pec_domain block) on both backends: '
@@ -123,5 +124,5 @@ MODES_BACKEND_SELFTEST_CASES = (
                      'reference (the closed-form PEC guide is the example analytic_modes_pec_rectangular_waveguide). '
                      'Without a '
                      'usable GPU the gpu run is skipped and only the cpu parts are checked.'),
-        specs=_backend_runs, check=_check_backends, heavy=True),
+        specs=_backend_runs, check=_check_backends),
 )

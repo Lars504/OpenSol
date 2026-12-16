@@ -8,7 +8,10 @@ electrodes, the static coupled solve (piezo_fem3d + piezo.PiezoSystem on the 'li
 circuit modes of the coupled pencil (the 'eigen' role). Frequency response (elastic or piezoelectric, with losses): one
 complex symmetric factor per frequency by the 'linear' runtime (frequency_response.HarmonicSystem). Periodic axes (Bloch
 / Floquet unit cells, eigenfrequency only): the complex Hermitian pencil P^H K P of bloch3d, complex modes. PML faces
-(eigenfrequency only, elastic): the mesh's shell stretched (pml3d), complex symmetric pencil, radiation Q. A free body
+(elastic, no piezoelectric): the mesh's shell stretched (pml3d) at 2 pi target_frequency, complex symmetric pencil,
+radiation Q in the eigenfrequency study, the same stretch for every frequency of a response. Boundary terms
+(driven_terms3d.ElasticBoundaryTerm3D, e.g. the waveguide ports of ports_fem3d) add excitation columns to every
+frequency's factor and record a scattering matrix. A free body
 (target_frequency > 0 or a frequency response): rigid motions counted, their modes dropped, static solves refused.
 Prestress: initial_stress materials load every static solve; stress_stiffening adds K_sigma of the
 static state to every pencil. A mechanical_loss_factor damps the modes (complex). Complex probes / reactions per
@@ -48,6 +51,7 @@ from .bath import tetrahedra_mode_weights, tetrahedra_resonance_quality
 from .bloch3d import bloch_cell_3d
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
                        OUTPUT_ARRAYS_3D, PRESSURE_FIELDS_3D, SOURCE_SLOTS_3D)
+from .driven_terms3d import ElasticBoundaryTerm3D, ElasticTermInputs, scattering_record
 from .frequency_response import REACTION_WORK, FrequencyPoint, HarmonicSystem
 from .materials import (DENSITY_SCHEMA, ELECTROMECHANICAL_ARRAYS_3D, EXPANSION_ARRAYS, ISOTROPIC_PATTERN_3D,
                         LOSS_ARRAYS, MECHANICAL_SCHEMA, PERMITTIVITY_TENSOR_ARRAYS_3D, PIEZO_DEFAULTS_3D,
@@ -64,6 +68,7 @@ from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOpera
                             host_array as _host, mixed_harmonic_operators)
 from .stiffness3d import (check_positive_definite_3d, element_stiffness_3d, harmonic_matrix_pair_3d, stress_3d,
                           thermal_stress_3d, unit_modulus_matrix_3d)
+from .structural_dynamics import DYNAMIC_FIELD_INFOS_3D, DYNAMIC_FIELDS_3D, DynamicSolid
 from .system_fem3d import ElasticFEMSystem3D
 from .tangent_update import TangentPolicy
 from .viscoelastic import DISPLACEMENT, FORMULATIONS, MIXED, group_indices, member_mask, parameter_groups
@@ -98,14 +103,18 @@ class _ElementFields:
             setattr(self, name, xp.zeros(self.shape, dtype=DTYPE))
 
 
-class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver):
+class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, PhysicsSolver):
     """3D static elasticity on a fem.domain3d.TetrahedronDomain (window elements; a PML shell is void unless pml_faces
-    make it an elastic PML, eigenfrequency only): host float64
+    make it an elastic PML: eigenfrequency and frequency response): host float64
     assembly, state() arrays per element (centroid values), display fields by lagrange_field (P1 / P2 nodal:
     displacement and potential exact, strain / stress averaged at each dof over the solid elements around it, E / D over
-    the window elements); both computed per _OUTPUT_GROUPS group on first read after a solve or mode selection."""
+    the window elements); both computed per _OUTPUT_GROUPS group on first read after a solve or mode selection.
+    dynamics (structural_dynamics.DynamicsSettings, a time_dependent study): Newmark / generalised-alpha steps with the
+    consistent mass (no piezoelectric, PML, periodic axes, prestress or mixed formulation)."""
 
     _output_groups = _OUTPUT_GROUPS
+    _dynamic_fields = DYNAMIC_FIELDS_3D
+    _dynamic_shown_flags = ('_shows_mode', '_shows_harmonic', '_shows_complex')
 
     name = 'solid'
     material_schema = {**MECHANICAL_SCHEMA, **DENSITY_SCHEMA}
@@ -113,13 +122,20 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
     input_arrays = INPUT_ARRAYS_3D
     source_slots = SOURCE_SLOTS_3D
     warm_start_extrapolate = True   # a sweep extrapolates warm_start_fields over the last two values (model.study)
+    # external two-way couplings that solve this solid inside their monolithic systems (acoustics
+    # structure_coupling3d, bound by the acoustics; as solver_fem): harmonic_coupling.solid_solution(omega, load,
+    # operators) -> (x, A x + the coupling rows' load) replaces _harmonic_solve in solve_frequency_response;
+    # transient_coupling.solid_step(t, dt) replaces the quasi-static step and publishes through show_dynamic_state;
+    # None = solved alone
+    harmonic_coupling = None
+    transient_coupling = None
 
     def __init__(self, domain, order: int = 2, linear_solver=None, eigen_solver=None, target_frequency: float = 0.0,
                  piezoelectric: bool = False, periodic=(False, False, False), bloch_k=(0.0, 0.0, 0.0), pml_faces=(),
                  pml_reflection: float = DEFAULT_PML_REFLECTION, stress_stiffening: bool = False, free_body=None,
                  geometric_nonlinearity: bool = False, load_steps: int = 1, nonlinear_tolerance: float = 1e-8,
                  nonlinear_max_iterations: int = 25, tangent_update: str = 'when_slow',
-                 formulation: str = DISPLACEMENT):
+                 formulation: str = DISPLACEMENT, dynamics=None):
         if order not in (1, 2):
             raise ValueError(f'order must be 1 (linear) or 2 (quadratic), got {order!r}')
         # unknowns: the displacement, or (mixed, frequency_response only) displacement and pressure
@@ -143,10 +159,13 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         # total-Lagrangian Newton of every static solve: load steps and the damped loop
         self.geometric_nonlinearity = bool(geometric_nonlinearity)
         self.load_steps = int(load_steps)
+        # full Newton steps (min_relaxation 1: no relaxation halving, tangent_update module header)
         self._newton = (DampedIteration(DampingSettings(tolerance=float(nonlinear_tolerance),
-                                                        max_iterations=int(nonlinear_max_iterations)),
+                                                        max_iterations=int(nonlinear_max_iterations),
+                                                        min_relaxation=1.0),
                                         lambda: f'{self._label()} geometrically nonlinear solve',
-                                        physics=lambda: self.name, method='Newton iteration',
+                                        physics=lambda: self.name,
+                                        method='Newton iteration (full steps, halved load increments)',
                                         task='finding the large-deflection equilibrium (stiffness follows the shape)',
                                         quantity='largest displacement update / displacement scale')
                         if self.geometric_nonlinearity else None)
@@ -163,7 +182,8 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
             raise ValueError(f'pml_faces must be outer faces {FACES_3D}, got {unknown}')
         if pml_faces and (piezoelectric or any(periodic)):
             raise ValueError('an elastic PML shell runs with piezoelectric off and no periodic axis')
-        # elastic PML shell (pml3d): its faces and target reflection; the eigenfrequency study only
+        # elastic PML shell (pml3d): its faces and target reflection; stretched at 2 pi target_frequency (the eigen
+        # target and the frequency response reference)
         self.pml_faces = pml_faces
         self.pml_reflection = float(pml_reflection)
         target_frequency = float(target_frequency)
@@ -191,11 +211,15 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         self.duffing_features = []         # duffing.DuffingCoefficients of the duffing_coefficients features
         self.selected_resonance = None   # 1-based mode shown, None = the static solve
         self.frequency_points = []       # frequency_response.FrequencyPoint per solved frequency, in solve order
+        self.boundary_terms = []         # driven_terms3d.ElasticBoundaryTerm3D (waveguide ports), apply order
+        self.scattering_records = []     # driven_terms3d.ScatteringRecord3D per solved frequency, in solve order
+        self.runtime_warnings = []       # append-only (boundary-term warnings per frequency); the studies log them
         self.finalize_warnings = []
         self.finalize_notes = []         # info lines the builder logs: the assembly time by part
         self._assembly_seconds = {}      # part -> wall s of the last _assemble
         self.fields = None
         self.system = None
+        self._init_dynamics(dynamics)   # structural_dynamics.DynamicsSettings or None (quasi-static)
         self.prepare(domain)
 
     def _label(self):
@@ -235,6 +259,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         self._element_map = lagrange_dofs_3d(domain.mesh, 0)   # P0: inputs, materials, field_dofs
         self._body_force = np.zeros((n_elements, COMPONENTS))   # applied [N/m^3] per element
         self._tractions = []                                     # [(mesh faces, (t_x, t_y, t_z))]
+        self._coupled_traction = None   # (mesh faces, (t_x, t_y, t_z) per mesh face) of set_coupled_traction
         self._stiffness = None                                   # host (n_elements, 6, 6) of the last assembly
         self._drop_host_inputs()
         self._solid = None
@@ -280,6 +305,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         self.squeeze_films = []                                  # squeeze_film.SqueezeFilmDamping, evaluated per mode
         self._nonlinear_start = NonlinearStart()                 # Newton start: sweep seed, last converged state
         self._tangent_assembler = None                           # TangentAssembler3D of the last assembly (lazy)
+        self._reset_dynamics()                                   # time followers, initial values, the integrator
 
     def finalize(self) -> None:
         """Assemble once (fails early on a solid region that can move as a rigid body); a warning on sliver elements
@@ -356,46 +382,74 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
                 self.system.operator_dirty = True
         if names & _PRESTRESS_INPUTS or (self.piezoelectric and ELECTROMECHANICAL_ARRAYS_3D & names):
             self._drop_prestress()   # the static state and K_sigma (optics or other arrays leave them)
+        self._dynamics_materials_changed(names)
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the stiffness, a support, a load or an input changed (always at the first call); probes
-        sample after a re-solve and at every dt = inf call."""
+        sample after a re-solve and at every dt = inf call; with a transient_coupling: its coupled step (first: it
+        refuses dynamics settings its own Newmark step does not carry). dynamics: one Newmark / generalised-alpha step
+        of dt (structural_dynamics.DynamicSolid._dynamic_step); time followers of feature values at t (quasi-static)."""
+        if self.transient_coupling is not None:
+            self._check_transient_coupling()
+            self.transient_coupling.solid_step(t, dt)
+            return
+        if self._dynamic_step(t, dt):
+            return
         system = self.system
+        if system.bloch is not None or self.pml_faces:
+            what = 'periodic axes (Bloch cells)' if system.bloch is not None else 'an elastic PML'
+            raise ValueError(f'{self._label()}: {what} is solved by the eigenfrequency study only (its static state '
+                             'relaxes the prestress of the pencils), not by stationary / time_dependent steps')
         quasi_static_step(t, dt, system.operator_dirty or self._loads_dirty or system.n_solves == 0, self._static_solve,
                           self._record_probes)
 
+    def show_dynamic_state(self, displacement, load, residual, t) -> None:
+        """Publish a displacement ((n_dofs, 3)) stepped outside (transient_coupling) with its load and residual M a + K
+        u - f (the reactions): outputs, probes at t."""
+        self.system.accept_solution(displacement, load, residual=residual)
+        self._shows_mode = self._shows_harmonic = self._shows_complex = False
+        self.selected_resonance = None
+        self._write_outputs()
+        self._record_probes(t, True)
+
     def _static_refused(self) -> str:
-        """Why the solid has no static solve ('' when it has one): periodic axes, an elastic PML or free rigid
-        motions (call after an assembly)."""
+        """Why the solid has no static state ('' when it has one): free rigid motions outside a Bloch cell (call after
+        an assembly). A Bloch cell relaxes on its phase-1 periodic cell with gauge pins on its free rigid motions, an
+        elastic PML with the shell as a clamped elastic continuation (system_fem3d)."""
+        if self.system.n_rigid_motions and self.system.bloch is None:
+            return f'a free body ({self.system.n_rigid_motions} free rigid motions)'
+        return ''
+
+    def _linear_static_only(self) -> str:
+        """Why the static state stays linear under geometric_nonlinearity ('' = Newton): a Bloch cell or an elastic
+        PML, whose pencils phase / stretch K and K_sigma while a tangent K_T has no such form."""
         if self.system.bloch is not None:
             return 'a Bloch cell (periodic axes)'
         if self.pml_faces:
             return 'an elastic PML'
-        if self.system.n_rigid_motions:
-            return f'a free body ({self.system.n_rigid_motions} free rigid motions)'
         return ''
 
     def _static_solve(self):
         """The static solve of every load, prescribed displacement, initial stress and input (assembling first when
-        dirty); ValueError for a Bloch cell, an elastic PML or a free body."""
+        dirty; a Bloch cell on its phase-1 cell, an elastic PML with the shell as a clamped elastic continuation, both
+        linear); ValueError for a free body."""
         system = self.system
-        if system.bloch is not None or self.pml_faces:
-            what = 'periodic axes (Bloch cells)' if system.bloch is not None else 'an elastic PML'
-            raise ValueError(f'{self._label()}: {what} is solved by the eigenfrequency study only, not by static solves')
         self._refuse_mixed('a static solve')
         if system.operator_dirty:
             self._assemble()
-        self._refuse_free_body('a static solve')
+        if system.bloch is None:
+            self._refuse_free_body('a static solve')
+        nonlinear = self.geometric_nonlinearity and not self._linear_static_only()
         if self.piezoelectric:
             self._solve_piezo(self._total_load())
-        elif self.geometric_nonlinearity:
+        elif nonlinear:
             displacement, residual = self._nonlinear_state(with_loads=True)
             system.accept_solution(displacement, self._external_load(), residual=residual)
         else:
             system.solve(self._total_load())
         self._shows_mode = self._shows_harmonic = self._shows_complex = False
         self.selected_resonance = None
-        self._write_outputs(green_lagrange=self.geometric_nonlinearity)
+        self._write_outputs(green_lagrange=nonlinear)
         self._loads_dirty = False
 
     # --- geometric nonlinearity (total-Lagrangian Newton) ----
@@ -451,22 +505,27 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         """PrestressSolver hook: the static state whose K_sigma (int grad N . sigma grad N dV x I3 of its total stress)
         joins every later pencil until the next assembly / material / input change; with_loads: every load (the step's
         static solve, shown afterwards), else the initial stress and thermal strain alone with every hold at 0 (a
-        frequency response, whose loads are its drive; dT is static, never a drive). A Bloch cell, an elastic PML or a
-        free body: the initial stress alone, unrelaxed. Geometric nonlinearity: the pencil stiffness is the tangent K_T
-        of the nonlinear static state instead."""
+        frequency response, whose loads are its drive; dT is static, never a drive). A free body: the initial stress
+        alone, unrelaxed. A Bloch cell: relaxed on the phase-1 periodic cell (gauge pins on its free rigid motions); an
+        elastic PML: the shell solved as a clamped elastic continuation, its K_sigma stretched as its K. Geometric
+        nonlinearity: the pencil stiffness is the tangent K_T of the nonlinear static state instead (a Bloch cell or a
+        PML: K + K_sigma of the linear static state)."""
         system = self.system
         if system.operator_dirty:
             self._assemble()
         initial = self._initial_stress()
         refused = self._static_refused()
+        linear_only = self._linear_static_only() if self.geometric_nonlinearity else ''
+        nonlinear = self.geometric_nonlinearity and not linear_only
         solid = self._solid
         tangent = None
         if refused:
             stress = None if initial is None else StressField(prescribed=initial)
             text = (f'stress stiffening: {refused} has no static solve, K_sigma of the initial stress alone'
                     if initial is not None else f'stress stiffening: {refused} and no initial stress, K_sigma = 0')
-        elif with_loads and self.geometric_nonlinearity:
+        elif with_loads and nonlinear:
             self._static_solve()
+            self._require_converged_state('the pencils (every load)')
             stress = None
             tangent = self._newton_assembler().tangent(system.unknown, initial_stress=self._fixed_stress(thermal=True))
             text = ('geometric nonlinearity: the pencil stiffness is the tangent K_T of the nonlinear static state '
@@ -486,8 +545,9 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
             stress = None
             text = ('stress stiffening: no initial stress or thermal strain (the loads are the harmonic drive), '
                     'K_sigma = 0')
-        elif self.geometric_nonlinearity:
+        elif nonlinear:
             displacement, _ = self._nonlinear_state(with_loads=False)
+            self._require_converged_state('the pencils (initial stress and thermal strain, holds at 0)')
             stress = None
             tangent = self._newton_assembler().tangent(displacement, initial_stress=background)
             text = ('geometric nonlinearity: the pencil stiffness is the tangent K_T of the nonlinear state of the '
@@ -498,6 +558,14 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
                                  thermal=background.thermal)
             text = ('stress stiffening: K_sigma of the relaxed initial stress and thermal strain (holds at 0, loads '
                     'are the drive)')
+        if not refused:
+            if system.bloch is not None:
+                text += '; relaxed on the periodic cell at phase 1 (k = 0, gauge pins on its free rigid motions)'
+            elif system.pml is not None:
+                text += '; the PML shell solved as a clamped elastic continuation, its K_sigma stretched as its K'
+            if linear_only:
+                text += (f'; geometric nonlinearity: {linear_only} keeps the linear static state (K + K_sigma, no '
+                         'tangent K_T)')
         geometric = None if stress is None else self._geometric_stiffness(stress)
         self._prestress = (bool(with_loads), geometric, text, tangent)
         self._drop_harmonic()
@@ -516,6 +584,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         from ...solvers.sparse_direct import CUDSS_BACK_ENDS, HOST_DIRECT_BACK_ENDS
         back_end = self.system.runtime.back_end
         return (back_end in CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS
+                and self.system.bloch is None and self.system.pml is None   # a K_r / unstretched K: another pattern
                 and getattr(self.eigen_solver, 'factorization', None) == back_end and not self.piezoelectric
                 and not self._loss_factors().any())
 
@@ -625,6 +694,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         if self._newton is not None and self._newton.n_runs:   # load steps run, Newton iterations, tangent factors
             counters.update(self._newton.work_counters())
             counters.update(self._tangent_policy.counters())
+        counters.update(self._dynamic_counters())
         return counters
 
     def solve_summary(self) -> str:
@@ -643,7 +713,9 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         return summary
 
     def renderer(self):
-        return LagrangeSampleRenderer(self, 'solid', SolidRenderer3D.field_infos, self._time_label)
+        infos = ({**SolidRenderer3D.field_infos, **DYNAMIC_FIELD_INFOS_3D} if self.dynamic
+                 else SolidRenderer3D.field_infos)
+        return LagrangeSampleRenderer(self, 'solid', infos, self._time_label)
 
     def _time_label(self):
         return f'solve {self.n_solves}'
@@ -710,6 +782,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         if self.prestressed:
             self._drop_prestress()
         self._loads_dirty = True
+        self._reset_dynamic_state()   # a rerun starts its dynamics afresh
 
     def add_body_force(self, mask, f_x, f_y, f_z) -> None:
         """Add a body force density [N/m^3] (numbers or per-element arrays) on the window elements under mask; void
@@ -721,11 +794,31 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         if self.prestressed:   # as add_surface_traction
             self._drop_prestress()
 
+    def set_coupled_traction(self, faces, t_x, t_y, t_z) -> None:
+        """Replace the coupled surface traction [Pa per reference area] (a coupling hook: the Maxwell stress of
+        electrostatic_solid_force, physics/ale): float64 t_x / t_y / t_z per mesh face (n_faces,) applied on mesh
+        `faces`; faces None clears it. Added to the feature tractions in every static load (faces beside a solid
+        element only)."""
+        if faces is None:
+            self._coupled_traction = None
+        else:
+            n_faces = int(self.domain.mesh.n_faces)
+            values = tuple(np.asarray(value, dtype=np.float64).reshape(-1) for value in (t_x, t_y, t_z))
+            if any(value.size != n_faces for value in values):
+                raise ValueError(f'{self._label()}: a coupled traction needs one value per mesh face ({n_faces}), '
+                                 f'got {[value.size for value in values]}')
+            self._coupled_traction = (np.asarray(faces, dtype=np.int64), values)
+        self._loads_dirty = True
+        if self.prestressed:   # as add_surface_traction
+            self._drop_prestress()
+
     def add_probe_at(self, point, component: str = 'u_abs') -> FieldProbe:
         """Record an output field at (x, y, z) [m] (its nodal display field evaluated in the containing element)
         whenever step records probes."""
-        if component not in self.output_arrays:
-            raise ValueError(f"probe component {component!r} is not one of {', '.join(self.output_arrays)}")
+        allowed = self.output_arrays + (DYNAMIC_FIELDS_3D if self.dynamic else ())
+        if component not in allowed:
+            raise ValueError(f"probe component {component!r} is not one of {', '.join(allowed)} (velocities and "
+                             'accelerations need dynamics)')
         elements, reference = self.domain.locate(np.asarray(point, dtype=np.float64).reshape(1, 3))
         if elements[0] < 0:
             raise ValueError(f'solid probe at {tuple(float(value) for value in point)} m lies outside the mesh')
@@ -962,6 +1055,23 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         self._shows_mode, self._shows_harmonic = True, False
         self.selected_resonance = number
 
+    def _buckling_refused(self) -> str:
+        """FEMSolidCommon.solve_buckling hook: geometric nonlinearity (the linear buckling pencil is about the
+        undeformed state), a piezoelectric solid (K_sigma of the elastic part only), a Bloch cell or an elastic PML."""
+        if self.geometric_nonlinearity:
+            return 'geometric_nonlinearity (linear buckling linearises about the undeformed state; turn it off)'
+        if self.piezoelectric:
+            return 'a piezoelectric solid'
+        if self.system.bloch is not None:
+            return 'a Bloch cell (periodic axes)'
+        if self.pml_faces:
+            return 'an elastic PML'
+        return ''
+
+    def _show_buckling_shape(self) -> None:
+        self._write_outputs(thermal=False)
+        self._shows_complex = False
+
     def mode_surface_tensors(self, dofs, strain=True) -> dict:
         """{'stress': complex128 (r, n, 6) [Pa], 'strain' (strain=True): complex128 (r, n, 6) [1]} of every resonance of
         the last eigen solve at the sorted full-numbering scalar dofs `dofs`, components (xx, yy, zz, xy, xz, yz),
@@ -1028,10 +1138,9 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         the elastic HarmonicSystem (kept as _harmonic; with the viscoelastic group terms; mixed: the u-p system); the
         load over every unknown (mixed: [f; 0])."""
         system = self.system
-        if system.bloch is not None or self.pml_faces:
-            what = 'periodic axes (Bloch cells)' if system.bloch is not None else 'an elastic PML'
-            raise ValueError(f'{self._label()}: {what} is solved by the eigenfrequency study only, not by a frequency '
-                             'response')
+        if system.bloch is not None:
+            raise ValueError(f'{self._label()}: periodic axes (Bloch cells) are solved by the eigenfrequency study '
+                             'only, not by a frequency response')
         if system.operator_dirty:
             self._assemble()
         if self._harmonic_operators is None:
@@ -1073,6 +1182,17 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
             self._harmonic.set_output_rows(self._harmonic_output_rows())
         return self._harmonic.solve(omega, self._harmonic_fixed(operators), load, fields=fields, product_at_rows=True)
 
+    def harmonic_parts(self) -> tuple:
+        """(load, HarmonicOperators, held values, operator) of a driven solve over every unknown (3 x full dof +
+        component), for an external monolithic system (harmonic_coupling, as solver_fem): A(omega) = operator + j
+        operators.loss - omega^2 operators.mass + sum_k c_k(omega) X_k (host CSR); the relaxed prestress solved first by
+        _harmonic_inputs. ValueError with piezoelectric on (its potential rows are no displacement unknowns)."""
+        if self.piezoelectric:
+            raise ValueError(f'{self._label()}: a piezoelectric solid has no displacement-only harmonic parts')
+        load, operators = self._harmonic_inputs()
+        operator = self._pencil_stiffness(with_loads=False) if operators.operator is None else operators.operator
+        return load, operators, self._harmonic_fixed(operators), operator
+
     def _harmonic_fixed(self, operators) -> np.ndarray:
         """Held values over every unknown of the elastic harmonic system: the system's u values (0 on free and inactive
         dofs), mixed + 0 on every pressure dof (the gauges of enclosed incompressible regions are held at 0); ValueError
@@ -1093,6 +1213,20 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
             selected = np.asarray(to_host(region.dof_mask), dtype=bool) & system.held & system.active[:, None]
             rows.append(np.flatnonzero(selected.ravel()))
         return np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
+
+    def _refuse_reduced(self, method) -> None:
+        """plan_frequency_response hook: ValueError for sweep_method 'modal' with an elastic PML and for any reduced
+        sweep with boundary terms (waveguide ports: their excitation columns and per-frequency mode solves need the
+        factor of every frequency)."""
+        if method == 'modal' and self.pml_faces:
+            raise ValueError(f"{self._label()}: sweep_method 'modal' needs the real (K, M) modes of the solid, but an "
+                             'elastic PML stretches them complex (its PML modes would fill the basis): use '
+                             "sweep_method 'adaptive' or 'direct'")
+        if self.boundary_terms:
+            labels = ', '.join(term.label for term in self.boundary_terms)
+            raise ValueError(f"{self._label()}: sweep_method '{method}' is not available with boundary terms "
+                             f'({labels}): their excitation columns are solved on the factor of every frequency; use '
+                             "sweep_method 'direct'")
 
     def _plan_reduced(self, omegas, method, load, operators, reduced):
         """plan_frequency_response hook: the reduced model of the HarmonicSystem (piezo: the PiezoSystem's) over omegas
@@ -1122,20 +1256,100 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         omega = 2.0 * math.pi * frequency
         fields = wants_fields(self._field_policy, frequency)
         planned = self.reduced_sweep is not None
-        # a skipped piezoelectric direct frequency still solves in full (its electrode charges read every phi row)
-        solution, product = self._harmonic_solve(omega, load, operators,
-                                                 fields or (not planned and self.piezoelectric))
+        coupled = self.harmonic_coupling is not None
+        if coupled:   # solved inside the coupling's monolithic system; kept for a fields-free publish
+            solution, product = self.harmonic_coupling.solid_solution(omega, load, operators)
+        else:   # a skipped piezoelectric direct frequency still solves in full (its electrode charges read every phi row)
+            solution, product = self._harmonic_solve(omega, load, operators,
+                                                     fields or (not planned and self.piezoelectric))
         electrodes = self._piezo_system.electrode_values(solution, product) if self.piezoelectric else {}
         self.frequency_points.append(FrequencyPoint(frequency, electrodes))
         n_vector = COMPONENTS * system.n_dofs
         # mixed (x = [u; p]): the reactions are the u rows of A x - f, which hold the coupling -B^T p
         self._record_harmonic(frequency, solution[:n_vector].reshape(-1, COMPONENTS),
                               (product[:n_vector] - load[:n_vector]).reshape(-1, COMPONENTS))
+        if self.boundary_terms:   # the excitation columns on this frequency's factor, S = B A^-1
+            self._solve_boundary_terms(omega)
         if fields:
             self._show_frequency_response(solution, omega)
         self._unpublished_frequency = None if fields else frequency
         # elastic direct: the HarmonicSystem keeps the solution (last_solution); piezoelectric direct: kept here
-        self._unpublished_solution = None if fields or planned or not self.piezoelectric else solution
+        # coupled: kept here as well (the solid's own systems never saw it)
+        self._unpublished_solution = (None if fields or not (coupled or (self.piezoelectric and not planned))
+                                      else solution)
+
+    # --- boundary terms of the frequency response (driven_terms3d: waveguide ports) ---------------------------------
+
+    def add_boundary_term(self, term) -> ElasticBoundaryTerm3D:
+        """Attach a driven_terms3d.ElasticBoundaryTerm3D (feature apply: waveguide_port); ValueError for a duplicate
+        label or a solid that cannot carry one (piezoelectric, formulation mixed, periodic axes, a prestress)."""
+        if not isinstance(term, ElasticBoundaryTerm3D):
+            raise ValueError(f'{self._label()}: a boundary term must be an ElasticBoundaryTerm3D, got '
+                             f'{type(term).__name__}')
+        refused = [text for text, flag in (
+            ('piezoelectric', self.piezoelectric), ('formulation mixed', self.formulation == MIXED),
+            ('periodic axes', any(self.periodic)), ('stress_stiffening', self.stress_stiffening),
+            ('geometric_nonlinearity', self.geometric_nonlinearity)) if flag]
+        if refused:
+            raise ValueError(f"{self._label()}: boundary term '{term.label}' is not available with "
+                             f"{', '.join(refused)}")
+        if any(other.label == term.label for other in self.boundary_terms):
+            raise ValueError(f"{self._label()}: two boundary terms are labelled '{term.label}'")
+        self.boundary_terms.append(term)
+        return term
+
+    def reset_frequency_response(self):
+        """FEMSolidCommon.reset_frequency_response, then the scattering records and the boundary terms' sweep state
+        (mode tracking)."""
+        super().reset_frequency_response()
+        self.scattering_records = []
+        for term in self.boundary_terms:
+            term.reset()
+
+    def _boundary_term_inputs(self) -> ElasticTermInputs:
+        """driven_terms3d.ElasticTermInputs of the last assembly (read-only views of the solver's arrays)."""
+        system = self.system
+        frequency = self._frequency_elements
+        return ElasticTermInputs(
+            mesh=self.domain.mesh, dofs=system.full, solid=self._solid, window=self._window_elements,
+            stiffness=self._stiffness, loss_factor=self._loss_factors(),
+            density=self._solid_density('a waveguide port'),
+            frequency_dependent=None if frequency is None or not frequency.any() else frequency,
+            free=system.free, pml=system.pml, key=(system.full, self._solid))
+
+    def _solve_boundary_terms(self, omega) -> None:
+        """Every boundary term prepared at omega [rad/s], their excitation loads solved as one block on the factor of
+        this frequency's column-0 solve (HarmonicSystem.solve_block), the ScatteringRecord3D appended and its warnings
+        added to runtime_warnings (driven_terms3d header)."""
+        if self.piezoelectric or self.formulation == MIXED or self.harmonic_coupling is not None:
+            raise ValueError(f'{self._label()}: boundary terms (waveguide ports) need the elastic displacement '
+                             'frequency response solved alone (no piezoelectric, formulation mixed or acoustic '
+                             'coupling)')
+        if self.reduced_sweep is not None:
+            raise ValueError(f'{self._label()}: boundary terms need a direct sweep (a reduced model keeps no factor)')
+        terms = self.boundary_terms
+        inputs = self._boundary_term_inputs()
+        n_vector = COMPONENTS * self.system.n_dofs
+        for term in terms:
+            term.prepare(inputs, omega)
+            if term.matrix(omega) is not None:
+                raise ValueError(f"{self._label()}: boundary term '{term.label}' returns a matrix; boundary-term "
+                                 'matrices are not built in the elastic frequency response (ports have none)')
+        owners, loads = [], []
+        for index, term in enumerate(terms):
+            for excitation in range(int(term.n_excitations)):
+                load = np.asarray(term.load(omega, excitation))
+                if load.shape != (n_vector,) or load.dtype != np.complex128 or not np.all(np.isfinite(load)):
+                    raise ValueError(f"boundary term '{term.label}': load must be finite complex128 ({n_vector},), "
+                                     f'got {load.dtype} {load.shape}')
+                owners.append((index, excitation))
+                loads.append(load)
+        # booked (definition_ports3d): the (3 n, m) complex load block and its (3 n, m) solutions, per frequency
+        solutions = (self._harmonic.solve_block(omega, np.stack(loads, axis=1)) if loads
+                     else np.zeros((n_vector, 0), dtype=np.complex128))
+        record = scattering_record(terms, omega, solutions, owners)
+        self.scattering_records.append(record)
+        self.runtime_warnings.extend(record.warnings)   # each text names its frequency
 
     def _show_frequency_response(self, solution, omega):
         """Show a response over every unknown (mixed: x = [u; p], the pressure unknowns on the operators' space)."""
@@ -1220,8 +1434,8 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         if self.formulation == MIXED:
             return self._mixed_operators()
         system = self.system
-        mass = system.mass(self._solid_density('a frequency response'))
-        stiffness_loss = self._stiffness_loss(stretched=False)
+        mass = system.mass(self._solid_density('a frequency response'))   # stretched in an elastic PML shell
+        stiffness_loss = self._stiffness_loss()   # stretched as K in an elastic PML shell
         n_unknowns = COMPONENTS * system.n_dofs
         if not self.piezoelectric:
             terms, groups = self._viscoelastic_terms()
@@ -1270,12 +1484,15 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
     def _unit_group_stiffness(self, parts, indices, n_groups):
         """[per group [CSR per part]] of the unit-modulus stiffness ('shear': G = 1 deviatoric, 'bulk': K = 1) of each
         parameter group (indices: group per element, -1 outside), one gradient pass for every group (the viscoelastic
-        group terms, the mixed D_g)."""
+        group terms, the mixed D_g); an elastic PML shell (frequency response): stretched as K (the mixed formulation
+        and the time integration refuse a PML)."""
         n_elements = self.domain.n_elements
-        # booked (estimate): the group CSRs (float64, full numbering 3 n_u) of every (group, part), kept with the
-        # operators (mixed D_g: transient until embedded)
+        pml = self.system.pml
+        # booked (estimate): the group CSRs (float64; complex128 stretched with an elastic PML, as K; full numbering
+        # 3 n_u) of every (group, part), kept with the operators (mixed D_g: transient until embedded)
         return assemble_elastic_stiffness_groups_3d(
-            self.system.full, [unit_modulus_matrix_3d(part, n_elements) for part in parts], indices, n_groups)
+            self.system.full, [unit_modulus_matrix_3d(part, n_elements) for part in parts], indices, n_groups,
+            stretch=None if pml is None else pml.stretches)
 
     def _harmonic_pair(self, shear, bulk, loss, members, deviatoric=False):
         """FEMSolidCommon._harmonic_moduli hook: stiffness3d.harmonic_matrix_pair_3d of the last assembly."""
@@ -1352,7 +1569,9 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
     def lagrange_field(self, component) -> tuple:
         """(DofMap3D, host coefficients) of a renderer component: outputs on the full-mesh P1 / P2 map (0 off the
         solid), inputs and E / nu per element (P0)."""
-        if component in self.output_arrays or component in PRESSURE_FIELDS_3D:   # pressure: nodal, no state() array
+        self._check_rate_field(component)
+        if (component in self.output_arrays or component in PRESSURE_FIELDS_3D   # pressure: nodal, no state() array
+                or component in DYNAMIC_FIELDS_3D):   # v_* / a_* of a dynamic run: nodal, set by _publish_dynamic
             self._ensure_outputs((component,))
             values = self._nodal.get(component)
             return self.system.full, (np.zeros(self.system.n_dofs) if values is None else values)
@@ -1366,6 +1585,33 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
             source = self.fields if component in INPUT_ARRAYS_3D else self.domain.materials
             return self._element_map, _host(getattr(source, component))
         raise KeyError(f"{self._label()} has no field '{component}'")
+
+    # --- structural dynamics hooks (structural_dynamics.DynamicSolid) ---------------
+
+    def _refuse_dynamic_settings(self) -> list:
+        refused = []
+        if self.piezoelectric:
+            refused.append('piezoelectric (the massless potential makes a saddle-point step not built here)')
+        if self.pml_faces:
+            refused.append('an elastic PML')
+        if any(self.periodic):
+            refused.append('periodic axes')
+        return refused
+
+    def _dynamic_held_index(self) -> np.ndarray:
+        system = self.system
+        return np.flatnonzero((system.held & system.active[:, None]).reshape(-1))
+
+    def _dynamic_nodal(self, vector) -> np.ndarray:
+        return np.where(self.system.active[:, None], np.reshape(vector, (-1, COMPONENTS)), 0.0)
+
+    def _initial_dofs(self, elements) -> tuple:
+        full = self.system.full
+        ids = full.element_dofs_of(elements)
+        return ids, full.dof_points()[ids]
+
+    def _initial_vector(self, values) -> np.ndarray:
+        return np.where(self.system.active[:, None], values, 0.0).reshape(-1)
 
     # --- internals ----------------------------------------------------------------
 
@@ -1501,7 +1747,10 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         full = self.system.full
         load = np.zeros(COMPONENTS * full.n_dofs)
         pairs = self.domain.mesh.face_elements
-        for faces, traction in self._tractions:
+        tractions = list(self._tractions)
+        if self._coupled_traction is not None:
+            tractions.append(self._coupled_traction)
+        for faces, traction in tractions:
             first, second = pairs[faces, 0], pairs[faces, 1]
             beside_solid = self._solid[first] | ((second >= 0) & self._solid[np.maximum(second, 0)])
             load += assemble_face_traction_3d(full, faces[beside_solid], traction)

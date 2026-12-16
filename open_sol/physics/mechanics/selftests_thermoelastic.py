@@ -341,6 +341,5 @@ THERMOELASTIC_CASES = _TED_2D_CASES + (
                      'q_total / 1000 of the TED table (relative 1e-9; G_B is linear in Q_m). Pins the per-mode Q_m '
                      'plumbing only (the uniform guide couples weakly in forward). measured = error = failed '
                      'sub-checks.'),
-        specs=_quality_from_specs, check=_check_quality_from,
-        heavy=True),   # 6-15 s on the cpu: the em_modes solve of the periodic guide (the TED part is milliseconds)
+        specs=_quality_from_specs, check=_check_quality_from),
 )

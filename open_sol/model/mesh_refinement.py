@@ -103,8 +103,13 @@ def uniform_mesh_spec(frozen, factor):
     size_points = [[*map(float, entry[:-1]), float(entry[-1]) * factor] for entry in frozen.size_points]
     face_sizes = [replace(face_size, size=f'({face_size.size}) * {factor!r}' if isinstance(face_size.size, str)
                           else float(face_size.size) * factor) for face_size in frozen.face_sizes]
+    # boundary layers keep their count and growth; the first thickness scales with the sizes (a refined level is
+    # the same mesh family)
+    boundary_layers = [replace(layer, first=f'({layer.first}) * {factor!r}' if isinstance(layer.first, str)
+                               else float(layer.first) * factor) for layer in frozen.boundary_layers]
     return replace(frozen, dx=scaled(frozen.dx), outer_dx=scaled(frozen.outer_dx), h_min=scaled(frozen.h_min),
-                   refinements=refinements, axes=axes, size_points=size_points, face_sizes=face_sizes)
+                   refinements=refinements, axes=axes, size_points=size_points, face_sizes=face_sizes,
+                   boundary_layers=boundary_layers)
 
 
 def adaptive_mesh_spec(spec, frozen, estimate, parts, growth, anisotropic, parameters, registry, shapes,

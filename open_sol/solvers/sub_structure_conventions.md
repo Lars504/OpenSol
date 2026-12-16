@@ -91,7 +91,11 @@ Root rules: structure_conventions.md "Solver roles".
 - `shift_invert_steps` writes the pencil in the caller's notation (`notation=`: `GENERAL_PENCIL` A, B, σ, λ;
   `STIFFNESS_MASS_PENCIL` K, M, s, ω² for mechanics and membrane, whose own steps write it so; σ is stress there)
   and `lowest=True` draws the shift at 0 in its spectrum picture: a caller whose steps use other symbols passes
-  them rather than mixing two notations in one solve.
+  them rather than mixing two notations in one solve. `PencilNotation.sign='+'` factors a + shift b (eigenvalue =
+  shift - 1/θ: em fem_modes); `refined_once=True` says a mixed factor's solves are refined once (a polished search).
+- `recycled_gmres_step` is the step of a direct solve whose later matrices at an unchanged frequency are re-solved by
+  GMRES on the kept host factor (sparse_direct `RECYCLE_MAX_ITERATIONS` / `RECYCLE_RTOL` in its text); no work items
+  (the recipes price the refactorisations as an upper bound).
 
 ## Iteration log streams (core sub file "Iteration log")
 - `definition.py` creates set `iteration_owner = (physics, role)` on pcg, nedelec_krylov and block_eigen runtimes: the
@@ -164,7 +168,9 @@ Root rules: structure_conventions.md "Solver roles".
   the capturable CSR row kernels gather without atomics.
 - Measured: 3D iterations to 1e-8 (20-35 at 40^3-60^3) exceed the ~12 of MULTIGRID_RESIDUAL_REDUCTION (3D run-time
   estimates run low: level-1 aggregates hold ~3 rows, most level-1 P rows unsmoothed). Rejected: threshold 0 below the
-  finest level, |a_ij| strength, smoother weight, V(2,2), float64 hierarchy, a larger coarsest level.
+  finest level, |a_ij| strength, smoother weight, V(2,2), float64 hierarchy, a larger coarsest level. 2D is not mesh
+  independent either: the strip heater (adaptation_tensor_strip_heater, to 1e-12) takes 32 / 42 / 64 / 98 iterations
+  at 4e4 / 1.6e5 / 6.4e5 / 2.56e6 cells (not tried: W- or K-cycles). The guess stays a priori, the gap is the solver's.
 
 ## line_block (`LineBlockSolver`; SolverType 'line_block', roles 'shifted' and opt-in 'linear')
 - One runtime serves several consumers: each passes `owner=` to set_operator / factorize_operators and re-binds only
@@ -232,7 +238,9 @@ PARDISO: section "host_direct". Rules across files:
   1e4 - 5e4. Unmeasured: real SPD diffusion (heat / potential / FEM statics: PARDISO Cholesky) and 3D / BOR eigen.
 - SuperLU and row_scale: the runtime's SuperLU routes (`factorize_host`, the host branch of `factorize_pencil` after a
   fall_back) ignore row_scale unless the caller passes `scale_superlu=True`, which only operators whose rows carry
-  different units do (the mechanics mixed u-p saddle point, `HarmonicSystem._factorize`): SuperLU's symmetric mode
+  different units do (the mechanics mixed u-p saddle point, `HarmonicSystem._factorize`; the em3d driven operator with
+  its port border rows, `FEMPhysics3D._factorize`: unscaled, an SHG guide on a mirror-symmetric mesh got residual
+  3e12): SuperLU's symmetric mode
   keeps a diagonal pivot only while |a_jj| >= `_SPLU_PIVOT_THRESHOLD` x its column max, meaningless across units
   (bead_drag_water_frequency_response unscaled: 8915 row swaps, fill 105x, 53 s, backward error 1.7e-7; scaled with the
   same threshold and MMD_AT_PLUS_A: fill 5.2x, 0.37 s, 3.6e-16). Every other caller stays unscaled, bit-identical. R
@@ -295,13 +303,25 @@ PARDISO: section "host_direct". Rules across files:
   store (OPEN_SOL_CUDSS_ORDERING_CACHE) is the GUI worker's only.
 - Measure-first switches (REFACTORIZATION_PHASE, RAW_SOLVE, REORDERING_ALGORITHM; off) are turned on only after
   `tools_profilers/time_profilers/cudss_phase_profile.py` shows a gain.
-- Time recipe: a caller sets `SolverWork.factor_scale` / `solve_scale` to its own fill over the profile curve (never
-  the SuperLU fill unless nothing better is known), `device_values` for device refreshes, `ordering_kept` for a plan
-  on a kept ordering. Stored profiles hash sparse_direct.py, cudss_factor.py and host_direct.py
-  (`core.time_profile._TIMED_SOURCES`): an edit there outdates them; the recipe itself lives in `direct_estimates`
+- Time recipe: a caller gives its matrix rows, its stored entries (`nnz`; a cuDSS recipe without them raises) and the
+  flops / fill of its SuperLU factor over the grid operator's as `SolverWork.factor_scale` / `solve_scale`, whatever the
+  back end: the recipe decides what applies. `device_values` for device refreshes, `ordering_kept` for a plan on a kept
+  ordering, `plans` (`plans_per_step`) where the sparsity pattern changes during the run. Stored profiles hash
+  sparse_direct.py, cudss_factor.py and host_direct.py (`core.time_profile._TIMED_SOURCES`): an edit there outdates
+  them; the recipe itself lives in `direct_estimates`
   (section "Layout and imports"). Double PARDISO (an explicit node, or 'auto' that `expected_back_end(...,
   n_unknowns=work.unknowns)` resolves to it) prices on the profile's pardiso curves, one analysis per role's
   factorisations (HostLU.analysis_share); MUMPS and the *_mixed host back ends still as SuperLU x HOST_DIRECT_*.
+- What the host scale does per back end: SuperLU multiplies its curve by it (on tetrahedra `factor_time_scales` of the
+  counted fill: `box_dissection_entries`, `periodic=` for wrapped axes: overlaps `periodic_fill_ratio`). PARDISO
+  (`pardiso_factor_ops`) is bound by its rows at 1e4 - 1e6 2D unknowns, so its curve stays unscaled and only the extra
+  flops are added, at the rate of its 3D curve; multiplying the curve read 5 - 7x long. cuDSS ignores it: 2D takes
+  `cudss_2d_scale` of the entries per row (plan, factor and solve), 3D the fit. cuDSS unknowns are the matrix rows, not a
+  Yee equivalent.
+- The 3D cuDSS fit holds from `CUDSS_FIT_MIN_UNKNOWNS`; below, the launches, host preparation and index work bind a
+  factor (~10 ms at 4k unknowns, 1 ms of flops), taken from the 2D curves at equal factor entries (`cudss_3d_small_ops`).
+- `factor_device_bytes` without a FactorFill books the per-row bytes (CUDSS_ROW_BYTES) of a general LU once, outside
+  the LU / LDL^T ratio. Entries per row are the stored ones (a value that rounds to zero is dropped at assembly).
 - Self-tests: `selftests.py` (synthetic operators vs scipy; cuDSS cases gpu only, host direct cases skipped without
   the wrappers). `cudss_factor.gmres_refine` is checked on the GPU by solver_arpack_cudss, solver_sparse_direct_cudss
   and fem_harmonic_cudss_device_pencil, on the host by solver_host_direct_cpu_gpu.
@@ -435,7 +455,10 @@ Layout, iteration, mixed phases, stall rules, the dense path and the callback co
 - Estimates: memory items (coarse factor at `coarse_unknowns`: window edges plus the PML shell's degree-2 dofs, split
   by definition_fdfd3d `pml_shell_fraction` of the mesh estimate; Krylov basis, device copies) come from
   `nedelec_krylov.memory_items` inside the em3d driven estimate (the SolverType memory_estimate is empty, as every
-  solver whose size the physics knows); the size rule at validation counts the coarse factor
+  solver whose size the physics knows), as `from_items` keywords following the cuDSS rule above (factor external,
+  plan copies / index maps run items, solve / refresh transients). `work_counters` copies the coarse runtime's
+  `cudss_permanent_bytes` to the top level (the solve flow reads only top-level names; the rest stays under
+  'coarse'); the size rule at validation counts the coarse factor
   (definition_fdfd3d `_krylov_issues`, `coarse_yee_unknowns`); time recipe ITERATIONS_GUESS / COARSE_YEE_FRACTION
   (no shell share: the time recipe sees no mesh): uncalibrated, compare the summary's iterations. Its solve-method
   steps (`solve_steps.nedelec_krylov_steps`) sort the memory items by the label constants (`GMRES_BASIS_ITEM`,

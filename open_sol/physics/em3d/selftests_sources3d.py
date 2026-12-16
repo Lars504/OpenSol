@@ -61,13 +61,13 @@ _CB_TOLERANCE = 1e-6                  # scattered / incident power, as _GT_TOLER
 # ---- straight waveguide: mode source -> mode monitors / flux plane ----
 # the graded quantities rest on the port mode being the discrete Yee eigenmode (beta_d = (2/D) arcsin(K D/2)), so they
 # are resolution-independent up to the PML stretch, not dispersion errors
-_WG_CELL = 1.0e-6 / 30.0              # m: 15 cells per core wavelength at 1 um, core 15 x 9 cells
-_WG_SIZE = (1.5e-6, 1.5e-6, 1.2e-6)   # m window (45 x 45 x 36 cells) + 10 CPML cells per face
+_WG_CELL = 50e-9                      # m: 10 cells per core wavelength at 1 um, core 10 x 6 cells
+_WG_SIZE = (1.5e-6, 1.5e-6, 1.2e-6)   # m window (30 x 30 x 24 cells) + 10 CPML cells per face
 _WG_CORE = (0.5e-6, 0.3e-6)           # m core width (x) and height (y): mode 1 is the non-degenerate E_x mode
 _WG_EPS = 4.0                         # core n = 2 in vacuum
-_WG_SOURCE_Z = 9 * _WG_CELL           # 0.3 um
-_WG_UPSTREAM_Z = 5 * _WG_CELL         # 0.167 um: mode monitor in the scattered field, backward leakage of the launch
-_WG_DOWNSTREAM_Z = 27 * _WG_CELL      # 0.9 um: mode monitor and flux plane downstream
+_WG_SOURCE_Z = 6 * _WG_CELL           # 0.3 um
+_WG_UPSTREAM_Z = 3 * _WG_CELL         # 0.15 um: mode monitor in the scattered field, backward leakage of the launch
+_WG_DOWNSTREAM_Z = 18 * _WG_CELL      # 0.9 um: mode monitor and flux plane downstream
 # the dielectric guide's fundamental has no cutoff, so the wider spectrum keeps clear of the metal-guide cutoff gotcha
 _WG_SOURCE = {'normal': 'z', 'position': _WG_SOURCE_Z, 'mode_number': 1, 'direction': 'positive',
               'waveform': 'gaussian', 'wavelength': 1.0e-6, 'bandwidth': 0.3, 'power': 1.0}

@@ -1,6 +1,7 @@
 """Self-tests of the em_fdtd_3d Bloch phase (symmetry 2.8): the empty-lattice bands of a fully periodic vacuum cell at a
 Bloch k against the exact discrete Yee dispersion, the monitor path of the imaginary field set with the k sign (a
-phased dipole array radiating through CPML z faces at +-k_x), the port modes at the Bloch k (CPU), and the
+phased dipole array radiating through CPML z faces at +-k_x), the port modes at the Bloch k (CPU), the batched DFT
+layer (DFTPlane3D sample ring vs its per-sample kernels, phased wraps included), and the
 'photonic_crystal_slab_bands_3d' template."""
 import math
 
@@ -273,7 +274,46 @@ SLAB_BANDS_TEMPLATE = (SLAB_BANDS_TEMPLATE_KEY, SLAB_BANDS_LABEL, SLAB_BANDS_DES
                        'frequencies and their quality factors at each step.')
 
 
+def _dft_batch_3d_cases(xp):
+    """{case: em.selftests_harmonic_fdtd.dft_batch_differences} of DFTPlane3D layers: layer 0 of a fully periodic
+    Bloch-phased grid (z wrap folded into the phases, x / y cell-0 own / wrapped rows, imaginary set) and an inner
+    layer of a window inside a padded grid (face means only)."""
+    from ..em.selftests_harmonic_fdtd import _BATCH_DT, _BATCH_FREQUENCIES, dft_batch_differences
+    from .monitors3d import DFTPlane3D
+    components = ('ex', 'ey', 'ez')
+
+    def layer(window, k_grid, periodic, nz, wrap_angles=(0.0, 0.0, 0.0)):
+        return lambda batch_samples: DFTPlane3D(window, k_grid, _BATCH_FREQUENCIES, _BATCH_DT, periodic, nz, xp=xp,
+                                                wrap_angles=wrap_angles, batch_samples=batch_samples)
+
+    def read(plane):
+        return [plane.spectrum(name, index) for name in components for index in range(plane.n_freqs)]
+    return {
+        'bloch_layer_0': dft_batch_differences(layer((slice(0, 12), slice(0, 10), slice(0, 6)), 0, (True,) * 3, 6,
+                                                     (0.7, -1.1, 0.4)), read, components, (12, 10, 6),
+                                               imaginary=True, xp=xp),
+        'inner_layer': dft_batch_differences(layer((slice(2, 12), slice(1, 9), slice(1, 6)), 3, (False, False, False),
+                                                   7), read, components, (14, 11, 7), xp=xp),
+    }
+
+
+def _check_dft_batch_3d(_results_by_name):
+    from ..em.selftests_harmonic_fdtd import dft_batch_check
+    return dft_batch_check(_dft_batch_3d_cases)
+
+
 BLOCH_3D_CASES = (
+    SelfTestCase(
+        name='em3d_dft_batch_consistency',
+        label='EM 3D DFT layer: batched samples vs per-sample kernels',
+        description=('As em_dft_batch_consistency (em.selftests_harmonic_fdtd) for monitors3d.DFTPlane3D: layer 0 of a '
+                     'fully periodic Bloch-phased 12 x 10 x 6 grid (the z wrap with its e^{+j k L} / 2 phase factors, '
+                     'the x / y cell-0 own and wrapped rows, the imaginary field set) and layer 3 of a window inside a '
+                     'padded grid (face means only); synthetic random fields, 8 frequencies, 37 samples (two rings of '
+                     '16 and 5 flushed by the read); the 3D face means enter the ring in float, as the per-sample '
+                     'kernels form them on float32 fields. error = worst max |batched - per sample| / max |per sample| '
+                     '/ 1e-5, plus 1 per case not batched or not flushed by the read; tolerance 1.'),
+        specs=lambda: {}, check=_check_dft_batch_3d),
     SelfTestCase(
         name='em3d_bloch_empty_lattice',
         label='EM 3D Bloch phase: empty-lattice bands (FDTD)',

@@ -22,9 +22,9 @@ folders you work in by its Contents line ranges). Folders:
 open_sol/
 ├── __init__.py      # public scripting API; imports without cupy (core.backend stand-ins; nothing allocates at import)
 ├── api/             # headless (no Qt) entry points: describe, template / load / save, check, scene_figure, run,
-│                    # selftest, Results, RunError (__init__ re-exports them from check_report, run_pipeline,
-│                    # results, pages (export_html), selftest_runner and common)
-├── __main__.py      # CLI over api: describe | template | check | run | show | selftest | mesh-study | profile;
+│                    # selftest, Results, RunError, run_app / app_page (__init__ re-exports them from app, check_report,
+│                    # run_pipeline, results, pages (export_html), selftest_runner and common)
+├── __main__.py      # CLI over api: describe | template | check | run | app | show | selftest | mesh-study | profile;
 │                    # exit 0 ok / 1 model, run, selftest or doc-check failure / 2 usage
 ├── api_reference.md # describe() text for agents ('## Contents' of line ranges: read it in offset / limit slices);
 │                    # api_templates.md the template JSON; both written only by `describe --update-reference`
@@ -35,8 +35,9 @@ open_sol/
 │                    # mirror planes, cut cells, grid transfers, resonance finder
 ├── materials/       # library Materials (one file each), REGISTRY, crystal tensors
 ├── physics/<pkg>/   # one package per physics family (solvers, renderers, definition*.py, selftests*.py): em (2D
-│                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential (electric_currents,
-│                    # electrostatics), mechanics, membrane, semiconductor, acoustics, fluid, magnetic
+│                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential (electric_currents(_ac),
+│                    # electrostatics), mechanics, membrane, semiconductor, acoustics, fluid, magnetic,
+│                    # pde (coefficient_form_pde: equations written as coefficient expressions), ale (moving_mesh)
 ├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid, line_block,
 │                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
 │                    # host_direct, explicit_kernels, reduced_basis of wavelength sweeps, nedelec_krylov: p-multigrid
@@ -46,19 +47,23 @@ open_sol/
 │                    # type definitions per partner family (definitions_*.py) and their self-tests
 ├── model/           # spec, schema (registry), expressions, geometry, validate, meshing, builder (-> Session),
 │                    # session, studies (study*.py), analytic comparison, describe, templates, memory / time
-│                    # estimates, selftest machinery (cache, examples, import_contracts, structure_index)
+│                    # estimates, selftest machinery (cache, examples, import_contracts, structure_index), app
+│                    # (ModelSpec.app: inputs / outputs of an app over the model; app_outputs on the worker)
 ├── fem/             # triangle / tetrahedron / line meshes, mesher, gmsh I/O, elements, dofs, assembly, sampling,
-│                    # FEM systems (diffusion, elasticity, magnetostatics, complex harmonic), PML stretches
+│                    # FEM systems (diffusion, elasticity, magnetostatics, complex harmonic, coefficient-form PDE
+│                    # space and deformed-mesh views), PML stretches
 ├── io/              # model JSON and exports (model_io), run directories (results_io)
 ├── quantum/         # Gaussian quantum-noise numerics on plain numbers (linear open systems, spectra, conditional
 │                    # states, feedback; optomechanics, squeezed light, levitated particles, sensing); core only
+├── circuit/         # classical coupled-mode circuits on plain numbers (Kerr resonators, networks with delay lines,
+│                    # NLS envelopes) fed by solved S / band / Kerr / Duffing tables; core only (core.circuit: netlists)
 ├── thin_film/       # transfer-matrix solver of planar multilayer stacks on plain numbers (coherent / incoherent
 │                    # layers, s / p, profiles, ellipsometry, group delay, library indices); core + materials only
-├── viz/             # Qt-free matplotlib figures, HTML field / mode players
+├── viz/             # Qt-free matplotlib figures, HTML field / mode players, the app page (app_page)
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
 ├── app_state/       # Qt-free state both GUIs share: ModelDocument (undo / redo, file state, node paths, cached
 │                    # estimates) and its plain synchronous signals, Examples catalog, defaults; gui re-exports them
-├── gui/             # PySide6 + pyqtgraph application
+├── gui/             # PySide6 + pyqtgraph application (editor; --app: the app form, app_form)
 └── web/             # browser GUI: stdlib HTTP server + SSE, static/ front end; WIP
 ```
 
@@ -109,7 +114,8 @@ first bring the background physics (those without the study's hook) to a station
 -> study-physics couplings once (per point instead when a coupling reads the harmonic physics:
 `StudyType.coupled_points`); they store one labelled Snapshot per point and leave one solution live. Headless:
 `api.check` (CPU -> check.json), `api.run` (run_study on the calling thread -> Results + run directory),
-`api.selftest` / `api.selftest_examples` (-> selftest reports); the CLI wraps them; file formats in
+`api.selftest` / `api.selftest_examples` (-> selftest reports), `api.run_app` / `api.app_page` (a model's app: one
+run at input values -> app_result.json, or an HTML page over an input grid); the CLI wraps them; file formats in
 `describe('results')`.
 
 ## 2. General gotchas
@@ -171,9 +177,11 @@ first bring the background physics (those without the study's hook) to a station
 - `npml_sides` is padding, not only PML: an EM mirror face (symmetric / antisymmetric) pads one ghost cell
   (`BoundaryConfig.ghost_faces`), so the mirror plane is the window edge for every physics of the model; code sizing
   CPML layers reads the bc type, not the count. Model mirror planes also come from features (the `symmetry` feature
-  of every non-EM type, membrane / pressure_acoustics also `antisymmetry`: `core.mirror.MIRROR_FEATURES`; validated
+  of every non-EM type, membrane / pressure_acoustics / the 3D magnetic A types also `antisymmetry`: `core.mirror.MIRROR_FEATURES`; validated
   through `definition_helpers.mirror_feature_issues`): code listing them calls `mirror_faces(spec[, physics])`, never
-  reads bc settings or feature types; displays unfold over `unfold_faces(spec, physics)`. Results count the unfolded
+  reads bc settings or feature types; displays unfold over `unfold_faces(spec, physics)`. A magnetic applied field
+  beside a plane is allowed when its parity fits the plane (B0 normal to a 'B normal' plane, parallel to a
+  'B tangential' one, the reference point on the planes): one rule, `physics/magnetic/mirror_fields`. Results count the unfolded
   structure: a new signed renderer field declares `FieldInfo.parity`, a new feature total of a mirror-even quantity
   over a selection / line uses `touch_factor` (derived values never: they add the signed images,
   `FieldAccess._mirror_images`), a new far-field result keeps its complex amplitude, a new result kind that parity sectors combine
@@ -284,8 +292,9 @@ first bring the background physics (those without the study's hook) to a station
   `source_slots` with `definition_common.source_slot_docs`.
 - A feature that reads another physics' solved state reads it through a study hook after that physics is solved
   (optomechanics: the study hands `runner.physics[...]` to the coupling's evaluate; frequency_response:
-  `solver_hooks.PhysicsDriveSolver`, the physics it reads a `DriveOpticsSolver`), never in its apply: build order is
-  not solve order. Such a read is no coupling (coupling sub file "Not a coupling").
+  `solver_hooks.PhysicsDriveSolver`, the physics it reads a `DriveOpticsSolver`; magnetic AC small signal:
+  `BiasedSolver.bind_bias` after the stationary study solved its `MagneticBiasSource` group first), never in its apply:
+  build order is not solve order. Such a read is no coupling (coupling sub file "Not a coupling").
 - A type solving on several mesh kinds (one solver class per kind) keeps the rules every kind follows as module
   functions of its tensor `solver.py` that the element solvers call, never a copy (potential / heat sub files).
 - Source slot writers: every CouplingType declares `writes(vctx, spec)` (schema comment); validate allows one
@@ -293,6 +302,14 @@ first bring the background physics (those without the study's hook) to a station
   slot. A new coupling into an existing slot is a contributor (API: coupling sub file "Additive source slots"). A
   coupling create (also in a physics definition) takes `after_source_step` from `index_terms.after_source_step(ctx,
   spec, every)`, never a stride test of its own.
+- A coupling that writes material arrays instead of a slot (a coupling-protocol object, not a CouplingTerm) is a
+  same-mesh writer under a mask that tells only its target's `materials_changed`; optional arrays it writes are named
+  in `CouplingType.target_material_arrays` (allocated whenever the coupling is enabled), never left to a material to
+  trigger (coupling sub file "Magneto-elastic").
+- Time-domain drives with a waveform (sine, constant, DC offset, sum of sines, free expression of t, ramped start)
+  take `physics/magnetic/waveforms.Waveform` and the Params / checks of `definition_waveforms`, never a copy;
+  per-period harmonic tables and the periodic steady-state stop use `harmonic_analysis` (RunningHarmonics,
+  PeriodicSteadyState) and the `solver_hooks.SteadyStateStopSolver` hook that the time-dependent study reads.
 - Axisymmetric (r, z) is the per-physics setting `geometry`, always through the `definition_helpers` 'geometry'
   helpers (`geometry_param`, `is_axisymmetric`, `AXISYMMETRIC_SPACE_SETTINGS`, `axisymmetric_issues`), so moving it
   to the domain touches one place; the BOR types carry it with the single choice 'axisymmetric'. The solver exposes
@@ -322,7 +339,9 @@ first bring the background physics (those without the study's hook) to a station
 - Time t (simulated time, 0 outside a time_dependent study): state_dependent material properties and
   `Param.time_dependent` feature params (parameters and t only) may use it, re-evaluated before every step at its
   start time (implicit steps see a one-step lag). A feature param gets the flag only together with an incremental
-  setter in its apply (`BuildContext.follow_time`; model sub file "Feature values of t"); likewise
+  setter in its apply (`BuildContext.follow_time`; model sub file "Feature values of t"; the FEM solids' loads and
+  prescribed displacements use solver-side followers evaluated at the step END instead: mechanics sub file
+  "Structural dynamics"); likewise
   `Param.follows_parameters` needs a `BuildContext.follow_parameters` setter (an apply that skips it on some grid
   kind makes the sweep warn and build every value: `sweep_reuse.unfollowed_values`); followed values are
   range-checked per sweep value only in the setter (material values are, by their Param). `state_dependent` on a
@@ -336,6 +355,8 @@ first bring the background physics (those without the study's hook) to a station
     reference or an analytic curve); the others are not selftests and are not run or listed.
   - Each physics type and solver runtime has at least one cpu run and one gpu run; a `*_cpu_gpu` parity case counts
     as both.
+  - A case that a `*_cpu_gpu` parity case runs is not also registered on its own, unless it has variants (the parity
+    wrapper runs none).
   - A backend variant is only for a module with no other case on that backend. Precision variants are a separate
     question and stay.
 - Self-tests: `selftests*.py` modules hold SelfTestCases and template factories; a definition's `register` registers
@@ -348,6 +369,8 @@ first bring the background physics (those without the study's hook) to a station
   not a copied case. Set `SelfTestCase.heavy` on a case that took >= 5 s (record wall_time). Case and template notes
   live in the sub files. Case descriptions, example descriptions and docs state tolerances and settings as they are:
   no 'not yet run', 'to be confirmed by a first run' or 'first estimate' notes (a failing run shows it).
+- `summary()['derived']` holds only the spec's `derived_values`: a check reading a physics scalar output declares it
+  (`DerivedValueSpec(name, '<physics>_<scalar>', operation='expression')`), else the key is missing.
 - Self-test modules never rebind a module-level constant later in the file (later cases silently read the new value).
 - Self-test runs store only the final state (`StudyType.final_state_settings`): a case whose check reads
   intermediate snapshots sets output_interval / n_snapshots itself, an example names the snapshot in an analytic
@@ -519,6 +542,10 @@ first bring the background physics (those without the study's hook) to a station
 - Every folder a tool writes results into (its default `--out` too) is named `out/` or ends in `_out/`: the tracked
   `.gitignore` ignores both, so a new tool needs no new rule. Example outputs (`examples/**/*_out/`) are not
   committed either.
+- Files kept between runs (caches, GUI settings, viewer pages, window logs) go into a subfolder of the git-ignored
+  `local_data/` next to the package, through `core.local_data.local_data_folder(name)`, never AppData, the home folder,
+  the registry or the temp folder (`tempfile` only for a folder the same process deletes again). The machine profiles
+  stay in `time_profiles/`: editing `core/time_profile.py` in any way, comments included, outdates them (`code_hash`).
 - The tracked `.gitignore` is public and generic; private folder names (experiments, plans, articles, side projects)
   go in `.git/info/exclude`, which every worktree of this clone shares and which is never pushed.
 
@@ -529,9 +556,9 @@ first bring the background physics (those without the study's hook) to a station
 - `open_sol/mesh_study/`: parts, records and labels, variants.
 - `open_sol/fem/`: layout and imports, mesh data, built-in mesher, gmsh, elements and geometry, dofs and assembly
   (FixedPatternCsr, block patterns, device tangents, Bloch), domain / sampling / transfers, scalar diffusion (2D and
-  tetrahedra), factor entry count, error indicators, tetrahedra (gmsh solids, sheets, CAD imports), Nedelec surface
+  tetrahedra), factor entry count, error indicators, tetrahedra (gmsh solids, sheets, CAD imports, the box-method dual), Nedelec surface
   terms (ports), vector elasticity on tetrahedra, complex scalar harmonic systems, mixed u-p, squeeze film, reduced
-  sweeps, line elements, prestress, self-tests.
+  sweeps, line elements, prestress, total-Lagrangian kernels (finite_strain), self-tests.
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
   grid transfers, mirror planes, cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
   (host parking), resonance finder, run-time estimate, step graphs, damped iteration, iteration log, DiffusionSystem (`fv_diffusion`;
@@ -556,28 +583,45 @@ first bring the background physics (those without the study's hook) to a station
 - `open_sol/physics/em3d/`: engine (step graphs, materials, Bloch, mirrors, poles, backends, half_storage),
   cylindrical sectors, subpixel smoothing, conformal PEC, em_fdfd_3d (tensor and tetrahedra), the driven solve on
   tetrahedra (boundary-term contract for ports / impedances, add_boundary_term hook, S matrix), RF surface terms
-  (impedance walls, resistive sheets, lumped ports, Touchstone), em_fdtd_3d on tetrahedra (decision), sources /
-  monitors / definition.
-- `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading), thermal noise (and
-  its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
+  (impedance walls, resistive sheets, lumped ports, Touchstone), beam envelope and undepleted harmonic generation on
+  tetrahedra, em_fdtd_3d on tetrahedra (decision), sources / monitors / definition.
+- `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading, heat_fluid),
+  thermal noise (and its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
 - `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes), element meshes, self-tests and open items
   (+ the DiffusionSystem notes of core).
 - `open_sol/physics/mechanics/`: layout, backends, SolidMechanicsPhysics / ElasticSystem, anisotropic stiffness,
   eigenfrequency (2D, 3D), piezoelectric plane strain, frequency response, guided modes, 2D Bloch cells,
   optomechanical g0, spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and
   tetrahedron meshes, prestress / damped modes / complex records, geometric nonlinearity (held factor, device
-  tangents), thermoelastic damping, mechanical bath (quantum features, mode numbering), viscoelastic moduli and the
+  tangents), linear buckling, nonlinear_solid / nonlinear_solid_3d (material models, dynamics, contact), beam (1D),
+  frame (2D / 3D), plate (Mindlin), shell (flat facets on flat / cylindrical surfaces), thermoelastic damping,
+  mechanical bath (quantum
+  features, mode numbering), viscoelastic moduli and the
   N-term harmonic system, mixed u-p formulation, reused sweep builds, couplings and optics hooks, memory estimates,
   self-tests.
-- `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime), self-tests.
+- `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime, viscous damping, time domain and its
+  load groups, absorbing rings, stretching nonlinearity, masked copy systems), self-tests.
+- `open_sol/physics/pde/`: coefficient vocabulary, single pattern / factor reuse key, finite-difference Newton
+  derivatives, time schemes per field, coupled slots, moving-mesh views, ALE mesh-velocity term.
+- `open_sol/physics/ale/`: moving_mesh contracts (triangles and tetrahedra, reference mesh kept, hook couplings,
+  deformed-geometry consumers), electrostatic force, one factor, constraint owners, inverted-element error.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint
-  pairs), couplings, not built / open (incl. pressure_acoustics).
-- `open_sol/physics/fluid/`: FluidPhysics (Bouzidi walls, steady march, float32 bias), convection, self-tests,
-  triangles / cuDSS (decision).
+  pairs), pressure_acoustics thermoviscous losses, pressure_acoustics_transient, structure_coupling (two-way
+  acoustic-structure interaction: the solid's only hooks are `harmonic_coupling` / `transient_coupling`; in time one
+  monolithic Newmark system), pressure_acoustics_bem (2D exterior
+  boundary elements) and pressure_acoustics_bem_3d (triangle panels, dense Burton-Miller), ray_acoustics (2D energy
+  ray tracing) and ray_acoustics_3d (grid-accelerated triangles), thermoviscous_acoustics (full linearised
+  Navier-Stokes: Taylor-Hood v, p, T per frequency on triangles), couplings, not built / open.
+- `open_sol/physics/fluid/`: FluidPhysics (Bouzidi walls, steady march, float32 bias), laminar_flow two fluids
+  (phase-field subclass, own step kernel on the shared face helpers, refusals), laminar_flow models (turbulence /
+  non-Newtonian / porous subclass: k-epsilon on a one-cell 3D box, wall distance, refusals), fluid_flow_3d (D3Q19, face
+  ranks, local relaxation: turbulence incl. k-epsilon wall functions / non-Newtonian, two-fluid phase field with a
+  density ratio (fused phase kernels), porous media, what is not built), compressible_flow (finite volume, Mach range),
+  convection, self-tests, triangles / cuDSS (decision).
 - `open_sol/physics/magnetic/`: layout and registration, shared rules (snapshots, saturation loops, memory),
-  MagneticPhysics (2D tensor), magnetostatics_3d (tensor, tetrahedra), triangle meshes, magnetic_fields_ac,
-  self-tests.
-- `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents), self-tests.
+  MagneticPhysics (2D tensor), magnetostatics_3d (tensor, tetrahedra), triangle meshes, magnetic_fields_ac(_3d),
+  magnetic_fields_transient (Jiles-Atherton, moving band), self-tests.
+- `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents, the tetrahedron box method), self-tests.
 - `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries.
 - `open_sol/model/`: model layer (expressions, names, analytic / derived curves and values, curve errors, selftest
   examples / cache / subsets / backends / timing, schema, 3D prisms, CAD solids and sheets, polar / spherical /
@@ -589,6 +633,8 @@ first bring the background physics (those without the study's hook) to a station
   solve flow teaching); registry / templates / describe; import contracts.
 - `open_sol/quantum/`: units (Hz in / rad/s inside / 1/s levitated), frames and angles, spectra (sided-ness, sideband
   series, Brownian bath), what raises, models and caching, feedback filter, noise budget scope, self-tests.
+- `open_sol/circuit/`: units (rad/s, drive rates, geometries), signs and frames (Kerr vs envelope gamma), what raises,
+  numerics, stage inputs (provisional columns), self-tests.
 - `open_sol/thin_film/`: layout and imports, conventions (exp(+j omega t), k_z branch, r_p sign, fluxes), numerics
   (bounded recursion), incoherent layers, library materials, self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.
@@ -601,7 +647,7 @@ first bring the background physics (those without the study's hook) to a station
   windows, documents and node paths, physics menu, memory budget, meshes and mesh refinement / estimation forms,
   element meshes, solver fits, snapshots, GUI texts, colours, polar domains, 3D views, mesh form, solve flow window.
 - `open_sol/viz/`: matplotlib figures (visualization (open: BOR annotations), result_plots, curve_figure,
-  scene_figure), HTML pages (mode_player, field_viewer: self-contained, plot settings, layers, clocks, start-up,
+  scene_figure, frame_figure), HTML pages (mode_player, field_viewer: self-contained, plot settings, layers, clocks, start-up,
   overlay, key bindings).
 - `experiments/`: paper experiments (`<paper><year>/`, run_all), link to `build_experiments_guide.md` (layout, time
   estimates, cuDSS, model gotchas).

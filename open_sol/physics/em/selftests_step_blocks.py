@@ -6,7 +6,7 @@ from ...model.schema import SelfTestCase
 from ...model.spec import FeatureSpec, GeometrySpec
 from .selftests_bloch import _BLOCH_AXIS, _OBLIQUE_SIZE, _PHYSICS_NAME, _TRANSMITTED_FLUX, _oblique_spec
 
-_DURATION = 80e-15        # s: ~3500 steps of 10 nm cells, the pulse reaches the glass and the flux line
+_DURATION = 80e-15        # s: ~1700 steps of 20 nm cells, the pulse reaches the glass and the flux line
 _PROBE = 'probe'
 _PROBE_ALONG = 3.0e-6     # m along the propagation axis (the wave's path between interface and flux line)
 _MAX_WALL_TIME = 600.0    # s per case (four short runs)

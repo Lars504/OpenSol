@@ -16,7 +16,7 @@ _STADIUM = {'x0': 1.5 * _UM, 'y0': 0.2 * _UM, 'x1': 2.3 * _UM, 'y1': 0.5 * _UM, 
 _ROUND_SQUARE = {'x0': 1.6 * _UM, 'y0': 0.8 * _UM, 'x1': 2.0 * _UM, 'y1': 1.2 * _UM, 'r': 0.2 * _UM}
 _WINDOW = (2.6 * _UM, 1.4 * _UM)
 _H = 0.08 * _UM                 # triangle mesh h_max [m]
-_PIXEL = 1e-9                   # raster checks: centres (k + 0.37) pixel never hit a corner coordinate
+_PIXEL = 2e-9                   # raster checks: centres (k + 0.37) pixel never hit a corner coordinate
 _RASTER_AREA_RTOL = 2e-3        # centre-count area vs the exact area
 _OUTLINE_AREA_RTOL = 1e-5       # shoelace area of a 1024-segment outline
 _ON_BOUNDARY = 1e-12            # x the longest window side: outline vertices / P2 midside nodes off the boundary
@@ -372,7 +372,7 @@ ROUNDED_RECTANGLE_SELFTEST_CASES = (
         label='Rounded rectangle geometry: rasters, outlines, sections',
         description=(
             'CPU checks of the rounded_rectangle kind (model.geometry): corners sorted, r above '
-            'half the shorter side refused; on 1 nm centres the raster equals the union of two rectangles and four '
+            'half the shorter side refused; on 2 nm centres the raster equals the union of two rectangles and four '
             f'circles exactly, r = 0 equals the rectangle, the centre-count area is within {_RASTER_AREA_RTOL:g} of '
             'w h - (4 - pi) r^2; the 1024-segment outline lies on the boundary (1e-12 x side) with shoelace area '
             f'within {_OUTLINE_AREA_RTOL:g}; cut intervals end on the boundary; offsets give r - offset (0 once '

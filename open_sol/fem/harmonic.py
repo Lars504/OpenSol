@@ -4,7 +4,8 @@ fem.pml ring, Dirichlet / Neumann / Robin edge conditions and point loads; the d
 HarmonicPencil (K, C, M on one pattern, one complex factor per frequency), HarmonicSystemBase and HarmonicEigenPencil
 (K u = omega^2 M u for fem.harmonic_resonances) serve fem.harmonic3d too. Host numpy, scipy inside functions."""
 # Operator (exp(+j omega t)): A(omega) = K + j omega C - omega^2 M on the dofs of the active elements; K = int a grad v
-# . grad u + b v u (+ Robin admittance on edges), C = int c v u (+ Robin damping), M = int m v u, all unconjugated (complex
+# . grad u + b v u (+ Robin admittance on edges), C = int c v u + c_a grad v . grad u (+ Robin damping; c_a =
+# set_coefficients damping_a, a viscous gradient term, 0 by default), M = int m v u, all unconjugated (complex
 # symmetric for a symmetric a; no Bloch phases here). a: number, (n_elements,), (n_elements, 2) diagonal, (n_elements,
 # 2, 2) or a callable (fem.assembly forms); b, c, m: number, (n_elements,) or callable. K, C and M are assembled once
 # (per condition / coefficient change) on one CSR pattern (HarmonicPencil), so every frequency's reduced operator has the
@@ -245,13 +246,16 @@ class HarmonicPencil:
 @dataclass(frozen=True, eq=False)
 class HarmonicEigenPencil:
     """K u = omega^2 M u on the free dofs (Dirichlet dofs held at 0): full_ids = the full-numbering id per row,
-    in_window = row inside the window (False in a PML layer), in_region = rows of a region selection or None."""
+    in_window = row inside the window (False in a PML layer), in_region = rows of a region selection or None; damping
+    = C of the quadratic (K + j omega C - omega^2 M) u = 0 (eigen_pencil(damped=True) with a damping term; None: the
+    linear pencil)."""
     stiffness: object
     mass: object
     full_ids: np.ndarray
     n_full: int
     in_window: np.ndarray
     in_region: object = None
+    damping: object = None
 
     def spread(self, vector) -> np.ndarray:
         """Complex128 (n_full,) field of a free-row vector (0 on held and inactive dofs)."""
@@ -294,7 +298,7 @@ class HarmonicSystemBase:
         self.symmetric = bool(symmetric)
         self.label = label
         self.values = np.zeros(int(n_full), dtype=np.complex128)
-        self.coefficients = {'a': 1.0, 'b': 0.0, 'damping': 0.0, 'mass': 0.0}
+        self.coefficients = {'a': 1.0, 'b': 0.0, 'damping': 0.0, 'mass': 0.0, 'damping_a': 0.0}
         self.active = None              # bool per element, None = the default selection
         self.face_conditions = {}       # face -> (HarmonicCondition, sequence)
         self.boundary_conditions = []   # [entities int64, HarmonicCondition, sequence]
@@ -348,9 +352,10 @@ class HarmonicSystemBase:
         self._sequence += 1
         return self._sequence
 
-    def set_coefficients(self, a=1.0, b=0.0, mass=0.0, damping=0.0) -> None:
-        """Volume coefficients of -div(a grad u) + (b + j omega damping - omega^2 mass) u (module header forms)."""
-        self.coefficients = {'a': a, 'b': b, 'damping': damping, 'mass': mass}
+    def set_coefficients(self, a=1.0, b=0.0, mass=0.0, damping=0.0, damping_a=0.0) -> None:
+        """Volume coefficients of -div((a + j omega damping_a) grad u) + (b + j omega damping - omega^2 mass) u (module
+        header forms; damping_a, the gradient (stiffness-proportional, viscous) damping, goes into C like damping)."""
+        self.coefficients = {'a': a, 'b': b, 'damping': damping, 'mass': mass, 'damping_a': damping_a}
         self.operator_dirty = True
 
     def set_active(self, element_mask) -> None:
@@ -848,12 +853,13 @@ class HarmonicSystemBase:
         result[self.global_ids[pencil.fixed]] = residual[pencil.fixed]
         return result
 
-    def eigen_pencil(self, region_elements=None) -> HarmonicEigenPencil:
+    def eigen_pencil(self, region_elements=None, damped=False) -> HarmonicEigenPencil:
         """HarmonicEigenPencil (K, M on the free dofs; Dirichlet held at 0) for fem.harmonic_resonances; region_elements
-        (bool per element) marks the rows of a region; ValueError with damping terms (quadratic in omega)."""
+        (bool per element) marks the rows of a region; a damping term makes the eigenproblem quadratic in omega:
+        ValueError unless damped (then the pencil carries C: harmonic_resonances.solve_damped_resonances)."""
         self.ensure_assembled()
         pencil = self.pencil
-        if pencil.has_damping:
+        if pencil.has_damping and not damped:
             raise ValueError(f'{self.label()}: a damping term (volume damping or a Robin damping edge) makes the '
                              'eigenproblem quadratic in omega: use a PML or a complex (loss factor) coefficient instead')
         in_region = None
@@ -861,7 +867,8 @@ class HarmonicSystemBase:
             in_region = self._element_rows(np.asarray(region_elements, dtype=bool))[pencil.free]
         return HarmonicEigenPencil(stiffness=pencil.part('stiffness'), mass=pencil.part('mass'),
                                    full_ids=self.global_ids[pencil.free], n_full=len(self.values),
-                                   in_window=self.in_window[pencil.free], in_region=in_region)
+                                   in_window=self.in_window[pencil.free], in_region=in_region,
+                                   damping=pencil.part('damping') if pencil.has_damping else None)
 
     # ---- subclass hooks ----
     def face_entities(self, face) -> np.ndarray:
@@ -975,9 +982,11 @@ class ScalarHarmonicSystem(HarmonicSystemBase):
                 parts.append(assemble(dofs, coefficient, axisymmetric=axisymmetric, elements=~varying))
             return pattern_sum(parts)   # one pattern whatever the values
 
-        stiffness = [assembled(assemble_stiffness, coefficients['a'], True,
-                               self._rule_degree(max(2 * order - 2 + axis, 2)))]
+        stiffness_degree = self._rule_degree(max(2 * order - 2 + axis, 2))
+        stiffness = [assembled(assemble_stiffness, coefficients['a'], True, stiffness_degree)]
         damping, mass = [], []
+        if not is_zero(coefficients.get('damping_a', 0.0)):   # viscous gradient damping: a tensor form in C
+            damping.append(assembled(assemble_stiffness, coefficients['damping_a'], True, stiffness_degree))
         mass_degree = self._rule_degree(2 * order + axis)
         for key, terms in (('b', stiffness), ('damping', damping), ('mass', mass)):
             if not is_zero(coefficients[key]):

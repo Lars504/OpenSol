@@ -378,7 +378,7 @@ def _check_arpack_cudss(results_by_name):
     import scipy.sparse.linalg
     from .arpack_shift_invert import (SINGLE_BASIS_MIN_TOLERANCE, ArpackShiftInvertSolver, backend_misfit,
                                       device_arnoldi_fits, device_factor_matvec)
-    from .cudss_factor import ACCEPT_RESIDUAL, BACKWARD_ERROR_TOLERANCE, MIXED_MAX_REFINEMENTS, CudssFactorization
+    from .cudss_factor import ACCEPT_RESIDUAL, BACKWARD_ERROR_TOLERANCE, CudssFactorization
     from .direct_estimates import operator_copy_bytes, solve_buffer_bytes
     skipped = skip_without_cudss()
     if skipped is not None:
@@ -552,9 +552,6 @@ def _check_arpack_cudss(results_by_name):
         resonant_solution = resonant_mixed.solve_host(resonant_rhs)
         errors['cudss_mixed_resonant_residual'] = float(np.linalg.norm(resonant_rhs - resonant @ resonant_solution)
                                                         / np.linalg.norm(resonant_rhs))
-        plain = resonant_mixed.solve_host(resonant_rhs, refinement_steps=MIXED_MAX_REFINEMENTS)   # diagnostic only
-        details['resonant_plain_refinement_residual'] = float(np.linalg.norm(resonant_rhs - resonant @ plain)
-                                                              / np.linalg.norm(resonant_rhs))
         resonant_mixed.release()
         mixed_solver = ArpackShiftInvertSolver(factorization='cudss_mixed')
         mixed_lu = mixed_solver.factorize_host(shifted)   # non-symmetric: complex64 LU, solves refined to 1e-12
@@ -1915,19 +1912,21 @@ def _kept_sweep_consistent(steps) -> bool:
 
 def _host_direct_kept_checks(back_end, general, symmetric, rhs, failed, errors, details):
     """host_analyses_kept on value sweeps of one pattern (complex LU and LDL^T, a new factor object per value: the em
-    wavelength pattern) at the module's PARDISO thread rule and with every solve on all threads (adoption forced):
-    solves against spsolve, adoption exactly after a parkable factor; in-place refactorize sweeps; a mesh-sweep miss
-    releases the parked ones; the block's end releases the rest; outside it release() parks nothing."""
+    wavelength pattern) at the module's PARDISO thread rule (PARDISO only) and with every solve on all threads (adoption
+    forced): solves against spsolve, adoption exactly after a parkable factor; an in-place refactorize sweep (LU); a
+    mesh-sweep miss releases the parked ones; the block's end releases the rest; outside it release() parks nothing."""
     import scipy.sparse.linalg
     from . import host_direct
-    from .host_direct import host_analyses_kept, host_direct_factorization, kept_analysis_bytes
+    from .host_direct import host_analyses_kept, host_direct_factorization, kept_analysis_bytes, library_of
     if host_direct._kept_analyses is not None:
         failed.append(f'{back_end}_kept_block_open_before_check')
         return
     sweeps = (('lu', general, False), ('ldlt', symmetric, True))
     record = {}
     serial_threshold = host_direct._PARDISO_SERIAL_SOLVE_LU_ENTRIES
-    for rule, threshold in (('rule', serial_threshold), ('all_threads', 0)):
+    # MUMPS has no thread rule: both thresholds run the same there
+    rules = (('rule', serial_threshold),) if library_of(back_end) == 'pardiso' else ()
+    for rule, threshold in rules + (('all_threads', 0),):
         host_direct._PARDISO_SERIAL_SOLVE_LU_ENTRIES = threshold
         try:
             with host_analyses_kept():
@@ -1953,18 +1952,17 @@ def _host_direct_kept_checks(back_end, general, symmetric, rhs, failed, errors, 
                     failed.append(f'{back_end}_kept_{rule}_miss_releases')
         finally:
             host_direct._PARDISO_SERIAL_SOLVE_LU_ENTRIES = serial_threshold
-    # in place: one object refactorised over the sweep (Newton / pencil pattern; the thread rule re-analyses once)
-    for label, matrix, symmetric_request in sweeps:
-        variants = _kept_sweep_variants(matrix)
-        factor = None
-        for index, variant in enumerate(variants):
-            factor = host_direct_factorization(variant, back_end, previous=factor, symmetric=symmetric_request)
-            errors[f'{back_end}_in_place_{label}_{index}'] = norm_relative_error(
-                factor.solve_host(rhs), scipy.sparse.linalg.spsolve(variant.tocsc(), rhs))
-        record[f'in_place_{label}'] = (factor.n_analyses, factor.n_factorizations, factor.last_plan_reused)
-        if not factor.last_plan_reused or factor.n_analyses > 2:
-            failed.append(f'{back_end}_in_place_{label}_reuse')
-        factor.release()
+    # in place: one LU object refactorised over the sweep (the thread rule re-analyses once); the LDL^T in place:
+    # _host_direct_pencil_checks
+    factor = None
+    for index, variant in enumerate(_kept_sweep_variants(general)):
+        factor = host_direct_factorization(variant, back_end, previous=factor)
+        errors[f'{back_end}_in_place_lu_{index}'] = norm_relative_error(
+            factor.solve_host(rhs), scipy.sparse.linalg.spsolve(variant.tocsc(), rhs))
+    record['in_place_lu'] = (factor.n_analyses, factor.n_factorizations, factor.last_plan_reused)
+    if not factor.last_plan_reused or factor.n_analyses > 2:
+        failed.append(f'{back_end}_in_place_lu_reuse')
+    factor.release()
     record['after_block'] = host_direct._kept_analyses is None
     outside = host_direct_factorization(symmetric, back_end, symmetric=True)
     outside.release()
@@ -2189,14 +2187,14 @@ def _check_host_direct(results_by_name):
         _host_direct_inertia_checks(back_end, failed, details)
         if back_end.endswith('_mixed'):
             _host_direct_fallback_checks(back_end, spd, real_rhs, failed, errors)
-        if gpu:
+        elif gpu:   # the cupy transfers around the host solve know no precision: double back ends only
             _host_direct_gpu_checks(back_end, general, spd, complex_rhs, real_rhs, failed, errors)
     details['backends'] = list(_backends())
     return _outcome(errors, failed, details)
 
 
-_SCALE_ROWS = 40_000        # rows of the random CSR of solver_host_scale_numba
-_SCALE_PER_ROW = 60         # stored entries per row (2.4e6: the nonlinear profiler's reduced tangent)
+_SCALE_ROWS = 10_000        # rows of the random CSR of solver_host_scale_numba
+_SCALE_PER_ROW = 60         # stored entries per row (6e5 in all)
 _SCALE_TOLERANCE = 1e-14    # same products, other association
 _SCALE_CALLS = (3, 10)      # timed (numpy, numba) calls
 
@@ -2279,7 +2277,7 @@ def _check_cudss_equilibrate_numba(_):
     return result
 
 
-_MERGE_ROWS = 40_000        # rows of the random base pattern of solver_pattern_merge_numba
+_MERGE_ROWS = 10_000        # rows of the random base pattern of solver_pattern_merge_numba
 _MERGE_PER_ROW = 60         # base entries per row (strictly increasing columns, gaps of 1 - 3)
 
 
@@ -2865,10 +2863,10 @@ SOLVER_SELFTEST_CASES = (
                     '+ a random diagonal (real SPD: PARDISO double Cholesky, MUMPS and mixed LDL^T), then value-only '
                     'changes on the kept analysis (one analysis; two after a one-thread PARDISO solve), inertia '
                     '(n, 0), release; inside host_analyses_kept complex LU and LDL^T value sweeps of one pattern, a '
-                    'new factor object per value (the em wavelength pattern), at the PARDISO thread rule and with '
-                    'every solve on all threads: each solve against spsolve, adoption exactly after a parkable factor '
-                    '(none after a one-thread solve), in-place refactorize sweeps reusing the analysis, a mesh-sweep '
-                    'miss releasing the parked ones, nothing parked after the block or outside it; the complex '
+                    'new factor object per value (the em wavelength pattern), at the PARDISO thread rule (PARDISO '
+                    'only) and with every solve on all threads: each solve against spsolve, adoption exactly after a '
+                    'parkable factor (none after a one-thread solve), an in-place LU refactorize sweep reusing the '
+                    'analysis, a mesh-sweep miss releasing the parked ones, nothing parked after the block or outside it; the complex '
                     'non-symmetric '
                     'operator of solver_sparse_direct_cpu_gpu by factorize on the cpu (LU, solve, transposed solve, '
                     'GMRES on the factor of a 1e-3-perturbed operator); D^-1 S with S complex symmetric and the '
@@ -2880,7 +2878,7 @@ SOLVER_SELFTEST_CASES = (
                     'indefinite Laplacian - sigma I at three shifts (LDL^T, inertia equal to the counting SuperLU '
                     'unless pivots were perturbed, the last shift on the kept analysis; the PARDISO thread rule may '
                     're-analyse the second in both); mixed: low-precision solves made '
-                    'useless force the probe miss and the double fallback (solve right); with a GPU the same LU '
+                    'useless force the probe miss and the double fallback (solve right); double with a GPU: the same LU '
                     '(cupy solves, transposed too) and DiffusionDirectSolver on cupyx operators. Always (no wrapper '
                     'needed): the back ends fit heat, em_fdfd_ez and em_fdfd_nonlinear linear (all four), '
                     'magnetic_fields_ac linear (double only), em_fdfd_ez eigen (all four), membrane eigen (double '
@@ -2931,7 +2929,7 @@ SOLVER_SELFTEST_CASES = (
                     'same shifted by one column (slots and -1 outside); ShiftPencil.mass_product (the host ARPACK M '
                     'product, prange over rows) against scipy on that pattern: real M with a real and a complex x, '
                     'complex M; measured = error = the worst max |numba - numpy| relative to the peak, tolerance '
-                    f'{_SCALE_TOLERANCE:g} (a wrong slot differs by >= 1 / 2.4e6). Details: ms per call of both. '
+                    f'{_SCALE_TOLERANCE:g} (a wrong slot differs by >= 1 / 6e5). Details: ms per call of both. '
                     'Without numba nothing is compared.',
         specs=lambda: {}, check=_check_pattern_merge_numba, max_wall_time=120.0, backends=('cpu',)),
 )

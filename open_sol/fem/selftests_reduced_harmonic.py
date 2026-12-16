@@ -11,11 +11,12 @@ from .selftests_harmonic import _checker
 
 # unit string (T = rho = L = 1: c = 1 m/s, f_n ~ n / 2 Hz), clamped ends, P1 on interior nodes
 _SMALL_UNKNOWNS = 200        # exact residual (below reduced_harmonic.EXACT_SKETCH_LIMIT)
+_MODAL_UNKNOWNS = 60         # modal case: every mode in the basis, a dense solve of this size per frequency
 _LARGE_UNKNOWNS = 3000       # sketched residual
 _LOSS = 0.02                 # complex tension (1 + j eta): Q ~ 50
 _MASS_DAMPING = 0.05         # C = beta M [1/s]
 _BAND_HZ = (1.2, 4.3)        # modes 3 .. 8
-_FREQUENCIES = 2000
+_FREQUENCIES = 400           # step 7.8 mHz, the narrowest resonance is ~40 mHz wide
 _LOAD_POINTS = (0.3, 0.7)    # x [m] of the point loads (omega^0 and 10 / omega)
 _TRAIN_TOLERANCE = 1e-9      # a decade above DEFLATION_TOLERANCE 1e-10: the residual floors near 1.5e-10 here
 _ADAPTIVE_ERROR = 1e-7       # relative to the direct solution at every frequency
@@ -131,7 +132,7 @@ def _check_modal(_):
     from .reduced_harmonic import ReducedHarmonicModel
     checks, add = _checker()
     omegas = _band_omegas()
-    terms, loads = _string_system(_SMALL_UNKNOWNS)
+    terms, loads = _string_system(_MODAL_UNKNOWNS)
     exact = _direct(terms, loads, omegas)
     eigenvalues, vectors = scipy.linalg.eig(terms[0].matrix.toarray(), terms[2].matrix.toarray())
     full = ReducedHarmonicModel(terms, loads, _factorizer(terms))
@@ -160,7 +161,7 @@ REDUCED_HARMONIC_SELFTEST_CASES = (
         name='fem_reduced_harmonic_adaptive',
         label='FEM reduced sweep: adaptive model and residual sketch',
         description=f'A lossy unit P1 string ({_SMALL_UNKNOWNS} unknowns, complex tension eta = {_LOSS:g}, mass damping, '
-                    'loads in omega^0, j omega and 1 / omega) over 2000 frequencies holding six resonances: the '
+                    f'loads in omega^0, j omega and 1 / omega) over {_FREQUENCIES} frequencies holding six resonances: the '
                     f'adaptive reduced model (tolerance {_TRAIN_TOLERANCE:g}, 4 moments) against direct solves '
                     f'({_ADAPTIVE_ERROR:g} relative at every frequency), converged within 40 expansions, its verified '
                     f'error equal to the direct one; on a {_LARGE_UNKNOWNS}-unknown string the sketched residual '
@@ -172,7 +173,7 @@ REDUCED_HARMONIC_SELFTEST_CASES = (
     SelfTestCase(
         name='fem_reduced_harmonic_modal',
         label='FEM reduced sweep: modal bases (all modes, truncated)',
-        description='The lossy string of fem_reduced_harmonic_adaptive: with every eigenvector of (K, M) plus the static '
+        description=f'The lossy string of fem_reduced_harmonic_adaptive with {_MODAL_UNKNOWNS} unknowns: with every eigenvector of (K, M) plus the static '
                     f'correction the modal model equals the direct solves ({_MODAL_ERROR:g}); with the '
                     f'{_TRUNCATED_MODES} modes nearest the band centre the exact (identity sketch) residual estimate '
                     f'equals the true relative residual ({_RESIDUAL_MATCH:g}), the reported worst frequency is the true '

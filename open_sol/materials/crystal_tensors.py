@@ -119,7 +119,7 @@ CRYSTALS = {
         'Bechmann 1958 (Phys. Rev. 110, 1060; as tabulated in arXiv 2212.00284, Table II), IRE 1949 axes (X the '
         '2-fold axis), right-handed alpha quartz: c14 < 0, e11 < 0, e14 > 0 (as quoted in J. Appl. Phys. 39, 2316). '
         'Left-handed quartz (1949) flips e11 and e14; c and p are the same for both hands. The IEEE 1978 axes flip '
-        'c14, e11, p14 and p41 against these (sign table: COMSOL Structural Mechanics guide)',
+        'c14, e11, p14 and p41 against these',
         photoelastic={'p11': 0.16, 'p12': 0.27, 'p13': 0.27, 'p14': -0.030, 'p31': 0.29, 'p33': 0.10, 'p41': -0.047,
                       'p44': -0.079},
         optical_reference='p at 589-633 nm as Zhu et al. 2021 (Adv. Opt. Photon. 13, 242, Table 1) (p14 / p41 signs '

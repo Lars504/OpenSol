@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.selftest_helpers import solver_role
+from ...model.selftest_helpers import cases_named, solver_role
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverSpec, StudySpec)
 
@@ -769,12 +769,8 @@ def _check_monoclinic(results_by_name):
 
 _STRIP_TEXT = (f'a strip periodic along y ({STRIP_CELLS_Y} cells, so every wave stays plane) with absorbing x faces '
                '(CPML of 20 cells inside the domain)')
-# ELASTIC_CASES: every case (selftests_backend wraps them in its cpu-vs-gpu parity cases); SELFTEST_CASES registers
-# only those no example checks: the reflection is examples/acoustics/acoustic_impedance_step_sweep, the thermoelastic
-# slab photoacoustic_beer_lambert + axisymmetric_heated_core_hoop_stress, the plate resonances
-# plate_thickness_resonances + rigid_duct_modes, the uniform hoop stress axisymmetric_heated_core_hoop_stress.
-_COVERED_BY_EXAMPLES = frozenset({'acoustic_normal_reflection', 'acoustic_thermoelastic_slab',
-                                  'acoustic_plate_resonances', 'elastic_axisymmetric_hoop_stress'})
+# ELASTIC_CASES: every case. SELFTEST_CASES registers on its own only elastic_waves_half_storage; the others run inside
+# selftests_backend's cpu-vs-gpu parity cases, whose cpu half applies each case's own check.
 ELASTIC_CASES = (
     SelfTestCase(
         name='elastic_wave_speeds', label='Elastic waves: plane P and S wave speed and amplitude',
@@ -913,4 +909,4 @@ ELASTIC_CASES = (
                      'their energy conservation, stability at courant 0.99 and the dt bound.'),
         specs=_monoclinic_runs, check=_check_monoclinic),
 )
-SELFTEST_CASES = tuple(case for case in ELASTIC_CASES if case.name not in _COVERED_BY_EXAMPLES)
+SELFTEST_CASES = cases_named(ELASTIC_CASES, 'elastic_waves_half_storage')

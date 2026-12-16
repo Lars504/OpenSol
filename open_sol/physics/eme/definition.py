@@ -705,16 +705,31 @@ def _star_flops(n_modes):
     return 8.0 * STAR_COMPLEX_PRODUCTS * float(n_modes) ** 3
 
 
-def shared_time_estimate(context, slices, n_modes, transverse_points, solve_ops, mode_ops, mode_set_bytes):
+def _design_slices(settings_values, context, slices):
+    """Slices crossed by the enabled design regions of an optimization study (0 elsewhere): a varying density makes each
+    one a section of its own, changed by every design."""
+    if context.study.type != OPTIMIZATION_STUDY:
+        return 0
+    axis = 'xy'.index(settings_values['propagation_axis'])
+    return min(sum(context.selection_window_cells(feature.selection)[axis]
+                   for feature in context.physics_spec.features
+                   if feature.enabled and feature.type == 'design_region'), slices)
+
+
+def shared_time_estimate(context, slices, n_modes, transverse_points, solve_ops, mode_ops, mode_set_bytes,
+                         design_slices=0):
     """(TimeEstimate, (mode solves, limit)) of the work em_eme / em_eme_3d share (timed by solve_seconds): per solve
-    solve_ops, per section (SECTIONS_PER_SLICE_GUESS of the slices, at most all) mode_ops, its cascade and interface,
-    field re-solves beyond the mode cache, length-sweep re-cascades, the periodic link and Bloch modes."""
+    solve_ops, per section (design_slices + SECTIONS_PER_SLICE_GUESS of the other slices, at most all) mode_ops, its
+    cascade and interface, field re-solves beyond the mode cache, length-sweep re-cascades, the periodic link."""
     solves, kind, limit = eme_solves(context)
     bound = solves if kind != 'guess' else limit
-    per_solve = max(1.0, SECTIONS_PER_SLICE_GUESS * slices)
+    fixed_sections = (max(1.0, SECTIONS_PER_SLICE_GUESS * (slices - design_slices)) if slices > design_slices else 0.0)
+    per_solve = design_slices + fixed_sections
     sections = solves * per_solve
     section_limit = None if bound is None else bound * slices
     cached = MODE_CACHE_BYTES // max(int(mode_set_bytes), 1)
+    # an optimization solves the sections outside the design region once (kept in the mode cache)
+    mode_solves = (solves * design_slices + fixed_sections if design_slices and per_solve <= cached else sections)
     resolves = solves * max(per_solve - cached, 0.0)
     resolve_limit = None if bound is None else bound * max(slices - cached, 0)
     seconds = physics_counter(context, 'solve_seconds')
@@ -723,7 +738,7 @@ def shared_time_estimate(context, slices, n_modes, transverse_points, solve_ops,
                  te.PythonCalls(20))   # two overlaps, two reflections, transmissions, defects
     items = [te.TimeItem(EME_SOLVES_ITEM, 'solve', solves, kind, solve_ops,
                          limit=limit, counter=physics_counter(context, 'solves'), seconds_counter=seconds),
-             te.TimeItem(SECTION_MODES_ITEM, 'section', sections, 'guess', mode_ops, limit=section_limit,
+             te.TimeItem(SECTION_MODES_ITEM, 'section', mode_solves, 'guess', mode_ops, limit=section_limit,
                          counter=physics_counter(context, 'mode_solves'), seconds_counter=seconds),
              te.TimeItem(SECTION_CASCADE_ITEM, 'section', sections, 'guess',
                          ((1.0, star), te.PythonCalls(30)), limit=section_limit,   # two half stars per section
@@ -758,7 +773,7 @@ def shared_time_estimate(context, slices, n_modes, transverse_points, solve_ops,
         items.append(te.TimeItem(PERIODIC_LINK_ITEM, 'solve', solves, kind, ((link_stars, star), bloch),
                                  limit=limit, seconds_counter=seconds))
     mode_limit = None if section_limit is None else section_limit + resolve_limit
-    return te.TimeEstimate(tuple(items)), (sections + resolves, mode_limit)
+    return te.TimeEstimate(tuple(items)), (mode_solves + resolves, mode_limit)
 
 
 def adjoint_time_estimate(context, n_modes, n_cells):
@@ -816,7 +831,7 @@ def _time_estimate(settings_values, mesh, context):
     mode_set_bytes = COMPLEX128_BYTES * (3 * n_modes * line_cells + line_cells + 2 * n_modes)
     shared, _ = shared_time_estimate(context, slices, n_modes, line_cells, solve_ops,
                                      _line_mode_ops(line_cells, n_modes, complex_line, 'periodic' in faces),
-                                     mode_set_bytes)
+                                     mode_set_bytes, _design_slices(settings_values, context, slices))
     return te.combine((shared, adjoint_time_estimate(context, n_modes, n_cells)))
 
 

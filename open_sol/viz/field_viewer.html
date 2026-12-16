@@ -314,8 +314,9 @@ const DATA = JSON.parse(document.getElementById('field-data').textContent);
 const $ = (id) => document.getElementById(id);
 
 // ---------- small helpers ----------
-// page choices last for this browser tab only (sessionStorage); only the theme is kept across sessions (localStorage)
-function store(key, value) { try { const s = key === 'theme' ? localStorage : sessionStorage;
+// page choices last for this browser tab only (sessionStorage); localStorage holds the theme, kept across sessions, and
+// the 3D view, which another field's page in a new tab takes over (keptView: for VIEW3D_HOURS)
+function store(key, value) { try { const s = key === 'theme' || key === 'view3d' ? localStorage : sessionStorage;
   if (value === undefined) return s.getItem('field_viewer.' + key);
   s.setItem('field_viewer.' + key, value); } catch (e) { return null; } return null; }
 function niceUnit(u) { return (u || '').replace(/^u(?=[a-zA-Z])/, 'µ'); }
@@ -597,13 +598,26 @@ function setBounds(mirrored) {
       for (const k of keys) if (rememberedLimits.has(k)) fig[k] = null;
   }
 }
-setBounds(MIRROR_AT_OPEN);
+// the 3D view goes from page to page: every field of a model is a page of its own, so a 3D page opens as the last one of
+// the same box was left (camera, volume mode, slices, shown cut planes, mirror, stretch, box, axes, objects): written by
+// saveView while the page runs, taken up by the volume block and restoreView. What belongs to the field (levels, colours,
+// limits, frame) is not part of it
+const VIEW3D_HOURS = 12;                       // an older view is not taken over
+const VIEW3D_BOX = ((DATA.geometry && DATA.geometry.box) || hmax.map((v, c) => v - hmin[c]))
+  .map((v) => (v * LENGTH_SCALE).toPrecision(3)).join(' x ');   // m: which pages share a view
+const keptView = (() => {
+  if (PLANAR) return null;
+  const V = storedJson('view3d');
+  return V.box3d === VIEW3D_BOX && Date.now() - V.at < VIEW3D_HOURS * 3.6e6 ? V : null;
+})();
+const MIRROR_START = keptView && CAN_MIRROR && typeof keptView.mirror === 'boolean' ? keptView.mirror : MIRROR_AT_OPEN;
+setBounds(MIRROR_START);
 
 // ---------- state ----------
 const state = {
   // colour limits: shared over time frames; per frame for labelled ones (modes, wavelengths: independent states)
   frame: 0, playing: false, fps: 8, scale: KIND === 'time' ? 'all' : 'frame', log: false, decades: 3, range: 1,
-  lines: false, box: !PLANAR, spin: false, axes: !scaleBarOffered(), stretch: true, mirror: MIRROR_AT_OPEN,   // a scale bar stands in for the axes
+  lines: false, box: !PLANAR, spin: false, axes: !scaleBarOffered(), stretch: true, mirror: MIRROR_START,   // a scale bar stands in for the axes
   revolve: false,                              // the revolution block's 3D view (never at open)
   cmap: store(cmapStoreKey()) || (DIVERGING ? 'coolwarm' : KIND_CMAP[SCALAR_KIND]),
 };
@@ -2334,9 +2348,13 @@ const VOL_LEVEL_DEFAULTS = { iso: SIGNED ? 0.45 : 0.5, shells: SIGNED ? 0.25 : 0
 const volState = { mode: 'planes', levels: Object.assign({}, VOL_LEVEL_DEFAULTS), slices: [0.5, 0.5, 0.5],
                    slicesOn: [true, true, true] };
 if (VOL) {
-  volState.mode = SIGNED ? 'iso' : 'shells';
+  volState.mode = 'cloud';
   // the slices start where the cut planes of the page are (else the middle)
   for (const L of LAYERS) volState.slices[L.axis] = Math.min(1, Math.max(0, (L.position - VOL.lo[L.axis]) / ((VOL.hi[L.axis] - VOL.lo[L.axis]) || 1)));
+  if (keptView && VOL_MODES.some(([key]) => key === keptView.mode)) {   // as the last page of this model was left
+    volState.mode = keptView.mode;
+    volState.slices = keptView.slices.slice(); volState.slicesOn = keptView.slicesOn.slice();
+  }
 }
 function volumeShown() { return !!VOL && volState.mode !== 'planes'; }
 const VOL_VS = `#version 300 es
@@ -2733,6 +2751,8 @@ if (VOL) {
     $('slicegroup').append(button, range); slicesUi.push({ button, range });
   }
   for (const L of LAYERS) L.visible = !volumeShown();
+  if (keptView && keptView.mode === volState.mode && (volumeShown() || LAYERS.some((L) => keptView.planes.includes(L.name))))
+    for (const L of LAYERS) L.visible = keptView.planes.includes(L.name);   // (cuts elsewhere than the last page's: all shown)
   volumeStartLevels();
   // the objects as see-through surfaces around the field (else their edges): outlines would lie on hidden planes
   if (GEOM_FACES.some((G) => G.material !== null && G.material !== undefined)) state.geom = 'glass';   // material solids
@@ -2762,6 +2782,47 @@ function stopIntro() { introClock = null; }
 function finishIntro() { if (introClock !== null && introBase !== null) cam.az = introBase; introClock = null; }
 canvas.addEventListener('pointerdown', stopIntro);
 canvas.addEventListener('wheel', stopIntro);
+// the kept 3D view (keptView): lengths in m, the camera target in true coordinates, so neither the length unit nor the
+// centre of the shown box enters. A page with a deformed shape has its own opening Stretch and Objects: left alone
+function currentView() {
+  const f = stretch(), V = Object.assign({}, keptView, {   // (a page without the volume passes the kept mode on)
+    box3d: VIEW3D_BOX, box: state.box, axes: state.axes, az: cam.az, el: cam.el,
+    dist: cam.dist * LENGTH_SCALE, target: cam.target.map((t, c) => (center[c] + t / f[c]) * LENGTH_SCALE),
+    moved: cam.moved, aspect: canvas.width / Math.max(canvas.height, 1) });
+  if (CAN_MIRROR) V.mirror = state.mirror;
+  if (!MOTION_INPLANE) { V.stretch = state.stretch; if (GEOM_MODES.length) V.geom = state.geom; }
+  if (VOL && !volFailed) Object.assign(V, { mode: volState.mode, slices: volState.slices, slicesOn: volState.slicesOn,
+                                            planes: LAYERS.filter((L) => L.visible).map((L) => L.name) });
+  delete V.at;
+  return V;
+}
+let savedView = '', savedViewTime = 0;
+function saveView(now) {   // at most four times a second, only when changed (a tab left open never overwrites a newer view)
+  if (PLANAR || !ready || introClock !== null || now - savedViewTime < 250) return;
+  savedViewTime = now;
+  const V = currentView(), text = JSON.stringify(V);
+  if (text === savedView) return;
+  savedView = text; V.at = Date.now(); store('view3d', JSON.stringify(V));
+}
+function restoreView() {   // at start-up, after resetCamera
+  if (!keptView) return;
+  state.box = keptView.box; state.axes = keptView.axes;
+  if (!MOTION_INPLANE) {
+    if (typeof keptView.stretch === 'boolean') state.stretch = keptView.stretch;
+    if (GEOM_MODES.some(([key]) => key === keptView.geom)) state.geom = keptView.geom;
+    syncGeometry();
+  }
+  if (DATA.view) { fitDistance(); return; }    // the page names its own angles
+  introClock = null;                           // no opening turn: the view stays where it was
+  cam.az = keptView.az; cam.el = keptView.el; cam.target = [0, 0, 0];
+  fitDistance();
+  if (keptView.moved || Math.abs(canvas.width / Math.max(canvas.height, 1) / keptView.aspect - 1) < 0.02) {
+    const f = stretch();                       // (another window shape: the fit at these angles)
+    cam.dist = keptView.dist / LENGTH_SCALE; cam.moved = keptView.moved;
+    cam.target = keptView.target.map((t, c) => (t / LENGTH_SCALE - center[c]) * f[c]);
+  }
+}
+window.addEventListener('pagehide', () => { savedViewTime = -Infinity; saveView(performance.now()); });
 function fitBoxCorners() {
   // a 3D view: distance and target such that the projected box corners fill the area the heading, the colour bar,
   // the [A] button and the axis labels leave free, centred in it (refined a few times: perspective is not linear)
@@ -3850,7 +3911,7 @@ let last = performance.now(), frameClock = 0;
 function tick(now) {
   const dt = Math.min((now - last) / 1000, 0.1); last = now;
   if (!video) {   // an MP4 recording steps and draws on its own clock
-    advance(dt, now); draw();
+    advance(dt, now); draw(); saveView(now);
     if (recordCanvas) composite(recordCanvas);
   }
   requestAnimationFrame(tick);
@@ -3881,7 +3942,7 @@ window.addEventListener('message', (event) => {
 });
 window.addEventListener('resize', () => { resize(); });
 if (gl) { try { setupGL(); } catch (err) { $('empty').hidden = false; $('empty').textContent = 'WebGL error: ' + err.message; } }
-resize(); resetCamera(); syncControls(); syncSettings(); select(0);
+resize(); resetCamera(); restoreView(); syncControls(); syncSettings(); select(0);
 runRevolveIntro();
 window.fieldViewer = { state, select, draw, cam, limits, figure: fig, wave, motion };
 requestAnimationFrame(tick);
