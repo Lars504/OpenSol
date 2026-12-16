@@ -291,6 +291,9 @@ class PhysicsType:
     # the edges of those geometry objects on a gmsh tetrahedra mesh (field singularities at electrode edges); CPU, never
     # raises
     mesh_edge_sizes: Callable | None = None
+    # mesh_periodic_axes(settings_values, physics_spec) -> ('x' / 'y' / 'z', ...): axes whose opposite window sides the
+    # mesher matches (translational periodic conditions of the features); CPU, never raises
+    mesh_periodic_axes: Callable | None = None
     # steps_in_time(settings_values) -> bool (finite dt_limit); a type with a finite dt_limit must set it: None counts
     # as not stepping, and a time_dependent study refuses a model none of whose physics steps
     steps_in_time: Callable | None = None

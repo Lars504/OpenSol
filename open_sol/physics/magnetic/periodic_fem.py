@@ -99,6 +99,9 @@ class PeriodicSteadyState:
             raise ValueError(f'{label}: Jiles-Atherton hysteresis in a periodic steady-state study: harmonic balance '
                              'needs single-valued B-H laws (H of a hysteretic element depends on the path); run the '
                              'time-dependent study with a harmonic_analysis (stop_at_steady_state) instead')
+        if solver._periodic_ties is not None:
+            raise ValueError(f'{label}: a periodic / sector condition in a periodic steady-state study is not supported '
+                             '(the harmonic balance does not reduce the tied dofs): run the time-dependent study')
         if solver._magnet is not None:
             raise ValueError(f'{label}: a magnet with irreversible demagnetization (magnet_coercivity) in a periodic '
                              'steady-state study: its state depends on the history; run the time-dependent study')

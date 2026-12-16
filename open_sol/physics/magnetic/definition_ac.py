@@ -37,6 +37,7 @@ from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, _BH_CURVE, _BO
                                         validate_magnetic_common)
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, MAGNETIC_PROPERTY_ARRAYS, OPTIONAL_MAGNETIC_AC_SCHEMA,
                         OPTIONAL_MAGNETIC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY)
+from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, periodic_mesh_axes
 from .saturation import ANDERSON_DEPTH
 from .renderer import MAGNETIC_AC_FIELD_INFOS
 from .selftests_ac import (BUSBAR_DESCRIPTION, BUSBAR_LABEL, NEEDLE_AC_DESCRIPTION, NEEDLE_AC_LABEL,
@@ -459,6 +460,8 @@ def _create(ctx, physics_spec, values):
                                    host_solver=host_solver, **nonlinear)
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))   # before the coils: their image factors
     add_effective_curves(ctx, solver, values)
+    if ctx.domain.grid_kind == TRIANGLE_MESH:   # periodic / sector ties and copy factor: before the coils too
+        apply_periodic_conditions(ctx, physics_spec, solver)
     # a reused sweep build re-sets the frequency (both grid kinds are RerunSolvers)
     ctx.follow_parameters(physics_spec.settings, values, ('frequency',), solver.set_frequency, solver,
                           f"physics '{physics_spec.name}' frequency")
@@ -870,6 +873,7 @@ def _scalar_outputs(settings_values, physics_spec):
 _DC_FEATURES_BY_NAME = {feature.name: feature for feature in _DC_FEATURES}
 _FEATURES = (
     *(_DC_FEATURES_BY_NAME[name] for name in _SHARED_FEATURE_NAMES),
+    _DC_FEATURES_BY_NAME[PERIODIC_FEATURE],
     FeatureType('current_source', 'Current density', 'domain_condition', 'domain',
                 params=(Param('density', 'float', 1e6, label='Current density amplitude', unit='A/m^2',
                               field_dependent=True,
@@ -1023,6 +1027,7 @@ MAGNETIC_FIELDS_AC = PhysicsType(
     backends=('gpu', 'cpu'),   # host-assembled complex system; fields and the real window system on the Domain's xp
     grids=(TENSOR_MESH, TRIANGLE_MESH),   # triangles: MagneticACFEMPhysics (solver_ac_fem.py)
     mesh_method=_mesh_method,
+    mesh_periodic_axes=periodic_mesh_axes,
 )
 
 

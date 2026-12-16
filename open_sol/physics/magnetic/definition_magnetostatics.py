@@ -30,6 +30,8 @@ from .definition_magnets import MAGNET_PARAMS, magnet_material_issues, magnet_re
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_PROPERTY_ARRAYS, MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY)
 from .infinite_elements import INFINITE_ELEMENTS_2D
+from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, periodic_faces, periodic_feature_type,
+                       periodic_mesh_axes)
 from .renderer import MAGNETIC_FIELD_INFOS
 from .saturation import (ANDERSON_DEPTH, NONLINEAR_METHODS, TENSOR_NONLINEAR_METHODS, TRIANGLE_NONLINEAR_METHODS,
                          bh_curve)
@@ -462,6 +464,9 @@ def _face_kinds(vctx, physics_spec):
             for face in _selection_entities(vctx, feature):
                 if face in kinds:
                     kinds[face] = feature.type
+    for face in periodic_faces(vctx, physics_spec):   # tied to its image: no insulation default
+        if face in kinds:
+            kinds[face] = PERIODIC_FEATURE
     return kinds
 
 
@@ -654,7 +659,8 @@ def validate_magnetic_common(vctx, physics_spec, settings_values, type_text):
                                            'holds the same outer ring)'))
     axisymmetric = is_axisymmetric(settings_values)
     anchored = (axisymmetric or any(feature.type in _ANCHOR_FEATURES for feature in enabled)
-                or 'magnetic_insulation' in _face_kinds(vctx, physics_spec).values())
+                or 'magnetic_insulation' in _face_kinds(vctx, physics_spec).values()
+                or 'antiperiodic' in periodic_faces(vctx, physics_spec).values())   # A = -A ties fix the constant
     if not anchored:
         issues.append(Issue('error', path, 'every outer face is a symmetry face and nothing holds the potential, so A '
                                            'is undetermined (singular system): keep magnetic insulation on one face, '
@@ -688,6 +694,8 @@ def _create(ctx, physics_spec, values):
         solver = MagneticPhysics(ctx.domain, axisymmetric=is_axisymmetric(values), linear_solver=linear_solver,
                                  nonlinear_relaxation=values['nonlinear_relaxation'], **nonlinear)
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))   # before the coils: their image factors
+    if ctx.domain.grid_kind == TRIANGLE_MESH:   # periodic / sector ties and copy factor: before the coils too
+        apply_periodic_conditions(ctx, physics_spec, solver)
     for region in ctx.material_regions:
         raw_rows = region.properties.get(BH_CURVE_PROPERTY)
         if raw_rows is not None:
@@ -1107,6 +1115,7 @@ _FEATURES = (
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_BOTH_GRIDS),
     INFINITE_ELEMENTS_2D,
+    periodic_feature_type(three_d=False),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_FIELD_INFOS.values())
@@ -1143,6 +1152,7 @@ MAGNETOSTATICS = PhysicsType(
     backends=('gpu', 'cpu'),   # MagneticPhysics on the Domain's xp; FEM: host + run backend
     grids=(TENSOR_MESH, TRIANGLE_MESH),   # triangles: MagneticFEMPhysics (solver_fem.py)
     mesh_method=_mesh_method,
+    mesh_periodic_axes=periodic_mesh_axes,
 )
 
 
@@ -1154,9 +1164,10 @@ def _selftest_cases():
     from .selftests_infinite import INFINITE_2D_CASES
     from .selftests_magnet_materials import MAGNETOSTATICS_MAGNET_CASES
     from .selftests_mirror_fields import MIRROR_FIELD_CASES
+    from .selftests_periodic_symmetry import PERIODIC_SYMMETRY_SELFTEST_CASES
     from .selftests_thin_layers import THIN_GAP_CASES
     return (SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES + INFINITE_2D_CASES
-            + THIN_GAP_CASES + MAGNETOSTATICS_MAGNET_CASES)
+            + THIN_GAP_CASES + MAGNETOSTATICS_MAGNET_CASES + PERIODIC_SYMMETRY_SELFTEST_CASES)
 
 
 def register(registry):

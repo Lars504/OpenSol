@@ -38,6 +38,7 @@ from .definition_waveforms import parse_harmonics, waveform_from_values, wavefor
 from .hysteresis import MAX_SUBSTEP_FRACTION
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY)
+from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 from .transient_harmonics import HARMONIC_FIELDS
 from .waveforms import PERIODIC_KINDS, Waveform, common_period
@@ -574,6 +575,7 @@ def _create(ctx, physics_spec, values):
                                          axisymmetric=is_axisymmetric(values), time_scheme=values['time_scheme'],
                                          hysteresis_model=values['hysteresis_model'])
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
+    apply_periodic_conditions(ctx, physics_spec, solver)   # periodic / sector ties and copy factor: before the coils
     for region in ctx.material_regions:
         raw_rows = region.properties.get(BH_CURVE_PROPERTY)
         if raw_rows is not None:
@@ -1371,6 +1373,7 @@ _FEATURES = (
     core_loss_feature(_GRIDS, True, 'W', 'mean over the latest closed window of each region, in W for the model '
                                          'thickness (axisymmetric the whole ring), with the mirror images'),
     superconductor_feature(_GRIDS),
+    periodic_feature_type(three_d=False),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_TRANSIENT_FIELD_INFOS.values())
@@ -1408,6 +1411,7 @@ MAGNETIC_FIELDS_TRANSIENT = PhysicsType(
     backends=('gpu', 'cpu'),   # host-assembled system; the float32 element state on the Domain's xp
     grids=_GRIDS,
     mesh_method=_mesh_method,
+    mesh_periodic_axes=periodic_mesh_axes,
 )
 
 

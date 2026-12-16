@@ -693,6 +693,12 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             self.boundaries.append(FieldFaces3D(name, field, as_waveform(waveform, frequency, phase)))
         self._host_dirty = True
 
+    def add_periodic_condition(self, condition) -> None:
+        """Not yet: the Newton state, port loads and line searches of this solver run on the free dofs directly (the
+        NedelecMagnetics3D pairing and _periodic_split are ready for it); raises."""
+        raise NotImplementedError(f'{self._label()}: periodic / sector conditions are not supported by '
+                                  f'{self.type_label} yet (magnetic_fields_ac_3d and the 2D types have them)')
+
     def add_coil(self, name, mask, axis, turns, amplitude=1.0, waveform='constant', frequency=0.0, phase=0.0,
                  fill_factor=1.0, drive='current', path=None) -> TransientCoil3D:
         """Stranded coil around axis 'x' / 'y' / 'z' on the masked winding elements (closed around a hole in every
@@ -712,7 +718,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                               self.domain.locate, path)   # path: coils_general3d.CoilPath or None
         coil = TransientCoil3D(name, AXES.index(axis), int(turns), float(fill_factor), winding, per_ampere,
                                self._curl_load(per_ampere), drive, float(amplitude), waveform,
-                               mirror_factor=self._coil_mirror_factor(name, self._touched_mirror_faces(winding)))
+                               mirror_factor=self._coil_mirror_factor(name, self._touched_mirror_faces(winding),
+                                                                      closed_winding=True))
         self.coils.append(coil)
         self._host_dirty = True   # the winding loses its eddy currents
         return coil

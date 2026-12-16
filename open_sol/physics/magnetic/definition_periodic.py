@@ -6,6 +6,7 @@ from ...model.definition_helpers import plain_number, selected_material_data
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue, feature_path
 from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE
 from .magnet_law import MAGNET_COERCIVITY
+from .periodic import PERIODIC_FEATURE
 from .superconductor import SUPERCONDUCTOR_FEATURE
 
 _GMRES_VECTORS = 32       # harmonic_balance.GMRES_RESTART + 2 real vectors of the packed unknowns
@@ -21,7 +22,7 @@ def is_periodic_study(spec) -> bool:
 def periodic_issues(vctx, physics_spec, enabled) -> list:
     """Errors of features the harmonic balance refuses: a moving band, an external circuit (or a coil with drive
     'circuit'), an expression waveform, Jiles-Atherton hysteresis (a material setting ja_ms), a superconductor
-    feature, a demagnetizing magnet (magnet_coercivity)."""
+    feature, a demagnetizing magnet (magnet_coercivity), a periodic / sector condition."""
     issues = []
     for feature in enabled:
         path = feature_path(physics_spec, feature)
@@ -33,6 +34,9 @@ def periodic_issues(vctx, physics_spec, enabled) -> list:
             issues.append(Issue('error', path, 'an external circuit in a periodic steady-state study is not '
                                                'supported: drive the coil by a current waveform or run a '
                                                'time-dependent study'))
+        elif feature.type == PERIODIC_FEATURE:
+            issues.append(Issue('error', path, 'a periodic / sector condition in a periodic steady-state study is not '
+                                               'supported: run a time-dependent study'))
         elif feature.type == SUPERCONDUCTOR_FEATURE:
             issues.append(Issue('error', path, 'a superconductor (E-J power law) in a periodic steady-state study is '
                                                'not supported: harmonic balance treats only the B-H law as nonlinear; '

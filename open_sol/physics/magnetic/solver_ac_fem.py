@@ -83,10 +83,10 @@ class _SurfaceLayout:
 @dataclass(frozen=True, eq=False)
 class _FEMHostSystem:
     """Host arrays of one assembly: free / fixed window dofs and fixed values, the eliminated complex matrix and the
-    lifting of the fixed values, conductor rows with their full window load g (current evaluation), per-element
-    complex reluctivities (nu_xy: the off-diagonal entry of a small-signal tensor, None without one), conductivities
-    (raw and eddy: 0 in held and stranded elements) and the held mask (held regions and impedance-boundary
-    conductors: no field there)."""
+    lifting of the fixed values (both on the solve's unknowns: P^T .. P with periodic pairs), conductor rows with their
+    full window load g (current evaluation), per-element complex reluctivities (nu_xy: the off-diagonal entry of a
+    small-signal tensor, None without one), conductivities (raw and eddy: 0 in held and stranded elements) and the held
+    mask (held regions and impedance-boundary conductors: no field there)."""
     free: np.ndarray
     fixed: np.ndarray
     fixed_values: np.ndarray
@@ -510,6 +510,10 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             raise RuntimeError(f'{self._label()}: the impedance matrix needs a solve of the current model first')
         host = self._host
         system = self.system
+        if self._surface is not None or system.reduction is not None:
+            raise NotImplementedError(f'{self._label()}: the impedance matrix is not available beside thin layers, '
+                                      'thin gaps, impedance boundaries or periodic / sector conditions (their unknowns '
+                                      'are numbered differently from the superposition solve)')
         coils = list(self.coils)
         if not coils:
             raise ValueError(f'{self._label()}: the impedance matrix needs at least one coil')
@@ -639,6 +643,10 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         if self._surface is not None:
             return self._surface
         system, mesh = self.system, self.domain.mesh
+        if system.periodic is not None:
+            raise ValueError(f'{self._label()}: thin layers, thin gaps and impedance boundaries beside a periodic / '
+                             'sector condition are not supported (the sheet split and the periodic ties share no dof '
+                             'numbering yet)')
         if system.infinite is not None:
             raise ValueError(f'{self._label()}: thin layers, thin gaps and impedance boundaries beside an '
                              'infinite-element layer are not supported (the sheet split and the reduced exterior field '
@@ -742,7 +750,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         if not self._circuit_devices:
             return []
         system = self.system
-        n_free = host.free.size
+        n_free = host.matrix_free.shape[0]   # the free dofs, or their periodic class roots
         size = n_free + sum(1 for conductor in host.conductors if conductor.drive == 'current')
         border = {conductor.name: n_free + k for k, conductor in
                   enumerate(c for c in host.conductors if c.drive == 'current')}
@@ -757,7 +765,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                 n_dofs = system.dofs.n_dofs if self._surface is None else self._surface.n_dofs
                 load = (coil.turns / coil.area) * block_load(self._blocks, self._point_values(
                     coil.elements.astype(np.float64)), n_dofs)
-                column[:n_free] = load[host.free]
+                column[:n_free] = system.restrict_free(load[host.free])
                 scale = 1j * self.omega * ring * factor
                 ports.append((self._circuit_devices[coil.name], column, scale,
                               factor * self._stranded_resistance(coil),
@@ -992,7 +1000,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                 tangents.append(tangent)
             curl = assemble_curl_tangent(blocks, tangents, n_dofs).tocsr()
             if not self._axisymmetric:   # the A / r term anchors every axisymmetric region
-                system.check_anchors(curl.real[free][:, free].tocsr())
+                system.check_anchors(system.reduce_free(curl.real[free][:, free].tocsr()))
             self._kept_curl = (np.array(nu_xx), np.array(nu_yy), None if nu_xy is None else np.array(nu_xy),
                                np.array(free), curl)
         operator = (curl + 1j * self.omega * block_mass(blocks, sigma_eddy, n_dofs)).tocsr()
@@ -1018,7 +1026,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                         'the axis or make it a stranded coil')
             load = block_load(blocks, self._point_values(conducting, radius_power), n_dofs)
             conductance = quadrature_integral(blocks, self._point_values(conducting, 2 * radius_power))
-            free_load = load[free]
+            free_load = system.restrict_free(load[free])   # on the solve's unknowns
             positions = np.flatnonzero(free_load != 0.0)
             circuit = coil.drive == CIRCUIT_DRIVE   # a current-driven row whose current the circuit sets (port rhs)
             value = (0j if circuit else coil.value if coil.drive == 'current' or not self._axisymmetric
@@ -1027,9 +1035,9 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                                            'current' if circuit else coil.drive, value,
                                            float(conductance), complex(load[fixed] @ fixed_values)))
             loads[coil.name] = load
-        self._host = _FEMHostSystem(free, fixed, fixed_values, rows[:, free].tocsr(), rows[:, fixed] @ fixed_values,
-                                    tuple(conductors), loads, nu_xx, nu_yy, nu_xy, sigma, sigma_eddy,
-                                    held | excluded)
+        self._host = _FEMHostSystem(free, fixed, fixed_values, system.reduce_free(rows[:, free].tocsr()),
+                                    system.restrict_free(rows[:, fixed] @ fixed_values), tuple(conductors), loads,
+                                    nu_xx, nu_yy, nu_xy, sigma, sigma_eddy, held | excluded)
         self._operator_revision += 1
         self._host_dirty = False
         if self.circuit is not None:
@@ -1051,17 +1059,18 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         loads = block_load(self._blocks, self._point_values(density), n_dofs)
         if system.infinite is not None and system.external_field is not None:
             loads = loads + system.background_terms()[1]   # the applied field (phase 0) in the reduced exterior
-        matrix, rhs = bordered_system(host.matrix_free, loads[host.free] - host.lift, host.conductors, self.omega)
+        matrix, rhs = bordered_system(host.matrix_free, system.restrict_free(loads[host.free]) - host.lift,
+                                      host.conductors, self.omega)
         self._bordered = matrix
         if self.circuit is None:
             solution = self._factor.solve(matrix, rhs, self._operator_revision)
         else:
             solution = self.circuit.solve_harmonic(self, host, rhs)
-        n_free = host.free.size
+        n_unknowns = host.matrix_free.shape[0]   # the free dofs, or their periodic class roots
         potential = np.empty(n_dofs, dtype=np.complex128)
         potential[host.fixed] = host.fixed_values
-        potential[host.free] = solution[:n_free]
-        border = iter(solution[n_free:])
+        potential[host.free] = system.prolong_free(solution[:n_unknowns])
+        border = iter(solution[n_unknowns:])
         self._conductor_drives = {conductor.name: complex(next(border)) if conductor.drive == 'current'
                                   else conductor.value for conductor in host.conductors}
         self._potential = potential

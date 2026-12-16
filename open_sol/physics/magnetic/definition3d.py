@@ -39,6 +39,7 @@ from .lorentz3d import FORCE_SUFFIXES
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_3D_PROPERTY_ARRAYS, MAGNETIC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
 from .infinite_elements import INFINITE_ELEMENTS_3D
+from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_3D_FIELD_INFOS
 from .saturation import TENSOR_NONLINEAR_METHODS
 from .selftests_3d import NEEDLE_3D_DESCRIPTION, NEEDLE_3D_LABEL, needle_3d_spec
@@ -397,6 +398,8 @@ def _create(ctx, physics_spec, values):
         from .solver3d import MagneticPhysics3D   # lazy: the solver imports cupy
         solver = MagneticPhysics3D(ctx.domain, linear_solver=linear_solver, **nonlinear)
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))   # before the coils: their image factors
+    if tetrahedra:   # periodic / sector ties and copy factor: before the coils too
+        apply_periodic_conditions(ctx, physics_spec, solver)
     for region in ctx.material_regions:
         raw_rows = region.properties.get(BH_CURVE_PROPERTY)
         if raw_rows is not None:
@@ -650,6 +653,7 @@ _FEATURES = (
                 validate=validate_points_inside, grids=_GRIDS),
     INFINITE_ELEMENTS_3D,
     inductance_matrix_feature((TETRAHEDRON_MESH,)),   # MagneticFEMPhysics3D.inductance_matrix
+    periodic_feature_type(three_d=True),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_3D_FIELD_INFOS.values())
@@ -683,6 +687,7 @@ MAGNETOSTATICS_3D = PhysicsType(
     scalar_outputs=_scalar_outputs_3d,
     scalar_outputs_help=_SCALARS_HELP,
     backends=('gpu', 'cpu'),   # MagneticPhysics3D on the Domain's xp; DiffusionSystem 3D runs on both (FEM: host)
+    mesh_periodic_axes=periodic_mesh_axes,
 )
 
 

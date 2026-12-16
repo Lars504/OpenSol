@@ -115,7 +115,7 @@ class TriangleMagneticBase(MirrorTotals, PhysicsSolver):
 
     def set_face_bc(self, face: str, bc) -> None:
         """Dirichlet A = 0 (magnetic insulation) or Neumann 0 (symmetry) on an outer face's window edge; axisymmetric
-        x_lo is the axis (A_phi = 0) and cannot be changed."""
+        x_lo is the axis (A_phi = 0) and cannot be changed; a periodic face (add_periodic_condition) neither."""
         if face not in FACES:
             raise ValueError(f'unknown face {face!r}; expected one of {FACES}')
         if self._axisymmetric and face == 'x_lo':
@@ -142,6 +142,40 @@ class TriangleMagneticBase(MirrorTotals, PhysicsSolver):
 
     def _infinite_changed(self) -> None:
         """Hook after set_infinite_elements (the system's blocks were rebuilt)."""
+    def add_periodic_condition(self, condition) -> None:
+        """Periodic / sector condition (periodic.PeriodicCondition): every A dof on the source face's window edge ties
+        to the dof at its image on the destination face(s), A_dst = sign A_src (fem.periodic_constraints; the window
+        dofs matched within MATCH_TOLERANCE x the longest window side, unmatched points raise). The faces become
+        'periodic' (no other face condition), the totals count condition.copies (MirrorTotals). Before the coils;
+        axisymmetric: a translation along z only."""
+        from ...fem.mesh import FACE_BITS
+        from ...fem.periodic_constraints import MATCH_TOLERANCE, lagrange_pairs
+        system, mesh = self.system, self.domain.mesh
+        faces = tuple(condition.faces)
+        bad = [face for face in faces if face not in FACES]
+        if bad:
+            raise ValueError(f'{self._label()}: periodic condition {condition.name!r} needs faces of {FACES}, got '
+                             f"{', '.join(bad)}")
+        if self._axisymmetric and (condition.symmetry.kind == 'rotation' or 'x_lo' in faces or 'x_hi' in faces):
+            raise ValueError(f'{self._label()}: an axisymmetric model takes a periodic condition only as a translation '
+                             f'along z (y_lo -> y_hi); {condition.name!r} is a {condition.symmetry.kind} on '
+                             f"{', '.join(faces)}")
+        ring = [face for face in faces if (mesh.pml_faces & FACE_BITS[face]).any()]
+        if ring:
+            raise ValueError(f'{self._label()}: periodic condition {condition.name!r} sits on {", ".join(ring)}, which '
+                             'carries a PML layer: a periodic cut has no layer outside it')
+        self._register_periodic(condition)
+        dofs = system.dofs
+        x0, y0, x1, y1 = mesh.window
+        source = dofs.edge_dofs(system.face_edges(condition.source_face))
+        destination = np.unique(np.concatenate([dofs.edge_dofs(system.face_edges(face))
+                                                for face in condition.destination_faces]))
+        destination_ids, source_ids = lagrange_pairs(dofs.dof_points(), source, destination, condition.symmetry,
+                                                     MATCH_TOLERANCE * max(x1 - x0, y1 - y0),
+                                                     f'{self._label()} periodic condition {condition.name!r}')
+        for face in faces:
+            system.set_face(face, 'periodic')
+        system.add_periodic_pairs(destination_ids, source_ids, condition.sign)
 
     def add_probe_node(self, node: int) -> FieldProbe:
         """Record _probe_component (A; AC: |A|) at a mesh node (a point object's node) whenever probes record."""

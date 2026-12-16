@@ -286,10 +286,14 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
     def set_external_field(self, B_x: float, B_y: float, B_z: float) -> None:
         """Uniform applied flux density [T]: u = -B . (r - c) on every dof of the window faces that are no model mirror
         plane (c on every symmetry plane, else the window corner: mirror_fields.reference_point; a mirror face keeps
-        its own condition), re-imposed at each assembly so it wins dofs shared with face features and held elements;
-        with an infinite-element layer the field is applied at infinity instead (_external_constraint). After
+        its own condition), re-imposed at each assembly so it wins dofs shared with face features and held elements.
+        With an infinite-element layer the field is applied at infinity instead (_external_constraint). After
         set_mirror_faces; ValueError when the field does not fit a plane."""
         from .mirror_fields import check_external_field
+        if self.periodic_faces:
+            raise ValueError(f"{self.type_label} '{self.name}': a uniform external field holds the window faces, also "
+                             'the faces of the periodic / sector condition (a uniform field is no antiperiodic image '
+                             'of itself): model the field by coils or magnets instead')
         field = np.array([B_x, B_y, B_z], dtype=np.float64)
         check_external_field(dict(self.mirror_faces), field, 'scalar_3d', f"{self.type_label} '{self.name}'")
         self._applied = field
@@ -339,6 +343,9 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         outer surface at infinity): its stiffness integrates over the mapped exterior, the elements beyond its outer
         surface are held at u = 0 (the far field), its energy counts in the totals and its element fields read 0.
         Air only (mu_dc = 1, no remanence, coil or saturation there: ValueError at assembly). Returns the map."""
+        if self.system.periodic is not None:
+            raise ValueError(f"{self.type_label} '{self.name}': infinite elements beside a periodic / sector condition "
+                             'are not supported')
         from ...fem.infinite_elements import infinite_element_map
         if self._infinite is not None:
             raise ValueError(f"{self.type_label} '{self.name}': one infinite-element layer per physics (select every "
@@ -423,8 +430,12 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
                                                    self.domain.locate, path)
         owners = self.domain.mesh.face_elements
         touched = element_touched_faces(winding, {face: owners[self.system.face_faces(face)] for face in FACES_3D})
+        if self.periodic_faces:   # T (winding and hole) must stay off the cuts: H = T - grad phi_m is tied there
+            nodes = np.unique(self.domain.mesh.edges[per_ampere != 0.0])
+            touched |= {face for face in self.periodic_faces
+                        if np.isin(nodes, self.domain.mesh.faces[self.system.face_faces(face)]).any()}
         coil = CoilRegionFEM3D(name, _AXES.index(axis), int(turns), float(current), axial_length, per_ampere,
-                               self._coil_mirror_factor(name, touched), frozenset(touched))
+                               self._coil_mirror_factor(name, touched, closed_winding=True), frozenset(touched))
         self.coils.append(coil)
         self._write_current_density()
         self._source_dirty = True
@@ -468,6 +479,48 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
                 raise NotImplementedError(f"{self.type_label} '{self.name}': thin layer '{name}' lies where a coil's "
                                           'drive field T is not zero (inside a coil opening or winding): move the '
                                           'sheet outside the coils')
+
+    def set_face_bc(self, face, bc, keep_sequence=False) -> None:
+        """FEMDiffusionPhysicsBase3D.set_face_bc; a face of a periodic / sector condition takes no other condition."""
+        if face in self.periodic_faces:
+            raise ValueError(f"{self.type_label} '{self.name}': {face} is a face of a periodic / sector condition; no "
+                             'other face condition applies there')
+        super().set_face_bc(face, bc, keep_sequence=keep_sequence)
+
+    def add_periodic_condition(self, condition) -> None:
+        """Periodic / sector condition (periodic.PeriodicCondition): every phi_m dof on the source face's window faces
+        ties to the dof at its image on the destination face(s), u_dst = sign u_src (B(T x) = sign R B(x);
+        fem.periodic_constraints, matched within MATCH_TOLERANCE x the longest window side, unmatched points raise);
+        the faces keep the natural condition, the totals count condition.copies (MirrorTotals). Before the coils and
+        the external field; every face entity of a window face must be a window element's (a conducting mu > 0)."""
+        if self._infinite is not None:
+            raise ValueError(f"{self.type_label} '{self.name}': a periodic / sector condition beside infinite elements "
+                             'is not supported')
+        from ...fem.periodic_constraints import MATCH_TOLERANCE, lagrange_pairs
+        faces = tuple(condition.faces)
+        bad = [face for face in faces if face not in FACES_3D]
+        if bad:
+            raise ValueError(f"{self.type_label} '{self.name}': periodic condition {condition.name!r} needs faces of "
+                             f"{FACES_3D}, got {', '.join(bad)}")
+        if self._external is not None:
+            raise ValueError(f"{self.type_label} '{self.name}': periodic condition {condition.name!r} cannot join a "
+                             'uniform external field (it holds the cut faces too)')
+        set_faces = [face for face in faces if self.bcs[face].kind != 'neumann']
+        if set_faces:
+            raise ValueError(f"{self.type_label} '{self.name}': periodic condition {condition.name!r} sits on "
+                             f"{', '.join(set_faces)}, which already carries a symmetry condition")
+        self._register_periodic(condition)
+        system, window = self.system, self.domain.mesh.window
+        source = system.full.face_dofs(system.face_faces(condition.source_face))
+        destination = np.unique(np.concatenate([system.full.face_dofs(system.face_faces(face))
+                                                for face in condition.destination_faces]))
+        extent = max(window[3] - window[0], window[4] - window[1], window[5] - window[2])
+        destination_ids, source_ids = lagrange_pairs(system.full.dof_points(), source, destination, condition.symmetry,
+                                                     MATCH_TOLERANCE * extent,
+                                                     f"{self.type_label} '{self.name}' periodic condition "
+                                                     f'{condition.name!r}')
+        system.add_periodic_pairs(destination_ids, source_ids, condition.sign)
+        self._source_dirty = True
 
     def add_bh_curve(self, mask, rows) -> bool:
         """Tabulated B-H curve [(H [A/m], B [T]), ...] on the masked window elements (isotropic, mu_dc ignored there;
@@ -621,8 +674,10 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         if self._external is not None:
             self._external = self._external_constraint()   # face settings may follow the external field feature
             system.set_fixed_dofs(self._external_handle, *self._external)
+        periodic = self.system.periodic
         needed = ((self._external is None or not self._external[0].size) and not self._held.any()
-                  and all(self.bcs[face].kind == 'neumann' for face in FACES_3D))   # empty: a field at infinity
+                  and all(self.bcs[face].kind == 'neumann' for face in FACES_3D)   # empty: a field at infinity
+                  and (periodic is None or not periodic.antiperiodic))   # antiperiodic ties fix the constant
         if self._anchor_handle is None and not needed:
             return
         if self._anchor_dof is None:

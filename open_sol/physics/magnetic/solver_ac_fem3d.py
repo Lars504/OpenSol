@@ -203,6 +203,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         mesh = domain.mesh
         self._face_field = np.zeros((self.outer_faces.size, 3), dtype=np.complex128)
         self._external = None        # applied uniform B [T] (3,) on the insulation faces
+        self._reduction = None       # periodic ties: MasterSlaveReduction of the last host build's free dofs
         self.conductors = []
         self._conductor_of = np.full(self.window.size, -1, dtype=np.int64)   # conductor index per element, -1 none
         self._binding = None         # (coil / conductor ids, sigma_eddy, face kinds) of the bound conductor potentials
@@ -445,6 +446,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         0, or n x A0 of the applied field), 'perfect_magnetic_conductor' (n x H = 0, natural) or 'magnetic_field' (n x H
         = n x field, field the complex H amplitude [A/m] (3,))."""
         positions = self._face_positions(faces, kind)
+        self._refuse_periodic_positions(positions)
         field = np.asarray(field, dtype=np.complex128).reshape(3)
         if not np.isfinite(field).all():
             raise ValueError(f"{self._label()}: the applied H must be finite, got {field}")
@@ -460,6 +462,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         field = np.array([B_x, B_y, B_z], dtype=np.float64)
         if not np.isfinite(field).all():
             raise ValueError(f'{self.type_label}: the external field must be finite, got {field}')
+        if self._periodic is not None:
+            raise ValueError(f'{self._label()}: an external field holds the cut faces of the periodic / sector '
+                             'condition (a uniform field is no periodic image of itself)')
         self._external = field
         self._host_dirty = True
 
@@ -482,7 +487,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         value = complex(float(current) * np.exp(1j * math.radians(float(phase))))
         coil = ACCoil3D(name, AXES.index(axis), int(turns), value, float(fill_factor), winding, per_ampere,
                         self._curl_load(per_ampere), math.nan, drive,
-                        mirror_factor=self._coil_mirror_factor(name, self._touched_mirror_faces(winding)))
+                        mirror_factor=self._coil_mirror_factor(name, self._coil_touched_faces(winding, per_ampere),
+                                                               closed_winding=True))
         self.coils.append(coil)
         self._host_dirty = True   # the winding loses its eddy currents
         self._source_dirty = True
@@ -680,6 +686,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         the external field and every other source off), Z_ij = V_i (unfolded terminal voltage: coils m (R_dc delta_ij
         + j omega load . A), conductors voltage_factor j omega q). One direct re-solve per device; voltage-driven
         conductors refused (drive them by current)."""
+        if self._periodic is not None:
+            raise NotImplementedError(f"{self.type_label} '{self.name}': the impedance matrix is not available beside a "
+                                      'periodic / sector condition (the superposition solve does not reduce the tied '
+                                      'edges)')
         if self._n_harmonic_solves == 0 or self._host_dirty:
             raise RuntimeError(f'{self._label()}: the impedance matrix needs a solve of the current model first')
         host = self._host
@@ -811,13 +821,13 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         system (free dofs, then the conductor rows). Coil: column load[free], V = m (R_dc I + j omega load . A) with
         the held dofs' part as offset (m its mirror_factor: images in series). Conductor: the border row's rhs gains
         I / current_factor (the drawn share of the unfolded current), V = voltage_factor j omega q."""
-        n_free = host.free.size
+        n_free = host.matrix.shape[0] - len(host.bordered)   # the free dofs, or their periodic class roots
         size = n_free + len(host.bordered)
         ports = []
         for coil in self.coils:
             if coil.drive == 'circuit':
                 column = np.zeros(size, dtype=np.complex128)
-                column[:n_free] = coil.load[host.free]
+                column[:n_free] = self._restrict(coil.load[host.free])
                 factor = coil.mirror_factor
                 scale = 1j * self.omega * factor
                 held = complex(coil.load[host.fixed] @ host.fixed_values)
@@ -904,6 +914,14 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         cross[biased] = pairs[:, 3:] * factors[:, None]
         return curl, mass_matrix, cross
 
+    def _restrict(self, vector):
+        """A free-set vector in the solve's unknowns (P^T r with periodic ties)."""
+        return vector if self._reduction is None else self._reduction.restrict(vector)
+
+    def _prolong(self, reduced):
+        """Free-set values of the solve's unknowns (P y with periodic ties)."""
+        return reduced if self._reduction is None else self._reduction.prolong(reduced)
+
     def _external_dofs(self):
         """Full-map dofs of A0 = B x (r - c) / 2 (NedelecMagnetics3D._applied_potential_dofs: exact in degree 1,
         prolongated for degree 2; c on every odd mirror plane)."""
@@ -970,9 +988,14 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             laminated |= region.mask
         sigma_eddy = np.where((winding | laminated)[:, None], 0.0, sigma)
         fixed, fixed_values = self._constraints()
-        free_mask = np.ones(self.dofs.n_dofs, dtype=bool)
-        free_mask[fixed] = False
-        free = np.flatnonzero(free_mask)
+        if self._periodic is not None:   # every held value is 0 (no external field beside the ties)
+            fixed, free, self._reduction = self._periodic_split(fixed)
+            fixed_values = np.zeros(fixed.size, dtype=np.complex128)
+        else:
+            free_mask = np.ones(self.dofs.n_dofs, dtype=bool)
+            free_mask[fixed] = False
+            free = np.flatnonzero(free_mask)
+            self._reduction = None
         bordered = tuple(conductor for conductor in self.conductors if conductor.drive in ('current', 'circuit'))
         n_rows = 0 if self.circuit is None else self.circuit.n_rows
         n_unknowns = free.size + len(bordered) + n_rows
@@ -989,11 +1012,13 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         rows = operator[free]
         matrix = rows[:, free].tocsr()
         lift = rows[:, fixed] @ fixed_values
+        if self._reduction is not None:   # periodic ties: P^T K P on the class roots
+            matrix, lift = self._reduction.reduce(matrix), self._reduction.restrict(lift)
         if bordered:
             import scipy.sparse   # lazy (module rule)
             scale = 1j * self.omega
-            columns = scipy.sparse.csr_matrix(np.stack([scale * conductor.coupling[free] for conductor in bordered],
-                                                       axis=1))
+            columns = scipy.sparse.csr_matrix(np.stack([scale * self._restrict(conductor.coupling[free])
+                                                        for conductor in bordered], axis=1))
             diagonal = scipy.sparse.diags([scale * conductor.conductance for conductor in bordered])
             matrix = scipy.sparse.bmat([[matrix, columns], [columns.T, diagonal]], format='csr')
             lift = np.concatenate((lift, [scale * complex(conductor.coupling[fixed] @ fixed_values)
@@ -1024,16 +1049,16 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         """Solve the eliminated bordered system (closed through the circuit rows when a circuit drives devices); the
         conductors' drawn voltages and currents I = j omega c . A + V G_c."""
         host = self._host
-        n_free = host.free.size
+        n_free = host.matrix.shape[0] - len(host.bordered)   # the free dofs, or their periodic class roots
         border = np.array([conductor.value / conductor.current_factor if conductor.drive == 'current' else 0j
                            for conductor in host.bordered], dtype=np.complex128)
-        rhs = np.concatenate((self._source_load()[host.free], border)) - host.lift
+        rhs = np.concatenate((self._restrict(self._source_load()[host.free]), border)) - host.lift
         if self.circuit is None:
             solution = self._factor.solve(host.matrix, rhs, self._operator_revision)
         else:
             solution = self.circuit.solve_harmonic(self, host, rhs)
         values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
-        values[host.free] = solution[:n_free]
+        values[host.free] = self._prolong(solution[:n_free])
         values[host.fixed] = host.fixed_values
         self.values = values
         scale = 1j * self.omega

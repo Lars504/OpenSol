@@ -334,6 +334,14 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._outer_edges = lagrange_dofs(mesh, 1, elements=self.window).boundary_edges()
         self._face_edges = {face: window_face_edges(mesh, face) for face in _FACES}
         self._natural = np.zeros(mesh.n_edges, dtype=bool)   # PMC / symmetry / applied-field edges (else insulation)
+        # periodic / sector conditions (add_periodic_condition): their (destination, source, sign) dof pairs, the
+        # PeriodicConstraints, its MasterSlaveReduction of the free dofs (None: the free dofs solve directly), the edges
+        self._periodic_pairs = []
+        self._periodic_ties = None
+        self._reduction = None
+        self._periodic_edges = np.zeros(0, dtype=np.int64)
+        self.periodic_faces, self.antiperiodic_faces = frozenset(), frozenset()   # MirrorTotals' copy factor
+        self.sector_factor, self.sector_rotation = 1, False
         self.coils, self.boundaries, self.probes, self.bh_loops = [], [], [], []
         self.conductors = []
         self.external = None
@@ -708,6 +716,54 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._natural[edges] = False
         self._linear_dirty = True
 
+    def add_periodic_condition(self, condition) -> None:
+        """Periodic / sector condition (periodic.PeriodicCondition): every A dof on the source face's window edge ties
+        to the dof at its image on the destination face, A_dst = sign A_src (fem.periodic_constraints; matched within
+        MATCH_TOLERANCE x the longest window side, unmatched points raise); the faces are natural and take no other
+        face condition, held values propagate through the classes, the free dofs solve on their class roots (P^T K P
+        with the border and circuit columns restricted). Totals count condition.copies (MirrorTotals). Before the
+        coils and conductors; refused beside the moving band (its annulus couples the full turn), an external field
+        and, axisymmetric, anything but a translation along z."""
+        from ...fem.mesh import FACE_BITS
+        from ...fem.periodic_constraints import MATCH_TOLERANCE, PeriodicConstraints, lagrange_pairs
+        faces = tuple(condition.faces)
+        bad = [face for face in faces if face not in _FACES]
+        if bad:
+            raise ValueError(f"{self._label()}: periodic condition {condition.name!r} needs faces of {_FACES}, got "
+                             f"{', '.join(bad)}")
+        if self.band is not None:
+            raise ValueError(f"{self._label()}: periodic condition {condition.name!r} beside the moving band "
+                             f"'{self.band.name}' (its analytic annulus couples the full turn): model the full machine")
+        if self.external is not None:
+            raise ValueError(f"{self._label()}: periodic condition {condition.name!r} cannot join external_field "
+                             f"'{self.external.name}' (it holds the cut faces; a uniform field is no periodic image)")
+        if self.axisymmetric and (condition.symmetry.kind == 'rotation' or 'x_lo' in faces or 'x_hi' in faces):
+            raise ValueError(f'{self._label()}: an axisymmetric model takes a periodic condition only as a translation '
+                             f'along z (y_lo -> y_hi); {condition.name!r} is a {condition.symmetry.kind} on '
+                             f"{', '.join(faces)}")
+        mesh = self.domain.mesh
+        ring = [face for face in faces if (mesh.pml_faces & FACE_BITS[face]).any()]
+        if ring:
+            raise ValueError(f"{self._label()}: periodic condition {condition.name!r} sits on {', '.join(ring)}, which "
+                             'carries a PML layer: a periodic cut has no layer outside it')
+        self._register_periodic(condition)
+        x0, y0, x1, y1 = (float(value) for value in mesh.window[:4])
+        source = self.dofs.edge_dofs(self._face_edges[condition.source_face])
+        destination = np.unique(np.concatenate([self.dofs.edge_dofs(self._face_edges[face])
+                                                for face in condition.destination_faces]))
+        destination_ids, source_ids = lagrange_pairs(self.dofs.dof_points(), source, destination, condition.symmetry,
+                                                     MATCH_TOLERANCE * max(x1 - x0, y1 - y0),
+                                                     f'{self._label()} periodic condition {condition.name!r}')
+        self._periodic_pairs.append((destination_ids, source_ids,
+                                     np.full(destination_ids.size, float(condition.sign))))
+        self._periodic_ties = PeriodicConstraints(self.dofs.n_dofs,
+                                             *(np.concatenate(parts) for parts in zip(*self._periodic_pairs)),
+                                             label=self._label)
+        edges = np.unique(np.concatenate([self._face_edges[face] for face in faces]))
+        self._periodic_edges = np.union1d(self._periodic_edges, edges)
+        self._natural[edges] = True
+        self._linear_dirty = True
+
     def add_field_boundary(self, name, edges_by_side, H_x, H_y, waveform='sine', frequency=50.0, phase=0.0):
         """Applied tangential H (amplitudes H_x, H_y [A/m] x the waveform: a waveforms.Waveform, or 'sine' /
         'constant' with frequency [Hz] and phase [deg]) on outer edges {side: edges}: the natural load -int (n x H) .
@@ -997,7 +1053,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             if coil.drive != 'circuit':
                 continue
             factor = coil.mirror_factor
-            ports.append((coil, np.concatenate((coil.load[self._free], border)), factor * scale,
+            ports.append((coil, np.concatenate((self._restrict(coil.load[self._free]), border)), factor * scale,
                           factor * coil.resistance, factor * scale * float(coil.load @ (held - start))))
         return ports
 
@@ -1018,9 +1074,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         return edges
 
     def _touched_faces(self, elements) -> set:
-        """Model mirror faces with a window-edge mesh edge of one of the (host bool) elements."""
+        """Model mirror and periodic faces with a window-edge mesh edge of one of the (host bool) elements."""
         owners = self.domain.mesh.edge_elements
-        return element_touched_faces(elements, {face: owners[self._face_edges[face]] for face in self.mirror_faces})
+        return element_touched_faces(elements, {face: owners[self._face_edges[face]]
+                                                for face in (*self.mirror_faces, *self.periodic_faces)})
 
     def _locate(self, point) -> tuple:
         location = self.domain.located(np.asarray(point, dtype=np.float64).reshape(-1)[:2].reshape(1, 2)).location
@@ -1349,9 +1406,16 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 ids, profile = ids[keep], profile[keep]
             held[ids] = True
             external.dofs, external.profile = ids, profile
+        pin = not held[self._local_dofs].any() and not (self._sigma_eddy > 0.0).any() and self._sc is None
+        if self._periodic_ties is not None:
+            self._check_periodic_edges()
+            fixed = np.where(held, 0.0, np.nan)   # every held value is 0 here (no external field beside the ties)
+            if pin and not self._periodic_ties.antiperiodic:   # A + const solves a periodic model: pin a whole class
+                fixed[np.flatnonzero(~held)[:1]] = 0.0
+            pin = False   # antiperiodic ties fix the constant themselves
+            held = ~np.isnan(self._periodic_ties.propagate(fixed))
         free = np.flatnonzero(~held)
-        if (not held[self._local_dofs].any() and not (self._sigma_eddy > 0.0).any() and self._sc is None
-                and free.size):
+        if pin and free.size:
             free = free[1:]   # all-natural and no conductor: A is fixed up to a constant (B unaffected)
         if not free.size:
             raise ValueError(f'{self._label()}: every vector-potential dof is held, nothing is solved')
@@ -1361,9 +1425,36 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                              'host direct solver')
         self._free = free
         self._held = held
+        self._reduction = None if self._periodic_ties is None else self._periodic_ties.reduction(free)
         if self.band is not None and (held[self.band.inner_dofs].any() or held[self.band.outer_dofs].any()):
             raise ValueError(f"{self._label()}: moving band '{self.band.name}' has held dofs on its circles (an "
                              'insulation face or the external field reaches the band): keep the band inside the window')
+
+    def _check_periodic_edges(self) -> None:
+        """The periodic faces stay natural, carry no applied field and meet no external field (build raise)."""
+        edges = self._periodic_edges
+        if (~self._natural[edges]).any():
+            raise ValueError(f'{self._label()}: a magnetic_insulation feature sets edges of a periodic / sector face; '
+                             'a periodic face takes no other face condition')
+        for boundary in self.boundaries:
+            if np.isin(boundary.edges, edges).any():
+                raise ValueError(f"{self._label()}: magnetic_field '{boundary.name}' lies on a periodic / sector face")
+        if self.external is not None:
+            raise ValueError(f"{self._label()}: external_field '{self.external.name}' beside a periodic / sector "
+                             'condition (it holds the cut faces)')
+
+    def _restrict(self, vector) -> np.ndarray:
+        """A free-set vector in the solve's unknowns (P^T r with periodic ties)."""
+        return vector if self._reduction is None else self._reduction.restrict(vector)
+
+    def _prolong(self, reduced) -> np.ndarray:
+        """Free-set values of the solve's unknowns (P y with periodic ties)."""
+        return reduced if self._reduction is None else self._reduction.prolong(reduced)
+
+    @property
+    def _n_unknowns(self) -> int:
+        """Field unknowns of the solve (before the conductor border): the free dofs or their class roots."""
+        return self._free.size if self._reduction is None else self._reduction.n_reduced
 
     def _held_values(self, time) -> np.ndarray:
         """Full vector of the held values at `time` (the external field's profile x f(t), 0 elsewhere)."""
@@ -1652,6 +1743,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
     def _free_block(self, operator, scale):
         """CSR of the free dofs of a full-numbering operator, bordered by the current-driven conductors."""
         free_block = operator.tocsr()[self._free][:, self._free].tocsr()
+        if self._reduction is not None:   # periodic ties: P^T K P on the class roots (pattern kept)
+            free_block = self._reduction.reduce(free_block)
         return self._with_border(free_block, scale) if self._bordered else free_block
 
     def _turned_operator(self, operator, scale, theta):
@@ -1679,7 +1772,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         symmetric): column -scale coupling, diagonal scale G; the row reads -scale coupling . A + scale G w = I -
         coupling . history / dt."""
         import scipy.sparse   # lazy, as circuit.bordered_system
-        columns = scipy.sparse.csr_matrix(np.stack([-scale * conductor.coupling[self._free]
+        columns = scipy.sparse.csr_matrix(np.stack([-scale * self._restrict(conductor.coupling[self._free])
                                                     for conductor in self._bordered], axis=1))
         diagonal = scipy.sparse.diags([scale * conductor.conductance for conductor in self._bordered])
         return scipy.sparse.bmat([[matrix, columns], [columns.T, diagonal]], format='csr')
@@ -1794,7 +1887,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if band_matrix is not None:
             residual += band_matrix @ values
         free = self._free
-        rows = residual[free]
+        rows = self._restrict(residual[free])
         conductor_rows = np.array([scale * (conductor.conductance * border[k] - float(conductor.coupling @ values))
                                    - border_rhs[k] for k, conductor in enumerate(self._bordered)])
         norm = math.sqrt(float(rows @ rows) + float(conductor_rows @ conductor_rows))
@@ -1828,7 +1921,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         held_values[self._free] = 0.0
         if held_values.any():
             rows -= self._assembled_operator(None, scale) @ held_values
-        return np.concatenate((rows[self._free], self._border_load(time, dt, history)))
+        return np.concatenate((self._restrict(rows[self._free]), self._border_load(time, dt, history)))
 
     def _set_linear_operator(self, scale, theta) -> None:
         """A linear model's operator at c0 / dt = scale and rotor angle theta, rebuilt only when either changed."""
@@ -1840,13 +1933,13 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
     def _nodal_values(self, solution, guess) -> np.ndarray:
         """Nodal A of a solution vector, the held values from `guess`."""
         values = guess.copy()
-        values[self._free] = np.real(solution[:self._free.size])
+        values[self._free] = self._prolong(np.real(solution[:self._n_unknowns]))
         return values
 
     def _linear_state(self, solution, guess) -> tuple:
         """(nodal A, border w, _Evaluation at A) of a linear model's solution vector."""
         values = self._nodal_values(solution, guess)
-        return values, np.real(solution[self._free.size:]), self._constitutive(values)
+        return values, np.real(solution[self._n_unknowns:]), self._constitutive(values)
 
     def _solve_field(self, time, dt, scale, history, load, theta, guess) -> tuple:
         """(nodal A, border w of the current-driven conductors, _Evaluation at A) of the step to `time` with the band
@@ -1873,13 +1966,13 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             free_values[free] = values[free]
             # J A_free - R0 on the free rows: the held values' coupling moves to the right-hand side; the conductor,
             # circuit and band terms are affine and cancel (no band circle dof is held: _bind_held)
-            rhs = (self._fem_operator[1] @ free_values
-                   - self._base_residual(evaluation, values, scale, mass_history, load))[free]
+            rhs = self._restrict((self._fem_operator[1] @ free_values
+                                  - self._base_residual(evaluation, values, scale, mass_history, load))[free])
             if self._bordered:
                 rhs = np.concatenate((rhs, border_rhs))
             solution = self._operator_solution(rhs, time, dt)
             proposal = self._nodal_values(solution, values)
-            proposal_border = np.real(solution[free.size:])
+            proposal_border = np.real(solution[self._n_unknowns:])
             candidate = self._constitutive(proposal)
             change = float(np.linalg.norm(proposal - values)) / max(float(np.linalg.norm(proposal)),
                                                                     float(np.linalg.norm(values)), 1e-300)

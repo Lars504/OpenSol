@@ -51,6 +51,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         self.point_sources = []        # (element, reference (3,), power)
         self.stretch = None            # fem.infinite_elements.InfiniteElementMap of an infinite-element layer, or None
         self.extra_terms = {}          # name -> constant CSR (n_dofs, n_dofs) added to every assembled operator
+        self._periodic_pairs = []      # (destination, source, sign) of add_periodic_pairs
         self.active = None             # bool per element of the last assembly
         self._active_dofs = None       # bool per full dof of the last assembly
         self._window_faces = {}
@@ -115,6 +116,19 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         if int(element) < 0:
             raise ValueError(f'{self.label()}: the point source lies outside the mesh')
         self.point_sources.append((int(element), np.asarray(reference, dtype=np.float64).reshape(3), float(power)))
+
+    def add_periodic_pairs(self, destination, source, sign) -> None:
+        """Tie full-mesh dofs u_destination = sign u_source (+1 periodic, -1 antiperiodic; fem.periodic_constraints):
+        the free dofs solve on their class roots (P^T K P), fixed values propagate through the classes; every tied dof
+        must be active (an inactive member raises at assembly)."""
+        from .periodic_constraints import PeriodicConstraints
+        destination = np.asarray(destination, dtype=np.int64)
+        self._periodic_pairs.append((destination, np.asarray(source, dtype=np.int64),
+                                     np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
+        self.periodic = PeriodicConstraints(self.full.n_dofs,
+                                            *(np.concatenate(parts) for parts in zip(*self._periodic_pairs)),
+                                            label=self.label)
+        self.operator_dirty = True
 
     def face_faces(self, face) -> np.ndarray:
         """Int64 mesh faces of the window on an outer face (fem.mesh3d.window_faces, cached)."""
@@ -207,8 +221,13 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         free = np.flatnonzero(active_dofs & ~held)
         matrix = self._sum.sum(terms)   # pattern_sum: one pattern whatever the coefficients (cuDSS plan reuse)
         reduced, coupling = self._split.split(matrix, free, fixed)   # value gathers while pattern and dofs repeat
+        anchored_rows = anchored_dofs[free]
+        self.reduction = None if self.periodic is None else self.periodic.reduction(free)
+        if self.reduction is not None:   # periodic / sector ties: the class roots, P^T K P (kept slot map)
+            reduced = self.reduction.reduce(reduced)
+            anchored_rows = self.reduction.any_rows(anchored_rows)
         if self.require_anchors:
-            self._check_anchors(reduced, anchored_dofs[free])
+            self._check_anchors(reduced, anchored_rows)
         self._matrix, self._reduced = matrix, reduced
         self._free, self._fixed = free, fixed
         self._coupling = coupling
@@ -236,6 +255,10 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         for sequence, indices, value in sorted(constraints, key=lambda entry: entry[0]):
             fixed_value[indices] = value
             owner[indices] = sequence
+        if self.periodic is not None:   # a class with a fixed member is fixed as a whole (its images)
+            propagated = self.periodic.propagate(fixed_value)
+            owner[np.isnan(fixed_value) & ~np.isnan(propagated)] = self._sequence + 1
+            fixed_value = propagated
         return fixed_value, owner
 
     def _refresh_constant_terms(self) -> None:
