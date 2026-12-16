@@ -211,13 +211,16 @@ class MagnetLaw:
     # ---- vector law at rule points ----
     def evaluate(self, rows, flux, tangent=True, cap=None) -> tuple:
         """(H (m, q, c) [A/m], dH / dB (m, q, c, c) [m/H] or None, energy density w (m, q) [J/m^3], H_par (m, q)) at
-        rule-point flux densities (m, q, c) of the magnet elements `rows` (m,) for the caps (None: the state)."""
+        rule-point flux densities (m, q, c) for the caps (None: the state) of `rows`: (m,) one law row per element
+        (shared by its points), or (m, q) one row per point."""
         flux = np.asarray(flux, dtype=np.float64)
         rows = np.asarray(rows, dtype=np.int64)
-        axis = self.axis[rows][:, None, :]                                     # (m, 1, c)
+        if rows.ndim == 1:
+            rows = rows[:, None]                                               # (m, 1): the element's row
+        axis = self.axis[rows]                                                 # (m, 1 or q, c)
         along = np.einsum('mqc,mqc->mq', flux, np.broadcast_to(axis, flux.shape))
         across = flux - along[..., None] * axis
-        transverse = 1.0 / (MU0 * self.recoil[rows])[:, None]                  # (m, 1)
+        transverse = 1.0 / (MU0 * self.recoil[rows])                           # (m, 1 or q)
         field_along = self.field_along(along, rows, cap)
         field = field_along[..., None] * axis + transverse[..., None] * across
         energy = (field_along * along - self.coenergy(field_along, rows, cap)
@@ -232,13 +235,15 @@ class MagnetLaw:
         return field, stiffness, energy, field_along
 
     def caps_after(self, rows, field_along) -> np.ndarray:
-        """The caps (n,) after accepting H_par (m, q) at the rule points of `rows` (m,): the state's lowered to
-        tanh((H + H_k) / H_w) at each element's lowest H_par where that is below it."""
+        """The caps (n,) after accepting H_par (m, q) at rule points: the state's lowered to tanh((H + H_k) / H_w)
+        where that is below it, per row: rows (m,) take each element's lowest H_par over its points, rows (m, q) each
+        point's own (evaluate's row forms)."""
         rows = np.asarray(rows, dtype=np.int64)
-        lowest = np.asarray(field_along, dtype=np.float64).reshape(rows.size, -1).min(axis=1)
+        field_along = np.asarray(field_along, dtype=np.float64)
+        lowest = field_along.reshape(rows.size, -1).min(axis=1) if rows.ndim == 1 else field_along
         reached = np.tanh((lowest + self.knee[rows]) / self.width[rows])
         caps = self.cap.copy()
-        caps[rows] = np.minimum(caps[rows], reached)
+        np.minimum.at(caps, rows.reshape(-1), reached.reshape(-1))
         return caps
 
     def commit(self, caps) -> None:

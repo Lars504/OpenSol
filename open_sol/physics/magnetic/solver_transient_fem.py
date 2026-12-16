@@ -365,6 +365,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._ja_initial = None      # (h, 2) initial JA magnetisation M0 [A/m] of the hysteretic elements, else None
         self._magnet = None          # magnet_law.MagnetLaw of the nonlinear magnets (its caps persist), else None
         self._magnet_positions = np.zeros(0, dtype=np.int64)
+        self._magnet_rows = np.zeros((0, 1), dtype=np.int64)   # (m, q) law rows of the magnet points
         self._magnet_block = None
         self.superconductors = []    # superconductor.SuperconductorRegion per feature
         self._sc = None              # superconductor.SuperconductorTerms of the build, else None
@@ -1119,20 +1120,22 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                               for name in REMANENCE_ARRAYS], axis=1)
         optional = [self._host_material(name)[positions] if name in names else np.zeros(positions.size)
                     for name in (MAGNET_KNEE_WIDTH, MAGNET_SATURATION)]
-        self._magnet = magnet_law_from_arrays(remanence, mu[positions, 0], coercivity[positions], *optional,
-                                              previous=self._magnet, label=f'{self._label()} magnet')
+        points = self._weights.shape[1]   # one law row (cap) per rule point: the commit leaves H at the accepted B
+        self._magnet = magnet_law_from_arrays(*(np.repeat(value, points, axis=0) for value in (
+            remanence, mu[positions, 0], coercivity[positions], *optional)), previous=self._magnet,
+            label=f'{self._label()} magnet')
+        self._magnet_rows = np.arange(positions.size * points).reshape(positions.size, points)
         curve_index[positions] = MAGNET
         self._magnet_block = self._sub_block(positions)
 
     def _commit_magnets(self, evaluation) -> None:
         """Lower the magnet caps to the accepted step's lowest H along the easy axis; the stored energy w(B) of the
         accepted B changes with them (no work): magnetic_energy takes the jump, hysteresis_energy its negative (the
-        irreversible loss), so the balance stays exact. Planar P1 (one point per element) keeps H at the accepted B;
-        axisymmetric points above an element's lowest H move to the recoil line."""
+        irreversible loss), so the balance stays exact. One cap per rule point: H at the accepted B stays."""
         law = self._magnet
         if law is None:
             return
-        rows = np.arange(law.size)
+        rows = self._magnet_rows
         caps = law.caps_after(rows, evaluation.magnet_along)
         if not (caps < law.cap).any():
             return
@@ -1516,8 +1519,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         magnet_tangent = magnet_along = None
         positions = self._magnet_positions
         if positions.size:
-            H[positions], magnet_tangent, density, magnet_along = self._magnet.evaluate(
-                np.arange(positions.size), flux[positions])
+            H[positions], magnet_tangent, density, magnet_along = self._magnet.evaluate(self._magnet_rows,
+                                                                                         flux[positions])
             energy[positions] = np.einsum('wq,wq->w', self._weights[positions], density)
         hysteresis_tangent = trial = None
         if self._ja is not None:
