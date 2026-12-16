@@ -108,6 +108,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   node planes on them; validate refuses them elsewhere), so the tensor em_fdfd_3d / em_fdtd_3d never see them.
 - Self-tests `selftests_fdfd3d` / `selftests_fem3d`: model runs on the gpu with cudss_mixed; keep heavy cases and
   examples off the cpu (host SuperLU takes minutes there).
+- Optomechanics: em_fdfd_3d is the optical physics of an optomechanics study only when an optomechanical_coupling
+  names it (`_optomechanics_issues`; not quantum_noise: no cavity_drive / quantum features), eigen-solving
+  n_optical_resonances (`_arnoldi_sizes` reads it). mechanics/optomechanics_3d reads the solved resonance itself
+  (mechanics sub file "Optomechanical g0"): `FDFDPhysics3D.cell_permittivities()` is its staircase eps / PEC view.
 - Device memory of a solve is solve_resonances' (em sub file "FDFD", eigenfrequency): the estimators book it through
   `resonance_search_items` with the storage the solve picks (`definition_fdfd3d._polished_search`, the memory items
   and the time recipe alike: an LDL^T without Bloch phase that is mixed, or double with a cpml face, is polished:

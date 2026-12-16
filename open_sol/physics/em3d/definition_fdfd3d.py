@@ -19,8 +19,8 @@ from ...fem.curved3d import curved_estimates
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM, eigen_factorization,
                                          eigen_role, eigen_subspace_size, element_order, host_direct_back_end,
                                          linear_solver_cudss, parkable_material_arrays, resolved_back_end)
-from ...model.schema import (FREQUENCY_DOMAIN_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
-                             SolverRole, solver_backend)
+from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTOMECHANICS_STUDY, DomainRequirements, FeatureType, Issue,
+                             Param, PhysicsType, SolverRole, solver_backend)
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS, arnoldi_basis_size)
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, vector_3d_size_issue
@@ -34,7 +34,7 @@ from ...solvers.solve_steps import nedelec_krylov_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver, expected_back_end
 from ...solvers.nedelec_krylov import memory_items as krylov_memory_items
 from ..em.definition_common import (DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM_FAMILY, POINT_SOURCE_SIGN,
-                                    _refractive_index, all_solved_wavelengths, boundary_settings_params,
+                                    _refractive_index, all_solved_wavelengths, boundary_settings_params, eigen_solved,
                                     make_validate_physics, object_result, physics_counter, HOST_DIRECT_NAMES,
                                     resonance_eigenpairs, shortest_solved_wavelength, single_object,
                                     source_slot_docs, state_arrays_read)
@@ -585,9 +585,20 @@ def _driven_study_issues(vctx, physics_spec, path):
                                  "use em_fdtd_3d in a frequency_domain study")]
 
 
+def _optomechanics_issues(vctx, physics_spec, path):
+    """optomechanics: an error unless an enabled optomechanical_coupling names the physics (it then eigen-solves it
+    for the g0 table; there is no stationary background solve of em_fdfd_3d)."""
+    if vctx.spec.study.type != OPTOMECHANICS_STUDY or eigen_solved(vctx.spec, physics_spec.name):
+        return []
+    return [Issue('error', path, f"the {OPTOMECHANICS_STUDY} study solves em_fdfd_3d only as the optical physics an "
+                                 "optomechanical_coupling of a solid_mechanics_3d names (its optical_physics); "
+                                 f"'{physics_spec.name}' is named by none")]
+
+
 def _validate(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     return (_validate_z_faces(settings_values, path) + _driven_study_issues(vctx, physics_spec, path)
+            + _optomechanics_issues(vctx, physics_spec, path)
             + list(_VALIDATE_EM(vctx, physics_spec, settings_values)) + _ignored_bloch_issues(settings_values, path)
             + _size_issues(vctx, physics_spec, settings_values, path)
             + _tetrahedra_issues(vctx, physics_spec, settings_values, path)
@@ -732,8 +743,10 @@ def _box_fill(shape, unknowns_per_cell, yee_faces=False):
 
 
 def _arnoldi_sizes(context, unknowns):
-    """(n_resonances, wanted eigenpairs 2 n + 10, Arnoldi basis) of the study (fdfd3d ARNOLDI_BASIS_PER_WANTED)."""
-    n_resonances = int(_study_values(context).get('n_resonances') or 1)
+    """(n_resonances, wanted eigenpairs 2 n + 10, Arnoldi basis) of the study (fdfd3d ARNOLDI_BASIS_PER_WANTED;
+    the optomechanics study's n_optical_resonances)."""
+    values = _study_values(context)
+    n_resonances = int(values.get('n_resonances') or values.get('n_optical_resonances') or 1)
     n_wanted = max(min(2 * n_resonances + 10, unknowns - 2), 1)
     n_basis = arnoldi_basis_size(n_wanted, unknowns, eigen_subspace_size(context.solvers),
                                  ARNOLDI_BASIS_PER_WANTED * n_wanted)
@@ -1263,7 +1276,9 @@ EM_FDFD_3D = PhysicsType(
     state_fields=(FDFDRenderer3D.field_infos['eps_r'],),
     output_fields=tuple(FDFDRenderer3D.field_infos.values()),
     source_slots=source_slot_docs(_SLOT_ARRAYS),
-    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY),   # frequency_domain: tetrahedra only
+    # frequency_domain: tetrahedra only; optomechanics: the optical physics of an optomechanical_coupling (no
+    # quantum_noise: no cavity_drive / quantum features on 3D optics)
+    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, OPTOMECHANICS_STUDY),
     # sweep_method 'reduced': FEMResonancePhysics3D start_reduced_wavelengths (all columns of a wavelength at once)
     wavelength_sweep_methods=('direct', 'reduced'),
     wavelength_sweep_grids=(TETRAHEDRON_MESH,),
@@ -1281,7 +1296,7 @@ EM_FDFD_3D = PhysicsType(
     subpixel_smoothing=True,
     # Automatic on the gpu: cudss_mixed, the examples' and self-tests' node (host SuperLU took 35-48 s to factor the Mie
     # examples, against ~1 s); a cuDSS refusal falls back to SuperLU (B1b)
-    solver_roles={'eigen': eigen_role((EIGENFREQUENCY_STUDY,), mixed_factorization=True,
+    solver_roles={'eigen': eigen_role((EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY), mixed_factorization=True,
                                       auto_factorizations={TENSOR_MESH: 'cudss_mixed',
                                                            TETRAHEDRON_MESH: 'cudss_mixed'}),
                   'linear': DRIVEN_LINEAR_ROLE},

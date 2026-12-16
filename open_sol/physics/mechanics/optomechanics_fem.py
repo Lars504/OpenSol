@@ -22,8 +22,7 @@ resonance against axisymmetric triangle or tetrahedra solids (host numpy)."""
 # n_z e_z) is exact for the travelling resonance, so the crown (m != 0) parts drop out. The uniform phi grid averages a
 # displacement of azimuthal orders up to n_phi - 2 exactly (q . n carries orders m +- 1).
 # Model wiring (axisymmetric_coupling_table; OptomechanicalCoupling.evaluate dispatches here for em_fdfd_bor optics and
-# for solids whose modal_overlap_data kind is not 'tensor'; a 3D solid is wired but no model holds it with the 2D
-# em_fdfd_bor yet): the optical samples come from the solved FEMBORPhysics (its `assembly`, fem_bor.electric_field_at)
+# for other non-'tensor' solids; em_fdfd_3d optics go to optomechanics_3d, which shares SIDE_SHIFT and coupling_row): the optical samples come from the solved FEMBORPhysics (its `assembly`, fem_bor.electric_field_at)
 # on the window, non-PEC elements (interfaces touching PEC / the PML ring dropped); the solid is sampled by point
 # location in its own mesh, so it may sit on another mesh of the same drawing. An interface sample is located SIDE_SHIFT
 # x its edge length off the edge into each side: a side counts as solid when that point lies in a stiff element, q_n
@@ -539,7 +538,7 @@ def _real_mode(displacement, components) -> np.ndarray:
     return np.asarray(mode, dtype=np.float64)
 
 
-def _coupling_row(number, resonance, overlap, sampler, mass, components, reference, moving_boundary, photoelastic,
+def coupling_row(number, resonance, overlap, sampler, mass, components, reference, moving_boundary, photoelastic,
                   mirror_factor=1.0):
     """OPTOMECHANICS_TABLE_COLUMNS row of one mechanical mode (module header; dn_eff_dx and brillouin_gain NaN); m_eff
     x mirror_factor (the unfolded body; g_om is a ratio of the drawn-part integrals, unchanged)."""
@@ -577,7 +576,7 @@ def axisymmetric_coupling_table(coupling, optical, solid, data) -> dict:
                else _TetrahedronSolid(data, samples, coupling.axis_point))
     overlap = samples.overlap
     reference = None if coupling.reference_point is None else sampler.nearest_dof(coupling.reference_point)
-    rows = [_coupling_row(number, resonance, overlap, sampler, data['mass'], int(data['components']), reference,
+    rows = [coupling_row(number, resonance, overlap, sampler, data['mass'], int(data['components']), reference,
                           coupling.moving_boundary, coupling.photoelastic, coupling.mirror_factor)
             for number, resonance in enumerate(solid.eigen_solve.resonances, start=1)]
     prescribed = coupling.prescribed_normal_displacement

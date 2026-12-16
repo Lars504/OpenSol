@@ -991,6 +991,7 @@ class _Validator:
         if not isinstance(raw_values, dict):
             return
         own_mesh = self._physics_mesh(physics)
+        located = dict(feature_type.located_refs)
         for param in feature_type.params:
             if param.ref_kind != 'physics' or param.name not in raw_values:
                 continue
@@ -999,6 +1000,8 @@ class _Validator:
                 if not isinstance(other_name, str):   # a malformed value: reported by _check_values
                     continue
                 other = self.physics_by_name.get(other_name)
+                if other is not None and other.type in located.get(param.name, ()):
+                    continue   # read by point location (FeatureType.located_refs): any mesh
                 other_mesh = self._physics_mesh(other) if other is not None else None
                 if own_mesh is not None and other_mesh is not None and other_mesh != own_mesh:
                     self.error(path, f"{param.name} '{other_name}' runs on mesh '{other_mesh}', '{physics.name}' on "
@@ -1414,9 +1417,37 @@ class _Validator:
                 self.error(('physics', name), f"EM physics share one mesh (common boundaries, PML and absorbed-power "
                                               f"windows): '{name}' runs on mesh '{meshes[name]}', '{first}' on "
                                               f"'{meshes[first]}'; set the mesh of '{name}' to '{meshes[first]}'")
-        if self.spec.study.type in _ONE_MESH_STUDIES and len(set(meshes.values())) > 1:
-            self.error(('study',), f"the {self.spec.study.type} study combines its physics on one grid: put every "
-                                   f"physics on one mesh (now: {', '.join(sorted(set(meshes.values())))})")
+        if self.spec.study.type in _ONE_MESH_STUDIES:
+            located = self._located_physics()
+            combined = {mesh for name, mesh in meshes.items() if name not in located}
+            if len(combined) > 1:
+                self.error(('study',), f"the {self.spec.study.type} study combines its physics on one grid: put every "
+                                       f"physics on one mesh (now: {', '.join(sorted(combined))})")
+
+    def _located_physics(self) -> set:
+        """Names of the physics that an enabled feature reads only through a FeatureType.located_refs param (point
+        location: its mesh is free in the one-mesh studies); a physics also named by any other feature ref is left
+        out."""
+        located, other = set(), set()
+        for physics, physics_type, _ in self.physics_entries:
+            for feature in physics.features:
+                if not feature.enabled or not isinstance(feature.params, dict):
+                    continue
+                try:
+                    feature_type = physics_type.feature_type(feature.type)
+                except KeyError:   # reported by the feature checks
+                    continue
+                types = dict(feature_type.located_refs)
+                for param in feature_type.params:
+                    value = feature.params.get(param.name)
+                    if param.ref_kind != 'physics' or value is None:
+                        continue
+                    for name in value if isinstance(value, (list, tuple)) else (value,):
+                        target = self.physics_by_name.get(name) if isinstance(name, str) else None
+                        if target is None:
+                            continue
+                        (located if target.type in types.get(param.name, ()) else other).add(name)
+        return located - other
 
     def check_memory(self):
         """The memory estimate of every used mesh (estimates.memory, fitted) against memory_budget and host_budget

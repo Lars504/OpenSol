@@ -234,6 +234,10 @@ class FeatureType:
     # study types in which a GUI Compute adds the feature (default params) to a solved physics without one of its
     # type (with_gui_run_features); headless runs never add it. Must mirror the feature's own validate rule.
     gui_run_studies: tuple = ()
+    # ((param name, physics types), ...): a ref_kind 'physics' param whose physics of those types the feature reads by
+    # point location in its own mesh, so that physics may run on another mesh (validate: the feature-ref and one-mesh
+    # study rules let it)
+    located_refs: tuple = ()
 
     def __post_init__(self):
         if not (isinstance(self.grids, tuple) and self.grids and set(self.grids) <= set(MESH_KINDS)):

@@ -649,8 +649,8 @@ def _tensor_issues(vctx, physics_spec, settings_values, path):
                                            'cannot factor the complex K (1 + j eta) - omega^2 M'))
     if vctx.study_type in OPTOMECHANICAL_STUDIES:
         issues.append(Issue('error', path, f"the {vctx.study_type} study needs a tetrahedron mesh (MeshSpec kind "
-                                           "'tetrahedra'): the overlap with em_fdfd_bor optics samples the "
-                                           'finite-element modes; this rectangular-cell mesh has none'))
+                                           "'tetrahedra'): the overlap with em_fdfd_bor / em_fdfd_3d optics samples "
+                                           'the finite-element modes; this rectangular-cell mesh has none'))
     if vctx.study_type != EIGENFREQUENCY_STUDY:
         return issues
     if validated_linear_precision(vctx, physics_spec) != 'float64':
@@ -838,12 +838,21 @@ def _pml_issues(vctx, physics_spec, settings_values, path, tetrahedra):
 
 _FACE_FEATURES = ('fixed', 'roller', 'displacement', 'boundary_load', 'electrode', _SQUEEZE_FILM)   # on outer faces
 _OPTOMECHANICAL_FEATURE = 'optomechanical_coupling'   # = definition_optomechanics._FEATURE
+_RING_OPTICS_TYPE = 'em_fdfd_bor'   # optics whose overlap samples whole rings of the 3D solid (optomechanics_fem)
+
+
+def _ring_optics(vctx, feature) -> bool:
+    """True when an optomechanical_coupling feature names an em_fdfd_bor physics (raw params; an unknown name: False,
+    reported by the ref check)."""
+    name = feature.params.get('optical_physics') if isinstance(feature.params, dict) else None
+    optical = next((physics for physics in vctx.spec.physics if physics.name == name), None)
+    return optical is not None and optical.type == _RING_OPTICS_TYPE
 
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
     """symmetry: the shared solid rules (definition_common.symmetry_issues), then errors for an elastic PML (tetrahedra)
-    on a face meeting the plane, an optomechanical_coupling (its ring sampling about the em_fdfd_bor axis needs the
-    whole body) and a squeeze film whose gap side is the plane (the gap would lie beyond the mirror)."""
+    on a face meeting the plane, an optomechanical_coupling with em_fdfd_bor optics (its ring sampling about the axis
+    needs the whole body; em_fdfd_3d optics take half / quarter models) and a squeeze film whose gap side is the plane (the gap would lie beyond the mirror)."""
     issues = symmetry_issues(vctx, physics_spec, feature_spec, SOLID_MECHANICS_3D.settings, FACES_3D,
                              STIFFNESS_TENSOR_ARRAYS_3D)
     settings = vctx.values(SOLID_MECHANICS_3D.settings, physics_spec.settings)
@@ -856,11 +865,11 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
     for feature in physics_spec.features:
         if not feature.enabled:
             continue
-        if feature.type == _OPTOMECHANICAL_FEATURE:
+        if feature.type == _OPTOMECHANICAL_FEATURE and _ring_optics(vctx, feature):
             issues.append(Issue('error', path, f"optomechanical_coupling '{feature.name}' samples the 3D modes on "
                                                'whole rings about the em_fdfd_bor axis, which a mirrored 3D solid does '
                                                'not hold: model the full body (the optics may keep their pec / pmc '
-                                               'mirror wall)'))
+                                               'mirror wall), or use em_fdfd_3d optics'))
         elif feature.type == _SQUEEZE_FILM and isinstance(feature.params, dict):
             side = feature.params.get('gap_side')
             if side in faces:
@@ -2356,8 +2365,9 @@ _FEATURES = (
                                             'modal_stiffness, the quadratic / cubic coefficients and samples; x 2 per '
                                             'plane unfolded, kappa and critical_amplitude are unfolded) and the '
                                             'duffing_response drive_force',
-                                own_errors=', an optomechanical_coupling (its rings about the optical axis need the '
-                                           'whole body), a squeeze film whose gap side is the plane; at run time a '
+                                own_errors=', an optomechanical_coupling with em_fdfd_bor optics (its rings about '
+                                           'the optical axis need the whole body; em_fdfd_3d optics take the '
+                                           'mirrored model, the optics mirroring the same plane), a squeeze film whose gap side is the plane; at run time a '
                                            'squeeze film whose rim on the plane is vented (vents must seal that '
                                            "axis: 'window_sealed', '<axis>_sealed' or 'none')")
                             + f' {_OUTER_FACES_TEXT} {_SUPPORT_RESULT_TEXT}',
@@ -2480,7 +2490,7 @@ _FEATURES = (
                 apply=_apply_electrode_domain, result=partial(electrode_result, charge_unit='C'),
                 grids=(TETRAHEDRON_MESH,)),
     replace(ADMITTANCE_FEATURE, grids=(TETRAHEDRON_MESH,)),
-    replace(OPTOMECHANICAL_COUPLING_FEATURE, grids=(TETRAHEDRON_MESH,)),   # em_fdfd_bor optics (optomechanics_fem)
+    replace(OPTOMECHANICAL_COUPLING_FEATURE, grids=(TETRAHEDRON_MESH,)),   # em_fdfd_bor / em_fdfd_3d optics
     initial_values_feature((TETRAHEDRON_MESH,), 'xyz'),
     *WAVEGUIDE_PORT_FEATURES,   # elastic waveguide ports of the frequency response (definition_ports3d)
 )
@@ -2550,8 +2560,9 @@ SOLID_MECHANICS_3D = PhysicsType(
                 '/ 3 in Pa; tetrahedra also take the shear_modulus / bulk_modulus route, viscoelastic moduli '
                 '(viscosity, relaxation branches: see shear_relaxation_modulus_1; sweep_method direct only) and the '
                 'setting formulation); optomechanics: '
-                'em_fdfd_bor optics, optomechanical_coupling samples the modes on rings about the BOR axis '
-                '(piezoelectric and periodic axes off). The strain-optic and optical-force couplings are 2D only.',
+                'em_fdfd_bor optics, optomechanical_coupling samples the modes on rings about the BOR axis (whole '
+                'body), or em_fdfd_3d optics on any mesh, sampled at its 3D interfaces and volume points (symmetry '
+                'faces allowed where the optics mirror them; piezoelectric and periodic axes off). The strain-optic and optical-force couplings are 2D only.',
     settings=(DISCRETIZATION_PARAM, FORMULATION_PARAM, _TARGET_FREQUENCY_PARAM, STRESS_STIFFENING_PARAM,
               *GEOMETRIC_NONLINEARITY_PARAMS, _PIEZOELECTRIC_PARAM, _ELECTRODE_EDGE_SIZE_PARAM, *_periodic_params(),
               *_pml_params(), *DYNAMICS_PARAMS),
