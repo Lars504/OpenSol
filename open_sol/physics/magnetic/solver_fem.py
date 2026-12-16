@@ -14,6 +14,7 @@ from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_at
+from ...fem.mesher import window_inset
 from ...fem.renderer import FEMFieldRenderer
 from .materials import MAGNETIC_SCHEMA, PERMEABILITY_ARRAYS, REMANENCE_ARRAYS, SATURATION_ARRAY
 from .mirror_totals import MirrorTotals, element_touched_faces
@@ -22,6 +23,7 @@ from .saturation import (TRIANGLE_NONLINEAR_METHODS, bh_curve, refuse_curve_conf
                          tabulated_curve_terms)
 from .solver import REMEDY_TEXT
 from .system_fem import MagneticFEMSystem
+from .thin_layers import ThinGap, gap_matrix, window_edge_sides
 
 DISCRETIZATIONS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Lagrange order
 ELEMENT_FIELDS = ('A', 'B_x', 'B_y', 'B_abs', 'H_x', 'H_y', 'w_mag', 'J_coupled', 'J_applied')
@@ -222,6 +224,7 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         self.coils = []
         self.probes = []             # (FieldProbe, node)
         self._bh_curves = []         # (host bool element mask, saturation.BHCurve), later wins
+        self._gaps = []              # thin_layers.ThinGap (their summed matrix is the system's surface matrix)
         self._nodal = {}             # nodal display values of the last solve
         self._materials_dirty = True
         self._source_dirty = True
@@ -343,6 +346,25 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         self._bh_curves.append((elements, curve))
         self._materials_dirty = True
         return True
+
+    def add_thin_gap(self, name: str, edges, thickness: float, mu_r: float = 1.0) -> ThinGap:
+        """Thin low-permeability gap (thickness [m], mu_r) on interior mesh edges (line objects): B_n continuous, the
+        reluctance d / (mu0 mu_r) per area crossed (thin_layers header); its energy joins the energy scalar."""
+        from ...fem.assembly import pattern_sum
+        system = self.system
+        interior, _ = window_edge_sides(self.domain.mesh, edges, system.window_elements)
+        if not interior.size:
+            raise ValueError(f"thin gap '{name}' selects no interior edge of the window")
+        if not (float(thickness) > 0.0 and float(mu_r) > 0.0):
+            raise ValueError(f"thin gap '{name}': thickness > 0 and mu_r > 0 needed")
+        gap = ThinGap(name, interior, float(thickness), float(mu_r))
+        self._gaps.append(gap)
+        dofs = system.dofs
+        matrices = [gap_matrix(dofs, dofs.element_dofs, dofs.n_dofs, item, self._axisymmetric,
+                               window_inset(self.domain.mesh.window)) for item in self._gaps]
+        system.set_surface_matrix(pattern_sum(matrices))
+        self._materials_dirty = True
+        return gap
 
     def coil_results(self, coil: FEMCoilRegion) -> dict:
         """current, turns (the drawn cross-section's), flux_linkage [Wb/m planar, Wb axisymmetric] = mirror_factor x

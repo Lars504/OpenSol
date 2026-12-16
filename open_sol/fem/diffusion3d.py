@@ -47,6 +47,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         self.surface_conditions = []   # [faces, FaceCondition, sequence] of object interfaces
         self.fixed_dofs = []           # [dof ids, values (per dof), sequence] of add_fixed_dofs (anchors, potentials)
         self.point_sources = []        # (element, reference (3,), power)
+        self.extra_terms = {}          # name -> constant CSR (n_dofs, n_dofs) added to every assembled operator
         self.active = None             # bool per element of the last assembly
         self._active_dofs = None       # bool per full dof of the last assembly
         self._window_faces = {}
@@ -163,6 +164,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
                                        lambda: assemble_face_mass_3d(full, faces, condition.h)))
                 anchored_dofs[full.face_dofs(robin_anchoring(faces, condition))] = True
         kept.drop_unused()
+        terms.extend(self.extra_terms.values())   # owner terms (magnetic thin sheets): no anchors
         fixed_value, _ = self._fixed_values()
         held = ~np.isnan(fixed_value)
         fixed = np.flatnonzero(active_dofs & held)

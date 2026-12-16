@@ -139,6 +139,15 @@ _COIL_DESCRIPTION = (
     "needs pcg precision 'double' or 'mixed' (T - grad phi_m cancels; validation warns for 'single'). Tetrahedra: T as "
     'lowest-order edge integrals, so the coil current is exactly turns current and J is constant per element; the '
     'winding must be one piece along the axis, h its element extent.')
+_THIN_LAYER_DESCRIPTION = (
+    'Tetrahedron mesh only. A thin magnetic sheet (thickness d, relative_permeability mu_r) on the interface faces of '
+    'the selected domain objects inside the window (outer faces carry none), not meshed: it carries the tangential '
+    'flux mu0 mu_r d H_t, adding the surface term integral of mu_r d grad_s u . grad_s v dA to the operator (the '
+    'potential is continuous through the sheet; B_n jumps by the divergence of the sheet flux). Valid while the sheet '
+    'is thin against its radius of curvature (a spherical shell: centre field 1 / (1 + 2 mu_r d / (3 R)) of the '
+    'applied one) and mu_r d is large against the drawn material times d; the material drawn on either side is not '
+    'reduced. Its energy joins the energy scalar. A coil winding may not touch it. No thin air gap in 3D (it needs a '
+    'potential jump): mesh it.')
 _PROBE_DESCRIPTION = ('Value in the cell containing the point (z unset: mid-height; tetrahedra: at the point), one '
                       'sample per re-solve plus one at the end of the run (stationary: all at t = 0).')
 _SCALARS_HELP = (
@@ -210,6 +219,13 @@ def _coil_memory(values, n_selected_cells, mesh):
         build_extra=BOOL_BYTES * window_cells,
         host_items=(('coil T per ampere (float64 window, host)', FLOAT64_BYTES * window_cells),
                     ('coil winding mask and ramp (host, add_coil)', (BOOL_BYTES + FLOAT64_BYTES) * window_cells)))
+
+
+def _apply_thin_layer(ctx, solver, feature_spec, values, selection):
+    """Tetrahedra: the sheet term on the selected objects' interface faces (MagneticFEMPhysics3D)."""
+    solver.add_thin_layer(feature_spec.name, ctx.boundary_faces(selection.entities), values['thickness'],
+                          values['relative_permeability'])
+    return None
 
 
 def _apply_probe(ctx, solver, feature_spec, values, selection):
@@ -561,6 +577,18 @@ _FEATURES = (
                         'and reports its flux linkage and inductance.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=_coil_memory,
                 grids=_GRIDS),
+    FeatureType('thin_layer', 'Thin magnetic layer', 'boundary_condition', 'boundary', allow_outer_faces=False,
+                params=(Param('thickness', 'float', 1e-4, label='Layer thickness', unit='m', min=0.0,
+                              min_exclusive=True,
+                              help='Sheet thickness d, small against its radius of curvature.',
+                              tip='Thickness of the sheet; it is not meshed.'),
+                        Param('relative_permeability', 'float', 1000.0, label='Relative permeability', unit='1',
+                              min=0.0, min_exclusive=True,
+                              help='mu_r of the sheet; the sheet matters where mu_r d is large against the size.',
+                              tip='Relative permeability of the sheet material, e.g. mu-metal about 20000.')),
+                summary='A magnetic foil or shield too thin to mesh on the surfaces of the selected objects: guides '
+                        'the flux along it.',
+                description=_THIN_LAYER_DESCRIPTION, apply=_apply_thin_layer, grids=(TETRAHEDRON_MESH,)),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=MAGNETIC_3D_PROBE_COMPONENTS,
                               choice_labels=tuple((name, MAGNETIC_3D_FIELD_INFOS[name].label)
