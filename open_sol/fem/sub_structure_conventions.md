@@ -359,7 +359,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   / `FEMDiffusionPhysicsCommon`: a change to conditions, sequences, anchors, factor reuse or held / loss terms goes
   there, for both. 3D-only: full-mesh numbering throughout, outer faces on `window_faces`, a Neumann value on a
   two-sided interface face is a sheet source feeding both sides, `add_fixed_dofs` / `set_fixed_dofs` (a set takes a
-  new sequence and wins shared dofs), exact point deltas (dropped in inactive elements).
+  new sequence and wins shared dofs), exact point deltas (dropped in inactive elements). `extra_terms` (name ->
+  constant full-numbering CSR) are added to every assembled operator after the kept terms (owner surface terms such
+  as magnetic thin sheets: no anchor checks, no slot map; changing one needs `operator_dirty`).
 
 ## Vector elasticity on tetrahedra (`elasticity3d.py`)
 - Numbering, Voigt rows, patterns, PML stretch: module header. Point evaluations (`element_strains_3d`,

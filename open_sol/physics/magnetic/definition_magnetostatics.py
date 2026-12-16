@@ -225,6 +225,14 @@ _COIL_DESCRIPTION = (
     'includes the mutual flux. A coil whose cells reach a mirror plane of the model joins its image in series '
     "(mirror_factor 2 per plane reached; turns and current stay the drawn cross-section's); a coil off the planes has "
     'image coils of its own, not included.')
+_THIN_GAP_DESCRIPTION = (
+    'Triangle mesh only. A thin air gap or low-permeability layer of the given thickness d and relative_permeability '
+    'mu_r on the selected line objects (they must lie inside the window, across the flux path), without meshing it: '
+    'the normal flux density B_n crosses it unchanged while the tangential H jumps by B_n d / (mu0 mu_r), adding the '
+    'reluctance d / (mu0 mu_r) per area crossed and its energy B_n^2 d / (2 mu0 mu_r) (joins the energy scalar). The '
+    "material drawn around the line is not reduced by d (keep d small against the core). Mesh the line's edges like "
+    'the rest of the flux path; a gap end inside iron leaves the fringing of the real gap ends out. '
+    'magnetic_fields_ac: the same term with the complex nu; not on a thin_layer edge.')
 _PROBE_DESCRIPTION = ('A (planar A_z, axisymmetric A_phi) [T m] of the cell containing the point, one sample per '
                       're-solve plus one at the end (stationary: per fixed-point iteration, all at t = 0); triangle '
                       'mesh: at the mesh node of the point, once per solve.')
@@ -302,6 +310,12 @@ def _apply_coil(ctx, solver, feature_spec, values, selection):
                           lambda current: solver.set_coil_current(coil, current), solver,
                           f"feature '{feature_spec.name}'")
     return coil
+
+
+def _apply_thin_gap(ctx, solver, feature_spec, values, selection):
+    """Triangle mesh: the gap term on the selected lines' mesh edges (MagneticFEMPhysics / MagneticACFEMPhysics)."""
+    return solver.add_thin_gap(feature_spec.name, ctx.boundary_edges(selection.entities), values['thickness'],
+                               values['relative_permeability'])
 
 
 def _coil_result(session, solver, coil, feature_spec, options):
@@ -1065,6 +1079,18 @@ _FEATURES = (
                         'its flux linkage and inductance.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=_coil_memory,
                 grids=_BOTH_GRIDS),
+    FeatureType('thin_gap', 'Thin air gap', 'boundary_condition', 'line', object_kinds=('line',),
+                params=(Param('thickness', 'float', 1e-4, label='Gap thickness', unit='m', min=0.0,
+                              min_exclusive=True,
+                              help='Width d of the gap across the line; small against the core around it.',
+                              tip='Width of the air gap or spacer layer drawn as the line.'),
+                        Param('relative_permeability', 'float', 1.0, label='Relative permeability', unit='1',
+                              min=0.0, min_exclusive=True,
+                              help='mu_r of the gap material (1: air).',
+                              tip='Relative permeability of the gap material; 1 for air.')),
+                summary='An air gap or spacer too thin to mesh, drawn as a line across the flux path: adds its '
+                        'magnetic resistance without meshing it.',
+                description=_THIN_GAP_DESCRIPTION, apply=_apply_thin_gap, grids=(TRIANGLE_MESH,)),
     FeatureType('probe', 'Vector potential probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 result_kind='timeseries',
                 summary='Records the magnetic vector potential at a point after every solve.',
@@ -1117,7 +1143,9 @@ def _selftest_cases():
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_infinite import INFINITE_2D_CASES
     from .selftests_mirror_fields import MIRROR_FIELD_CASES
-    return SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES + INFINITE_2D_CASES
+    from .selftests_thin_layers import THIN_GAP_CASES
+    return (SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES + INFINITE_2D_CASES
+            + THIN_GAP_CASES)
 
 
 def register(registry):

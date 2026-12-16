@@ -277,6 +277,32 @@ def validate_external_field_3d(vctx, physics_spec, feature_spec, values):
             + external_field_mirror_issues(vctx, physics_spec, feature_spec, values, 'vector_3d', 'xyz'))
 
 
+def _outer_faces(ctx, selection):
+    """Mesh faces of the selected outer window faces (empty without any)."""
+    if not selection.outer_faces:
+        return np.zeros(0, dtype=np.int64)
+    return ctx.boundary_faces(list(selection.outer_faces))
+
+
+def _apply_impedance_boundary(ctx, solver, feature_spec, values, selection):
+    """Selected objects: conductors left out of the solve (impedance on their surface); outer faces: one-sided."""
+    mask = ctx.domain_mask(list(selection.objects)) if selection.objects else None
+    return solver.add_impedance_boundary(feature_spec.name, conductor_mask=mask, faces=_outer_faces(ctx, selection),
+                                         sigma=values['conductivity'], mu_r=values['relative_permeability'])
+
+
+def _apply_thin_layer(ctx, solver, feature_spec, values, selection):
+    return solver.add_thin_layer(feature_spec.name, _outer_faces(ctx, selection), values['thickness'],
+                                 values['conductivity'], values['relative_permeability'], values['backing'])
+
+
+def _surface_result(session, solver, term, feature_spec, options):
+    """One table row [feature, loss, energy] (W, J; unfolded) of the latest solve."""
+    result = solver.layer_results(term)
+    return {'kind': 'table', 'columns': ['feature', 'loss', 'energy'], 'units': ['', 'W', 'J'],
+            'rows': [[term.name, result['loss'], result['energy']]], **result}
+
+
 def _apply_probe(ctx, solver, feature_spec, values, selection):
     if len(selection.objects) != 1:
         raise ValueError(f"magnetic probe '{feature_spec.name}' needs exactly one point object, got "
@@ -577,13 +603,15 @@ def _time_estimate(settings_values, mesh, context):
 
 def _scalar_outputs(settings_values, physics_spec):
     """energy, eddy_loss, magnetic_loss, then <coil>_<key> per enabled coil feature, <conductor>_<key> and
-    <conductor>_loss per enabled solid_conductor, <feature>_loss per core_loss."""
+    <conductor>_loss per enabled solid_conductor, <feature>_loss per impedance_boundary / thin_layer and core_loss."""
     names = ['energy', 'eddy_loss', 'magnetic_loss']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in COIL_RESULT_KEYS)
         elif feature.enabled and feature.type == 'solid_conductor':
             names.extend(f'{feature.name}_{key}' for key in _CONDUCTOR_COLUMNS)
+        elif feature.enabled and feature.type in ('impedance_boundary', 'thin_layer'):
+            names.append(f'{feature.name}_loss')
     return tuple(names + core_loss_scalar_names(physics_spec))
 
 
@@ -639,6 +667,24 @@ _CONDUCTOR_DESCRIPTION = (
     'belong to the unfolded conductor; reaching a symmetry plane joins its image in parallel (current_factor 2), a '
     'terminal on an antisymmetry plane joins its image in series (voltage_factor 2); reaching an antisymmetry plane '
     'elsewhere, a terminal on a symmetry plane or both terminals on mirror planes are errors.')
+_IMPEDANCE_DESCRIPTION = (
+    'Leontovich surface impedance of a good conductor (conductivity sigma, relative_permeability mu_r) whose skin '
+    'depth delta is small against its size and radius of curvature: E_t = Z_s n x H, Z_s = (1 + j) / (sigma delta), '
+    'as the Robin term nu_c gamma int (n x A) . (n x W) dS (gamma = (1 + j) / delta). Selected domain objects: their '
+    'cells leave the solve (no field inside; edges only they touch held at 0) and their surface against the solved '
+    'region carries the impedance; selected outer faces: the conductor lies beyond the window (the face becomes '
+    'natural: no other face condition and no mirror plane there). Loss per area |H_t|^2 / (2 sigma delta), energy '
+    'delta mu0 mu_r |H_t|^2 / 8; result table [feature, loss, energy] (W, J, unfolded) and scalar <feature>_loss (not '
+    'in eddy_loss, not passed to a heat coupling). The conductor may not overlap coils, solid conductors or the '
+    'opening of a coil (its drive field T).')
+_THIN_LAYER_DESCRIPTION = (
+    'A conducting / magnetic sheet (thickness d, conductivity sigma, relative_permeability mu_r) on selected OUTER '
+    'faces, with backing behind it: insulation (n x A = 0 behind, e.g. a metal wall on a conducting case) or symmetry '
+    '(n x H = 0 behind: the half of a sheet of thickness 2 d on a mirror plane). Exact for any d / delta through the '
+    'thickness: the Robin term nu gamma coth(gamma d) (insulation) or nu gamma tanh(gamma d) (symmetry) on the '
+    'tangential A (the face becomes natural: no other face condition and no mirror plane there). Result table '
+    '[feature, loss, energy] (W, J, unfolded) and scalar <feature>_loss. Interior sheets (doubled edge dofs) are not '
+    'implemented in 3D: mesh the sheet, or use magnetic_fields_ac on triangles.')
 _PROBE_DESCRIPTION = ('|B| or |J| (amplitudes of the complex vectors) evaluated at the point, one sample per solve '
                       'plus one at the end of the run.')
 _SCALARS_HELP = (
@@ -646,7 +692,8 @@ _SCALARS_HELP = (
     'sigma_dc |E|^2 / 2 dV of the eddy currents and solid conductors (windings excluded); magnetic_loss [W]: (omega / '
     '2) Im int B* . nu B dV (mu_dc_loss); each over the unfolded model (x 2 per mirror plane); per enabled coil <coil>_'
     + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; per enabled solid_conductor <conductor>_'
-    + ', <conductor>_'.join(_CONDUCTOR_COLUMNS) + ' as its table result; ' + CORE_LOSS_SCALARS_HELP + ' [W].')
+    + ', <conductor>_'.join(_CONDUCTOR_COLUMNS) + ' as its table result; per enabled impedance_boundary / thin_layer '
+    '<feature>_loss [W] (not in eddy_loss; its energy is in energy); ' + CORE_LOSS_SCALARS_HELP + ' [W].')
 _PHYSICS_DESCRIPTION = (
     '3D quasi-static time-harmonic magnetic fields (eddy currents) by the vector potential: curl(nu curl A) + j omega '
     'sigma_dc A = J_coil, nu = 1 / (mu0 (mu_dc - j mu_dc_loss)) per axis, phasors exp(+j omega t) of peak amplitude, '
@@ -748,6 +795,36 @@ _FEATURES = (
                 description=_CONDUCTOR_DESCRIPTION, apply=_apply_solid_conductor, result=_conductor_result,
                 validate=validate_solid_conductor, memory_estimate=conductor_memory_3d, memory_estimate_context=True,
                 grids=_GRIDS),
+    FeatureType('impedance_boundary', 'Impedance boundary', 'boundary_condition', 'boundary', result_kind='table',
+                params=(Param('conductivity', 'float', 5.8e7, label='Conductivity', unit='S/m', min=0.0,
+                              min_exclusive=True, help='sigma of the conductor.',
+                              tip='Electrical conductivity of the conductor.\n\nCopper 5.8e7, aluminium 3.8e7.'),
+                        Param('relative_permeability', 'float', 1.0, label='Relative permeability', unit='1',
+                              min=0.0, min_exclusive=True, help='mu_r of the conductor (real).',
+                              tip='Relative permeability of the conductor; 1 for copper or aluminium.')),
+                summary='Replaces a good conductor by its surface: the field stays out of it apart from a thin skin '
+                        'layer, whose loss is reported. Saves meshing the skin depth.',
+                description=_IMPEDANCE_DESCRIPTION, apply=_apply_impedance_boundary, result=_surface_result,
+                grids=_GRIDS),
+    FeatureType('thin_layer', 'Thin conducting layer', 'boundary_condition', 'boundary', allow_interior=False,
+                result_kind='table',
+                params=(Param('thickness', 'float', 1e-4, label='Layer thickness', unit='m', min=0.0,
+                              min_exclusive=True, help='Sheet thickness d; any d / delta.',
+                              tip='Thickness of the sheet; it is not meshed.'),
+                        Param('conductivity', 'float', 5.8e7, label='Conductivity', unit='S/m', min=0.0,
+                              help='sigma of the sheet; 0: a purely magnetic sheet.',
+                              tip='Electrical conductivity of the sheet.\n\nCopper 5.8e7, aluminium 3.8e7.'),
+                        Param('relative_permeability', 'float', 1.0, label='Relative permeability', unit='1',
+                              min=0.0, min_exclusive=True, help='mu_r of the sheet (real).',
+                              tip='Relative permeability of the sheet; 1 for copper or aluminium.'),
+                        Param('backing', 'choice', 'insulation', label='Behind the sheet',
+                              choices=('insulation', 'symmetry'),
+                              choice_labels=(('insulation', 'Magnetic insulation'), ('symmetry', 'Symmetry plane')),
+                              help="'insulation' n x A = 0 behind the sheet, 'symmetry' n x H = 0 behind it.",
+                              tip='What lies behind the sheet on the outer face.')),
+                summary='A metal sheet too thin to mesh on outer faces of the domain: shields alternating fields with '
+                        'its eddy currents and reports its loss.',
+                description=_THIN_LAYER_DESCRIPTION, apply=_apply_thin_layer, result=_surface_result, grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=AC_3D_PROBE_COMPONENTS,
                               choice_labels=tuple((name, MAGNETIC_AC_3D_FIELD_INFOS[name].label)
@@ -802,7 +879,9 @@ def _selftest_cases():
     from .selftests_ac_nonlinear import AC_NONLINEAR_3D_CASES
     from .selftests_core_loss import CORE_LOSS_AC_3D_CASES
     from .selftests_mirror3d import MIRROR_AC_3D_CASES
-    return AC_FEM_3D_SELFTEST_CASES + CORE_LOSS_AC_3D_CASES + MIRROR_AC_3D_CASES + AC_NONLINEAR_3D_CASES
+    from .selftests_thin_layers import THIN_LAYER_AC_3D_CASES
+    return (AC_FEM_3D_SELFTEST_CASES + CORE_LOSS_AC_3D_CASES + MIRROR_AC_3D_CASES + AC_NONLINEAR_3D_CASES
+            + THIN_LAYER_AC_3D_CASES)
 
 
 def register(registry):

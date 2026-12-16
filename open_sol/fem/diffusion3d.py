@@ -50,6 +50,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         self.fixed_dofs = []           # [dof ids, values (per dof), sequence] of add_fixed_dofs (anchors, potentials)
         self.point_sources = []        # (element, reference (3,), power)
         self.stretch = None            # fem.infinite_elements.InfiniteElementMap of an infinite-element layer, or None
+        self.extra_terms = {}          # name -> constant CSR (n_dofs, n_dofs) added to every assembled operator
         self.active = None             # bool per element of the last assembly
         self._active_dofs = None       # bool per full dof of the last assembly
         self._window_faces = {}
@@ -199,6 +200,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             elements = np.flatnonzero(active)
             terms.append(self.extra_operator(elements, full.element_dofs[elements], full.n_dofs, tensor))
         kept.drop_unused()
+        terms.extend(self.extra_terms.values())   # owner terms (magnetic thin sheets): no anchors
         fixed_value, _ = self._fixed_values()
         held = ~np.isnan(fixed_value)
         fixed = np.flatnonzero(active_dofs & held)

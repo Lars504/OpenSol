@@ -9,7 +9,7 @@ import numpy as np
 from ...core.backend import array_module, sparse_module, to_host
 from ...core.constants import MU0
 from ...core.damped_iteration import DampingSettings
-from ...fem.assembly import assemble_load, nodal_average
+from ...fem.assembly import assemble_load, nodal_average, pattern_sum
 from ...fem.diffusion import floating_region_count, ring_dof_locations, window_face_edges
 from ...fem.dofs import lagrange_dofs
 from ...fem.elasticity import CENTROID, local_dof_points
@@ -82,6 +82,8 @@ class MagneticFEMSystem:
         self._free = self._fixed = self._fixed_values = None
         self._remanence_load = np.zeros(self.dofs.n_dofs)
         self._linear_matrix = None    # assembled K of a model without saturating elements (factor kept)
+        self.surface_matrix = None    # constant CSR (n_dofs, n_dofs) of thin gaps (thin_layers.gap_matrix) or None
+        self._surface_free = None     # (free dofs, its free-free CSR) of the Newton tangent
         self._tangent_pattern = None  # (blocks, free, FixedPatternCsr) of the Newton tangent
         self._ring = None
         self._state = None            # (B, D or None, H_curve, w) point lists of the last solve
@@ -191,6 +193,22 @@ class MagneticFEMSystem:
                                       block.weights.shape + (2,)) for block in self.blocks]
             self._remanence_load = curl_vector(self.blocks, drives, self.dofs.n_dofs)
         self._linear_matrix = None
+
+    def set_surface_matrix(self, matrix) -> None:
+        """Constant symmetric CSR (n_dofs, n_dofs) on the window map added to K, R and W (W += a . S a / 2): the thin
+        gaps' energy d nu int B_n^2 ds; None: none."""
+        if matrix is not None and matrix.shape != (self.dofs.n_dofs, self.dofs.n_dofs):
+            raise ValueError(f'{self.label()}: surface matrix of shape {matrix.shape}, expected the window map\'s '
+                             f'({self.dofs.n_dofs}, {self.dofs.n_dofs})')
+        self.surface_matrix = None if matrix is None else matrix.tocsr()
+        self._surface_free = None
+        self._linear_matrix = None
+
+    def _surface_energy(self, potential) -> float:
+        """a . S a / 2 of the surface matrix (0 without one)."""
+        if self.surface_matrix is None:
+            return 0.0
+        return 0.5 * float(potential @ (self.surface_matrix @ potential))
 
     @property
     def nonlinear(self) -> bool:
@@ -390,6 +408,8 @@ class MagneticFEMSystem:
         state, residual, energy, _ = self._evaluate(np.asarray(potential, dtype=np.float64),
                                                     self._loads(current_density))
         matrix = assemble_curl_tangent(self.blocks, state[1], self.dofs.n_dofs).tocsr() if tangent else None
+        if matrix is not None and self.surface_matrix is not None:
+            matrix = pattern_sum([matrix, self.surface_matrix])
         return energy, residual, matrix
 
     def prepare_solve(self) -> None:
@@ -408,6 +428,8 @@ class MagneticFEMSystem:
         tangents = [self.constitutive(block.elements, np.zeros(block.weights.shape + (2,)))[1]
                     for block in self.blocks]
         matrix = assemble_curl_tangent(self.blocks, tangents, self.dofs.n_dofs).tocsr()
+        if self.surface_matrix is not None:
+            matrix = pattern_sum([matrix, self.surface_matrix])
         reduced = matrix[self._free][:, self._free].tocsr()
         self.check_anchors(reduced)
         self._factorize(reduced)
@@ -508,7 +530,12 @@ class MagneticFEMSystem:
         data = pattern.zeros()
         for group, local in enumerate(curl_tangent_blocks(self.blocks, tangents)):
             pattern.add(data, group, local)
-        return pattern.reduced(data)
+        reduced = pattern.reduced(data)
+        if self.surface_matrix is None:
+            return reduced
+        if self._surface_free is None or self._surface_free[0] is not self._free:
+            self._surface_free = (self._free, self.surface_matrix[self._free][:, self._free].tocsr())
+        return pattern_sum([reduced.tocsr(), self._surface_free[1]])
 
     def _evaluate(self, potential, loads):
         """((B, D, H_curve, w) point lists, residual R = internal - loads, W, residual scale) at dof values."""
@@ -516,7 +543,10 @@ class MagneticFEMSystem:
         laws = [self.constitutive(block.elements, block_flux) for block, block_flux in zip(self.blocks, flux)]
         fields = [law[0] for law in laws]
         internal = curl_vector(self.blocks, fields, self.dofs.n_dofs)
-        energy = quadrature_integral(self.blocks, [law[2] for law in laws]) - float(loads @ potential)
+        if self.surface_matrix is not None:
+            internal = internal + self.surface_matrix @ potential
+        energy = (quadrature_integral(self.blocks, [law[2] for law in laws]) + self._surface_energy(potential)
+                  - float(loads @ potential))
         scale = max(float(np.abs(loads).max(initial=0.0)), float(np.abs(internal).max(initial=0.0)), 1e-300)
         return (flux, [law[1] for law in laws], fields, [law[2] for law in laws]), internal - loads, energy, scale
 
@@ -525,7 +555,8 @@ class MagneticFEMSystem:
         flux = quadrature_flux_density(self.blocks, potential)
         energies = [self.constitutive(block.elements, block_flux, tangent=False)[2]
                     for block, block_flux in zip(self.blocks, flux)]
-        return quadrature_integral(self.blocks, energies) - float(loads @ potential)
+        return (quadrature_integral(self.blocks, energies) + self._surface_energy(potential)
+                - float(loads @ potential))
 
     def _point_state(self, potential):
         flux = quadrature_flux_density(self.blocks, potential)
@@ -569,13 +600,16 @@ class MagneticFEMSystem:
         self._extend_into_ring(values)
         return values
 
-    def nodal_flux_density(self, potential) -> np.ndarray:
+    def nodal_flux_density(self, potential, dofs=None) -> np.ndarray:
         """Full-mesh (n_dofs, 2) nodal average of B = curl A of window dof values (real or complex) from the element
-        values at their local dof points (axis points: the A / r limit), ring-extended."""
-        flux = local_flux_density(self.dofs, np.asarray(potential), local_dof_points(self.order), self.axisymmetric,
+        values at their local dof points (axis points: the A / r limit), ring-extended; dofs: a split map of the
+        window elements (thin layers: values of its numbering, each side averaged apart, the window side shown)."""
+        dofs = self.dofs if dofs is None else dofs
+        flux = local_flux_density(dofs, np.asarray(potential), local_dof_points(self.order), self.axisymmetric,
                                   self._tolerance)
         complex_flux = np.iscomplexobj(flux)
-        averaged = nodal_average(self.dofs, np.concatenate([flux.real, flux.imag], axis=-1) if complex_flux else flux)
+        averaged = nodal_average(dofs, np.concatenate([flux.real, flux.imag], axis=-1) if complex_flux else flux)
+        averaged = averaged[:self.dofs.n_dofs]
         if complex_flux:
             averaged = averaged[:, :2] + 1j * averaged[:, 2:]
         return np.stack([self.full_values(averaged[:, column]) for column in range(2)], axis=1)
@@ -626,7 +660,8 @@ class MagneticFEMSystem:
     def stored_energy(self) -> float:
         """int w(B) dV over the active elements of the last solve (per radian when axisymmetric): the energy of B,
         remanence load and held elements excluded; an infinite-element layer adds the exterior's energy (with an
-        external field that of the scattered field A - g there, the inner region's of the total field)."""
+        external field that of the scattered field A - g there, the inner region's of the total field) and the thin
+        gaps add a . S a / 2."""
         active = self.active_elements()
         reduced = self.infinite is not None and self.external_field is not None
         if reduced:   # the layer's unknown is total next to the inner surface: its energy is that of A - g
@@ -637,7 +672,7 @@ class MagneticFEMSystem:
             layer_blocks = [block for block in self.blocks if self.infinite.layer[block.elements].all()]
             flux = quadrature_flux_density(layer_blocks, self.values[self._window_index] - self.background_terms()[0])
             energy += quadrature_integral(layer_blocks, [0.5 / MU0 * np.sum(point * point, axis=-1) for point in flux])
-        return energy
+        return energy + self._surface_energy(self.values[self._window_index])   # + the thin gaps' a . S a / 2
 
     def region_integrals(self, element_mask) -> tuple:
         """(int A dV, int dA) over the masked window elements of the last solve: A per radian when axisymmetric (r

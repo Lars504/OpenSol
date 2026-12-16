@@ -33,6 +33,7 @@ from .renderer import MAGNETIC_3D_FIELD_INFOS
 from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, nonlinear_set, run_saturation_loop,
                          saturation_curve_terms, saturation_permeability, tabulated_curve_terms, tabulated_reluctivity)
 from .solver3d import REMEDY_TEXT_3D
+from .thin_layers import sheet_stiffness_3d
 
 RULE_DEGREE = 2          # exact for every product here: affine elements, P0 mu, linear B (P2 grad u, Nedelec-1 T)
 POST_CHUNK = 20_000      # elements per post-processing / load block (bounds the (m, q, 10, 3) P2 temporaries)
@@ -109,6 +110,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._values = {}               # host float64 per-element fields (_ELEMENT_FIELDS, J_*, 'B_rms')
         self._energy = math.nan
         self._linkages = {}             # coil name -> flux linkage [Wb] of the last solve
+        self._sheets = []               # (name, interior faces, CSR) of the thin magnetic layers (system.extra_terms)
         self._coil_forces = {}          # coil name -> (int J x B dV, int r x (J x B) dV) of the last solve (drawn)
         # total-T rule values per element chunk (mesh- and current-constant): {'key': (element set, currents), chunk
         # key -> (m, q, 3)}; cleared at every full assembly (the active / held sets may change)
@@ -427,6 +429,45 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._source_dirty = True
         return coil
 
+    def add_thin_layer(self, name: str, faces, thickness: float, mu_r: float) -> None:
+        """Thin magnetic sheet (thickness [m], mu_r) on interior mesh faces (object interfaces): its tangential flux
+        mu0 mu_r d (-grad_s Omega) adds int mu_r d grad_s u . grad_s v dA to the operator (u single-valued: B_n jumps
+        by the sheet's flux divergence; thin_layers.sheet_stiffness_3d), its energy u . K u / (2 mu0) joins the energy
+        scalar. A coil field (T) on the sheet's elements is refused at assembly (its drive would need the sheet
+        term)."""
+        if not (float(thickness) > 0.0 and float(mu_r) > 0.0):
+            raise ValueError(f"thin layer '{name}': thickness > 0 and mu_r > 0 needed")
+        mesh = self.domain.mesh
+        faces = np.unique(np.asarray(faces, dtype=np.int64))
+        pairs = mesh.face_elements[faces].astype(np.int64)
+        window = self.system.window_elements
+        interior = ((pairs >= 0) & window[np.maximum(pairs, 0)]).all(axis=1)
+        if not interior.any():
+            raise ValueError(f"thin layer '{name}' selects no interior face of the window (outer faces carry no "
+                             'sheet here)')
+        faces = faces[interior]
+        matrix = sheet_stiffness_3d(self.system.full, faces, float(mu_r) * float(thickness))
+        if any(entry[0] == name for entry in self._sheets):
+            raise ValueError(f"{self.type_label} '{self.name}': a thin layer named '{name}' exists")
+        self._sheets.append((name, faces, matrix))
+        self.system.extra_terms[f'thin layer {name}'] = matrix
+        self.system.operator_dirty = True
+        self._source_dirty = True
+
+    def _check_sheet_drives(self) -> None:
+        """A coil T on an element beside a thin sheet raises (the sheet's own w drive is not assembled)."""
+        if not (self._sheets and self.coils):
+            return
+        mesh = self.domain.mesh
+        coil_dofs = self._coil_dofs()
+        for name, faces, _ in self._sheets:
+            elements = np.unique(mesh.face_elements[faces].astype(np.int64))
+            field, _, _ = rule_values_3d(self.edge_map, coil_dofs, elements, RULE_DEGREE)
+            if np.abs(field).max(initial=0.0) > 0.0:
+                raise NotImplementedError(f"{self.type_label} '{self.name}': thin layer '{name}' lies where a coil's "
+                                          'drive field T is not zero (inside a coil opening or winding): move the '
+                                          'sheet outside the coils')
+
     def add_bh_curve(self, mask, rows) -> bool:
         """Tabulated B-H curve [(H [A/m], B [T]), ...] on the masked window elements (isotropic, mu_dc ignored there;
         a later curve wins shared elements). False when the mask covers no window element."""
@@ -518,6 +559,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             self._read_permeability()
             if self._infinite is not None:
                 self._check_infinite_layer()
+            self._check_sheet_drives()
             self._coil_field_cache = {}
         coefficients = self._permeability.copy()
         if self._log_permeability_state is not None:
@@ -771,6 +813,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             energy += self._layer_energy()
         current_density = {name: self._values[name] for name in MAGNETIC_3D_CURRENT_NAMES if name in self._values}
         self._values = {**values, **current_density}
+        for _, _, matrix in self._sheets:   # the sheets' energy mu_r d int |grad_s u|^2 dA / (2 mu0)
+            energy += 0.5 * float(system.values @ (matrix @ system.values)) / MU0
         self._energy = energy
         self._linkages = coil_linkages
         self._coil_forces = coil_forces
