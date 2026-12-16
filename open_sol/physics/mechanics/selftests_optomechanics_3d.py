@@ -1,6 +1,7 @@
 """Self-tests of the optomechanics study with em_fdfd_3d optics (optomechanics_3d wiring): the moving-boundary rate of a
 dielectric slab in a closed box against the layered-cavity closed form, on tetrahedra (whole and quarter model, the
 mirrored effective mass) and on the Yee grid with the solid on its own tetrahedra mesh; cpu-backend model runs."""
+import functools
 import math
 
 from ...core.constants import C0, TENSOR_MESH, TETRAHEDRON_MESH
@@ -26,8 +27,11 @@ _STUDY = OPTOMECHANICS_STUDY
 # coth(gamma' d), 1 / d at gamma = 0. A prescribed q . n = 1 moves both slab faces out: prescribed_g_om = 2 d omega /
 # dT, central differences in T with one Richardson step.
 _EPS = 4.0
-_BOX = (1.0e-6, 0.4e-6, 1.0e-6)            # a, b, H [m]
-_SLAB = (0.4e-6, 0.6e-6)                   # z extent [m]: T = 0.2 um (thinner than b: the lowest vibration bends in z)
+# H = 0.6 um keeps the box small (whole: 10 x 4 x 6 cubes of 0.1 um); the nearest other resonance of the tetrahedra
+# box (uniform in x, odd in z) lies ~13 % above the TM one in k0, so one optical resonance at a target 1 % above the
+# closed-form wavelength is the TM one
+_BOX = (1.0e-6, 0.4e-6, 0.6e-6)            # a, b, H [m]
+_SLAB = (0.2e-6, 0.4e-6)                   # z extent [m]: T = 0.2 um (thinner than b: the lowest vibration bends in z)
 _TARGET_FACTOR = 1.01                      # target wavelength / the closed-form one (the solve's nearest resonance)
 _ROOT_SAMPLES = 4000                       # k0 scan points of the closed-form root search
 _ROOT_SPAN = 3.0                           # scan k0 from k_t / sqrt(eps) to this x k_t
@@ -72,6 +76,7 @@ def _characteristic(k0, k_t, thickness, cladding, polarization):
     return slab - 1.0 / cladding
 
 
+@functools.lru_cache(maxsize=None)   # the specs and the checks ask the same thicknesses
 def _fundamental(width, height, thickness, polarization):
     """Lowest even resonance k0 [1/m] of the slab box (effective width / height [m]): first sign change of the
     characteristic function on a k0 scan that brentq confirms as a root (a pole of tan / cot is rejected)."""
@@ -144,7 +149,7 @@ def _tetra_spec(quarter):
                  PhysicsSpec(_SOLID, _SOLID_TYPE, settings={'discretization': 'quadratic'},
                              features=[*supports, _coupling()])],
         meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_TETRA_DX, mesher='builtin')],
-        study=StudySpec(type=_STUDY, settings={'n_mechanical_modes': 1, 'n_optical_resonances': 2}))
+        study=StudySpec(type=_STUDY, settings={'n_mechanical_modes': 1, 'n_optical_resonances': 1}))
     spec.solver_defaults.backend = 'cpu'
     return spec
 
@@ -170,7 +175,7 @@ def _yee_specs():
                              mesh='tetrahedra')],
         meshes=[MeshSpec(name='grid', kind=TENSOR_MESH, mode='uniform', dx=_YEE_DX),
                 MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_TETRA_DX, mesher='builtin')],
-        study=StudySpec(type=_STUDY, settings={'n_mechanical_modes': 1, 'n_optical_resonances': 2}))
+        study=StudySpec(type=_STUDY, settings={'n_mechanical_modes': 1, 'n_optical_resonances': 1}))
     spec.solver_defaults.backend = 'cpu'
     return {'yee': spec}
 
