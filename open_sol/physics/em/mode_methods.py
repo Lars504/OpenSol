@@ -63,6 +63,10 @@ MODE_PENCILS = {
                          'sigma', sign='+')}
 _GROUP_EQUATION = (r'n_{g} &= c_{0} \frac{d \beta}{d \omega} \approx c_{0} \frac{\beta(\omega_{+}) - \beta(\omega_{-})}'
                    r'{\omega_{+} - \omega_{-}}')
+# mode_dispersion's five-point stencil (beta2 shown; beta1 and beta3 alike) and the dispersion parameter
+_DISPERSION_EQUATION = (r'\beta_{2} &= \frac{d^{2} \beta}{d \omega^{2}} \approx \frac{-\beta_{+2} + 16 \beta_{+1} - 30 '
+                        r'\beta_{0} + 16 \beta_{-1} - \beta_{-2}}{12 \left( h \omega \right)^{2}} \\ D &= -\frac{2 \pi '
+                        r'c_{0}}{\lambda^{2}} \beta_{2}')
 _FEM_GROUP_EQUATION = (r"\frac{d \beta^{2}}{d \omega} &= -\frac{\mathbf{x}^{T} \left( A' + \beta^{2} B' \right) "
                        r"\mathbf{x}}{\mathbf{x}^{T} B \mathbf{x}}, \qquad n_{g} = \frac{c_{0}}{2 \beta} "
                        r"\frac{d \beta^{2}}{d \omega}, \qquad A' \approx \frac{A(\omega_{+}) - A(\omega_{-})}"
@@ -119,7 +123,7 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
                               n_basis, basis_setting, tolerance, n_eff_guess, factorization, symmetric, krylov_schur,
                               basis_on_device, assembled, assembly_work, factor, basis, applied=(), candidates=(),
                               shown=(), group_index=False, group_step=0.0, real=False, triangles=False,
-                              line_block=None, detached=False) -> SolveMethod:
+                              line_block=None, detached=False, dispersion_step=None) -> SolveMethod:
     """SolveMethod of em_modes' mode solves (cross_section_modes.solve_prepared_modes on tensor meshes, fem_modes.
     solve_fem_modes on triangles), mirroring their branches: unknowns (unknowns_text completes 'The field is ...'),
     stored entries per matrix row, the solved wavelengths [m], n_modes / mode_index / n_eff_guess (None: the highest
@@ -129,17 +133,24 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
     the estimate books: assembled (assembly_work: its run-time labels), the factor, the basis, one application's
     vectors, the mode candidates and the shown fields. group_index: targeted solves at omega (1 +- group_step), full
     ones under line_block (triangles: assemblies only); real: a real own factor; line_block: (precision, operators per
-    batch) of a 'shifted' line-block node (its factor labels in `factor`); detached: shg / bend overlap solves beside it."""
-    # factorisations per wavelength (cross_section_modes.mode_group_indices, as definition_modes._time_estimate prices
+    batch) of a 'shifted' line-block node (its factor labels in `factor`); detached: shg / bend overlap solves beside
+    it; dispersion_step: the dispersion stencil's relative step h (None: off; it replaces the group-index step:
+    searches at omega (1 + s h), s = +-1, +-2, full solves on triangles)."""
+    # factorisations per wavelength (cross_section_modes.mode_step_betas, as definition_modes._time_estimate prices
     # them): the main search, then per frequency step one targeted shift per tracked mode (an upper figure: close modes
-    # share one) when group_targeted, else one full search; a line-block batch always runs the full searches
+    # share one) when group_targeted, else one full search; a line-block batch always runs the full searches;
+    # triangles: the dispersion's full solves (the group index adds assemblies only)
+    from .mode_dispersion import DISPERSION_STEP_MULTIPLES
+    n_steps = len(DISPERSION_STEP_MULTIPLES) if dispersion_step is not None else 2 if group_index else 0
     per_wavelength, upper = 1, False
-    if group_index and not triangles:
+    if n_steps and not triangles:
         from .cross_section_modes import group_targeted
         if line_block is None and group_targeted(int(n_modes), APPLICATIONS_PER_BASIS_GUESS * int(n_basis)):
-            per_wavelength, upper = 1 + 2 * int(n_modes), True
+            per_wavelength, upper = 1 + n_steps * int(n_modes), True
         else:
-            per_wavelength = 3
+            per_wavelength = 1 + n_steps
+    elif dispersion_step is not None:
+        per_wavelength = 1 + n_steps
     wavelength = wavelength_text(wavelengths)
     polished = triangles and eigen_back_end(factorization, unknowns) in MIXED_FACTORIZATIONS and symmetric
     assemble = MethodStep(
@@ -192,7 +203,29 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
                                                        'the absorbing layers is an artefact of the layers')),
                         diagram=f'mode_profile:modes={int(n_modes)}')
     steps = [assemble, factorise, iterate, select]
-    if group_index:
+    if dispersion_step is not None:
+        step_text = f'{float(dispersion_step):.2%} and {2.0 * float(dispersion_step):.2%}'
+        steps.append(MethodStep(
+            'dispersion', 'Find the group index and the dispersion',
+            (f'The search repeats at frequencies {step_text} above and below, starting from the modes just found, and '
+             'follows each mode by its overlap.' if triangles or line_block is not None else
+             f'At frequencies {step_text} above and below, a short search centred on each mode finds it again (close '
+             'modes share one), followed by its overlap; a mode lost there takes the full search.'
+             if upper else
+             f'The search repeats at frequencies {step_text} above and below, starting from the modes just found, and '
+             'follows each mode by its overlap.')
+            + ' The materials are evaluated anew at each frequency, so their own dispersion counts. Differences of '
+              'the five propagation constants give the group index, the group-velocity dispersion beta_2 and beta_3.',
+            equation=_DISPERSION_EQUATION,
+            symbols=((r'\beta_{2}', 'group-velocity dispersion: how the travel time of a pulse changes with frequency, '
+                                    'per metre of guide'),
+                     (r'\beta_{s}', 'propagation constant of the mode at the frequency omega (1 + s h)'),
+                     (r'\omega', 'the angular frequency of the solve'),
+                     (r'h', f'the relative frequency step, {float(dispersion_step):g}'),
+                     (r'D', 'the dispersion parameter fibre datasheets quote, in ps/(nm km); positive is anomalous'),
+                     (r'c_{0}', 'the speed of light in vacuum'),
+                     (r'\lambda', 'the vacuum wavelength'))))
+    elif group_index:
         steps.append(MethodStep(
             'group', 'Find the group index',
             (f'The matrices are built again at frequencies {group_step:.1%} above and below; how they change gives '

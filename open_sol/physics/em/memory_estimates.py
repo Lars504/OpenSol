@@ -204,6 +204,11 @@ def real_cross_section_operator(settings_values, context):
     return not any(poles for _, _, poles in spec_merged_materials(context.spec))   # None: reported by validate
 
 
+def _dispersion_step(settings_values):
+    """em_modes' dispersion stencil step (None without the dispersion setting) for cross_section_mode_method."""
+    return float(settings_values['dispersion_step']) if settings_values.get('dispersion') else None
+
+
 def cross_section_row_entries(context, bent) -> int:
     """Stored entries per [h_x; h_y] row of the Yee cross-section operator (estimators): 5, h_x and h_y couple only at
     interfaces (assemble_cross_section); 9 with a bend map or a tensor eps (coupled in every such cell)."""
@@ -1354,8 +1359,9 @@ def modes_memory_estimate(settings_values, mesh, context):
     transient_items, room_sized = [], []
     shifted = (context.solvers or {}).get('shifted')
     line_block = shifted is not None and shifted.solver_type.name == 'line_block'
-    if settings_values.get('group_index') and not line_block:   # mode_group_indices: reshifted_problem beside its step's
-        host_items.append(('group-index operator reshifted to a tracked mode (sparse complex128)',
+    stencil = bool(settings_values.get('group_index') or settings_values.get('dispersion'))
+    if stencil and not line_block:   # mode_step_betas: reshifted_problem beside its step's
+        host_items.append(('group-index / dispersion operator reshifted to a tracked mode (sparse complex128)',
                            row_entries * COMPLEX128_CSR_ENTRY_BYTES * unknowns))
     # E1: an own factor of a real operator is float64 and host ARPACK runs real (float64 basis)
     real = not line_block and real_cross_section_operator(settings_values, context)
@@ -1385,7 +1391,9 @@ def modes_memory_estimate(settings_values, mesh, context):
     if line_block:   # ModePhysics line-block batches
         from .cross_section_modes import line_block_bytes
         from .fdfd_line_block import MAX_BATCH_WAVELENGTHS
-        per_solve = 3 if settings_values.get('group_index') else 1
+        from .mode_dispersion import DISPERSION_STEP_MULTIPLES   # ModePhysics._problem_omegas
+        per_solve = (1 + len(DISPERSION_STEP_MULTIPLES) if settings_values.get('dispersion')
+                     else 3 if settings_values.get('group_index') else 1)
         n_operators = min(MAX_BATCH_WAVELENGTHS, per_solve * max(_harmonic_wavelength_count(context), 1))
         precision = shifted.values.get('precision', 'mixed')
         # WavelengthBatchPlan.batch_count: as many operators as line_block.MEMORY_FRACTION of the pool room holds, at
@@ -1424,6 +1432,7 @@ def modes_memory_estimate(settings_values, mesh, context):
         assembled=[HeldObject(materials_item[0], until='assemble'), operators_item[0]],
         assembly_work=(MODE_ASSEMBLY_ITEM,), factor=factor_labels, basis=basis_label, candidates=[modes_item[0]],
         group_index=bool(settings_values.get('group_index')), group_step=GROUP_RELATIVE_STEP,
+        dispersion_step=_dispersion_step(settings_values),
         real=real and not on_device and factorization not in HOST_DIRECT_FACTORIZATIONS,   # the float64 SuperLU
         line_block=(precision, n_operators) if line_block else None, detached=detached)
     return MemoryEstimate.from_items((('state fields of the selected mode (e_intensity, sz: 2 x float32)',
@@ -1485,6 +1494,8 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
     display_item = ('nodal display fields (10 x float64)',
                     10 * FLOAT64_BYTES * (int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)))
     host_items = factor_items + [blocks_item, bases_item, candidates_item, display_item]
+    if settings_values.get('dispersion'):   # modes_fem._solve_once: the main modes stay beside each stencil solve's
+        host_items.append((f'modes kept across the dispersion stencil ({n_modes})', n_modes * mode_bytes))
     n_transient = len(transient_items)
     polish = fem_modes_polished(factorization, unknowns)   # fem_modes.solve_fem_modes: a complex64 basis
     _arnoldi_item(host_items, transient_items, transverse, arnoldi_vectors, context, on_device, single_basis=polish)
@@ -1505,7 +1516,7 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
         + [label for label, _ in external_items],
         basis=transient_items[-1][1] if basis_on_device else host_items[-1][0], candidates=[candidates_item[0]],
         shown=[display_item[0]], group_index=bool(settings_values.get('group_index')),
-        group_step=GROUP_RELATIVE_STEP, triangles=True)
+        group_step=GROUP_RELATIVE_STEP, triangles=True, dispersion_step=_dispersion_step(settings_values))
     return MemoryEstimate.from_items((('mode state fields (2 x float32 per element)', 2 * FLOAT32_BYTES * n_elements),),
                                      host_items=host_items, transient_items=transient_items,
                                      external_items=external_items, external_extra=external_extra, methods=(method,))

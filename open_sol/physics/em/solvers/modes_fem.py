@@ -6,10 +6,11 @@ import math
 from ....core.constants import C0
 from ....core.gpu_memory import format_bytes
 from ....core.wavelengths import wavelength_label
-from ..cross_section_modes import GROUP_RELATIVE_STEP
+from ..cross_section_modes import GROUP_RELATIVE_STEP, tracked_betas
 from ..fem_modes import (FEMModeMaterials, element_means, fem_group_indices, fem_mode_layout, mode_error_indicator,
                          nodal_fields, solve_fem_modes)
 from ..harmonic import shown_phasor_fields
+from ..mode_dispersion import dispersion_lost_text, dispersion_steps
 from ..renderer import ModeRenderer
 from .fem_em_base import TriangleEMPhysics
 from .modes_2d import (HOST_DIRECT_KINDS, MODE_PERMITTIVITY_ARRAYS, MODE_PERMITTIVITY_SLOTS, MODE_POLARIZATION,
@@ -34,9 +35,9 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
     renderer_field_infos = ModeRenderer.field_infos
 
     def __init__(self, domain, boundary_config, wavelength=1.55e-6, n_modes=4, mode_index=1, n_eff_guess=None,
-                 group_index=False, eigen_solver=None, order=2):
+                 group_index=False, eigen_solver=None, order=2, dispersion_step=None):
         self._init_triangle(domain, boundary_config, MODE_POLARIZATION, MODE_POLARIZATION, order, eigen_solver)
-        self._init_mode_study(wavelength, n_modes, mode_index, n_eff_guess, group_index)
+        self._init_mode_study(wavelength, n_modes, mode_index, n_eff_guess, group_index, dispersion_step)
         self._solve_layout = None     # layout of self.modes
         self._solved_materials = None   # FEMModeMaterials of the last solve (mu: recovery of H; error indicator)
 
@@ -81,7 +82,7 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
         return (f'{len(self.modes)} of {self.n_modes} modes at '
                 f'{wavelength_label(2.0 * math.pi * C0 / self.solved_omega)}: '
                 f'{info["n_unknowns"]:,} unknowns ({degree} elements on {info["n_elements"]:,} triangles), solve '
-                f'{self.last_solve_seconds:.3g} s{" with the group index" if self.group_index else ""} ({factor}; '
+                f'{self.last_solve_seconds:.3g} s{self._stencil_text()} ({factor}; '
                 f'eigs {info["eigen_seconds"]:.3g} s, {info["operator_applications"]} operator applications, '
                 f'{info["eigenvalues_converged"]} of {info["eigenvalues_requested"]} eigenvalues, '
                 f'{info["pml_modes_dropped"]} PML modes dropped)')
@@ -94,19 +95,32 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
         return mode_error_indicator(self._solve_layout, self.modes[self.selected_mode - 1], self._solved_materials)
 
     def _solve_once(self, omega):
-        """(modes, solve info, warnings) of one solve at omega on the current materials (group indices when enabled)."""
+        """(modes, solve info, warnings, mode dispersions) of one solve at omega on the current materials: the group
+        index by Hellmann-Feynman when enabled, or with the dispersion setting full solves at omega (1 + s h) from this
+        solve's modes, each mode followed by overlap (cross_section_modes.tracked_betas), n_group from that stencil."""
         materials = self._materials(omega)
         layout = self._current_layout(materials.pec)
         solve = solve_fem_modes(layout, materials, omega, self.n_modes, n_eff_guess=self.n_eff_guess,
                                 eigen_solver=self.eigen_solver)
         modes = list(solve.modes)
         warnings = list(solve.info['warnings'])
-        if self.group_index and modes:   # one solve: the Hellmann-Feynman form of the complex symmetric pencil
+        dispersions = [None] * len(modes)
+        if self.dispersion_step is not None and modes:   # the pencil's layout is omega-independent (PEC fixed)
+            def full_search(shifted_omega):
+                return solve_fem_modes(layout, self._materials(shifted_omega), shifted_omega, len(modes) + 2,
+                                       n_eff_guess=self.n_eff_guess, start_vector=modes,
+                                       eigen_solver=self.eigen_solver)
+
+            step_betas, _infos, step_warnings = tracked_betas(modes, omega, dispersion_steps(self.dispersion_step),
+                                                              full_search, lost_text=dispersion_lost_text())
+            modes, dispersions = self._stencil_dispersions(modes, omega, step_betas)
+            warnings.extend(step_warnings)
+        elif self.group_index and modes:   # one solve: the Hellmann-Feynman form of the complex symmetric pencil
             modes, group_warnings = fem_group_indices(layout, self._materials, omega, modes, GROUP_RELATIVE_STEP)
             warnings.extend(group_warnings)
         self._solve_layout = layout
         self._solved_materials = materials
-        return modes, solve.info, warnings
+        return modes, solve.info, warnings, dispersions
 
     # --- TriangleEMPhysics hooks ---
 
