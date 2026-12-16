@@ -235,9 +235,16 @@ SOLID_MAGNETIC_STRESS_PERMEABILITY = CouplingType(
     validate=_validate_villari)
 
 
+def _selftest_cases():
+    """The magneto-elastic SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
+    from ..physics.magnetic.selftests_magnetoelastic import MAGNETOELASTIC_CASES
+    return MAGNETOELASTIC_CASES
+
+
 def register(registry, physics):
     """The Maxwell-force couplings when a magnetic type and the solid of its dimension are registered; the two
-    material writers when any magnetic type and a solid are (physics: definitions.RegisteredPhysics)."""
+    material writers when any magnetic type and a solid are (physics: definitions.RegisteredPhysics); the selftest
+    loader when every listed magnetic type and both solids are (its cases run each of them)."""
     names = physics.names
     if SOLID_TYPE_NAME in names and set(MAGNETIC_2D_TYPE_NAMES) & names:
         registry.register_coupling(MAGNETIC_SOLID_MAXWELL_FORCE)
@@ -246,3 +253,5 @@ def register(registry, physics):
     if {SOLID_TYPE_NAME, SOLID_3D_TYPE_NAME} & names and set(MAGNETIC_2D_TYPE_NAMES + MAGNETIC_3D_TYPE_NAMES) & names:
         registry.register_coupling(MAGNETIC_SOLID_MAGNETOSTRICTION)
         registry.register_coupling(SOLID_MAGNETIC_STRESS_PERMEABILITY)
+    if {SOLID_TYPE_NAME, SOLID_3D_TYPE_NAME, *MAGNETIC_2D_TYPE_NAMES, *MAGNETIC_3D_TYPE_NAMES} <= names:
+        registry.register_selftests(_selftest_cases)
