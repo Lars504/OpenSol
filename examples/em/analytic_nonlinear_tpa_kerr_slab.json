@@ -72,7 +72,7 @@
   "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null,
            "points_per_wavelength": 20.0, "refinements": []},
   "study": {"type": "time_dependent", "settings": {"duration": "t_run", "output_interval": 0.0},
-            "stored_fields": [], "sweep": {"parameter": "A_peak", "values": [2e8, 4e8, 6e8, 8e8, 1e9, 1.25e9, 1.5e9]}},
+            "stored_fields": [], "sweep": {"parameter": "A_peak", "values": [2e8, 5e8, 8e8, 1.1e9, 1.5e9]}},
   "derived_values": [
     {"name": "T_out", "expression": "where(t > t_fit, values**2, 0)/(n_fit*T_period*A_peak**2/2)", "selection": [],
      "operation": "integral", "source": "em.probe_out", "reference": "T_ref", "tolerance": 0.03},

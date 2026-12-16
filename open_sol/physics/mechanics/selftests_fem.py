@@ -421,13 +421,13 @@ def _check_cylinder(results_by_name):
     return scaled_worst_result(errors, tolerances, **details)
 
 
-# ---- solid_fem_roller_box_modes: 10 x 4 mm block, rollers on all faces, triangles h = 0.25 mm (P2). Continuum modes
+# ---- solid_fem_roller_box_modes: 10 x 4 mm block, rollers on all faces, triangles h = 0.5 mm (P2). Continuum modes
 # u_x = A sin(kx x) cos(ky y), u_y = B cos(kx x) sin(ky y), kx = p pi / Lx, ky = q pi / Ly: per (p, q) the 2 x 2
 # problem [[c11 kx^2 + c66 ky^2, (c12 + c66) kx ky], [., c22 ky^2 + c66 kx^2]] = omega^2 rho (u_x for p >= 1, u_y for
 # q >= 1). One orthotropic run (c11, c12, c22, c66 only: the general operator; the E / nu path on triangles is pinned by
 # kirsch and the heated cylinder). The 6 lowest frequencies, sorted, within 1e-4 (P2 eigenvalues converge as h^4).
 _BOX = (10e-3, 4e-3)
-_BOX_H = 0.25e-3
+_BOX_H = 0.5e-3
 _BOX_DENSITY = 2200.0
 _BOX_ORTHOTROPIC = {'c11': 1.2e11, 'c12': 0.3e11, 'c22': 0.8e11, 'c66': 0.35e11}
 _N_MODES = 6
@@ -486,13 +486,13 @@ def _check_box(results_by_name):
 
 
 # ---- solid_fem_generalized_plane_strain: the selftests_formulations layers (40 x 20 um, layer a x < 16 um) on P2
-# triangles h = 1 um, rollers on x_lo / y_lo / y_hi, x_hi free, 100 K. 'uniform' (bending none, axial_force F): u_x is
+# triangles h = 2 um, rollers on x_lo / y_lo / y_hi, x_hi free, 100 K. 'uniform' (bending none, axial_force F): u_x is
 # piecewise linear, exact in P1 / P2, so the closed form of solid_generalized_plane_strain holds to round-off. 'bending'
 # (bending xy, F, first moment int x sigma_zz dA = Q, M_x = F times the mid-height: e2 = 0): eps_xx = (beta_x dT -
 # lambda eps_zz) / L is linear in x per layer, u_x quadratic: exact in P2, and the continuum conditions int sigma_zz dA
 # = F, int x sigma_zz dA = Q fix (e0, e1) of eps_zz = e0 + e1 x. Points away from the interface (nodal averaging smears
 # stresses across it), probes at the loaded end; the transverse roller reaction F_y(top) = int sigma_yy dx.
-_GPS_H = 1e-6
+_GPS_H = 2e-6
 _GPS_POINTS = {'a_left': 4e-6, 'a_right': 12e-6, 'b_left': 24e-6, 'b_right': 36e-6, 'end': 40e-6}
 _GPS_FEM_TOLERANCE = 1e-6     # exact fields: SuperLU round-off and nodal averaging of exact values
 _GPS_FIELDS = ('stress_zz', 'stress_yy', 'elastic_strain_zz', 'u_x')
@@ -601,20 +601,21 @@ def _check_gps_fem(results_by_name):
     return scaled_worst_result(errors, {item: _GPS_FEM_TOLERANCE for item in errors}, **details)
 
 
-# ---- solid_fem_frequency_response: a 10 x 1 mm bar on P2 triangles h = 0.125 mm, rollers on y_lo / y_hi and x_lo,
+# ---- solid_fem_frequency_response: a 10 x 1 mm bar on P2 triangles h = 0.25 mm, rollers on y_lo / y_hi and x_lo,
 # traction t on x_hi, mechanical_loss_factor eta, plane strain. 1D continuum: u = t sin(k x) / (c k cos(k L)), c = c11
-# (1 + j eta), k = omega sqrt(rho / c) (exp(+j omega t)); runs 'below' (0.5 f_1) and 'above' (1.5 f_1), f_1 = sqrt(c11
-# / rho) / (4 L). Re u_x and u_abs = |u| at x = L / 2 and L against it (P2 error ~ (k h)^3: first-estimate tolerance).
+# (1 + j eta), k = omega sqrt(rho / c) (exp(+j omega t)); run 'above' (1.5 f_1), f_1 = sqrt(c11 / rho) / (4 L)
+# (solid_fem_frequency_probe holds the probe and reaction tables below, near and above f_1). Re u_x and u_abs = |u| at
+# x = L / 2 and L against it (P2 error ~ (k h)^3: first-estimate tolerance).
 _BAR = (10e-3, 1e-3)
-_BAR_H = 0.125e-3
+_BAR_H = 0.25e-3
 _BAR_YOUNGS = float32_value(200e9)
 _BAR_POISSON = float32_value(0.3)
 _BAR_DENSITY = float32_value(7800.0)
 _BAR_LOSS = float32_value(2e-3)
 _BAR_TRACTION = 1e6
-_BAR_FACTORS = {'below': 0.5, 'above': 1.5}
+_BAR_FACTORS = {'above': 1.5}   # run: f / f_1
 _BAR_POINTS = {'middle': 0.5, 'end': 1.0}   # x / L
-_BAR_TOLERANCE = 1e-4         # relative to |u(L)| (P2 on h = L / 80)
+_BAR_TOLERANCE = 1e-4         # relative to |u(L)| (P2 on h = L / 40)
 
 
 def _bar_modulus():
@@ -675,10 +676,10 @@ def _check_bar(results_by_name):
     return scaled_worst_result(errors, {item: _BAR_TOLERANCE for item in errors}, **details)
 
 
-# ---- solid_fem_modes_cudss: the roller-box pencil (P2 triangles, h = 0.1 mm) by eigsh_shifted with factorization
+# ---- solid_fem_modes_cudss: the roller-box pencil (P2 triangles, h = 0.25 mm) by eigsh_shifted with factorization
 # superlu, cudss (real LDL^T, double) and cudss_mixed (float32 LDL^T refined to 1e-12), at 0 and at a target between the
 # 4th and 5th continuum modes (K - sigma M indefinite, default |diag|^-1/2 scaling); GPU, passes noted without nvmath.
-_CUDSS_BOX_H = 0.1e-3
+_CUDSS_BOX_H = 0.25e-3
 _CUDSS_EIGEN_TOLERANCE = 1e-9   # relative eigenvalue difference (both refined to full accuracy)
 
 
@@ -760,9 +761,8 @@ FEM_CASES = (
                     f'finite plate shifts it by O((a / L)^2) ~ 1e-4; tolerance {_KIRSCH_STRESS_TOLERANCE:g} of sigma. '
                     'A solid_probe of stress_xx at the top matches the derived value '
                     f'({_PROBE_TOLERANCE:g}), and the roller reactions are exact by equilibrium (F_x of x_lo = -sigma L, '
-                    f'F_y of y_lo = 0; {_REACTION_TOLERANCE:g}). cpu backend (the solve is a host SuperLU on either; '
-                    'the last gpu run took 58 s, 29 s of it in the study; heavy flag to re-time). measured = error = the '
-                    'worst deviation in tolerance units.',
+                    f'F_y of y_lo = 0; {_REACTION_TOLERANCE:g}). cpu backend (the solve is a host SuperLU on either). '
+                    'measured = error = the worst deviation in tolerance units.',
         specs=_kirsch_specs,
         check=_check_kirsch),
     SelfTestCase(
@@ -816,11 +816,11 @@ FEM_CASES = (
     SelfTestCase(
         name='solid_fem_frequency_response',
         label='Solid mechanics on triangles: driven lossy bar (frequency response)',
-        description=f'frequency_response runs of a {_BAR[0] * 1e3:g} x {_BAR[1] * 1e3:g} mm bar on P2 triangles of h '
+        description=f'frequency_response run of a {_BAR[0] * 1e3:g} x {_BAR[1] * 1e3:g} mm bar on P2 triangles of h '
                     f'= {_BAR_H * 1e3:g} mm (rollers on y_lo / y_hi and x_lo, traction {_BAR_TRACTION:g} Pa on x_hi, '
                     f'mechanical_loss_factor {_BAR_LOSS:g}, plane strain, float32-exact constants), cpu backend, at '
-                    f"{', '.join(f'{factor:g}' for factor in _BAR_FACTORS.values())} x f_1 = sqrt(c11 / rho) / (4 L) "
-                    '(runs below / above): derived u_x (real part) and u_abs at x = L / 2 and L against the continuum '
+                    f"{_BAR_FACTORS['above']:g} x f_1 = sqrt(c11 / rho) / (4 L): derived "
+                    'u_x (real part) and u_abs at x = L / 2 and L against the continuum '
                     'u = t sin(k x) / (c k cos(k L)), c = c11 (1 + j eta), k = omega sqrt(rho / c), within '
                     f'{_BAR_TOLERANCE:g} of |u(L)| (P2 error ~ (k h)^3). measured = error = the worst '
                     'deviation in tolerance units.',

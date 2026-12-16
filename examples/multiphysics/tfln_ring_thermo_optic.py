@@ -44,7 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from open_sol import api, plot_field_array
 
 MODEL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tfln_ring_thermo_optic.json')
-OUT_DIR = 'tfln_ring_thermo_optic_out'
+OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tfln_ring_thermo_optic_out')
 
 COLD_POWER = 1.0                                  # W/m, heats the ring by ~0.01 K
 COLD_SCAN = {'wavelength_start': 1532e-9, 'wavelength_stop': 1568e-9, 'n_wavelengths': 37}   # one FSR, 1 nm steps
@@ -103,7 +103,7 @@ def report_sweep(results):
     for quantity, series_name, filename in (('em.through_port', 'fraction_positive', 'tfln_ring_thermo_optic.png'),
                                             ('derived_series:dT_ring', None, 'tfln_ring_thermo_optic_dT.png'),
                                             ('derived_series:A_ring', None, 'tfln_ring_thermo_optic_A.png')):
-        print(f"Saved {results.sweep_figure(quantity, filename, series=series_name)}")
+        print(f"Saved {results.sweep_figure(quantity, os.path.join(OUT_DIR, filename), series=series_name)}")
 
     # the live snapshots are the last power's, one per wavelength in scan order (= its derived series points)
     last_series = sweep['derived_series'][-1]
@@ -115,8 +115,8 @@ def report_sweep(results):
             field_data = results.snapshot_field(hottest, name)
             plot_field_array(field_data, title=f"{field_data.info.label} at {wavelength*1e9:.2f} nm, "
                                                f"P_in = {sweep['values'][-1]:g} W/m (largest absorption)",
-                             filename=filename)
-            print(f"Saved {filename}")
+                             filename=os.path.join(OUT_DIR, filename))
+            print(f"Saved {os.path.join(OUT_DIR, filename)}")
 
 
 def run_thermo_optic_ring():

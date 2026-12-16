@@ -31,10 +31,24 @@ def factor_text(runtime) -> str:
 class DirectElasticSystem:
     """Factor / solve layer of ElasticFEMSystem and ElasticFEMSystem3D: K_ff factorised on demand by the 'linear'
     runtime, Newton tangent factors, static solves and reactions over the flat free mask `free` (c n) and
-    fixed_values(); hooks _check_static() and _reaction_mask(dof_mask)."""
+    fixed_values(); hooks _check_static(), _reaction_mask(dof_mask), _static_matrix() (the real K of static solves: 3D
+    with a PML the unstretched shell continuation) and _periodic_layout() (a phase-1 periodic cell: the static solves
+    on K_r = P^T K P of its masters, gauge columns pinned)."""
 
     _release_solution = False   # release_factor also drops the free-dof solution vector (3D: device memory)
     _reaction_components = 2    # components a reaction reports (F_x, F_y; 3D F_z too)
+    # largest |reaction| at the gauge pins of a free periodic cell / max |P^T f|: the loads balance
+    GAUGE_BALANCE_TOLERANCE = 1e-6
+
+    def _static_matrix(self):
+        """Hook: host real CSR K of the static solves (the operator; 3D with an elastic PML its unstretched twin)."""
+        return self.operator
+
+    def _periodic_layout(self):
+        """Hook: (P host real CSR (c n, n_r) over the free dofs, kept bool (n_r,) or None = every column) of a
+        phase-1 periodic static solve (forces on a hi-side dof join its master; columns not kept: the gauge pins of a
+        free cell, held at 0); None = no periodic cell."""
+        return None
 
     def _operator_missing(self) -> bool:
         """No K of an assembly (3D: neither assembled nor deferred; reading `operator` there would assemble it)."""
@@ -59,8 +73,10 @@ class DirectElasticSystem:
 
     def hand_over_factor(self):
         """The linear solver's K_ff factor (None unless it holds one), detached for a pencil of the same free pattern to
-        refactorise as previous= (the caller owns it: releases it when unused); the next solve factorises again."""
-        factor = self.linear_solver.detach_factor() if self._factor_holds_operator else None
+        refactorise as previous= (the caller owns it: releases it when unused); the next solve factorises again. A
+        periodic K_r or the unstretched K of a PML continuation is never the pencil's pattern: released."""
+        same_pattern = self._periodic_layout() is None and self._static_matrix() is self.operator
+        factor = self.linear_solver.detach_factor() if self._factor_holds_operator and same_pattern else None
         if factor is None:
             self.release_factor()   # a tangent or nothing: freed as before
             return None
@@ -82,7 +98,7 @@ class DirectElasticSystem:
         if self._solution is None or not self._factor_holds_operator:
             free = np.flatnonzero(self.free)
             # canonical, by the restriction loop; kept, so the modal pencil's K (+ K_sigma) of this pattern takes it (R3)
-            reduced = free_restriction(self.operator, self.free)
+            reduced = free_restriction(self._static_matrix(), self.free)
             self.runtime.hint_unknowns(reduced.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO before the branch
             if self.runtime.back_end in CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS:
                 # K_ff is symmetric by construction: planned from the host CSR, only its equilibrated lower triangle
@@ -102,14 +118,13 @@ class DirectElasticSystem:
         return np.array(to_host(self._solution), dtype=np.float64)
 
     def solve(self, load) -> None:
-        """unknown = K^-1 load on the free dofs with the held values lifted (one back substitution)."""
+        """unknown = K^-1 load on the free dofs with the held values lifted (one back substitution; a periodic cell:
+        fixed + P x_r)."""
         self._require_assembled()
         self._check_static()
         load = np.asarray(load, dtype=np.float64)
         fixed = self.fixed_values()
-        free = np.flatnonzero(self.free)
-        solution = fixed.copy()
-        solution[free] = self._solve_free((load - self.operator @ fixed)[free])
+        solution = fixed + self._static_correction(load - self._static_matrix() @ fixed)
         self.unknown = solution.reshape(-1, self.components)
         self.load = load
         self.residual = None
@@ -118,10 +133,58 @@ class DirectElasticSystem:
     def _homogeneous(self, load) -> np.ndarray:
         """Flat (c n,) K^-1 load with every held dof at 0 on the K factor of the last assembly (not a static solve)."""
         self._require_assembled()
-        free = np.flatnonzero(self.free)
+        self._check_static()
+        return self._static_correction(np.asarray(load, dtype=np.float64))
+
+    def _static_correction(self, rhs) -> np.ndarray:
+        """Flat (c n,) x of K x = rhs with x = 0 on the held dofs: K_ff^-1 rhs_f, or on a periodic cell P x_r with
+        K_r x_r = P^T rhs over the kept columns (gauge pins at 0, their reactions checked: _check_gauge)."""
+        layout = self._periodic_layout()
         solution = np.zeros(self.free.size)
-        solution[free] = self._solve_free(np.asarray(load, dtype=np.float64)[free])
-        return solution
+        if layout is None:
+            free = np.flatnonzero(self.free)
+            solution[free] = self._solve_free(rhs[free])
+            return solution
+        prolongation, kept = layout
+        reduced_rhs = np.asarray(prolongation.T @ rhs, dtype=np.float64)
+        reduced = np.zeros(prolongation.shape[1])
+        if kept is None:
+            reduced[...] = self._solve_periodic(prolongation, None, reduced_rhs)
+        else:
+            reduced[kept] = self._solve_periodic(prolongation, kept, reduced_rhs[kept])
+            self._check_gauge(prolongation, kept, reduced, reduced_rhs)
+        return prolongation @ reduced
+
+    def _solve_periodic(self, prolongation, kept, rhs) -> np.ndarray:
+        """Host float64 K_r^-1 rhs of the phase-1 cell (K_r = P_k^T K P_k over the kept columns), factorised once per
+        assembly by the 'linear' runtime."""
+        xp = array_module(self.backend)
+        if self._solution is None or not self._factor_holds_operator:
+            columns = prolongation if kept is None else prolongation[:, np.flatnonzero(kept)]
+            reduced = (columns.T @ self._static_matrix() @ columns).tocsr()
+            self.linear_solver.factorize(sparse_module(self.backend).csr_matrix(reduced))
+            self._factor_holds_operator = True
+            self._tangent_held = False
+            self._solution = xp.zeros(reduced.shape[0], dtype=np.float64)
+        self.linear_solver.solve(xp.asarray(rhs), self._solution, 'rhs')
+        return np.array(to_host(self._solution), dtype=np.float64)
+
+    def _check_gauge(self, prolongation, kept, reduced, reduced_rhs) -> None:
+        """ValueError when the gauge pins of a free periodic cell carry a reaction: the loads have a net resultant
+        (or moment about a periodic axis) that no support takes, so the static state does not exist."""
+        pinned = ~kept
+        if not pinned.any():
+            return
+        scale = float(np.abs(reduced_rhs).max()) if reduced_rhs.size else 0.0
+        if not scale > 0.0:
+            return
+        reaction = (prolongation.T @ (self._static_matrix() @ (prolongation @ reduced)) - reduced_rhs)[pinned]
+        share = float(np.abs(reaction).max()) / scale
+        if share > self.GAUGE_BALANCE_TOLERANCE:
+            raise ValueError(f'{self.label()}: the loads on the free periodic cell do not balance (net force or '
+                             f'moment {share:.3g} of the largest nodal load at the {int(pinned.sum())} gauge pin(s) of '
+                             'its free rigid motions): no static state exists. Balance the body forces and tractions '
+                             'over the cell, or add supports')
 
     def _tangent_solution(self, rhs) -> np.ndarray:
         """Host free-dof solution of rhs on the tangent the runtime just factorised (marks the tangent held)."""
@@ -169,7 +232,7 @@ class DirectElasticSystem:
         the held dofs of dof_mask in the last static solve (the force the support exerts on the solid)."""
         if self.load is None:
             raise RuntimeError(f'{self.label()}: reactions need a static solve first')
-        residual = (self.operator @ self.unknown.reshape(-1) - self.load if self.residual is None
+        residual = (self._static_matrix() @ self.unknown.reshape(-1) - self.load if self.residual is None
                     else self.residual).reshape(-1, self.components)
         totals = np.where(self._reaction_mask(dof_mask), residual, 0.0).sum(axis=0)
         return tuple(float(value) for value in totals[:self._reaction_components])
@@ -358,29 +421,10 @@ class ElasticFEMSystem(DirectElasticSystem):
             raise RuntimeError(f'{self.label()}: periodic axes with a bloch_k != 0 (a Bloch phase) have no static '
                                'solve; a plain periodic cell (every bloch_k 0) has')
 
-    def solve(self, load) -> None:
-        """DirectElasticSystem.solve; a plain periodic cell (bloch trivial): the reduced K_r = P^T K P of the periodic
-        masters (forces on a hi-side dof join its master), unknown = fixed + P x_r (one factor of K_r per assembly)."""
-        if self.bloch is None:
-            super().solve(load)
-            return
-        self._require_assembled()
-        self._check_static()
-        load = np.asarray(load, dtype=np.float64)
-        fixed = self.fixed_values()
-        prolongation = self._periodic_prolongation()
-        xp = array_module(self.backend)
-        if self._solution is None or not self._factor_holds_operator:
-            reduced = (prolongation.T @ self.operator @ prolongation).tocsr()
-            self.linear_solver.factorize(sparse_module(self.backend).csr_matrix(reduced))
-            self._factor_holds_operator = True
-            self._solution = xp.zeros(prolongation.shape[1], dtype=np.float64)
-        self.linear_solver.solve(xp.asarray(prolongation.T @ (load - self.operator @ fixed)), self._solution, 'rhs')
-        solution = fixed + prolongation @ np.array(to_host(self._solution), dtype=np.float64)
-        self.unknown = solution.reshape(-1, self.components)
-        self.load = load
-        self.residual = None
-        self.n_solves += 1
+    def _periodic_layout(self):
+        """A plain periodic cell (bloch trivial, _check_static): (P, None), the static solves on K_r = P^T K P of the
+        periodic masters (supports required by the rigid-mode check: no gauge)."""
+        return None if self.bloch is None else (self._periodic_prolongation(), None)
 
     def _periodic_prolongation(self):
         """Real host CSR P (c n_dofs, n_r) of a trivial-phase cell over the free dofs (kept until the next assembly)."""

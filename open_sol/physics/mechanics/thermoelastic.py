@@ -166,6 +166,8 @@ def _triangle_problem(solver):
     if solver.azimuthal_order:
         raise ValueError(f'{label}: thermoelastic damping needs azimuthal_order 0 (the cos(m phi) modes are not '
                          'modelled)')
+    if solver.guided:
+        raise ValueError(f'{label}: thermoelastic damping is not available for guided (2.5D) modes')
     dofs = system.dofs
     axisymmetric = solver.axisymmetric
     solid = np.asarray(solver._solid, dtype=bool) & np.asarray(solver._window_elements, dtype=bool)

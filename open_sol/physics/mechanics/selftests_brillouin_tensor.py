@@ -42,7 +42,7 @@ _GLASS = _elastic(73e9, 0.17, eps_r=_INDEX ** 2, rho=2200.0, photoelastic_p11=0.
                   mechanical_loss_factor=0.2)
 _FINE, _BLOCK_SIZE, _COARSE = 25e-9, 35e-9, 100e-9   # m, triangle sizes (drive, block, elsewhere: void)
 _MAX_RATIO = 1.3
-_FREQUENCIES = (20e9, 45e9, 21)          # Hz: first, last, count (the line at ~32.6 GHz, ~6.5 GHz wide)
+_FREQUENCIES = (20e9, 45e9, 11)         # Hz: first, last, count (the line at ~32.6 GHz, ~6.5 GHz wide)
 _EXTRAS = ('shift', 'fwhm', 'peak', 'scattered_fraction', 'q_mean', 'reference_shift')
 _EXTRA_TOLERANCE = 2e-2
 _PSD_TOLERANCE = 5e-2

@@ -37,7 +37,8 @@ AGGREGATION_SEED = 0             # tie-break order of the independent set: deter
 # prolongators T (one entry per aggregated row: ~1.25 per fine unknown over the levels) now wait on the host between
 # setups (_HostTentative): 11.96 - 1.25 ~ 10.7 in 3D, ~7.2 in 2D (booked high)
 HIERARCHY_ENTRIES_PER_UNKNOWN = 11
-SETUP_ENTRIES_PER_UNKNOWN = 8    # transient stacked P blocks and coarse products per fine unknown
+HIERARCHY_ENTRIES_PER_UNKNOWN_2D = 8     # 5-point operators (complexity ~1.3-1.4: their coarse rows spread far less)
+PROLONGATION_ENTRIES_PER_UNKNOWN = 2.8   # P rows per fine unknown (R = P^T holds as many), 2D and 3D alike
 HIERARCHY_VECTORS_PER_UNKNOWN = 4
 HIERARCHY_ROWS_PER_UNKNOWN = 3   # CSR indptr rows of P, R and the coarse operators per fine unknown (~1.75, booked high)
 # host aggregation of the fine operator: its copy plus int64 / bool temporaries (+16: strong_links' symmetric union,
@@ -77,12 +78,23 @@ def tentative_bytes(n_unknowns) -> int:
     return int(n_unknowns) * (HIERARCHY_VALUE_BYTES + 4 + 4)
 
 
+def hierarchy_entries(entries_per_row) -> int:
+    """Stored hierarchy entries (P, R, coarse operators) per fine unknown of an operator with entries_per_row."""
+    return HIERARCHY_ENTRIES_PER_UNKNOWN_2D if entries_per_row <= 5 else HIERARCHY_ENTRIES_PER_UNKNOWN
+
+
+def setup_entries(entries_per_row) -> float:
+    """Transient entries of a setup per fine unknown: the stacked P blocks and the coarse products (the hierarchy
+    without R)."""
+    return hierarchy_entries(entries_per_row) - PROLONGATION_ENTRIES_PER_UNKNOWN
+
+
 def hierarchy_bytes(n_unknowns, value_bytes, entries_per_row) -> int:
     """Device bytes of the hierarchy of an n_unknowns operator with entries_per_row (CPU): HIERARCHY_DTYPE matrices,
     vectors (value_bytes: the fine precision, conservative) and the cached nonzero pattern of the fine operator (the
     tentative prolongators wait on the host: tentative_bytes, a setup transient)."""
     n_unknowns = int(n_unknowns)
-    return int(n_unknowns * (HIERARCHY_ENTRIES_PER_UNKNOWN * (HIERARCHY_VALUE_BYTES + 4)
+    return int(n_unknowns * (hierarchy_entries(entries_per_row) * (HIERARCHY_VALUE_BYTES + 4)
                              + HIERARCHY_ROWS_PER_UNKNOWN * 4 + HIERARCHY_VECTORS_PER_UNKNOWN * value_bytes
                              + HIERARCHY_VALUE_BYTES + entries_per_row))
 
@@ -93,9 +105,9 @@ def setup_extra_bytes(n_unknowns, value_bytes, entries_per_row) -> int:
     on one row block, which follow each other (_build_level): the strength filter and the smoothing product A_F T on
     the filtered block it returns (both beside the uploaded T: tentative_bytes), the Galerkin product (T freed; a small
     operator's whole A @ P: n entries_per_row^2 bounds it). Not counted: the gpu column chunks' P_c copies
-    (_column_block, a few % of the peak) and a 3D A @ P result beyond SETUP_ENTRIES_PER_UNKNOWN entries per row."""
+    (_column_block, a few % of the peak) and a 3D A @ P result beyond setup_entries per row."""
     n_unknowns, entries_per_row = int(n_unknowns), int(entries_per_row)
-    per_unknown = (SETUP_ENTRIES_PER_UNKNOWN * (HIERARCHY_VALUE_BYTES + 4) + 2 * value_bytes
+    per_unknown = (setup_entries(entries_per_row) * (HIERARCHY_VALUE_BYTES + 4) + 2 * value_bytes
                    + 4 * entries_per_row + 12)
     entries = n_unknowns * entries_per_row
     block_entries = min(entries, PRODUCT_BLOCK_PRODUCTS)
@@ -110,7 +122,7 @@ def setup_extra_bytes(n_unknowns, value_bytes, entries_per_row) -> int:
     products = SETUP_PRODUCT_SHARE * n_unknowns * entries_per_row ** 2
     galerkin = (min(PRODUCT_WORKSPACE_BYTES, int(PRODUCT_BYTES_PER_PRODUCT * products))
                 + (HIERARCHY_VALUE_BYTES + (4 if sliced else 0)) * block_entries)
-    return n_unknowns * per_unknown + max(strength_filter, smoothing, galerkin)
+    return int(n_unknowns * per_unknown) + max(strength_filter, smoothing, galerkin)
 
 
 def kept_host_bytes(n_unknowns) -> int:
@@ -132,6 +144,10 @@ COARSENING_RATIO_GUESS = 0.2
 OPERATOR_COMPLEXITY_GUESS = 1.8
 AGGREGATION_HOST_PASSES = 7
 SETUP_DEVICE_PASSES = 20
+# gpu sparse products: every partial product gathers an entry of the right factor's row and probes a hash table, in the
+# symbolic and in the numeric phase; each is a random access, which moves a whole 32-byte memory sector
+DEVICE_SECTOR_BYTES = 32
+SPGEMM_ACCESSES_PER_PRODUCT = 4
 # gpu aggregation (device_aggregate_strong_links): diagonal, strength, union (csrgeam) and the two joins over the
 # entries, then per Luby round the hop / decide kernels over the strong edges and one sync (rounds: a guess, O(log n))
 AGGREGATION_DEVICE_PASSES = 5
@@ -154,7 +170,7 @@ def v_cycle_ops(n_unknowns, nnz, value_bytes, backend='gpu') -> tuple:
     from ..core import time_estimate as te
     levels = level_count_guess(n_unknowns)
     level_rows = n_unknowns / (1.0 - COARSENING_RATIO_GUESS)
-    transfer_entries = HIERARCHY_ENTRIES_PER_UNKNOWN * n_unknowns / 4.0
+    transfer_entries = PROLONGATION_ENTRIES_PER_UNKNOWN * n_unknowns
     products = ((2.0, te.Spmv(level_rows, OPERATOR_COMPLEXITY_GUESS * nnz, HIERARCHY_VALUE_BYTES)),
                 (2.0, te.Spmv(level_rows, transfer_entries, HIERARCHY_VALUE_BYTES)))
     if backend == 'gpu':   # per level the correction add; abs-max partials, exponent, scale in and out
@@ -169,20 +185,26 @@ def setup_ops(n_unknowns, nnz, value_bytes, backend='gpu') -> tuple:
     the cpu, the device twin on the gpu), transfers, Galerkin products on the backend, the coarsest dense inverse
     (Cholesky; n^3 / 3 potrf + 2 n^3 / 3 potri)."""
     from ..core import time_estimate as te
+    entries_per_row = nnz / max(n_unknowns, 1.0)
     if backend == 'gpu' and DEVICE_AGGREGATION:   # no host copy of the CSR: only the aggregates come back
         entry_bytes = nnz * (value_bytes + 4) + 8 * n_unknowns
+        # a Luby kernel reads its neighbours' keys at random, one sector per strong link
         aggregation = (te.Elementwise(AGGREGATION_DEVICE_PASSES * entry_bytes, 0.0, launches=AGGREGATION_DEVICE_PASSES),
-                       te.Elementwise(LUBY_ROUNDS_GUESS * 2 * (4 * nnz + 9 * n_unknowns), 0.0,
+                       te.Elementwise(LUBY_ROUNDS_GUESS * 2 * (DEVICE_SECTOR_BYTES * nnz + 9 * n_unknowns), 0.0,
                                       launches=2 * LUBY_ROUNDS_GUESS),
                        te.Sync(LUBY_ROUNDS_GUESS + 2), te.Transfer(8 * n_unknowns))
     else:
-        entries_per_row = nnz / max(n_unknowns, 1.0)
         host_bytes = aggregation_host_bytes(n_unknowns, max(int(round(entries_per_row)), 1))
         aggregation = (te.HostStream(AGGREGATION_HOST_PASSES * host_bytes), te.Transfer(nnz * (value_bytes + 4)))
     if backend == 'gpu':   # every setup uploads the tentative prolongators of all levels (_tentative)
-        aggregation += (te.Transfer(tentative_bytes(n_unknowns) / (1.0 - COARSENING_RATIO_GUESS)),)
+        # partial products of all levels: A_F T one per entry, A P and R (A P) one P row per entry (an A P row holds
+        # about as many entries as A's)
+        partial_products = OPERATOR_COMPLEXITY_GUESS * nnz * (1.0 + 2.0 * PROLONGATION_ENTRIES_PER_UNKNOWN)
+        aggregation += (te.Transfer(tentative_bytes(n_unknowns) / (1.0 - COARSENING_RATIO_GUESS)),
+                        te.Elementwise(SPGEMM_ACCESSES_PER_PRODUCT * DEVICE_SECTOR_BYTES * partial_products, 0.0,
+                                       launches=3 * level_count_guess(n_unknowns)))
     return aggregation + (
-        te.Elementwise(SETUP_DEVICE_PASSES * SETUP_ENTRIES_PER_UNKNOWN * n_unknowns * (HIERARCHY_VALUE_BYTES + 4),
+        te.Elementwise(SETUP_DEVICE_PASSES * setup_entries(entries_per_row) * n_unknowns * (HIERARCHY_VALUE_BYTES + 4),
                        0.0, launches=50 * level_count_guess(n_unknowns)),
         te.DenseFlops(float(COARSEST_UNKNOWNS) ** 3 * 1.0, host=True))
 

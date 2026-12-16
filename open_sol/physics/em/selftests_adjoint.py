@@ -264,8 +264,7 @@ ADJOINT_SELFTEST_CASES = (
                     'operator (the solve with -g), the separate eta_xy / eta_yx cotangents and the chain rule through '
                     'q = eps_xy^2 + g^2. cpu backend.',
         specs=lambda: cpu_specs(_xy_adjoint_specs(_ADJOINT_GYRATION)),
-        check=_check_xy_adjoint_gradient,
-        heavy=True),
+        check=_check_xy_adjoint_gradient),
     SelfTestCase(
         name='em_fdfd_subpixel_adjoint_gradient',
         label='EM FDFD adjoint sensitivity with subpixel smoothing vs finite difference',

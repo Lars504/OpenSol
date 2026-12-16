@@ -226,13 +226,18 @@ def _triangle_points(solver, label):
 
 def _triangle_parts(solver, dofs, displacement, reference_points):
     """[(values (m, q, c), Voigt strains (m, q, k))] per real part of a mode over every map element (small strain:
-    fem.elasticity element_strains, azimuthal_element_strains for an order m >= 1)."""
-    from ...fem.elasticity import azimuthal_element_strains, element_strains
-    components = solver.system.components
+    fem.elasticity element_strains, azimuthal_element_strains for an order m >= 1, guided_element_strains for a
+    guided (2.5D) solve at its k_z)."""
+    from ...fem.elasticity import (GUIDED_COMPONENTS, azimuthal_element_strains, element_strains,
+                                   guided_element_strains)
+    wavenumber = solver.eigen_solve.info.get('axial_wavenumber')
+    components = solver.system.components if wavenumber is None else GUIDED_COMPONENTS
     parts = []
     for part in _parts(displacement):
         nodal = part.reshape(-1, components)
-        if solver.azimuthal_order:
+        if wavenumber is not None:
+            values, strains = guided_element_strains(dofs, nodal, reference_points, wavenumber)
+        elif solver.azimuthal_order:
             values, strains = azimuthal_element_strains(dofs, nodal, reference_points, solver.azimuthal_order)[:2]
         else:
             values, strains = element_strains(dofs, nodal, reference_points, axisymmetric=solver.axisymmetric)

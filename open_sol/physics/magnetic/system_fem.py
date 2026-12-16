@@ -75,6 +75,8 @@ class MagneticFEMSystem:
         # conditions (later ones win shared dofs: faces < external field < held elements < the axis)
         self.face_kinds = dict.fromkeys(FACES, 'dirichlet')   # 'dirichlet' (A = 0) or 'natural' (symmetry)
         self.external_field = None    # (B_x, B_y) [T]
+        self.external_faces = ()      # window faces holding the external potential (not the mirror planes)
+        self.external_origin = None   # reference point (x, y) [m] of the external potential (mirror_fields)
         self.held = []                # (host bool element mask, held value: planar A, axisymmetric psi = r A)
         # materials (set_materials): per-axis linear nu, remanence, saturating curves per element
         self.reluctivity = None       # float64 (n_elements, 2) [m/H]
@@ -108,13 +110,21 @@ class MagneticFEMSystem:
         self.face_kinds[face] = kind
         self.operator_dirty = True
 
-    def set_external_field(self, B_x, B_y) -> None:
-        """Uniform applied flux density [T]: A = B_x y - B_y x (axisymmetric A_phi = B_y r / 2) on every window-edge
-        dof, coordinates from the window's x_lo / y_lo corner."""
+    def set_external_field(self, B_x, B_y, mirror_faces=None) -> None:
+        """Uniform applied flux density [T]: A = B_x (y - c_y) - B_y (x - c_x) (axisymmetric A_phi = B_y r / 2) on
+        every window-edge dof of the faces that are no model mirror plane (mirror_faces {face: sign of A}: those keep
+        their own face condition); c = mirror_fields.reference_point (on every odd plane, else the window's x_lo / y_lo
+        corner). ValueError when the field does not fit a plane (mirror_fields.check_external_field)."""
+        from .mirror_fields import check_external_field, reference_point
         if self.axisymmetric and B_x != 0.0:
             raise ValueError(f'{self.label()}: an axisymmetric external field is axial only (B_x = B_r must be 0, got '
                              f'{B_x})')
+        mirror_faces = dict(mirror_faces or {})
+        check_external_field(mirror_faces, (B_x, B_y), 'vector_2d', self.label())
+        x0, y0, x1, y1 = (float(value) for value in self.mesh.window[:4])
         self.external_field = (float(B_x), float(B_y))
+        self.external_faces = tuple(face for face in FACES if face not in mirror_faces)
+        self.external_origin = tuple(reference_point(mirror_faces, ((x0, x1), (y0, y1)), (x0, y0)))
         self.operator_dirty = True
 
     def add_held(self, element_mask, value) -> None:
@@ -218,15 +228,18 @@ class MagneticFEMSystem:
         dofs, mesh = self.dofs, self.mesh
         fixed_value = np.full(dofs.n_dofs, np.nan)
         points = dofs.dof_points()
-        x0, y0 = mesh.window[0], mesh.window[1]
+        x0 = mesh.window[0]
         for face, kind in self.face_kinds.items():
             if kind == 'dirichlet':
                 fixed_value[dofs.edge_dofs(self.face_edges(face))] = 0.0
-        if self.external_field is not None:
+        if self.external_field is not None and self.external_faces:
             B_x, B_y = self.external_field
-            ids = np.unique(np.concatenate([dofs.edge_dofs(self.face_edges(face)) for face in FACES]))
-            x, y = points[ids, 0] - x0, points[ids, 1] - y0
-            fixed_value[ids] = 0.5 * B_y * x if self.axisymmetric else B_x * y - B_y * x
+            ids = np.unique(np.concatenate([dofs.edge_dofs(self.face_edges(face)) for face in self.external_faces]))
+            if self.axisymmetric:
+                fixed_value[ids] = 0.5 * B_y * (points[ids, 0] - x0)
+            else:
+                x, y = points[ids, 0] - self.external_origin[0], points[ids, 1] - self.external_origin[1]
+                fixed_value[ids] = B_x * y - B_y * x
         for mask, value in self.held:
             ids = dofs.edge_dofs(mesh.element_edges[mask & self.window_elements].ravel())
             if self.axisymmetric:

@@ -19,6 +19,11 @@ templates, describe. Current state, no changelog.
   analytic and derived curves always evaluate on numpy, field expressions only on cpu runs. A new function goes in
   one of the tables with its arity and FUNCTION_DESCRIPTIONS entry (describe checks the keys); a real-only one also
   joins `_REAL_ONLY_FUNCTIONS`. Self-test: `expressions_complex` (selftests_analytic).
+- Expression trees: `parse_expression` returns the checked AST before the power / comparison rewrites and
+  `expression_from_tree` compiles a hand-built tree (copied, so shared subtrees are safe); `expression_derivatives`
+  differentiates such trees exactly (folding constructors, memoised per node). A new real function also needs a
+  rule in `DERIVATIVE_RULES` (or it refuses differentiation by name); complex functions are never differentiable.
+  Self-test: `pde_expression_derivatives` (physics/pde/selftests_forms) checks every rule is exercised.
 - Names: `<physics>_<field>` always, plain `<field>` when one physics alone provides it (parameters may not use it).
   Settings / feature params / material properties see parameters + x, y (field_dependent) + state names and t
   (state_dependent) / t alone (time_dependent: no x, y with t, `schema._number`); coupling 'expression': value + x, y +
@@ -169,6 +174,15 @@ templates, describe. Current state, no changelog.
   layers, rectangles across y = 0. Not yet: GUI (forms, canvas, Add physics: `schema.type_spaces` ignores 1, GUI
   solver_misfit calls pass no grid), 1D EM other than em_fdfd_sphere (slab_modes), point-source units in 1D (the 1D
   slab's P unit reads W/m; it is W/m^2, the help says so: `SPACES` has no 1D entry).
+- Splines (kind 'spline', `geometry.SPLINE_KIND`, `spline_vertices`): resolved into their sampled polygon, so the
+  resolved values['points'] are the `segments`-per-span vertices and the spec's points are values['control_points']:
+  code on polygon geometry tests `kind in geometry.POLYGON_KINDS` (never == 'polygon'), code on spec params (canvas
+  transforms) moves / maps the control points, array copies move both. No curved elements: meshers and gmsh see
+  straight chords (every chord end a PSLG vertex, so `segments` sets the boundary element size), auto sizing reads
+  values['curvature_radius']; a fem.Curve per spline (P2 midside projection) is not built. `SPLINE_MAX_VERTICES` caps
+  one curve (the meshers' O(n^2) crossing tests). Not yet: canvas handles (not in canvas_edit.POSITION_PARAMS; the
+  GUI 'spline' draw tool still makes a polygon). Self-tests: geometry_spline, fem_spline_triangle_mesh,
+  membrane_spline_drum.
 - Arrays (kind 'array'; `geometry._array_copies`; root file "Arrays, coordinates"): copy values = base + i pitch
   (exact float sums, so written-out copies mesh identically); the resolved array's values['inputs'] = the copies. So
   code walking composites treats an array as a union (`geometry.UNION_KINDS`; `composite_inputs` of a resolved array =
@@ -259,6 +273,12 @@ templates, describe. Current state, no changelog.
 - Swept prism layers (MeshSpec.sweep_axis 'z'): `model/swept_meshing.py` (rules in its header, user rules in the
   sweep_axis help, refusals `swept_mesh_problem` / `swept_refinement_problem`), fem `prism_layers`. The footprint
   goes through `triangle_meshing._plain_parts(..., size_field=)`: a change to the 2D mesher path reaches swept meshes.
+- Boundary layers (MeshSpec.boundary_layers, `meshing.boundary_layer_sizing` refusals, `TriangleSizing.boundary_layers`):
+  `triangle_meshing._layered` turns them into fem LayerChainRequests (outer faces by segment tag, objects by an offset
+  containment test at segment midpoints, mirror hi faces from the lo image); swept prisms get them through the
+  footprint (x / y faces and objects; z faces use face_sizes). The estimate adds `boundary_layer_triangles` (2 x rows
+  x side length / h per side) and the thinnest layer as the smallest size: a change to the row rule changes both.
+  `mesh_refinement` scales `first` by the level factor like every size.
 - Estimate sequence: one `estimates.estimate_model` per spec (parameters and geometry once, used meshes, estimate_memory
   with parts per mesh / physics, `fitted_memory_estimate` -> plain roles; the run-time stages on first call) feeds
   validate (`estimates=`), build, api.check / `_specs_time_estimate` and the GUI (cached per revision and budget);
@@ -341,7 +361,13 @@ templates, describe. Current state, no changelog.
   fluxes (heat_flux, convection, radiation, current_density, ...) take
   `definition_helpers.perimeter_flux_weights(ctx, solver, objects)` (adds the (r, z) / polar face scales), never
   `ctx.perimeter_weights` alone; `geometry.perimeter_weights` weights each exposed face by |normal| (curved edges
-  within ~2 %, rectangles exact; the raw staircase is +27 % on circles).
+  within ~2 %, rectangles exact; the raw staircase is +27 % on circles). 3D Cartesian tensor meshes (`BoxMasks`): the
+  perimeter is the union's voxel faces on its bounding box + 1 cell, `perimeter_weights` a `BoxValues` (area / cell
+  volume, |normal| from a [1, 2, 1]-smoothed gradient summed over the neighbouring surface cells as in 2D and read
+  at the face, half a cell out: at the cell centre a curved surface's normal tilts away from the face axis, a voxel
+  sphere of r = 6 cells then ~5 % short; the 2D rule reads at the centre, ~0.2 / R short with R in cells), staircase kept on thin
+  cells and right-angle edges so boxes on cell faces are exact); a consumer reads it on its box (`DiffusionPhysicsBase.add_boundary_flux`,
+  `HeatPhysics._weighted_cells`), never via a window-sized array. 3D sectors refuse it (metric face areas).
 - Session reads: Session checks arguments, picks the mesh view and delegates to `session.access` (root "Meshes per
   physics"); a cross-mesh read asks the SOURCE view's access (`values_on_window(target, ...)`, `values_at(points)`).
   `Session.values_at(physics, field, points)` is the public point read on the physics' own mesh (tensor: Cartesian 2D
@@ -455,7 +481,8 @@ templates, describe. Current state, no changelog.
   matrix, is a failed check, never compared: NaN passes every `>`); fail_above turns completed / partial
   runs 'failed', so a fail threshold stays far above solver precision and is None where a legitimate configuration
   exceeds it (resonance_q_positive: PML artefacts; mode_fraction_passivity: monitors inside a resonator). A
-  configuration a check cannot judge returns {check, skipped: reason}, never a guessed residual. Result checks key on
+  configuration a check cannot judge returns {check, skipped: reason}, never a guessed residual; a check that raises is
+  skipped too, with a run warning (a kept array its solver dropped: the check is dead, not passed). Result checks key on
   result content (`s_matrix_*` extras, normalised xy `fraction_*` series, a `q_factor` column, the terminal current /
   charge column), so a new result reusing those names is checked too. Solver balances cover the last build only (a
   sweep that builds per value: its last value; open: per-value hook records need the sweep table and api plumbing).
@@ -521,6 +548,8 @@ templates, describe. Current state, no changelog.
 - Stress stiffening (`solver_hooks.PrestressSolver`): a study eigen- or harmonic-solving solids calls
   `study._solve_static_states(runner, solved, with_loads, emit)` right after its background stage (with_loads False
   only in frequency_response: its loads are the drive).
+- Linear buckling (`study_buckling`, `solver_hooks.BucklingSolver`): the hook solves its own static state inside
+  `solve_buckling` (no `_solve_static_states` call), the eigen phases of the memory estimate are reused.
 - Physics drives (`solver_hooks.PhysicsDriveSolver`, frequency_response; brillouin_scattering): after the background
   stage and the static states, before `reset_frequency_response`, stage 'Optical drives' (only when a solved physics
   has drives) calls `bind_physics_drives(runner.physics, progress)`: the hook through which a feature of a solved
@@ -625,7 +654,8 @@ templates, describe. Current state, no changelog.
   priced on the profile's measured 'resonance_fit' curve), which the summary measures as `results_seconds` ("CLI time split"). Its build part is one generic item per owner of the memory
   items ('build of <owner>', `meshing.memory_item_owner`: a stage per kept / host item, passes over their bytes), so a
   host item a physics allocates only in the study is still priced as build work there (a lead when the ledger's stage
-  seconds of that step disagree). Counter-timed study work done at build (a factorisation in
+  seconds of that step disagree). Heavy physics work at build that no counter times (dense view factors, ray tests) is
+  priced by `PhysicsType.build_time_estimate`. Counter-timed study work done at build (a factorisation in
   finalize) reaches time_check as `seconds_at_build` (counters at `solvers_at_study_start`); api
   `_study_work_at_build` moves it out of the build seconds, else the 'study' rest group is short by that work.
 - Build estimate of meshes (`mesh_build_items`, `build_time_text`): its labels keep the "mesh '<name>': " prefix,
@@ -672,6 +702,20 @@ templates, describe. Current state, no changelog.
   'reported', never 'measured'; so are the whole-run factor rows, from each physics' solver counters
   (`solve_flow._CUDSS_PERMANENT_COUNTERS`: a new cuDSS runtime's permanent-bytes counter joins that tuple), shown
   only on a step booking no phase-bound factors (those report the same counters).
+- Solve flow placement details: a measured build group is per step, each step's 'build' items against the ledger stage
+  seconds `_ledger_step` booked there (`builder.CHECK_MESHING_STAGE` at the mesh of a one-mesh model), a set-up box less
+  its physics' counter-timed work at build (time_check group `seconds_at_build`, per 'solvers / <physics> / ...' group;
+  the totals' Build row subtracts the whole `seconds_at_build`, which the Study row counts). Model-wide study memory
+  ('model: ' run / phase items) never sits in the Materials box: phase items at the Results step, run items at the
+  couplings box (else the model step). Subpixel / conformal items naming a physics ("... '<physics>' ...":
+  `subpixel_geometry`, `boundary_locator`) go to that physics' set-up box, where its stages allocate them; only the
+  interface geometry stays in Materials. A study step's `FlowStage.at_work` lists every box working in it, those of its
+  job classes placed in an earlier step included (Flush, Feedback rounds re-run solves): the live run marks those
+  (`flow_story.running_boxes`); a step no box works in (snapshots, quantum noise algebra) marks none, its banner only.
+  Background physics follow the study's own rule (`_is_background`: optomechanics / quantum_noise by role,
+  `_optomechanical_solved`, as `study_optomechanics.optomechanical_roles`); a frequency-domain study with a coupling
+  reading a solved physics has no background stage (`_harmonic_readers`: the coupled wavelength scan). Repeated-pass
+  labels are one format on both sides ('<p> = <v>: <sector>': `time_estimate._sector_runs` = merged time_check runs).
 - Solve flow boxes: a box is a place where something is done or held, so the couplings box exists only for a model
   with coupling nodes (`_Builder.build_tail`: what the study follows); without it the run set-up's ledger stages
   (runner prepare, build temporaries freed, untracked) go to the model step, as the rest of the build. A study step
@@ -700,12 +744,16 @@ templates, describe. Current state, no changelog.
   parts takes its method by `MemoryEstimate.with_methods`. Memory a feature books is no step's (a physics method
   cannot name it): the flow lists it apart (`FlowMethod.feature_memory`), and only the physics' own unnamed items
   (`stepless_memory`) mean a step list to complete. Declared for every physics type x study the example models
-  use (each physics sub file names its builders); still without one, so on the plain item tables: optimization
-  studies of heat / potential, em_fdtd_bor, em_fdfd_bor eigenfrequency and the FEM BOR resonance search, line_block
-  FDFD / BOR solves, the couplings.
+  use (each physics sub file names its builders); still without one, so on the plain item tables (the set-up box's
+  generic "may already assemble here" line): optimization studies of heat / potential, em_fdtd_bor, em_fdfd_bor
+  eigenfrequency and the FEM BOR resonance search, line_block FDFD / BOR solves, magnetic_fields_transient (2D),
+  electric_currents_ac, heat_fluid, the PDE types (coefficient / general / weak form), moving_mesh,
+  pressure_acoustics_transient / _bem / _bem_3d, thermoviscous_acoustics, ray_acoustics(_3d), shell, plate, beam,
+  frame, nonlinear_solid(_3d), the couplings. A wrapper that adds study-specific items to a base estimate
+  (`combine`) keeps the base's method: replace it (`with_methods`) when the study runs another solve.
 - Solve flow teaching (what the browser's reading path shows per step): `MethodStep` / `SolveMethod` / `Term` carry
-  `equation` (TeX subset of the `core.solve_method` docstring), `symbols` ((TeX symbol, meaning) pairs: every symbol
-  of the equation a reader cannot guess) and `diagram` (an `app_state.flow_diagrams` spec; numbers only the physics
+  `equation` (TeX subset of the `core.solve_method` docstring; it has no `*`: a complex conjugate is `\bar{..}`, listed
+  in the symbols), `symbols` ((TeX symbol, meaning) pairs: every symbol of the equation a reader cannot guess) and `diagram` (an `app_state.flow_diagrams` spec; numbers only the physics
   knows go in its params, written from the same resolved values as the texts). The model-level boxes get theirs in
   solve_flow (`_MODEL_TEACHING`, `_mesh_teaching`, `_ELEMENT_MATERIALS_TEACHING`), a physics' governing equation is
   its `SolveMethod.equation` (shown in its set-up card). A diagram draws with `SolveFlow.context_of(box)`
@@ -725,6 +773,32 @@ templates, describe. Current state, no changelog.
   of `time_estimate.estimate_overheads` are one per such owner ('build of <owner>', `BUILD_OWNER_PREFIX`); the solve
   flow books them at the box of that owner's memory items (a job's: its physics' set-up box).
 
+## Apps (`ModelSpec.app`)
+- `model/app.py` is the one rule set (validation `app_issues` at node ('app',), input values, run spec, page grid);
+  it stays light (expressions / schema / spec at module level: the GUI thread calls it). Reading a run's outputs is
+  `app_outputs.collect_app_outputs(session, directory)`, on the session's thread only, returning a host dict with
+  PNG file paths (no bytes, no arrays): api.run_app, api.app_page and gui.app_form all go through it, never their own
+  field / result fetch.
+- A run of an app is `app_run_spec`: the input parameters become numbers (dependants follow) and the sweep is dropped;
+  the user's model is never changed. The app is post-processing: `app_state.document.results_inputs` leaves it out.
+- References to the app follow renames in `spec.py` (`rename_parameter`, `rename_physics`, `rename_derived_value`,
+  `rename_derived_curve`, `rename_result_key`, through `_app_outputs`): a new rename of a parameter, physics, derived
+  value, derived curve or feature must update app inputs / output sources too (a parameter rename also the layout
+  input items: `_rename_layout_inputs`).
+- Value outputs read `session.derived_values()` (every derived value, NaN on failure): a NaN becomes an error entry,
+  never a silent value; front ends report `errors` (CLI exit 1).
+- Layout: `model/app_layout.py` is the one parse of `AppSpec.layout` into LayoutNodes (`app_layout`; null = the
+  flat app, which both renderers draw as before). Renderers never read the layout JSON: gui.app_form walks
+  `app_layout(app).all_items()`, viz.app_page gets `layout_plain` through `app.app_page_data`; a new item kind is a
+  `_Parser.node` branch, a `_node_json` entry, `LAYOUT_HELP` text and one branch in each renderer. Layout issues sit
+  at node ('app',) (the GUI tree has no app node) and name the item by its file location (`app.layout[0].items[1]`).
+  Unplaced inputs / outputs go to the default area with an info issue, never dropped.
+- Input controls: `input_control` / `input_widget` (automatic: 'combo' with choices, else 'number'; never a guessed
+  checkbox, so flat apps keep their meaning). Combo / checkbox values are enforced in `app_values` (`snap_choice`)
+  and are that input's page grid; `app_grid` refuses an invalid layout or control before any run.
+- Layout edits (`edit_layout`, `place_node`) change a copy and check nothing: the caller re-parses the result
+  (`app_layout`) and refuses it when invalid (the Qt editor does), so a saved layout is always valid.
+
 ## Registry, templates, describe
 - A loop over `spec.physics` that skips unregistered types (validate reports them) takes
   `schema.known_physics(spec, registry)` -> (PhysicsSpec, PhysicsType).
@@ -739,4 +813,5 @@ templates, describe. Current state, no changelog.
 
 ## Import contracts
 - `import_contracts.CONTRACTS`: pattern and scope rules in its comments. A stale exception or importer pattern fails
-  the check: delete it with the code it excused. Imports by `importlib.import_module` are invisible to it.
+  the check: delete it with the code it excused. Imports by `importlib.import_module` are invisible to it. The parsed
+  import records are kept in `open_sol/__pycache__/import_records.pickle` (per file mtime and size).

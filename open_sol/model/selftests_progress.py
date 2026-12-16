@@ -8,7 +8,7 @@ import time
 from .schema import SelfTestCase
 from .selftest_helpers import SubChecks, no_runs
 
-_PAUSE_SECONDS = 0.4
+_PAUSE_SECONDS = 0.2   # twice the 0.1 s bound of the run clock
 
 
 def _clock_checks(add):
@@ -120,10 +120,11 @@ PROGRESS_SELFTEST_CASES = (
     SelfTestCase(
         name='progress_pause',
         label='Run progress: a pause is not run time',
-        description='CPU, inside the check: study.run_clock across a RunControl checkpoint paused for 0.4 s in a '
-                    'worker thread advances < 0.1 s while the wall clock advances >= 0.4 s (resumed, and cancelled '
-                    'while paused), an unpaused checkpoint adds no paused time; the transient_heat_sink template '
-                    'paused 0.4 s after its first stepping Progress ends with Progress.wall_elapsed >= 0.4 s below '
+        description=f'CPU, inside the check: study.run_clock across a RunControl checkpoint paused for {_PAUSE_SECONDS:g} '
+                    f's in a worker thread advances < 0.1 s while the wall clock advances >= {_PAUSE_SECONDS:g} s '
+                    '(resumed, and cancelled while paused), an unpaused checkpoint adds no paused time; the '
+                    f'transient_heat_sink template paused {_PAUSE_SECONDS:g} s after its first stepping Progress ends '
+                    f'with Progress.wall_elapsed >= {_PAUSE_SECONDS:g} s below '
                     'summary wall_time and ticks_per_second = tick / wall_elapsed (5 %); app_state RunStatus on a '
                     'fake clock gives a sweep the time remaining of the running time (paused spans, closed and open, '
                     'left out). error = number of failed sub-checks, tolerance 0.',

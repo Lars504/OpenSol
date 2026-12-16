@@ -28,10 +28,12 @@ from .definition_magnetostatics import (_ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURV
                                         _curve_material_issues, _face_setter,
                                         _material_property as _material_property_2d, _method_misfit,
                                         _scalar_outputs, _selected_material_properties, _validate_whole_window,
+                                        external_field_mirror_issues,
                                         KEPT_PRECONDITIONER_ITEM, kept_preconditioner_bytes,
                                         magnetostatics_solve_method, mirror_plane_issues, saturation_iterations,
                                         with_solve_method)
 from .fields import MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PROBE_COMPONENTS
+from .lorentz3d import FORCE_SUFFIXES
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_3D_PROPERTY_ARRAYS, MAGNETIC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
 from .renderer import MAGNETIC_3D_FIELD_INFOS
@@ -81,8 +83,9 @@ _SATURATION_HELP = (
     'mu0 (mu_dc - 1) / J_s (initial permeability mu_dc, B -> mu0 H + J_s), no hysteresis. Isotropic: mu_dc_xx, _yy, '
     '_zz must be equal (validation error). A fixed point on ln of the secant permeability mu = B(|H|) / (mu0 |H|) at '
     'the cell-centre |H| (settings nonlinear_*); energy and coil inductances are then secant values. Unset = linear; '
-    'mu_dc <= 1 stays linear. Not with a remanence or a bh_curve in the same material (validation error). Typical: '
-    'iron 2.15, electrical steel 2.0, Metglas 0.6 - 1.6, Mn-Zn ferrite 0.4 - 0.5, NiFe (mu-metal) 0.8.')
+    'mu_dc <= 1 stays linear. Not with a remanence or a bh_curve in the same material (validation error); '
+    'magnetic_fields_ac_3d reads it only with its setting ac_nonlinearity. Typical: iron 2.15, electrical steel '
+    '2.0, Metglas 0.6 - 1.6, Mn-Zn ferrite 0.4 - 0.5, NiFe (mu-metal) 0.8.')
 _MATERIAL_PROPERTIES = (
     _material_property('mu_dc', 'Static relative permeability', '1', _MU_DC_HELP, _MU_DC_TIP, positive=True),
     *(_material_property(f'mu_dc_{axis}{axis}', f'Static relative permeability along {axis}', '1',
@@ -96,6 +99,7 @@ _MATERIAL_PROPERTIES = (
                        positive=True),
     _BH_CURVE,   # the 2D Param (rows [H, B]); isotropic, mu_dc ignored in its cells
 )
+MAGNETOSTATICS_3D_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: magnetic_fields_ac_3d reuses the Params
 
 
 # ---- feature texts ----
@@ -112,8 +116,9 @@ _SYMMETRY_DESCRIPTION = (
     'to it even; Results.field(unfold=True)), derived values reaching it add the signed image (even fields integrate '
     'x 2, odd ones to 0; max / min include the image), the energy scalar counts the image (x 2 per mirror plane) and a coil whose winding reaches the face joins '
     'its image in series (flux linkage and inductance x 2 per plane reached, result extra mirror_factor). So no longer '
-    'the plain face next to ideal iron (use ideal_iron). Errors: another magnetic face feature on the face, an '
-    'external_field, another physics with mirror bc settings not mirroring the face, parity sectors. The reverse of '
+    'the plain face next to ideal iron (use ideal_iron). An external_field beside it must be normal to it. Errors: '
+    'another magnetic face feature on the face, another physics with mirror bc settings not mirroring the face, '
+    'parity sectors. The reverse of '
     '2D magnetostatics (this type solves for the scalar potential). Anchors the solve.')
 _EXTERNAL_FIELD_DESCRIPTION = (
     "Uniform applied flux density (B_x, B_y, B_z), selection 'all' only, one per physics: the outermost window cells "
@@ -121,7 +126,12 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'cell widths. Keep objects several object sizes from the window edges (error ~ (object size / distance)^3 of a '
     'dipole). The ring cells leave the solve (B, H read 0 there) and face features under it do nothing. Tetrahedra: '
     'phi_m held on the window faces, no ring (every element stays free; wins over face features). Anchors the solve. '
-    'Typical: the Earth field ~5e-5 T, a Helmholtz coil 1e-4 - 1e-2 T.')
+    'Typical: the Earth field ~5e-5 T, a Helmholtz coil 1e-4 - 1e-2 T. Model mirror planes keep their own face '
+    'condition (no ring there) and the field must fit each: normal to a symmetry plane (phi_m = 0: only the component '
+    "along its normal), along an insulation plane (another physics' mirror plane with this physics' default "
+    'insulation: normal component 0); r is then measured from a reference point on every symmetry plane (else the '
+    'window corner), so a 1/8 model in a uniform field is the full model cut. Two symmetry planes on one axis with a '
+    'field normal to them are an error (phi_m cannot vanish on both).')
 _IDEAL_IRON_DESCRIPTION = (
     'Ideal iron (mu -> infinity): phi_m held on the selected cells for the whole run, H = 0 inside, B normal to its '
     'surface; the cells leave the solve (B, H read 0). Two regions at different potentials drive flux between them '
@@ -155,7 +165,11 @@ _SCALARS_HELP = (
     'their image). energy [J]: field energy of the free cells, the sum over faces of B_n^2 / (2 mu0 mu_face) times '
     'the face volume (held cells and the external-field ring excluded, held-free faces count their free half cell; '
     'with remanence the energy of B alone; saturating: the secant value; tetrahedra: exact integrals of the element '
-    'fields); <coil>_flux_linkage [Wb] and <coil>_inductance [H] of every enabled coil, as its table result.')
+    'fields); <coil>_flux_linkage [Wb] and <coil>_inductance [H] of every enabled coil, as its table result; '
+    '<coil>_force_x / _y / _z [N] and <coil>_torque_x / _y / _z [N m]: the Lorentz force int J x B dV on the coil '
+    'current (its own J, the total B; no magnetisation force) and its moment int r x (J x B) dV about the model origin '
+    '(about a point p: torque - p x force); tensor mesh from the cell-centre J and B, tetrahedra by exact quadrature. '
+    'The coupling magnetic_solid_lorentz_force_3d hands the density J x B to solid_mechanics_3d.')
 _PHYSICS_DESCRIPTION = (
     '3D magnetostatics by the reduced scalar potential, finite volumes (7-point stencil): H = T - grad phi_m (T the '
     'coil fields), B = mu0 mu_dc H + B_r, div B = 0, solved for u = mu0 phi_m with per-axis mu_dc (no cross terms) '
@@ -163,8 +177,9 @@ _PHYSICS_DESCRIPTION = (
     'the face fluxes to the cell centres, H = (B - B_r) / (mu0 mu_dc) per axis, w_mag = sum of B^2 / (2 mu0 mu_dc) '
     'per axis (not B . H / 2 in magnets), J = curl T. Outer faces default to magnetic insulation. Saturating materials '
     '(isotropic) run a fixed point on ln of the secant permeability, one assembly and warm-started solve per iteration '
-    "(settings nonlinear_*; no 'newton'); field mu_eff shows the assembled permeability. No Lorentz force yet, no eddy "
-    'currents. Linear solver pcg (Automatic: multigrid). A time-dependent study re-solves only when mu_dc, a '
+    "(settings nonlinear_*; no 'newton'); field mu_eff shows the assembled permeability. Lorentz force on the coils: "
+    'scalars <coil>_force_* / _torque_*, density J x B into solid_mechanics_3d (magnetic_solid_lorentz_force_3d). No '
+    'eddy currents. Linear solver pcg (Automatic: multigrid). A time-dependent study re-solves only when mu_dc, a '
     'saturation or a remanence changed. Fields are edge-extended into an EM PML shell. Tetrahedron mesh (3D '
     'Cartesian): phi_m elements (setting discretization) on affine tetrahedra, sparse direct solver (Automatic: cuDSS '
     'on the gpu backend with nvmath-python, else host SuperLU; one factorisation per saturation iteration); B, H, '
@@ -173,6 +188,16 @@ _PHYSICS_DESCRIPTION = (
 _PHYSICS_SUMMARY = ('Static magnetic fields of coils, permanent magnets, magnetic (also saturating) materials and an '
                     'applied field in 3D, by the magnetic scalar potential. Gives the flux density, the field energy '
                     'and coil inductances.')
+
+
+def _scalar_outputs_3d(settings_values, physics_spec):
+    """energy, then per enabled coil <coil>_flux_linkage / _inductance and the Lorentz totals <coil>_force_x / _y /
+    _z, _torque_x / _y / _z (lorentz3d.FORCE_SUFFIXES)."""
+    names = list(_scalar_outputs(settings_values, physics_spec))
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type == 'coil':
+            names.extend(f'{feature.name}_{suffix}' for suffix in FORCE_SUFFIXES)
+    return tuple(names)
 
 
 # ---- feature apply / result callbacks (worker thread, GPU) ----
@@ -315,6 +340,13 @@ def _single_precision_coil_issues(vctx, physics_spec, path):
                                    "precision 'double' or 'mixed'")]
 
 
+def _validate_external_field(vctx, physics_spec, feature_spec, values):
+    """Selection 'all' only; the applied field fitting every model mirror plane (external_field_mirror_issues,
+    potential 'scalar_3d': normal to a symmetry plane (phi_m = 0), along an insulation plane)."""
+    return (_validate_whole_window(vctx, physics_spec, feature_spec, values)
+            + external_field_mirror_issues(vctx, physics_spec, feature_spec, values, 'scalar_3d', 'xyz'))
+
+
 def _validate_magnetostatics_3d(vctx, physics_spec, settings_values):
     """At most one external field; CG limit / direct size, face, mirror-plane (mirror_plane_issues) and held-object
     conflicts, the coil precision warning (else the single-precision mu contrast warning), the saturation rules."""
@@ -441,8 +473,8 @@ _WORDS_3D = DiffusionWords(
     sources_title='Add the coils, magnets and applied field',
     sources='The source field of the coils, magnet remanence and the applied field become the right-hand side.',
     solution='One solve gives the scalar potential everywhere; H follows from its gradient.',
-    fields='H, B and the energy density follow from the potential on the mesh; the coil flux linkages and '
-           'inductances are summed.',
+    fields='H, B and the energy density follow from the potential on the mesh; the coil flux linkages, inductances '
+           'and Lorentz forces and torques are summed.',
     equation=(r'\nabla \cdot \mathbf{B} &= 0, \quad \mathbf{B} = \mu_{r} \left( \mathbf{w} - \nabla u \right) \\ '
               r'u &= \mu_{0} \Omega, \quad \mathbf{w} = \mu_{0} \mathbf{T} + \frac{\mathbf{B}_{r}}{\mu_{r}}, \quad '
               r'\nabla \times \mathbf{T} = \mathbf{J}'),
@@ -458,12 +490,14 @@ _WORDS_3D = DiffusionWords(
     source_text='drive: what the coils, magnets and the applied field push through the faces, per volume',
     flux_text='',
     fields_equation=(r'\mathbf{H} = \mathbf{T} - \nabla \Omega, \quad w = \sum_{c = x, y, z} \frac{B_{c}^{2}}{2 '
-                     r'\mu_{0} \mu_{r, c}}'),
+                     r'\mu_{0} \mu_{r, c}}, \quad \mathbf{F} = \int \mathbf{J} \times \mathbf{B} \, dV'),
     fields_symbols=((r'\mathbf{H}', 'magnetic field'),
                     ('w', 'magnetic energy density, per axis with that axis\' permeability (a saturating cell: its '
                           'present value); summed over the cells it gives the field energy. Exact for linear '
                           'materials, only an approximation with a magnet (the energy of B alone, not the magnet '
-                          'co-energy) or saturation (the secant value, not the area under the B-H curve)')))
+                          'co-energy) or saturation (the secant value, not the area under the B-H curve)'),
+                    (r'\mathbf{F}', 'Lorentz force on a coil current (with its moment about the origin; the density J '
+                                    'x B is what a coupled solid_mechanics_3d receives)')))
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -554,7 +588,7 @@ _FEATURES = (
                               tip='Strength of the applied field along z.\n\nThe Earth field is about 0.00005.')),
                 summary='Applies a uniform magnetic field, held at the domain faces, around the objects inside.',
                 description=_EXTERNAL_FIELD_DESCRIPTION, apply=_apply_external_field,
-                validate=_validate_whole_window, grids=_GRIDS),
+                validate=_validate_external_field, grids=_GRIDS),
     FeatureType('ideal_iron', 'Ideal iron (fixed magnetic potential)', 'domain_condition', 'domain',
                 params=(Param('potential', 'float', 0.0, label='Magnetic scalar potential', unit='A',
                               help='Magnetomotive force against phi_m = 0; 0 for a single iron region.',
@@ -630,7 +664,7 @@ MAGNETOSTATICS_3D = PhysicsType(
     validate=_validate_magnetostatics_3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    scalar_outputs=_scalar_outputs,
+    scalar_outputs=_scalar_outputs_3d,
     scalar_outputs_help=_SCALARS_HELP,
     backends=('gpu', 'cpu'),   # MagneticPhysics3D on the Domain's xp; DiffusionSystem 3D runs on both (FEM: host)
 )

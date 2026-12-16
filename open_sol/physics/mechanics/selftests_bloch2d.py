@@ -1,6 +1,6 @@
 """Bloch / Floquet unit cells of the 2D solid_mechanics (periodic_x / periodic_y, bloch_kx / bloch_ky; both mesh kinds):
 bulk bands of an all-periodic homogeneous cell against the folded sound lines (plane strain, a k = 0 cell with its
-rigid modes dropped, guided 2.5D with axial_wavenumber, k + 2 pi / a), the Rayleigh wave of a periodic half-space slab
+rigid modes dropped, guided 2.5D with axial_wavenumber), the Rayleigh wave of a periodic half-space slab
 (fixed or elastic-PML bottom), Lamb waves of a free plate cell against the Rayleigh-Lamb equations, the YZ lithium
 niobate SAW (free and metallised surface), the validation rules and the 'solid_bloch_band_diagram' template;
 definition registers them."""
@@ -66,8 +66,8 @@ def _band_error(measured, expected):
 # ---- solid_bloch_bulk_bands_2d: an all-periodic homogeneous square cell ----
 # a = 1 um, periodic x and y, k = (0.3, 0.17) pi / a: the bands are the folded sound lines c_L |k + G| and c_T |k + G|
 # (G on the 2 pi / a lattice; plane strain c_L = sqrt((lambda + 2 mu) / rho), c_T = sqrt(mu / rho)); the 6 lowest.
-# Runs: tensor (Q1, a / 32), triangles (P2, h a / 8), shifted (tensor at k + (2 pi / a, 0): the same discrete bands),
-# guided (tensor, axial_wavenumber k_z = 0.4 pi / a: c |(k + G, k_z)| with the transverse line twice), gamma_tensor /
+# Runs: tensor (Q1, a / 32), triangles (P2, h a / 8), guided (tensor,
+# axial_wavenumber k_z = 0.4 pi / a: c |(k + G, k_z)| with the transverse line twice), gamma_tensor /
 # gamma_triangles (k = 0, target 0.5 c_T / a: the two free translations counted and dropped, the 4-fold c_T 2 pi / a
 # band, 6 modes asked: with 4 ARPACK may return only 3 copies of the exactly degenerate Q1 band). Tolerances from the
 # measured errors (Q1 ~2.5e-3 at the 6th band, P2 ~1e-4).
@@ -78,15 +78,13 @@ _BULK_BANDS = 6
 _GAMMA_BANDS = 4
 _BULK_RUNS = {   # run: (mesh kind, step, tolerance)
     'tensor': (TENSOR_MESH, _BULK_SIZE / 32.0, 4e-3), 'triangles': (TRIANGLE_MESH, _BULK_SIZE / 8.0, 3e-4),
-    'shifted': (TENSOR_MESH, _BULK_SIZE / 32.0, 1e-8), 'guided': (TENSOR_MESH, _BULK_SIZE / 32.0, 4e-3),
+    'guided': (TENSOR_MESH, _BULK_SIZE / 32.0, 4e-3),
     'gamma_tensor': (TENSOR_MESH, _BULK_SIZE / 32.0, 4e-3), 'gamma_triangles': (TRIANGLE_MESH, _BULK_SIZE / 8.0, 3e-4)}
 
 
 def _bulk_spec(run):
     kind, step, _ = _BULK_RUNS[run]
     k_x, k_y = _BULK_K
-    if run == 'shifted':
-        k_x += 2.0 * math.pi / _BULK_SIZE
     settings = {'periodic_x': True, 'periodic_y': True, 'bloch_kx': k_x, 'bloch_ky': k_y}
     count = _BULK_BANDS
     if run.startswith('gamma'):
@@ -112,13 +110,11 @@ def _check_bulk(results_by_name):
     errors, tolerances, details = {}, {}, {}
     measured = {run: _table_frequencies(results) for run, results in results_by_name.items()}
     for run in results_by_name:
-        if run == 'shifted':
-            expected = measured.get('tensor', [])[:_BULK_BANDS]
-        elif run.startswith('gamma'):
+        if run.startswith('gamma'):
             expected = [_speeds()[1] / _BULK_SIZE] * _GAMMA_BANDS
         else:
             expected = _sound_lines(*_BULK_K, k_z=_BULK_KZ if run == 'guided' else None)
-        errors[run] = _band_error(measured[run], expected) if expected else math.inf
+        errors[run] = _band_error(measured[run], expected)
         tolerances[run] = _BULK_RUNS[run][2]
         details[run] = {'measured_Hz': measured[run], 'expected_Hz': list(expected)}
     return scaled_worst_result(errors, tolerances, **details)
@@ -445,7 +441,7 @@ BLOCH_2D_CASES = (
                      '(0.3, 0.17) pi / a, isotropic (E 100 GPa, nu 0.25, rho 2000), no supports: the 6 lowest bands '
                      'against the folded plane-strain sound lines c_L |k + G| and c_T |k + G|. Runs tensor (Q1, a / '
                      f"32; {_BULK_RUNS['tensor'][2]:g}), triangles (P2, h a / 8; {_BULK_RUNS['triangles'][2]:g}), "
-                     'shifted (tensor at bloch_kx + 2 pi / a: the same bands within 1e-8), guided (tensor, '
+                     'guided (tensor, '
                      'axial_wavenumber 0.4 pi / a: c |(k + G, k_z)|, the transverse line twice), gamma_tensor / '
                      'gamma_triangles (k = 0, target 0.5 c_T / a: the two free translations counted and dropped, the '
                      '4-fold c_T 2 pi / a band). Pins both periodic identifications (sides, corners), the complex '

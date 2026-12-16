@@ -1,5 +1,5 @@
 """Profile em_fdfd_3d on the Yee tensor grid (eigenfrequency, cudss_mixed eigen node) on the gpu: the example
-fdfd_mie_sphere_resonance_3d (open CPML eighth sphere, subpixel smoothing, ~1e5 unknowns) and the em3d_fdfd_bragg_cell
+fdfd_mie_sphere_resonance_3d (open CPML eighth sphere, subpixel smoothing, ~4e4 unknowns) and the em3d_fdfd_bragg_cell
 k_z sweep (2.3 s); the example on the double cuDSS factor: profiler_solver_em_fdfd_3d_double_factor.py. Run from any
 folder (scale the example with --set dx_cell=30*nm):
 python profiler_solver_em_fdfd_3d.py [--runs mie bragg__sweep] [--no-cprofile]"""

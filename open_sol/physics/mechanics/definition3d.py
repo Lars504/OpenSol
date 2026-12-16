@@ -26,13 +26,21 @@ from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATI
                                          linear_solver_precision, merged_materials, on_tetrahedra,
                                          own_mirror_face_conflicts, point_cells, reduced_sweep_memory_items,
                                          spec_merged_materials, validate_points_inside, validated_linear_precision)
-from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
+from ...model.schema import (LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
-from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS, arnoldi_basis_size
+from ...solvers.arpack_shift_invert import (APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS,
+                                            LANCZOS_APPLICATIONS_PER_BASIS, arnoldi_basis_size)
 from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
+from .definition_band_kerr import (BAND_ITEM, KERR_ITEM, band_dispersion_feature, band_kerr_time,
+                                   kerr_coefficients_feature)
+from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_table_feature, with_buckling_memory,
+                                  with_buckling_time)
+from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues, dynamics_settings,
+                                 follow_time_held, follow_time_loads, initial_values_feature, scalar_outputs,
+                                 steps_in_time, time_values, timed, with_dynamics_memory, with_dynamics_time)
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES_3D,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
@@ -44,15 +52,18 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 frequency_probe_feature, material_issues, materials_setting, mixed_formulation,
                                 modal_kept_count, modal_resonance_count, modal_study_issues, model_mirror_issues,
                                 nonlinear_state_infos, outer_faces, piezo_material_issues, plain_value,
-                                pml_crossing_issues, prestress_issues, register_support, resonance_table_feature,
-                                solid_linear_solver, solid_study, stiffness_follows_state, support_holders,
+                                pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
+                                resonance_table_feature, solid_linear_solver, solid_study, stiffness_follows_state,
+                                support_holders,
                                 support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
                                    split_eigen_items, split_linear_items)
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
-from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT_ITEM, block_modes_method, cg_steps,
+from .definition_ports3d import WAVEGUIDE_PORT_FEATURES, waveguide_port_time
+from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT_ITEM,
+                                 block_modes_method, cg_steps,
                                  coupled_solid, direct_static_steps, formulation_of, item_labels, linear_back_end,
                                  lowest_modes_method, modal_method, newton_factorizations, newton_steps, prestress_steps,
                                  response_method,
@@ -74,6 +85,7 @@ from .multigrid3d import (CHEBYSHEV_DEGREE, POWER_ITERATIONS, block_cycle_bytes,
 from .pml3d import DEFAULT_PML_CELLS, DEFAULT_PML_REFLECTION, PMLPadding
 from .renderer3d import SolidRenderer3D
 from .squeeze_film import GAP_SIDES, VENT_CHOICES
+from .structural_dynamics import DYNAMIC_FIELD_INFOS_3D, DYNAMIC_FIELDS_3D
 from .selftests_3d import HEATED_CHIP_STRESS_DESCRIPTION, HEATED_CHIP_STRESS_LABEL, heated_chip_stress_3d_spec
 from .selftests_bloch3d import BAND_DIAGRAM_3D_DESCRIPTION, BAND_DIAGRAM_3D_LABEL, solid_bloch_band_diagram_3d_spec
 from .viscoelastic import MIXED
@@ -92,15 +104,12 @@ _INTERFACE_FEATURES = ('fixed', 'displacement', 'boundary_load')   # also on obj
 # unknowns: fem.diffusion3d.FEM_FILL_FACTOR_3D x ~2.1 (9 block entries vs 3^(4/3)); nodal display outputs kept on the
 # host. Uncalibrated: compare summary.json solvers <physics>.roles.linear.counters.host_factor_bytes.
 _TET_FILL_FACTOR = {1: 4.0, 2: 6.0}
-# Host SuperLU seconds of the vector stiffness (and K - sigma M) over the 7-point 3D curves at equal unknowns. P2 from
-# solid_fem3d_roller_box_modes (cpu profile 2026-10-22, 24k free dofs: factor 2.07 s vs 0.66 s, solve 0.018 s vs 0.006
-# s); P1 a guess (smaller element blocks), uncalibrated. Pricing at stored entries / 7 instead overestimated ~60x.
-_TET_LU_TIME_SCALE = {1: 1.5, 2: 3.1}
-_TET_SOLVE_TIME_SCALE = {1: 1.5, 2: 3.0}
-# Bloch cells (theory, George nested dissection on a cube: level l holds 2^-l of the flops ~ s^3 and 2^(-l/3) of the
-# fill ~ s^2; the top levels cut x, y, z in turn): the first cut across a periodic axis must close its ring with two
-# planes, so p periodic axes double the separators of the first p levels (flops x 8, fill x 4 there)
-_PERIODIC_SEPARATOR_WIDTH = 2.0
+# Host factor / solve seconds of the vector stiffness (and K - sigma M) over the 7-point 3D curves at equal unknowns
+# without a built mesh (else counted: _tetrahedra_factor_scales): a compact body with 3 dofs per node holds (3 dofs)^2
+# (n / 3)^(4/3) / n^(4/3) = 3^(2/3) the fill (solves), its ^1.5 the flops (solid_fem3d_roller_box_modes, 24k dofs:
+# factor 3.1, solve 3.0)
+_TET_SOLVE_TIME_SCALE = {1: 3.0 ** (2.0 / 3.0), 2: 3.0 ** (2.0 / 3.0)}
+_TET_LU_TIME_SCALE = {1: 3.0, 2: 3.0}
 # solver_fem3d output groups: host float64 nodal arrays u_x, u_y, u_z, u_abs, the mechanical point outputs (strains,
 # elastic strains, stresses, von Mises, pressure, pressure_im: computed in every study) and the two energy densities
 # (the Im u fields are read from the complex solution, no arrays); while the mechanical pass runs its (m, q) values at
@@ -138,6 +147,9 @@ _FUSED_UPDATE_FLOPS_PER_DOF = 10
 _FUSED_DIRECTION_FLOPS_PER_DOF = 3
 _PROBE_FIELDS = OUTPUT_ARRAYS_3D + ELECTRIC_OUTPUT_ARRAYS_3D + ENERGY_OUTPUT_ARRAYS_3D
 _TETRAHEDRA_ONLY_FIELDS = ELECTRIC_OUTPUT_ARRAYS_3D + ENERGY_OUTPUT_ARRAYS_3D   # the tensor state() has none
+# probe quantities: the fields above and the rates of a dynamic solid (tetrahedra)
+_PROBE_INFOS = {**SolidRenderer3D.field_infos, **DYNAMIC_FIELD_INFOS_3D}
+_PROBE_CHOICES = _PROBE_FIELDS + DYNAMIC_FIELDS_3D
 _COMPLEX_BYTES = 16
 _INT64_BYTES = 8
 # = piezo.ELECTRODE_CONNECTIONS + (piezo.RESISTIVE_LOAD,) (piezo imports cupy)
@@ -190,38 +202,50 @@ _TARGET_FREQUENCY_PARAM = Param(
     help='Eigenfrequency study on tetrahedra: the modes nearest this frequency (shift-invert about (2 pi f)^2, moved '
          '1e-4 above so a target on a resonance factors); 0 = the lowest. A free body (supports leaving a rigid motion '
          'free) or free Bloch cell (every bloch_k 0) needs a target > 0, below the first elastic mode is fine: its '
-         'rigid-body modes (f < 1e-4 x target) are dropped; static solves of a free body stay refused. Tensor mesh: '
+         'rigid-body modes (f < 1e-4 x target) are dropped; static solves of a free body stay refused. With an '
+         'elastic PML (pml_*, tetrahedra) it is also the reference frequency of the PML strength in both the '
+         'eigenfrequency and the frequency_response study (> 0 required): pml_reflection holds at the target and '
+         'becomes R^(f / target) at f (stronger absorption above, weaker below), so in a frequency response set it at '
+         'or just below the lowest swept frequency; the frequency response reads it for nothing else. Tensor mesh: '
          'lowest modes only, a nonzero value is a validation error.',
-    tip="Used only by an 'Eigenfrequency' study on a tetrahedron mesh: the vibration modes closest to this frequency "
+    tip="Used by an 'Eigenfrequency' study on a tetrahedron mesh: the vibration modes closest to this frequency "
         'are found.\n\n0 finds the lowest modes. A body without supports (free-free) needs a value above 0: its '
-        'rigid-body motions at 0 Hz are then left out.')
+        'rigid-body motions at 0 Hz are then left out.\n\nWith an absorbing layer it is also the frequency the '
+        'layer is tuned for, in a frequency response too: set it near the lowest frequency of the sweep.')
 
 
 def _pml_params():
-    """pml_<face> per outer face, pml_cells and pml_reflection (elastic PML shell: tetrahedra, eigenfrequency)."""
+    """pml_<face> per outer face, pml_cells and pml_reflection (elastic PML shell: tetrahedra, eigenfrequency and
+    frequency_response)."""
     faces = tuple(Param(
         f'pml_{face}', 'bool', False, label=f'PML on {face}',
-        help=('Tetrahedron mesh, eigenfrequency study, target_frequency > 0, piezoelectric off: an elastic PML shell '
-              'of pml_cells element layers beyond this face, material continued from the window edge, stretch s = 1 - '
-              'j beta (d / w)^2 (d depth, w thickness), beta from pml_reflection at the target for the fastest wave '
-              'sqrt(c_II / rho); outer side clamped. Modes become complex: frequency_imag > 0, radiation Q = f / (2 '
-              'frequency_imag) in the Resonance table, shapes shown as real part and |u|; modes with over half their '
-              '|u|^2 in the shell are dropped. beta is frequency independent, so absorption weakens far below the '
-              'target. Supports and loads stay off this face.'),
+        help=('Tetrahedron mesh, eigenfrequency or frequency_response study, target_frequency > 0, piezoelectric off, '
+              'no periodic axis: an elastic PML shell of pml_cells element layers beyond this face, material '
+              'continued from the window edge, stretch s = 1 - j beta (d / w)^2 (d depth, w thickness), beta from '
+              'pml_reflection at target_frequency for the fastest wave sqrt(c_II / rho); outer side clamped. '
+              'Eigenfrequency: modes become complex: frequency_imag > 0, radiation Q = f / (2 frequency_imag) in the '
+              'Resonance table, shapes shown as real part and |u|; modes with over half their |u|^2 in the shell are '
+              'dropped. frequency_response (formulation displacement): waves leaving the window are absorbed; every '
+              'pencil term is stretched (stiffness, loss, mass, viscoelastic terms), one stretch for every frequency; '
+              'sweep_method direct or adaptive (not modal); waveguide_port features need it on their face. beta is '
+              'frequency independent, so absorption weakens below target_frequency (R^(f / target) at f): set it at '
+              'or just below the lowest swept frequency. Shown fields in the shell are not physical. Supports and '
+              'loads stay off this face.'),
         tip=(f'Adds a perfectly matched layer (PML) on {face}: an absorbing layer, as if the solid continued '
-             'forever there.\n\nGives each resonance a radiation quality factor. Only for an eigenfrequency study '
-             'on a tetrahedron mesh.'))
+             'forever there.\n\nGives each resonance a radiation quality factor, or lets a driven vibration radiate '
+             'away without echo. Only for an eigenfrequency or frequency response study on a tetrahedron mesh.'))
         for face in FACES_3D)
     cells = Param('pml_cells', 'int', DEFAULT_PML_CELLS, label='PML element layers', min=1, max=100,
                   help='PML shell thickness in element layers of the mesh dx (h_max) on every pml_<face> face; the '
-                       'profile needs ~6-10 layers and the shell a fair part of the longest wavelength (c / f at the '
-                       'target).',
+                       'profile needs ~6-10 layers and the shell a fair part of the longest wavelength (c / f at '
+                       'target_frequency, the lowest swept frequency of a frequency response).',
                   tip='How many layers of elements the absorbing layer has.\n\n8 is typical.')
     reflection = Param('pml_reflection', 'float', DEFAULT_PML_REFLECTION, label='PML reflection', unit='1', min=0.0,
                        min_exclusive=True, max=1.0,
-                       help='Round-trip reflection of the elastic PML for the fastest wave at the target frequency '
-                            '(beta = 3 ln(1 / R) c / (2 omega_t w)); slower waves are absorbed more. Too small a value '
-                            'steepens the profile, which the discretisation reflects: 1e-4 to 1e-8 typical.',
+                       help='Round-trip reflection of the elastic PML for the fastest wave at target_frequency '
+                            '(beta = 3 ln(1 / R) c / (2 omega_t w)); slower waves and higher frequencies are absorbed '
+                            'more (R^(f / target) at f). Too small a value steepens the profile, which the '
+                            'discretisation reflects: 1e-4 to 1e-8 typical.',
                        tip='Fraction of a wave that returns after crossing the absorbing layer and back: smaller '
                            'absorbs better, but too small a value reflects at the layer itself.\n\n1e-6 is typical.')
     return faces + (cells, reflection)
@@ -301,11 +325,18 @@ def _apply_roller(ctx, solver, feature_spec, values, selection):
 
 def _apply_displacement(ctx, solver, feature_spec, values, selection):
     """Prescribed u_x / u_y / u_z (None = free) on the selected outer faces (tetrahedra: and object interface faces);
-    the held values follow a reused sweep build."""
+    the held values follow a reused sweep build, values of t the time steps (tetrahedra)."""
+    values, functions = time_values(ctx, values, _DISPLACEMENTS)
     held = union_masks(_hold_selection(ctx, solver, selection, u_x=values['u_x'], u_y=values['u_y'],
                                        u_z=values['u_z']))
-    follow_held_values(ctx, solver, feature_spec, values, _DISPLACEMENTS, held)
+    _follow_held(ctx, solver, feature_spec, values, functions, held)
     return _support(solver, feature_spec, [held])
+
+
+def _follow_held(ctx, solver, feature_spec, values, functions, held):
+    """Values of t: the FEM solid re-sets them per step (definition_dynamics); else the reused-sweep follower."""
+    if not follow_time_held(solver, functions, _DISPLACEMENTS, held, f"feature '{feature_spec.name}'"):
+        follow_held_values(ctx, solver, feature_spec, values, _DISPLACEMENTS, held)
 
 
 def _apply_fixed_domain(ctx, solver, feature_spec, values, selection):
@@ -315,10 +346,11 @@ def _apply_fixed_domain(ctx, solver, feature_spec, values, selection):
 
 def _apply_prescribed_displacement_domain(ctx, solver, feature_spec, values, selection):
     """Prescribed u_x / u_y / u_z (None = free) on every corner node of the selected cells (tetrahedra: every dof of the
-    selected elements); the held values follow a reused sweep build."""
+    selected elements); the held values follow a reused sweep build, values of t the time steps (tetrahedra)."""
+    values, functions = time_values(ctx, values, _DISPLACEMENTS)
     held = solver.hold_cells(ctx.domain_mask(selection.entities), u_x=values['u_x'], u_y=values['u_y'],
                              u_z=values['u_z'])
-    follow_held_values(ctx, solver, feature_spec, values, _DISPLACEMENTS, held)
+    _follow_held(ctx, solver, feature_spec, values, functions, held)
     return _support(solver, feature_spec, [held])
 
 
@@ -332,8 +364,10 @@ def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
             solver.add_face_traction(face, t_x, t_y, t_z)
         if object_faces is not None:
             solver.add_surface_traction(object_faces, t_x, t_y, t_z)
+    values, functions = time_values(ctx, values, _TRACTIONS)   # values of t: the FEM solid re-sets them per step
     add_traction(*(values[name] for name in _TRACTIONS))
-    follow_load(ctx, solver, feature_spec, values, _TRACTIONS, add_traction)
+    if not follow_time_loads(solver, functions, _TRACTIONS, values, add_traction, f"feature '{feature_spec.name}'"):
+        follow_load(ctx, solver, feature_spec, values, _TRACTIONS, add_traction)
     return None
 
 
@@ -352,7 +386,7 @@ def _apply_probe(ctx, solver, feature_spec, values, selection):
 
 def _probe_result(session, solver, probe, feature_spec, options):
     from ...core.monitors import probe_result   # lazy: core.monitors imports cupy
-    return probe_result(probe, unit=SolidRenderer3D.field_infos[probe.field_component].unit)
+    return probe_result(probe, unit=_PROBE_INFOS[probe.field_component].unit)
 
 
 def _apply_frequency_probe(ctx, solver, feature_spec, values, selection):
@@ -704,15 +738,23 @@ def _trivial_bloch_phase(settings_values) -> bool:
     return all(_bloch_wavenumber(settings_values, axis) == 0.0 for axis in _periodic_axes(settings_values))
 
 
-def _periodic_separator_scales(settings_values) -> tuple:
-    """(factor time, fill) multipliers of a host / cuDSS factor of a cell with p periodic axes over the open cell
-    (_PERIODIC_SEPARATOR_WIDTH on the first p dissection levels); (1, 1) without periodic axes."""
-    count = len(_periodic_axes(settings_values))
-
-    def multiplier(level_ratio, power):
-        doubled, total = (1.0 - level_ratio ** count) / (1.0 - level_ratio), 1.0 / (1.0 - level_ratio)
-        return (_PERIODIC_SEPARATOR_WIDTH ** power * doubled + total - doubled) / total
-    return multiplier(0.5, 3), multiplier(2.0 ** (-1.0 / 3.0), 2)
+def _tetrahedra_factor_scales(settings_values, mesh, context) -> tuple:
+    """(factor, solve) scales of a host factor of the tetrahedra operator on the 7-point 3D curves: from its counted fill
+    on a built mesh (the memory estimate's count, direct_estimates.factor_time_scales), else _TET_LU_TIME_SCALE /
+    _TET_SOLVE_TIME_SCALE; periodic axes (Bloch cells) by periodic_fill_ratio."""
+    from ...solvers.direct_estimates import factor_time_scales, periodic_fill_ratio
+    order = element_order(settings_values)
+    unknowns = _tetrahedra_unknowns(settings_values, mesh, context.spec)
+    viscoelastic = _viscoelastic_counts(settings_values, mesh, context.spec, context.parameters)
+    fill = scaled_fill(factor_fill(mesh, order, unknowns - viscoelastic.pressure_dofs,
+                                   4 if settings_values.get('piezoelectric') else 3, 3), viscoelastic)
+    entries = getattr(fill, 'entries', None)
+    factor, solve = ((_TET_LU_TIME_SCALE[order], _TET_SOLVE_TIME_SCALE[order]) if entries is None
+                     else factor_time_scales(entries, unknowns))
+    periodic_axes = _periodic_axes(settings_values)
+    ring = periodic_fill_ratio(mesh.extent, _tetrahedra_scalar_dofs(settings_values, mesh),
+                               tuple(axis in periodic_axes for axis in _AXES))
+    return factor * ring ** 1.5, solve * ring
 
 
 def _bloch_issues(vctx, physics_spec, settings_values, path, tetrahedra):
@@ -754,8 +796,10 @@ def _bloch_issues(vctx, physics_spec, settings_values, path, tetrahedra):
 
 
 def _pml_issues(vctx, physics_spec, settings_values, path, tetrahedra):
-    """Elastic PML faces: errors on a rectangular-cell mesh, outside the eigenfrequency study, at target_frequency 0,
-    with piezoelectric or periodic axes, and per support / load / electrode on a PML face."""
+    """Elastic PML faces: errors on a rectangular-cell mesh, outside the eigenfrequency / frequency_response studies, at
+    target_frequency 0, with piezoelectric or periodic axes, and per support / load / electrode on a PML face
+    (formulation mixed: definition_viscoelastic V22); frequency_response: sweep_method modal and the reflection at the
+    lowest swept frequency below the target (definition_common.pml_sweep_issues)."""
     faces = _pml_faces(settings_values)
     if not faces:
         return []
@@ -764,12 +808,17 @@ def _pml_issues(vctx, physics_spec, settings_values, path, tetrahedra):
         return [Issue('error', path, f"PML faces ({names}) need a tetrahedron mesh (MeshSpec kind 'tetrahedra'): the "
                                      'rectangular-cell mesh has no elastic PML')]
     issues = []
-    if vctx.study_type != EIGENFREQUENCY_STUDY:
-        issues.append(Issue('error', path, f'an elastic PML ({names}) is solved by the {EIGENFREQUENCY_STUDY} study only; '
-                                           f'the {vctx.study_type} study is not available with it: turn pml_* off'))
+    if vctx.study_type not in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY):
+        issues.append(Issue('error', path, f'an elastic PML ({names}) is solved by the {EIGENFREQUENCY_STUDY} and '
+                                           f'{FREQUENCY_RESPONSE_STUDY} studies only; the {vctx.study_type} study is '
+                                           'not available with it: turn pml_* off'))
     elif not settings_values.get('target_frequency'):
         issues.append(Issue('error', path, 'an elastic PML needs target_frequency > 0: its strength is set for the '
-                                           'waves at the target'))
+                                           'waves at that frequency' + (
+                                               ' (in a frequency response: set it at or just below the lowest swept '
+                                               'frequency)' if vctx.study_type == FREQUENCY_RESPONSE_STUDY else '')))
+    elif vctx.study_type == FREQUENCY_RESPONSE_STUDY:
+        issues.extend(pml_sweep_issues(vctx, settings_values, path, names, DEFAULT_PML_REFLECTION))
     if settings_values.get('piezoelectric'):
         issues.append(Issue('error', path, 'an elastic PML is not available with piezoelectric on (the coupled '
                                            'potential has no stretched form yet): turn one of them off'))
@@ -853,16 +902,16 @@ def _mirror_issues(vctx, physics_spec):
 
 
 def _nonlinear_issues(vctx, physics_spec, settings_values, path, static_refused):
-    """Geometric nonlinearity on tetrahedra: error with piezoelectric; infos where it has no nonlinear static solve
-    (static_refused: a Bloch cell, an elastic PML, a free body) and in the frequency_response study (linear about the
-    state of the initial stress)."""
+    """Geometric nonlinearity on tetrahedra: error with piezoelectric; infos where it has no static solve
+    (static_refused: a free body), where the static state stays linear (a Bloch cell, an elastic PML:
+    _linear_prestress_only) and in the frequency_response study (linear about the state of the initial stress)."""
     if not settings_values.get('geometric_nonlinearity'):
         return []
     issues = []
     if settings_values.get('piezoelectric'):
         issues.append(Issue('error', path, 'geometric_nonlinearity is not available with piezoelectric on (the coupled '
                                            'operator has no total-Lagrangian form): turn one of them off'))
-    issues.extend(nonlinear_state_infos(vctx, path, static_refused))
+    issues.extend(nonlinear_state_infos(vctx, path, static_refused, _linear_prestress_only(settings_values)))
     return issues
 
 
@@ -942,12 +991,12 @@ def _validate_solid_3d(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     tetrahedra = on_tetrahedra(vctx, physics_spec)
     issues = _validate_solid_3d_rules(vctx, physics_spec, settings_values, path, tetrahedra)
-    static_refused = ''   # why the stress-stiffened modes take the initial stress alone
-    if _periodic_axes(settings_values):
-        static_refused = 'a Bloch cell'
-    elif _pml_faces(settings_values):
-        static_refused = 'an elastic PML'
-    elif _free_body_modes(vctx, settings_values, tetrahedra) and not support_holders(vctx, physics_spec, _held_components):
+    # why the stress-stiffened modes take the initial stress alone (a Bloch cell relaxes on its phase-1 cell, an
+    # elastic PML with the shell as a clamped continuation: solver_fem3d._static_refused)
+    static_refused = ''
+    if (not _periodic_axes(settings_values) and not _pml_faces(settings_values)
+            and _free_body_modes(vctx, settings_values, tetrahedra)
+            and not support_holders(vctx, physics_spec, _held_components)):
         static_refused = 'a free body'
     issues.extend(prestress_issues(vctx, physics_spec, settings_values, path, tetrahedra,
                                    static_refused=static_refused))
@@ -958,6 +1007,7 @@ def _validate_solid_3d(vctx, physics_spec, settings_values):
                                            'only (the rectangular-cell solid has no frequency response)')
                       for name in HARMONIC_IMAG_FIELDS_3D + PRESSURE_FIELDS_3D
                       if f'{physics_spec.name}.{name}' in (vctx.spec.study.stored_fields or []))
+    issues.extend(dynamics_issues(vctx, physics_spec, settings_values, path, tetrahedra, 'tetrahedron', 3))
     return issues
 
 
@@ -993,6 +1043,7 @@ def _validate_solid_3d_rules(vctx, physics_spec, settings_values, path, tetrahed
     issues.extend(viscoelastic_issues(vctx, physics_spec, settings_values, path, tetrahedra, 3))
     issues.extend(eigen_search_issues(vctx, path, bool(settings_values.get('piezoelectric')),
                                       tensor_mesh_3d=not tetrahedra))
+    issues.extend(buckling_issues(vctx, physics_spec, settings_values, path, tetrahedra, 'tetrahedron'))
     return issues
 
 
@@ -1021,7 +1072,8 @@ def _create_solid_3d(ctx, physics_spec, values):
                                           nonlinear_tolerance=values['nonlinear_tolerance'],
                                           nonlinear_max_iterations=values['nonlinear_max_iterations'],
                                           tangent_update=values['tangent_update'],
-                                          formulation=values['formulation'])
+                                          formulation=values['formulation'],
+                                          dynamics=dynamics_settings(ctx, physics_spec, values))
     from .solver3d import SolidMechanics3DPhysics   # lazy: the solver imports cupy
     return SolidMechanics3DPhysics(ctx.domain, linear_solver=solid_linear_solver(ctx, physics_spec),
                                    eigen_solver=ctx.solvers(physics_spec.name).get('eigen'))
@@ -1069,10 +1121,12 @@ def _lossy_response(settings_values, context) -> bool:
 
 def _complex_response_factor(settings_values, context, viscoelastic) -> bool:
     """The factorised frequency-response pencil is complex (HarmonicSystem keeps a real one real: a real factor, the
-    complex rhs as two real solves): a loss (_lossy_response), a resistive_load electrode (j b / omega) or a
-    viscoelastic frequency term (ViscoelasticCounts.terms: complex coefficients added per frequency)."""
+    complex rhs as two real solves): a loss (_lossy_response), a resistive_load electrode (j b / omega), a
+    viscoelastic frequency term (ViscoelasticCounts.terms: complex coefficients added per frequency) or an elastic PML
+    (stretched, complex K / M)."""
     return (_lossy_response(settings_values, context)
-            or _resistive_load(settings_values, getattr(context, 'physics_spec', None)) or viscoelastic.terms > 0)
+            or _resistive_load(settings_values, getattr(context, 'physics_spec', None)) or viscoelastic.terms > 0
+            or bool(_pml_faces(settings_values)))
 
 
 def _resistive_load(settings_values, physics_spec) -> bool:
@@ -1294,37 +1348,68 @@ def _estimated_rigid_motions(settings_values, context) -> int:
     return 0 if _pml_faces(settings_values) else 6
 
 
+def _linear_prestress_only(settings_values) -> str:
+    """Why geometric_nonlinearity keeps the linear static state ('' = Newton): a Bloch cell or an elastic PML
+    (solver_fem3d._linear_static_only)."""
+    if not settings_values.get('geometric_nonlinearity'):
+        return ''
+    if _periodic_axes(settings_values):
+        return 'a Bloch cell'
+    return 'an elastic PML' if _pml_faces(settings_values) else ''
+
+
+def _newton_static(settings_values) -> bool:
+    """geometric_nonlinearity solved by Newton (not kept linear by a Bloch cell or an elastic PML)."""
+    return bool(settings_values.get('geometric_nonlinearity')) and not _linear_prestress_only(settings_values)
+
+
+def _linear_stiffened(settings_values) -> bool:
+    """The pencils take K + K_sigma of a linear static state: stress_stiffening, or geometric_nonlinearity kept linear
+    (_linear_prestress_only)."""
+    return bool(settings_values.get('stress_stiffening')) or bool(_linear_prestress_only(settings_values))
+
+
+def _static_refusal(settings_values, context) -> str:
+    """Why solve_static_state has no static solve on tetrahedra (solver_fem3d._static_refused; '' when it has one): a
+    free body (no enabled support). A Bloch cell relaxes on its phase-1 K_r, an elastic PML on the unstretched K of the
+    shell continuation."""
+    if _periodic_axes(settings_values) or _pml_faces(settings_values):
+        return ''
+    supported = any(feature.enabled and feature.type in SUPPORT_FEATURES for feature in context.physics_spec.features)
+    return '' if supported else 'a free body'
+
+
 def _static_state_solved(settings_values, context, with_loads) -> bool:
-    """stress_stiffening on tetrahedra: solve_static_state factorises K by the 'linear' role before the pencils (every
-    load with_loads, else an initial stress to relax), unless a Bloch cell, an elastic PML or a free body refuses it."""
-    if not settings_values.get('stress_stiffening'):
+    """A linear prestress on tetrahedra (_linear_stiffened): solve_static_state factorises K by the 'linear' role
+    before the pencils (every load with_loads, else an initial stress to relax; a Bloch cell its phase-1 K_r, an
+    elastic PML the unstretched K of the shell continuation), unless _static_refusal refuses it."""
+    if not _linear_stiffened(settings_values):
         return False
     initial = any(context.material_sets(name) for name in OPTIONAL_PRESTRESS_SCHEMA_3D)
-    supported = any(feature.enabled and feature.type in SUPPORT_FEATURES for feature in context.physics_spec.features)
-    refused = bool(_periodic_axes(settings_values)) or bool(_pml_faces(settings_values)) or not supported
-    return (with_loads or initial) and not refused
+    return (with_loads or initial) and not _static_refusal(settings_values, context)
 
 
 def _tetrahedra_time_estimate(settings_values, mesh, context):
-    """Tetrahedra: the host factor recipes at the vector unknowns on the 7-point 3D curves times _TET_LU_TIME_SCALE /
-    _TET_SOLVE_TIME_SCALE: static = 'linear' factorisations (one per assembly; per solve when the stiffness follows a
+    """Tetrahedra: the host factor recipes at the vector unknowns on the 7-point 3D curves times
+    _tetrahedra_factor_scales: static = 'linear' factorisations (one per assembly; per solve when the stiffness follows a
     state field) and back substitutions; eigenfrequency = one 'eigen' shift factorisation (SuperLU, or the cuDSS 3D
-    recipe fitted to curl-curl systems, uncalibrated here) and its Lanczos applications; frequency_response = one
+    recipe fitted to curl-curl systems, uncalibrated here) and its Lanczos applications (one pass of the basis for a real
+    or Hermitian pencil); frequency_response = one
     complex 'linear' factorisation and solve per frequency (value_bytes 16: the roles price complex operators; a Bloch
-    cell with bloch_k != 0 or an elastic PML prices its eigen factor so too). Geometric nonlinearity:
+    cell with bloch_k != 0 prices its eigen factor so too, an elastic PML its eigen and response factors). Geometric
+    nonlinearity:
     each static solve (once for the pencil of the modal / response studies) is _newton_time. Piezoelectric: every
-    recipe at the coupled unknowns (the scales of the vector stiffness, uncalibrated for it); a resistive_load
+    recipe at the coupled unknowns; a resistive_load
     electrode: the complex 'loaded' pencil of three terms (SolverWork.pencil_terms); losses make only a non-piezo pencil
     complex. A cuDSS eigen factor is priced on the run backend (real LDL^T unless the pencil is complex), SuperLU on the
-    host. Periodic axes (Bloch cells) scale the host factor and solves by _periodic_separator_scales."""
+    host."""
     order = element_order(settings_values)
     unknowns = float(_tetrahedra_unknowns(settings_values, mesh, context.spec))
-    periodic_factor, periodic_fill = _periodic_separator_scales(settings_values)
+    factor_scale, solve_scale = _tetrahedra_factor_scales(settings_values, mesh, context)
     scales = dict(nnz=float(_tetrahedra_entries(settings_values, mesh, context.spec)), dimensions=3,
-                  factor_scale=_TET_LU_TIME_SCALE[order] * periodic_factor,
-                  solve_scale=_TET_SOLVE_TIME_SCALE[order] * periodic_fill)
+                  factor_scale=factor_scale, solve_scale=solve_scale)
     complex_scales = dict(scales, value_bytes=_COMPLEX_BYTES)
-    nonlinear = bool(settings_values.get('geometric_nonlinearity'))
+    nonlinear = _newton_static(settings_values)
     if nonlinear and context.study.type in (*MODAL_STUDIES, FREQUENCY_RESPONSE_STUDY):
         # the nonlinear static state of the pencils (once, in place of the linear one), then the study's linear recipe
         linear = _tetrahedra_time_estimate(dict(settings_values, geometric_nonlinearity=False,
@@ -1341,6 +1426,10 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         factor = complex_scales if complex_pencil else scales
         if eigen_factorization(context.solvers) not in CUDSS_FACTORIZATIONS:   # SuperLU / MUMPS / PARDISO: host
             factor = dict(factor, backend='cpu')
+        # eigsh on a real or Hermitian (Bloch phase alone) pencil converges on its first pass; a PML, a loss or a loaded
+        # electrode makes it non-Hermitian (eigs, the restart guess)
+        if not (loaded or _pml_faces(settings_values) or _lossy_pencil(settings_values, context)):
+            factor = dict(factor, applications_per_basis=LANCZOS_APPLICATIONS_PER_BASIS)
         shift_work, _ = eigen_search_counts(context)   # one shift-invert per shift of the eigenfrequency search
         parts = [context.solver_work('eigen', unknowns=unknowns, eigenpairs=eigenpairs, plan_reused=True,
                                      pencil_terms=3 if loaded else 2, **shift_work, **factor)]
@@ -1350,7 +1439,10 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
             parts.append(context.solver_work('linear', unknowns=unknowns, solves=1.0, solves_kind='exact',
                                              factorizations=1.0, factorizations_kind='exact', **scales))
         films = _squeeze_film_time(mesh, context)
-        return te.combine(parts + ([] if films is None else [films]))
+        # band_dispersion / kerr_coefficients: their host factors at the first result read (definition_band_kerr)
+        band_kerr = band_kerr_time(context, unknowns, eigen_search_counts(context)[1],
+                                   bool(_periodic_axes(settings_values)), factor_scale, solve_scale)
+        return te.combine(parts + [item for item in (films, band_kerr) if item is not None])
     if context.study.type == FREQUENCY_RESPONSE_STUDY:   # the study's harmonic_factorizations (sweep_method)
         from ...model.definition_helpers import frequency_sweep_counts, reduced_sweep_time_items
         sweep = frequency_sweep_counts(context)
@@ -1370,13 +1462,18 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         # HarmonicSystem keeps a lossless pencil without a resistive load or a frequency term real: a real factor, the
         # complex rhs as two real solves
         complex_response = _complex_response_factor(settings_values, context, viscoelastic)
+        # waveguide ports: their SAFE mode solves per frequency and excitation columns (extra rhs of each factor)
+        port_items, port_columns = waveguide_port_time(context.physics_spec, mesh, context.parameters,
+                                                       sweep['solves'], sweep['solves_kind'],
+                                                       bool(context.material_sets(LOSS_ARRAYS[0])))
         work = context.solver_work('linear', unknowns=unknowns, solves=sweep['solves'],
-                                   solves_kind=sweep['solves_kind'], rhs=1.0 if complex_response else 2.0,
+                                   solves_kind=sweep['solves_kind'],
+                                   rhs=(1.0 if complex_response else 2.0) * (1.0 + port_columns),
                                    factorizations=sweep['factorizations'],
                                    factorizations_kind=sweep['factorizations_kind'],
                                    **(complex_scales if complex_response else scales))
         missing = ('modal basis shift-invert (private eigen solver)',) if sweep['eigenpairs'] else ()
-        parts = (*extra, *reduced_sweep_time_items(sweep, unknowns))
+        parts = (*extra, *reduced_sweep_time_items(sweep, unknowns), *port_items)
         if not parts and not missing:
             return work
         return te.combine((work, te.TimeEstimate(parts, not_estimated=missing)))
@@ -1428,9 +1525,9 @@ def _squeeze_film_memory(values, n_selected_cells, mesh):
 
 
 def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind, per_step):
-    """Geometric nonlinearity: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP host internal-force assemblies
-    (a held factor's iteration assembles the force alone: priced as a full tangent pass, an upper figure), one back
-    substitution each, and the 'linear' tangent factorisations of definition_methods.newton_factorizations (count
+    """Geometric nonlinearity: per static solve load_steps x _NEWTON_ITERATIONS_PER_STEP Newton iterations of one
+    internal-force assembly (a held factor's iteration assembles the force alone: priced as a full tangent pass, an
+    upper figure), one back substitution each, and the 'linear' tangent factorisations of definition_methods.newton_factorizations (count
     'guess'); the gpu backend with a cuDSS 'linear' back end assembles on the device."""
     order = element_order(settings_values)
     local = 10 if order == 2 else 4
@@ -1461,7 +1558,8 @@ def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind,
     else:
         ops = (te.HostStream(_TANGENT_BYTES_PER_COO[order] * coo_entries), te.PythonCalls(60))
         label = TANGENT_ITEM
-    assembly = te.TimeItem(label, 'iteration', iterations, count_kind, ops, per_step=per_step)
+    assembly = te.TimeItem(label, 'force pass', iterations, count_kind, ops,
+                           per_step=per_step)
     return te.combine((te.TimeEstimate((assembly,)), context.solver_work(
         'linear', unknowns=unknowns, solves=iterations, solves_kind=count_kind, factorizations=factorizations,
         factorizations_kind=count_kind, per_step=per_step, factorizations_per_step=per_step, device_values=True,
@@ -1544,7 +1642,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     # static / Newton solves by the 'linear' runtime: every study but frequency_response, an eigenfrequency study only
     # for the static state of its pencils (geometric nonlinearity, or stress stiffening: solve_static_state)
     static_solve = not frequency_response and (
-        not eigenfrequency or bool(settings_values.get('geometric_nonlinearity'))
+        not eigenfrequency or _newton_static(settings_values)
         or _static_state_solved(settings_values, context, context.spec.study.type == EIGENFREQUENCY_STUDY))
     resolved = (context.solvers or {}).get('linear')
     linear_back_end = None if resolved is None else resolved.values.get('back_end')
@@ -1578,11 +1676,13 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
             parts['solve'] += [(label, 0) for label in solve_labels]
     if frequency_response and linear_back_end in CUDSS_BACK_ENDS:   # the kept HarmonicSystem: K + j L, M (+ load)
         # a lossless pencil keeps K real: real terms, and without a resistive load or a viscoelastic frequency term
-        # (complex values added per frequency) a real factor
-        lossy = _lossy_response(settings_values, context)
+        # (complex values added per frequency) a real factor; an elastic PML stretches K and M (complex terms)
+        stretched = bool(_pml_faces(settings_values))
+        lossy = _lossy_response(settings_values, context) or stretched
         buffers, pencil, kept_solution = harmonic_pencil_items(factored, factored_entries, linear_back_end,
                                                                (_COMPLEX_BYTES if lossy else FLOAT64_BYTES,
-                                                                FLOAT64_BYTES) + ((FLOAT64_BYTES,) if loaded else ()))
+                                                                _COMPLEX_BYTES if stretched else FLOAT64_BYTES)
+                                                               + ((FLOAT64_BYTES,) if loaded else ()))
         run_items += [buffers, pencil, kept_solution]
         factors.append(('frequency response cuDSS factor', factored, factored_entries,
                         _COMPLEX_BYTES if _complex_response_factor(settings_values, context, viscoelastic)
@@ -1591,7 +1691,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         parts['solve'] += [buffers, kept_solution]
     coupled_csr = (FLOAT64_CSR_ENTRY_BYTES * factored_entries + INT32_BYTES * factored)
     # Newton tangents on the GPU: system_fem3d.device_tangent = gpu backend and a cuDSS 'linear' back end
-    device_tangent = (bool(settings_values.get('geometric_nonlinearity')) and static_solve
+    device_tangent = (_newton_static(settings_values) and static_solve
                       and on_gpu and linear_back_end in CUDSS_BACK_ENDS)
     if device_tangent:
         held, passing = _device_tangent_items(order, elements, scalar_dofs, entries, factored_entries, factored)
@@ -1627,12 +1727,19 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                    * solid_elements)]
     parts['assembled'] += host_items[:6]
     parts['outputs'] += host_items[6:]
+    if static_solve and eigenfrequency and (_periodic_axes(settings_values) or _pml_faces(settings_values)):
+        # the static state's own matrices (system_fem3d): the unstretched K of the PML shell continuation, or the
+        # phase-1 prolongation P and K_r = P^T K P of a Bloch cell (its product temporary), kept per assembly
+        host_items.append(('static stiffness of the PML continuation / phase-1 periodic P and K_r (float64 CSR)',
+                           2 * csr_bytes))
+        parts['static'].append(host_items[-1])
     # the element moduli (every study, once a modulus / viscoelastic array exists), the viscoelastic group terms and
     # the mixed u-p blocks (definition_viscoelastic); the group matrices on the full map (3 x its scalar dofs)
+    # (an elastic PML of the frequency response: the group matrices stretched, complex128)
     extra_host, extra_run = viscoelastic_memory_items(
         viscoelastic, elements=elements, local=local, scalar_dofs=scalar_dofs, matrix_rows=3 * scalar_dofs,
         mass_entries=entries // 3, back_end=linear_back_end, loss=context.material_sets(LOSS_ARRAYS[0]),
-        dimensions=3)
+        dimensions=3, stretched=frequency_response and bool(_pml_faces(settings_values)))
     host_items += extra_host
     run_items += extra_run
     viscoelastic_steps = split_viscoelastic_items(extra_host + extra_run)
@@ -1653,7 +1760,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         host_items.extend(piezo_items)
         parts['assembled'] += piezo_items[:2]
         parts['outputs'] += piezo_items[2:]
-    if settings_values.get('geometric_nonlinearity'):   # the Newton tangent replaces K in the 'linear' factor
+    if _newton_static(settings_values):   # the Newton tangent replaces K in the 'linear' factor
         # TangentAssembler3D: rule gradients + weights (kept up to its cache limit), the int32 scatter map of every
         # element-block entry, element vector dofs and the free-free restriction (int32 indices and take, written
         # directly by the restriction loop) on the stiffness's kept block pattern; building the restriction (numpy
@@ -1682,7 +1789,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     if eigenfrequency:
         pencil = 'coupled A - sigma M' if piezoelectric else 'K - sigma M'
         complex_factor = 2 if eigen_bytes == _COMPLEX_BYTES else 1
-        if settings_values.get('stress_stiffening'):
+        if _linear_stiffened(settings_values):
             host_items.append(('geometric stiffness K_sigma and K + K_sigma (float64 CSR)', 2 * csr_bytes))
             parts['stiffened'].append(host_items[-1])
         # mass, the restricted K and M; piezoelectric: + G^T M G, the restricted coupled A in place of K; Bloch: the
@@ -1741,11 +1848,17 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     if frequency_response:
         # mass and loss CSR, the reduced K / loss / M of the free dofs, the complex sum and its factor copy
         complex_csr = (_COMPLEX_BYTES + INT32_BYTES) * _tetrahedra_entries(settings_values, mesh, spec)
-        if settings_values.get('stress_stiffening'):
+        if _linear_stiffened(settings_values):
             host_items.append(('geometric stiffness K_sigma and K + K_sigma (float64 CSR)', 2 * csr_bytes))
             parts['stiffened'].append(host_items[-1])
-        reduced_operators = ('frequency response mass, loss and reduced K / loss / M (float64 CSR)',
-                             2 * csr_bytes + 3 * coupled_csr)
+        if _pml_faces(settings_values):   # the stretched K (kept operator), loss and mass: complex128 values
+            reduced_operators = ('frequency response stretched mass, loss and reduced K / loss / M (complex128 CSR, '
+                                 'elastic PML)',
+                                 2 * (csr_bytes + (_COMPLEX_BYTES - FLOAT64_BYTES) * entries)
+                                 + 3 * (coupled_csr + (_COMPLEX_BYTES - FLOAT64_BYTES) * factored_entries))
+        else:
+            reduced_operators = ('frequency response mass, loss and reduced K / loss / M (float64 CSR)',
+                                 2 * csr_bytes + 3 * coupled_csr)
         operator_copy = ('frequency response complex operator and its factor copy', 2 * complex_csr)
         summed = ('frequency response summed pattern and its aligned complex / mass values', 2 * complex_csr)
         vectors = ('frequency response solution, rhs and product vectors (complex)', 6 * _COMPLEX_BYTES * factored)
@@ -1796,12 +1909,21 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
     assembled = item_labels(parts['assembled']) + tuple(viscoelastic_steps['assemble'])
     outputs = item_labels(parts['outputs']) + tuple(viscoelastic_steps['fields'])
     back_end = linear_back_end(context, unknowns)
-    nonlinear = bool(settings_values.get('geometric_nonlinearity'))
+    nonlinear = _newton_static(settings_values)
     before = ()
-    if parts['static'] or parts['stiffened']:   # stress stiffening / geometric nonlinearity before the pencils
-        before = prestress_steps(back_end, with_loads=study != FREQUENCY_RESPONSE_STUDY,
+    prestressed = bool(settings_values.get('stress_stiffening')) or bool(settings_values.get('geometric_nonlinearity'))
+    pencil_study = eigen is not None or study == FREQUENCY_RESPONSE_STUDY
+    if parts['static'] or parts['stiffened'] or (prestressed and pencil_study):   # before the pencils
+        with_loads = study != FREQUENCY_RESPONSE_STUDY
+        before = prestress_steps(back_end, with_loads=with_loads,
                                  static=item_labels(parts['static']), static_work=(TANGENT_ITEM, DEVICE_TANGENT_ITEM),
-                                 stiffened=item_labels(parts['stiffened']))
+                                 stiffened=item_labels(parts['stiffened']),
+                                 refused=_static_refusal(settings_values, context),
+                                 solved=_static_state_solved(dict(settings_values, stress_stiffening=prestressed),
+                                                             context, with_loads),
+                                 nonlinear=nonlinear, load_steps=int(settings_values.get('load_steps') or 1),
+                                 iterations_per_step=_NEWTON_ITERATIONS_PER_STEP,
+                                 tangent_update=settings_values.get('tangent_update', 'every_iteration'))
     if eigen is not None:
         device_transient, device_host, device_factors = parts['device'] or ((), (), ())
         device_factor, device_applied = split_eigen_items(device_transient)
@@ -1825,7 +1947,8 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
             factor=item_labels(parts['factor'], device_host, device_factors) + device_factor,
             applied=device_applied, basis=() if eigen['basis_on_device'] else item_labels([basis_item]),
             eigenvectors=item_labels([basis_item]) if eigen['basis_on_device'] else (),
-            mode_shapes=item_labels([shapes_item]) + outputs, sort_work=(SQUEEZE_FILM_ITEM,), set_up=where,
+            mode_shapes=item_labels([shapes_item]) + outputs, sort_work=(SQUEEZE_FILM_ITEM, BAND_ITEM, KERR_ITEM),
+            set_up=where,
             element=element, formulation=formulation)
     if study == FREQUENCY_RESPONSE_STUDY:
         text = ' Mixed formulation: the pressure joins the unknowns.' if viscoelastic.mixed else ''
@@ -2241,7 +2364,8 @@ _FEATURES = (
                 apply=_apply_roller, result=_support_result, validate=_validate_symmetry,
                 memory_estimate=_support_memory, grids=_GRIDS),
     FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary',
-                params=following(tuple(displacement_param(f'u_{axis}', axis) for axis in _AXES)), result_kind='table',
+                params=timed(following(tuple(displacement_param(f'u_{axis}', axis) for axis in _AXES))),
+                result_kind='table',
                 summary='Moves the selected domain faces by a given displacement, for example to stretch a sample.',
                 description='Prescribed u_x, u_y and / or u_z; an empty component stays free (all empty: validation '
                             'error). A later support on the same component sets its value (warning). '
@@ -2255,10 +2379,10 @@ _FEATURES = (
                             f'stiffness. {_SUPPORT_RESULT_REF}',
                 apply=_apply_fixed_domain, result=_support_result, memory_estimate=_support_memory, grids=_GRIDS),
     FeatureType('prescribed_displacement_domain', 'Prescribed displacement (domain)', 'domain_condition', 'domain',
-                params=following(tuple(replace(displacement_param(f'u_{axis}', axis),
-                                               tip=f'Displacement along {axis} the selected domains are held at; empty '
-                                                   'leaves this direction free.')
-                                       for axis in _AXES)),
+                params=timed(following(tuple(replace(displacement_param(f'u_{axis}', axis),
+                                                     tip=f'Displacement along {axis} the selected domains are held '
+                                                         'at; empty leaves this direction free.')
+                                             for axis in _AXES))),
                 result_kind='table',
                 summary='Holds chosen displacement components of the selected domains, for example the in-plane '
                         'motion of a film while it may still deflect.',
@@ -2272,7 +2396,7 @@ _FEATURES = (
                 apply=_apply_prescribed_displacement_domain, result=_support_result, validate=_validate_displacement,
                 memory_estimate=_support_memory, grids=_GRIDS),
     FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary',
-                params=following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
+                params=timed(following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
                               help='Along +x (a pressure p pushing into x_hi: t_x = -p).',
                               tip='Force per area along x on the face; on the x_hi face a negative value pushes into '
                                   'the domain.'),
@@ -2282,7 +2406,7 @@ _FEATURES = (
                         Param('t_z', 'float', -1e6, label='Traction z', unit='Pa',
                               help='Along +z (a pressure p on z_hi: t_z = -p). Typical 1e5-1e8.',
                               tip='Force per area along z on the face; on the top face a negative value presses down.'
-                                  '\n\nTypical 0.1 to 100 MPa.'))),
+                                  '\n\nTypical 0.1 to 100 MPa.')))),
                 summary='Applies a force per area on the selected domain faces.',
                 description='Traction (t_x, t_y, t_z) in model axes (not the face normal) on outer faces as consistent '
                             'nodal forces [N]; on tetrahedra also on domain objects (their interface faces: between two '
@@ -2290,15 +2414,15 @@ _FEATURES = (
                             'held component it only enters the reaction.',
                 apply=_apply_boundary_load, grids=_GRIDS),
     FeatureType('body_force', 'Body force', 'domain_condition', 'domain',
-                params=following((Param('f_x', 'float', 0.0, label='Body force x', unit='N/m^3', field_dependent=True,
-                              help='Along +x (may use z too).',
+                params=timed(following((Param('f_x', 'float', 0.0, label='Body force x', unit='N/m^3',
+                              field_dependent=True, help='Along +x (may use z too).',
                               tip='Force per volume along x, for example from an acceleration.'),
                         Param('f_y', 'float', 0.0, label='Body force y', unit='N/m^3', field_dependent=True,
                               help='Along +y (may use z too).',
                               tip='Force per volume along y.'),
                         Param('f_z', 'float', -2.16e4, label='Body force z', unit='N/m^3', field_dependent=True,
                               help='Along +z (may use z too); gravity along -z is -rho g (silica -2.16e4).',
-                              tip='Force per volume along z; gravity is minus density times 9.81.'))),
+                              tip='Force per volume along z; gravity is minus density times 9.81.')))),
                 summary='Applies a force per volume throughout the selected domains, such as gravity.',
                 description='Body force density on the selected cells as consistent nodal forces (tetrahedra: f per '
                             'element at its centroid); void cells drop it. Several add; the coupled slots body_force_x '
@@ -2315,11 +2439,11 @@ _FEATURES = (
                 apply=apply_temperature_change, grids=_GRIDS),
     FeatureType('solid_probe', 'Solid probe', 'probe', 'point',
                 params=(Param('component', 'choice', 'u_abs', label='Quantity',
-                              choices=_PROBE_FIELDS,
-                              choice_labels=tuple((name, SolidRenderer3D.field_infos[name].label)
-                                                  for name in _PROBE_FIELDS),
+                              choices=_PROBE_CHOICES,
+                              choice_labels=tuple((name, _PROBE_INFOS[name].label) for name in _PROBE_CHOICES),
                               help='Sampled field (its unit); electric_* (0 without piezoelectric) and *_energy_density '
-                                   'on tetrahedra only.',
+                                   'on tetrahedra only, the velocity v_* and acceleration a_* of time_integration '
+                                   'newmark / generalized_alpha only.',
                               tip='Quantity recorded at the point.'),),
                 object_kinds=('point',), max_entities=1, result_kind='timeseries',
                 summary='Records a displacement, strain or stress at a point after every solve.',
@@ -2330,6 +2454,7 @@ _FEATURES = (
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_GRIDS),
     frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y', 'u_z'), (TETRAHEDRON_MESH,)),
     _resonance_table_feature(),
+    buckling_table_feature((TETRAHEDRON_MESH,)),
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
     thermoelastic_damping_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes)'),
@@ -2337,6 +2462,8 @@ _FEATURES = (
                                                  'piezoelectric solid with temperature_physics)'),
     feedback_cooling_feature((TETRAHEDRON_MESH,)),
     *duffing_features((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh has no geometric nonlinearity)'),
+    band_dispersion_feature(),
+    kerr_coefficients_feature(),
     FeatureType('electrode', 'Electrode', 'boundary_condition', 'boundary', params=_ELECTRODE_PARAMS,
                 result_kind='table',
                 summary='Puts an electrode on the selected faces of a piezoelectric solid: a fixed voltage, ground, or '
@@ -2354,9 +2481,11 @@ _FEATURES = (
                 grids=(TETRAHEDRON_MESH,)),
     replace(ADMITTANCE_FEATURE, grids=(TETRAHEDRON_MESH,)),
     replace(OPTOMECHANICAL_COUPLING_FEATURE, grids=(TETRAHEDRON_MESH,)),   # em_fdfd_bor optics (optomechanics_fem)
+    initial_values_feature((TETRAHEDRON_MESH,), 'xyz'),
+    *WAVEGUIDE_PORT_FEATURES,   # elastic waveguide ports of the frequency response (definition_ports3d)
 )
 
-_FIELD_INFOS = tuple(SolidRenderer3D.field_infos.values())
+_FIELD_INFOS = tuple(SolidRenderer3D.field_infos.values()) + tuple(DYNAMIC_FIELD_INFOS_3D.values())
 # state() of the tensor-mesh solver has no electric / energy arrays (rendered as 0): not usable in expressions
 _STATE_FIELD_INFOS = tuple(info for info in _FIELD_INFOS
                            if info.name not in _TETRAHEDRA_ONLY_FIELDS and not info.requires_study)
@@ -2407,8 +2536,11 @@ SOLID_MECHANICS_3D = PhysicsType(
                 f'{_BAND_TEMPLATE}), pml_<face>, squeeze_film_damping, thermoelastic_damping, mode_shapes, '
                 'frequency_probe, complex support reactions, the electric and energy-density outputs (0 on the tensor '
                 'mesh); sizes and estimates there are uncalibrated. Studies: stationary (after the physics it reads); '
-                'time_dependent quasi-static (re-solves when a material, support, load or coupled input changed; no '
-                'inertia); eigenfrequency: K u = omega^2 M u (consistent mass of rho, needed in every solid cell; '
+                'time_dependent quasi-static by default (re-solves when a material, support, load or coupled input '
+                'changed; no inertia), on tetrahedra structural dynamics with time_integration newmark / '
+                'generalized_alpha (inertia, Rayleigh and viscous damping, initial_values, loads and prescribed '
+                'displacements of t; see time_integration); eigenfrequency: K u = omega^2 M u (consistent mass of '
+                'rho, needed in every solid cell; '
                 'supports held at 0, loads and thermal strain ignored without stress_stiffening), one snapshot per '
                 'mode labelled "resonance k: f = <Hz> Hz", shape scaled to a peak node |u| of 1 m (no thermal part, no '
                 'support reactions), listed by resonance_table; frequency_response: (K (1 + j eta) - omega^2 M) u = f '
@@ -2422,7 +2554,7 @@ SOLID_MECHANICS_3D = PhysicsType(
                 '(piezoelectric and periodic axes off). The strain-optic and optical-force couplings are 2D only.',
     settings=(DISCRETIZATION_PARAM, FORMULATION_PARAM, _TARGET_FREQUENCY_PARAM, STRESS_STIFFENING_PARAM,
               *GEOMETRIC_NONLINEARITY_PARAMS, _PIEZOELECTRIC_PARAM, _ELECTRODE_EDGE_SIZE_PARAM, *_periodic_params(),
-              *_pml_params()),
+              *_pml_params(), *DYNAMICS_PARAMS),
     features=_FEATURES,
     material_properties=(MATERIAL_PROPERTIES + (DENSITY_PARAM, PHOTOELASTIC_P44_PARAM) + STIFFNESS_TENSOR_PROPERTIES_3D
                          + PIEZO_MATERIAL_PROPERTIES_3D + LOSS_PROPERTIES + VISCOELASTIC_PROPERTIES
@@ -2435,14 +2567,14 @@ SOLID_MECHANICS_3D = PhysicsType(
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY,
-                       *OPTOMECHANICAL_STUDIES),
+                       *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # eigen: the factor-free eigsh_inverse on tensor meshes; on tetrahedra eigsh_shifted (SuperLU or cuDSS LDL^T of the
     # real SPD / symmetric pencil; cudss_mixed refines every solve to full accuracy). Automatic is the double factor:
     # ARPACK applies it 37-63 times, double wins from ~11 applications (2 ms per solve against 6-14 ms refined).
     # block_eigen (opt-in, tensor meshes only by its grids): LOBPCG on the brick products and the multigrid3d V-cycle
     solver_roles={'linear': CG_ELASTIC_3D_LINEAR_ROLE,
-                  'eigen': eigen_role(MODAL_STUDIES, mixed_factorization=True,
+                  'eigen': eigen_role(MODAL_STUDIES + BUCKLING_STUDIES, mixed_factorization=True,
                                       auto_factorizations={TETRAHEDRON_MESH: 'cudss'}, block_eigen=True)},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # tetrahedra: frequency_response.HarmonicSystem
     backends=('gpu', 'cpu'),   # cpu: numpy twins of the kernels3d RawKernels (Gauss points), numba product
@@ -2450,8 +2582,12 @@ SOLID_MECHANICS_3D = PhysicsType(
     domain_requirements=_domain_requirements,
     mesh_edge_sizes=_mesh_edge_sizes,
     validate=_validate_solid_3d,
-    memory_estimate=_memory_estimate,
-    time_estimate=_time_estimate,
+    memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TETRAHEDRON_MESH, 3),
+                                         TETRAHEDRON_MESH, 3),
+    time_estimate=with_dynamics_time(with_buckling_time(_time_estimate, TETRAHEDRON_MESH, 3), TETRAHEDRON_MESH, 3),
+    steps_in_time=steps_in_time,   # time_integration newmark / generalized_alpha (dt_limit time_step)
+    scalar_outputs=scalar_outputs,
+    scalar_outputs_help=SCALARS_HELP,
     grids=_GRIDS,
     mesh_method=_mesh_method,
     # modal.MultiShiftModes on tetrahedra; validate refuses targets / band on a tensor mesh and band for piezoelectric
@@ -2462,7 +2598,10 @@ SOLID_MECHANICS_3D = PhysicsType(
 def _selftest_cases():
     """The 3D solid SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests_3d import SELFTEST_CASES_3D
+    from .selftests_band_kerr import BAND_KERR_3D_CASES
     from .selftests_bloch3d import BLOCH_FEM_3D_CASES
+    from .selftests_buckling import BUCKLING_3D_CASES
+    from .selftests_dynamics import DYNAMICS_CASES_3D
     from .selftests_duffing import DUFFING_3D_CASES
     from .selftests_eigen_search import EIGEN_SEARCH_3D_CASES
     from .selftests_eigenfrequency import EIGENFREQUENCY_3D_CASES
@@ -2473,6 +2612,7 @@ def _selftest_cases():
     from .selftests_nonlinear3d import NONLINEAR_3D_CASES
     from .selftests_piezo_fem3d import PIEZO_FEM_3D_CASES
     from .selftests_pml3d import PML_3D_CASES
+    from .selftests_ports3d import PORTS_3D_CASES
     from .selftests_prestress_modes import PRESTRESS_3D_CASES
     from .selftests_squeeze_film import SQUEEZE_FILM_CASES
     from .selftests_squeeze_film_model import SQUEEZE_FILM_MODEL_CASES
@@ -2482,7 +2622,8 @@ def _selftest_cases():
     return (SELFTEST_CASES_3D + EIGENFREQUENCY_3D_CASES + EIGEN_SEARCH_3D_CASES + FEM_3D_CASES + PIEZO_FEM_3D_CASES
             + FREQUENCY_RESPONSE_3D_CASES + BLOCH_FEM_3D_CASES + MESH_SYMMETRY_3D_CASES + PML_3D_CASES
             + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + DUFFING_3D_CASES + SQUEEZE_FILM_CASES
-            + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES + QUANTUM_BATH_3D_CASES)
+            + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES + QUANTUM_BATH_3D_CASES
+            + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES)
 
 
 def register(registry):

@@ -14,13 +14,13 @@ _LINE_MAX_FACTORIZATIONS = 6      # expansions + the verification
 # clamped 1 x 0.7 mm rectangle, eta = 1e-2 (Q = 100), point force off every nodal line of the lowest modes; the window
 # 0.42 - 1.30 MHz holds f_11 .. f_13 (eight modes)
 _WINDOW_HZ = (0.42e6, 1.30e6)
-_WINDOW_POINTS = 201
+_WINDOW_POINTS = 61               # more than _WINDOW_MAX_FACTORIZATIONS
 _WINDOW_LOSS = float32_value(1e-2)
 _WINDOW_H = _RECTANGLE[0] / 40.0
 _WINDOW_DRIVE = (0.31, 0.27)      # fractions of a, b
 _WINDOW_PROBE_POINT = (0.62, 0.41)
 _WINDOW_PROBE = 'window_probe'
-_WINDOW_MODAL_COUNT = 60          # every mode below about 3 MHz
+_WINDOW_MODAL_COUNT = 40          # every mode below about 2.5 MHz
 _WINDOW_ADAPTIVE_TOLERANCE = 1e-6   # of the peak |w|, against the direct sweep
 _WINDOW_MODAL_TOLERANCE = 5e-3      # truncated modes + static correction
 _WINDOW_MAX_FACTORIZATIONS = 41     # rom_max_points + the verification

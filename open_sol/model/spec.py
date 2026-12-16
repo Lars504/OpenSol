@@ -153,6 +153,19 @@ class MeshFaceSizeSpec:
     distance: float | int | str = 0.0            # half-thickness [m] of the band at `size` around the face
 
 
+@dataclass
+class MeshBoundaryLayerSpec:
+    """Graded boundary layers (stretched element rows) of a triangle mesh (and the footprint of swept prism layers)
+    along an outer face or the sides of a domain object (all, or those on one bounding-box face), `layers` rows from
+    `first` [m] growing by `growth`, inside or outside the object."""
+    entity: str                                  # outer face 'x_lo' .. 'y_hi' or a domain object
+    first: float | int | str                     # first layer thickness [m]
+    growth: float | int | str = 1.2              # thickness ratio of consecutive layers (>= 1)
+    layers: int | str = 5                        # number of layers
+    side: str = 'inside'                         # objects: 'inside' / 'outside' (outer faces: into the window)
+    face: str = ''                               # objects: one bounding-box face ('x_lo' .. 'y_hi'), '' = every side
+
+
 _MESH_DEFAULTS = {param.name: param.default for param in MESH_PARAMS}
 
 
@@ -184,6 +197,8 @@ class MeshSpec:
     # tetrahedra [x, y, z, h]
     size_points: list = field(default_factory=list)
     face_sizes: list = field(default_factory=list)   # tetrahedra: MeshFaceSizeSpec (sizes near plane faces)
+    # triangles (and swept prism footprints): MeshBoundaryLayerSpec (graded layers along chosen sides)
+    boundary_layers: list = field(default_factory=list)
 
 
 @dataclass
@@ -383,6 +398,42 @@ class DerivedCurveSpec:
 
 
 @dataclass
+class AppInputSpec:
+    """One input of an app (model.app): a model parameter the app user sets, within [min, max]."""
+    parameter: str
+    label: str = ''                                # '' = the parameter name
+    min: float | int | None = None                 # None = no bound (a page grid needs both)
+    max: float | int | None = None
+    step: float | int | None = None                # form step; None = (max - min) / 100 (or 1 % of the value)
+    unit: str = ''
+    description: str = ''
+    widget: str = ''                               # model.app_layout.WIDGET_KINDS; '' = automatic
+    choices: list = field(default_factory=list)    # combo widget: the values offered
+    choice_labels: list = field(default_factory=list)   # combo: text per choice ([] = the numbers)
+
+
+@dataclass
+class AppOutputSpec:
+    """One output of an app (model.app.APP_OUTPUT_KINDS): a derived value, a field image or a curve plot."""
+    name: str
+    kind: str = 'value'                            # 'value' | 'field' | 'curve'
+    source: str = ''                               # value: derived value; field: 'physics.component'; curve:
+    #                                                'physics.feature' or a derived curve name
+    label: str = ''                                # '' = the name
+    unit: str = ''
+
+
+@dataclass
+class AppSpec:
+    """An app over the model (model.app; python -m open_sol app, the GUI app form, viz.app_page)."""
+    title: str = ''                                # '' = the model title
+    description: str = ''
+    inputs: list = field(default_factory=list)     # AppInputSpec
+    outputs: list = field(default_factory=list)    # AppOutputSpec
+    layout: list | None = None                     # layout items (model.app_layout); None = the flat app
+
+
+@dataclass
 class DomainSpec:
     """size_z None = 2D model; a value makes the model 3D (layout x layer stack, geometry z params). coordinates
     'polar' / 'spherical' (2D): size_x = radial depth [m] from radius_min, size_y = angle span [rad] from angle_min;
@@ -415,6 +466,7 @@ class ModelSpec:
     derived_values: list = field(default_factory=list)
     analytic_curves: list = field(default_factory=list)
     derived_curves: list = field(default_factory=list)
+    app: AppSpec | None = None                     # inputs / outputs of an app over the model (model.app)
     # ModelSpec(mesh=m) (scripts, self-tests) puts m in place of meshes[0]: a keyword of the __init__ wrapper below the
     # class, not a field or InitVar (dataclasses.replace would pass the old meshes[0] back in and undo a new one)
     # folder of the model file relative file paths start at (cad_solid files; io.model_io.load_model sets it, the GUI
@@ -562,6 +614,9 @@ class ModelSpec:
         for face_size in (face_size for mesh_spec in self.meshes for face_size in mesh_spec.face_sizes):
             if face_size.entity == old:
                 face_size.entity = new
+        for layer in (layer for mesh_spec in self.meshes for layer in mesh_spec.boundary_layers):
+            if layer.entity == old:
+                layer.entity = new
         for derived in self.derived_values:
             if derived.point == old:
                 derived.point = new
@@ -600,6 +655,9 @@ class ModelSpec:
         for curve in self.analytic_curves:
             if curve.target == 'sweep' and curve.series == old:
                 curve.series = new
+        for output in self._app_outputs('value'):
+            if output.source == old:
+                output.source = new
 
     def rename_derived_curve(self, old, new):
         """Rename a derived curve and its references: derived values sourced from it (the source and the curve name in
@@ -616,6 +674,9 @@ class ModelSpec:
         for estimated in self._estimation_items('curves'):
             if estimated.source == old:
                 estimated.source = new
+        for output in self._app_outputs('curve'):
+            if output.source == old:
+                output.source = new
 
     def rename_mesh(self, old, new):
         """Rename a mesh and its references (PhysicsSpec.mesh, AdaptationSpec.meshes)."""
@@ -703,6 +764,8 @@ class ModelSpec:
             curve.inputs = {alias: _rename_dotted(reference, old, new) for alias, reference in curve.inputs.items()}
         for curve in self._estimation_items('curves'):
             curve.source = _rename_dotted(curve.source, old, new)
+        for output in self._app_outputs('field') + self._app_outputs('curve'):
+            output.source = _rename_dotted(output.source, old, new)
         self._rename_value_expressions(rename)
         for values, params in self._typed_param_dicts(registry):
             _rename_typed(values, params, _STATE_EXPRESSION_KINDS, rename)
@@ -749,6 +812,9 @@ class ModelSpec:
             for face_size in mesh_spec.face_sizes:
                 face_size.size = _rename_value(face_size.size, rename)
                 face_size.distance = _rename_value(face_size.distance, rename)
+            for layer in mesh_spec.boundary_layers:
+                for name in ('first', 'growth', 'layers'):
+                    setattr(layer, name, _rename_value(getattr(layer, name), rename))
             for axis_spec in mesh_spec.axes:
                 axis_spec.max_ratio = _rename_value(axis_spec.max_ratio, rename)
                 axis_spec.edges = _rename_value(axis_spec.edges, rename)
@@ -767,6 +833,11 @@ class ModelSpec:
                 estimated.name = new
             for name in ('initial', 'lower', 'upper'):
                 setattr(estimated, name, _rename_value(getattr(estimated, name), rename))
+        for app_input in (self.app.inputs if self.app is not None else []):
+            if isinstance(app_input, AppInputSpec) and app_input.parameter == old:
+                app_input.parameter = new
+        if self.app is not None:
+            _rename_layout_inputs(self.app.layout, old, new)
         for item in self._estimation_items('targets') + self._estimation_items('curves'):
             if hasattr(item, 'value'):
                 item.value = _rename_value(item.value, rename)
@@ -827,6 +898,15 @@ class ModelSpec:
         for curve in self._estimation_items('curves'):
             if isinstance(curve.source, str) and curve.source.startswith(old_key + ':'):
                 curve.source = new_key + curve.source[len(old_key):]
+        for output in self._app_outputs('curve'):
+            if output.source == old_key:
+                output.source = new_key
+
+    def _app_outputs(self, kind) -> list:
+        """The AppOutputSpecs of that kind ('value' | 'field' | 'curve'; [] without an app)."""
+        if self.app is None:
+            return []
+        return [output for output in self.app.outputs if isinstance(output, AppOutputSpec) and output.kind == kind]
 
     def _estimation_items(self, kind) -> list:
         """The StudySpec.estimation entries of kind 'parameters' | 'targets' | 'curves' that are spec objects ([]
@@ -847,6 +927,7 @@ class ModelSpec:
         for mesh_spec in self.meshes:
             mesh_spec.refinements = [refinement for refinement in mesh_spec.refinements if refinement.object != name]
             mesh_spec.face_sizes = [face_size for face_size in mesh_spec.face_sizes if face_size.entity != name]
+            mesh_spec.boundary_layers = [layer for layer in mesh_spec.boundary_layers if layer.entity != name]
         for derived in self.derived_values:
             if derived.point == name:
                 derived.point = ''
@@ -1025,6 +1106,18 @@ def _check_new_name(new, taken, category):
         raise ValueError(f'a {category} named {new!r} already exists')
 
 
+def _rename_layout_inputs(layout, old, new):
+    """{"input": old} items of an app layout (model.app_layout; any nesting) -> {"input": new}, in place."""
+    if isinstance(layout, dict):
+        if layout.get('input') == old:
+            layout['input'] = new
+        for value in layout.values():
+            _rename_layout_inputs(value, old, new)
+    elif isinstance(layout, list):
+        for item in layout:
+            _rename_layout_inputs(item, old, new)
+
+
 def _rename_dotted(value, old, new):
     """'<old>.<rest>' -> '<new>.<rest>' (stored fields, result keys); any other value unchanged."""
     return new + value[len(old):] if isinstance(value, str) and value.startswith(old + '.') else value
@@ -1107,17 +1200,18 @@ _NESTED_FIELDS = {
                 'solvers': (SolverSpec, 'list'), 'solver_defaults': (SolverDefaultsSpec, 'one'),
                 'study': (StudySpec, 'one'),
                 'derived_values': (DerivedValueSpec, 'list'), 'analytic_curves': (AnalyticCurveSpec, 'list'),
-                'derived_curves': (DerivedCurveSpec, 'list')},
+                'derived_curves': (DerivedCurveSpec, 'list'), 'app': (AppSpec, 'optional')},
+    AppSpec: {'inputs': (AppInputSpec, 'list'), 'outputs': (AppOutputSpec, 'list')},
     PhysicsSpec: {'features': (FeatureSpec, 'list')},
     MeshSpec: {'refinements': (RefinementSpec, 'list'), 'axes': (MeshAxisSpec, 'list'),
-               'face_sizes': (MeshFaceSizeSpec, 'list')},
+               'face_sizes': (MeshFaceSizeSpec, 'list'), 'boundary_layers': (MeshBoundaryLayerSpec, 'list')},
     MeshAxisSpec: {'bands': (MeshBandSpec, 'list'), 'segments': (MeshSegmentSpec, 'list')},
     StudySpec: {'sweep': (SweepSpec, 'optional'), 'adaptation': (AdaptationSpec, 'optional'),
                 'estimation': (EstimationSpec, 'optional')},
     EstimationSpec: {'parameters': (EstimatedParameterSpec, 'list'), 'targets': (EstimationTargetSpec, 'list'),
                      'curves': (EstimationCurveSpec, 'list')},
 }
-_LIST_OR_NONE_FIELDS = {(MaterialSpec, 'dispersion')}
+_LIST_OR_NONE_FIELDS = {(MaterialSpec, 'dispersion'), (AppSpec, 'layout')}
 # Fields annotated str take only text, str | None also null (while the GUI has not chosen one); bool fields (switches
 # read by truthiness downstream: "false" would leave a feature on) only JSON true / false. The annotations are real
 # types (no `from __future__ import annotations` here), so every new field is covered.

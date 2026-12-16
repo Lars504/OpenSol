@@ -23,7 +23,7 @@ from ..em.definition_common import (CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY,
                                     make_validate_physics, object_result, shortest_solved_wavelength,
                                     source_slot_docs, unused_wavelength_issues)
 from ..em.materials import EM_MATERIAL_SCHEMAS
-from ..em.memory_estimates import host_factor_items
+from ..em.memory_estimates import cross_section_row_entries, host_factor_items
 from ..em.mode_methods import study_wavelengths
 from ..em3d.boundaries3d import BoundaryConfig3D
 from .definition import (COMPLEX_EPS_HELP, OBJECTIVE_FEATURE, PORTS_FEATURE, SCALAR_OUTPUTS_HELP,
@@ -293,7 +293,7 @@ def _memory_estimate(settings_values, mesh, context):
     # e, h (2 P each) and the centred E (3 P) per mode, plus the H_x, H_y start shell of the next wavelength
     mode_set_bytes = COMPLEX128_BYTES * (n_modes * 7 + 2) * points
     on_device = eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS
-    entries = _CROSS_SECTION_ENTRIES * unknowns
+    entries = cross_section_row_entries(context, _bent(context)) * unknowns
     # eigen mumps / pardiso: a host LU (not complex symmetric) at the SuperLU heuristic x superlu_bytes_scale
     factor_items = () if on_device else tuple(host_factor_items(
         eigen_factorization(context.solvers), 'cross-section SuperLU L + U factors (heuristic)',
@@ -330,7 +330,7 @@ def _memory_estimate(settings_values, mesh, context):
     # interfaces (every z slice taken as a section: an upper figure), the reconstruction / absorbed-power blocks
     host_basis = (() if basis_on_device else
                   ((solver_item('eigen', f'Arnoldi basis ({arnoldi_vectors} vectors)'), basis_bytes),))
-    operators_item = ('cross-section operators A, B (sparse complex128)', 2 * 9 * COMPLEX128_CSR_ENTRY_BYTES * unknowns)
+    operators_item = ('cross-section operators A, B (sparse complex128)', 2 * COMPLEX128_CSR_ENTRY_BYTES * entries)
     cache_item = ('mode-set cache (capped)', min(max(slices, 1) * mode_set_bytes, MODE_CACHE_BYTES))
     cascade_item = ('partial cascades and interfaces (8 N^2 per section)', 8 * COMPLEX128_BYTES * n_modes ** 2 * slices)
     field_items = (('field reconstruction block', 2 * 3 * COMPLEX128_BYTES * FIELD_BLOCK_SLICES * points),
@@ -385,8 +385,12 @@ def _memory_estimate(settings_values, mesh, context):
 # run-time estimate: host bytes moved per stored entry by one cross-section assembly (scipy Yee products, PML stretch,
 # active-index slicing; calibrate from the mode-solve share of solve_seconds)
 CROSS_SECTION_ASSEMBLY_BYTES_PER_ENTRY = 800
-_CROSS_SECTION_ENTRIES = 9   # stored entries per unknown of the cross-section operator (as the memory estimate)
 _LAYER_ROWS = 7              # read arrays, pole and PEC boxes per z layer
+
+
+def _bent(context) -> bool:
+    """Whether any section lies in an eme_bend (estimators: its operator couples h_x and h_y everywhere)."""
+    return any(feature.enabled and feature.type == 'eme_bend' for feature in context.physics_spec.features)
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -397,7 +401,7 @@ def _time_estimate(settings_values, mesh, context):
     slices = mesh.window_axis_cells[2]   # z slices of the window
     points = float(nx * ny)
     unknowns = 2.0 * points
-    nnz = _CROSS_SECTION_ENTRIES * unknowns
+    nnz = cross_section_row_entries(context, _bent(context)) * unknowns
     n_modes = int(settings_values['n_modes'])
     layers = points * slices
     gauss = 3.0 if lossy_materials(context) else 1.0
@@ -409,9 +413,10 @@ def _time_estimate(settings_values, mesh, context):
                  te.HostStream(8.0 * COMPLEX128_BYTES * gauss * layers),
                  te.HostStream(3 * COMPLEX64_BYTES * layers), te.Transfer(FLOAT32_BYTES * layers),
                  te.PythonCalls(100 + 20 * slices / FIELD_BLOCK_SLICES))
-    # the layer's material arrays (a download on the gpu), the operator assembly, per mode its fields and ModeSet rows
+    # the layer's material arrays (a download on the gpu), the operator assembly (all 9 entries per row formed before the
+    # vanishing h_x - h_y ones are dropped), per mode its fields and ModeSet rows
     mode_ops = (te.Transfer(6 * FLOAT32_BYTES * points),
-                te.HostStream(CROSS_SECTION_ASSEMBLY_BYTES_PER_ENTRY * nnz),
+                te.HostStream(CROSS_SECTION_ASSEMBLY_BYTES_PER_ENTRY * 9 * unknowns),
                 te.HostStream(4.0 * 7 * COMPLEX128_BYTES * points * n_modes), te.PythonCalls(50 + 10 * n_modes))
     mode_set_bytes = COMPLEX128_BYTES * (n_modes * 7 + 2) * points
     shared, (mode_solves, mode_limit) = shared_time_estimate(context, slices, n_modes, unknowns, solve_ops, mode_ops,

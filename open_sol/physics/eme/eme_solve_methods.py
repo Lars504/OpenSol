@@ -5,9 +5,7 @@ from dataclasses import replace
 
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...solvers.solve_steps import shift_invert_steps
-from ..em.mode_methods import (MODE_ITERATION, MODE_ITERATION_SYMBOLS, MODE_MATRIX, MODE_MATRIX_SYMBOLS,
-                               repeated_text, wavelength_text)
-from ..em.solve_methods_fdfd import with_teaching
+from ..em.mode_methods import MODE_MATRIX, MODE_MATRIX_SYMBOLS, MODE_PENCILS, repeated_text, wavelength_text
 
 # run-time item labels of definition.shared_time_estimate / adjoint_time_estimate
 EME_SOLVES_ITEM = 'EME solves (sections search, field reconstruction)'
@@ -41,7 +39,7 @@ _LINE_MODES_SYMBOLS = {
            (r'c, w, q', 'material weights of the cells (c, q) and of the faces between them (w)'),
            (r'\varepsilon_{t}, \varepsilon_{s}', 'permittivity felt by the electric field along the line and along '
                                                  'the propagation axis'))}
-_BETA_SYMBOL = (r'\beta^{2}', 'all eigenvalues of the small matrix of the line, found at once: guided, radiating and '
+_BETA_SYMBOL = (r'\beta^{2}', 'eigenvalues of the small matrix of the line, the largest kept: guided, radiating and '
                               'absorbing-layer modes')
 _SECTION_SPLIT = r'\varepsilon(x, y, s) &= \varepsilon(x, y) \quad \text{within a section (from slice to slice)}'
 _SECTION_SYMBOLS = ((r'\varepsilon(x, y, s)', 'permittivity of the device; s runs along the propagation axis, a '
@@ -107,10 +105,22 @@ def eme_method(*, axis, slices, section_text, n_modes, wavelengths, repeats, cac
         diagram=f'eme_sections:modes={int(n_modes)}')
     steps = [sections]
     if mode_solve is None:
+        # em.slab_modes.solve_slab_modes: a real line by eigh_tridiagonal (the n largest); a complex one (absorbing
+        # layers, loss) above DENSE_COMPLEX_MAX_CELLS cells by scipy shift-invert ARPACK (2 n + 10 nearest the highest
+        # index), else by inverse iteration / dense eig
+        from ..em.slab_modes import DENSE_COMPLEX_MAX_CELLS
+        nearest = 2 * int(n_modes) + 10
+        arpack = int(line_cells) > DENSE_COMPLEX_MAX_CELLS and nearest < int(line_cells) - 1
+        how = (' Its small matrix is solved directly for the largest beta^2 when it is real; with absorbing layers or '
+               f'loss, as the line has more than {DENSE_COMPLEX_MAX_CELLS} cells, by shift-invert (ARPACK) for the '
+               f'{nearest} beta^2 nearest the highest index of its materials.' if arpack
+               else ' Its small matrix is solved directly for the largest beta^2.')
         steps.append(MethodStep(
             'modes', 'Find the modes of each section',
-            f'For every new section, {section_text} is solved for its {n_modes} modes at {wavelength_text(wavelengths)}'
-            f', the radiating ones included. Solved sections are kept for reuse ({cache}).',
+            f'For every new section, {section_text} is solved for its {n_modes} modes with the highest effective '
+            f'index at {wavelength_text(wavelengths)}, the radiating ones included.{how} Solved sections are kept for '
+            f'reuse ({cache}).',
+            terms=('shift_invert',) if arpack else (),
             creates=tuple(modes_cache), work=(SECTION_MODES_ITEM,), equation=_LINE_MODES[polarization],
             symbols=_LINE_MODES_SYMBOLS[polarization] + (_BETA_SYMBOL,), diagram=f'mode_profile:modes={int(n_modes)}'))
     else:
@@ -126,7 +136,7 @@ def eme_method(*, axis, slices, section_text, n_modes, wavelengths, repeats, cac
             n_wanted=mode_solve['n_wanted'], n_basis=mode_solve['n_basis'], lanczos=False,
             basis_on_device=mode_solve['basis_on_device'], krylov_schur=mode_solve['basis_on_device'],
             tolerance=mode_solve['tolerance'], factor=mode_solve['factor'], applied=mode_solve['applied'],
-            basis=(mode_solve['basis'],), until='iterate')
+            basis=(mode_solve['basis'],), until='iterate', notation=MODE_PENCILS[False])
         factorise = replace(factorise, title=factorise.title.replace('the matrix once', 'the matrix of each section'))
         start = ('Start from a random field' if len(wavelengths) == 1 else
                  'Start from the modes the section had at the last wavelength (a random field at the first)')
@@ -135,8 +145,6 @@ def eme_method(*, axis, slices, section_text, n_modes, wavelengths, repeats, cac
                           + f' The modes are kept for reuse ({cache}).',
                           terms=('shift_invert',) + iterate.terms,
                           creates=iterate.creates + tuple(HeldObject(label) for label in modes_cache))
-        iterate = with_teaching(iterate, equation=MODE_ITERATION[False], symbols=MODE_ITERATION_SYMBOLS,
-                                diagram='eigen_spectrum')
         steps += [factorise, iterate]
     steps.append(MethodStep(
         'cascade', 'Match and chain the sections (Redheffer star products)',

@@ -328,9 +328,11 @@ def _card_memory_text(arrays, factors, factor_word) -> str:
 
 
 def box_lines(flow, step) -> tuple:
-    """(estimate line, measured line) of a step's box, both in the same terms: the graphics card arrays at the step's
-    peak, its direct-solver factors (measured line: the direct solver's reported figure) and its time. A step
-    holding nothing on the graphics card shows its main memory instead; a model run on the processor all its memory."""
+    """(estimate line, measured line) of a step's box: the graphics card arrays at the step's peak, its direct-solver
+    factors (measured line: the direct solver's reported figure) and its time. The measured arrays are the build
+    stages' pool change and the largest measured phase (FlowStep.measured_basis_bytes): the study-long arrays are not
+    measured per box, which the line says when the box has some. A step holding nothing on the graphics card shows
+    its main memory instead; a model run on the processor all its memory."""
     estimate = []
     if step.memory:
         if flow.backend == 'cpu':
@@ -345,7 +347,10 @@ def box_lines(flow, step) -> tuple:
         estimate.append(f'{len(step.not_estimated)} not estimated')
     measured = []
     if step.measured_pool_bytes is not None or step.reported_factor_bytes is not None:
-        measured.append(_card_memory_text(step.measured_pool_bytes, step.reported_factor_bytes, 'reported'))
+        text = _card_memory_text(step.measured_pool_bytes, step.reported_factor_bytes, 'reported')
+        if step.measured_pool_bytes is not None and step.run_bytes:   # FlowStep.measured_basis_bytes
+            text += ' (study-long arrays not measured per box)'
+        measured.append(text)
     if step.measured_seconds is not None:
         measured.append(format_seconds(step.measured_seconds))
     return (('estimated ' if flow.measured and estimate else '') + '  ·  '.join(estimate),
@@ -381,6 +386,13 @@ def _units(count, unit) -> str:
     return f'{count:.4g} {plural}'
 
 
+def build_steps(flow) -> list:
+    """The build boxes in build order (model.builder: every mesh, then every mesh's materials, then the physics'
+    set-ups, then the couplings): by row, then lane."""
+    return sorted((step for step in flow.steps if step.kind in ('model', 'mesh', 'materials', 'setup', 'couplings')),
+                  key=lambda step: (step.row, step.lane_start))
+
+
 def _story_html(flow) -> str:
     """The run from the user's side, one line per stage in run order: the meshes, the materials, the set-up of each
     physics, per study step the solve steps of the physics at work in it (their FlowMethod; without one: what the
@@ -390,7 +402,7 @@ def _story_html(flow) -> str:
     def box_line(step):
         return f'<b>{html.escape(step.title)}</b>: {html.escape(step.subtitle)}'
 
-    lines = [box_line(step) for step in flow.steps if step.kind in ('mesh', 'materials', 'setup')]
+    lines = [box_line(step) for step in build_steps(flow)]
     for stage in flow.stages:   # the study's steps: the solve steps of the physics at work, else what the step does
         name = stage.title + (f' ({stage.subtitle})' if stage.subtitle else '')
         works = [flow.step(key) for key in stage.boxes if flow.step(key).kind == 'physics_work']
@@ -849,7 +861,8 @@ def _time_html(flow, step) -> str:
 
 def _measured_time_text(entry, repeat_noun='') -> str:
     """Measured column of a time item: counted units (x their prediction), the group-scaled seconds (x the estimate's
-    time per unit at the measured count) and, for a repeated study, each pass's count and seconds."""
+    time per unit at the measured count: marked as scaled, never shown as a measurement of the item) and, for a
+    repeated study, each pass's count and seconds."""
     record = entry.measured
     if record is None:
         return '—'
@@ -864,8 +877,9 @@ def _measured_time_text(entry, repeat_noun='') -> str:
     seconds = entry.measured_seconds
     if seconds is not None:
         ratio = record.get('unit_ratio')
-        parts.append(f'<b>{format_seconds(seconds)}</b>'
-                     + (f' <span class="small">(per unit x{ratio:.2g})</span>' if ratio is not None else ''))
+        # not timed one by one: the item's estimate scaled by its timer group's measured / estimated ratio
+        parts.append(f'≈ {format_seconds(seconds)} <span class="small">(group-scaled'
+                     + (f', per unit x{ratio:.2g}' if ratio is not None else '') + ')</span>')
     repeats = record.get('repeats') or ()
     if repeat_noun and repeats:
         counts = ' / '.join('—' if part is None else f'{part:.4g}' for _label, part, _seconds in repeats)

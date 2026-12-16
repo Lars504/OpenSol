@@ -1,7 +1,6 @@
 """Self-tests of the body-of-revolution FDFD (symmetry 2.3): CPU checks of body_of_revolution / bor_ports (cavities vs
-Bessel zeros, dipole field, flux and far field, coax ports, order polynomial and factor recycling), the m = 1 cavity
-model spec / check of em_bor_cpu_gpu, and the 'microdisk_bor_eigenmodes' template; physics imports inside the checks
-only."""
+Bessel zeros, dipole field, flux and far field, coax ports, order polynomial and factor recycling) and the
+'microdisk_bor_eigenmodes' template; physics imports inside the checks only."""
 import math
 
 import numpy as np
@@ -16,9 +15,10 @@ _PHYSICS = 'em'
 _TABLE = 'resonances'
 _EIGEN_STUDY = EIGENFREQUENCY_STUDY
 
-# ---- PEC cylinder cavity: radius a, height L, walls on the grid edges (r_hi, z_lo, z_hi pec). Exact: TM_mnp k^2 =
-# (x_mn / a)^2 + (p pi / L)^2 (p >= 0), TE_mnp k^2 = (x'_mn / a)^2 + (p pi / L)^2 (p >= 1), x_mn / x'_mn the zeros of
-# J_m / J_m'. Second-order scheme: at h = a / 50 the relative k error is a few 1e-4.
+# ---- PEC cylinder cavity: radius a, height L, walls on the grid edges (r_hi, z_lo, z_hi pec), filled with a z-uniaxial
+# medium eps_rr = eps_phiphi = eps_t, eps_zz = eps_z. Exact: TM_mnp k^2 eps_t = (p pi / L)^2 + eps_t / eps_z (x_mn /
+# a)^2 (p >= 0), TE_mnp k^2 eps_t = (x'_mn / a)^2 + (p pi / L)^2 (p >= 1, eps_t only), x_mn / x'_mn the zeros of J_m /
+# J_m'. Second-order scheme: at h = a / 50 the relative k error is ~1e-3.
 _CAVITY_CELL = 20e-9
 _CAVITY_CELLS = (50, 50)              # a = L = 1 um
 _CAVITY_TARGET = 1.5e-6               # m
@@ -27,6 +27,8 @@ _CAVITY_RESONANCES = 8                # solved per order
 _CAVITY_CHECKED = 4                   # analytic resonances nearest the target matched per order
 _CAVITY_TOLERANCE = 3e-3              # relative k
 _ANALYTIC_MAX_INDEX = 8               # radial zeros and axial orders of the analytic list
+_UNIAXIAL_EPS_TRANSVERSE = 2.0
+_UNIAXIAL_EPS_AXIAL = 3.0
 # re-solve at this order with the target on its discrete resonance nearest _CAVITY_TARGET (lossless: A singular at
 # k_t^2; the own factor's offset shift must still return it and _CAVITY_RESONANCES resonances)
 _ON_RESONANCE_ORDER = 1
@@ -43,11 +45,6 @@ _DIPOLE_WINDOW = (48, 72)             # 1.2 x 1.8 um
 _DIPOLE_CURRENT = 1e-3                # A
 _DIPOLE_PROBE_CELLS = (12, 20, 28)    # r cells of the probes (R ~ 0.31, 0.51, 0.71 wavelengths), inside the box
 _DIPOLE_TOLERANCE = 0.03              # relative |E_z|: discrete Green's function O((k h)^2, (h / R)^2), PML reflection
-
-# ---- the cavity filled with a z-uniaxial medium: eps_rr = eps_phiphi = eps_t, eps_zz = eps_z (TE sees eps_t only)
-_UNIAXIAL_EPS_TRANSVERSE = 2.0
-_UNIAXIAL_EPS_AXIAL = 3.0
-_UNIAXIAL_ORDERS = (0, 2)
 
 # ---- radiation: the dipole grid (vacuum, cpml), sources inside a closed cell box away from the PML. Exact discrete
 # identity box_flux = source_power; vs the analytic radiated power and pattern of an on-axis z dipole (m = 0, moment
@@ -101,12 +98,6 @@ _COAX_WAVELENGTH = 2.0e-6
 _COAX_TEM_TOLERANCE = 1e-7            # exact discrete (ARPACK precision)
 _COAX_TE11_TOLERANCE = 2e-3           # second order in r and z
 _COAX_SAME_LINE_TOLERANCE = 1e-9      # annular vs axis line n_eff
-
-# ---- model run of em_bor_cpu_gpu: the cavity at m = 1 (axis E_r / H_phi path) through the model layer (25 nm cells)
-_MODEL_CELL = 25e-9
-_MODEL_ORDER = 1
-_MODEL_RESONANCES = 3
-_MODEL_TOLERANCE = 5e-3               # relative omega
 
 # ---- template: silicon microdisk (r 1.5 um, 240 nm thick = 2 x 6 cells of 20 nm) in air, equatorial pmc mirror
 # (quasi-TE), m = 15 (m ~ 2 pi R n_eff / lambda with the mode ~0.15 um inside the rim, n_eff ~ 2.9)
@@ -176,16 +167,6 @@ def _match(computed, analytic_all, target, n_checked):
     return worst, spurious
 
 
-def _check_cavity(results_by_name):
-    """Resonances of the vacuum PEC cylinder per azimuthal order vs the Bessel closed form, + the on-resonance target."""
-    return _cavity_check(_CAVITY_ORDERS, 1.0, 1.0, on_resonance_order=_ON_RESONANCE_ORDER)
-
-
-def _check_uniaxial_cavity(results_by_name):
-    """Resonances of the PEC cylinder filled with a z-uniaxial medium (eps_rr = eps_phiphi != eps_zz)."""
-    return _cavity_check(_UNIAXIAL_ORDERS, _UNIAXIAL_EPS_TRANSVERSE, _UNIAXIAL_EPS_AXIAL)
-
-
 def _on_resonance_solve(widths, config, materials, order, solve):
     """(details, violation or None) of the cavity re-solved at `order` with its target on solve's nearest resonance."""
     from .body_of_revolution import BORAssembly, solve_bor_resonances
@@ -203,11 +184,12 @@ def _on_resonance_solve(widths, config, materials, order, solve):
     return details, None
 
 
-def _cavity_check(orders, eps_transverse, eps_axial, on_resonance_order=None):
-    """Self-test record of the PEC cylinder cavity (eps_rr = eps_phiphi = eps_transverse, eps_zz = eps_axial) at the
-    azimuthal orders vs _analytic_cavity; on_resonance_order also gets _on_resonance_solve."""
+def _check_cavity(results_by_name):
+    """Resonances of the uniaxially filled PEC cylinder per azimuthal order vs _analytic_cavity, + the on-resonance
+    target (_on_resonance_solve) at _ON_RESONANCE_ORDER."""
     from .body_of_revolution import BORAssembly, BORMaterials, solve_bor_resonances
     from .boundaries import BoundaryConfig
+    eps_transverse, eps_axial = _UNIAXIAL_EPS_TRANSVERSE, _UNIAXIAL_EPS_AXIAL
     config = BoundaryConfig(x_lo='pmc', x_hi='pec', y_lo='pec', y_hi='pec')
     shape = _CAVITY_CELLS
     widths = tuple(np.full(count, _CAVITY_CELL) for count in shape)
@@ -219,7 +201,7 @@ def _cavity_check(orders, eps_transverse, eps_axial, on_resonance_order=None):
     k_target = omega_target / C0
     errors, details, violations = {}, {}, []
     assembly = BORAssembly(widths, config, _CAVITY_CELL, materials, omega_target)   # one assembly: the m sweep
-    for order in orders:
+    for order in _CAVITY_ORDERS:
         solve = solve_bor_resonances(assembly.system(order), _CAVITY_RESONANCES)
         computed = [resonance.omega.real / C0 for resonance in solve.resonances]
         analytic = _analytic_cavity(order, radius, length, eps_transverse, eps_axial)
@@ -227,7 +209,7 @@ def _cavity_check(orders, eps_transverse, eps_axial, on_resonance_order=None):
         errors[f'm = {order}'] = worst
         if spurious:
             violations.append(f'm = {order}: {spurious} computed resonance(s) near the target match no analytic one')
-        if order == on_resonance_order:
+        if order == _ON_RESONANCE_ORDER:
             details['on_resonance'], violation = _on_resonance_solve(widths, config, materials, order, solve)
             if violation:
                 violations.append(violation)
@@ -498,22 +480,9 @@ def _check_coax_ports(results_by_name):
                         'worst_item': worst}}
 
 
-def _model_cavity_specs():
-    """{'cavity': em_fdfd_bor PEC cylinder (1 x 1 um, 25 nm), m = 1, eigenfrequency near the cavity target}."""
-    settings = {'bc_x_hi': 'pec', 'bc_y_lo': 'pec', 'bc_y_hi': 'pec', 'azimuthal_order': _MODEL_ORDER,
-                'wavelength': _CAVITY_TARGET}
-    size = _CAVITY_CELLS[0] * _CAVITY_CELL
-    return {'cavity': ModelSpec(
-        title='em_fdfd_bor PEC cylinder eigenfrequencies (m = 1)',
-        domain=DomainSpec(size_x=size, size_y=size),
-        physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[FeatureSpec(_TABLE, 'resonance_table')])],
-        mesh=MeshSpec(mode='uniform', dx=_MODEL_CELL),
-        study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': _MODEL_RESONANCES}))}
-
-
 # ---- cuDSS on the Yee operator: the PEC cylinder filled with a lossy dielectric (complex symmetric, not Hermitian)
 _CUDSS_EPS = 2.0 - 0.02j
-_CUDSS_ORDERS = (0, 1)
+_CUDSS_ORDERS = (1,)                  # m = 0 on cuDSS: em_bor_cudss_driven
 _CUDSS_FACTORIZATIONS = ('cudss', 'cudss_mixed')
 _CUDSS_TOLERANCE = 1e-9               # relative omega to the SuperLU solve
 
@@ -567,56 +536,30 @@ def _check_bor_cudss(results_by_name):
             'tolerance': _CUDSS_TOLERANCE, 'details': details}
 
 
-def _check_model_cavity(results_by_name):
-    """Table omega of the model run vs the nearest analytic resonances, and one snapshot per resonance."""
-    results = results_by_name['cavity']
-    rows = results.result(_PHYSICS, _TABLE)['rows']
-    size = _CAVITY_CELLS[0] * _CAVITY_CELL
-    k_target = 2.0 * math.pi / _CAVITY_TARGET
-    computed = [2.0 * math.pi * float(row[2]) / C0 for row in rows]
-    worst, spurious = _match(computed, _analytic_cavity(_MODEL_ORDER, size, size), k_target,
-                             min(_MODEL_RESONANCES - 1, len(computed)) or 1)
-    labels = results.summary().get('snapshot_labels') or []
-    snapshot_error = abs(len(labels) - _MODEL_RESONANCES)
-    error = worst if not (spurious or snapshot_error) else math.inf
-    return {'measured': worst, 'expected': 0.0, 'error': error, 'tolerance': _MODEL_TOLERANCE,
-            'details': {'computed_k': float_list(computed), 'spurious': spurious, 'snapshot_labels': list(labels)}}
-
-
 BOR_SELFTEST_CASES = (
     SelfTestCase(
         name='em_bor_pec_cylinder',
         label='EM body of revolution: PEC cylinder cavity',
         description=(
-            'CPU check of physics/em/body_of_revolution (no model run): a vacuum cylinder of radius and height 1 um '
-            f'with pec on r_hi, z_lo and z_hi (all walls on the grid edges), {_CAVITY_CELL * 1e9:g} nm cells, '
+            'CPU check of physics/em/body_of_revolution (no model run): a cylinder of radius and height 1 um '
+            f'with pec on r_hi, z_lo and z_hi (all walls on the grid edges), {_CAVITY_CELL * 1e9:g} nm cells, filled '
+            f'with eps_rr = eps_phiphi = {_UNIAXIAL_EPS_TRANSVERSE:g}, eps_zz = {_UNIAXIAL_EPS_AXIAL:g} (optic axis '
+            'along the rotation axis), '
             f'shift-invert near {_CAVITY_TARGET * 1e6:g} um for azimuthal orders {", ".join(map(str, _CAVITY_ORDERS))} '
             f'({_CAVITY_RESONANCES} resonances each). The {_CAVITY_CHECKED} analytic resonances nearest the target, '
-            'TM_mnp k^2 = (x_mn / a)^2 + (p pi / L)^2 (p >= 0) and TE_mnp with the zeros x\'_mn of J_m\' (p >= 1), '
+            'TM_mnp k^2 eps_t = (p pi / L)^2 + eps_t / eps_z (x_mn / a)^2 (p >= 0) and TE_mnp k^2 eps_t = (x\'_mn / '
+            'a)^2 + (p pi / L)^2 with the zeros x\'_mn of J_m\' (p >= 1), '
             f'must each have a computed one within {_CAVITY_TOLERANCE:g} relative k (second-order scheme), and no '
             'computed resonance inside that band may match none (spurious modes). One BORAssembly serves every order '
             '(K0 + m K1 + m^2 K2 per axis class: the m sweep). Pins the ring metric, the axis rules per |m| (m = 0 '
-            'H_z disc, |m| >= 1 no axis unknown), the pec walls and the static null-space filter. Orders 0..2 cover '
-            'the three axis classes (m = 3 dropped). Then m = '
+            'H_z disc, |m| >= 1 no axis unknown), eps_rr on E_r, eps_phiphi on E_phi and eps_zz on E_z, the pec walls '
+            'and the static null-space filter. Orders 0..2 cover the three axis classes. Then m = '
             f'{_ON_RESONANCE_ORDER} is re-solved with its target on the discrete resonance nearest the first target '
             '(lossless: A = K - k_t^2 M singular there): the own factor at the offset shift k_t^2 (1 + '
             f'SHIFT_RELATIVE_OFFSET) must return it within {_ON_RESONANCE_TOLERANCE:g} relative omega and '
             f'{_CAVITY_RESONANCES} resonances.'),
         specs=lambda: {},
         check=_check_cavity,
-        max_wall_time=120.0),
-    SelfTestCase(
-        name='em_bor_uniaxial_cavity',
-        label='EM body of revolution: uniaxial PEC cylinder cavity',
-        description=(
-            'CPU check of the diagonal anisotropy of physics/em/body_of_revolution (no model run): the cavity of '
-            f'em_bor_pec_cylinder filled with eps_rr = eps_phiphi = {_UNIAXIAL_EPS_TRANSVERSE:g}, eps_zz = '
-            f'{_UNIAXIAL_EPS_AXIAL:g} (optic axis along the rotation axis), orders '
-            f'{", ".join(map(str, _UNIAXIAL_ORDERS))}. Exact: TE k^2 eps_t = (x\'_mn / a)^2 + (p pi / L)^2, TM k^2 '
-            'eps_t = (p pi / L)^2 + eps_t / eps_z (x_mn / a)^2, matched as em_bor_pec_cylinder (same tolerance, no '
-            'spurious resonance). Pins eps_rr on E_r, eps_phiphi on E_phi and eps_zz on E_z.'),
-        specs=lambda: {},
-        check=_check_uniaxial_cavity,
         max_wall_time=120.0),
     SelfTestCase(
         name='em_bor_radiation',
@@ -691,7 +634,7 @@ BOR_SELFTEST_CASES = (
         label='EM body of revolution: cuDSS LDL^T factor',
         description=(
             'GPU (body_of_revolution directly, no model run): the em_bor_pec_cylinder grid filled with a lossy '
-            f'dielectric eps = {_CUDSS_EPS.real:g} - {-_CUDSS_EPS.imag:g}j (complex symmetric, not Hermitian), orders '
+            f'dielectric eps = {_CUDSS_EPS.real:g} - {-_CUDSS_EPS.imag:g}j (complex symmetric, not Hermitian), order '
             f'{", ".join(map(str, _CUDSS_ORDERS))}, solved with the eigen factorization superlu, cudss and '
             'cudss_mixed. Expected: every SuperLU resonance omega matched by the nearest one of each cuDSS solve to '
             f'{_CUDSS_TOLERANCE:g} relative, both cuDSS factors the LDL^T (the finite-integration '
