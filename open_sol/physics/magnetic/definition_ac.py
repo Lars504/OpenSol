@@ -36,7 +36,8 @@ from .selftests_ac import (BUSBAR_DESCRIPTION, BUSBAR_LABEL, NEEDLE_AC_DESCRIPTI
                            busbar_proximity_spec, flux_concentrator_needle_ac_spec)
 
 MAGNETIC_AC_TYPE_NAME = 'magnetic_fields_ac'   # = selftests_ac.MAGNETIC_AC_TYPE_NAME (selftests never import this)
-_SHARED_FEATURE_NAMES = ('magnetic_insulation', 'symmetry', 'external_field', 'fixed_potential')
+_SHARED_FEATURE_NAMES = ('magnetic_insulation', 'symmetry', 'external_field', 'fixed_potential',
+                         'infinite_elements')
 
 
 # ---- settings ----

@@ -28,6 +28,7 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
                              feature_path, resolve_values)
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_PROPERTY_ARRAYS, MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY)
+from .infinite_elements import INFINITE_ELEMENTS_2D, has_infinite_elements
 from .renderer import MAGNETIC_FIELD_INFOS
 from .saturation import (ANDERSON_DEPTH, NONLINEAR_METHODS, TENSOR_NONLINEAR_METHODS, TRIANGLE_NONLINEAR_METHODS,
                          bh_curve)
@@ -192,7 +193,8 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     '2, exact on uniform r cells only: graded r cells add a first-order error). Keep objects several object sizes from '
     'the edges (the ring holds the undisturbed field). The ring cells leave the solve: B and H read 0 there and '
     'outer-face features do nothing. Triangle mesh: A held on the window-edge nodes, no ring (the whole window is '
-    'free). Anchors the solve. Typical: the Earth field ~5e-5 T, a Helmholtz coil 1e-4 - 1e-2 T.')
+    'free). Anchors the solve. Typical: the Earth field ~5e-5 T, a Helmholtz coil 1e-4 - 1e-2 T. With an '
+    'infinite_elements layer (triangles) the field is applied at infinity instead (no held edge; see that feature).')
 _FIXED_POTENTIAL_DESCRIPTION = (
     'Holds the vector potential on the selected cells for the whole run (they leave the solve; B and H read 0 there). '
     'One held value excludes all flux (a perfect diamagnet or superconductor); regions held at A_1 and A_2 carry the '
@@ -360,7 +362,8 @@ def mirror_plane_issues(vctx, physics_spec, face_feature_types, axisymmetric=Fal
     its own symmetry faces (error), no external_field with any mirror plane (error: its held outer ring replaces the
     face there), never another physics' mirror on the axisymmetric axis x_lo or the r_max cylinder x_hi (error), and a
     warning per mirror plane of another physics on a face no magnetic face feature sets (the default insulation then
-    fixes the image parity)."""
+    fixes the image parity). With an infinite_elements layer the external field is applied at infinity and may meet
+    mirror planes (its compatibility is checked at build)."""
     path = ('physics', physics_spec.name)
     own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)
     issues = own_mirror_face_conflicts(vctx, physics_spec, face_feature_types - {'symmetry'}, own_mirrors)
@@ -368,12 +371,13 @@ def mirror_plane_issues(vctx, physics_spec, face_feature_types, axisymmetric=Fal
     if not faces:
         return issues
     for feature in physics_spec.features:
-        if feature.enabled and feature.type == 'external_field':
+        if feature.enabled and feature.type == 'external_field' and not has_infinite_elements(physics_spec):
             issues.append(Issue('error', feature_path(physics_spec, feature),
                                 f"{', '.join(sorted(faces))} {'is a' if len(faces) == 1 else 'are'} model mirror "
                                 f"plane{'' if len(faces) == 1 else 's'}, but external_field holds the outer cells (or "
                                 'nodes) of every face at the applied potential, which replaces the mirror condition '
-                                'there: model the full window, or drop the external field'))
+                                'there: model the full window, drop the external field, or apply it at infinity with '
+                                'an infinite_elements layer (triangles / tetrahedra)'))
     other_faces = [face for face in sorted(faces) if face not in own_mirrors]
     if axisymmetric and 'x_lo' in other_faces:
         issues.append(Issue('error', path, f"x_lo is the rotation axis (r = 0) of axisymmetric '{physics_spec.name}', "
@@ -992,6 +996,7 @@ _FEATURES = (
                 summary='Records the magnetic vector potential at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_BOTH_GRIDS),
+    INFINITE_ELEMENTS_2D,
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_FIELD_INFOS.values())

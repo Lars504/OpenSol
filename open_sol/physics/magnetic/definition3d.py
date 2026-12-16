@@ -34,6 +34,7 @@ from .definition_magnetostatics import (_ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURV
 from .fields import MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PROBE_COMPONENTS
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_3D_PROPERTY_ARRAYS, MAGNETIC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
+from .infinite_elements import INFINITE_ELEMENTS_3D
 from .renderer import MAGNETIC_3D_FIELD_INFOS
 from .saturation import TENSOR_NONLINEAR_METHODS
 from .selftests_3d import NEEDLE_3D_DESCRIPTION, NEEDLE_3D_LABEL, needle_3d_spec
@@ -121,7 +122,9 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'cell widths. Keep objects several object sizes from the window edges (error ~ (object size / distance)^3 of a '
     'dipole). The ring cells leave the solve (B, H read 0 there) and face features under it do nothing. Tetrahedra: '
     'phi_m held on the window faces, no ring (every element stays free; wins over face features). Anchors the solve. '
-    'Typical: the Earth field ~5e-5 T, a Helmholtz coil 1e-4 - 1e-2 T.')
+    'Typical: the Earth field ~5e-5 T, a Helmholtz coil 1e-4 - 1e-2 T. With an infinite_elements layer (tetrahedra) '
+    'the field is applied at infinity instead (only the faces the layer reaches and symmetry faces are held; see that '
+    'feature).')
 _IDEAL_IRON_DESCRIPTION = (
     'Ideal iron (mu -> infinity): phi_m held on the selected cells for the whole run, H = 0 inside, B normal to its '
     'surface; the cells leave the solve (B, H read 0). Two regions at different potentials drive flux between them '
@@ -572,6 +575,7 @@ _FEATURES = (
                         'solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
+    INFINITE_ELEMENTS_3D,
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_3D_FIELD_INFOS.values())

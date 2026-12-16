@@ -7,7 +7,7 @@ from ...core.memory_estimate import BOOL_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.mirror import mirror_faces
 from ...fem.infinite_elements import INFINITE_ELEMENT_KINDS
 from ...model.definition_helpers import is_axisymmetric
-from ...model.geometry import expand_entities
+from ...model.geometry import domain_size, domain_size_z, expand_entities
 from ...model.schema import FeatureType, Issue, Param, feature_path
 
 INFINITE_ELEMENTS_FEATURE = 'infinite_elements'
@@ -112,8 +112,11 @@ def _validate(vctx, physics_spec, feature_spec, values):
         if kind == 'spherical' and axisymmetric and values.get('center_x', 0.0) != 0.0:
             issues.append(Issue('error', path, 'an axisymmetric spherical layer is centred on the axis: set center_x '
                                                '(= r) to 0'))
-    window = (0.0, 0.0, 0.0, vctx.spec.domain.size_x, vctx.spec.domain.size_y,
-              vctx.spec.domain.size_z if vctx.spec.dimensions == 3 else 0.0)
+    try:
+        size = (*domain_size(vctx.spec, vctx.parameters), domain_size_z(vctx.spec, vctx.parameters) or 0.0)
+    except ValueError:   # reported by the domain checks
+        return issues
+    window = (0.0, 0.0, 0.0, *size)
     for face in sorted(mirror_faces(vctx.spec)):
         axis = 'xyz'.index(face[0])
         if axis >= vctx.spec.dimensions or kind == 'cartesian':
