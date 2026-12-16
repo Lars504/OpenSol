@@ -9,13 +9,14 @@ stack, series normal permeability), plus their application to the complex reluct
 #   frequency -> -1: flux excluded).
 # - Proximity permeability of a bundle of fill factor phi (conductor area / bundle area): 2D Maxwell Garnett (Clausius
 #   - Mossotti) mixing of those cylinders in vacuum, mu_r = (1 + phi beta) / (1 - phi beta). Low frequency mu'' = phi
-#   (a / delta)^2 / 2, i.e. the classical loss phi a^2 sigma omega^2 B^2 / 8 per volume. Accurate to O(phi^4) corrections
-#   of regular arrays (Rayleigh); close packing (phi -> 0.9) is outside it.
+#   (a / delta)^2 / 2, i.e. the classical loss phi a^2 sigma omega^2 B^2 / 8 per volume. Accurate to O(phi^4)
+#   corrections of regular arrays (Rayleigh); close packing (phi -> 0.9) is outside it.
 # - Skin impedance per strand per unit length: the round-wire internal impedance Z_int = k J0(k a) / (2 pi a sigma J1(k
 #   a)) (R / R_dc = 1 + (a / delta)^4 / 48 at low frequency, -> a / (2 delta) at high frequency) plus the local field of
 #   the strand's own current that a homogenized (uniform J) bundle does not hold: circular cell R = a / sqrt(phi),
-#   j omega mu0 ln(1 / phi) / (4 pi) for the annulus a < r < R minus j omega mu0 / (8 pi), the uniform-disk self energy the
-#   homogenized region already counts. Equal current share between the strands of one turn (ideal litz transposition).
+#   j omega mu0 ln(1 / phi) / (4 pi) for the annulus a < r < R minus j omega mu0 / (8 pi), the uniform-disk self
+#   energy the homogenized region already counts. Equal current share between the strands of one turn (ideal litz
+#   transposition).
 # - Lamination stack (sheet thickness d, sheet mu_s (complex) and sigma, stacking factor F): in-plane mu_in = F mu_s
 #   tanh(g d / 2) / (g d / 2) + (1 - F), g^2 = j omega mu0 mu_s sigma (the 1D sheet in a tangential field: zero net
 #   current per sheet; low frequency the classical sigma omega^2 B^2 d^2 / 24 per sheet volume); normal mu_n = 1 / (F /
