@@ -1,7 +1,8 @@
 """Density design regions of the optimization study (C7): rho in [0, 1] per design cell -> area-weighted conic filter
 -> tanh projection -> value = v_min + rho_bar^p (v_max - v_min) (a permittivity for the EM physics, p = 1; a conductivity
 for the diffusion physics, SIMP p >= 1), and the transposed chain rule of a dJ/d value per cell. DesignMap is host numpy
-only; DesignRegion keeps the cropped run-backend mask and writes the material arrays."""
+only; DesignRegion keeps the cropped run-backend mask and writes the material arrays; ElementDesignRegion is its twin
+on a per-element MaterialGrid (tetrahedra: the filter over element centroids, DesignMap.from_points)."""
 import math
 
 import numpy as np
@@ -49,6 +50,28 @@ def _filter_entries(cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, ra
     return rows, cols, weights
 
 
+def point_filter_entries(centres, volumes, radius):
+    """COO (rows, cols, weights) of the conic filter over unstructured design cells (centres (n, d) [m], volumes (n,)):
+    W_ab = w_ab V_b / sum_b w_ab V_b with w_ab = max(0, radius - |c_a - c_b|), pairs within radius from one k-d tree
+    (scipy.spatial.cKDTree.query_pairs: host memory ~ 24 B x the pairs); radius <= 0 gives the identity."""
+    n_cells = len(volumes)
+    own = np.arange(n_cells)
+    if not radius > 0.0:
+        return own, own.copy(), np.ones(n_cells)
+    from scipy.spatial import cKDTree
+    pairs = cKDTree(centres).query_pairs(radius, output_type='ndarray')   # (k, 2) i < j within radius (closed)
+    first, second = pairs[:, 0].astype(np.int64), pairs[:, 1].astype(np.int64)
+    distance = np.sqrt(np.sum((centres[first] - centres[second]) ** 2, axis=1))
+    keep = distance < radius   # w_ab = 0 at distance == radius
+    first, second, distance = first[keep], second[keep], distance[keep]
+    rows = np.concatenate([own, first, second])
+    cols = np.concatenate([own, second, first])
+    weights = np.concatenate([radius * volumes, (radius - distance) * volumes[second],
+                              (radius - distance) * volumes[first]])
+    weights /= np.bincount(rows, weights, minlength=n_cells)[rows]   # the own cell keeps every row > 0
+    return rows, cols, weights
+
+
 class DesignMap:
     """Host map of design densities rho (float64, one per design cell (cell_i[k], cell_j[k]) of the 1D centre / width
     arrays) to the material value (eps_min / eps_max name the bounds whatever the property), and of a per-cell dJ/d
@@ -57,26 +80,12 @@ class DesignMap:
 
     def __init__(self, cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, eps_min, eps_max, filter_radius=0.0,
                  projection_beta=0.0, projection_eta=0.5, penalty=1.0, cell_volumes=None):
-        for label, value in (('eps_min', eps_min), ('eps_max', eps_max), ('filter_radius', filter_radius),
-                             ('projection_beta', projection_beta), ('projection_eta', projection_eta),
-                             ('penalty', penalty)):
-            if not math.isfinite(float(value)):
-                raise ValueError(f'design region {label} must be finite, got {value!r}')
-        if float(penalty) < 1.0:
-            raise ValueError(f'design region penalty must be >= 1, got {penalty!r}')
-        if float(projection_beta) < 0.0 or not 0.0 <= float(projection_eta) <= 1.0:
-            raise ValueError(f'design region projection_beta must be >= 0 and projection_eta in [0, 1], got '
-                             f'{projection_beta!r}, {projection_eta!r}')
+        self._set_settings(eps_min, eps_max, filter_radius, projection_beta, projection_eta, penalty)
         cell_i = np.asarray(cell_i, dtype=np.int64)
         cell_j = np.asarray(cell_j, dtype=np.int64)
         if cell_i.size == 0 or cell_i.shape != cell_j.shape:
             raise ValueError('design region needs at least one cell (equal-length cell index arrays)')
         self.n_cells = int(cell_i.size)
-        self.eps_min = float(eps_min)
-        self.eps_max = float(eps_max)
-        self.projection_beta = float(projection_beta)
-        self.projection_eta = float(projection_eta)
-        self.penalty = float(penalty)
         x_widths, y_widths = np.asarray(x_widths, dtype=np.float64), np.asarray(y_widths, dtype=np.float64)
         if cell_volumes is None:
             volumes = x_widths[cell_i] * y_widths[cell_j]
@@ -89,6 +98,48 @@ class DesignMap:
         self._rows, self._cols, self._weights = _filter_entries(
             cell_i, cell_j, np.asarray(x_centres, dtype=np.float64), np.asarray(y_centres, dtype=np.float64),
             x_widths, y_widths, float(filter_radius), volumes)
+
+    @classmethod
+    def from_points(cls, centres, volumes, eps_min, eps_max, filter_radius=0.0, projection_beta=0.0,
+                    projection_eta=0.5, penalty=1.0):
+        """DesignMap of unstructured design cells (tetrahedra, triangles): centres (n, d) [m] (element centroids) and
+        volumes (n,) > 0 weigh the conic filter (point_filter_entries) and the fill fraction; the rest as __init__."""
+        self = cls.__new__(cls)
+        self._set_settings(eps_min, eps_max, filter_radius, projection_beta, projection_eta, penalty)
+        centres = np.asarray(centres, dtype=np.float64)
+        volumes = np.asarray(volumes, dtype=np.float64).reshape(-1)
+        if centres.ndim != 2 or centres.shape[0] == 0 or volumes.shape != (centres.shape[0],):
+            raise ValueError(f'design region needs at least one cell: centres (n, d) and volumes (n,), got '
+                             f'{centres.shape} and {volumes.shape}')
+        if not (np.all(np.isfinite(centres)) and np.all(np.isfinite(volumes) & (volumes > 0.0))):
+            raise ValueError('design region centres must be finite and volumes finite and > 0')
+        self.n_cells = int(volumes.size)
+        self._area_shares = volumes / volumes.sum()
+        self._rows, self._cols, self._weights = point_filter_entries(centres, volumes, float(filter_radius))
+        return self
+
+    def _set_settings(self, eps_min, eps_max, filter_radius, projection_beta, projection_eta, penalty):
+        """Validated bounds, projection and penalty (filter_radius only checked: the constructors build the filter)."""
+        for label, value in (('eps_min', eps_min), ('eps_max', eps_max), ('filter_radius', filter_radius),
+                             ('projection_beta', projection_beta), ('projection_eta', projection_eta),
+                             ('penalty', penalty)):
+            if not math.isfinite(float(value)):
+                raise ValueError(f'design region {label} must be finite, got {value!r}')
+        if float(penalty) < 1.0:
+            raise ValueError(f'design region penalty must be >= 1, got {penalty!r}')
+        if float(projection_beta) < 0.0 or not 0.0 <= float(projection_eta) <= 1.0:
+            raise ValueError(f'design region projection_beta must be >= 0 and projection_eta in [0, 1], got '
+                             f'{projection_beta!r}, {projection_eta!r}')
+        self.eps_min = float(eps_min)
+        self.eps_max = float(eps_max)
+        self.projection_beta = float(projection_beta)
+        self.projection_eta = float(projection_eta)
+        self.penalty = float(penalty)
+
+    @property
+    def filter_entries(self) -> int:
+        """Stored entries of the filter matrix (host int64 rows / cols + float64 weights: 24 B each)."""
+        return int(self._weights.size)
 
     def filtered(self, density):
         """Filtered density rho_tilde = W rho."""
@@ -283,6 +334,63 @@ class DesignRegion:
         """Append (iteration, J [objective_unit], grayness = mean 4 rho_bar (1 - rho_bar)) to the history."""
         physical = self.physical_density()
         self.history.append((int(iteration), float(objective), float(np.mean(4.0 * physical * (1.0 - physical)))))
+
+
+class ElementDesignRegion(DesignRegion):
+    """DesignRegion of a per-element MaterialGrid (one value per element of an unstructured mesh: em_fdfd_3d on
+    tetrahedra): the design cells are the elements of a bool (n_elements,) run-backend mask, centres (n_elements, d)
+    [m] and volumes (n_elements,) [m^3] of every element (host) weigh the conic filter (DesignMap.from_points, k-d tree
+    pairs within filter_radius) and the fill fraction; the box is one element index range. Everything else (write,
+    gather, chain rule, history) as DesignRegion."""
+
+    def __init__(self, domain, mask, array_names, centres, volumes, eps_min, eps_max, initial_density=0.5,
+                 filter_radius=0.0, projection_beta=0.0, projection_eta=0.5, objective_unit='W', penalty=1.0,
+                 bound_names=('eps_min', 'eps_max'), material_cost=0.0):
+        initial_density = float(initial_density)
+        if not 0.0 <= initial_density <= 1.0:
+            raise ValueError(f'design region initial_density must be in [0, 1], got {initial_density!r}')
+        self._xp = domain.xp
+        host = np.asarray(to_host(mask), dtype=bool).reshape(-1)
+        n_elements = int(domain.materials.shape[0])
+        if host.shape != (n_elements,) or len(domain.materials.shape) != 1:
+            raise ValueError(f'element design region: the mask needs one bool per element ({n_elements}) of a '
+                             f'per-element MaterialGrid, got shape {host.shape}')
+        elements = np.flatnonzero(host)
+        if elements.size == 0:
+            raise ValueError('design region selects no element')
+        self.elements = elements                                  # int64 ascending: the density order
+        self.box = (slice(int(elements[0]), int(elements[-1]) + 1),)
+        self.host_mask = host[self.box].copy()
+        self.box_mask = self._xp.asarray(self.host_mask)
+        self.objective_unit = str(objective_unit)
+        self.bound_names = tuple(bound_names)
+        material_cost = float(material_cost)
+        if not (math.isfinite(material_cost) and material_cost >= 0.0):
+            raise ValueError(f'design region material_cost must be finite and >= 0, got {material_cost!r}')
+        self.material_cost = material_cost
+        self.array_names = tuple(array_names)
+        self.n_cells = int(elements.size)
+        centres = np.asarray(centres, dtype=np.float64)
+        volumes = np.asarray(volumes, dtype=np.float64).reshape(-1)
+        if centres.shape[0] != n_elements or volumes.shape != (n_elements,):
+            raise ValueError(f'element design region: centres {centres.shape} / volumes {volumes.shape} need one row '
+                             f'per element ({n_elements})')
+        self.map = DesignMap.from_points(centres[elements], volumes[elements], eps_min, eps_max, filter_radius,
+                                         projection_beta, projection_eta, penalty)
+        self.density = np.full(self.n_cells, initial_density)
+        self.history = []
+        self.eta_sensitivity = float('nan')
+        self._materials = domain.materials
+
+    def overlaps(self, other) -> bool:
+        """True when both regions write a common array on a common element of one MaterialGrid."""
+        if self._materials is not other._materials or not set(self.array_names).intersection(other.array_names):
+            return False
+        mine = getattr(self, 'elements', None)
+        theirs = getattr(other, 'elements', None)
+        if theirs is None:
+            raise TypeError('an element design region overlaps only element design regions of its MaterialGrid')
+        return bool(np.intersect1d(mine, theirs, assume_unique=True).size)
 
 
 def paint_regions(regions, shape, xp):
