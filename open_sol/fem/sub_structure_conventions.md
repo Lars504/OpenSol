@@ -401,6 +401,12 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   a destination point that is no image raises. Nedelec-1 pairs also need the two faces triangulated as images (Kuhn
   boxes: a quarter turn about z with equal x / y cells or a translation pair; a half turn of a face onto itself does
   not, its diagonals flip). Degree-2 Nedelec face dofs are not mapped (callers refuse).
+- `attached(destination, source, sign)` re-ties fresh dofs onto existing classes without a union-find pass (a
+  sliding interface's per-position ties): destinations must be untied, distinct and no source; the result keeps no
+  reduction (each position builds its own P and slot map).
+- `prism_layers.polar_prism_mesh` splits prisms by per-prism keys from edge arrows (inner -> outer, angle k -> k + 1),
+  not by global node order: the global min-key rule cannot be invariant under an angular shift on a closed ring (the
+  wrap). The result is invariant under one angular cell and its radial cut planes match under a half turn.
 
 ## Vector elasticity on tetrahedra (`elasticity3d.py`)
 - Numbering, Voigt rows, patterns, PML stretch: module header. Point evaluations (`element_strains_3d`,

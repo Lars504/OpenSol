@@ -784,10 +784,40 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   element Peclet mu sigma |v| h / 2 above max_peclet (no upwinding); a mirror plane the motion does not map onto
   itself (translation needs v parallel to it, rotation an axis normal to it); a region not invariant (above). Outputs
   `<region>_power` = int v . (J x B) dV, `<region>_axis_torque`, mechanical_power / mechanical_energy (in the
-  balance). Not done: a moving mesh (the 3D moving band: a non-matching sliding interface on tetrahedra, mortar or
-  Nitsche, and the meshers give no sliding / periodic interface), a speed from the equation of motion (C scales with
-  omega: one refactorisation per step; moving_band.MovingBand's mechanics would carry over), upwinding (no SUPG for
-  edge elements here), JA or solid conductors in moving material.
+  balance). Not done: a speed from the equation of motion (C scales with omega: one refactorisation per step;
+  moving_band.MovingBand's mechanics would carry over), upwinding (no SUPG for edge elements here), JA or solid
+  conductors in moving material. Non-invariant moving parts: the sliding interface below.
+- Sliding interface (`sliding3d.py`, `definition_sliding3d.py`, `add_sliding_interface`): a rotor of any shape turns
+  rigidly at a prescribed speed; the mesh faces between rotor and stator (solved elements) are the sliding surface.
+  Matching ties, not mortar: the surface must repeat under one pitch 2 pi / N (both sides meshed with N equal
+  segments, e.g. `fem.prism_layers.polar_prism_mesh`; checked at the build) and the rotor is step-locked (theta /
+  pitch an integer at every step end: speed x time_step a multiple of 60 / N rpm s, initial_angle a multiple of the
+  pitch, the study's steps whole time_steps; else ValueError at add / the step). Gotchas:
+  - The first build splits the dofs once (every surface edge gets a rotor-side copy, numbered after the edges); the
+    base periodic classes are rebuilt on the split map and each position's ties come from
+    `PeriodicConstraints.attached` (copy -> the stator edge under its turned image, orientation sign, the sector's
+    wrap sign and its sign per whole sector turned). The free set and the reduced unknown count are the same at every
+    position (checked): P changes only the copies' columns, so start values and the BDF history carry over.
+  - Operators are keyed (c0 / dt, position): a linear model with cache_factors keeps one factor per distinct position
+    (period / gcd(segments per step, period) + 1; period N, N_s or 2 N_s) and the position's reduction (P plus its
+    P^T K P slot map); memory grows with the positions (the estimate counts them). Nonlinear models refactorise.
+  - Lagrangian rotor: its element fields, probes, Lorentz density and magnetic_stress_fields stay at the drawn
+    position in rotor axes; scalar Lorentz totals of rotor bodies and the window are turned to the lab (to_lab). The
+    gauge change between the frames (E' = -dA'/dt + grad(v . A)) needs every element touching a surface node to be
+    air (sigma 0, linear mu_r 1, no remanence / winding / conductor / moving region; refused otherwise).
+  - Mechanical work = the tie reaction R on the surface dofs (rows of K_linear + M_alpha, minus the loads there),
+    trapezoid -dA . (R_n + R_n+1) / 2 (exact energy change of a lossless static step); the right-point -dA . R_n+1
+    is what closes the step equation, so their difference goes to numerical_dissipation. `<name>_torque` is the
+    Maxwell stress on the surface faces (the mean of both sides' constant element B), `<name>_power` the trapezoid
+    work / dt: they agree only to the discretisation error.
+  - Coils: a drive field T reaching the other side is moved off it by a discrete gradient (`drive_off_side`: T - G
+    psi, psi 0 on nodes of natural outer faces): same current and load; refused when T is not curl-free there, psi is
+    not one value on the natural faces (e.g. a z-axis coil around the rotor with natural z faces: use insulation),
+    or the moved T reaches other mirror / periodic faces. Rotor coils and rotor solid conductors are supported.
+  - Refused: quadratic elements, a circuit (sub-steps land between positions), external fields, thin layers /
+    impedance boundaries (one dof split), a moving_conductor in the rotor, mirror planes not normal to the axis (a plane
+    containing the axis would mirror the spin), a periodic sector about another axis or a
+    translation across the axis, infinite elements touching the rotor, rotor and stator sharing nodes off the surface.
 
 ## Magneto-elastic law (`magnetoelastic_law.py`, `magnetoelastic_writers.py`)
 - One energy for everything magneto-elastic that needs consistency (static two-way coupling, small-signal

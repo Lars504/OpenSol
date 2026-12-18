@@ -97,6 +97,7 @@ from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, ORDERS, PERMEABILITY_NA
                                SurfaceTerm3D)
 from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
+from .sliding3d import AIR_TOLERANCE, SlidingInterface3D, drive_off_side, sector_of
 from .solver_transient_fem import (DEFAULT_TIME_TOLERANCE, MAX_EVENT_RETAKES, MAX_STEP_ATTEMPTS, BHRecorder,
                                    FieldNotConverged, _landing_dt)
 from .surface_impedance_fit import DEFAULT_POLES, admittance_scale, fit_sqrt_admittance
@@ -460,6 +461,13 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._surface_group = 0      # pattern group of the first surface term (after the nonlinear chunks)
         self._surface_heated = None  # (unique heated elements, their volumes [m^3]) of the surface heat, None without
         self._surface_excluded = None   # host bool impedance-conductor elements (left out of the solve), None without
+        self._sliding = None         # SlidingInterface3D (sliding3d), None without
+        self._slide_slot = None      # its tie pattern position of the current reduction
+        self._slide_reductions = {}  # slot -> MasterSlaveReduction (all kept with cache_factors, else the current one)
+        self._slide_rows = None      # int64 surface dofs (edges and copies) and their rows of K_linear + M_alpha (CSR)
+        self._slide_matrix = None
+        self._slide_bodies = ()      # Lorentz body indices inside the rotor (their totals turned to the lab)
+        self._slide_reaction = None  # tie reaction on the surface dofs at the committed step (the trapezoid work)
 
     def finalize(self) -> None:
         """Validate the drives against the circuit, build the operator data (bad inputs fail before the first step);
@@ -474,6 +482,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                              "measured on the circuit and its coils' flux linkages); without one every step is "
                              'time_step')
         self._check_mirror_face_kinds()
+        if self._sliding is not None and self.circuit is not None:
+            raise ValueError(f"{self._label()}: sliding interface '{self._sliding.name}' beside an external circuit: "
+                             'the circuit lands steps between the step-locked rotor positions; drive the coils by '
+                             'current or voltage waveforms')
         self._build()
         self._bind_harmonics()
         self.finalize_warnings = list(sliver_warnings(self.domain.mesh))
@@ -546,6 +558,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             conductor.circuit_current = 0j
         for region in self.moving:
             region.power = 0.0
+        if self._sliding is not None:
+            self._sliding.reset()
+            self._slide_reaction = None
         if self.circuit is not None:
             self.circuit.reset()
         self._controller = None
@@ -783,6 +798,11 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                           - values['numerical_dissipation'] - values.get('surface_loss_energy', 0.0))
         values.update(self.lorentz_scalars())
         values.update(self._motion_scalars())
+        sliding = self._sliding
+        if sliding is not None:
+            values.update({f'{sliding.name}_angle': sliding.angle(self.time), f'{sliding.name}_speed': sliding.speed,
+                           f'{sliding.name}_torque': factor * sliding.torque,
+                           f'{sliding.name}_power': factor * sliding.power})
         for coil in self.coils:
             values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.terminal_voltage,
                            f'{coil.name}_flux_linkage': coil.terminal_flux_linkage})
@@ -957,6 +977,52 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self.moving.append(region)
         self._host_dirty = True
         return region
+
+    def add_sliding_interface(self, name, mask, axis='z', centre=(0.0, 0.0, 0.0), segments=24, speed=0.0,
+                              initial_angle=0.0, cache_factors=True) -> SlidingInterface3D:
+        """Rotor on the masked window elements turning rigidly about axis 'x' / 'y' / 'z' through centre [m] at a
+        prescribed speed [rpm] (right-handed about +axis) from initial_angle [deg] (sliding3d: the rotor-side copies
+        of the sliding-surface edges tied per rotor position, rotor eddy currents in the rotor frame). The surface (the
+        faces between the rotor and the other solved elements) must be meshed with `segments` equal angular segments
+        and the rotor step-locked: speed x time_step a multiple of 60 / segments rpm s, initial_angle a multiple of
+        360 / segments deg (and every step a whole time_step). cache_factors: a linear model keeps one factor per
+        distinct rotor position (period / gcd(segments per step, period), + 1 for the backward-Euler first step; host
+        back ends), else refactorises each step. Linear elements only, one per physics, before the first step; refused
+        at the build: an external circuit, external fields, thin layers / impedance boundaries, a moving conductor in
+        the rotor, mirror planes not normal to the axis, infinite elements touching the rotor, a non-air element at the
+        surface, a coil winding on both sides."""
+        label = self._label()
+        if self.order != 1:
+            raise ValueError(f"{label}: sliding interface '{name}' needs discretization 'linear' (Nedelec degree 1: "
+                             'its ties are +-1 edge identifications)')
+        if self._sliding is not None:
+            raise ValueError(f"{label}: one sliding interface per physics ('{self._sliding.name}' exists)")
+        if self.n_steps or self._split_done:
+            raise RuntimeError(f"{label}: sliding interface '{name}' must be added before the first build / step")
+        if axis not in AXES:
+            raise ValueError(f"{label}: sliding interface '{name}': axis must be 'x', 'y' or 'z', got {axis!r}")
+        segments = int(segments)
+        if segments < 3:
+            raise ValueError(f"{label}: sliding interface '{name}' needs segments >= 3, got {segments}")
+        centre = np.asarray(centre, dtype=np.float64).reshape(3)
+        if not (np.isfinite(centre).all() and math.isfinite(speed) and math.isfinite(initial_angle)):
+            raise ValueError(f"{label}: sliding interface '{name}' needs a finite centre, speed and initial angle")
+        self._refuse_duplicate(name)
+        sliding = SlidingInterface3D(name, np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window,
+                                     AXES.index(axis), centre, segments, float(speed), float(initial_angle),
+                                     bool(cache_factors))
+        if not sliding.mask.any():
+            raise ValueError(f"{label}: sliding interface '{name}' selects no window element")
+        sliding.locked(0.0, label)   # the initial angle on a mesh position
+        per_step = sliding.position(self.time_step) - sliding.position(0.0)
+        if abs(per_step - round(per_step)) > 1e-6:
+            raise ValueError(f"{label}: sliding interface '{name}' turns {per_step:.9g} segments per time step: "
+                             f'choose speed x time_step a multiple of {60.0 / segments:.9g} rpm s (a whole number of '
+                             f'360 / {segments} deg segments per step)')
+        self._sliding = sliding
+        self._slide_per_step = abs(int(round(per_step)))
+        self._host_dirty = True
+        return sliding
 
     def add_external_field(self, name, field, waveform='constant', frequency=0.0, phase=0.0) -> ExternalField3D:
         """Uniform applied flux density B(t) = field f(t) [T] (field (3,), waveform as set_boundary): every insulation
@@ -1147,6 +1213,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                 for conductor in self.conductors],
                  'lorentz': (self._lorentz.copy(), dict(self._lorentz_totals)),
                  'moving': [region.power for region in self.moving],
+                 'sliding': None if self._sliding is None else (
+                     self._sliding.state(), None if self._slide_reaction is None else self._slide_reaction.copy()),
                  'hysteresis': None if self._hysteresis is None else self._hysteresis.state,
                  'magnet_caps': None if self._magnet is None else self._magnet.cap.copy(),
                  'mean_field': self._mean_field.copy(), 'harmonics': self._harmonic_state(),
@@ -1158,8 +1226,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         return state
 
     def restore_solution(self, state) -> None:
-        if self._surface_terms and (self._host_dirty or not self._split_done):
-            self._build()   # the interior sheets split the dof map there and the surface terms exist from it on
+        if (self._surface_terms or self._sliding is not None) and (self._host_dirty or not self._split_done):
+            self._build()   # the interior sheets / sliding surface split the dof map there
         if state['values'].size != self.dofs.n_dofs:
             raise ValueError(f"{self._label()}: a saved state of {state['values'].size} dofs on a map of "
                              f'{self.dofs.n_dofs} (another mesh, order or thin-layer layout)')
@@ -1187,6 +1255,12 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._lorentz, self._lorentz_totals = lorentz.copy(), dict(totals)
         for region, power in zip(self.moving, state['moving']):
             region.power = power
+        sliding = state.get('sliding')
+        if (sliding is None) != (self._sliding is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their sliding interface')
+        if sliding is not None:
+            self._sliding.restore(sliding[0])
+            self._slide_reaction = None if sliding[1] is None else sliding[1].copy()
         self._mean_field = state['mean_field'].copy()
         self._last_force = None
         layer_lift = state.get('layer_lift')
@@ -1268,7 +1342,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
 
     # --- build ----------------------------------------------------------------------
     def _refuse_duplicate(self, name) -> None:
-        if any(item.name == name for item in (*self.coils, *self.conductors, *self.moving)):
+        sliding = () if self._sliding is None else (self._sliding,)
+        if any(item.name == name for item in (*self.coils, *self.conductors, *self.moving, *sliding)):
             raise ValueError(f"{self._label()}: duplicate coil / conductor / moving conductor name '{name}'")
 
     def _material_arrays(self) -> dict:
@@ -1446,6 +1521,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         unit waveform, coil resistances and the solid conductors' potentials; first the surface terms
         (NedelecMagnetics3D._surface_parts: the impedance conductors leave self.elements, the first build splits the
         dofs along interior sheets; _bind_surfaces), their blocks a pattern group each after the nonlinear chunks."""
+        if self._sliding is not None:   # first: the dof split and the coils' moved drive fields
+            self._bind_sliding()
         self._check_coil_terminals()
         sheet_groups = []   # interior sheet trace dofs: the pattern couples their two sides
         if self._surface_terms:
@@ -1484,7 +1561,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             self._check_infinite_transient(permeability, sigma, curve_index)
         # every held value is 0 but the external fields' lift (refused beside periodic ties): a class holding a held
         # member is held whole, the free dofs solve on their class roots (x_free = P y)
-        _, free, self._reduction = self._periodic_split(self._held_dofs())
+        if self._sliding is None:
+            _, free, self._reduction = self._periodic_split(self._held_dofs())
+        else:   # the ties of the rotor position at self.time (per step: _slide_to)
+            free = self._slide_reset()
         free_mask = np.zeros(dofs.n_dofs, dtype=bool)
         free_mask[free] = True
         self._free = free
@@ -1562,6 +1642,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._bind_motion(sigma_eddy, winding, curve_index, initial, permeability)
         self._bind_remanence(curve_index)
         self._bind_external()
+        if self._sliding is not None:
+            self._check_sliding(permeability, sigma, curve_index, winding)
         self._operator_key = None
         self._drop_operator_cache()
         if self.circuit is not None:
@@ -1569,6 +1651,181 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._voltage_responses = None
         self._host_dirty = False
         self._built = True
+
+    # --- sliding interface (sliding3d) -------------------------------------------------
+    def _bind_sliding(self) -> None:
+        """Every build: the refusals that need no materials; once (the first build): the sliding surface and the
+        rotor-side copies of its edges (self.dofs split: originals keep their numbers), the base periodic classes on
+        the split map, the position pattern and an operator cache of one entry per distinct position (+ the
+        backward-Euler first step); each coil once: its drive field moved off the other side (drive_off_side) and its
+        load on the split map."""
+        from ...fem.interface_layers import split_dof_map_3d
+        from ...fem.periodic_constraints import MATCH_TOLERANCE, PeriodicConstraints
+        sliding, label, mesh = self._sliding, self._label(), self.domain.mesh
+        own = f"{label}: sliding interface '{sliding.name}'"
+        if self._surface_terms:
+            raise ValueError(f'{own} beside thin layers / impedance boundaries (one dof split each; not combined)')
+        if self.external_fields:
+            raise ValueError(f'{own} beside external fields (their lift holds the outer faces in the lab frame)')
+        mirror = getattr(self, 'mirror_faces', {}) or {}
+        tilted = sorted(face for face in mirror if face[0] != AXES[sliding.axis_index])
+        if tilted:
+            raise ValueError(f"{own}: the mirror plane(s) {', '.join(tilted)} contain the rotation axis "
+                             f"'{AXES[sliding.axis_index]}': the turning rotor is no mirror image of itself there "
+                             '(only planes normal to the axis are compatible)')
+        for region in self.moving:
+            if (region.mask & sliding.mask).any():
+                raise ValueError(f"{own}: moving conductor '{region.name}' lies in the rotor (the rotor's own motion "
+                                 'already moves it: drop the moving conductor)')
+        solved = np.zeros(self.window.size, dtype=bool)
+        solved[self.elements] = True
+        if self._infinite is not None:
+            beyond = np.zeros(mesh.n_points, dtype=bool)
+            beyond[mesh.tets[self._infinite.layer | self._infinite.outside]] = True
+            if beyond[mesh.tets[sliding.mask & self.window]].any():
+                raise ValueError(f'{own}: the rotor touches the infinite-element layer (keep the layer in the stator '
+                                 'region, away from the rotor)')
+        if sliding.copies is None:
+            window = np.asarray(mesh.window, dtype=np.float64)
+            tolerance = MATCH_TOLERANCE * float((window[3:] - window[:3]).max())
+            sector = sector_of(self._periodic_conditions, sliding.axis_index, sliding.centre, tolerance, label)
+            split = sliding.bind(mesh, solved, self.dofs.n_dofs, sector, tolerance, label)
+            self.dofs = split_dof_map_3d(self.dofs, split)
+            self._split_done = True   # the map holds copies now (no second split)
+            pairs = ([np.concatenate(parts) for parts in zip(*self._periodic_pairs)] if self._periodic_pairs
+                     else [np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), np.zeros(0)])
+            self._slide_base = PeriodicConstraints(self.dofs.n_dofs, *pairs, label=self._label)
+            if self._periodic is not None:
+                self._periodic = self._slide_base
+            if self._infinite is not None:
+                self._infinite_dofs = self.dofs.face_dofs(self._infinite_faces)
+            self._slide_coils = set()
+            self._dofs_split()
+            distinct = sliding.period // math.gcd(self._slide_per_step % sliding.period, sliding.period)
+            self._operator_cache.clear(keep=self._factor)
+            self._operator_cache = OperatorCache(distinct + 1)
+            self._slide_distinct = distinct
+        natural = None
+        for coil in self.coils:
+            if id(coil) in self._slide_coils:
+                continue
+            on_rotor = coil.winding & sliding.rotor
+            if on_rotor.any() and (coil.winding & ~sliding.rotor).any():
+                raise ValueError(f"{own}: coil '{coil.name}' has its winding on both sides of the sliding surface")
+            if natural is None:   # nodes on outer faces with a free tangential A (all but the insulation faces)
+                from ...fem.mesh3d import interface_faces
+                faces = np.setdiff1d(interface_faces(mesh, solved), self.outer_faces[self._face_kind == 0])
+                natural = np.zeros(mesh.n_points, dtype=bool)
+                natural[mesh.faces[faces]] = True
+            other = (solved & ~sliding.rotor) if on_rotor.any() else sliding.rotor
+            moved = drive_off_side(mesh, coil.per_ampere, other, natural, f"{label}: coil '{coil.name}'")
+            if moved is not coil.per_ampere:
+                if self._coil_touched_faces(coil.winding, moved) != self._coil_touched_faces(coil.winding,
+                                                                                              coil.per_ampere):
+                    raise ValueError(f"{own}: coil '{coil.name}': its drive field moved off the "
+                                     f"{'stator' if on_rotor.any() else 'rotor'} reaches other mirror / periodic "
+                                     'faces: keep the coil hole off the other side of the sliding surface')
+                coil.per_ampere = moved
+            coil.load = self._curl_load(coil.per_ampere)   # on the split map
+            self._slide_coils.add(id(coil))
+
+    def _slide_reset(self) -> np.ndarray:
+        """Build: the held dofs, a fresh reduction cache and the reduction of the rotor position at self.time; returns
+        the free dofs (one set for every position)."""
+        self._slide_held = self._held_dofs()
+        self._slide_reductions = {}
+        self._free = None
+        slot = self._sliding.slot_at(self.time, self._label())
+        free, self._reduction = self._slide_reduction(slot)
+        self._slide_slot = slot
+        return free
+
+    def _slide_reduction(self, slot) -> tuple:
+        """(free dofs, MasterSlaveReduction) of the ties at position `slot`: the copies attached to the base classes
+        (PeriodicConstraints.attached), the held dofs propagated; kept per position with cache_factors. ValueError
+        when the free set or the unknown count differs from the build's (a held face whose image is free)."""
+        kept = self._slide_reductions.get(slot)
+        if kept is not None:
+            return self._free, kept
+        constraints = self._slide_base.attached(*self._sliding.pairs(slot, self._label()))
+        values = np.full(self.dofs.n_dofs, np.nan)
+        values[self._slide_held] = 0.0
+        free = np.flatnonzero(np.isnan(constraints.propagate(values)))
+        if self._free is not None:
+            if not np.array_equal(free, self._free):
+                raise ValueError(f"{self._label()}: sliding interface '{self._sliding.name}': at position {slot} other "
+                                 'dofs are held than at the build (a held face on the sliding surface meets a free '
+                                 'one when turned): give the window faces the surface reaches one face condition')
+            free = self._free
+        reduction = constraints.reduction(free)
+        if self._reduction is not None and self._free is not None and reduction.n_reduced != self._reduction.n_reduced:
+            raise RuntimeError(f'{self._label()}: the sliding ties changed the unknown count ({reduction.n_reduced} '
+                               f'vs {self._reduction.n_reduced})')
+        if not self._sliding.cache_factors:
+            self._slide_reductions.clear()
+        self._slide_reductions[slot] = reduction
+        return free, reduction
+
+    def _slide_to(self, time) -> None:
+        """The ties (reduction) of the rotor position at the step end `time` (step-locked: ValueError otherwise)."""
+        slot = self._sliding.slot_at(time, self._label())
+        if slot == self._slide_slot:
+            return
+        _, self._reduction = self._slide_reduction(slot)
+        self._slide_slot = slot
+        self._operator_key = None
+        self._voltage_responses = None
+
+    def _check_sliding(self, permeability, sigma, curve_index, winding) -> None:
+        """Build: every element touching the sliding surface is air (sigma 0, linear mu_r 1, no remanence, winding,
+        conductor or moving region: the gauge change between the frames lives there, the stress is the vacuum one);
+        the Lorentz bodies inside the rotor (their totals turned to the lab; a conductor on both sides raises); the
+        surface dofs' rows of K_linear + M_alpha (the tie reaction, _slide_work)."""
+        sliding = self._sliding
+        own = f"{self._label()}: sliding interface '{sliding.name}'"
+        touching = np.flatnonzero(sliding.touching)
+        remanent = (np.zeros(touching.size, dtype=bool) if self._remanent is None
+                    else self._remanent[touching].any(axis=1))
+        not_air = (sigma[touching].any(axis=1) | (curve_index[touching] != -2) | remanent | winding[touching]
+                   | (np.abs(permeability[touching] - 1.0) > AIR_TOLERANCE).any(axis=1)
+                   | (self._conductor_of[touching] >= 0) | (self._moving_of[touching] >= 0))
+        if not_air.any():
+            raise ValueError(f'{own}: {int(not_air.sum())} element(s) touching the sliding surface are not air (sigma '
+                             '0, linear mu_r 1, no magnet, winding or conductor): mesh an air layer on both sides of '
+                             'the surface (the frames\' gauge change and the vacuum stress live there)')
+        bodies = [index for index, coil in enumerate(self.coils) if (coil.winding & sliding.rotor).any()]
+        for index, conductor in enumerate(self.conductors):
+            if (conductor.mask & sliding.rotor).any():
+                if (conductor.mask & ~sliding.rotor).any():
+                    raise ValueError(f"{own}: solid conductor '{conductor.name}' lies on both sides of the sliding "
+                                     'surface')
+                bodies.append(len(self.coils) + index)
+        self._slide_bodies = tuple(bodies)
+        self._slide_rows = np.concatenate([sliding.edges, sliding.copies])
+        self._slide_matrix = self._pattern.full(self._curl_data + self._gauge_data)[self._slide_rows]
+
+    def _slide_work(self, values, time) -> tuple:
+        """(right-point, trapezoid) work of the field on the rotor over the step to `values` (committed terminal values
+        of `time`) from the tie reaction R = (K_linear + M_alpha) A - the loads on the surface dofs (P^T R = 0; the
+        surface elements are linear air without sigma): W = -(A_n+1 - A_n) . R_n+1 is the dA . R the changed ties
+        leave in the step equation (with it the balance closes); the trapezoid -(A_n+1 - A_n) . (R_n + R_n+1) / 2 is
+        the energy change of a lossless static step exactly (W lacks the right-point rule's (1/2) dA . K dA): the
+        mechanical work booked (the difference joins numerical_dissipation). The first step (no R_n) books W."""
+        rows = self._slide_rows
+        reaction = self._slide_matrix @ values
+        if self._remanence_load is not None:
+            reaction -= self._remanence_load[rows]
+        for coil in self.coils:
+            reaction -= coil.current * coil.load[rows]
+        for boundary in self.boundaries:
+            if boundary.load is not None:
+                reaction -= boundary.factor(time) * boundary.load[rows]
+        for conductor in self.conductors:
+            reaction += conductor.voltage * conductor.coupling[rows]
+        change = values[rows] - self.values[rows]
+        right = -float(change @ reaction)
+        previous, self._slide_reaction = self._slide_reaction, reaction
+        return right, (right if previous is None else -0.5 * float(change @ (previous + reaction)))
 
     def _check_infinite_transient(self, permeability, sigma, curve_index) -> None:
         """NedelecMagnetics3D._check_infinite_layer, then: no saturating, hysteretic or magnet law (the Newton tangent
@@ -1950,7 +2207,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         step after a landing) reuses its factorisation. The key is s rounded (operator_cache.scale_key): ulp jitter of a
         landing dt reuses the operator built at the first s of the key. The matrix is on the solve's unknowns (P^T K P
         beside periodic ties: _reduced), so a kept operator carries its reduction (a build drops the cache)."""
-        key = scale_key(scale)
+        key = scale_key(scale) if self._sliding is None else (scale_key(scale), self._slide_slot)   # per position
         if self._operator_key == key:
             return self._constant
         caching = self._caches_operators()
@@ -1958,7 +2215,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         if entry is not None:
             self._constant, self._factor, self._operator_key = entry.constant, entry.factor, key
             self._matrix, self._operator_revision, self._voltage_responses = entry.constant[1], entry.revision, None
-            self.circuit.operator_changed(key)
+            if self.circuit is not None:
+                self.circuit.operator_changed(key)
             return self._constant
         data = self._curl_data + self._gauge_data + scale * self._sigma_data
         if self._velocity_data is not None:
@@ -1980,9 +2238,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
     def _caches_operators(self) -> bool:
         """Whether _constant_operator keeps several operators: a linear model (the matrix is the constant part)
         beside an external circuit (sub-steps of several dt) on a host back end (cuDSS keeps one factor on its plan:
-        device memory)."""
-        return (self.circuit is not None and self._nonlinear.size == 0
-                and self.host_solver.back_end not in CUDSS_BACK_ENDS)
+        device memory). A sliding interface with cache_factors: one operator per distinct rotor position (its
+        _bind_sliding sizes the cache), keyed (s, position)."""
+        driver = self.circuit is not None if self._sliding is None else self._sliding.cache_factors
+        return driver and self._nonlinear.size == 0 and self.host_solver.back_end not in CUDSS_BACK_ENDS
 
     def _new_factor(self) -> RecycledFactor:
         return RecycledFactor(self.host_solver, real=True, symmetric=not self.moving)
@@ -2205,6 +2464,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         _accept commits it, _discard drops it. FieldNotConverged / CircuitNotConverged when Newton fails."""
         if self._host_dirty:
             self._build()
+        if self._sliding is not None:   # the ties of the rotor position at the step end
+            self._slide_to(time)
         currents = self._committed_currents
         c0, weight, weight_previous = bdf_coefficients(dt, dt_previous, self.time_scheme)
         scale = c0 / dt
@@ -2426,6 +2687,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             coil.current = coil.prescribed(time) if coil.drive == 'current' else float(np.real(coil.circuit_current))
             coil.flux_linkage = float(coil.load @ values)
             coil.voltage = coil.resistance * coil.current + float(coil.load @ rate)
+        slide_work = (0.0, 0.0) if self._sliding is None else self._slide_work(values, time)
         self._previous, self._dt_previous = self.values, dt
         self.values, self._rate = values, rate
         self.time = time
@@ -2434,6 +2696,13 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         if previous_lift is not None:
             self._layer_lift = self._inner_lift(time)
         right_work, hysteresis_work = self._publish(dt, old_hysteresis, previous_lift)
+        if self._sliding is not None:   # the tie reaction's work: mechanical (the rotor's); the balance closes
+            right, work = slide_work
+            flux = np.stack([self._element_values[f'B_{axis}'] for axis in AXES], axis=1)
+            self._sliding.record(work, dt, self._sliding.torque_of(flux))
+            self._energies['mechanical_power'] += work / dt
+            self._energies['mechanical_energy'] += work
+            self._energies['numerical_dissipation'] += right - work
         if surface_terms is not None:
             surface_work, _, surface_power, surface_heat = surface_terms
             self._energies['energy'] += sum(term.energy for term in self._surfaces.terms)
@@ -2517,6 +2786,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         powers = np.zeros(len(self.moving))   # int v . (J x B) dV per moving region
         body_force, body_moment = np.zeros((len(bodies), 3)), np.zeros((len(bodies), 3))
         window_force, window_moment = np.zeros(3), np.zeros(3)
+        rotor_force, rotor_moment = np.zeros(3), np.zeros(3)   # rotor-frame totals (sliding interface)
         mesh = self.domain.mesh
         rule, reference_vectors, reference_curls = rule_basis(self.order, 2 * self.order)
         step_fields, step_integrals = step_kernels(self._numpy_points)
@@ -2601,6 +2871,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                 np.add.at(body_moment, owners[kept], element_moment[kept])
             window_force += element_force.sum(axis=0)
             window_moment += element_moment.sum(axis=0)
+            if self._sliding is not None:
+                in_rotor = self._sliding.rotor[chunk]
+                rotor_force += element_force[in_rotor].sum(axis=0)
+                rotor_moment += element_moment[in_rotor].sum(axis=0)
             for axis, name in enumerate(AXES):
                 values[f'B_{name}'][chunk] = mean_flux[:, axis]
                 values[f'J_{name}'][chunk] = mean_current[:, axis]
@@ -2625,6 +2899,14 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             loop.B.append(float(values[f'B_{AXES[loop.axis]}'][loop.element]))
             loop.times.append(self.time)
         self._lorentz = lorentz
+        if self._sliding is not None:   # rotor-frame totals turned to the lab (the density stays in rotor axes)
+            label = self._label()
+            lab_force, lab_moment = self._sliding.to_lab(rotor_force, rotor_moment, self.time, label)
+            window_force += lab_force - rotor_force
+            window_moment += lab_moment - rotor_moment
+            for index in self._slide_bodies:
+                body_force[index], body_moment[index] = self._sliding.to_lab(body_force[index], body_moment[index],
+                                                                             self.time, label)
         self._lorentz_totals = {name: (body_force[index], body_moment[index]) for index, name in enumerate(bodies)}
         self._lorentz_totals['lorentz'] = (window_force, window_moment)
         self._energies['energy'] = energy
