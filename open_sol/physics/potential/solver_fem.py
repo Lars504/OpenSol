@@ -18,6 +18,8 @@ from ...fem.diffusion import FEMDiffusionPhysicsBase, coefficient_tensor, elemen
 from ...fem.indicators import diffusion_indicator
 from ...fem.mesher import MERGE_TOLERANCE
 from ...fem.renderer import FEMFieldRenderer
+from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, checked_coefficient, facet_nodes,
+                             film_flux, film_jump, film_quadratic, film_trace_terms, make_contact_layer)
 from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS, species_concentration
 from .solver import (DRIVE_VOLTAGE_PREFIX, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT, RENDERERS, IonicMedium,
@@ -32,7 +34,8 @@ class FEMPotentialMixin:
     reads _face_dofs(face), _element_nodes(), _entity_nodes(entities), _region_outline(region) and assembles
     through _assemble(tensor) (never system.assemble directly: the electrode / layer checks and placement); periodic
     conditions (add_periodic_condition) and an infinite-element layer (set_infinite_elements: ground at infinity)
-    per open_boundaries.py."""
+    per open_boundaries.py; contact layers (add_contact_layer: fem interface layers, contact_layers.py) and their
+    _film_map()."""
 
     name = 'currents'
     _probe_field = 'V'
@@ -57,6 +60,9 @@ class FEMPotentialMixin:
         self._periodic = []
         self.periodic_faces = frozenset()
         self._layer_nodes = np.zeros(0, dtype=np.int64)
+        # contact layers (add_contact_layer; contact_layers.py) and the elements their sides are grouped on
+        self.contact_layers = []
+        self._contact_solved = None
 
     # --- PhysicsSolver contract ---------------------------------------------
     def prepare(self, domain) -> None:
@@ -278,28 +284,102 @@ class FEMPotentialMixin:
     def mirror_factor(self, region) -> float:
         """core.mirror.touch_factor of the mirror faces `region` touches: a held outer face on the plane or meeting it
         (any face but the opposite one), held outline / interface / element nodes (_held_points) on the window plane."""
+        return self._mirror_factor_of(self._held_points(region), region.faces)
+
+    def _mirror_factor_of(self, points, faces=()) -> float:
+        """touch_factor of the mirror faces met by outer faces `faces` (faces_touch_mirror) or points (n, d) on their
+        window plane."""
         if not self.mirror_faces:
             return 1.0
         window = self.domain.mesh.window   # (lo..., hi...) per axis of _axes
         dimensions = len(self._axes)
         low, high = window[:dimensions], window[dimensions:]
         tolerance = self._plane_tolerance * max(hi - lo for lo, hi in zip(low, high))
-        points = self._held_points(region)
         touched = set()
         for mirror in self.mirror_faces:
             axis = self._axes.index(mirror[0])
             plane = low[axis] if mirror.endswith('lo') else high[axis]
-            if faces_touch_mirror(mirror, region.faces) or bool(
-                    (np.abs(points[:, axis] - plane) <= tolerance).any()):
+            if faces_touch_mirror(mirror, faces) or bool((np.abs(points[:, axis] - plane) <= tolerance).any()):
                 touched.add(mirror)
         return touch_factor(self.mirror_faces, touched)
 
+    # --- contact layers (contact_layers.py) -----------------------------------
+    def add_contact_layer(self, name, facets, inner, conductance=0.0, capacitance=0.0):
+        """A thin film / contact resistance on interior mesh facets (2D edges, 3D faces) oriented out of the `inner`
+        elements (one per facet; contact_layers.oriented_facets): the jump term h (V_in - V_out) with h = conductance
+        G [S/m^2] (electric_currents, > 0) or capacitance C [F/m^2] (electrostatics, > 0) per area (a number, one per
+        mesh facet or a callable f(points, facets), checked real >= 0 at every evaluation); the other one must be 0.
+        Facets on the outer surface or beside an unsolved element (no conductivity / outside the window) are dropped.
+        fem.diffusion add_interface_layer on the elements solved at this call (the coefficient diagonal > 0 in the
+        window): before the first assembly, the periodic ties and tied electrodes on split dofs raise there. Returns
+        the ContactLayer (its film flux / loss: contact_layer_values)."""
+        label = f"{self.spec.label} '{self.name}' contact layer '{name}'"
+        if any(layer.name == name for layer in self.contact_layers):
+            raise ValueError(f'{label}: a contact layer of that name exists')
+        used, unused, unused_name = ((conductance, capacitance, 'capacitance') if self.kind == 'currents'
+                                     else (capacitance, conductance, 'conductance'))
+        if callable(unused) or np.asarray(unused).any():
+            raise ValueError(f'{label}: {self.spec.label} reads one coefficient; the {unused_name} must be 0')
+        coefficient = used if callable(used) else checked_coefficient(used, label, positive=True)
+        if self._contact_solved is None:
+            materials = self.domain.materials
+            solved = np.zeros(self.system.mesh.n_elements, dtype=bool)
+            for array_name in self._rendered_material_names:   # the diagonal coefficient arrays (xx, yy (, zz))
+                solved |= np.asarray(to_host(getattr(materials, array_name)), dtype=np.float64).reshape(-1) > 0.0
+            self._contact_solved = solved & self.system.window_elements
+        layer = make_contact_layer(self.domain.mesh, name, facets, inner, self._contact_solved,
+                                   coefficient if self.kind == 'currents' else 0.0,
+                                   coefficient if self.kind != 'currents' else 0.0, label)
+        layer.handle = self.system.add_interface_layer(layer.facets, self._film_coefficient(layer),
+                                                       elements=self._contact_solved)
+        self.contact_layers.append(layer)
+        self._source_dirty = True
+        return layer
+
+    def contact_layer(self, name):
+        for layer in self.contact_layers:
+            if layer.name == name:
+                return layer
+        raise KeyError(f"{self.spec.label} '{self.name}' has no contact layer '{name}'")
+
+    def _film_coefficient(self, layer):
+        """The checked coefficient h of a film for this kind: conductance (currents) or capacitance
+        (electrostatics)."""
+        return layer.conductance if self.kind == 'currents' else layer.capacitance
+
+    def contact_layer_values(self, layer) -> tuple:
+        """(flux, power) of a film at the last solve: currents (current [flux_unit] from the inner to the outer side,
+        loss int G (V_in - V_out)^2 dS [W/m planar, W axisymmetric / 3D]); electrostatics (charge int C (V_in - V_out)
+        dS [flux_unit], stored energy int C (V_in - V_out)^2 / 2 dS [J/m | J]); whole rings when axisymmetric, x the
+        mirror factor of its nodes (the unfolded film)."""
+        if self.system.n_solves == 0:
+            raise RuntimeError(f"{self.spec.label} '{self.name}': contact layer '{layer.name}' needs a solve first")
+        dofs, values = self._film_map()
+        first, second, (mass,) = film_trace_terms(dofs, layer, (self._film_coefficient(layer),),
+                                                  self.axisymmetric)
+        jump = film_jump(values, first, second)
+        mesh = self.domain.mesh
+        factor = self._ring_scale() * self._mirror_factor_of(mesh.points[facet_nodes(mesh, layer.facets).ravel()])
+        quadratic = film_quadratic(jump, mass) * (1.0 if self.kind == 'currents' else 0.5)
+        return factor * float(film_flux(jump, mass)), factor * quadratic
+
+    def _film_scalars(self) -> dict:
+        """<prefix><feature> of every contact layer (contact_layers.DC_FILM_SCALAR_PREFIXES: flux, loss / energy)."""
+        flux_prefix, power_prefix = DC_FILM_SCALAR_PREFIXES[self.kind]
+        scalars = {}
+        for layer in self.contact_layers:
+            flux, power = self.contact_layer_values(layer)
+            scalars[f'{flux_prefix}{layer.name}'] = flux
+            scalars[f'{power_prefix}{layer.name}'] = power
+        return scalars
+
     def _held_scalars(self) -> dict:
         """current_<feature> or charge_<feature> [flux_unit] of every kept region, voltage_<feature> [V] of every
-        non-voltage drive (DRIVE_VOLTAGE_PREFIX)."""
+        non-voltage drive (DRIVE_VOLTAGE_PREFIX), the contact layers' film scalars (_film_scalars)."""
         prefix = HELD_SCALAR_PREFIXES[self.kind]
         scalars = {f'{prefix}{region.name}': self.held_flux(region) for region in self.held_regions}
         scalars.update({f'{DRIVE_VOLTAGE_PREFIX}{region.name}': self.voltage(region) for region in self.drive_regions})
+        scalars.update(self._film_scalars())
         return scalars
 
     def _ring_scale(self) -> float:
@@ -317,12 +397,15 @@ class FEMPotentialMixin:
 
     def _before_assembly(self) -> None:
         """With an infinite-element layer: nothing held or set on an outline inside it (open_boundaries.
-        check_layer_contents). With tied electrodes: ValueError unless a voltage reference exists
-        (has_voltage_reference): without one the potential level of the electrodes is undetermined (a singular
+        check_layer_contents). With contact layers: no voltage outline on a film, no film beside an unsolved held
+        electrode (contact_layers.check_dc_contact_layers). With tied electrodes: ValueError unless a voltage reference
+        exists (has_voltage_reference): without one the potential level of the electrodes is undetermined (a singular
         operator)."""
         if self.infinite is not None:
             from .open_boundaries import check_layer_contents
             check_layer_contents(self)
+        if self.contact_layers:
+            check_dc_contact_layers(self)
         if self._electrodes and not has_voltage_reference(self.system, self._outline_conditions()):
             names = ', '.join(region.name for region in self.drive_regions)
             raise ValueError(f"{self.spec.label} '{self.name}': the floating / charge / current-driven regions {names} "
@@ -662,6 +745,11 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
     def _face_dofs(self, face) -> np.ndarray:
         """Full-mesh dofs on the window edge of an outer face (periodic pairs)."""
         return self.system.full.edge_dofs(self.system.face_edges(face))
+
+    def _film_map(self) -> tuple:
+        """(the last assembly's active map, V - reference on it): the contact layers' traces."""
+        dofs = self.system.dofs
+        return dofs, self.system.values[dofs.global_ids]
 
     def _element_nodes(self) -> np.ndarray:
         return self.domain.mesh.triangles

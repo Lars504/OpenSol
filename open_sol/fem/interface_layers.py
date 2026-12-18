@@ -2,9 +2,9 @@
 scalar Lagrange unknown across interior facets (edges on triangles, faces on tetrahedra). split_interface groups the
 elements around each interface entity into sides and gives every side but the first a copy dof; split_dof_map /
 split_dof_map_3d put the copies into a Lagrange map; interface_coupling_matrix assembles the jump term int h (u0 - u1)
-(v0 - v1) dS (facet_trace_weights: its row sums, for layer fluxes and mean jumps); interface_facets finds the facets
-between a member region and the rest; the edge trace helpers are shared with the magnetic thin layers. Host numpy,
-scipy inside functions."""
+(v0 - v1) dS (facet_trace_weights: its row sums, for layer fluxes and mean jumps; interface_trace_mass: its per-facet
+blocks, for film fluxes); interface_facets finds the facets between a member region and the rest; the edge trace
+helpers are shared with the magnetic thin layers. Host numpy, scipy inside functions."""
 # Conventions:
 # - Entities: the Lagrange numbering of fem.dofs / fem.dofs3d (P1 node, P2 node or n_points + edge). A copy of entity e
 #   is entity n_entities + i (InterfaceSplit.origin[i] = e): a full-mesh map with copies keeps global id == full index,
@@ -315,6 +315,21 @@ def edge_trace_mass(dofs, edges, axisymmetric, coefficient=None) -> np.ndarray:
     return np.einsum('qi,qj,kq->kij', values, values, weights)
 
 
+def interface_trace_mass(dofs, facets, coefficient=1.0, axisymmetric=False) -> np.ndarray:
+    """(k, n, n) int h phi_i phi_j dS of the facet traces in trace order (facet_trace_dofs): 2D edge_trace_mass (x r
+    axisymmetric: per radian), 3D the face rule of fem.assembly3d (degree 2 order); coefficient as
+    interface_coupling_matrix (a number real or complex, one per mesh facet, or callable f(points (k, q, d), facets
+    (k,))). The film flux of a jump: mass @ (u0 - u1) per facet."""
+    facets = np.asarray(facets, dtype=np.int64).reshape(-1)
+    if _three_d(dofs.mesh):
+        if axisymmetric:
+            raise ValueError('interface_trace_mass: axisymmetric is a 2D (r, z) option')
+        from .assembly3d import _face_terms
+        _, basis, weights = _face_terms(dofs, facets, coefficient, 2 * dofs.order)
+        return np.einsum('qi,qj,kq->kij', basis, basis, weights)
+    return edge_trace_mass(dofs, facets, axisymmetric, coefficient)
+
+
 def facet_trace_dofs(dofs, facets, elements) -> np.ndarray:
     """(k, n) dofs of the traces of facets in the given mesh elements (each holding its facet; -1 not allowed), in trace
     order (2D edge_local_dofs, 3D DofMap3D.face_local_dofs): the side of a split entity that element uses."""
@@ -331,14 +346,7 @@ def facet_trace_weights(dofs, facets, coefficient=None, *, axisymmetric=False) -
     """(k, n) float64 int h phi_i dS of the facet traces in trace order (facet_trace_dofs; 2D edges, 3D faces): the
     row sums of the jump term's facet block, so sum(w * (u0 - u1)) over a layer is its flux and with h None (1) the
     area-weighted jump integral; coefficient as interface_coupling_matrix. Axisymmetric (2D only): x r, per radian."""
-    facets = np.asarray(facets, dtype=np.int64)
-    if _three_d(dofs.mesh):
-        if axisymmetric:
-            raise ValueError('facet_trace_weights: axisymmetric is a 2D (r, z) option')
-        from .assembly3d import _face_terms
-        _, basis, weights = _face_terms(dofs, facets, 1.0 if coefficient is None else coefficient, 2 * dofs.order)
-        return weights @ basis
-    return edge_trace_mass(dofs, facets, axisymmetric, coefficient).sum(axis=2)
+    return interface_trace_mass(dofs, facets, 1.0 if coefficient is None else coefficient, axisymmetric).sum(axis=2)
 
 
 # ---- the jump term ----
@@ -377,12 +385,7 @@ def interface_coupling_matrix(dofs, facets, coefficient=1.0, *, elements=None, a
     if (first == second).all(axis=1).any():
         raise ValueError('interface layer: a facet keeps one dof per trace point on both sides (its dofs were not split: '
                          'split_interface on these facets first, or a one-element film whose both ends lie inside)')
-    if three_d:
-        from .assembly3d import _face_terms
-        _, basis, weights = _face_terms(dofs, facets, coefficient, 2 * dofs.order)
-        mass = np.einsum('qi,qj,kq->kij', basis, basis, weights)
-    else:
-        mass = edge_trace_mass(dofs, facets, axisymmetric, coefficient)
+    mass = interface_trace_mass(dofs, facets, coefficient, axisymmetric)
     block = np.block([[mass, -mass], [-mass, mass]])
     rows, columns, values = [], [], []
     append_blocks(rows, columns, values, np.concatenate([first, second], axis=1), block)

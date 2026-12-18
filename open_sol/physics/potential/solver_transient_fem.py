@@ -30,6 +30,11 @@ Initial state (initial): 'rest' phi = 0 at t0 (the drives switch on with the fir
 element: an insulator leaves its potential undetermined; refused beside an external circuit, whose transient starts
 from its own IC state).
 
+Contact layers (add_contact_layer, contact_layers.ContactLayerHost): a film's conductance G per area joins the
+conduction operator and its capacitance C per area the capacitance operator on dofs doubled along it (at create), so
+reactions, totals and energies include them; per film its current G dphi + C d(dphi)/dt, loss and stored energy are
+series and scalars.
+
 Factors: one real symmetric host LDL^T per operator scale c0 / dt (magnetic.circuit RecycledFactor(real=True)) in an
 LRU of factor_cache entries in which the time_step operators (backward Euler and BDF2 at ratio 1) are evicted last;
 scales within SCALE_MATCH of a kept one reuse it (t + dt rounding). External circuits: the port protocol
@@ -65,6 +70,7 @@ from ...fem.sampling3d import evaluate_lagrange_3d
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..magnetic.circuit import RecycledFactor
+from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic
 from .fields_ac import CONDUCTIVITY_ARRAYS, CURRENTS_AC_SCHEMA, OPERATOR_ARRAYS, PERMITTIVITY_ARRAYS
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, INITIAL_STATES,
                                TRANSIENT_NODAL_FIELDS, TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES,
@@ -202,7 +208,7 @@ class _Operator:
     revision: int
 
 
-class PotentialTransientFEMPhysics(PhysicsSolver):
+class PotentialTransientFEMPhysics(ContactLayerHost, PhysicsSolver):
     """Time-domain electric currents (conduction + displacement) on a fem.domain.TriangleDomain (planar per
     `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (straight tetrahedra): module header."""
 
@@ -284,6 +290,7 @@ class PotentialTransientFEMPhysics(PhysicsSolver):
         self._boundaries = []        # grounds and terminals in add order
         self.terminals = []
         self.grounds = []
+        self._init_contact_layers()  # films split self.dofs at create (contact_layers.ContactLayerHost)
         self.sources = []            # VolumeSource
         self.probes = []             # (FieldProbe, element, reference)
         self._periodic_pairs = []    # (destination, source, sign) full-numbering ties (add_periodic_pairs)
@@ -420,12 +427,28 @@ class PotentialTransientFEMPhysics(PhysicsSolver):
             values.update({f'{terminal.name}_{key}': getattr(terminal, key) for key in TRANSIENT_TERMINAL_KEYS})
         for ground in self.grounds:
             values[f'{ground.name}_current'] = ground.current
+        for layer in self.contact_layers:
+            values.update({f'{layer.name}_{key}': value for key, value in
+                           zip(TRANSIENT_FILM_SCALAR_KEYS, self.contact_layer_values(layer, self.values, self._rate))})
         return values
+
+    def contact_layer_values(self, layer, values, rate) -> tuple:
+        """(current [A] through the film from its inner to its outer side, int G dphi + C d(dphi)/dt dS; loss [W], int
+        G dphi^2 dS; stored energy [J], int C dphi^2 / 2 dS) of a film at the potential `values` and its rate `rate`
+        (dphi = phi_in - phi_out); whole device (2D planar x thickness, axisymmetric the whole ring). Part of the
+        totals (the film terms are in G and C)."""
+        first, second, (conductance, capacitance) = self._film_terms(layer)
+        jump = film_jump(values, first, second)
+        current = film_flux(jump, conductance) + film_flux(film_jump(rate, first, second), capacitance)
+        scale = self.scale
+        return (scale * float(current), scale * film_quadratic(jump, conductance),
+                0.5 * scale * film_quadratic(jump, capacitance))
 
     def terminal_series(self) -> dict:
         """Series of every accepted sub-step (and the initial state): 'times' [s], per terminal
-        <terminal>_<TRANSIENT_TERMINAL_KEYS>, per ground <ground>_current, 'joule_loss' [W], 'electric_energy' [J]
-        (lists of floats, whole device)."""
+        <terminal>_<TRANSIENT_TERMINAL_KEYS>, per ground <ground>_current, per contact layer
+        <layer>_<TRANSIENT_FILM_SCALAR_KEYS>, 'joule_loss' [W], 'electric_energy' [J] (lists of floats, whole
+        device)."""
         return {name: list(values) for name, values in self._series.items()}
 
     def work_counters(self) -> dict:
@@ -478,7 +501,8 @@ class PotentialTransientFEMPhysics(PhysicsSolver):
         return self.dofs.edge_dofs(entities)
 
     def add_ground(self, name: str, entities) -> TransientGround:
-        """V = 0 on boundary entities (triangle edges / tetrahedron faces)."""
+        """V = 0 on boundary entities (triangle edges / tetrahedron faces); none on a contact layer."""
+        self._refuse_film_entities(name, entities)
         ground = TransientGround(name, claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities),
                                                       name, self._label()))
         self.grounds.append(ground)
@@ -497,6 +521,7 @@ class PotentialTransientFEMPhysics(PhysicsSolver):
         if not math.isfinite(value):
             raise ValueError(f"terminal '{name}': value must be finite, got {value}")
         source = as_source(waveform, f"{self._label()} terminal '{name}'") if drive in ('voltage', 'current') else None
+        self._refuse_film_entities(name, entities)
         terminal = TransientTerminal(name, claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities),
                                                           name, self._label()),
                                      drive, float(value) if drive in ('voltage', 'current') else 0.0, source)
@@ -508,8 +533,9 @@ class PotentialTransientFEMPhysics(PhysicsSolver):
 
     def add_periodic_pairs(self, destination, source, sign) -> None:
         """Tie full-numbering dofs V_destination = sign V_source (+1 periodic, -1 antiperiodic) in the same classes as
-        the tied terminals (electric_currents_ac's rule)."""
+        the tied terminals (electric_currents_ac's rule); none on dofs a contact layer doubles."""
         destination = np.asarray(destination, dtype=np.int64).reshape(-1)
+        self._refuse_film_ties(destination, source)
         self._periodic_pairs.append((destination, np.asarray(source, dtype=np.int64).reshape(-1),
                                      np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
         self._constraints = None
@@ -643,6 +669,10 @@ class PotentialTransientFEMPhysics(PhysicsSolver):
     def _label(self) -> str:
         return f"{self.type_label} '{self.name}'"
 
+    def _dofs_resized(self) -> None:
+        """ContactLayerHost: the dofs were split (back at rest on the new numbering)."""
+        self._rest()
+
     def _material_arrays(self) -> dict:
         materials = self.domain.materials
         return {name: getattr(materials, name) for name in self._material_names}
@@ -682,12 +712,16 @@ class PotentialTransientFEMPhysics(PhysicsSolver):
         return self._constraints
 
     def _build_host(self) -> None:
-        """G and C over the window, the held / free partition (terminal_partition), their reduced free blocks
-        (ReducedSplit slot maps kept while the pattern and the partition repeat); the kept operators are dropped (a
-        new revision), the circuit's port responses forgotten."""
+        """G and C over the window (plus the contact layers' jump terms), the held / free partition
+        (terminal_partition), their reduced free blocks (ReducedSplit slot maps kept while the pattern and the
+        partition repeat); the kept operators are dropped (a new revision), the circuit's port responses forgotten."""
         sigma, permittivity = self._coefficients()
         conduction = self._stiffness(sigma)
         capacitance = self._stiffness(permittivity)
+        films = self._film_matrices()
+        if films is not None:   # contact layers: G in the conduction, C in the capacitance operator
+            conduction = pattern_sum([conduction, films[0]])
+            capacitance = pattern_sum([capacitance, films[1]])
         constraints = self._tie_constraints()
         tied = tuple(terminal for terminal in self.terminals if terminal.drive != 'voltage')
         held_dofs = [ground.dofs for ground in self.grounds] + [terminal.dofs for terminal in self.terminals
@@ -802,6 +836,7 @@ class PotentialTransientFEMPhysics(PhysicsSolver):
                 raise ValueError(f"{self._label()}: initial 'stationary' (DC conduction) needs sigma_dc > 0 in every "
                                  'window element on every axis (an insulator leaves its potential undetermined): '
                                  "start from 'rest' or give the insulators a small conductivity")
+            self._refuse_insulating_films("initial 'stationary' (DC conduction):")
             held = self._held_values(host, t0)
             load = self._source_load(t0)
             full = -(host.conduction @ held)
@@ -1065,6 +1100,9 @@ class PotentialTransientFEMPhysics(PhysicsSolver):
             point.update({f'{terminal.name}_{key}': getattr(terminal, key) for key in TRANSIENT_TERMINAL_KEYS})
         for ground in self.grounds:
             point[f'{ground.name}_current'] = ground.current
+        for layer in self.contact_layers:
+            point.update({f'{layer.name}_{key}': value for key, value in
+                          zip(TRANSIENT_FILM_SCALAR_KEYS, self.contact_layer_values(layer, values, rate))})
         for name, value in point.items():
             series.setdefault(name, []).append(float(value))
         self._fields_dirty = True
@@ -1132,15 +1170,15 @@ def kept_factor_count(time_scheme='backward_euler', adaptive=False, breakpoints=
 
 def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, time_scheme='backward_euler',
                            adaptive=False, factors=1, circuit_ports=0, n_records=0, n_terminals=0,
-                           n_grounds=0) -> dict:
+                           n_grounds=0, n_films=0) -> dict:
     """{'host_items': ((label, bytes), ...), 'device_items': (...)} of PotentialTransientFEMPhysics besides its factors
     (the definition books `factors` = kept_factor_count host LDL^T factors of the n_dofs-ish reduced system, value
     bytes 8): G and C (full, free blocks, reduced) and one summed operator per factor (float64 CSR, `entries` stored
     entries of the full stiffness), the assembly's element blocks (local x local per element), dof maps and the dof
     vectors (phi history points, held values, rhs, rate, reactions, loads), element results and materials, one
     post-processing chunk, the circuit's port responses (RESPONSE_CACHE_SIZE operators x ports, float64), the series
-    (n_records accepted sub-steps x (times, 2 totals, 4 per terminal, 1 per ground) Python floats); device: the
-    float32 element state."""
+    (n_records accepted sub-steps x (times, 2 totals, 4 per terminal, 1 per ground, 3 per contact layer) Python
+    floats); device: the float32 element state."""
     n_fields = len(transient_field_names(dimensions))
     past = (2 if time_scheme == 'bdf2' else 1) + int(adaptive)
     host = [('host matrices (float64 CSR: G and C, their free blocks and reductions, one operator per factor)',
@@ -1157,7 +1195,7 @@ def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, ti
                      response_cache_bytes(n_dofs, circuit_ports, value_bytes=8, entries=RESPONSE_CACHE_SIZE)))
     if n_records:
         host.append(('terminal and total series (Python floats)',
-                     SERIES_VALUE_BYTES * float(n_records) * (3 + 4 * n_terminals + n_grounds)))
+                     SERIES_VALUE_BYTES * float(n_records) * (3 + 4 * n_terminals + n_grounds + 3 * n_films)))
     device = ((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * float(n_elements)),)
     return {'host_items': tuple(host), 'device_items': device}
 
