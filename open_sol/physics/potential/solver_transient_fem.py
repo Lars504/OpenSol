@@ -942,8 +942,9 @@ class PotentialTransientFEMPhysics(ContactLayerHost, PhysicsSolver):
                     if retakes > MAX_EVENT_RETAKES:
                         raise RuntimeError(f'{self._label()}: {retakes} retakes for switching events at t = '
                                            f'{start:.9g} s (switches {", ".join(event.switches)}): the switching time '
-                                           'does not settle; give the switch hysteresis (VH) or its control a finite '
-                                           'slope')
+                                           'does not settle; a control that jumps (an ideal PULSE / PWM edge) needs '
+                                           'tr / tf > 0 or a time-controlled switch; one that hovers at the '
+                                           'threshold needs hysteresis (VH)')
                     if event.at == 'inside':
                         event_times = [event.time]
                     else:
