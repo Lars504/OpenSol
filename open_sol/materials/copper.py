@@ -5,7 +5,7 @@ from ._base import Material
 
 COPPER = Material(
     name='copper',
-    electrical=dict(sigma_dc=5.80e7),
+    electrical=dict(sigma_dc=5.80e7, seebeck=1.8e-6),
     thermal=dict(k=391.0, rho=8890.0, cp_=385.0, alpha=1.7e-5),
     mechanical=dict(youngs_modulus=1.15e11, poisson_ratio=0.33),
     description='Annealed copper (ETP / OF, UNS C10100-C11000) at 20 C for coils, windings, bus bars and '
@@ -13,8 +13,9 @@ COPPER = Material(
                 'values, representative: sigma_dc is the International Annealed Copper Standard (100 % IACS at '
                 '20 C); hard-drawn wire ~97 % IACS. Temperature coefficient of resistivity 0.00393 /K at 20 C: '
                 'write sigma_dc as an expression of heat_T, sigma_dc / (1 + 0.00393 (heat_T - 293.15)), for a '
-                'heated winding. Nonmagnetic (mu_dc unset = 1). No optical data (use gold / silver / aluminum or '
-                'your own poles for optics).',
+                'heated winding. The absolute Seebeck coefficient (read only with the thermoelectric couplings) is a '
+                'typical room-temperature value, unverified against a cited source. Nonmagnetic (mu_dc unset = 1). '
+                'No optical data (use gold / silver / aluminum or your own poles for optics).',
     summary='Annealed copper at 20 C (100 % IACS): conductivity, heat and elastic data for coils and conductors.\n\n'
             'Resistance rises 0.39 % per kelvin. No optical data.',
 )

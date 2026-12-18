@@ -169,6 +169,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   `set_free_values`
   (also extends the ring / shell padding). On a moving mesh `row_sum_masses` integrates on the current view (2D: an
   all-element map on the view, scattered to `full`; 3D: `full` already is on the view).
+- `gradient_load(vector, density=None)` (2D and 3D): full-numbering int grad phi_i . g (+ int phi_i f) with P0 g / f
+  over the elements of the LAST assembly (raises before one); 2D reads the cached element_gradient_integrals (no
+  geometry per call). The weak divergence of a per-element flux (the thermoelectric loads); it takes no infinite-element
+  stretch, so callers refuse fluxes in the layer.
 - `FEMDiffusionSystemCommon.extra_operator` (None by default): a callable (element ids, their dofs, n_dofs, tensor)
   -> host CSR summed into every assembly (2D and 3D); heat_fluid's convection. It must have zero row sums (it anchors
   nothing) and, when nonsymmetric, the owner must clear symmetric_known / positive_definite and use a general LU.

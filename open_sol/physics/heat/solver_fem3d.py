@@ -85,6 +85,13 @@ class FEMHeatPhysics3D(FEMHeatMixin, FEMDiffusionPhysicsBase3D):
     def _facet_elements(self) -> np.ndarray:
         return self.domain.mesh.face_elements
 
+    def _junction_dofs(self, entities) -> tuple:
+        system = self.system
+        if system.active is None or not entities.size:
+            return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+        ids = system.full.face_dofs(system._active_faces(entities))
+        return ids, ids
+
     def _contact_trace_map(self):
         return self.system.full   # the full-mesh map with the copies, on the current geometry (system.values)
 

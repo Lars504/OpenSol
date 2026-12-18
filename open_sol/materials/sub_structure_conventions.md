@@ -65,5 +65,7 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   values, representative' (no measured product curves). The GUI property forms (both) show a library table as
   'N-row table  (library)' before the columns (`app_state.material_form.table_placeholder`) and a bool directive as a
   check box showing its default when unset (`bool_property_value`).
+- `seebeck` (electrical dict, V/K) is read only with heat_currents_seebeck (its array is allocated by the coupling),
+  so adding it to an entry changes no other model.
 - The library has no temperature coefficient property: conductor entries state theirs in the description as a
   sigma_dc(heat_T) expression for the user to write.
