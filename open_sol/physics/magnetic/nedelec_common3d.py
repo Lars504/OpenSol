@@ -2,7 +2,8 @@
 degree 1 / 2 on the window elements): dof maps and outer faces, face kinds, the gauge-consistent coil load int T .
 curl W, coil resistance and current density, conductivities, constraints, probes and the P0 display map, the
 solid-conductor terminal potentials (phi0 of two terminal faces) and the model mirror planes (MirrorTotals: face kinds
-on the planes, coil and conductor image factors). Subclasses set type_label, material_schema, value_dtype (float64
+on the planes, coil and conductor image factors) and the infinite-element layer (set_infinite_elements: the mapped
+curl / mass coefficients, the held outer surface, the layer's own matrices and the shared build refusals). Subclasses set type_label, material_schema, value_dtype (float64
 time domain, complex128 harmonic), probe_components and keep self._element_values (name -> host per-element values),
 self._host_dirty and self.conductors. Used by magnetic_fields_ac_3d (solver_ac_fem3d) and
 magnetic_fields_transient_3d (solver_transient_fem3d)."""
@@ -15,10 +16,11 @@ from ...core.constants import FACES_3D
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
 from ...fem.assembly import pattern_sum
-from ...fem.assembly3d import assemble_nedelec_3d, rule_values_3d
+from ...fem.assembly3d import SplitCoefficient, assemble_nedelec_3d, nedelec_blocks_3d, rule_values_3d
 from ...fem.dofs3d import lagrange_dofs_3d, nedelec_degree_prolongation, nedelec_dofs_3d
 from ...fem.elements3d import nedelec_basis_3d, piola_curls_3d, tetrahedron_geometry
 from ...fem.fixed_pattern import scatter_add
+from ...fem.mesh import one_sided, side_members
 from ...fem.mesh3d import window_faces
 from ...fem.nedelec_faces3d import assemble_tangential_load, region_faces
 from ...fem.quadrature3d import tetrahedron_rule
@@ -27,6 +29,7 @@ from .mirror_totals import MirrorTotals, element_touched_faces
 ORDERS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Nedelec degree
 POST_CHUNK = 20_000        # elements per post-processing / load block (bounds the (m, q, n, 3) rule temporaries)
 CONDUCTOR_CHUNK = 50_000   # conductor elements per sigma-mass assembly block (bounds the (m, n, n) block stacks)
+LAYER_CHUNK = 5_000        # infinite-element layer elements per block of its own matrices (complex (m, n, n) stacks)
 FACE_KINDS = ('insulation', 'perfect_magnetic_conductor', 'magnetic_field')
 AXES = 'xyz'
 PERMEABILITY_NAMES = ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')
@@ -78,6 +81,10 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         self._periodic_positions = np.zeros(0, dtype=np.int64)
         self.periodic_faces, self.antiperiodic_faces = frozenset(), frozenset()
         self.sector_factor, self.sector_rotation = 1, False
+        # infinite-element layer (set_infinite_elements): its map, outer-surface mesh faces and their held dofs
+        self._infinite = None
+        self._infinite_faces = np.zeros(0, dtype=np.int64)
+        self._infinite_dofs = np.zeros(0, dtype=np.int64)
 
     def add_periodic_condition(self, condition) -> None:
         """Periodic / sector condition (periodic.PeriodicCondition) on Nedelec degree 1: every edge dof of the source
@@ -103,6 +110,9 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         if getattr(self, 'conductors', None):
             raise ValueError(f'{self._label()}: add the periodic condition {condition.name!r} before the solid '
                              'conductors')
+        if self._infinite is not None:
+            raise ValueError(f'{self._label()}: a periodic / sector condition beside infinite elements is not '
+                             'supported')
         self._register_periodic(condition)
         mesh = self.domain.mesh
         source = self.dofs.face_dofs(self._side_faces[condition.source_face])
@@ -202,14 +212,16 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         """Nedelec-1 coefficients (n_edges,) on the solve's map (exact prolongation for degree 2)."""
         return edge_values if self._prolongation is None else self._prolongation @ edge_values
 
-    def _curl_load(self, edge_values):
-        """(n_dofs,) int T . curl W_i dV over the window elements (T: Nedelec-1 coefficients), the gauge-consistent
-        coil load (orthogonal to every gradient); exact for affine elements (rule degree 2 x degree)."""
+    def _curl_load(self, edge_values, elements=None):
+        """(n_dofs,) int T . curl W_i dV over the solved elements (elements: int64 ascending subset, None = all; T:
+        Nedelec-1 coefficients), the gauge-consistent coil load (orthogonal to every gradient); exact for affine
+        elements (rule degree 2 x degree)."""
         mesh = self.domain.mesh
         dofs = self.dofs
         touched = np.zeros(mesh.n_edges, dtype=bool)
         touched[np.flatnonzero(edge_values)] = True
-        support = self.elements[touched[mesh.element_edges[self.elements]].any(axis=1)]
+        elements = self.elements if elements is None else np.asarray(elements, dtype=np.int64)
+        support = elements[touched[mesh.element_edges[elements]].any(axis=1)]
         load = np.zeros(dofs.n_dofs)
         degree = 2 * self.order
         _, reference_curls = nedelec_basis_3d(self.order, tetrahedron_rule(degree).points)
@@ -235,26 +247,29 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         return total / coil.fill_factor
 
     def _held_dofs(self) -> np.ndarray:
-        """Sorted dofs held by the constraints: the insulation faces' tangential dofs and every dof no window element
-        touches."""
+        """Sorted dofs held by the constraints: the insulation faces' tangential dofs, the outer surface of an
+        infinite-element layer and every dof no solved element touches (the elements beyond the layer)."""
         dofs = self.dofs
         held = dofs.face_dofs(self.outer_faces[self._face_kind == 0])
         fixed_mask = np.ones(dofs.n_dofs, dtype=bool)
         fixed_mask[dofs.element_dofs[self.elements].ravel()] = False
         fixed_mask[held] = True
+        fixed_mask[self._infinite_dofs] = True
         return np.flatnonzero(fixed_mask)
 
-    def _applied_potential_dofs(self, field) -> np.ndarray:
+    def _applied_potential_dofs(self, field, centre=None) -> np.ndarray:
         """Solve-map dofs of the uniform applied field's A0 = B0 x (r - c) / 2 (field: B0 (3,) [T]): Nedelec-1 edge
-        line integrals at the edge midpoints (exact: A0 lies in degree 1), prolongated for degree 2. c is
-        mirror_fields.reference_point: on every odd model mirror plane (n x A0 = 0 there), else the window centre; a
-        field that misfits a plane raises (mirror_fields.check_external_field)."""
+        line integrals at the edge midpoints (exact: A0 lies in degree 1), prolongated for degree 2. c = centre (3,)
+        [m], None = mirror_fields.reference_point: on every odd model mirror plane (n x A0 = 0 there), else the window
+        centre; a field that misfits a plane raises (mirror_fields.check_external_field)."""
         from .mirror_fields import check_external_field, reference_point
         field = np.asarray(field, dtype=np.float64).reshape(3)
         check_external_field(self.mirror_faces, field, 'vector_3d', self._label())
         mesh = self.domain.mesh
-        x0, y0, z0, x1, y1, z1 = (float(value) for value in mesh.window)
-        centre = reference_point(self.mirror_faces, ((x0, x1), (y0, y1), (z0, z1)), self._centre)
+        if centre is None:
+            x0, y0, z0, x1, y1, z1 = (float(value) for value in mesh.window)
+            centre = reference_point(self.mirror_faces, ((x0, x1), (y0, y1), (z0, z1)), self._centre)
+        centre = np.asarray(centre, dtype=np.float64).reshape(3)
         start, end = mesh.points[mesh.edges[:, 0]], mesh.points[mesh.edges[:, 1]]
         potential = 0.5 * np.cross(field, 0.5 * (start + end) - centre)
         return self._to_solve_map(np.einsum('ec,ec->e', potential, end - start))
@@ -281,6 +296,134 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
                 _, curls, _ = rule_values_3d(self.edge_map, coil.per_ampere, chunk, 1)
                 density[chunk] += current * curls[:, 0, :]
         return density
+
+    # --- infinite-element layer (fem.infinite_elements) ---------------------------------------------------------
+    def set_infinite_elements(self, mask, kind: str, center, axis: str = 'z', pole_distance: float = 0.0):
+        """Infinite-element layer on the masked window elements (fem.infinite_elements.infinite_element_map: kind
+        'cartesian' / 'cylindrical' (about `axis`) / 'spherical', centre (x, y, z) [m], pole_distance [m], 0 = the
+        outer surface at infinity): the layer's curl and mass terms integrate over the mapped exterior (_mapped: A is
+        the covariant pullback F^T A' there), the tangential dofs of its outer surface are held at 0 (the far field)
+        and the elements beyond it (`outside`, window corners of a radial layer) leave the solve (their dofs held at
+        0). Source-free lossless air only: the build refuses anything else (_check_infinite_layer). Returns the map."""
+        from ...fem.infinite_elements import infinite_element_map
+        if self._periodic is not None:
+            raise ValueError(f'{self._label()}: infinite elements beside a periodic / sector condition are not '
+                             'supported')
+        if self._infinite is not None:
+            raise ValueError(f'{self._label()}: one infinite-element layer per physics (select every part of it in '
+                             'one feature)')
+        mesh = self.domain.mesh
+        layer = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        mapping = infinite_element_map(mesh.points, mesh.tets, self.window, layer, kind, center, axis=axis,
+                                       pole_distance=float(pole_distance), label=f'{self._label()} infinite elements')
+        # faces of the layer towards the outside elements or no element (never the inner region), of those the ones
+        # on the outer surface. Window faces count only on the sides a cartesian layer stretches: a face on a mirror
+        # plane (or another unstretched side) whose corners each touch some outer face (a frame corner) is no part of
+        # it, and its inner edges are not at infinity
+        sides = mesh.face_elements
+        candidates = np.flatnonzero(one_sided(sides, mapping.layer | mapping.inner))
+        first, second = side_members(sides[candidates], mapping.layer)
+        candidates = candidates[first | second]
+        unstretched = [self._side_faces[face] for face in FACES_3D if face not in mapping.layer_faces]
+        if unstretched:
+            candidates = np.setdiff1d(candidates, np.concatenate(unstretched))
+        outer = candidates[mapping.on_outer_surface(mesh.points[mesh.faces[candidates]]).all(axis=1)]
+        if not outer.size:
+            raise ValueError(f'{self._label()}: the infinite-element layer has no outer surface on the mesh (it must '
+                             'end on the window edge or on elements beyond it)')
+        self._infinite = mapping
+        self._infinite_faces = outer.astype(np.int64)
+        self._infinite_dofs = self.dofs.face_dofs(self._infinite_faces)
+        self.elements = np.flatnonzero(self._solvable_mask())
+        self._host_dirty = True
+        return mapping
+
+    def _solvable_mask(self) -> np.ndarray:
+        """Host bool (n_elements,) window elements that take part in the solve: all but those beyond an
+        infinite-element layer."""
+        if self._infinite is None:
+            return self.window
+        return self.window & ~self._infinite.outside
+
+    def _mapped(self, curl, mass) -> tuple:
+        """(curl, mass) coefficients of fem.assembly3d.nedelec_blocks_3d: per-element nu / mass ((n,), (n, 3) or
+        (n, 3, 3); None passes through) as SplitCoefficients mapped on an infinite-element layer (F^T nu F / det F,
+        det F F^-1 m F^-T at the layer's raised rule degree), unchanged without a layer."""
+        mapping = self._infinite
+        if mapping is None:
+            return curl, mass
+        degree = mapping.quadrature_degree(2 * self.order)
+        if curl is not None:
+            curl = SplitCoefficient(curl, mapping.curl_coefficient(curl), mapping.layer, degree=degree)
+        if mass is not None:
+            mass = SplitCoefficient(mass, mapping.vector_mass_coefficient(mass), mapping.layer, degree=degree)
+        return curl, mass
+
+    def _layer_matrices(self, curl, mass=None) -> tuple:
+        """(K, M or None) scipy CSR (n_dofs, n_dofs) over the infinite-element layer's elements alone with the mapped
+        coefficients (_mapped; M None without mass): its energy and the coupling of an applied field's lift. The
+        layer is a thin shell: blocks in LAYER_CHUNK chunks, summed by COO."""
+        import scipy.sparse   # lazy (module rule)
+        curl, mass = self._mapped(curl, mass)
+        dofs = self.dofs
+        n_dofs, n_local = dofs.n_dofs, dofs.n_local
+        layer = np.flatnonzero(self._infinite.layer)
+        matrices = [None, None]
+        for start in range(0, layer.size, LAYER_CHUNK):
+            chunk = layer[start:start + LAYER_CHUNK]
+            _, curl_blocks, mass_blocks = nedelec_blocks_3d(dofs, curl, mass, chunk)
+            local = dofs.element_dofs[chunk]
+            rows = np.repeat(local[:, :, None], n_local, axis=2).ravel()
+            columns = np.repeat(local[:, None, :], n_local, axis=1).ravel()
+            for index, blocks in enumerate((curl_blocks, mass_blocks)):
+                if blocks is None:
+                    continue
+                part = scipy.sparse.csr_matrix((blocks.ravel(), (rows, columns)), shape=(n_dofs, n_dofs))
+                matrices[index] = part if matrices[index] is None else matrices[index] + part
+        return tuple(matrices)
+
+    def _outer_face_owners(self) -> np.ndarray:
+        """(n_outer_faces,) int64: the window element of each outer face."""
+        pairs = self.domain.mesh.face_elements[self.outer_faces]
+        first, _ = side_members(pairs, self.window)
+        return np.where(first, pairs[:, 0], pairs[:, 1]).astype(np.int64)
+
+    def _check_infinite_layer(self, permeability, sigma) -> None:
+        """ValueError unless the infinite-element layer is source-free air: mu_dc = 1 on every axis, no sigma_dc, coil
+        (winding or its field T), solid conductor there or beyond it, no applied-field face on it and only magnetic
+        insulation on its outer surface (held at the far field). permeability, sigma: (n_elements, 3)."""
+        mapping = self._infinite
+        label = self._label()
+        layer = mapping.layer & self.window
+        beyond = (mapping.layer | mapping.outside) & self.window
+        if not np.allclose(permeability[layer], 1.0, rtol=1e-9, atol=0.0):
+            raise ValueError(f'{label}: the infinite-element layer must be vacuum / air (mu_dc = 1): it represents '
+                             'the unbounded exterior; put magnetic materials inside it')
+        if (sigma[beyond] != 0.0).any():
+            raise ValueError(f'{label}: sigma_dc is non-zero in the infinite-element layer or beyond it: the layer is '
+                             'non-conducting air (keep conductors inside it)')
+        edges = self.domain.mesh.element_edges[beyond]
+        for coil in self.coils:
+            if (coil.winding & beyond).any() or np.any(coil.per_ampere[edges] != 0.0):
+                raise ValueError(f"{label}: coil '{coil.name}' has its winding or its field T in the infinite-element "
+                                 'layer or beyond it (the layer cuts through its winding or hole): keep coils inside '
+                                 'the layer')
+        for conductor in self.conductors:
+            if (conductor.mask & beyond).any():
+                raise ValueError(f"{label}: solid conductor '{conductor.name}' reaches the infinite-element layer: "
+                                 'keep it inside')
+        on_layer = layer[self._outer_face_owners()]   # faces beyond the layer: their dofs are held at 0 anyway
+        applied = on_layer & (self._face_kind == FACE_KINDS.index('magnetic_field'))
+        if applied.any():
+            raise ValueError(f'{label}: {int(applied.sum())} applied-magnetic-field face(s) lie on the infinite-element '
+                             'layer (stretched coordinates: the face load would need the map): keep magnetic_field '
+                             'faces off it')
+        held = np.isin(self.outer_faces, self._infinite_faces) & (self._face_kind != 0)
+        if held.any():
+            found = ', '.join(sorted({FACE_KINDS[kind] for kind in self._face_kind[held].tolist()}))
+            raise ValueError(f'{label}: {int(held.sum())} window face(s) on the outer surface of the infinite-element '
+                             f'layer carry {found}, but the outer surface is held at the far field (n x A = 0): leave '
+                             'magnetic insulation there')
 
     # --- model mirror planes (core.mirror; MirrorTotals) ------------------------------------------------------------
     def set_mirror_faces(self, faces) -> None:

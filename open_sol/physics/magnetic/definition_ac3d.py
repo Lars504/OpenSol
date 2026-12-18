@@ -40,6 +40,7 @@ from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)
 from .body_force import magnetic_force_feature
+from .infinite_elements import INFINITE_ELEMENTS_AC_3D, has_infinite_elements
 from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
 
@@ -604,7 +605,9 @@ def _time_estimate(settings_values, mesh, context):
     conductors = any(feature.enabled and feature.type == 'solid_conductor' for feature in context.physics_spec.features)
     not_estimated = ('tetrahedron Nedelec assembly and post-processing',) + (
         ('solid-conductor terminal potentials (one more factorisation each, at the first solve)',)
-        if conductors else ())
+        if conductors else ()) + (
+        ("infinite-element layer: its blocks at a rule 2 degrees higher, once more for the layer's own matrices",)
+        if has_infinite_elements(context.physics_spec) else ())
     nonlinear = nonlinear_time_estimate(settings_values, context, unknowns, _ROW_ENTRIES[order] * unknowns, 3, solves,
                                         kind)
     return te.combine((te.TimeEstimate(not_estimated=not_estimated), linear, nonlinear))
@@ -852,6 +855,7 @@ _FEATURES = (
     impedance_matrix_feature(_GRIDS, False),
     laminated_core_feature(_GRIDS, three_d=True),
     periodic_feature_type(three_d=True),
+    INFINITE_ELEMENTS_AC_3D,
     magnetic_force_feature(3, _GRIDS, ac=True),
 )
 
@@ -896,10 +900,11 @@ def _selftest_cases():
     from .selftests_ac_fem3d import AC_FEM_3D_SELFTEST_CASES
     from .selftests_ac_nonlinear import AC_NONLINEAR_3D_CASES
     from .selftests_core_loss import CORE_LOSS_AC_3D_CASES
+    from .selftests_infinite import INFINITE_AC_3D_CASES
     from .selftests_mirror3d import MIRROR_AC_3D_CASES
     from .selftests_thin_layers import THIN_LAYER_AC_3D_CASES
     return (AC_FEM_3D_SELFTEST_CASES + CORE_LOSS_AC_3D_CASES + MIRROR_AC_3D_CASES + AC_NONLINEAR_3D_CASES
-            + THIN_LAYER_AC_3D_CASES)
+            + THIN_LAYER_AC_3D_CASES + INFINITE_AC_3D_CASES)
 
 
 def register(registry):
