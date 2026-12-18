@@ -2,7 +2,9 @@
 currents by the vector potential on Nedelec edge elements, tetrahedra only: settings, faces with waveforms, stranded
 coils driven by a current / voltage waveform or an external circuit, solid conductors with terminals, external
 uniform fields, saturating curves, Jiles-Atherton hysteresis (component-wise or vector), permanent magnets, B-H loops,
-the harmonic analysis, material vocabulary, validation, estimates, scalars) and its selftest loader; registered
+the harmonic analysis, thin layers and impedance boundaries (the AC 3D feature types with the time-domain model of
+magnetic_fields_transient: definition_transient_surfaces' fit params, table result, scalars and warnings), material
+vocabulary, validation, estimates, scalars) and its selftest loader; registered
 through
 definition.py. The create builds MagneticTransientFEMPhysics3D (solver_transient_fem3d.py). Imports no cupy at module
 level."""
@@ -18,9 +20,9 @@ from ...core.mirror import mirror_faces
 from ...core.solve_method import MethodStep, SolveMethod
 from ...fem.diffusion import painted_fraction
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts,
-                                         element_order, evaluates_to, face_conflicts, linear_solver_cudss,
-                                         numpy_calls, possible_material_names, reports_model_checks,
-                                         selected_material_data, validate_points_inside)
+                                         element_order, enabled_feature_entities, evaluates_to, face_conflicts,
+                                         linear_solver_cudss, numpy_calls, possible_material_names,
+                                         reports_model_checks, selected_material_data, validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
 from ...model.expressions import ExpressionError
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
@@ -32,11 +34,16 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEAT
 from ..harmonic_direct import cudss_ldlt_items, host_ldlt_factor_items
 from .coils_general3d import coil_path, coil_path_params
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
-from .definition_ac3d import (MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, NEDELEC_FACE_FEATURES, bordered_conductor_rows,
-                              coil_memory_3d, conductor_memory_3d, conductor_potential_step, free_unknowns,
-                              mirror_feature_types, nedelec_mirror_issues, validate_external_field_3d,
+from .definition_ac3d import (_FEATURES as _AC_3D_FEATURES, _SHEET_TRACE_DOFS, MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES,
+                              NEDELEC_FACE_FEATURES, _apply_thin_layer, _build_time_estimate, _interior_sheets,
+                              _outer_faces, _validate_thin_layer, bordered_conductor_rows, coil_memory_3d,
+                              conductor_memory_3d, conductor_potential_step, free_unknowns, mirror_feature_types,
+                              nedelec_mirror_issues, sheet_copy_dofs, sheet_faces_guess, validate_external_field_3d,
                               validate_solid_conductor)
 from .definition_transient import _ja_increments, _sets_ja, jiles_atherton_ops, vector_jiles_atherton_ops
+from .definition_transient_surfaces import (_FIT_PARAMS, IMPEDANCE_FEATURE, SURFACE_LOSS_FEATURES, THIN_LAYER_FEATURE,
+                                            _layer_result, _number, surface_scalar_names, surface_warnings)
+from .surface_impedance_fit import DEFAULT_POLES
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
@@ -466,12 +473,14 @@ def _material_issues(vctx, physics_spec):
 def _validate_transient_3d(vctx, physics_spec, settings_values):
     """Mirror planes (definition_ac3d.nedelec_mirror_issues), face conflicts, scipy, a cusolver_qr node, the host
     direct size limits, the drive rules (_drive_issues), the saturation material rules (errors); once per model an info
-    without conductors."""
+    without conductors; the thin-layer / impedance-boundary warnings (definition_transient_surfaces.surface_warnings).
+    """
     path = ('physics', physics_spec.name)
     issues = nedelec_mirror_issues(vctx, physics_spec, MAGNETIC_TRANSIENT_3D_TYPE_NAME)
     issues.extend(face_conflicts(vctx, physics_spec, _FACE_FEATURES, path))
     issues.extend(_drive_issues(physics_spec, settings_values, path))
     issues.extend(_material_issues(vctx, physics_spec))
+    issues.extend(surface_warnings(vctx, physics_spec, settings_values))   # thin layers, impedance boundaries
     if not scipy_available():
         issues.append(Issue('error', path, f'{MAGNETIC_TRANSIENT_3D_TYPE_NAME} assembles on the host with scipy: pip '
                                            'install scipy'))
@@ -497,6 +506,176 @@ def _validate_transient_3d(vctx, physics_spec, settings_values):
         issues.append(Issue('info', path, 'no selected material sets sigma_dc > 0: no eddy currents (a sequence of '
                                           'magnetostatic solves)'))
     return issues
+
+
+# ---- thin layers and impedance boundaries (solver: NedelecMagnetics3D surface terms, transient_surfaces) ----
+_AC_3D_BY_NAME = {feature.name: feature for feature in _AC_3D_FEATURES}
+_SURFACE_CONFLICTS = frozenset({'moving_conductor'})   # objects a surface feature may not share (beside the AC rules)
+
+
+def _apply_impedance_boundary(ctx, solver, feature_spec, values, selection):
+    """Selected objects: conductors left out of the solve (impedance on their surface); outer faces: one-sided; the
+    fit band and branches of the feature."""
+    mask = ctx.domain_mask(list(selection.objects)) if selection.objects else None
+    return solver.add_impedance_boundary(feature_spec.name, conductor_mask=mask, faces=_outer_faces(ctx, selection),
+                                         sigma=values['conductivity'], mu_r=values['relative_permeability'],
+                                         f_min=values['f_min'], f_max=values['f_max'], n_poles=values['n_poles'])
+
+
+def _surface_conflicts(vctx, physics_spec, feature_spec, values):
+    """Errors of a thin_layer / impedance_boundary: beside an enabled external_field (its lift would need the surface
+    coupling), on an object a moving_conductor also selects (the solver refuses both at the build)."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = []
+    mine, others = set(), []
+    for feature, entities in enabled_feature_entities(vctx, physics_spec):
+        selected = set(entities) - set(FACES_3D)
+        if feature.name == feature_spec.name:
+            mine = selected
+        elif feature.type == 'external_field':
+            issues.append(Issue('error', path, f"thin layers and impedance boundaries cannot join external_field "
+                                               f"'{feature.name}' in {MAGNETIC_TRANSIENT_3D_TYPE_NAME}: drop one of "
+                                               'them (or apply the field by magnetic_field faces)'))
+        elif feature.type in _SURFACE_CONFLICTS:
+            others.append((feature, selected))
+    for feature, selected in others if mine else ():
+        shared = mine & selected
+        if shared or 'all' in selected:
+            issues.append(Issue('error', path, f"on {', '.join(sorted(shared)) or 'all'}, which {feature.type} "
+                                               f"'{feature.name}' also selects: thin layers and impedance boundaries "
+                                               'stay off moving conductors'))
+    return issues
+
+
+def _validate_thin_layer_3d(vctx, physics_spec, feature_spec, values):
+    """definition_ac3d's interior-sheet conflicts plus _surface_conflicts."""
+    return (_validate_thin_layer(vctx, physics_spec, feature_spec, values)
+            + _surface_conflicts(vctx, physics_spec, feature_spec, values))
+
+
+_THIN_LAYER_DESCRIPTION = (
+    'A conducting / magnetic sheet (thickness d, conductivity sigma, relative_permeability mu_r), unmeshed, by the '
+    'low-order thin-sheet model in time (as magnetic_fields_transient): the tangential reluctance (nu / d) [[1, -1], '
+    '[-1, 1]] and the sheet eddy current sigma d [[1/3, 1/6], [1/6, 1/3]] dA/dt between the tangential A of the two '
+    'sides (A linear through the thickness: the low-frequency limit of the exact two-port of magnetic_fields_ac_3d, '
+    'valid while d is small against the skin depth of the fastest field change; a warning above d = delta / 2 at f = '
+    '1 / (2 pi time_step)). On selected outer faces one-sided with backing behind it: insulation (n x A = 0 behind: '
+    '(nu / d) and sigma d / 3) or symmetry (n x H = 0 behind: sigma d; the half of a sheet of thickness 2 d on a '
+    'mirror plane); the face becomes natural (no other face condition, mirror plane or periodic cut there). On the '
+    'surface of selected domain objects (their faces between two window elements): an interior sheet with the '
+    'tangential A doubled across it (one value per side); where the sheet ends inside the domain its rim keeps one '
+    'tangential A. It may not touch coils (their winding or opening), solid conductors, impedance-boundary '
+    'conductors, moving conductors or infinite elements, reach a periodic cut, meet another sheet at an edge, or join '
+    'an external_field. The element fields show each element its own side. Result table [feature, loss, energy, '
+    'dissipated] at the latest step (loss rate [W], stored energy [J], cumulative loss [J]; unfolded) and scalar '
+    '<feature>_loss; the loss is not in eddy_loss but in surface_loss_energy and the heat of '
+    'magnetic_transient_3d_heat_loss (half into each element beside an interior face; an outer-face sheet: the '
+    'element beside it).')
+_IMPEDANCE_DESCRIPTION = (
+    'Leontovich surface of a good conductor (conductivity sigma, relative_permeability mu_r) whose skin depth is '
+    'small against its size and radius of curvature, in time (as magnetic_fields_transient): the half-space '
+    'admittance n x H = kappa sqrt(s) A_t (kappa = sqrt(sigma / (mu0 mu_r))) fitted over [f_min, f_max] by a Foster '
+    'RL ladder a0 + b s + sum r_k s / (s + p_k) with n_poles branches (passive), one auxiliary state per branch and '
+    'tangential trace dof, stepped with the time scheme. The fit error is in the result; a warning above 1 %, and '
+    'when the band misses the step frequency 1 / (2 pi time_step) or the run length 1 / (2 pi duration). Selected '
+    'domain objects: their cells leave the solve (no field inside; edges only they touch held at 0) and their surface '
+    'against the solved region carries the impedance; selected outer faces: the conductor lies beyond the window (the '
+    'face becomes natural: no other face condition, mirror plane or periodic cut there). Result table [feature, loss, '
+    'energy, dissipated] at the latest step and scalar <feature>_loss (not in eddy_loss: in surface_loss_energy and '
+    'the heat of magnetic_transient_3d_heat_loss, into the conductor element across each face, or on an outer face '
+    'into the element beside it). The conductor may not overlap coils (or the opening of one), solid or moving '
+    'conductors, a bh_loop point or a saturating, Jiles-Atherton, magnet or remanent material (give it mu_dc only), '
+    'nor join an external_field.')
+SURFACE_FEATURES_3D = (
+    replace(_AC_3D_BY_NAME[THIN_LAYER_FEATURE],
+            summary='A metal sheet too thin to mesh, on outer faces or on the surface of domain objects: shields '
+                    'changing fields with its eddy currents and reports its loss.',
+            description=_THIN_LAYER_DESCRIPTION, apply=_apply_thin_layer, result=_layer_result,
+            validate=_validate_thin_layer_3d, memory_estimate=None, memory_estimate_context=False),
+    replace(_AC_3D_BY_NAME[IMPEDANCE_FEATURE], params=_AC_3D_BY_NAME[IMPEDANCE_FEATURE].params + _FIT_PARAMS,
+            description=_IMPEDANCE_DESCRIPTION, apply=_apply_impedance_boundary, result=_layer_result,
+            validate=_surface_conflicts),
+)
+
+# memory and time of the surface terms per face (counted from transient_surfaces and _surface_parts; uncalibrated);
+# m = the face's tangential trace dofs (3 / 8)
+_SHEET_FACE_BLOCKS = 3       # float64 (2m)^2 blocks per interior sheet face: K, D, the cached operator block
+_ONE_SIDED_FACE_BLOCKS = 4   # float64 m^2 blocks per one-sided face: K or T, D, the cached block, the trace mass
+_FACE_SET_VALUES = 40        # float64 per face of a FaceSet (nodes, edges, normals, gradients, areas)
+_BRANCH_FACE_VALUES = 8      # float64 per branch, face and trace dof: states now / previous / new, history, accept's
+                             # local and traced states, squares
+_SURFACE_STEP_PASSES = 8     # per step over the blocks: step_load's D h, accept's K a, D rate, T terms and energies
+_SURFACE_NUMPY_CALLS = 50    # per surface term and step
+
+
+def _surface_counts(context, mesh) -> tuple:
+    """(interior sheet faces, one-sided faces, impedance face x branch products, features) of the enabled thin_layer
+    / impedance_boundary features: object selections the surface of a compact selection
+    (definition_ac3d.sheet_faces_guess), whole outer faces 2 (n_elements / 6)^(2/3) each (one side of a compact
+    tetrahedron mesh)."""
+    features = [feature for feature in context.physics_spec.features
+                if feature.enabled and feature.type in SURFACE_LOSS_FEATURES]
+    if not features:
+        return 0.0, 0.0, 0.0, 0
+    from ...model.geometry import resolve_geometry
+    try:
+        shapes = resolve_geometry(context.spec, context.parameters, errors={})
+    except (ValueError, KeyError, TypeError):   # reported by validate
+        shapes = {}
+    side_faces = 2.0 * (max(float(mesh.n_elements), 6.0) / 6.0) ** (2.0 / 3.0)
+    interior = one_sided = branches = 0.0
+    for feature in features:
+        selection = tuple(feature.selection or ())
+        objects = [name for name in selection if name not in FACES_3D]
+        faces = float(sheet_faces_guess(context.selection_cells(objects, shapes))) if objects else 0.0
+        outer = side_faces * sum(1 for name in selection if name in FACES_3D)
+        if feature.type == THIN_LAYER_FEATURE:
+            interior += faces
+            one_sided += outer
+        else:
+            one_sided += faces + outer
+            branches += (faces + outer) * (_number(feature, 'n_poles', DEFAULT_POLES, context.parameters)
+                                           or DEFAULT_POLES)
+    return interior, one_sided, branches, len(features)
+
+
+def _surface_memory_items(context, mesh, order) -> tuple:
+    """Host items of the thin layers / impedance boundaries: their face blocks, trace masses, face sets, slot maps and
+    local dofs, the interior sheets' cross-side pattern entries (in every pattern data array) and split tables, the
+    impedance branch states; the split dof map and its longer dof vectors with interior sheets; () without any."""
+    interior, one_sided, branches, count = _surface_counts(context, mesh)
+    if not count:
+        return ()
+    trace = _SHEET_TRACE_DOFS[order]
+    sheet = interior * ((_SHEET_FACE_BLOCKS * 4 + 1) * trace * trace * FLOAT64_BYTES
+                        + (4 * trace * trace + 2 * trace + 2 + 24) * INT64_BYTES + 2 * _FACE_SET_VALUES * FLOAT64_BYTES
+                        + 2 * trace * trace * (FLOAT64_CSR_ENTRY_BYTES + _CSR_DATA * FLOAT64_BYTES))
+    sided = one_sided * (_ONE_SIDED_FACE_BLOCKS * trace * trace * FLOAT64_BYTES
+                         + (trace * trace + trace + 2) * INT64_BYTES + _FACE_SET_VALUES * FLOAT64_BYTES)
+    items = (('thin layers / impedance boundaries: face blocks, trace masses, face sets and slot maps (host, '
+              'uncalibrated)', int(sheet + sided)),)
+    if branches:
+        items += (('impedance-boundary branch states (host float64)',
+                   int(_BRANCH_FACE_VALUES * trace * FLOAT64_BYTES * branches)),)
+    if _interior_sheets(context.physics_spec):   # the split map's own element dofs and the longer dof vectors
+        items += (('interior thin layers: split Nedelec dof map and its dof copies (host)',
+                   INT64_BYTES * _LOCAL_DOFS[order] * int(mesh.n_elements)
+                   + 8 * FLOAT64_BYTES * sheet_copy_dofs(interior, order)),)
+    return items
+
+
+def _surface_time_items(context, mesh, order) -> list:
+    """Per step: the surface terms' history load and the accepted step's work, energy, loss and heat (host streams
+    over their face blocks and branch states); [] without any."""
+    interior, one_sided, branches, count = _surface_counts(context, mesh)
+    if not count:
+        return []
+    trace = _SHEET_TRACE_DOFS[order]
+    block_bytes = FLOAT64_BYTES * trace * trace * (4.0 * interior + one_sided)
+    return [te.TimeItem('thin layers and impedance boundaries', 'step', 1.0, 'exact',
+                        (te.HostStream(_SURFACE_STEP_PASSES * block_bytes
+                                       + _BRANCH_FACE_VALUES * trace * FLOAT64_BYTES * branches),
+                         numpy_calls(_SURFACE_NUMPY_CALLS * count)), per_step=True)]
 
 
 # ---- physics factory, estimates ----
@@ -720,8 +899,9 @@ def _memory_estimate(settings_values, mesh, context):
     end keeps OPERATOR_CACHE_SIZE c0 / dt operators (constant matrix + factor; the solver's _caches_operators, an
     upper figure: a fixed dt without landings fills one); the periodic tie map and the reduced operator beside a
     periodic / sector condition (the factor counted on all dofs: an upper figure); the external-field lifts and, beside
-    infinite elements, their inner lifts, loads and the layer gauge; device: the float32 element state
-    (uncalibrated). The unknowns include the bordered conductor rows. Its solve method: _transient_method."""
+    infinite elements, their inner lifts, loads and the layer gauge; the thin layers / impedance boundaries
+    (_surface_memory_items); device: the float32 element state (uncalibrated). The unknowns include the bordered
+    conductor rows. Its solve method: _transient_method."""
     from .solver_transient_fem3d import ASSEMBLY_CHUNK, OPERATOR_CACHE_SIZE   # lazy: the solver imports cupy
     order = element_order(settings_values)
     rows = bordered_conductor_rows(context.physics_spec)
@@ -765,6 +945,7 @@ def _memory_estimate(settings_values, mesh, context):
         built_items += (('periodic tie map: classes, P and the reduced operator with its slot map (host)',
                          _TIE_INDEX_ARRAYS * INT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * dofs
                          + (FLOAT64_CSR_ENTRY_BYTES + INT64_BYTES) * entries),)
+    built_items += _surface_memory_items(context, mesh, order)
     if any(context.material_sets(name) for name in REMANENCE_3D_ARRAYS):
         built_items += (('magnet remanence nu B_r and its load (host float64)',
                          3 * FLOAT64_BYTES * elements + FLOAT64_BYTES * dofs),)
@@ -822,7 +1003,8 @@ def _time_estimate(settings_values, mesh, context):
     sub-steps are not_estimated): the 'linear' solves (saturating or hysteretic: a guess of
     NEWTON_ITERATIONS_GUESS, each a new operator, plus one per circuit port; linear: one solve on the kept factor,
     factorised once per c0 / dt: twice per run with BDF2), the Newton passes over the nonlinear elements, their
-    Jiles-Atherton rows and the post-processing of the accepted step (the constants above)."""
+    Jiles-Atherton rows, the post-processing of the accepted step (the constants above) and the surface terms
+    (_surface_time_items; their dof split and blocks at the build: definition_ac3d._build_time_estimate)."""
     order = element_order(settings_values)
     elements, points, local = float(mesh.n_elements), _RULE_POINTS[order], _LOCAL_DOFS[order]
     unknowns = float(free_unknowns(mesh, settings_values, context) + bordered_conductor_rows(context.physics_spec))
@@ -848,6 +1030,7 @@ def _time_estimate(settings_values, mesh, context):
          te.HostStream(_STEP_BYTES_PER_POINT * element_points + _STEP_BYTES_PER_ELEMENT * elements
                        + _STEP_MATRIX_PRODUCTS * matrix_bytes + _STEP_BYTES_PER_DOF * unknowns),
          numpy_calls(_STEP_NUMPY_CALLS), te.Transfer(_N_FIELDS * FLOAT32_BYTES * elements)), per_step=True)]
+    items += _surface_time_items(context, mesh, order)
     if saturating:
         newton = dict(per_step=True, counter=('solvers', context.name, 'counters', 'newton_iterations'))
         nonlinear = elements * painted_fraction(mesh, possible_material_names(context.spec, _nonlinear_material))
@@ -911,7 +1094,8 @@ def _scalar_outputs(settings_values, physics_spec):
     <coil>_current / _voltage / _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled
     solid_conductor and <region>_power (+ _axis_torque for a rotation) per enabled moving_conductor, each with its
     Lorentz totals <feature>_force_x .. _torque_z (core.body_totals.FORCE_SUFFIXES); per enabled harmonic_analysis
-    <feature>_steady, _steady_time, _change."""
+    <feature>_steady, _steady_time, _change; per enabled thin_layer / impedance_boundary <feature>_loss, then
+    surface_loss_energy."""
     names = ['energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'mechanical_power', 'mechanical_energy',
              'input_energy', 'numerical_dissipation', 'energy_balance_error',
              *(f'lorentz_{suffix}' for suffix in FORCE_SUFFIXES)]
@@ -930,7 +1114,7 @@ def _scalar_outputs(settings_values, physics_spec):
         else:
             continue
         names.extend(f'{feature.name}_{suffix}' for suffix in FORCE_SUFFIXES)
-    return tuple(names)
+    return tuple(names + surface_scalar_names(physics_spec))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1034,7 +1218,8 @@ _SCALARS_HELP = (
     'faces holding an external field; '
     'numerical_dissipation [J]: what the time scheme dissipates (the right-point rule (1/2) dH . dB, the gauge and '
     'the BDF2 remainder); energy_balance_error [J] = input - energy - hysteresis - eddy - numerical (closes to the '
-    'Newton tolerance; with moving conductors also minus mechanical_energy); mechanical_power [W]: int v . (J x B) '
+    'Newton tolerance; with moving conductors also minus mechanical_energy, with thin layers / impedance boundaries '
+    'minus surface_loss_energy); mechanical_power [W]: int v . (J x B) '
     'dV over the moving_conductor features at the latest step (the field\'s work rate on them), mechanical_energy [J]: '
     'its cumulative dt sum; per moving_conductor <feature>_power [W] and, rotating, <feature>_axis_torque [N m]; per '
     'enabled coil <coil>_current, _voltage, _flux_linkage; per solid_conductor '
@@ -1044,7 +1229,9 @@ _SCALARS_HELP = (
     '(J = coil + eddy + conductor current, instantaneous) and _torque_x / _y / _z [N m] = int r x (J x B) dV about the model origin (about a point p: '
     'torque - p x force); the coupling magnetic_solid_lorentz_force_3d hands the density to solid_mechanics_3d; per '
     'harmonic_analysis <feature>_steady (1 when the periodic steady state is reached, else 0), <feature>_steady_time '
-    '[s] and <feature>_change [1].')
+    '[s] and <feature>_change [1]; per enabled thin_layer / impedance_boundary <feature>_loss [W] (its loss rate at '
+    'the latest step) and surface_loss_energy [J] (their cumulative loss, not in eddy_energy; their stored energy is '
+    'in energy).')
 _PHYSICS_DESCRIPTION = (
     '3D time-domain magnetics with eddy currents by the modified vector potential: curl(H(B)) + sigma_dc dA/dt = '
     'J_coil, E = -dA/dt (no electric scalar potential: conductors are joined at infinity; a conductor cut by the window '
@@ -1250,6 +1437,7 @@ _FEATURES = (
     circuit_probe_feature(_GRIDS),
     INFINITE_ELEMENTS_TRANSIENT_3D,
     periodic_feature_type(three_d=True),
+    *SURFACE_FEATURES_3D,
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_TRANSIENT_3D_FIELD_INFOS.values())
@@ -1278,6 +1466,7 @@ MAGNETIC_FIELDS_TRANSIENT_3D = PhysicsType(
     validate=_validate_transient_3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
+    build_time_estimate=_build_time_estimate,   # definition_ac3d's: the interior sheets' dof split and face blocks
     scalar_outputs=_scalar_outputs,
     scalar_outputs_help=_SCALARS_HELP,
     solver_roles={'linear': MAGNETIC_TRANSIENT_3D_LINEAR_ROLE},
@@ -1296,8 +1485,10 @@ def _selftest_cases():
     from .selftests_transient3d_hysteresis import TRANSIENT_3D_HYSTERESIS_CASES
     from .selftests_magnet_materials import TRANSIENT_3D_MAGNET_CASES
     from .selftests_transient3d_motion import TRANSIENT_3D_MOTION_CASES
+    from .selftests_thin_layers import THIN_LAYER_TRANSIENT_3D_CASES
     return (*TRANSIENT_3D_SELFTEST_CASES, *MIRROR_TRANSIENT_3D_CASES, *TRANSIENT_3D_HYSTERESIS_CASES,
-            *TRANSIENT_3D_MOTION_CASES, *TRANSIENT_3D_FIELD_CASES, *TRANSIENT_3D_MAGNET_CASES)
+            *TRANSIENT_3D_MOTION_CASES, *TRANSIENT_3D_FIELD_CASES, *TRANSIENT_3D_MAGNET_CASES,
+            *THIN_LAYER_TRANSIENT_3D_CASES)
 
 
 def register(registry):
