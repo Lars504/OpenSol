@@ -90,6 +90,24 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   the run directory by results_io; export_note when the network has a negative branch or the names do not fit SPICE:
   the matrices stay, no raise).
 
+## DC terminal matrices (`terminal_matrix.py`)
+- Solver methods `terminal_matrix` / `capacitance_matrix` / `conductance_matrix` (PotentialPhysics imports the module
+  per call: it imports solver.py). Terminals = every held region in add order (voltage and non-voltage drives
+  alike); unit `terminal_matrix_unit`
+  (held_flux unit per volt). They read the operator of the last solve and leave no trace: tensor through
+  `DiffusionSystem.value_state` (fields, bases, unit responses, `_face_scales` untouched), element meshes through
+  `solve_state` plus the restored voltages (set_held_voltage, sequence-stable), `_source_dirty` and the published V.
+  A new piece of solve state (a field the column solves write) must join those states.
+- Tensor: the unit state of a terminal is built from the DECLARED BCs (`_holds_face` ownership) and region masks
+  (later regions win shared cells), against the live face values (declared x `_face_scales`), so it works in any
+  superposition state; a value-only refresh that is refused raises (no assembly fallback). FEM: difference columns
+  (base solve with no source and no targets, then +1 V / unit load), hybrid -> Maxwell by `maxwell_from_hybrid`
+  (tied = flipped); difference columns of an iterative linear role are only as good as its tolerance against the
+  full rhs (direct back ends preferred). No block solve: each column is one system.solve on the kept factor.
+- A face held by two voltage regions at once raises (it would count for both); a stale model (dirty operator /
+  sources / drive target), a nonlinear electrolyte or an optimization study is refused. Cost: n (tensor) / n + 1
+  (elements) solves, no assembly or factorisation.
+
 ## Forces (`forces.py`, the shared force_calculation of `model.definition_force`)
 - electrostatics (every mesh kind) and electric_currents_ac carry the feature; electric_currents has no D and no
   feature. `electric_stress_fields` reads the public state (D_*, E_*) on tensor / FEM solvers, the host float64

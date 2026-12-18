@@ -166,6 +166,17 @@ class ElectrodeTies:
                 extra[entry.load_dof] += entry.applied
         return extra
 
+    def unit_load(self, system, region, per_radian) -> np.ndarray:
+        """Full-numbering extra load of a unit drawn-half flux [flux_unit; whole ring on (r, z)] into `region` alone,
+        placed as load() places a target (on its load member, / per_radian): terminal_matrix's tied columns. Its
+        conjugate potential is potential(system, region)."""
+        entry = self.entry(region)
+        if entry.load_dof < 0:
+            raise RuntimeError(f"{self.label()}: region '{region.name}' needs an assembly first")
+        extra = np.zeros(system.values.size)
+        extra[entry.load_dof] = 1.0 / per_radian
+        return extra
+
     def flux(self, system, region) -> float:
         """Drawn-half flux [flux_unit; per radian on (r, z)] the region sends into the domain in the last solve: the
         applied load + the signed class residual (the target to the solver tolerance)."""

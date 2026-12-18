@@ -160,7 +160,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Lumped capacity (heat phase change, both dims): `assemble(capacity_over_dt, lumped=element mask, nodal_capacity=)`
   keeps the consistent mass off the lumped elements and adds a FULL-numbering diagonal (explicit zeros: stable
   pattern; `row_sum_masses` = assemble_load of the masked density, order 1 only: P2 row sums are <= 0).
-  `solve(extra_load=)` is full numbering too. Nonlinear loops use `reduced_residual(values)` and `set_free_values`
+  `solve(extra_load=)` is full numbering too. Extra solves on the kept factor that must leave no trace (difference
+  columns: potential terminal_matrix) bracket them with `solve_state` / `restore_solve_state` (a new attribute a
+  solve or a constants refresh reassigns or writes joins it). Nonlinear loops use `reduced_residual(values)` and
+  `set_free_values`
   (also extends the ring / shell padding). On a moving mesh `row_sum_masses` integrates on the current view (2D: an
   all-element map on the view, scattered to `full`; 3D: `full` already is on the view).
 - `FEMDiffusionSystemCommon.extra_operator` (None by default): a callable (element ids, their dofs, n_dofs, tensor)

@@ -13,7 +13,7 @@ import numpy as np
 
 from ..core.backend import array_module, sparse_module, to_host
 from ..core.constants import DTYPE, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ..core.fv_diffusion import BCSide
+from ..core.fv_diffusion import BCSide, restore_solve_record, solve_record
 from ..core.memory_estimate import (CAPACITY_REFRESH_PHASE, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
                                     INT32_BYTES, REASSEMBLY_PHASE, MemoryEstimate, combine, host_real_lu_bytes,
                                     solver_item, solver_items)
@@ -289,6 +289,35 @@ class FEMDiffusionSystemCommon:
         into the PML ring / shell as a solve does."""
         self.values[self._full_ids(self._free)] = free_values
         self._extend_padding()
+
+    def solve_state(self) -> dict:
+        """What solves and value-only condition changes (a Dirichlet / held value, a Robin external: the refresh of
+        the constant terms) replace on the last assembly: values (copied), load, lift, static load and dof owners
+        (reassigned, kept by reference), the stale mark, the iterative start (copied), n_solves and the linear solver's
+        last-solve record. restore_solve_state puts them back exactly, for a caller solving other values on the kept
+        factor in between (potential terminal_matrix's difference columns). RuntimeError before a solve or while the
+        operator is dirty."""
+        if self.operator_dirty or self._load is None:
+            raise RuntimeError(f'{self.label()}: solve_state needs a solve on the current assembly')
+        return {'values': self.values.copy(), 'load': self._load, 'lift': self._lift,
+                'static_load': self._static_load, 'owner': self._dof_owner, 'stale': self._constants_stale,
+                'solution': None if self._solution is None else self._solution.copy(), 'n_solves': self.n_solves,
+                'record': solve_record(self.linear_solver), 'start': self._solution}
+
+    def restore_solve_state(self, state) -> None:
+        """Write a solve_state back (once). RuntimeError (nothing written) when the operator was re-assembled since
+        (dirty, or a new factorisation: _factorize allocates a new iterative start): the state belongs to an older
+        one."""
+        if self.operator_dirty or self._solution is not state['start']:
+            raise RuntimeError(f'{self.label()}: the operator was re-assembled since solve_state; the last solve '
+                               'cannot be restored on it')
+        self.values[...] = state['values']
+        self._load, self._lift, self._static_load = state['load'], state['lift'], state['static_load']
+        self._dof_owner, self._constants_stale = state['owner'], state['stale']
+        if state['solution'] is not None:
+            self._solution[...] = state['solution']
+        self.n_solves = state['n_solves']
+        restore_solve_record(self.linear_solver, state['record'])
 
     def _extend_padding(self) -> None:
         """PML ring (triangles) / shell (tetrahedra) dofs from the window field."""

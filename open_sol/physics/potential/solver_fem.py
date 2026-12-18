@@ -22,6 +22,7 @@ from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS, species_concentration
 from .solver import (DRIVE_VOLTAGE_PREFIX, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT, RENDERERS, IonicMedium,
                      _face_held_by, electrolyte_scalars, faces_touch_mirror, held_face_bc, ionic_medium)
+from .terminal_matrix import fem_terminal_matrix, kind_matrix
 
 
 class FEMPotentialMixin:
@@ -196,6 +197,19 @@ class FEMPotentialMixin:
         if self.system.n_solves == 0:
             raise RuntimeError(f"{self.spec.label} '{self.name}': the voltage of '{region.name}' needs a solve first")
         return self.reference_value + self._electrodes.potential(self.system, region)
+
+    def terminal_matrix(self) -> tuple:
+        """(names, Maxwell matrix [flux_unit / V]) of every held region at the operator of the last solve:
+        terminal_matrix.fem_terminal_matrix (difference columns on the kept factor, the last solve restored)."""
+        return fem_terminal_matrix(self)
+
+    def capacitance_matrix(self) -> tuple:
+        """terminal_matrix of electrostatics [F/m; (r, z) and 3D F]; ValueError for electric currents."""
+        return kind_matrix(self, 'electrostatics')
+
+    def conductance_matrix(self) -> tuple:
+        """terminal_matrix of electric currents [S/m; (r, z) and 3D S]; ValueError for electrostatics."""
+        return kind_matrix(self, 'currents')
 
     def set_mirror_faces(self, faces) -> None:
         """Mirror planes of the model on the window edge (core.mirror.mirror_faces: EM mirror faces, symmetry feature

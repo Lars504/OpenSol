@@ -207,13 +207,16 @@ def _face_held_by(bc, region) -> bool:
 
 def _scaled_bc(bc, scale) -> BCSide:
     """`bc` with its value (dirichlet value, robin external, neumann flux) times `scale`; bc itself at scale 1."""
-    if scale == 1.0:
-        return bc
+    return bc if scale == 1.0 else _valued_bc(bc, scale * _bc_value(bc))
+
+
+def _valued_bc(bc, value) -> BCSide:
+    """`bc` with the value _bc_value reads set to `value` (kind, h and conductance factor kept: a value-only change)."""
     if bc.kind == 'dirichlet':
-        return BCSide('dirichlet', value=scale * bc.value, conductance_factor=bc.conductance_factor)
+        return BCSide('dirichlet', value=value, conductance_factor=bc.conductance_factor)
     if bc.kind == 'robin':
-        return BCSide('robin', h=bc.h, external=scale * bc.external, conductance_factor=bc.conductance_factor)
-    return BCSide('neumann', value=scale * bc.value)
+        return BCSide('robin', h=bc.h, external=value, conductance_factor=bc.conductance_factor)
+    return BCSide('neumann', value=value)
 
 
 def _bc_value(bc) -> float:
@@ -564,6 +567,23 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
             raise RuntimeError(f"{self.spec.label} '{self.name}': the voltage of '{region.name}' needs a solve after "
                                'the last change')
         return float(self._amplitudes[region])
+
+    # terminal matrices (terminal_matrix.py; imported per call: that module imports this one)
+    def terminal_matrix(self) -> tuple:
+        """(names, Maxwell matrix [flux_unit / V]) of every held region at the operator of the last solve:
+        terminal_matrix.tensor_terminal_matrix (one unit solve per region, the live solve restored)."""
+        from .terminal_matrix import tensor_terminal_matrix
+        return tensor_terminal_matrix(self)
+
+    def capacitance_matrix(self) -> tuple:
+        """terminal_matrix of electrostatics [F/m; (r, z) F]; ValueError for electric currents."""
+        from .terminal_matrix import kind_matrix
+        return kind_matrix(self, 'electrostatics')
+
+    def conductance_matrix(self) -> tuple:
+        """terminal_matrix of electric currents [S/m; (r, z) S]; ValueError for electrostatics."""
+        from .terminal_matrix import kind_matrix
+        return kind_matrix(self, 'currents')
 
     def set_face_value(self, face: str, bc: BCSide) -> None:
         """DiffusionPhysicsBase.set_face_value; the face's value in the live assembly is the declared one again."""

@@ -492,6 +492,10 @@ A new accepted sync joins this list.
   update_face_value before the set_fixed calls (it refuses once the operator is dirty). Each successful refresh, like
   an assembly, bumps `operator_revision`: `restore_solution` restores the face rhs and marks only on the revision its
   state was taken on, else dirties the operator (a new in-place mutation of A / rhs bumps it too).
+- Extra solves of other values on the live assembly (potential terminal_matrix) bracket them with `value_state` /
+  `restore_value_state`: exact device copies, no arithmetic undo of the refreshes (rhs_drive drifts by ulps per
+  update), counters and the linear solver's last-solve record (`SOLVE_RECORD`) included. A new array that a value
+  refresh, build_rhs or solve writes joins value_state, else restoring leaves it at the extra solve's values.
 - Held cells are ideal (c -> inf): a held-free face takes the free half cell through `held=` of
   `fv_diffusion_3d.face_conductances` / `face_lower_shares`, which assembly, flux and dissipation all pass: a new
   consumer of face conductances passes it too. A k = 0 / sigma_dc = 0 held cell still anchors its neighbours.
