@@ -6,7 +6,7 @@ from ._base import BH_TABLE, Material, MaterialTable
 SOFT_MAGNETIC_COMPOSITE = Material(
     name='soft_magnetic_composite',
     # mu_dc: the secant of the first table row (the initial permeability of the linear types)
-    magnetic=dict(mu_dc=400.0),
+    magnetic=dict(mu_dc=400.0, curie_temperature=1043.0),
     # bulk resistivity ~200 uohm m (grades 50-1000 uohm m): eddy currents only within the particles
     electrical=dict(sigma_dc=5.0e3),
     thermal=dict(k=20.0, rho=7450.0, cp_=450.0),
@@ -24,7 +24,8 @@ SOFT_MAGNETIC_COMPOSITE = Material(
                 'heat treatment); mu_dc is the low-field secant, the initial permeability of the linear types (set '
                 'use_library_curve false to drop the curve). Isotropic magnetically and thermally; sigma_dc is the '
                 'bulk value (eddy currents stay inside the particles). Thermal conductivity rough (13-30 W/mK by '
-                'grade). No elastic data (brittle; tensile strength only ~20-130 MPa).',
+                'grade). No elastic data (brittle; tensile strength only ~20-130 MPa). '
+                'curie_temperature (heat_magnetic_curie) is a typical value, unverified.',
     summary='Soft magnetic composite (pressed insulated iron powder): typical datasheet B-H curve, low conductivity '
             'and heat data.\n\nRepresentative values; permeability about 500 at best.',
 )

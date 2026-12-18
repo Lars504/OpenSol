@@ -5,7 +5,7 @@ from ._base import BH_TABLE, Material, MaterialTable
 
 MNZN_FERRITE = Material(
     name='mnzn_ferrite',
-    magnetic=dict(mu_dc=2200.0),
+    magnetic=dict(mu_dc=2200.0, curie_temperature=490.0),
     # bulk resistivity ~5 ohm m (power grades 1-10 ohm m)
     electrical=dict(sigma_dc=0.2),
     thermal=dict(k=4.0, rho=4800.0, cp_=750.0),
@@ -24,7 +24,9 @@ MNZN_FERRITE = Material(
                 'sigma_dc is the bulk DC value; the effective conductivity rises and the permeability gets an '
                 'imaginary part with frequency (set mu_dc_loss yourself, ~10-200 rising with frequency); the '
                 'dielectric constant at low frequency is huge (~1e4-1e5, not set). Core loss (not held here): '
-                '~300-400 kW/m^3 at 100 kHz, 200 mT, 100 C. No elastic data.',
+                '~300-400 kW/m^3 at 100 kHz, 200 mT, 100 C. No elastic data. '
+                'curie_temperature (heat_magnetic_curie) is a typical value of the class (~470-520 K by grade), '
+                'unverified.',
     summary='MnZn power ferrite (permeability about 2200): typical datasheet B-H curve at 25 C, its low conductivity '
             'and heat data.\n\n'
             'Representative values of the material class; saturation drops by about a fifth at 100 C.',

@@ -32,6 +32,7 @@ from ..harmonic_direct import (FIELD_UPDATE_ITEM, HOST_BUILD_ITEM, REBUILD_ITEM,
 from .ac_nonlinear import AC_NONLINEARITIES, EFFECTIVE_CURVE, NO_NONLINEARITY, SMALL_SIGNAL, TABLE_POINTS
 from .circuit import CIRCUIT_DRIVE, COIL_RESULT_KEYS, CONDUCTORS, DRIVES, triangle_size_issue
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
+from .definition_curie import CURIE_PARAMS
 from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CURVE, _BH_CURVE, _BOTH_GRIDS,
                                         _FEATURES as _DC_FEATURES,
                                         _GEOMETRY_PARAM, _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES,
@@ -148,6 +149,7 @@ _MATERIAL_PROPERTIES = (
     _material_property('sigma_dc_yy', 'Static conductivity along y', 'S/m',
                        'Overrides sigma_dc for this axis; must equal sigma_dc_xx.',
                        "Static conductivity along y; replaces 'Static conductivity' there."),
+    *CURIE_PARAMS,   # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 
 

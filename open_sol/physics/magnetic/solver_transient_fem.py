@@ -98,8 +98,8 @@ from .homogenization import WINDINGS, litz_conductivity, litz_winding
 from .hysteresis import JA_PARAMETERS, JilesAtherton
 from .magnet_law import (MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION, magnet_law_from_arrays,
                          magnetize_ja)
-from .materials import (JA_INITIAL_ARRAYS, MAGNETIC_TRANSIENT_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY,
-                        TRANSIENT_OPERATOR_ARRAYS)
+from .materials import (JA_INITIAL_ARRAYS, MAGNETIC_TRANSIENT_SCHEMA, MAGNETIZATION_SCALE_ARRAY, REMANENCE_ARRAYS,
+                        SATURATION_ARRAY, TRANSIENT_OPERATOR_ARRAYS)
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .moving_band import CondensedBand, MovingBand
 from .operator_cache import OPERATOR_CACHE_SIZE, OperatorCache, scale_key
@@ -590,7 +590,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             self._ja = None   # rebuilt and magnetised from the new arrays at the next build
             self._hysteretic = np.zeros(0, dtype=np.int64)
             self._linear_dirty = True
-        if names & (TRANSIENT_OPERATOR_ARRAYS | set(REMANENCE_ARRAYS) | {SATURATION_ARRAY} | set(MAGNET_ARRAYS)):
+        if names & (TRANSIENT_OPERATOR_ARRAYS | set(REMANENCE_ARRAYS) | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}
+                    | set(MAGNET_ARRAYS)):
             self._linear_dirty = True   # a magnet parameter change (temperature) keeps the caps
 
     def reset_records(self) -> None:
@@ -1629,6 +1630,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 curve_index[saturating] = SATURATION_CURVE
                 self._polarization = polarization
         self._curves = []
+        # the Curie law's table magnetisation scale per FEM element (curie.py; None without the coupling)
+        self._magnetization_scale = (self._host_material(MAGNETIZATION_SCALE_ARRAY)
+                                     if MAGNETIZATION_SCALE_ARRAY in names and self._bh_curves else None)
         for mask, curve in self._bh_curves:
             positions = mask[self.elements]
             refuse_curve_conflicts(self._label(), 'element',
@@ -2370,10 +2374,12 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 terms = saturation_curve_terms(magnitude[rows], permeability,
                                                self._polarization[positions[rows], None], np)
                 secant[rows], differential[rows], density[rows] = terms
+            scale = self._magnetization_scale
             for curve_number, curve in enumerate(self._curves):
                 rows = index == curve_number
                 if rows.any():
-                    secant[rows], differential[rows], density[rows] = tabulated_curve_terms(magnitude[rows], curve, np)
+                    secant[rows], differential[rows], density[rows] = tabulated_curve_terms(
+                        magnitude[rows], curve, np, None if scale is None else scale[positions[rows], None])
             H[positions] = secant[..., None] * points
             direction = points / np.where(magnitude > 0.0, magnitude, 1.0)[..., None]
             extra = differential - secant

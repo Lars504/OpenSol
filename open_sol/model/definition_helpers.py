@@ -503,8 +503,19 @@ def dynamic_material_values(spec, registry, property_names=None):
 
 def material_follows_state(context, property_names) -> bool:
     """Whether a spec material sets one of property_names to an expression of a physics state field or time t (a
-    DynamicMaterialUpdate re-writes it during the run)."""
-    return next(dynamic_material_values(context.spec, context.registry, property_names), None) is not None
+    DynamicMaterialUpdate re-writes it during the run), or an enabled coupling into the physics rewrites its material
+    arrays during the run (CouplingType.rewrites_materials: the Curie law)."""
+    if next(dynamic_material_values(context.spec, context.registry, property_names), None) is not None:
+        return True
+    name = context.physics_spec.name
+    for coupling in context.spec.couplings:
+        if coupling.enabled and coupling.target == name:
+            try:
+                if context.registry.coupling_type(coupling.type).rewrites_materials:
+                    return True
+            except KeyError:   # an unknown coupling type: reported by validate
+                continue
+    return False
 
 
 def reused_sweep(spec):

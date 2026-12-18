@@ -28,7 +28,8 @@ from .core_loss import CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_FIELD_NAMES
 from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenized_reluctivities,
                              litz_resistance_factor, litz_winding)
-from .materials import CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, PERMEABILITY_ARRAYS, SATURATION_ARRAY
+from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS,
+                        SATURATION_ARRAY)
 from .saturation import bh_curve
 from .renderer import MAGNETIC_AC_FIELD_INFOS
 from .solver import REMEDY_TEXT
@@ -208,9 +209,10 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
 
     def materials_changed(self, names) -> None:
         names = set(names)
-        if names & (PERMEABILITY_ARRAYS | CONDUCTIVITY_ARRAYS | {'mu_dc_loss', SATURATION_ARRAY}):
+        if names & (PERMEABILITY_ARRAYS | CONDUCTIVITY_ARRAYS
+                    | {'mu_dc_loss', SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._host_dirty = True
-        if names & (PERMEABILITY_ARRAYS | {SATURATION_ARRAY}):
+        if names & (PERMEABILITY_ARRAYS | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._nonlinear_stale = True
 
     def add_bh_curve(self, mask, rows) -> bool:
@@ -297,9 +299,11 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         permeability = np.stack([_host(materials.mu_dc_xx), _host(materials.mu_dc_yy)], axis=1)
         polarization = (_host(materials.saturation_polarization) if SATURATION_ARRAY in materials.property_names()
                         else None)
+        scale = (_host(materials.magnetization_scale)
+                 if self._bh_curves and MAGNETIZATION_SCALE_ARRAY in materials.property_names() else None)
         curves = effective_curves(window & ~self.system.held_elements(), permeability, polarization,
                                   [mask for mask, _ in self._bh_curves], [curve for _, curve in self._bh_curves],
-                                  self._label(), 'element')
+                                  self._label(), 'element', scale)
         if curves is None or not curves.same_items(self._effective):
             self._effective_state = None if curves is None else curves.initial_log_reluctivity()
         self._effective = curves

@@ -27,6 +27,7 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
                              feature_path, resolve_values)
 from ...solvers.roles import resolved_precision
 from .coils_general3d import coil_path, coil_path_params
+from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_magnetostatics import (USE_LIBRARY_CURVE, _ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURVE_PROPOSAL_ARRAYS,
                                         _MU_DC_TIP,
                                         _NONLINEAR_SETTINGS, _bh_curve_material_count, _bh_curve_rows, _coil_result,
@@ -106,6 +107,7 @@ _MATERIAL_PROPERTIES = (
                        positive=True),
     _BH_CURVE,   # the 2D Param (rows [H, B]); isotropic, mu_dc ignored in its cells
     USE_LIBRARY_CURVE,
+    *CURIE_PARAMS,   # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 MAGNETOSTATICS_3D_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: magnetic_fields_ac_3d reuses the Params
 
@@ -369,7 +371,7 @@ def _validate_magnetostatics_3d(vctx, physics_spec, settings_values):
     """At most one external field; CG limit / direct size, face, mirror-plane (mirror_plane_issues) and held-object
     conflicts, the coil precision warning (else the single-precision mu contrast warning), the saturation rules."""
     path = ('physics', physics_spec.name)
-    issues = []
+    issues = curie_issues(vctx, physics_spec)
     n_external = sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'external_field')
     if n_external > 1:
         issues.append(Issue('error', path, f'{n_external} external_field features: at most one per physics (each '

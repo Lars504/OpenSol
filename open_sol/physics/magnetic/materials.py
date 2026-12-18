@@ -102,3 +102,29 @@ OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA.update({name: (0.0, (name,)) for name in (*MA
 MAGNETIC_TRANSIENT_PROPERTY_ARRAYS.update({name: (name,) for name in (*MAGNET_ARRAYS, *JA_INITIAL_ARRAYS)})
 OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA.update({name: (0.0, (name,)) for name in (*MAGNET_ARRAYS, *JA_INITIAL_3D_ARRAYS)})
 MAGNETIC_TRANSIENT_3D_PROPERTY_ARRAYS.update({name: (name,) for name in (*MAGNET_ARRAYS, *JA_INITIAL_3D_ARRAYS)})
+
+# Curie law (curie.py; coupling heat_magnetic_curie of coupling/definitions_curie.py): the per-item law parameters (the
+# material Params of definition_curie.py) and the B-H table magnetisation scale the coupling writes (M_s(T) /
+# M_s(T_ref): every bh_curve consumer multiplies the table's B - mu0 H by it, saturation.tabulated_*). Optional arrays
+# without trigger properties: allocated only through the coupling's CouplingType.target_material_arrays, on every
+# magnetic type.
+CURIE_TEMPERATURE = 'curie_temperature'                                    # T_c [K]; 0: no Curie law in the item
+CURIE_EXPONENT = 'curie_exponent'                                          # beta of M_s(T) [1]
+CURIE_REFERENCE_TEMPERATURE = 'curie_reference_temperature'                # T_ref [K] of the painted values
+CURIE_WEISS_CONSTANT = 'curie_weiss_constant'                              # C [K] of chi = C / (T - T_c) above T_c
+REMANENCE_TEMPERATURE_COEFFICIENT = 'remanence_temperature_coefficient'    # alpha_Br [1/K]; 0: B_r follows M_s(T)
+COERCIVITY_TEMPERATURE_COEFFICIENT = 'coercivity_temperature_coefficient'  # alpha_Hc [1/K]; 0: H_ci follows M_s(T)
+CURIE_ARRAYS = (CURIE_TEMPERATURE, CURIE_EXPONENT, CURIE_REFERENCE_TEMPERATURE, CURIE_WEISS_CONSTANT,
+                REMANENCE_TEMPERATURE_COEFFICIENT, COERCIVITY_TEMPERATURE_COEFFICIENT)
+CURIE_DEFAULT_EXPONENT = 0.36            # critical exponent of the 3D Heisenberg magnet
+CURIE_DEFAULT_REFERENCE_TEMPERATURE = 293.15
+MAGNETIZATION_SCALE_ARRAY = 'magnetization_scale'   # 1 = the table as written (no coupling: never allocated)
+OPTIONAL_CURIE_SCHEMA = {CURIE_TEMPERATURE: (0.0, ()), CURIE_EXPONENT: (CURIE_DEFAULT_EXPONENT, ()),
+                         CURIE_REFERENCE_TEMPERATURE: (CURIE_DEFAULT_REFERENCE_TEMPERATURE, ()),
+                         CURIE_WEISS_CONSTANT: (0.0, ()), REMANENCE_TEMPERATURE_COEFFICIENT: (0.0, ()),
+                         COERCIVITY_TEMPERATURE_COEFFICIENT: (0.0, ()), MAGNETIZATION_SCALE_ARRAY: (1.0, ())}
+CURIE_WRITTEN_ARRAYS = (*CURIE_ARRAYS, MAGNETIZATION_SCALE_ARRAY)   # = the coupling's target_material_arrays
+for _schema in (OPTIONAL_MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_3D_SCHEMA, OPTIONAL_MAGNETIC_AC_SCHEMA,
+                OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA):
+    _schema.update(OPTIONAL_CURIE_SCHEMA)
+del _schema

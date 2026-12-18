@@ -6,7 +6,7 @@ from ._base import BH_TABLE, Material, MaterialTable
 COBALT_IRON_49 = Material(
     name='cobalt_iron_49',
     # mu_dc: about the secant of the first table row (the initial permeability of the linear types)
-    magnetic=dict(mu_dc=4000.0),
+    magnetic=dict(mu_dc=4000.0, curie_temperature=1213.0),
     electrical=dict(sigma_dc=2.5e6),
     thermal=dict(k=30.0, rho=8120.0, cp_=420.0, alpha=9.5e-6),
     mechanical=dict(youngs_modulus=2.07e11, poisson_ratio=0.30),
@@ -23,7 +23,9 @@ COBALT_IRON_49 = Material(
                 'table (bh_curve) is a DC curve (max relative permeability ~11000 near 1.4 T; the anneal trades '
                 'permeability against strength); mu_dc is its low-field secant, the initial permeability of the '
                 'linear types (set use_library_curve false to drop the curve). Core loss (not held here): ~1.5-2.5 '
-                'W/kg at 1.5 T, 50 Hz for 0.35 mm strip.',
+                'W/kg at 1.5 T, 50 Hz for 0.35 mm strip. '
+                'curie_temperature (heat_magnetic_curie) is a typical value, unverified; the alloy also orders near '
+                '1000 K, which the Curie law does not model.',
     summary='Cobalt-iron 49 % Co (highest-saturation soft magnetic alloy, about 2.4 T): typical datasheet B-H curve, '
             'conductivity, heat and elastic data.\n\nRepresentative values of the alloy class.',
 )

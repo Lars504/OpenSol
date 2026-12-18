@@ -5,7 +5,7 @@ from ._base import BH_TABLE, Material, MaterialTable
 
 NIZN_FERRITE = Material(
     name='nizn_ferrite',
-    magnetic=dict(mu_dc=800.0),
+    magnetic=dict(mu_dc=800.0, curie_temperature=420.0),
     # bulk resistivity ~1e5 ohm m: practically an insulator for eddy currents
     electrical=dict(sigma_dc=1.0e-5),
     thermal=dict(k=4.0, rho=4800.0, cp_=750.0),
@@ -21,7 +21,8 @@ NIZN_FERRITE = Material(
                 'falls with temperature; Curie temperature ~130-250 C by grade); mu_dc is the initial '
                 'permeability (set use_library_curve false to drop the curve). The permeability is complex and '
                 'falls above a few MHz (set mu_dc_loss yourself at your frequency). sigma_dc is the bulk DC value. '
-                'No elastic data.',
+                'No elastic data. '
+                'curie_temperature (heat_magnetic_curie) is a typical value of a permeability ~800 grade, unverified.',
     summary='NiZn ferrite (permeability about 800, practically insulating): typical datasheet B-H curve at 25 C and '
             'heat data.\n\nRepresentative values of the material class.',
 )

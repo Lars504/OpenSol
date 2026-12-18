@@ -6,7 +6,7 @@ from ._base import BH_TABLE, Material, MaterialTable
 ELECTRICAL_STEEL_M111_30P_RD = Material(
     name='electrical_steel_m111_30p_rd',
     # mu_dc: about the secant of the first table row (rolling direction; the initial permeability of the linear types)
-    magnetic=dict(mu_dc=16000.0),
+    magnetic=dict(mu_dc=16000.0, curie_temperature=1013.0),
     electrical=dict(sigma_dc=2.1e6),
     thermal=dict(k=25.0, rho=7650.0, cp_=490.0, alpha=1.2e-5),
     tables={BH_TABLE: MaterialTable.of_kind(BH_TABLE, (
@@ -26,7 +26,8 @@ ELECTRICAL_STEEL_M111_30P_RD = Material(
                 'use_library_curve false. mu_dc is the low-field secant of the rolling-direction curve. sigma_dc is '
                 'the sheet value (a 2D cross section of the stack needs its own value). Core loss (not held here): '
                 'P1.7/50 ~0.9-1.1 W/kg. No elastic data (strongly anisotropic: E ~120 GPa along, ~200 GPa across the '
-                'rolling direction). Thermal conductivity in-plane; across a stack ~1-3 W/mK.',
+                'rolling direction). Thermal conductivity in-plane; across a stack ~1-3 W/mK. '
+                'curie_temperature (heat_magnetic_curie) is a typical value, unverified.',
     summary='Grain-oriented electrical steel M111-30P (transformer cores): typical datasheet B-H curve along the '
             'rolling direction, conductivity and heat data.\n\n'
             'The curve holds only along the rolling direction and is applied in every direction: use it where the '
