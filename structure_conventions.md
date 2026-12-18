@@ -605,7 +605,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   layers), thermal noise (and its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
 - `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes), terminal networks, DC terminal matrices,
   forces, breakdown integral (field lines, start points, stops), open boundaries (infinite elements, periodic
-  conditions), element meshes, self-tests and open items (+ the
+  conditions), element meshes, electrostatics_bem (boundary-element capacitance extraction), self-tests and open
+  items (+ the
   DiffusionSystem notes of core).
 - `open_sol/physics/mechanics/`: layout, backends, SolidMechanicsPhysics / ElasticSystem, anisotropic stiffness,
   eigenfrequency (2D, 3D), piezoelectric plane strain, frequency response, guided modes, 2D Bloch cells,

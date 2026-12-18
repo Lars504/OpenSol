@@ -420,6 +420,28 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   boundaries: `selftests_open_boundaries.py` (a current-charged sphere in an infinite-element layer: phi_n = a_n
   phi_DC exactly when C = tau G; the periodic column cell); heat: `coupling/selftests_acdc_heat.py`.
 
+## electrostatics_bem (`definition_bem.py`, `solver_bem.py`; kernels `fem/bem_laplace.py`)
+- Capacitance extraction of conductors in ONE unbounded homogeneous dielectric (eps_r setting): the conductor
+  features' domain objects are the conductors, every face (edge) between a conductor element and a non-conductor
+  element is a panel; the rest of the mesh is display only (fields sampled there). No materials, no multi-dielectric,
+  no model mirror planes (validation refuses them: draw the whole structure); a conductor face on the window boundary
+  (open surface) and two touching conductors are refused at finalize.
+- Galerkin single layer, P0 charge per flat panel (3D: acoustics `surface3d.surface_triangles` splits the (curved) faces
+  4^panel_refinement; 2D: 2^panel_refinement chords of the P2 edge). The matrix is assembled as the LOWER triangle
+  only and Cholesky-factored in place (`cho_factor(matrix.T, lower=False, overwrite_a=True)` reads it as the upper
+  triangle of the F-ordered view): one n x n float64 alive. Dense only (no ACA): max_panels (default 20,000) and the
+  host-memory check refuse larger systems before allocating.
+- Y = A^-1 B (n x conductors) is kept: changing a conductor's voltage / charge (or drive values in a sweep) needs no
+  reassembly; drives go through `terminal_network.solve_units` on the Maxwell matrix (`conductor_solution`).
+- Planar 2D gauge: the kernel is -ln(r / R0) / (2 pi eps) with R0 = 2 x the conductors' bounding-box diagonal
+  (positive definite); without a ground plane the total charge is held at 0 by the neutral projection C = C0 -
+  (C0 1)(1^T C0) / (1^T C0 1), and the potential at infinity c = 1^T C0 v / 1^T C0 1 is a free level, so >= 2
+  conductors and a voltage-driven one are required. A single isolated planar conductor is refused (no finite C).
+- ground_plane: image panels with sign -1 in the plane z (2D: y) = ground_position; conductors strictly above it (a
+  touching conductor is a short, refused); fields at or below the plane read 0. 3D without it: ground at infinity.
+- Compute is host numpy / scipy on every backend; the fields (V, E, sigma_s) are copied to the solver's xp arrays for
+  rendering. sigma_s lives on the conductor elements next to their panels (area mean), V / E on dielectric elements.
+
 ## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`)
 - PotentialPhysics designs the kind's xx / yy coefficient arrays (sigma_dc or eps_dc; the coefficient carries
   `coefficient_scale`, so dJ/d eps_dc = EPS0 dJ/dc); a nonlinear electrolyte or driven terminals are refused at
