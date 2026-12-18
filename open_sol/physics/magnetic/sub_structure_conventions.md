@@ -10,7 +10,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   then magnetostatics_3d (own per-axis mu_dc Params, the 2D saturation / bh_curve / nonlinear settings objects), then
   magnetic_fields_ac_3d (tetrahedra only), then magnetic_fields_transient (triangles only, `definition_transient.py`).
   magnetic_fields_transient_3d (tetrahedra only, `definition_transient3d.py`), then magnetostrictive_vibration
-  (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params).
+  (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params). Both transient
+  types also register `definition_machine`'s machine_outputs / machine_series (rotating-machine post-processing).
   `selftests_coupled.py` is registered by coupling/definitions_magnetic; `selftests_ac.py` holds only
   `magnet_ac_axisymmetric_graded` (the psi-form cases of `selftests.py` run through the AC solver).
 - Every solver of both 2D types and the 3D type dispatches on `ctx.domain.grid_kind` in its definition's create:
@@ -818,6 +819,31 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     impedance boundaries (one dof split), a moving_conductor in the rotor, mirror planes not normal to the axis (a plane
     containing the axis would mirror the spin), a periodic sector about another axis or a
     translation across the axis, infinite elements touching the rotor, rotor and stator sharing nodes off the surface.
+
+## Machine outputs (`machine_outputs.py` + `definition_machine.py`; both transient types with a rotor)
+- Features `machine_outputs` (table + `<feature>_<quantity>` scalars, a ScalarFeature) and `machine_series`
+  (timeseries of one machine's series), registered in both transient definitions; the 2D one needs a moving_band,
+  the 3D one a sliding_interface. Phases text `A: c1 -c2; B: ...`: coils of the physics, each once.
+- Data path: `solver.add_step_recorder(recorder)` -> `recorder.record(solver)` at the end of every accepted
+  (sub-)step (`_accept`, after the step's coils / band / energies are committed) and `recorder.clear()` in
+  `reset_records`. `record` drops its rows at or after the new time (a run continued from a restored state), so no
+  snapshot hook is needed. After a 2D periodic steady-state solve the analysis reads `solver._periodic` (coil
+  harmonics, the band's closed period) instead of the records; `reset_records` clears `_periodic`.
+- Whole machine: phase lambda / v = window_mirror_factor / parallel_paths x sum(sign x DRAWN coil values), phase
+  current = parallel_paths x sign x the first coil's current (a spread among the phase's coils warns); energies,
+  copper and other coils' / conductors' powers x window_mirror_factor; 2D band torque / work are already whole, 3D
+  sliding torque / work are drawn x window_mirror_factor.
+- Conventions (keep them in step with the help texts): motor convention v = R i + dlambda/dt, back-EMF e =
+  -dlambda/dt; phase k axis at 2 pi k / m electrical, amplitude-invariant space vector, x_d + j x_q = x_s
+  exp(-j (p theta_m + offset)); torque_dq = (m / 2) p (psi_d i_q - psi_q i_d); alignment 'flux' puts d on the
+  window-mean flux space vector (the magnet axis only at open circuit). dq / line outputs need m >= 3.
+- Window: period 0 = one electrical period 2 pi / (p |omega_m|) of the prescribed speed (refused for a dynamic rotor
+  or standstill: set period); the latest window ending at the last record, resampled by linear interpolation onto N
+  uniform points (N = records inside it; `resampled` says whether they were already uniform). Cumulative quantities
+  (band / tie work, energies) are differenced at the window ends, with the solver's rest (0 at t = 0) before the first
+  record. P_mech = that work / T, not torque x speed (2D: frozen-flux band work). Efficiency: motoring (P_mech > 0)
+  (P_mech - core_loss) / P_in, generating P_in / (P_mech_in + core_loss) with signs flipped; NaN otherwise.
+  core_loss (the core_loss features) is post-processing, so it is not in power_balance_error.
 
 ## Magneto-elastic law (`magnetoelastic_law.py`, `magnetoelastic_writers.py`)
 - One energy for everything magneto-elastic that needs consistency (static two-way coupling, small-signal

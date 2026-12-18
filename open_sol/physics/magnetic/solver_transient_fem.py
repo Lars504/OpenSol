@@ -498,6 +498,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._loss_energy = np.zeros(mesh.n_elements)   # J/m^3 per element since the last take_loss_power
         self._loss_time = 0.0
         self._periodic = None        # periodic_fem.PeriodicSteadyState of a periodic_steady_state study (else None)
+        self.step_recorders = []     # objects with record(solver) / clear(): machine_outputs.MachineOutputs
 
     def _set_active(self, active) -> None:
         """The FEM elements (window minus a moving band) and their point rule: planar one point per element (B of P1
@@ -599,6 +600,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             probe.clear()
         for loop in self.bh_loops:
             loop.clear()
+        for recorder in self.step_recorders:
+            recorder.clear()
         self.values = np.zeros(self.dofs.n_dofs)
         self._previous = self._dt_previous = None
         self.time = 0.0
@@ -1302,6 +1305,12 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         probe = FieldProbe(element, 0, component)
         self.probes.append((probe, element, reference, name or f'probe_{len(self.probes)}'))
         return probe
+
+    def add_step_recorder(self, recorder):
+        """Call recorder.record(self) after every accepted (sub-)step (fields, coils, band and energies of its end
+        committed) and recorder.clear() on reset_records (machine_outputs.MachineOutputs)."""
+        self.step_recorders.append(recorder)
+        return recorder
 
     def add_bh_loop(self, point, axis='x') -> BHRecorder:
         """B-H loop (component axis 'x' / 'y') of the element at (x, y) [m] (element means), one point per step."""
@@ -2668,6 +2677,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if self._sc is not None:
             self._sc.clear_step()
         self._end_dispersive()
+        for recorder in self.step_recorders:
+            recorder.record(self)
         return flipped
 
     def _discard(self, step) -> None:
