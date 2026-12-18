@@ -191,8 +191,9 @@ MAGNETIC_3D_HEAT_INDUCTION = CouplingType(
             'heating couplings of that heat physics.',
     description='q_eddy + q_magnetic [W/m^3] of the last magnetic_fields_ac_3d solve (period averages per tetrahedron) '
                 'plus the loss of its impedance_boundary / thin_layer faces become the heat source; a face loss goes '
-                'into one element beside the face as a volume density: an impedance conductor object into its own '
-                '(unsolved) element across the face, its skin, an outer face into the solved element beside it. '
+                'into the element beside the face as a volume density: an impedance conductor object into its own '
+                '(unsolved) element across the face, its skin, an outer face into the solved element beside it, an '
+                'interior thin-layer face half into each element beside it. '
                 + HEAT_SOURCE_SUM_TEXT + ' Its integral over the drawn window is eddy_loss + magnetic_loss + the '
                 '<feature>_loss of those faces (those scalars count the mirror images too; the face losses are not '
                 'in eddy_loss). Solid conductors are part of q_eddy; stranded '

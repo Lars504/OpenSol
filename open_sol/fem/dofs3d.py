@@ -25,8 +25,9 @@ class DofMap3D:
     order: int                    # Lagrange 0 / 1 / 2, Nedelec degree 1 / 2
     element_dofs: np.ndarray      # int64 (n_elements, n_local)
     n_dofs: int
-    # Lagrange copies of an interface split (fem.interface_layers): dof entity_count + i is a copy of entity
-    # copy_origin[i] (numbered after every mesh entity); None: no copies, a dof = its mesh entity
+    # copies of an interface split (fem.interface_layers: Lagrange entities, Nedelec dofs of sheet faces): dof
+    # entity_count + i is a copy of entity / dof copy_origin[i] (numbered after every mesh entity); None: no copies, a
+    # dof = its mesh entity
     copy_origin: np.ndarray | None = None
     face_quadrature: dict = field(default_factory=dict, init=False, repr=False)   # assembly3d's face term cache
     # elasticity3d's host J^-1 per element (element_inverse_jacobians_3d; a device copy is never kept), read-only
@@ -38,11 +39,16 @@ class DofMap3D:
 
     @property
     def entity_count(self) -> int:
-        """Lagrange P1 / P2 entities of the mesh (n_points (+ n_edges)): the first copy dof of an interface split."""
-        return self.mesh.n_points + (self.mesh.n_edges if self.order == 2 else 0)
+        """Dofs of the unsplit numbering, the first copy dof of an interface split: Lagrange P1 / P2 entities of the
+        mesh (n_points (+ n_edges)), Nedelec n_edges (degree 1) / 2 (n_edges + n_faces) (degree 2)."""
+        mesh = self.mesh
+        if self.family == 'nedelec':
+            return int(mesh.n_edges) if self.order == 1 else 2 * int(mesh.n_edges + mesh.n_faces)
+        return mesh.n_points + (mesh.n_edges if self.order == 2 else 0)
 
     def entity_ids(self) -> np.ndarray:
-        """Int64 (n_dofs,) mesh entity of every dof (interface copies mapped to their original)."""
+        """Int64 (n_dofs,) mesh entity of every dof (interface copies mapped to their original; Nedelec: the original
+        dof)."""
         ids = np.arange(self.n_dofs, dtype=np.int64)
         if self.copy_origin is not None:
             ids[self.entity_count:] = self.copy_origin
@@ -107,9 +113,11 @@ class DofMap3D:
             points = mesh.points.copy() if self.order == 1 else np.concatenate([mesh.points, edge_centres])
             return points if self.copy_origin is None else np.concatenate([points, points[self.copy_origin]])
         if self.order == 1:
-            return edge_centres
-        face_centres = mesh.points[mesh.faces].mean(axis=1)
-        return np.concatenate([np.repeat(edge_centres, 2, axis=0), np.repeat(face_centres, 2, axis=0)])
+            points = edge_centres
+        else:
+            face_centres = mesh.points[mesh.faces].mean(axis=1)
+            points = np.concatenate([np.repeat(edge_centres, 2, axis=0), np.repeat(face_centres, 2, axis=0)])
+        return points if self.copy_origin is None else np.concatenate([points, points[self.copy_origin]])
 
 
 def face_entities(mesh, order, faces) -> np.ndarray:

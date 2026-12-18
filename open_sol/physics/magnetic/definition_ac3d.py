@@ -4,6 +4,8 @@ solid conductors, material vocabulary, validation, estimates, scalars) and its s
 definition.py. The create builds MagneticACFEMPhysics3D (solver_ac_fem3d.py). Also the pieces magnetic_fields_
 transient_3d shares (the symmetry / antisymmetry feature types, the mirror and solid-conductor validation). Imports no
 cupy at module level."""
+import math
+
 import numpy as np
 
 from .definition_homogenization import impedance_matrix_feature, laminated_core_feature
@@ -300,8 +302,73 @@ def _apply_impedance_boundary(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_thin_layer(ctx, solver, feature_spec, values, selection):
+    """One-sided sheet on the selected outer faces; interior sheet (doubled dofs) on the interface faces of the
+    selected objects between two window elements (their faces on the window boundary are dropped by the solver)."""
+    interior = (ctx.boundary_faces(list(selection.objects)) if selection.objects
+                else np.zeros(0, dtype=np.int64))
     return solver.add_thin_layer(feature_spec.name, _outer_faces(ctx, selection), values['thickness'],
-                                 values['conductivity'], values['relative_permeability'], values['backing'])
+                                 values['conductivity'], values['relative_permeability'], values['backing'],
+                                 interior_faces=interior)
+
+
+# features an interior sheet may not touch (the solver refuses them at build: _interior_sheet)
+_SHEET_CONFLICTS = frozenset({'coil', 'solid_conductor', 'impedance_boundary', 'infinite_elements'})
+
+
+def _validate_thin_layer(vctx, physics_spec, feature_spec, values):
+    """An interior sheet (selected objects) on an object a coil, solid conductor, impedance boundary or the
+    infinite-element layer of this physics also selects touches it: error (the build refuses it)."""
+    path = feature_path(physics_spec, feature_spec)
+    mine, others = set(), []
+    for feature, entities in enabled_feature_entities(vctx, physics_spec):
+        selected = set(entities) - set(FACES_3D)
+        if feature.name == feature_spec.name:
+            mine = selected
+        elif feature.type in _SHEET_CONFLICTS:
+            others.append((feature, selected))
+    issues = []
+    for feature, selected in others if mine else ():
+        shared = mine & selected
+        if shared or 'all' in selected:
+            issues.append(Issue('error', path, f"interior sheet on {', '.join(sorted(shared)) or 'all'}, which "
+                                               f"{feature.type} '{feature.name}' also selects: an interior thin layer "
+                                               'may not touch coils (winding or opening), solid conductors, '
+                                               'impedance-boundary conductors or the infinite-element layer'))
+    return issues
+
+
+# Interior sheets (model guess): faces of a selection = the surface of a compact one (6 cells^(2/3), as heat's
+# contact layers), each with 3 edges shared by 2 faces (1.5 edge copies per face) and, degree 2, its own 2 dofs
+_SHEET_EDGES_PER_FACE = 1.5
+_SHEET_TRACE_DOFS = {1: 3, 2: 8}   # tangential trace dofs of a face (nedelec_faces3d.TRACE_COUNTS)
+
+
+def sheet_faces_guess(n_selected_cells) -> int:
+    """Interior sheet faces of an object selection of n_selected_cells elements (the surface of a compact one)."""
+    return int(math.ceil(6.0 * max(int(n_selected_cells), 1) ** (2.0 / 3.0))) if n_selected_cells else 0
+
+
+def sheet_copy_dofs(faces, order) -> int:
+    """Doubled Nedelec dofs of `faces` interior sheet faces (an upper figure: no rim edge stays shared)."""
+    return int(round(faces * _SHEET_EDGES_PER_FACE * order + (2 * faces if order == 2 else 0)))
+
+
+def _thin_layer_memory(values, n_selected_cells, mesh, context):
+    """Host items of an interior sheet (object selections; none on outer faces only): the two-port blocks of its faces
+    ((2 n)^2 complex128 per face, n trace dofs; with the real face mass and the two FaceSets), its CSR (kept per term
+    and again in the summed operator) and the split tables (incidences, copies). The split dof map itself (one per
+    physics) is the physics' item (_memory_estimate)."""
+    faces = sheet_faces_guess(n_selected_cells)   # 0 cells: outer faces only (no object resolves)
+    if not faces:
+        return MemoryEstimate()
+    settings = context.physics_spec.settings
+    trace = _SHEET_TRACE_DOFS[element_order(settings if isinstance(settings, dict) else None)]
+    entries = faces * (2 * trace) ** 2
+    return MemoryEstimate.from_items(host_items=(
+        ('interior thin layer: two-port face blocks (complex128), face mass and face sets',
+         entries * COMPLEX128_BYTES + faces * (trace * trace + 40) * FLOAT64_BYTES),
+        ('interior thin layer: sheet matrix (complex128 CSR, kept and summed)', 2 * entries * COMPLEX128_CSR_ENTRY_BYTES),
+        ('interior thin layer: dof split tables (host)', faces * 3 * 8 * INT64_BYTES)))
 
 
 def _surface_result(session, solver, term, feature_spec, options):
@@ -556,6 +623,9 @@ def _memory_estimate(settings_values, mesh, context):
                   _POINT_VALUES * 3 * 11 * COMPLEX128_BYTES * min(elements, POST_CHUNK))
     fields_item = (f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements)
     built_items += nonlinear_memory_items(settings_values, context, elements, 3)
+    if _interior_sheets(context.physics_spec):   # _split_sheets: the split map's own element dofs (one per physics)
+        built_items += (('interior thin layers: split Nedelec dof map (int64 element dofs)',
+                         INT64_BYTES * local * elements),)
     if settings_values.get('ac_nonlinearity') == SMALL_SIGNAL:   # nedelec_curl_tangent_blocks_3d of one chunk
         built_items += (('small-signal tensor curl blocks of one chunk (float64)',
                          (local * local + 2 * 9 * _TANGENT_POINTS) * FLOAT64_BYTES * min(elements, POST_CHUNK)),)
@@ -581,6 +651,31 @@ def _memory_estimate(settings_values, mesh, context):
     return MemoryEstimate.from_items((fields_item,),
                                      host_items=factor_items + built_items + conductor_items + (shown_item,),
                                      methods=(method,), **cudss)
+
+
+def _interior_sheets(physics_spec) -> bool:
+    """An enabled thin_layer selects anything but outer faces (objects: an interior sheet; raw names, a guess)."""
+    return any(feature.enabled and feature.type == 'thin_layer'
+               and any(name not in FACES_3D for name in (feature.selection or ()))
+               for feature in physics_spec.features)
+
+
+def _build_time_estimate(settings_values, mesh, context, shapes):
+    """Interior thin layers: the Nedelec dof split of the first host build (fem.interface_layers: host passes over the
+    element edge table and the linking faces, a connected-components grouping, the split map's copy) and their
+    two-port blocks (faces guessed as the selections' surfaces); later rebuilds re-assemble the blocks with the
+    operator (not estimated, as the volume assembly)."""
+    layers = [feature for feature in context.physics_spec.features
+              if feature.enabled and feature.type == 'thin_layer']
+    faces = sum(sheet_faces_guess(context.selection_cells(feature.selection, shapes)) for feature in layers)
+    if not faces:
+        return te.TimeEstimate()
+    order = element_order(settings_values)
+    trace = _SHEET_TRACE_DOFS[order]
+    table_bytes = 6 * int(mesh.n_elements) * (_LOCAL_DOFS[order] + 6) * INT64_BYTES
+    block_bytes = faces * (2 * trace) ** 2 * (COMPLEX128_BYTES + 2 * COMPLEX128_CSR_ENTRY_BYTES)
+    return te.TimeEstimate((te.TimeItem('interior thin layers: dof split and two-port blocks', 'setup', 1.0, 'guess',
+                                        (te.HostStream(table_bytes + block_bytes), te.PythonCalls(60 * len(layers)))),))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -691,14 +786,20 @@ _IMPEDANCE_DESCRIPTION = (
     'outer face into the solved element beside it). The conductor may not overlap coils, solid conductors or the '
     'opening of a coil (its drive field T).')
 _THIN_LAYER_DESCRIPTION = (
-    'A conducting / magnetic sheet (thickness d, conductivity sigma, relative_permeability mu_r) on selected OUTER '
-    'faces, with backing behind it: insulation (n x A = 0 behind, e.g. a metal wall on a conducting case) or symmetry '
-    '(n x H = 0 behind: the half of a sheet of thickness 2 d on a mirror plane). Exact for any d / delta through the '
-    'thickness: the Robin term nu gamma coth(gamma d) (insulation) or nu gamma tanh(gamma d) (symmetry) on the '
-    'tangential A (the face becomes natural: no other face condition and no mirror plane there). Result table '
-    '[feature, loss, energy] (W, J, unfolded) and scalar <feature>_loss (not in eddy_loss; magnetic_3d_heat_induction '
-    'puts it into the element beside each face). Interior sheets (doubled edge dofs) are not implemented in 3D: mesh '
-    'the sheet, or use magnetic_fields_ac on triangles.')
+    'A conducting / magnetic sheet (thickness d, conductivity sigma, relative_permeability mu_r), unmeshed, exact for '
+    'any d / delta through the thickness. On selected outer faces one-sided with backing behind it: insulation (n x A '
+    '= 0 behind, e.g. a metal wall on a conducting case) or symmetry (n x H = 0 behind: the half of a sheet of '
+    'thickness 2 d on a mirror plane): the Robin term nu gamma coth(gamma d) (insulation) or nu gamma tanh(gamma d) '
+    '(symmetry) on the tangential A (the face becomes natural: no other face condition and no mirror plane there). On '
+    'the surface of selected domain objects (their faces between two window elements; faces on the window boundary '
+    'are dropped): an interior sheet with the tangential A doubled across it (one value per side) and the exact '
+    'two-port nu gamma [[coth, -csch], [-csch, coth]](gamma d) between the two sides; where the sheet ends inside the '
+    'domain its rim keeps one tangential A (continuous across the rim). It may not touch coils (their winding or '
+    'opening), solid conductors, impedance-boundary conductors or infinite elements, reach a periodic cut or meet '
+    'another sheet at an edge (three sides). The element fields (B, J, probes) show each element its own side. Result '
+    'table [feature, loss, energy] (W, J, unfolded) and scalar <feature>_loss (not in eddy_loss; '
+    'magnetic_3d_heat_induction puts it into the element beside each outer face, half into each element beside an '
+    'interior face).')
 _PROBE_DESCRIPTION = ('|B| or |J| (amplitudes of the complex vectors) evaluated at the point, one sample per solve '
                       'plus one at the end of the run.')
 _SCALARS_HELP = (
@@ -822,8 +923,7 @@ _FEATURES = (
                         'layer, whose loss is reported. Saves meshing the skin depth.',
                 description=_IMPEDANCE_DESCRIPTION, apply=_apply_impedance_boundary, result=_surface_result,
                 grids=_GRIDS),
-    FeatureType('thin_layer', 'Thin conducting layer', 'boundary_condition', 'boundary', allow_interior=False,
-                result_kind='table',
+    FeatureType('thin_layer', 'Thin conducting layer', 'boundary_condition', 'boundary', result_kind='table',
                 params=(Param('thickness', 'float', 1e-4, label='Layer thickness', unit='m', min=0.0,
                               min_exclusive=True, help='Sheet thickness d; any d / delta.',
                               tip='Thickness of the sheet; it is not meshed.'),
@@ -836,11 +936,14 @@ _FEATURES = (
                         Param('backing', 'choice', 'insulation', label='Behind the sheet',
                               choices=('insulation', 'symmetry'),
                               choice_labels=(('insulation', 'Magnetic insulation'), ('symmetry', 'Symmetry plane')),
-                              help="'insulation' n x A = 0 behind the sheet, 'symmetry' n x H = 0 behind it.",
-                              tip='What lies behind the sheet on the outer face.')),
-                summary='A metal sheet too thin to mesh on outer faces of the domain: shields alternating fields with '
-                        'its eddy currents and reports its loss.',
-                description=_THIN_LAYER_DESCRIPTION, apply=_apply_thin_layer, result=_surface_result, grids=_GRIDS),
+                              help="Outer faces only: 'insulation' n x A = 0 behind the sheet, 'symmetry' n x H = 0 "
+                                   'behind it.',
+                              tip='What lies behind the sheet on an outer face (unused inside the domain).')),
+                summary='A metal sheet too thin to mesh, on outer faces or on the surface of domain objects: shields '
+                        'alternating fields with its eddy currents and reports its loss.',
+                description=_THIN_LAYER_DESCRIPTION, apply=_apply_thin_layer, result=_surface_result,
+                validate=_validate_thin_layer, memory_estimate=_thin_layer_memory, memory_estimate_context=True,
+                grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=AC_3D_PROBE_COMPONENTS,
                               choice_labels=tuple((name, MAGNETIC_AC_3D_FIELD_INFOS[name].label)
@@ -885,6 +988,7 @@ MAGNETIC_FIELDS_AC_3D = PhysicsType(
     validate=_validate_ac_3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
+    build_time_estimate=_build_time_estimate,
     scalar_outputs=with_force_scalars(_scalar_outputs, 3),
     scalar_outputs_help=_SCALARS_HELP + force_scalars_help(3, ' Time averages.'),
     solver_roles={'linear': MAGNETIC_AC_3D_LINEAR_ROLE},

@@ -117,6 +117,9 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         if self._infinite is not None and not self.periodic_layers:
             raise ValueError(f'{self._label()}: a periodic / sector condition beside infinite elements is not '
                              'supported')
+        if self.dofs.copy_origin is not None:
+            raise ValueError(f'{self._label()}: add the periodic condition {condition.name!r} before the first build '
+                             '(the dof map is split along interior thin layers there)')
         self._register_periodic(condition)
         mesh = self.domain.mesh
         source = self.dofs.face_dofs(self._side_faces[condition.source_face])
@@ -243,8 +246,11 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         return np.where(self.window[:, None], sigma, 0.0)
 
     def _to_solve_map(self, edge_values):
-        """Nedelec-1 coefficients (n_edges,) on the solve's map (exact prolongation for degree 2)."""
-        return edge_values if self._prolongation is None else self._prolongation @ edge_values
+        """Nedelec-1 coefficients (n_edges,) of a continuous field on the solve's map (exact prolongation for degree 2;
+        on a map split along interior sheets the copies take their originals' values)."""
+        values = edge_values if self._prolongation is None else self._prolongation @ edge_values
+        origin = self.dofs.copy_origin
+        return values if origin is None else np.concatenate([values, values[origin]])
 
     def _curl_load(self, edge_values, elements=None):
         """(n_dofs,) int T . curl W_i dV over the solved elements (elements: int64 ascending subset, None = all; T:

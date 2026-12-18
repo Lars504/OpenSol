@@ -3,7 +3,8 @@ thin conducting sheet against its closed-form 1D two-port and a resolved slab, t
 shell against the thin-shell formula and the exact Bessel shell over d / delta, the Leontovich impedance boundary
 against the closed form, |H_t|^2 / (2 sigma delta) and a resolved conductor), magnetostatics on triangles (thin_gap
 against a meshed gap in a linear C-core), magnetic_fields_ac_3d (impedance and one-sided sheet on an outer face against
-the 1D phasor solution), magnetostatics_3d (thin magnetic spherical shell on gmsh tetrahedra, heavy) and
+the 1D phasor solution; an interior sheet on doubled edge dofs shielding a closed gap against the closed-form slab
+transfer), magnetostatics_3d (thin magnetic spherical shell on gmsh tetrahedra, heavy) and
 magnetic_fields_transient (a sheet and a fitted impedance half-space under a field step against their replayed
 recursions, tau = mu0 sigma d L and 2 sqrt(t / pi)). cpu backend. Registered by definition_ac,
 definition_magnetostatics, definition_ac3d, definition3d and definition_transient."""
@@ -427,6 +428,74 @@ def _check_face(results_by_name):
     return scaled_worst_result(errors, dict.fromkeys(errors, _FACE_TOLERANCE), runs=details)
 
 
+# ---- magnetic_ac_3d_interior_sheet: shielding of an interior sheet across the cross-section (1D, closed form) ----
+_INNER_CELL = 2.5e-4         # m, Kuhn cubes: 2 x 2 x 4 cubes (96 tetrahedra)
+_INNER_SIZE = (5e-4, 5e-4, 1e-3)   # m
+_INNER_GAP = 5e-4            # m: air behind the sheet down to the insulation face z_lo (the sheet at z = gap)
+_INNER_FREQUENCY = 1e4       # Hz
+_INNER_THICKNESS = 1e-3      # m, copper of mu_r 2: d / delta ~ 2.1 (unmeshed)
+_INNER_MU = 2.0
+_INNER_POINTS = {'behind': (1.0e-4, 1.6e-4, 3.3e-4), 'front': (1.0e-4, 1.6e-4, 8.3e-4)}
+_INNER_TOLERANCE = 1e-4      # A linear in z in both air layers: exact in degree 1 and 2 up to the gauge term (~1e-6)
+
+
+def _inner_specs():
+    """'linear' / 'quadratic': air box, PMC x faces, insulation y faces and z_lo, H_x applied on z_hi; thin_layer on
+    the object 'below' (z < gap, the whole cross-section): its interface z = gap is the interior sheet (its faces on
+    the window sides are dropped), split up to the window sides; probes |B| behind and in front of it."""
+    geometry = [GeometrySpec(name, 'point', dict(zip('xyz', point))) for name, point in _INNER_POINTS.items()]
+    geometry.append(GeometrySpec('below', 'box', {'x0': 0.0, 'y0': 0.0, 'z0': 0.0, 'x1': _INNER_SIZE[0],
+                                                  'y1': _INNER_SIZE[1], 'z1': _INNER_GAP}))
+    runs = {}
+    for order in ('linear', 'quadratic'):
+        run = _ac_spec(
+            f'3D interior thin sheet shielding a closed gap ({order})', _INNER_SIZE,
+            [FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
+             FeatureSpec('walls', 'magnetic_insulation', ['y_lo', 'y_hi', 'z_lo']),
+             FeatureSpec('applied', 'magnetic_field', ['z_hi'], {'H_x': _FACE_FIELD, 'H_y': 0.0, 'H_z': 0.0}),
+             FeatureSpec('shield', 'thin_layer', ['below'], {'thickness': _INNER_THICKNESS, 'conductivity': _COPPER,
+                                                             'relative_permeability': _INNER_MU}),
+             *(FeatureSpec(f'probe_{name}', 'probe', [name], {'component': 'B_abs'}) for name in _INNER_POINTS)],
+            _INNER_CELL, geometry=geometry, settings={'frequency': _INNER_FREQUENCY, 'discretization': order})
+        run.derived_values = [DerivedValueSpec(name, f'{_MAGNETIC}_{scalar}', [], GLOBAL_DERIVED_OPERATION)
+                              for name, scalar in (('P_shield', 'shield_loss'), ('W', 'energy'), ('P', 'eddy_loss'))]
+        runs[order] = run
+    return runs
+
+
+def _inner_expected():
+    """(H_behind / H0, loss [W], energy [J]) of the 1D phasor solution, integrated through the sheet: air gap L behind
+    (A = 0 at z_lo, uniform H_b), sheet A(t) = a0 cosh(k t) + A'(0) sinh(k t) / k (k = (1 + j) / delta in the sheet,
+    H = -nu A', tangential H continuous), uniform H0 in front: H_b = H0 / (cosh(k d) + k L sinh(k d) / mu_r); loss per
+    area (omega / 2) H0 Im(a1) (the Poynting flux into the front face; none leaves into the closed gap); energy the air
+    values mu0 |H|^2 / 4 x volume plus the sheet's Re(conj(a0) H_b - conj(a1) H0) / 4 per area (its nu |A'|^2 / 4)."""
+    omega = 2.0 * math.pi * _INNER_FREQUENCY
+    k = cmath.sqrt(1j * omega * MU0 * _INNER_MU * _COPPER)
+    d, gap, field = _INNER_THICKNESS, _INNER_GAP, _FACE_FIELD
+    behind = field / (cmath.cosh(k * d) + k * gap * cmath.sinh(k * d) / _INNER_MU)
+    a0 = -MU0 * gap * behind
+    a1 = a0 * cmath.cosh(k * d) - MU0 * _INNER_MU * behind * cmath.sinh(k * d) / k
+    area = _INNER_SIZE[0] * _INNER_SIZE[1]
+    loss = 0.5 * omega * field * a1.imag * area
+    air = 0.25 * MU0 * area * (abs(behind) ** 2 * gap + field ** 2 * (_INNER_SIZE[2] - gap))
+    sheet = 0.25 * (a0.conjugate() * behind - a1.conjugate() * field).real * area
+    return abs(behind) / field, loss, air + sheet
+
+
+def _check_inner(results_by_name):
+    ratio, loss, energy = _inner_expected()
+    checks = SubChecks()
+    for order, results in results_by_name.items():
+        behind = last_value(results, _MAGNETIC, 'probe_behind')
+        front = last_value(results, _MAGNETIC, 'probe_front')
+        checks.add_relative(f'{order}_front_B', front, MU0 * _FACE_FIELD, _INNER_TOLERANCE)
+        checks.add_relative(f'{order}_shielding', behind / front, ratio, _INNER_TOLERANCE)
+        checks.add_relative(f'{order}_sheet_loss', _derived_value(results, 'P_shield'), loss, _INNER_TOLERANCE)
+        checks.add_relative(f'{order}_energy', _derived_value(results, 'W'), energy, _INNER_TOLERANCE)
+        checks.add_bound(f'{order}_eddy_loss', abs(_derived_value(results, 'P')) / loss, _INNER_TOLERANCE)
+    return checks.result(shielding=ratio, loss=loss, energy=energy)
+
+
 # ---- magnet3d_fem_thin_shell (heavy, gmsh): thin magnetic spherical shell in a uniform field ----
 _SPHERE_RADIUS = 1e-4        # m
 _SPHERE_BOX = 12.0 * _SPHERE_RADIUS
@@ -711,6 +780,19 @@ THIN_LAYER_AC_3D_CASES = (
                      'energy against the air plus surface value, eddy_loss 0; relative '
                      f'{_FACE_TOLERANCE:g} (gauge term). error = the largest error over its tolerance; tolerance 1.'),
         specs=_face_specs, check=_check_face),
+    SelfTestCase(
+        name='magnetic_ac_3d_interior_sheet',
+        label='Magnetic fields AC 3D: interior thin sheet (doubled edge dofs) shielding a closed gap',
+        description=(f'An air box {_INNER_SIZE[0] * 1e3:g} x {_INNER_SIZE[1] * 1e3:g} x {_INNER_SIZE[2] * 1e3:g} mm '
+                     '(builtin Kuhn tetrahedra, degree 1 and 2), PMC x faces, insulation y faces and z_lo, H_x = '
+                     f'{_FACE_FIELD:g} A/m applied on z_hi, f = {_INNER_FREQUENCY:g} Hz; a thin_layer (copper, mu_r '
+                     f'{_INNER_MU:g}, d = {_INNER_THICKNESS * 1e3:g} mm, unmeshed) on the interface z = '
+                     f'{_INNER_GAP * 1e3:g} mm of the box object below it, across the whole cross-section (its edges '
+                     'split up to the window sides). A is linear in z in both air layers (exact): |B| behind / in '
+                     'front against the closed form 1 / |cosh(k d) + k L sinh(k d) / mu_r| (L the gap), the sheet '
+                     'loss against the Poynting flux into it, the energy against air plus sheet, eddy_loss 0; '
+                     f'relative {_INNER_TOLERANCE:g} (gauge term).'),
+        specs=_inner_specs, check=_check_inner),
 )
 
 THIN_LAYER_3D_CASES = (
