@@ -287,6 +287,40 @@ class PeriodicConstraints:
         sign = np.concatenate([signs[members] * signs[head[members]], -np.ones(zero_heads.size)])
         return PeriodicConstraints(ids.size, destination, source, sign, label=self.label)
 
+    def attached(self, destination, source, sign) -> 'PeriodicConstraints':
+        """New constraints: these classes plus dofs x_dst = sign x_src joined to the class of each src, vectorised (no
+        union-find pass: a per-position re-tie, e.g. the rotor-side copies of a sliding interface onto stator edges,
+        physics/magnetic/sliding3d). Each destination must be untied here, given once and no source; the new object
+        starts without a kept reduction."""
+        destination = np.asarray(destination, dtype=np.int64).ravel()
+        source = np.asarray(source, dtype=np.int64).ravel()
+        sign = np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)
+        if destination.shape != source.shape:
+            raise ValueError(f'{self.label()}: {destination.size} destination and {source.size} source dofs')
+        if destination.size and (min(destination.min(), source.min()) < 0
+                                 or max(destination.max(), source.max()) >= self.n_dofs):
+            raise ValueError(f'{self.label()}: an attached dof lies outside 0 .. {self.n_dofs - 1}')
+        if not np.all(np.abs(sign) == 1.0):
+            raise ValueError(f'{self.label()}: attached signs must be +1 or -1')
+        if (np.unique(destination).size != destination.size or np.isin(destination, self.tied).any()
+                or np.isin(destination, source).any()):
+            raise ValueError(f'{self.label()}: attached destinations must be distinct, untied and no source')
+        root_full, sign_full = self._root_full.copy(), self._sign_full.copy()
+        zero_full = np.zeros(self.n_dofs, dtype=bool)
+        zero_full[self.tied[self.zero_of]] = True
+        root_full[destination] = self._root_full[source]
+        sign_full[destination] = sign * self._sign_full[source]
+        zero_full[destination] = zero_full[source]
+        constraints = PeriodicConstraints.__new__(PeriodicConstraints)
+        constraints.n_dofs, constraints.label = self.n_dofs, self.label
+        constraints.tied = np.union1d(self.tied, np.concatenate([destination, source]))
+        constraints.root_of = root_full[constraints.tied]
+        constraints.sign_of = sign_full[constraints.tied]
+        constraints.zero_of = zero_full[constraints.tied]
+        constraints._root_full, constraints._sign_full = root_full, sign_full
+        constraints._reduction = None
+        return constraints
+
     def reduction(self, free) -> 'MasterSlaveReduction':
         """MasterSlaveReduction of the sorted int64 free dofs (those NaN after propagate): column = the class root of
         each, sign its +-1; kept while the free set repeats. ValueError when a free dof's root is not free (a class

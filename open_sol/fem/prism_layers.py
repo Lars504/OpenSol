@@ -1,6 +1,9 @@
 """Swept prism layers: a triangle mesh extruded through z layers, each prism split into 3
-tetrahedra by the minimum-vertex rule (conforming between prisms, periodic sides matched by an order key). Host numpy;
+tetrahedra by the minimum-vertex rule (conforming between prisms, periodic sides matched by an order key); a structured
+polar grid (polar_prism_mesh: rotation-invariant by one angular cell, a sliding cylinder at every ring). Host numpy;
 coordinates in m."""
+import math
+
 import numpy as np
 
 from .mesh3d import build_tetrahedron_mesh, plane_slack
@@ -97,3 +100,61 @@ def swept_counts(n_triangles, n_points, n_edges, n_layers) -> dict:
     nodes = n_points * (n_layers + 1)
     edges = n_edges * (n_layers + 1) + n_points * n_layers + n_edges * n_layers
     return {'elements': elements, 'nodes': nodes, 'edges': edges, 'faces': 1 - nodes + edges + elements}
+
+
+_POLAR_PRISM_KEYS = np.array([0, 2, 4, 1, 3, 5], dtype=np.int64)   # triangle vertices in arrow order, bottom first
+
+
+def polar_prism_mesh(radii, n_angles, z_edges, centre=(0.0, 0.0), cells=None, start=0.0, window=None):
+    """fem.mesh3d.TetrahedronMesh of a structured polar grid about the z axis through centre (x, y) [m], extruded
+    through increasing z_edges [m]: rings at increasing radii [m] (radii[0] == 0: a centre node with a fan of
+    triangles), n_angles equal angular cells per full turn; cells None = the closed ring, else an open sector of that
+    many cells from start [deg]. Each annulus cell is split by the diagonal from its inner corner at angle k to its outer
+    corner at k + 1, every prism by split_prisms with keys from the arrows inner -> outer and k -> k + 1 (acyclic in
+    every triangle, so neighbouring prisms pick one diagonal per shared face): the tetrahedra conform and the mesh is
+    invariant under a turn by 360 / n_angles deg (a structured sliding cylinder at every ring radius,
+    physics/magnetic/sliding3d). Element 3 p + j belongs to prism p = layer x triangles + triangle (the fan first, then
+    the annuli inside out, two triangles per cell); window as build_tetrahedron_mesh."""
+    radii = np.asarray(radii, dtype=np.float64).ravel()
+    z_edges = np.asarray(z_edges, dtype=np.float64).ravel()
+    n_angles = int(n_angles)
+    if radii.size < 2 or radii[0] < 0.0 or not (np.diff(radii) > 0.0).all():
+        raise ValueError('polar_prism_mesh needs >= 2 increasing radii from 0 or above')
+    if n_angles < 3:
+        raise ValueError(f'polar_prism_mesh needs n_angles >= 3, got {n_angles}')
+    if len(z_edges) < 2 or not (np.diff(z_edges) > 0.0).all():
+        raise ValueError('polar_prism_mesh needs increasing z edges with >= 2 entries')
+    closed = cells is None
+    count = n_angles if closed else int(cells)
+    if not closed and not 1 <= count < n_angles:
+        raise ValueError(f'polar_prism_mesh: a sector needs 1 <= cells < n_angles = {n_angles}, got {cells}')
+    fan = radii[0] == 0.0
+    rings = radii[1:] if fan else radii
+    per_ring = count if closed else count + 1
+    angles = math.radians(float(start)) + (2.0 * math.pi / n_angles) * np.arange(per_ring)
+    offsets = np.stack([np.outer(rings, np.cos(angles)), np.outer(rings, np.sin(angles))], axis=-1).reshape(-1, 2)
+    offsets[np.abs(offsets) <= 1e-15 * float(radii[-1])] = 0.0   # exact window planes through the centre
+    points_2d = np.asarray(centre, dtype=np.float64).reshape(1, 2) + offsets
+    first = 1 if fan else 0
+    if fan:
+        points_2d = np.vstack([np.asarray(centre, dtype=np.float64).reshape(1, 2), points_2d])
+    k = np.arange(count, dtype=np.int64)
+
+    def node(ring, index):
+        return first + ring * per_ring + (index % per_ring if closed else index)
+
+    triangles = []   # vertices in arrow order (the split keys)
+    if fan:
+        triangles.append(np.column_stack([np.zeros(count, dtype=np.int64), node(0, k), node(0, k + 1)]))
+    for ring in range(rings.size - 1):
+        inner, outer = node(ring, k), node(ring + 1, k)
+        inner_next, outer_next = node(ring, k + 1), node(ring + 1, k + 1)
+        triangles.append(np.stack([np.column_stack([inner, outer, outer_next]),
+                                   np.column_stack([inner, inner_next, outer_next])], axis=1).reshape(-1, 3))
+    triangles = np.concatenate(triangles)
+    n_points, n_layers = len(points_2d), len(z_edges) - 1
+    points = np.column_stack([np.tile(points_2d, (n_layers + 1, 1)), np.repeat(z_edges, n_points)])
+    lower = triangles[None, :, :] + (np.arange(n_layers, dtype=np.int64) * n_points)[:, None, None]
+    prisms = np.concatenate([lower, lower + n_points], axis=2).reshape(-1, 6)
+    tets = split_prisms(prisms, np.broadcast_to(_POLAR_PRISM_KEYS, prisms.shape))
+    return build_tetrahedron_mesh(points, tets, window=window)
