@@ -1,7 +1,8 @@
 """Electric force on a body (the shared 'force_calculation' feature of model.definition_force): the (D, E) pair the
 Maxwell stress T = E D - 1/2 (E . D) I reads, of electrostatics on tensor grids, triangles and tetrahedra and of
-electric_currents_ac (complex peak phasors, D = eps0 eps_dc E with the real permittivity: the time-averaged stress
-of dielectrophoresis; 0 Hz: the DC values), and the two FeatureTypes. electric_currents has no D: no force feature."""
+electric_currents_ac (complex peak phasors, D = eps0 Re eps(omega) E with the real permittivity at the solved frequency
+(eps_dc plus the dispersion): the time-averaged stress of dielectrophoresis; 0 Hz: the DC values), and the two
+FeatureTypes. electric_currents has no D: no force feature."""
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.definition_force import force_feature_type
 from ...model.schema import Issue
@@ -21,7 +22,7 @@ def electric_stress_fields(solver) -> tuple:
         for axis in axes:
             real = values[f'E_{axis}_re']
             E.append(real if stationary else real + 1j * values[f'E_{axis}_im'])
-        permittivity = solver._permittivity   # (n_elements, d) eps0 eps_dc, 0 off the window
+        permittivity = solver._permittivity   # (n_elements, d) eps0 Re eps(omega), 0 off the window
         if solver.dimensions == 2 and not solver.axisymmetric:   # whole device: T is linear in D
             permittivity = permittivity * solver.thickness
         D = tuple(permittivity[:, index] * component for index, component in enumerate(E))
@@ -67,6 +68,7 @@ AC_FORCE_FEATURE = force_feature_type(
     summary='Computes the time-averaged electric force and torque on the selected objects, for example the '
             'dielectrophoretic force on a particle in a liquid.',
     description=_DESCRIPTION.format(
-        extra='Time average of the peak phasors: 1/2 Re(E D*) with D = eps0 eps_dc E (the real permittivity of the '
-              'surrounding medium, as dielectrophoresis computes it; conduction currents only shape E); at 0 Hz the '
-              'DC values. 2D planar: the whole device (x the thickness setting, N and N m, like the terminal currents). '))
+        extra='Time average of the peak phasors: 1/2 Re(E D*) with D = eps0 Re(eps(omega)) E (the real permittivity '
+              'of the surrounding medium at the frequency, dispersion included, as dielectrophoresis computes it; '
+              'conduction currents and the dielectric loss only shape E); at 0 Hz the DC values. 2D planar: the '
+              'whole device (x the thickness setting, N and N m, like the terminal currents). '))

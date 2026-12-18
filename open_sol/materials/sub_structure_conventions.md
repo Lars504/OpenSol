@@ -12,6 +12,10 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
 - The one exception: an entry named for its wavelength (`water_532nm`, `germanium_4um`: germanium absorbs at 1.55 um)
   holds its optical data at that wavelength. Data for another wavelength or regime (GHz moduli of water) goes into such
   a new entry, never into the plain one (`water`): existing models and examples read the plain entry's values.
+- Low-frequency dielectric dispersion (electric_currents_ac only) is electrical-dict data: eps_dc / sigma_dc stay the
+  static values and the relaxation_* / drude_tau / eps_dc_loss / pole-table properties sit beside them (never the
+  em `poles`, which are optical fits). It goes into a regime entry (`water_microwave`), never the plain one: every
+  other potential type reads eps_dc as the static value and the transient type refuses the dispersion properties.
 - Formula-backed entries (`index_formulas.IndexFormula`: Sellmeier / custom n^2 with source and validity range,
   ValueError outside it): the optical value is `formula.permittivity(wavelength)` evaluated at import, never a typed
   copy, and the entry joins `INDEX_FORMULAS` (materials `__init__`), which the self-test em_library_index_formulas

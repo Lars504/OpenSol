@@ -17,6 +17,7 @@ from .air import AIR
 from .water import WATER
 from .heavy_water import HEAVY_WATER
 from .water_532nm import WATER_532NM
+from .water_microwave import WATER_MICROWAVE
 from .gst import GST_225_AMORPHOUS, GST_225_CRYSTALLINE
 from .ce_yig import CE_YIG
 from .n_bk7 import N_BK7, N_BK7_INDEX
@@ -54,8 +55,8 @@ from .index_formulas import REFERENCE_WAVELENGTH, IndexFormula
 
 REGISTRY = {
     m.name: m for m in (GOLD, SILVER, ALUMINUM, SILICON, SILICA, SILICON_NITRIDE, LITHIUM_NIOBATE_Z_CUT,
-                        LITHIUM_NIOBATE_X_CUT, AIR, WATER, HEAVY_WATER, WATER_532NM, GST_225_AMORPHOUS,
-                        GST_225_CRYSTALLINE, CE_YIG, N_BK7, CALCIUM_FLUORIDE, BARIUM_FLUORIDE,
+                        LITHIUM_NIOBATE_X_CUT, AIR, WATER, HEAVY_WATER, WATER_532NM, WATER_MICROWAVE,
+                        GST_225_AMORPHOUS, GST_225_CRYSTALLINE, CE_YIG, N_BK7, CALCIUM_FLUORIDE, BARIUM_FLUORIDE,
                         MAGNESIUM_FLUORIDE_Z_CUT, SAPPHIRE_Z_CUT, RUTILE_Z_CUT, ALUMINUM_NITRIDE_Z_CUT,
                         GALLIUM_NITRIDE, GALLIUM_ARSENIDE, AL30_GA70_AS, INDIUM_PHOSPHIDE, GERMANIUM_4UM, PMMA,
                         INDIUM_TIN_OXIDE,
