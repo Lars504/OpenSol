@@ -16,6 +16,9 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   static values and the relaxation_* / drude_tau / eps_dc_loss / pole-table properties sit beside them (never the
   em `poles`, which are optical fits). It goes into a regime entry (`water_microwave`), never the plain one: every
   other potential type reads eps_dc as the static value and the transient type refuses the dispersion properties.
+- Ferroelectric hysteresis data (ferro_* in the electrical dict, `pzt_ferroelectric`) goes into its own entry, never
+  a plain dielectric one: every electric type but electric_currents_transient refuses a selected material with
+  ferro_ps, and eps_dc there is the background permittivity beside the hysteresis.
 - Formula-backed entries (`index_formulas.IndexFormula`: Sellmeier / custom n^2 with source and validity range,
   ValueError outside it): the optical value is `formula.permittivity(wavelength)` evaluated at import, never a typed
   copy, and the entry joins `INDEX_FORMULAS` (materials `__init__`), which the self-test em_library_index_formulas

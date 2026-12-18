@@ -363,6 +363,31 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   dielectric_loss the relaxation / pole losses, electric_energy the polarisation energy, kinetic_energy the Drude
   carriers'; terminal currents include the polarisation (displacement) and Drude (conduction) currents; q_joule and
   the heat loss window include both losses (as the AC q_joule).
+- Ferroelectric hysteresis (`ferroelectric.py`, module docstring = the model and representation; Params, validation
+  and the refusal on the other electric types in `definition_ferroelectric.py`, which imports no definition module):
+  a FORWARD electric Jiles-Atherton P(E) (E is the solver's variable), component-wise (a stated limitation: exact
+  along one axis), on the window elements with ferro_ps > 0, eps_dc there being the background permittivity. The
+  Langevin function and the sub-increment scheme are copies of magnetic.hysteresis (potential imports only
+  magnetic.circuit); the parameter rules live once in `fields_transient.ferro_parameter_problems` (solver model and
+  validation), including the feedback bound that keeps dP/dE >= 0 (symmetric positive tangent, real LDL^T). Material
+  points: one per linear element (mean gradient, consistent field / load / tangent), triangle_rule(2) /
+  tetrahedron_rule(2) points for quadratic ones. The state is never written in place (evaluate(state, E) returns a
+  trial); it rides in `_past` as the 4th entry (BDF2 history of P on the same points; BDF2 is allowed, as on the
+  magnetic side), in `solution_state` and the restore.
+- With hysteresis every step is a Newton (`_ferro_solve`): the kept operator of c0 / dt lends only its MATRIX, the
+  tangent J = A + s K_chi is refactorised every iteration on one RecycledFactor (`_tangent_factor`, revision counter;
+  circuit response key per iteration), so `kept_factor_count(hysteresis=True)` books one factor. A Newton failure or
+  a model evaluation over MAX_SUBSTEPS raises `FieldNotConverged`, which `_sub_steps` turns into a shorter retake
+  (newton_failed) with or without a circuit. The port load of the line search is J x' - rhs of the solve (no circuit
+  internals). The first iteration's tangent is the upper slope at the committed state (an over-stiff tangent never
+  overshoots a reversal).
+- Totals: electric_energy stays the eps_inf field energy; `hysteresis_energy` (cumulative trapezoid int E . dP, in
+  TRANSIENT_TOTALS for every run, 0 without) is taken out of numerical_dissipation (still >= 0 for backward Euler); the
+  displacement reactions and J_disp include dP/dt; the heat window adds the per-step work density (q_joule does not).
+  P_x / P_y (/ P_z), |P| are state fields of every run (0 without ferroelectrics); E_* / P_* are probe components
+  (z only in 3D: validation and add_probe_at refuse it in 2D). Refused: hysteresis with dispersion poles in one
+  element, in the infinite-element layer, and a change of the ferro arrays / hysteretic elements during the run
+  (materials_changed marks the host dirty; the rebuild raises).
 - Heat (currents_transient_heat_joule, `coupling/definitions_acdc.py`): the coupling's create calls
   `enable_loss_window()` (nothing is accumulated without a reader); each accepted sub-step then adds dt x the element
   means of sigma |grad phi|^2 (one extra grad phi pass over the conducting elements outside the infinite-element
@@ -375,7 +400,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   own times (exact, any scheme / landing / circuit) and the closed form (convergence ratios); a current-charged
   insulator (exact ramp) on triangles and tetrahedra; a dispersive slab (relaxation, Debye, Lorentz, Drude) against
   its lumped 6-state network solved per step by the same scheme (exact; BE, BDF2 with pulse landings, adaptive BDF2
-  on tetrahedra); example `potential/maxwell_wagner_two_layer_transient`. Open
+  on tetrahedra); a ferroelectric capacitor under a sine voltage against the scalar model replayed on the run's own
+  steps (exact: uniform field; the replay calls `ferroelectric.ElectricJilesAtherton` itself, the selftest keeps its
+  own copy of the ferro parameter names); example `potential/maxwell_wagner_two_layer_transient`. Open
   boundaries: `selftests_open_boundaries.py` (a current-charged sphere in an infinite-element layer: phi_n = a_n
   phi_DC exactly when C = tau G; the periodic column cell); heat: `coupling/selftests_acdc_heat.py`.
 

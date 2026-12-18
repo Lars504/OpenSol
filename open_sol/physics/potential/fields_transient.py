@@ -4,7 +4,12 @@ initial states, the per-element field names of 2D (x, y) and 3D (x, y, z) runs, 
 series and scalar names and the renderer FieldInfos. Values are instantaneous (no phasors): J = J_cond + J_disp with
 J_cond = sigma E and J_disp = eps0 eps dE/dt (the time scheme's rate); q_joule = sigma |E|^2, w_e = eps0 eps |E|^2 / 2.
 With dielectric dispersion (dispersion_transient) eps is eps_inf, J_disp adds the polarisation current dP/dt, J_cond
-holds the Drude carriers' current, q_joule adds the dielectric (and Drude) loss and w_e the polarisation energy."""
+holds the Drude carriers' current, q_joule adds the dielectric (and Drude) loss and w_e the polarisation energy.
+With ferroelectric hysteresis (ferroelectric.py) D = eps0 eps_dc E + P(E, history) on the hysteretic elements: P is a
+state field (0 elsewhere), J_disp adds dP/dt, w_e stays the field part eps0 eps_dc |E|^2 / 2 and the polarisation work
+int E . dP is the total hysteresis_energy (not in q_joule)."""
+import numpy as np
+
 from ...core.renderer import FieldInfo
 
 # voltage: held at value(t); current: a floating equipotential carrying value(t) into the domain; floating: one with
@@ -13,26 +18,59 @@ TRANSIENT_TERMINAL_DRIVES = ('voltage', 'current', 'floating', 'circuit')
 # rest: phi = 0 everywhere at t0 (the drives switch on with the first step); stationary: the DC conduction solution
 # -div(sigma grad phi) = q at the drives' values at t0 (sigma > 0 in every window element)
 INITIAL_STATES = ('rest', 'stationary')
-TRANSIENT_PROBE_COMPONENTS = ('V', 'E_abs', 'J_abs', 'J_cond_abs', 'J_disp_abs')
+# E_z / P_z only in 3D runs (add_probe_at refuses them in 2D); P: the ferroelectric polarisation (0 off its elements)
+TRANSIENT_PROBE_COMPONENTS = ('V', 'E_abs', 'J_abs', 'J_cond_abs', 'J_disp_abs', 'E_x', 'E_y', 'E_z', 'P_abs', 'P_x',
+                              'P_y', 'P_z')
 TRANSIENT_NODAL_FIELDS = ('V',)
 # per-terminal series / scalar keys: potential [V], current into the domain [A] = conduction + displacement parts
 TRANSIENT_TERMINAL_KEYS = ('voltage', 'current', 'conduction_current', 'displacement_current')
 TRANSIENT_TERMINAL_UNITS = ('V', 'A', 'A', 'A')
+# ferroelectric hysteresis (electric Jiles-Atherton, ferroelectric.py): material arrays Ps [C/m^2], a [V/m], k [V/m],
+# c [1], alpha [m/F], optional (allocated together when a material sets one; ferro_ps > 0 marks a hysteretic element)
+FERRO_PARAMETERS = ('ferro_ps', 'ferro_a', 'ferro_k', 'ferro_c', 'ferro_alpha')
+OPTIONAL_FERRO_SCHEMA = {name: (0.0, FERRO_PARAMETERS) for name in FERRO_PARAMETERS}
+# bound of alpha Ps (2 (1 - c) / k + c / (3 a)) >= alpha dP/dEe: keeps 1 - alpha dP/dEe >= 0.1 (dP/dE finite, >= 0)
+MAX_FERRO_FEEDBACK = 0.9
 # whole-device totals: instantaneous joule_loss (conduction, Drude carriers included) and dielectric_loss (the
 # relaxation / pole losses) [W], electric_energy (field with eps_inf + polarisation) and kinetic_energy (Drude carriers)
 # [J] (the last two 0 without dispersion); cumulative dissipated_energy (int (joule_loss + dielectric_loss) dt),
 # input_energy (int (sum V I + source power) dt) and numerical_dissipation (input - stored change - dissipated: the time
-# scheme's own loss, >= 0 for backward Euler) [J]
+# scheme's own loss, >= 0 for backward Euler) [J]; hysteresis_energy: the cumulative ferroelectric polarisation work
+# int int E . dP dV (trapezoid per step; after closed cycles the hysteresis loss, 0 without ferroelectrics) [J], taken
+# out of numerical_dissipation
 TRANSIENT_TOTALS = ('joule_loss', 'dielectric_loss', 'electric_energy', 'kinetic_energy', 'dissipated_energy',
-                    'input_energy', 'numerical_dissipation')
+                    'input_energy', 'numerical_dissipation', 'hysteresis_energy')
+
+
+def ferro_parameter_problems(ps, a, k, c, alpha) -> list:
+    """The violated rules (texts) of ferroelectric Jiles-Atherton parameters (floats or arrays, all values checked):
+    finite values, ferro_ps, ferro_a, ferro_k > 0, 0 <= ferro_c < 1, ferro_alpha >= 0, ferro_alpha ferro_ps / 3 <
+    ferro_a (the anhysteretic curve does not fold back) and the feedback bound alpha Ps (2 (1 - c) / k + c / (3 a)) <
+    MAX_FERRO_FEEDBACK (dP / dE stays finite and >= 0). Shared by the solver's model and the validation."""
+    ps, a, k, c, alpha = (np.asarray(value, dtype=np.float64) for value in (ps, a, k, c, alpha))
+    if not np.all(np.isfinite(ps + a + k + c + alpha)):
+        return ['finite ferro_ps, ferro_a, ferro_k, ferro_c and ferro_alpha']
+    problems = [rule for valid, rule in ((ps > 0.0, 'ferro_ps > 0'), (a > 0.0, 'ferro_a > 0'),
+                                         (k > 0.0, 'ferro_k > 0'), ((c >= 0.0) & (c < 1.0), '0 <= ferro_c < 1'),
+                                         (alpha >= 0.0, 'ferro_alpha >= 0')) if not np.all(valid)]
+    if problems:
+        return problems
+    if np.any(alpha * ps / 3.0 >= a):
+        problems.append('ferro_alpha ferro_ps / 3 < ferro_a (else the anhysteretic curve folds back)')
+    feedback = alpha * ps * (2.0 * (1.0 - c) / k + c / (3.0 * a))
+    if np.any(feedback >= MAX_FERRO_FEEDBACK):
+        problems.append(f'ferro_alpha ferro_ps (2 (1 - ferro_c) / ferro_k + ferro_c / (3 ferro_a)) < '
+                        f'{MAX_FERRO_FEEDBACK:g} (got {float(np.max(feedback)):.3g}: the mean-field feedback would make '
+                        'the polarisation jump)')
+    return problems
 
 
 def transient_field_names(dimensions) -> tuple:
-    """Per-element state names of a 2D (x, y) or 3D (x, y, z) run: V (element mean), E, J_cond, J_disp and J (total)
-    per axis, |E|, |J_cond|, |J_disp|, |J|, q_joule, w_e."""
+    """Per-element state names of a 2D (x, y) or 3D (x, y, z) run: V (element mean), E, J_cond, J_disp, J (total) and
+    P (ferroelectric polarisation, 0 without) per axis, |E|, |J_cond|, |J_disp|, |J|, |P|, q_joule, w_e."""
     axes = 'xyz'[:int(dimensions)]
     names = ['V']
-    for field in ('E', 'J_cond', 'J_disp', 'J'):
+    for field in ('E', 'J_cond', 'J_disp', 'J', 'P'):
         names += [f'{field}_{axis}' for axis in axes]
         names.append(f'{field}_abs')
     return tuple(names + ['q_joule', 'w_e'])
@@ -42,7 +80,8 @@ def _infos(axes):
     infos = [FieldInfo('V', 'Electric potential', unit='V', signed=True, cmap='RdBu_r', primary=True, parity='scalar')]
     for field, label, unit in (('E', 'Electric field', 'V/m'), ('J_cond', 'Conduction current density', 'A/m^2'),
                                ('J_disp', 'Displacement current density', 'A/m^2'),
-                               ('J', 'Current density (conduction + displacement)', 'A/m^2')):
+                               ('J', 'Current density (conduction + displacement)', 'A/m^2'),
+                               ('P', 'Ferroelectric polarisation', 'C/m^2')):
         infos.append(FieldInfo(f'{field}_abs', f'{label} magnitude', unit=unit, cmap='inferno'))
         infos += [FieldInfo(f'{field}_{axis}', f'{label} {axis}', unit=unit, signed=True, cmap='RdBu_r',
                             parity=f'polar_{axis}') for axis in axes]

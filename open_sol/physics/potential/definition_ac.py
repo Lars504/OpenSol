@@ -30,6 +30,7 @@ from ..circuit_feature import external_circuit_feature, frequency_analyses, vali
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition import MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES
 from .forces import AC_FORCE_FEATURE
+from .definition_ferroelectric import ferroelectric_refusal
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names)
 from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
@@ -262,7 +263,8 @@ def _has_reference(vctx, physics_spec) -> bool:
 def _validate_ac(vctx, physics_spec, settings_values):
     """Mirror planes (error), axisymmetric on tetrahedra (error), a reference (ground, voltage terminal, infinite
     elements or an antiperiodic cut; error without), boundary conflicts, scipy, a cusolver_qr node (error), the host
-    direct size limits, the materials' dispersion values (dispersion_issues)."""
+    direct size limits, the materials' dispersion values (dispersion_issues), ferroelectric materials (error:
+    electric_currents_transient only)."""
     path = ('physics', physics_spec.name)
     issues = []
     if mirror_faces(vctx.spec, physics_spec.name):
@@ -296,6 +298,7 @@ def _validate_ac(vctx, physics_spec, settings_values):
             issues.append(Issue('warning', path, f'{unknowns:,} complex unknowns: the host direct factor needs many '
                                                  'GB; consider cuDSS on the gpu backend'))
     issues.extend(dispersion_issues(vctx))
+    issues.extend(ferroelectric_refusal(vctx, physics_spec, CURRENTS_AC_TYPE_NAME))   # electric_currents_transient only
     return issues
 
 
