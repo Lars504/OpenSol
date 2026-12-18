@@ -126,11 +126,14 @@ class Solution:
 @dataclass(eq=False)
 class HarmonicResult:
     """Small-signal phasors x (complex, [n] or [n_omega, n]) at omega [rad/s] (scalar or 1-D), the switch states and
-    the device linearisation per group ((conductance, capacitance) [k, nt, nt]) they were solved with."""
+    the device linearisation per group ((conductance, capacitance) [k, nt, nt]) they were solved with; sources: the
+    independent sources' phasors used ([n_sources] or [n_omega, n_sources], CircuitSystem.sources order; None = their
+    AC values)."""
     omega: object
     x: np.ndarray
     states: np.ndarray
     device_linear: tuple
+    sources: np.ndarray | None = None
 
 
 @dataclass(eq=False)
@@ -1062,15 +1065,47 @@ class CircuitSystem:
         return time_stepping.error_norm(dx, last.x, self._history[0].x, rtol=rtol, atol=atol, kind=kind)
 
     # --- harmonic --------------------------------------------------------------------------------------------
-    def harmonic(self, omega, impedance=None, open_voltage=None, *, at=None) -> HarmonicResult:
-        """Small-signal phasors (G + j omega C) x = -s_ac (AC phasors of the V / I sources; ports V = Z I + V0,
-        complex, Z [m, m] or [n_omega, m, m], V0 [m] or [n_omega, m]) linearised at `at` (a Solution), by default
-        the last operating_point() when the netlist has D / M / Q (RuntimeError without one), else x = 0 (exact).
-        Switch states: those of `at`, else the committed ones (time-controlled at t = 0)."""
+    @property
+    def sources(self) -> tuple:
+        """The independent V / I source Elements (their .source SourceSpec) in the order of the source phasors of
+        harmonic(sources=) and of harmonic_operator's S columns."""
+        return self._sources
+
+    def harmonic_operator(self, omega) -> tuple:
+        """(G + j omega C [size, size] complex, S [size, n_sources] float64) of a linear netlist without switches: the
+        rows harmonic() solves before its ports and sources (a field port's branch row reads v(n+) - v(n-), from which
+        harmonic() subtracts Z I + V0; the sources enter as + S s, s their phasors), for callers that close the ports
+        themselves (a harmonic balance with the field). ValueError with D / M / Q or S elements."""
+        if self._groups or self._switches:
+            names = [element.name for element in self.netlist.nonlinear_elements]
+            raise ValueError(f'{self.label}: {", ".join(names)}: the harmonic operator needs a linear netlist without '
+                             'diodes, switches or transistors (D / S / M / Q)')
+        omega = float(omega)
+        if not math.isfinite(omega):
+            raise ValueError(f'{self.label}: harmonic_operator needs a finite omega, got {omega}')
+        return self._G0 + 1j * omega * self._C0, self._S.copy()
+
+    def harmonic(self, omega, impedance=None, open_voltage=None, *, at=None, sources=None) -> HarmonicResult:
+        """Small-signal phasors (G + j omega C) x = -s_ac (AC phasors of the V / I sources, or `sources`: their phasors
+        [n_sources] or [n_omega, n_sources] in the order of CircuitSystem.sources; ports V = Z I + V0, complex, Z
+        [m, m] or [n_omega, m, m], V0 [m] or [n_omega, m]) linearised at `at` (a Solution), by default the last
+        operating_point() when the netlist has D / M / Q (RuntimeError without one), else x = 0 (exact). Switch
+        states: those of `at`, else the committed ones (time-controlled at t = 0)."""
         omega_array = np.asarray(omega, dtype=np.float64)
         if omega_array.ndim > 1 or not np.all(np.isfinite(omega_array)):
             raise ValueError(f'{self.label}: harmonic omega must be a finite scalar or 1-D array')
         omegas = np.atleast_1d(omega_array)
+        if sources is None:
+            phasors = np.broadcast_to(self._source_ac, (omegas.size, len(self._sources)))
+        else:
+            phasors = np.asarray(sources, dtype=np.complex128)
+            if phasors.shape[-1:] != (len(self._sources),) or phasors.ndim > 2 or (
+                    phasors.ndim == 2 and phasors.shape[0] != omegas.size):
+                raise ValueError(f'{self.label}: harmonic sources must be [{len(self._sources)}] or '
+                                 f'[{omegas.size}, {len(self._sources)}] phasors, got shape {phasors.shape}')
+            if not np.all(np.isfinite(phasors)):
+                raise ValueError(f'{self.label}: harmonic source phasors must be finite')
+            phasors = np.broadcast_to(phasors, (omegas.size, len(self._sources)))
         if at is None and self._groups:
             if self.operating is None:
                 raise RuntimeError(f'{self.label}: a harmonic solve of a netlist with D / M / Q devices needs the '
@@ -1086,7 +1121,7 @@ class CircuitSystem:
             capacitance = capacitance + evaluation.capacitance
             device_linear = tuple((e.conductance, e.capacitance) for e in evaluation.raw)
         matrix = conductance[None] + 1j * omegas[:, None, None] * capacitance[None]
-        rhs = np.broadcast_to(-(self._S @ self._source_ac), (omegas.size, self.size)).copy()
+        rhs = -(phasors @ self._S.T).astype(np.complex128)
         impedance, open_voltage = self._ports(impedance, open_voltage, real=False)
         if impedance is not None:
             rows = self.port_rows
@@ -1099,8 +1134,10 @@ class CircuitSystem:
                              f'{self._singular_hint(matrix[0])}') from None
         if not np.all(np.isfinite(x)):
             raise ValueError(f'{self.label}: the harmonic circuit solve gave non-finite values')
+        kept = None if sources is None else (phasors[0] if omega_array.ndim == 0 else np.array(phasors))
         return HarmonicResult(omega_array[()] if omega_array.ndim == 0 else omega_array,
-                              x[0] if omega_array.ndim == 0 else x, np.array(states, dtype=bool), device_linear)
+                              x[0] if omega_array.ndim == 0 else x, np.array(states, dtype=bool), device_linear,
+                              kept)
 
     # --- results ---------------------------------------------------------------------------------------------
     def port_currents(self, solution) -> np.ndarray:
@@ -1121,7 +1158,7 @@ class CircuitSystem:
         xe = self._extended(x)
         omega = solution.omega if harmonic else 0.0
         if harmonic:
-            source_values = self._source_ac
+            source_values = self._source_ac if solution.sources is None else np.asarray(solution.sources)
         else:
             source_values = self._source_values(solution.time)
         source_index = {element.name: k for k, element in enumerate(self._sources)}
