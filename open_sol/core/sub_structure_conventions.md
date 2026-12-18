@@ -625,15 +625,17 @@ A new accepted sync joins this list.
   flips at commit() (one-step lag) and PWM / PULSE corners fall on step ends only by chance. Port flux linkages for
   the LTE: `port_flux_error` needs the reset state's projections (`set_port_start(column . x_start)`) and weighs with
   voltage_scale / c per port by default; `step_error` = max(error_norm, port_flux_error). `result_table()` puts the
-  transient series (times, current_<element>, voltage_<node>) beside the element rows: model.analytic samples only
-  arrays of the row count, so derived values / analytic curves cannot read them (the magnetic circuit examples read a
-  field probe proportional to the current, scaled by the coil current scalar at the end).
+  transient series (times, current_<element>, voltage_<node>) beside the element rows (model.analytic samples only
+  arrays of the row count: derived values do not see them there); `series(quantity)` (`circuit_quantity`: V(n),
+  V(a, b), I(element)) is the one series read, behind the `circuit_probe` feature's 'timeseries' result
+  (physics/circuit_feature), which derived values and analytic curves read. Both come from `history` (one record per
+  committed step, sub-steps included, no reset-state row): a new recorded quantity goes into CircuitRecord.
 - The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).
   Every physics passes `analyses=` (core.circuit.ANALYSES it runs, or a callable of its resolved settings such as
   `frequency_analyses` of electric_currents_ac): a harmonic analysis refuses D / S / M / Q at validation, so a new
-  harmonic physics must say so there, not rely on solve_harmonic raising mid-run. Transient physics also pass
-  `time_step_setting=` (their fixed-step setting name) for the PULSE / PWM resolution warning, skipped when the
-  physics setting `adaptive_time_step` is True. `circuit_step_params()` (adaptive_time_step, time_tolerance) are the
+  harmonic physics must say so there, not rely on solve_harmonic raising mid-run. `time_step_setting=` is a no-op
+  kept for callers that still pass it (no PULSE / PWM resolution warning: every transient stepper with a circuit
+  lands on each corner). Transient physics register `circuit_probe_feature(grids)` beside it. `circuit_step_params()` (adaptive_time_step, time_tolerance) are the
   shared step-control settings of a transient physics with a circuit; the physics keeps its own time_step /
   time_scheme. The netlist help lists `.model` parameters from MODEL_PARAMETERS (a new parameter needs no help edit)
   and is assembled with str.replace, not str.format (it shows a literal `{name}`).
@@ -647,10 +649,13 @@ A new accepted sync joins this list.
   (3) Switch states are frozen per step (time-controlled: waveform at the step middle, crossings are breakpoints); a
   voltage-controlled crossing is reported by switch_event() and handled by the caller (end: commit flips; inside:
   discard + land on event.time; start: discard + flip_switches), never flipped inside Newton. The crossing time is a
-  linear interpolation between the committed control (at t0, the LEFT limit of an ideal edge) and the step end, so a
-  control that jumps at t0 lands 'inside' every retake (half the step each time) until the caller's retake limit
-  raises: a voltage-controlled switch needs a control with tr / tf > 0 (netlist help says so; VH does not help);
-  examples use a time-controlled switch for an ideal PWM. (4) error_norm maps the y
+  linear interpolation between the control at t0 and at the step end. The committed x at t0 is the LEFT limit of an
+  ideal edge there, so when t0 is within event_fraction dt of a source / timed-switch corner, or has no committed
+  step (reset / start), switch_event takes t0's control from the start probe (`_start_values`: one backward-Euler
+  solve over event_fraction dt, charges kept, field ports holding their committed currents: right for inductive
+  devices, an approximation for others): a control an edge pushes past its threshold reports 'start'. Without it
+  the crossing would land 'inside' every retake until the retake limit. A control jumping off a corner (a field
+  port's V0) still has no right-limit evaluation. (4) error_norm maps the y
   error through the last Jacobian (dx = J^-1 c P err) onto V / A tolerances: stiff rows are filtered, so a charge error
   on a node held by a source costs nothing. (5) A singular matrix raises ValueError (structural: floating node, V / L
   loop at DC) even inside a stage; non-convergence returns converged False (the caller shrinks dt), operating_point

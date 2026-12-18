@@ -19,8 +19,9 @@ polarisation, field profiles, ellipsometric psi / Delta and group delay, with li
 Electrical circuits: an `external_circuit` feature couples a SPICE-like netlist (R L C K V I E F G H, diodes,
 switches, MOSFETs, BJTs with `.model` cards, `.param`, `.subckt`, `IC=`, DC / AC / SIN / PWL / PULSE / PWM sources)
 to the coils and terminals of the magnetic and electric-current physics: AC phasors, the DC operating point, or
-transient steps (backward Euler / BDF2, optionally adaptive) that land on every waveform corner and switching event;
-the netlist help of the feature gives the grammar. Matrix features (inductance / impedance, capacitance /
+transient steps (backward Euler / BDF2, optionally adaptive) that land on every waveform corner and switching event,
+with `circuit_probe` features recording node voltages and element currents as time series for derived values; the
+netlist help of the feature gives the grammar. Matrix features (inductance / impedance, capacitance /
 conductance / admittance) export the field device as a SPICE `.subckt`, and `open_sol.core.circuit_transient`
 (operating point, AC sweep, adaptive BE / BDF2 / TR-BDF2 transient) runs netlists without a field from scripts.
 Models are JSON files (ModelSpec) that a GUI, a headless API and a CLI all read; scripts can also drive the solvers

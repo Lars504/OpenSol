@@ -3,8 +3,8 @@
 magnetic_fields_transient(_3d) coils): the netlist Param and its help (grammar of core.circuit_netlist, device
 parameters read from core.circuit_devices.MODEL_PARAMETERS), its validation against the physics' circuit-driven
 features and analyses, the apply (solver.circuit = FieldCircuit), the table result, validate_circuit_drive of the
-device features, the port count of the estimates and the step-control settings circuit_step_params of the transient
-physics. A physics adding it implements the port protocol of core.circuit (circuit_ports / circuit_solve) and calls
+device features, the port count of the estimates, the step-control settings circuit_step_params of the transient
+physics and their circuit_probe feature (one circuit voltage / current as a 'timeseries' for derived values). A physics adding it implements the port protocol of core.circuit (circuit_ports / circuit_solve) and calls
 circuit.solve_stationary, solve_harmonic or solve_transient in its solve.
 
 Analyses (core.circuit.ANALYSES): every physics declares the circuit analyses it runs (`analyses=` of
@@ -18,18 +18,19 @@ import math
 import numpy as np
 
 from ..core.circuit import (ANALYSES, ELEMENT_KINDS, FLUX_ATOL, NONLINEAR_KINDS, RESULT_COLUMNS, FieldCircuit,
-                            parse_netlist)
+                            circuit_quantity, parse_netlist)
 from ..core.circuit_devices import MODEL_PARAMETERS, MODEL_TYPES
 from ..core.circuit_mna import ERROR_CURRENT_ATOL, ERROR_VOLTAGE_ATOL
 from ..core.circuit_netlist import SWITCH_ON_LEVEL
 from ..model.schema import FeatureType, Issue, Param, feature_path
 
 EXTERNAL_CIRCUIT_FEATURE = 'external_circuit'
+CIRCUIT_PROBE_FEATURE = 'circuit_probe'
 HARMONIC_ANALYSES = ('harmonic',)      # analyses that need a linear netlist (no D / S / M / Q)
 ADAPTIVE_TIME_STEP_SETTING = 'adaptive_time_step'
 TIME_TOLERANCE_SETTING = 'time_tolerance'
 DEFAULT_TIME_TOLERANCE = 1e-3
-EDGE_WAVEFORMS = ('pulse', 'pwm')      # waveforms whose corners a fixed step should resolve (validation warning)
+EDGE_WAVEFORMS = ('pulse', 'pwm')      # waveforms shortest_interval measures
 _EDGE_SAMPLE_PERIODS = 4096            # most carrier periods sampled for the shortest PWM interval (modulated duty)
 _DEFAULT_NETLIST = 'V1 in 0 AC 1\nR1 in a 1\nX1 a 0 coil'
 
@@ -68,10 +69,10 @@ _NETLIST_HELP = (
     'level holds, the new one right after. Transient stepping: the steps land on every source corner (PWL points, '
     'PULSE / PWM edge starts and ends) and switching time and restart by backward Euler after it; a time-controlled '
     'switch flips exactly at its waveform crossings; a voltage-controlled switch flips where its control crosses '
-    'VT + VH (on) or VT - VH (off), the step retaken to end there (linear interpolation of the control), so its '
-    'control needs a finite slope at the crossing: an ideal edge driving it cannot be located and stops the run '
-    '(give that source tr / tf > 0, or use a time-controlled switch); VH > 0 keeps a control that hovers at VT from '
-    'chattering. Analyses: frequency-domain physics use the AC phasors of a linear netlist '
+    'VT + VH (on) or VT - VH (off), the step retaken to end there (linear interpolation of the control); a control '
+    'that an ideal edge pushes past its threshold (e.g. a gate source through resistors) flips the switch at the '
+    'edge (its level right after the edge, charges and coil currents held); VH > 0 keeps a control that hovers at VT '
+    'from chattering. Analyses: frequency-domain physics use the AC phasors of a linear netlist '
     '(no AC = 0, as a SPICE AC analysis; D / S / M / Q are refused there); stationary (0 Hz / DC) solves the DC '
     'operating point with inductors shorted and capacitors open (D / S / M / Q by Newton); transient physics use the '
     'SIN / PWL / PULSE / PWM waveforms, else DC, from the IC= values (0 without), as SPICE UIC.')
@@ -127,35 +128,10 @@ def shortest_interval(source) -> float | None:
     return float(gaps.min()) if gaps.size else None
 
 
-def _edge_issues(path, netlist, settings, time_step_setting) -> list:
-    """Warnings for PULSE / PWM sources and time-controlled switches whose shortest corner interval is below a fixed
-    time step (the pulse shape is not resolved)."""
-    if time_step_setting is None or settings is None or bool(settings.get(ADAPTIVE_TIME_STEP_SETTING, False)):
-        return []
-    step = settings.get(time_step_setting)
-    if not isinstance(step, (int, float)) or not step > 0.0:
-        return []
-    remedy = (f'a smaller {time_step_setting}' + (f' or {ADAPTIVE_TIME_STEP_SETTING}'
-                                                   if ADAPTIVE_TIME_STEP_SETTING in settings else ''))
-    issues = []
-    for element in netlist.elements:
-        if element.kind not in 'VIS':
-            continue
-        interval = shortest_interval(element.source)
-        if interval is not None and step > interval:
-            what = 'time-controlled switch' if element.kind == 'S' else 'source'
-            issues.append(Issue('warning', path, f'{what} {element.name}: its {element.source.waveform.upper()} '
-                                                 f'waveform has corners {interval:g} s apart, shorter than the fixed '
-                                                 f'{time_step_setting} {step:g} s: the pulse shape and the circuit '
-                                                 f'response within it are not resolved; use {remedy}'))
-    return issues
-
-
-def _make_validate(device_feature_types, analyses, time_step_setting):
+def _make_validate(device_feature_types, analyses):
     def validate(vctx, physics_spec, feature_spec, values):
         """The netlist parses; every X element names an enabled device feature of this physics with drive
-        'circuit'; one external_circuit per physics; no D / S / M / Q under a harmonic analysis; a fixed time step
-        longer than a PULSE / PWM corner interval warns."""
+        'circuit'; one external_circuit per physics; no D / S / M / Q under a harmonic analysis."""
         path = feature_path(physics_spec, feature_spec)
         circuits = [feature for feature in physics_spec.features
                     if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE]
@@ -176,9 +152,8 @@ def _make_validate(device_feature_types, analyses, time_step_setting):
             elif params.get('drive') != 'circuit':
                 issues.append(Issue('error', path, f"{element.name} names {element.device!r}, whose drive is not "
                                                    "'circuit'"))
-        needs_settings = callable(analyses) or time_step_setting is not None
-        settings = _settings_values(vctx, physics_spec) if needs_settings else None
         if callable(analyses):
+            settings = _settings_values(vctx, physics_spec)
             runs = (None if settings is None else
                     _checked_analyses(analyses(settings), f"external_circuit of '{physics_spec.type}'"))
         else:
@@ -190,8 +165,6 @@ def _make_validate(device_feature_types, analyses, time_step_setting):
                                                f'analysis), which needs a linear netlist; '
                                                f"{' / '.join(NONLINEAR_KINDS)} elements work only in stationary (DC "
                                                'operating point) and transient analyses'))
-        if runs is not None and 'transient' in runs:
-            issues.extend(_edge_issues(path, netlist, settings, time_step_setting))
         return issues
     return validate
 
@@ -213,6 +186,62 @@ def validate_circuit_drive(vctx, physics_spec, feature_spec, values):
     return [Issue('error', feature_path(physics_spec, feature_spec),
                   f"drive 'circuit' needs an external_circuit feature in this physics whose netlist names "
                   f"{feature_spec.name!r}")]
+
+
+# --- circuit probe: one node voltage / element current over time --------------------------------------------------
+
+def _apply_circuit_probe(ctx, solver, feature_spec, values, selection):
+    return str(values['quantity'])   # read at result time: the external_circuit may be applied after the probe
+
+
+def _circuit_probe_result(session, solver, quantity, feature_spec, options):
+    circuit = getattr(solver, 'circuit', None)
+    if circuit is None:
+        raise RuntimeError(f"circuit_probe '{feature_spec.name}': the physics has no external circuit")
+    times, values, parsed = circuit.series(quantity)
+    return {'kind': 'timeseries', 't': times, 'values': values, 'component': parsed.text, 'unit': parsed.unit}
+
+
+def _validate_circuit_probe(vctx, physics_spec, feature_spec, values):
+    """The quantity names a node / element of the physics' enabled external_circuit (its parse errors are its own
+    feature's)."""
+    path = feature_path(physics_spec, feature_spec)
+    circuits = [feature for feature in physics_spec.features
+                if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE]
+    if not circuits:
+        return [Issue('error', path, 'a circuit_probe needs an enabled external_circuit feature in this physics')]
+    params = circuits[0].params if isinstance(circuits[0].params, dict) else {}
+    try:
+        netlist = parse_netlist(params.get('netlist', _DEFAULT_NETLIST), f"external_circuit '{circuits[0].name}'")
+    except ValueError:
+        return []
+    try:
+        circuit_quantity(netlist, values.get('quantity'), f"circuit_probe '{feature_spec.name}'")
+    except ValueError as exc:
+        return [Issue('error', path, str(exc))]
+    return []
+
+
+def circuit_probe_feature(grids) -> FeatureType:
+    """The selection-free 'circuit_probe' FeatureType of a transient physics with external_circuit: a 'timeseries'
+    result (t, values) of one node voltage or element current (core.circuit.circuit_quantity) per committed circuit
+    step, so derived values ('at', 'mean', 'integral', windows, fits) and analytic curves read circuit quantities."""
+    return FeatureType(
+        CIRCUIT_PROBE_FEATURE, 'Circuit probe', 'probe', None, result_kind='timeseries',
+        params=(Param('quantity', 'str', 'V(a)', label='Quantity',
+                      help="A node voltage V(node) (to ground), V(node1, node2) (node1 - node2) or an element current "
+                           "I(element) (from n+ through the element) of the external_circuit netlist; flattened "
+                           "subcircuit names X1.n3 / X1.R2; node names case-sensitive.",
+                      tip='Which circuit voltage or current to record, e.g. V(out) or I(L1).'),),
+        summary='Records a voltage or current of the external circuit at every circuit time step.',
+        description=("Result 'timeseries': t [s] and values [V or A] of one circuit quantity at every committed "
+                     'circuit step (the sub-steps between the time_step ends included: switching edges and the '
+                     "landings on source corners), 'component' its canonical name, 'unit' V / A; the reset state is "
+                     "no sample. Derived values read it with source '<physics>.<this feature>' and expression "
+                     "'values' ('at' a time, 'mean' / 'max' / 'min' / 'integral' over a window: 'integral' / window "
+                     'length is the time mean on uneven steps); analytic curves overlay it with variable t.'),
+        apply=_apply_circuit_probe, result=_circuit_probe_result, validate=_validate_circuit_probe,
+        grids=tuple(grids))
 
 
 def circuit_step_params() -> tuple:
@@ -243,8 +272,9 @@ def circuit_step_params() -> tuple:
 def external_circuit_feature(device_feature_types, grids, *, analyses, time_step_setting=None) -> FeatureType:
     """The external_circuit FeatureType of a physics whose `device_feature_types` (e.g. ('coil',)) take drive
     'circuit', on `grids`. `analyses`: the core.circuit.ANALYSES the physics runs (a tuple, or a callable of the
-    resolved physics settings returning one): a harmonic one refuses D / S / M / Q at validation. `time_step_setting`:
-    the name of the physics' fixed-step setting (transient physics), for the PULSE / PWM resolution warning."""
+    resolved physics settings returning one): a harmonic one refuses D / S / M / Q at validation. `time_step_setting`
+    has no effect (the PULSE / PWM resolution warning is gone: every transient stepper lands on each corner); kept only
+    until its last callers drop it."""
     devices = ' / '.join(device_feature_types)
     owner = f'external_circuit_feature({devices})'
     if not callable(analyses):
@@ -266,10 +296,10 @@ def external_circuit_feature(device_feature_types, grids, *, analyses, time_step
                      "from n+ through the element; 'analysis' names the solve); transient runs add per committed "
                      "step 'times', current_<element> and voltage_<node> series (flattened subcircuit names "
                      "X1.R2 / X1.n3) and the 'newton_iterations' (circuit Newton iterations of the step) and "
-                     "'coupled_solves' (field solves coupled to the circuit in the step) series (derived values cannot "
-                     'reduce them, the table abscissa being its element rows: read a '
-                     'field probe over time, or the device scalars at the end, instead). Netlists '
+                     "'coupled_solves' (field solves coupled to the circuit in the step) series; a circuit_probe "
+                     "feature (transient physics) gives one of them as a 'timeseries' for derived values and "
+                     'analytic curves. Netlists '
                      'without field devices run in scripts through core.circuit_transient (operating_point, '
                      'ac_sweep, simulate_transient with backward Euler / BDF2 / TR-BDF2 and adaptive steps).'),
         apply=_apply_circuit, result=_circuit_result,
-        validate=_make_validate(tuple(device_feature_types), analyses, time_step_setting), grids=tuple(grids))
+        validate=_make_validate(tuple(device_feature_types), analyses), grids=tuple(grids))

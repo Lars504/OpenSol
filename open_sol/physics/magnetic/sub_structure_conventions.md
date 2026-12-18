@@ -573,6 +573,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   elements. Constant data = curl (linear elements) + gauge + (c0 / dt) sigma. It is rebuilt only when c0 / dt changes.
   A model without saturation sets the matrix once per key. A saturating one adds the tangent blocks
   (`fem.assembly3d.nedelec_curl_tangent_blocks_3d`) every Newton iteration.
+- Operator key and cache: the key is c0 / dt rounded to SCALE_KEY_DIGITS (`_scale_key`): a landing dt (end - start)
+  is ulps off its rung, an exact float key refactorised every sub-step. A linear model beside a circuit on a host
+  back end (`_caches_operators`; cuDSS keeps one factor on its plan) keeps OPERATOR_CACHE_SIZE (= the circuit's
+  RESPONSE_CACHE_SIZE) operators with their own RecycledFactor in an LRU, the circuit's port responses keyed alike
+  (`operator_changed(key)`); adaptive steps are on the ladder time_step / 2^k (`StepController(ladder=True)`), so
+  the keys recur. Revisions come from a monotonic counter (`_set_matrix`): a restored factor keeps its revision. A
+  rebuild (`_build`: materials, mesh, motion) and `prepare` drop the cache. `_memory_estimate` books the further
+  factors, constant matrices and responses (an upper figure).
 - Constitutive seam: `constitutive_points(flux, curve_index, ...)` returns (H, dH/dB as 6 pair entries, energy
   density) per quadrature point of the single-valued laws (index -1 the saturation_polarization law, k bh curve k);
   `_points` sends curve index HYSTERETIC (-3) to `hysteresis3d.HysteresisPoints3D`. A new law goes there, not into

@@ -648,9 +648,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 if retakes > MAX_EVENT_RETAKES:
                     raise RuntimeError(f'{self._label()}: {retakes} retakes for switching events at t = {start:.9g} s '
                                        f'(switches {", ".join(event.switches)}): the switching time does not settle; '
-                                       'a control that jumps (an ideal PULSE / PWM edge) needs tr / tf > 0 or a '
-                                       'time-controlled switch; one that hovers at the threshold needs '
-                                       'hysteresis (VH)')
+                                       'a control that hovers at the threshold needs hysteresis (VH), one that '
+                                       'crosses it right after a step start without a source corner there (a '
+                                       'field-driven jump) a rise time')
                 if event.at == 'inside':
                     event_times = [event.time]
                 else:

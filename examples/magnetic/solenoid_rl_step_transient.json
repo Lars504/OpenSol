@@ -1,6 +1,6 @@
 {
   "title": "Solenoid switched onto a voltage through a resistor: current rise and inductance (magnetic fields transient + circuit, BDF2, analytic)",
-  "description": "A field-solved solenoid with a permeable core is switched onto a voltage through a resistor: current rise against V / R (1 - exp(-t / tau)).\n\n### Model\n- `magnetic_fields_transient`, axisymmetric (x = r, y = z) on uniform 0.25 mm triangles: a slice of height `l_slice` of an infinitely long solenoid.\n- `core` (r < `a_core`): linear, relative permeability `mu_r`, no conductivity (a laminated or ferrite core: no eddy current).\n- `winding`: a coil on the shell `a_core` < r < `b_coil` with `N_turns` turns in the slice, drive 'circuit', no conductivity (its resistance is the circuit's R1).\n- Faces: perfect magnetic conductor on the top, the bottom (the solenoid continues: B_r = 0) and the outer face (H_z = 0 outside an infinite solenoid); the axis holds A_phi = 0.\n- `circuit`: V1 = `V0` DC through R1 = `R_s` into the winding; the run starts at rest, so the source is a step at t = 0.\n- Time scheme BDF2 (second-order backward differences, backward Euler on the first step) with `dt_step` = tau / 40 up to `t_end` = 3 tau.\n\n### Analytic\n- Ampere's law: H_z = N i / l in the core (B = mu0 mu_r H), falling linearly across the winding shell to 0 outside.\n- From the magnetic energy: L = 2 pi mu0 N^2 / l (mu_r a^2 / 2 + s b / 3 - s^2 / 4), s = b - a the shell thickness: 19.74 mH (`L_sol`; the core term carries 99.99 %).\n- i(t) = V0 / R (1 - exp(-t / tau)), tau = L / R = 1.97 ms; the core field B = mu0 mu_r N i / l.\n- The core field is linear in r for A_phi, so the linear elements hold it exactly (the thin winding shell holds 7e-5 of L): only the time scheme errs noticeably, by about (dt / tau)^2.\n\n### Probes tab\n`B_core` (B_z in the core) with the dashed `B_core_exact`.\n\n### Derived values tab\nThe field is proportional to the current (linear materials, no eddy current), so the current at any time is i(t) = B(t) I_end / B_end with `I_end` and `B_end` at `t_end`.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `i_tau` | current at t = tau [A] | 2e-3 (BDF2 time error ~3e-4) |\n| `I_end` | winding current at `t_end` [A] | 2e-3 |\n| `L_field` | flux linkage / current of the winding at `t_end` [H] | 1e-3 |\n\n### Curves & tables\nThe `circuit` table lists the element voltages and currents of the last step; the result also carries every step's node voltages (`voltage_a`: the winding voltage L di/dt) and element currents (`current_X1`).\n\n### Notes\nAbout 120 steps on 352 triangles. Switch `time_scheme` to backward Euler to see the first-order lag: `i_tau` comes out about 0.7 % low. A larger `l_slice` or more `N_turns` change L as N^2 / l; a finite solenoid needs air above and below it and magnetic insulation far away (L then has no closed form).",
+  "description": "A field-solved solenoid with a permeable core is switched onto a voltage through a resistor: current rise against V / R (1 - exp(-t / tau)).\n\n### Model\n- `magnetic_fields_transient`, axisymmetric (x = r, y = z) on uniform 0.25 mm triangles: a slice of height `l_slice` of an infinitely long solenoid.\n- `core` (r < `a_core`): linear, relative permeability `mu_r`, no conductivity (a laminated or ferrite core: no eddy current).\n- `winding`: a coil on the shell `a_core` < r < `b_coil` with `N_turns` turns in the slice, drive 'circuit', no conductivity (its resistance is the circuit's R1).\n- Faces: perfect magnetic conductor on the top, the bottom (the solenoid continues: B_r = 0) and the outer face (H_z = 0 outside an infinite solenoid); the axis holds A_phi = 0.\n- `circuit`: V1 = `V0` DC through R1 = `R_s` into the winding; the run starts at rest, so the source is a step at t = 0.\n- Time scheme BDF2 (second-order backward differences, backward Euler on the first step) with `dt_step` = tau / 40 up to `t_end` = 3 tau.\n\n### Analytic\n- Ampere's law: H_z = N i / l in the core (B = mu0 mu_r H), falling linearly across the winding shell to 0 outside.\n- From the magnetic energy: L = 2 pi mu0 N^2 / l (mu_r a^2 / 2 + s b / 3 - s^2 / 4), s = b - a the shell thickness: 19.74 mH (`L_sol`; the core term carries 99.99 %).\n- i(t) = V0 / R (1 - exp(-t / tau)), tau = L / R = 1.97 ms; the core field B = mu0 mu_r N i / l.\n- The core field is linear in r for A_phi, so the linear elements hold it exactly (the thin winding shell holds 7e-5 of L): only the time scheme errs noticeably, by about (dt / tau)^2.\n\n### Probes tab\n`B_core` (B_z in the core) with the dashed `B_core_exact`; the circuit probe `i_winding` (I(X1), the winding current) with the dashed `i_exact`.\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `i_tau` | winding current at t = tau, from `i_winding` [A] | 2e-3 (BDF2 time error ~3e-4) |\n| `I_end` | winding current at `t_end` [A] | 2e-3 |\n| `L_field` | flux linkage / current of the winding at `t_end` [H] | 1e-3 |\n\n### Curves & tables\nThe `circuit` table lists the element voltages and currents of the last step; the result also carries every step's node voltages (`voltage_a`: the winding voltage L di/dt) and element currents (`current_X1`).\n\n### Notes\nAbout 120 steps on 352 triangles. Switch `time_scheme` to backward Euler to see the first-order lag: `i_tau` comes out about 0.7 % low. A larger `l_slice` or more `N_turns` change L as N^2 / l; a finite solenoid needs air above and below it and magnetic insulation far away (L then has no closed form).",
   "version": 1,
   "parameters": [
     {"name": "V0", "expression": 10.0, "description": "step voltage of V1 [V] (written into the netlist)"},
@@ -44,6 +44,8 @@
          "params": {"netlist": "* voltage step: V1 = 10 V from t = 0 (the run starts at rest) through R1 = 10 Ohm into the winding\nV1 in 0 DC 10\nR1 in a 10\nX1 a 0 winding"},
          "enabled": true},
         {"name": "B_core", "type": "probe", "selection": ["core_point"], "params": {"component": "B_y"},
+         "enabled": true},
+        {"name": "i_winding", "type": "circuit_probe", "selection": [], "params": {"quantity": "I(X1)"},
          "enabled": true}
       ],
       "every": 1,
@@ -57,18 +59,16 @@
   "study": {"type": "time_dependent", "settings": {"duration": "t_end"},
             "stored_fields": ["magnetic.B_y"], "sweep": null},
   "derived_values": [
-    {"name": "B_tau", "expression": "values", "selection": [], "operation": "at", "source": "magnetic.B_core",
-     "at": "tau"},
-    {"name": "B_end", "expression": "values", "selection": [], "operation": "last", "source": "magnetic.B_core"},
+    {"name": "i_tau", "expression": "values", "selection": [], "operation": "at", "source": "magnetic.i_winding",
+     "at": "tau", "reference": "I_inf*(1 - exp(-1))", "tolerance": 0.002},
     {"name": "I_end", "expression": "magnetic_winding_current", "selection": [], "operation": "expression",
      "reference": "I_inf*(1 - exp(-t_end/tau))", "tolerance": 0.002},
-    {"name": "i_tau", "expression": "B_tau/B_end*I_end", "selection": [], "operation": "expression",
-     "reference": "I_inf*(1 - exp(-1))", "tolerance": 0.002},
     {"name": "L_field", "expression": "magnetic_winding_flux_linkage/magnetic_winding_current", "selection": [],
      "operation": "expression", "reference": "L_sol", "tolerance": 0.001}
   ],
   "analytic_curves": [
     {"name": "B_core_exact", "target": "magnetic.B_core",
-     "expression": "mu0_const*mu_r*N_turns/l_slice*I_inf*(1 - exp(-t/tau))"}
+     "expression": "mu0_const*mu_r*N_turns/l_slice*I_inf*(1 - exp(-t/tau))"},
+    {"name": "i_exact", "target": "magnetic.i_winding", "expression": "I_inf*(1 - exp(-t/tau))"}
   ]
 }

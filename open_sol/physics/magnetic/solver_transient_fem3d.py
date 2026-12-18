@@ -40,13 +40,13 @@ Jiles-Atherton magnetisation ja_initial_m_x / _y / _z starts the JA rows at H = 
 (NedelecMagnetics3D.set_infinite_elements): the layer's linear curl and gauge terms on the mapped exterior, its energy
 and right-point work from its mapped curl matrix (_layer_curl); source-free linear air, no external field."""
 import math
-from collections import namedtuple
+from collections import OrderedDict, namedtuple
 from dataclasses import dataclass, replace
 
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.circuit import TIME_MATCH, CircuitNotConverged
+from ...core.circuit import RESPONSE_CACHE_SIZE, TIME_MATCH, CircuitNotConverged
 from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
 from ...core.body_totals import reached_planes, totals_scalars, unfold_totals
 from ...core.constants import DTYPE, FACES_3D, MU0
@@ -104,9 +104,20 @@ EPSILON = float(np.finfo(np.float64).eps)
 # stalled at ~2 on quadratic elements and passed at ~0.5 on linear ones), the warning suggests the gauge of TARGET, a
 # Newton failure names the gauge above HINT
 GAUGE_ROUNDING_WARNING, GAUGE_ROUNDING_TARGET, GAUGE_ROUNDING_HINT = 1.0, 1e-2, 1e-2
+# c0 / dt operator keys carry SCALE_KEY_DIGITS significant digits: a landing dt (end - start) differs from its
+# ladder rung by ulps, which must not refactorise
+SCALE_KEY_DIGITS = 13
+OPERATOR_CACHE_SIZE = RESPONSE_CACHE_SIZE   # c0 / dt operators (constant matrix + factor) a linear model beside a
+                                           # circuit keeps on a host back end (LRU, as the circuit's responses)
 # One solved step of _attempt for _accept / _discard: the unknowns (free dofs, conductor rows), Newton iterations,
 # history w_n A_n + w_previous A_n-1, c0 / dt, the step's end time and dt, the committed port currents before it
 _Attempt3D = namedtuple('_Attempt3D', 'state iterations history scale time dt currents')
+_CachedOperator = namedtuple('_CachedOperator', 'constant factor revision')   # (data, bordered matrix), its factor
+
+
+def _scale_key(scale) -> float:
+    """c0 / dt rounded to SCALE_KEY_DIGITS significant digits: the operator / port-response cache key."""
+    return float(f'{float(scale):.{SCALE_KEY_DIGITS - 1}e}')
 
 
 def constitutive_points(flux, curve_index, permeability, polarization, curves) -> tuple:
@@ -357,6 +368,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._owns_host_solver = host_solver is None
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
         self._factor = RecycledFactor(self.host_solver, real=True)
+        self._operator_cache = OrderedDict()   # c0 / dt -> _CachedOperator (linear model beside a circuit, host)
+        self._revision_count = 0   # operator revisions ever issued (never reset: a kept factor's revision stays unique)
         self.circuit = None
         self.finalize_warnings = []
         self.prepare(domain)
@@ -410,6 +423,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._matrix = None          # the reduced (bordered) operator of the factor
         self._operator_key = None    # c0 / dt of the constant part
         self._operator_revision = 0
+        self._drop_operator_cache()
         self._voltage_responses = None   # (revision, responses, impedance) of the voltage-driven coils
         self._step_context = None    # (c0 / dt, dt, history) of the step being solved
         self._stage = None           # the circuit's StageCoefficients of the step being solved (None without circuit)
@@ -532,7 +546,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         return [items[name] for name in self.circuit.system.port_names]
 
     def _step_controller(self, t) -> StepController:
-        """The kept StepController when it stands at t, else a new one (backward Euler first) from the committed
+        """The kept StepController when it stands at t, else a new one (backward Euler first; adaptive: on the dt
+        ladder time_step / 2^k, so _constant_operator's kept factors recur) from the committed
         circuit time (bitwise, so stage times land exactly), the port projections of the reset state handed to the
         circuit before its first step (coils: load . A on the free dofs; conductors 0, their flux scale is 0)."""
         controller = self._controller
@@ -546,7 +561,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             raise RuntimeError(f'{self._label()}: the step starts at t = {t:.12g} s but the external circuit is '
                                f'committed at t = {committed:.12g} s')
         controller = StepController(self.time_scheme, self.time_step, adaptive=self.adaptive_time_step,
-                                    label=self._label())
+                                    ladder=self.adaptive_time_step, label=self._label())
         controller.reset(start)
         if not circuit.history and not circuit.system.pending:
             if self._host_dirty:
@@ -611,9 +626,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                 if retakes > MAX_EVENT_RETAKES:
                     raise RuntimeError(f'{self._label()}: {retakes} retakes for switching events at t = {start:.9g} s '
                                        f'(switches {", ".join(event.switches)}): the switching time does not settle; '
-                                       'a control that jumps (an ideal PULSE / PWM edge) needs tr / tf > 0 or a '
-                                       'time-controlled switch; one that hovers at the threshold needs '
-                                       'hysteresis (VH)')
+                                       'a control that hovers at the threshold needs hysteresis (VH), one that '
+                                       'crosses it right after a step start without a source corner there (a '
+                                       'field-driven jump) a rise time')
                 if event.at == 'inside':
                     event_times = [event.time]
                 else:
@@ -1363,6 +1378,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._bind_remanence(curve_index)
         self._bind_external()
         self._operator_key = None
+        self._drop_operator_cache()
+        if self.circuit is not None:
+            self.circuit.operator_changed()   # keyed port responses of the old operators are stale too
         self._voltage_responses = None
         self._host_dirty = False
         self._built = True
@@ -1583,7 +1601,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         permeability (the Peclet number's); permeability: (n, 3) the per-axis mu_dc."""
         self._moving_of = np.full(self.window.size, -1, dtype=np.int64)
         self._velocity_data = self._velocity_matrix = None
-        self._factor.symmetric = not self.moving
+        self._factor.symmetric = not self.moving   # (cached factors are dropped by the build: _new_factor)
         if not self.moving:
             return
         mesh = self.domain.mesh
@@ -1637,23 +1655,65 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
 
     def _constant_operator(self, scale):
         """(data, bordered reduced matrix) of the constant part K_linear + M_alpha + s M_sigma - C (the motion term;
-        + border), rebuilt when s = c0 / dt changes."""
-        if self._operator_key != scale:
-            data = self._curl_data + self._gauge_data + scale * self._sigma_data
-            if self._velocity_data is not None:
-                data -= self._velocity_data
-            self._constant = (data, self._bordered_matrix(self._pattern.reduced(data), scale))
-            self._operator_key = scale
-            if self._nonlinear.size == 0:
+        + border), rebuilt when s = c0 / dt changes. A linear model beside a circuit on a host back end
+        (_caches_operators) keeps the last OPERATOR_CACHE_SIZE operators with their factors (LRU keyed by s, the
+        circuit's port responses keyed alike): a recurring dt (the adaptive ladder time_step / 2^k, the fixed step
+        after a landing) reuses its factorisation. The key is s rounded (_scale_key): ulp jitter of a landing dt
+        reuses the operator built at the first s of the key."""
+        key = _scale_key(scale)
+        if self._operator_key == key:
+            return self._constant
+        caching = self._caches_operators()
+        entry = self._operator_cache.get(key) if caching else None
+        if entry is not None:
+            self._operator_cache.move_to_end(key)
+            self._constant, self._factor, self._operator_key = entry.constant, entry.factor, key
+            self._matrix, self._operator_revision, self._voltage_responses = entry.constant[1], entry.revision, None
+            self.circuit.operator_changed(key)
+            return self._constant
+        data = self._curl_data + self._gauge_data + scale * self._sigma_data
+        if self._velocity_data is not None:
+            data -= self._velocity_data
+        self._constant = (data, self._bordered_matrix(self._pattern.reduced(data), scale))
+        self._operator_key = key
+        if self._nonlinear.size == 0:
+            if caching:
+                if len(self._operator_cache) >= OPERATOR_CACHE_SIZE:
+                    self._operator_cache.popitem(last=False)[1].factor.drop()
+                self._factor = self._new_factor()
+                self._set_matrix(self._constant[1], key=key)
+                self._operator_cache[key] = _CachedOperator(self._constant, self._factor, self._operator_revision)
+            else:
                 self._set_matrix(self._constant[1])
         return self._constant
 
-    def _set_matrix(self, matrix) -> None:
+    def _caches_operators(self) -> bool:
+        """Whether _constant_operator keeps several operators: a linear model (the matrix is the constant part)
+        beside an external circuit (sub-steps of several dt) on a host back end (cuDSS keeps one factor on its plan:
+        device memory)."""
+        return (self.circuit is not None and self._nonlinear.size == 0
+                and self.host_solver.back_end not in CUDSS_BACK_ENDS)
+
+    def _new_factor(self) -> RecycledFactor:
+        return RecycledFactor(self.host_solver, real=True, symmetric=not self.moving)
+
+    def _drop_operator_cache(self) -> None:
+        """Forget the cached operators (a build: materials, mesh, motion) and release their factors but the
+        current one (it refactorises at its next solve: a new revision)."""
+        for entry in self._operator_cache.values():
+            if entry.factor is not self._factor:
+                entry.factor.drop()
+        self._operator_cache.clear()
+
+    def _set_matrix(self, matrix, key=None) -> None:
+        """The factor's matrix: a new operator revision; the circuit's port responses follow (key: the cache key of
+        a kept operator, None: every cached response is stale)."""
         self._matrix = matrix
-        self._operator_revision += 1
+        self._revision_count += 1
+        self._operator_revision = self._revision_count
         self._voltage_responses = None
         if self.circuit is not None:
-            self.circuit.operator_changed()
+            self.circuit.operator_changed(key)
 
     def _points(self, chunk, part, flux) -> tuple:
         """(H (m, q, 3), tangent D (m, q, 6), energy density w (m, q); 0 on hysteretic elements) at the rule-point flux
