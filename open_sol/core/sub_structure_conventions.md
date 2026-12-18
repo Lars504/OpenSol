@@ -575,6 +575,14 @@ A new accepted sync joins this list.
   and the stepper restart after it; breakpoints() already drops corners within rounding of t0, so call it from the
   current time, never from a time nudged past a corner.
 
+- Export (`circuit_export.lumped_subckt`, layout in its header): takes plain arrays + port names, never physics
+  objects or result tables; a caller holding a matrix table unpacks it. Per-length matrices (2D planar impedance /
+  capacitance / conductance per metre) are multiplied only by an explicit `per_length=True, length=` (a length without
+  per_length raises): never infer per-length from units or mesh kind inside core. The text is for the core netlist
+  parser: it writes `.subckt <name> <pins>` / `.ends <name>`, H elements naming 0 V V sense sources and K naming the
+  L of the same subckt, so the parser's `.subckt` flattening must resolve those references inside the instance. 'node'
+  subckts end with the pin `ref` (connect to '0' for ground / infinity); ports named '0', 'gnd' or 'ref' raise.
+
 ## Circuit devices (`circuit_devices`, numpy only, no MNA)
 - Evaluators return terminal currents INTO the device and terminal charges (both sum to zero) with their Jacobians
   over terminal voltages; the MNA engine stamps them like any element and owns everything else (internal RS node of a
