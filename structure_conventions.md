@@ -566,7 +566,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   (FixedPatternCsr, block patterns, device tangents, Bloch), domain / sampling / transfers, scalar diffusion (2D and
   tetrahedra), factor entry count, error indicators, tetrahedra (gmsh solids, sheets, CAD imports, the box-method dual), Nedelec surface
   terms (ports), vector elasticity on tetrahedra, complex scalar harmonic systems, mixed u-p, squeeze film, reduced
-  sweeps, line elements, prestress, total-Lagrangian kernels (finite_strain), self-tests.
+  sweeps, line elements, prestress, total-Lagrangian kernels (finite_strain), infinite elements, interface layers (thin films, contact
+  resistances: doubled dofs), self-tests.
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
   grid transfers, mirror planes, forces (Maxwell stress, body totals), field lines (tracer, samplers, ionisation
   integrals), cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables

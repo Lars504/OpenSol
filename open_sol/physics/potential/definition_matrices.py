@@ -2,18 +2,18 @@
 electric_currents_ac (the Maxwell admittance Y = G + j omega C of every terminal, the impedance Z = Y^-1 when a ground
 exists, and a SPICE subcircuit of the network as an export file), the side-by-side table of several terminal
 matrices, the subcircuit export, the feature's validation and its memory / run-time counts. The table and export
-helpers take plain (names, matrix) pairs, so the static types' capacitance / conductance matrices can reuse them."""
+helpers take plain (names, matrix) pairs: the static types' capacitance / conductance matrices
+(definition_terminals) reuse them."""
 import numpy as np
 
 from ...core.circuit_export import REFERENCE_PIN, lumped_subckt, spice_name
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, solver_items
 from ...fem.diffusion import cudss_back_end
-from ...model.definition_helpers import apply_matrix_marker
+from ...model.definition_helpers import apply_matrix_marker, subckt_export
 from ...model.schema import FeatureType, Issue, feature_path
 from .terminal_network import TERMINAL_COLUMNS, matrix_table, principal_pivot
 
 ADMITTANCE_MATRIX_FEATURE = 'admittance_matrix'
-SUBCKT_EXTENSION = '.sub'          # export_file of a matrix feature: '<feature>.sub' in the run directory
 # transient phase of the cuDSS block solve of the matrix columns (after the run's own solves; never overlaps them)
 MATRIX_SOLVE_PHASE = 'terminal matrix columns'
 _TABLE_KEYS = frozenset({'kind', 'columns', 'units', 'rows', 'names'})
@@ -48,22 +48,21 @@ def matrix_tables(names, parts) -> dict:
     return merged
 
 
-def node_subckt_export(feature_name, names, *, conductance=None, admittance=None, frequency=None, per_length=False,
-                       length=None, comment=None) -> dict:
+def node_subckt_export(feature_name, names, *, capacitance=None, conductance=None, admittance=None, frequency=None,
+                       per_length=False, length=None, comment=None) -> dict:
     """Result keys of a terminal network's SPICE subcircuit (core.circuit_export.lumped_subckt kind 'node': pins = the
-    terminals, then 'ref' = the grounds): export_file '<feature>.sub' + export_text, or export_note with the reason
-    when the matrices are no passive branch network (a negative branch beyond round-off, e.g. the capacitance part of
-    a Maxwell-Wagner admittance) or the names do not fit SPICE. Matrices are whole-device totals; per_length True
-    divides them by `length` and lets the export multiply them back (the subcircuit states that length)."""
+    terminals, then 'ref' = the grounds / reference): export_file '<feature>.sub' + export_text, or export_note with
+    the reason when the matrices are no passive branch network (a negative branch beyond round-off, e.g. the
+    capacitance part of a Maxwell-Wagner admittance; a nonsymmetric matrix of mixed mirror factors) or the names do
+    not fit SPICE. Matrices are whole-device totals; per_length True divides them by `length` and lets the export
+    multiply them back (the subcircuit states that length)."""
     scale = float(length) if per_length else 1.0
-    matrices = {'conductance': None if conductance is None else np.asarray(conductance) / scale,
+    matrices = {'capacitance': None if capacitance is None else np.asarray(capacitance) / scale,
+                'conductance': None if conductance is None else np.asarray(conductance) / scale,
                 'admittance': None if admittance is None else np.asarray(admittance) / scale}
-    try:
-        text = lumped_subckt(feature_name, names, kind='node', frequency=frequency, per_length=per_length,
-                             length=length if per_length else None, comment=comment, **matrices)
-    except ValueError as error:
-        return {'export_note': f'no subcircuit export: {error}'}
-    return {'export_file': spice_name(feature_name, 'feature name') + SUBCKT_EXTENSION, 'export_text': text}
+    return subckt_export(feature_name, lambda: lumped_subckt(
+        feature_name, names, kind='node', frequency=frequency, per_length=per_length,
+        length=length if per_length else None, comment=comment, **matrices))
 
 
 # ---- admittance_matrix of electric_currents_ac ----
@@ -118,8 +117,14 @@ def _validate_admittance(vctx, physics_spec, feature_spec, values):
     terminals = [feature.name for feature in physics_spec.features if feature.enabled and feature.type == 'terminal']
     if not terminals:
         issues.append(Issue('error', path, 'admittance_matrix needs at least one enabled terminal'))
-    pins = {}
-    for name in terminals:
+    return issues + subckt_pin_issues(path, terminals)
+
+
+def subckt_pin_issues(path, names) -> list:
+    """Warning per terminal name the subcircuit export cannot take as a pin (not a SPICE name, a reserved pin, or the
+    same SPICE name as an earlier terminal): the export is skipped, the matrices stay."""
+    issues, pins = [], {}
+    for name in names:
         try:
             pin = spice_name(name).lower()
         except ValueError:

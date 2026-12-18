@@ -535,9 +535,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   a stretched layer raise (a mass-type term would need det F x r' / r; `assemble_mass` refuses a SplitCoefficient).
 - Diffusion systems (both dims): `FEMDiffusionSystemCommon.set_infinite_elements(map)` sets `stretch` (the assembly's
   SplitCoefficient hook), holds `outside` (add_held) and the outer surface (add_fixed_dofs) at u = 0: the layer's
-  boundary edges / faces away from the inner region whose corners all pass `map.on_outer_surface` (mirror planes
-  crossing the layer stay free; a radial layer ending on the mesh boundary inside the window is held too, not only
-  window faces). 2D refuses (NotImplementedError) loss / capacity ON the layer (3D: any loss / capacity), a nodal
+  boundary edges / faces away from the inner region whose corners all pass `map.on_outer_surface`, minus the window
+  edges / faces of the sides the layer does not stretch (`map.layer_faces`; a frame-corner face on a mirror plane
+  has every corner on some outer face; the same rule as magnetic nedelec_common3d), so mirror planes crossing the
+  layer stay free; a radial layer ending on the mesh boundary inside the window is held too. 2D refuses (NotImplementedError) loss / capacity ON the layer (3D: any loss / capacity), a nodal
   capacity or extra_operator, a P0 or point source in the layer and a moved layer node; outlines, held bodies and
   Neumann / Robin terms inside the layer are the caller's to refuse. Physics side:
   `FEMDiffusionPhysicsCommon.set_infinite_elements(mask, kind, centre, axis, pole_distance)` builds the map (3D
@@ -546,6 +547,29 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - A planar 2D layer holds no net line charge with the outer surface at infinity: ln r' diverges there (and the natural
   condition would force zero total flux). Fix u = 0 there only for charge-neutral fields (dipoles); a monopole needs a
   finite pole (pole_distance > thickness) with a held value, or a held electrode taking the charge.
+
+## Interface layers (`interface_layers.py`; thin films, contact resistances)
+- Rules (sides, ends, junctions, copy numbering, the jump block): module header. Users: the diffusion systems'
+  `add_interface_layer` (below), magnetic thin_layers `split_sheet_dofs` (junctions refused), and the place a
+  complex system (electric_currents_ac) would take it: split_interface + split_dof_map(_3d) of its full map +
+  interface_coupling_matrix (complex h) in its operator.
+- Copies are numbered after every mesh entity (`DofMap` / `DofMap3D.copy_origin`): entity lookups (`edge_dofs`,
+  `node_dofs`, `face_dofs`) return every side of a split entity, element lookups (`element_dofs`, 3D
+  `face_local_dofs(faces, elements)`) the element's own side; `dof_points` / `entity_ids` put a copy at its entity;
+  `sampling.node_values` (display nodes) shows the first side. Code that reads a split map by entity must decide
+  which it wants (held regions: `held_side_dofs`).
+- The split groups on a fixed element set chosen at setup (`interface_elements`, default the window), not the active
+  set of each assembly: an end the active set alone separates (a film ending on an element that stops conducting
+  later) stays shared there (conforming, local error). A physics passes the elements carrying its unknown.
+- Diffusion systems (both dims): `add_interface_layer(facets, h, elements)` before the first assembly (RuntimeError
+  after: the full numbering grows; `full` and `values` are replaced, so nothing may keep them across it), the union
+  of every layer split once; `set_interface_coefficient` any time (re-assembly). The term is one kept term per layer
+  (inputs: map / active set, facets, h, a version that set_interface_coefficient bumps: a callable h is otherwise
+  reused while the same object). Refused: complex h; a facet with one solved side (a contact on an unsolved
+  electrode's outline is a Robin condition); Robin or nonzero Neumann conditions on layer facets; periodic /
+  electrode ties on split entities; a layer in an infinite-element layer; a point source on a split node (2D).
+  Dirichlet edges / faces hold every side; held regions (2D) their own side (`_held_dofs`, also `region_dofs`
+  reactions), every side when their elements are unsolved; full ids taken before the split name the first side.
 
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh

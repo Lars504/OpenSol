@@ -566,7 +566,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   factors: see magnetic_fields_ac_3d; the same unfolded-drive and totals rules).
 - Unknown: real A on Nedelec degree 1 / 2 (`discretization`). The gauge alpha_e = gauge nu0 / (mu_e L^2) is per
   element, with the largest initial mu (bh_curve: 1 / (mu0 initial_reluctivity)). Time schemes: variable-step BDF2
-  (backward Euler on the first step) or backward_euler. The factor is real (`RecycledFactor(real=True)`;
+  (backward Euler on the first step) or backward_euler (`core.time_stepping.bdf_coefficients`; the definition keeps
+  its choice order ('bdf2' first, saved models), the solver checks BDF_SCHEMES). The factor is real (`RecycledFactor(real=True)`;
   harmonic_direct estimates with value_bytes 8).
 - Operator: one FixedPatternCsr over the window element dofs, with one group per `NONLINEAR_CHUNK` saturating
   elements. Constant data = curl (linear elements) + gauge + (c0 / dt) sigma. It is rebuilt only when c0 / dt changes.
@@ -577,7 +578,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `_points` sends curve index HYSTERETIC (-3) to `hysteresis3d.HysteresisPoints3D`. A new law goes there, not into
   Newton.
 - Newton minimises W_nl + z C z / 2 - load z with an Armijo line search (system_fem constants). Port currents stay
-  frozen in the line search. Non-convergence raises. The step measure is the change of B at the saturating elements'
+  frozen in the line search. Non-convergence raises FieldNotConverged (beside a circuit: retaken shorter). The step
+  measure is the change of B at the saturating elements'
   rule points, never of A: A's gradient part is fixed only by the gauge mass, so each solve of the full state moves
   it by ~ cond x eps |A| (measured 4e-3 relative at gauge 1e-9, steady across iterations) while B is unchanged.
 - Solid conductors: terminals are window sides (`plus_face` / `minus_face`, which must be insulation sides of the
@@ -585,8 +587,20 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   Voltage drive is a load; current / circuit drive borders the system with q = V / s (`_bordered_matrix`). Circuit
   port of a conductor: column 1 / current_factor on its border row, scale s current_factor voltage_factor (a coil:
   scale, R_dc and offset x mirror_factor).
-- The external circuit is backward Euler only: bdf2 with a circuit drive is a validation error and a finalize raise.
-  A voltage-driven coil beside a circuit is refused for the same reason.
+- Steps: `_attempt` (scratch only: step context, lift, `_stage`, operator, port currents, the JA trial, the circuit's
+  pending stage) then `_accept` (circuit commit, JA commit, magnet caps, `_finish_step`) or `_discard` (circuit
+  discard, port currents back to the committed ones). Anything new a step commits goes into `_accept`. Without a
+  circuit step() is one attempt + accept on time_step (BDF2 history from `_dt_previous`, as before); with one
+  `_sub_steps` mirrors magnetic_fields_transient's `_circuit_steps` (same order, limits, first step unjudged, controller
+  None after reset_records / restore_solution, sub_step_* counters, adaptive without a circuit refused), the circuit on
+  the field's stage (BDF2 too; `_attempt` refuses a stage c != c0 / dt). Port flux error: coils weigh m (= default
+  voltage_scale / c), conductor ports 0 (their projection q = V dt / c0 depends on dt, no state). Circuit snapshot in
+  solution_state. History rows (circuit records, B-H loops, energies, the heat window) grow per sub-step; probes and
+  the harmonic analysis sample at the runner's step ends.
+- Voltage-driven coils are a Schur complement inside `circuit_solve`: rhs and solution carry one extra row per such
+  coil (drive u = V + load . history / dt - s load . lift; current), linear in the extended rhs, so the circuit's
+  Schur complement closes around it (its port columns carry 0 there; R_dc may be 0). Both drives work beside a
+  circuit. The outer Newton also needs these port currents settled (`_currents_settled`, as 2D).
 - Heat: magnetic_transient_3d_heat_loss (`coupling/definitions_acdc.py`) reads `take_loss_power` (window-averaged
   q_eddy plus the hysteretic work rate) like the planar type.
 - Self-tests (`selftests_transient3d.py`) set gauge_regularization 1e-9 where an identity is checked to 1e-5 or
@@ -787,9 +801,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Formulas and conventions: module header (two-port nu gamma [[coth, -csch], [-csch, coth]](gamma d) on the side
   traces, backed one-sided coth / tanh, gap d nu int B_n^2, Leontovich nu_c gamma; loss (omega / 2) Im(a^H K a),
   energy Re / 4). The drawn material under a sheet or gap line is never reduced by d.
-- magnetic_fields_ac triangles: interior sheets double the dofs (`split_sheet_dofs`: union-find of the elements
-  around each sheet node across non-sheet edges; > 2 groups raise; P2 mid nodes always split, on the side of a split
-  end node). Every assembly / load / post-process of the solve must use the split `_blocks` and the split numbering
+- magnetic_fields_ac triangles: interior sheets double the dofs (`split_sheet_dofs` = `fem.interface_layers`
+  split_interface on the window map's elements with junctions refused (> 2 sides raise), copies numbered after the
+  map's dofs; fem sub file "Interface layers"). Every assembly / load / post-process of the solve must use the split `_blocks` and the split numbering
   (n_dofs = window dofs + copies, copies after them; `_potential` has that size, `values` = full_values of the first
   n_original only, i.e. the window side). A new pass over `system.blocks` with `_potential` is wrong beside a sheet.
   A closed sheet (a tube) links its inside to the outside only through its layer matrix: any connectivity / anchor
@@ -843,6 +857,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   solution (AC). They read `RecycledFactor.solve` at the current revision: after a recycled (GMRES) solve the revision
   is the old factor's, so the matrix re-solves by GMRES too (correct, slower). Mirror conventions = coil_results'
   (2D solid: current x m of the driven conductor; 3D conductors: unfolded current 1 = 1 / current_factor drawn).
+- Their SPICE export (`definition_homogenization`, `core.circuit_export.lumped_subckt` kind 'pair' through
+  `model.definition_helpers.subckt_export`, the same helper potential's node_subckt_export uses; magnetic never
+  imports physics.potential): inductance_matrix -> L + K only (magnetostatics_3d coils carry no DC resistance);
+  impedance_matrix -> R + L (+ H for mutual R) at the frequency; planar 2D (per metre) multiplies by the feature's
+  own `length` Param (magnetic_fields_ac has no thickness setting), axisymmetric / 3D are whole-device. Ports are the
+  device names in solver order; a non-symmetric matrix (devices of different mirror factors), L not PD or R not PSD
+  gives export_note, never a raise. The feature's resolved values reach the result through `MatrixMarker.values`.
 - Homogenization (`homogenization.py`, its header holds the formulas): litz = stranded coil `winding` 'litz' (2D AC
   tensor and triangles): complex nu on the winding (proximity) and a COMPLEX stranded resistance (skin + local strand
   field) through `_stranded_resistance` (also the circuit port's series term on triangles); fill from turns x strands.

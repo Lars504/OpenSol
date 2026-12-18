@@ -22,6 +22,7 @@ from .diffusion import (EdgeCondition as FaceCondition,   # FaceCondition: the s
                         direct_factor_item, fem_system_estimate, host_direct_name, lagrange_entries_per_dof,
                         robin_anchoring, robin_assembled)
 from .dofs3d import lagrange_dofs_3d
+from .interface_layers import split_dof_map_3d
 from .mesh import side_members
 from .mesh3d import clamp_into_window_3d, plane_slack, window_faces
 from .sampling3d import PointLocator3D, centroid_values_3d, evaluate_lagrange_3d
@@ -60,6 +61,16 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
     def _full_ids(self, ids) -> np.ndarray:
         return ids   # the system numbering is the full-mesh one
 
+    def _window_side(self, face) -> np.ndarray:
+        return self.face_faces(face)
+
+    def _apply_split(self, split) -> None:
+        self.reference_full = split_dof_map_3d(lagrange_dofs_3d(self.mesh, self.order), split)
+        self.full = (self.reference_full if self.geometry is self.mesh
+                     else split_dof_map_3d(lagrange_dofs_3d(self.geometry, self.order), split))
+        self._shell = None
+        self._terms = KeptTerms()
+
     def set_geometry(self, view) -> None:
         """Mesh view the next assembly integrates on: `mesh` itself or a fem.coefficient_pde.DeformedMesh of it (a
         moving mesh): `full` becomes the (topologically identical) Lagrange map on the view, so every assembly, flux
@@ -70,7 +81,8 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         if view is not self.mesh and getattr(view, 'base', None) is not self.mesh:
             raise ValueError(f'{self.label()}: set_geometry needs this mesh or a DeformedMesh of it')
         self.geometry = view
-        self.full = self.reference_full if view is self.mesh else lagrange_dofs_3d(view, self.order)
+        self.full = (self.reference_full if view is self.mesh
+                     else split_dof_map_3d(lagrange_dofs_3d(view, self.order), self.interface_split))
         self._terms = KeptTerms()
         self.operator_dirty = True
 
@@ -121,14 +133,10 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         """Tie full-mesh dofs u_destination = sign u_source (+1 periodic, -1 antiperiodic; fem.periodic_constraints):
         the free dofs solve on their class roots (P^T K P), fixed values propagate through the classes; every tied dof
         must be active (an inactive member raises at assembly)."""
-        from .periodic_constraints import PeriodicConstraints
         destination = np.asarray(destination, dtype=np.int64)
         self._periodic_pairs.append((destination, np.asarray(source, dtype=np.int64),
                                      np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
-        self.periodic = PeriodicConstraints(self.full.n_dofs,
-                                            *(np.concatenate(parts) for parts in zip(*self._periodic_pairs)),
-                                            label=self.label)
-        self.operator_dirty = True
+        self._rebuild_periodic()
 
     def face_faces(self, face) -> np.ndarray:
         """Int64 mesh faces of the window on an outer face (fem.mesh3d.window_faces, cached)."""
@@ -207,12 +215,14 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         for index, (faces, condition, _) in enumerate(self._all_face_conditions()):
             faces = self._active_faces(faces) if len(faces) else faces
             if len(faces) and robin_assembled(condition):
+                self._refuse_interface_facets(faces, 'a Robin condition')
                 terms.append(kept.term(f'robin {index}', (faces, condition.h),
                                        lambda: assemble_face_mass_3d(full, faces, condition.h)))
                 anchored_dofs[full.face_dofs(robin_anchoring(faces, condition))] = True
         if self.extra_operator is not None:   # FEMDiffusionSystemCommon.extra_operator; zero row sums: no anchor
             elements = np.flatnonzero(active)
             terms.append(self.extra_operator(elements, full.element_dofs[elements], full.n_dofs, tensor))
+        terms.extend(self._interface_terms(kept, full, active, active, False))   # zero row sums: no anchor
         kept.drop_unused()
         terms.extend(self.extra_terms.values())   # owner terms (magnetic thin sheets): no anchors
         fixed_value, _ = self._fixed_values()
@@ -298,6 +308,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
                 load += assemble_lagrange_load_3d(full, density, elements=self.active)
         for faces, condition, _ in self._all_face_conditions():
             if condition.kind == 'neumann' and condition.value != 0.0 and len(faces):
+                self._refuse_interface_facets(faces, 'a boundary flux')
                 load += assemble_face_load_3d(full, self._active_faces(faces), condition.value)
         sources = [entry for entry in self.point_sources if self.active[entry[0]]]
         if sources:

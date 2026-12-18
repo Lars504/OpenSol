@@ -9,6 +9,7 @@ level."""
 from dataclasses import replace
 
 from ...core import time_estimate as te
+from ...core.circuit import response_cache_bytes
 from ...core.body_totals import FORCE_SUFFIXES
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES,
@@ -25,7 +26,8 @@ from ...model.expressions import ExpressionError
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
-from ..circuit_feature import (EXTERNAL_CIRCUIT_FEATURE, circuit_port_count, external_circuit_feature,
+from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE, TIME_TOLERANCE_SETTING,
+                               circuit_port_count, circuit_step_params, external_circuit_feature,
                                validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_items, host_ldlt_factor_items
 from .coils_general3d import coil_path, coil_path_params
@@ -71,15 +73,17 @@ _REAL_FACTOR_SHARE = 12.0 / 20.0   # real SuperLU factor bytes / complex (8 B va
 # ---- settings ----
 _SETTINGS = (
     Param('time_step', 'float', 1e-4, label='Time step', unit='s', min=0.0, min_exclusive=True,
-          help='Step of the time scheme (dt_limit). Keep it well below the waveform period (20 steps per period or '
+          help='Step of the time scheme (dt_limit; with an external_circuit the largest sub-step: steps land on its '
+               'breakpoints and switching events). Keep it well below the waveform period (20 steps per period or '
                'more) and the eddy-current time mu sigma L^2 of interest.',
           tip='Length of one time step. Use at least 20 steps per period of the excitation.'),
     Param('time_scheme', 'choice', 'bdf2', label='Time scheme', choices=('bdf2', 'backward_euler'),
           choice_labels=(('bdf2', 'BDF2 (second order)'), ('backward_euler', 'Backward Euler (first order)')),
           help="'bdf2': variable-step second-order backward differences (backward Euler on the first step); "
-               "'backward_euler': first order, strongly damped. An external_circuit needs 'backward_euler' (the "
-               'circuit steps by backward Euler).',
+               "'backward_euler': first order, strongly damped. An external_circuit steps with the same scheme, both "
+               'restarting by backward Euler after each circuit breakpoint and switching event.',
           tip='Order of the time stepping; BDF2 is more accurate for the same step.'),
+    *circuit_step_params(),   # adaptive_time_step (only beside an external_circuit: validation error), time_tolerance
     DISCRETIZATION_PARAM,
     Param('gauge_regularization', 'float', 1e-6, label='Gauge regularisation', unit='1', min=0.0,
           min_exclusive=True, max=1e-2,
@@ -385,18 +389,13 @@ def _highest_frequency(params):
 
 
 def _drive_issues(physics_spec, settings_values, path):
-    """'bdf2' or a voltage-driven coil beside an external circuit, more than one harmonic_analysis (errors); a
-    periodic drive with fewer than MIN_STEPS_PER_PERIOD steps per period of its highest order (warning)."""
+    """adaptive_time_step without an external circuit, more than one harmonic_analysis (errors); a periodic drive
+    with fewer than MIN_STEPS_PER_PERIOD steps per period of its highest order (warning)."""
     issues = []
-    if _enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE):
-        if settings_values.get('time_scheme') == 'bdf2':
-            issues.append(Issue('error', path, "an external_circuit steps by backward Euler: set time_scheme "
-                                               "'backward_euler'"))
-        voltage = [feature.name for feature in _enabled(physics_spec, 'coil')
-                   if isinstance(feature.params, dict) and feature.params.get('drive') == 'voltage']
-        if voltage:
-            issues.append(Issue('error', path, f"coil(s) {', '.join(voltage)} with drive 'voltage' beside an "
-                                               'external_circuit: drive them from the circuit (a V source)'))
+    if settings_values.get(ADAPTIVE_TIME_STEP_SETTING) and not _enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE):
+        issues.append(Issue('error', path, f'{ADAPTIVE_TIME_STEP_SETTING} needs an external_circuit (the step error '
+                                           "is measured on the circuit and its coils' flux linkages): turn it off or "
+                                           'add the circuit'))
     analyses = _enabled(physics_spec, 'harmonic_analysis')
     if len(analyses) > 1:
         issues.append(Issue('error', path, f'{len(analyses)} harmonic_analysis features: at most one per physics'))
@@ -511,7 +510,9 @@ def _create(ctx, physics_spec, values):
                                            nonlinear_tolerance=values['nonlinear_tolerance'],
                                            nonlinear_max_iterations=values['nonlinear_max_iterations'],
                                            host_solver=ctx.solvers(physics_spec.name)['linear'],
-                                           hysteresis_model=values['hysteresis_model'])
+                                           hysteresis_model=values['hysteresis_model'],
+                                           adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING],
+                                           time_tolerance=values[TIME_TOLERANCE_SETTING])
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     for region in ctx.material_regions:
         raw_rows = region.properties.get(BH_CURVE_PROPERTY)
@@ -623,6 +624,12 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
                       'linearises H(B) at the latest field, factorises the new matrix and solves for a correction, '
                       'with a line search, until the change of B is small.' if saturating else
                       ' All materials are linear, so the matrix stays the same for every step of one length.')
+    if _enabled(context.physics_spec, EXTERNAL_CIRCUIT_FEATURE):
+        nonlinear_text += (' The external circuit is solved with every field solve (its devices through their '
+                           'impedance on the factor); its source corners and switching events split a step into '
+                           'shorter ones, each restarting by backward Euler'
+                           + (', and the local error sizes the steps up to the time step.'
+                              if settings_values.get(ADAPTIVE_TIME_STEP_SETTING) else '.'))
     steps.append(MethodStep(
         'time_steps', f'Step the field in time ({scheme}' + (', Newton)' if saturating else ')'),
         f'Each time step of {time_step:g} s solves for the potential at its end, with the eddy currents from the '
@@ -691,14 +698,23 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
                        symbols=symbols)
 
 
+def _port_counts(physics_spec) -> tuple:
+    """(external-circuit ports: enabled coils / solid conductors with drive 'circuit', enabled coils with drive
+    'voltage')."""
+    voltage = sum(1 for feature in _enabled(physics_spec, 'coil')
+                  if isinstance(feature.params, dict) and feature.params.get('drive') == 'voltage')
+    return circuit_port_count(physics_spec, _DEVICE_FEATURES), voltage
+
+
 def _memory_estimate(settings_values, mesh, context):
     """Host: the pattern (indices) and its float64 data arrays, the factor (real SuperLU from the 3D curl-curl
     heuristic, an LU anyway; MUMPS / PARDISO scaled, LDL^T or with moving conductors LU; cuDSS: harmonic_direct items
     at 8 B on the 3D fill law, LU with moving conductors), one assembly chunk of element blocks, A and its history,
     the element results, materials and loss window, the motion term, the saturating elements' rule-point tangents and
-    the Jiles-Atherton state when a material saturates / is hysteretic, the conductors' vectors; device: the float32
-    element state (uncalibrated). The unknowns include the bordered conductor rows. Its solve method:
-    _transient_method."""
+    the Jiles-Atherton state when a material saturates / is hysteretic, the conductors' vectors, the cached port
+    responses of the external circuit (core.circuit.response_cache_bytes, one operator) and of the voltage-driven
+    coils; device: the float32 element state (uncalibrated). The unknowns include the bordered conductor rows. Its
+    solve method: _transient_method."""
     from .solver_transient_fem3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
     order = element_order(settings_values)
     rows = bordered_conductor_rows(context.physics_spec)
@@ -750,6 +766,13 @@ def _memory_estimate(settings_values, mesh, context):
         label = 'Jiles-Atherton state and evaluation (host float64' + (', vector model)' if vector else ')')
         nonlinear_items += ((label,
                              per_row * _JA_ROWS[order] * FLOAT64_BYTES * elements),)
+    ports, voltage_coils = _port_counts(context.physics_spec)
+    if ports:   # core.circuit.FieldCircuit: one cached response per port (real factor solves, key-less)
+        nonlinear_items += (('external-circuit port responses (host float64)',
+                             int(response_cache_bytes(unknowns + voltage_coils, ports, FLOAT64_BYTES))),)
+    if voltage_coils:   # the responses and their columns while built (circuit_solve's Schur complement)
+        nonlinear_items += (('voltage-coil port responses (host float64)',
+                             2 * voltage_coils * FLOAT64_BYTES * unknowns),)
     conductors = len(_enabled(context.physics_spec, 'solid_conductor'))
     conductor_items = ()
     if conductors:   # phi0, g, c per conductor, the gradient matrix and the bordered copy of the free block
@@ -770,7 +793,8 @@ def _memory_estimate(settings_values, mesh, context):
 
 
 def _time_estimate(settings_values, mesh, context):
-    """Per time step (dt_limit = time_step): the 'linear' solves (saturating or hysteretic: a guess of
+    """Per time step (dt_limit = time_step; with an external circuit the steps are counted at time_step, its extra
+    sub-steps are not_estimated): the 'linear' solves (saturating or hysteretic: a guess of
     NEWTON_ITERATIONS_GUESS, each a new operator, plus one per circuit port; linear: one solve on the kept factor,
     factorised once per c0 / dt: twice per run with BDF2), the Newton passes over the nonlinear elements, their
     Jiles-Atherton rows and the post-processing of the accepted step (the constants above)."""
@@ -779,9 +803,7 @@ def _time_estimate(settings_values, mesh, context):
     unknowns = float(free_unknowns(mesh, settings_values, context) + bordered_conductor_rows(context.physics_spec))
     saturating = _saturates(context)
     moving = bool(_enabled(context.physics_spec, 'moving_conductor'))
-    ports = circuit_port_count(context.physics_spec, _DEVICE_FEATURES) + sum(
-        1 for feature in _enabled(context.physics_spec, 'coil')
-        if isinstance(feature.params, dict) and feature.params.get('drive') == 'voltage')
+    ports = sum(_port_counts(context.physics_spec))
     iterations = float(NEWTON_ITERATIONS_GUESS) if saturating else 1.0
     bdf2 = settings_values.get('time_scheme') == 'bdf2'
     on_cudss = linear_solver_cudss(context.solvers)
@@ -843,6 +865,10 @@ def _time_estimate(settings_values, mesh, context):
     if moving and on_cudss:
         not_estimated += ('the extra work of the unsymmetric (LU) cuDSS factorisation of moving conductors (the 3D '
                           'cuDSS fit prices an LDL^T; host SuperLU is an LU either way)',)
+    if _enabled(context.physics_spec, EXTERNAL_CIRCUIT_FEATURE):
+        not_estimated += ('external circuit sub-steps (breakpoints, switching events, retakes, adaptive steps: each '
+                          'a landing step and a backward-Euler restart, a linear model refactorising per new c0 / dt) '
+                          'and the port responses per factorisation',)
     return te.combine((te.TimeEstimate(tuple(items), not_estimated=not_estimated, dt_limit=time_step), linear))
 
 
@@ -1003,7 +1029,11 @@ _PHYSICS_DESCRIPTION = (
     'kind) elements of degree 2 (quadratic) or 1 on affine tetrahedra; in insulators A is fixed by a small '
     'regularisation (setting gauge_regularization). Time: BDF2 (backward Euler on the first step) or backward Euler '
     '(setting time_scheme). Drives: sine, step, sum-of-sines or expression waveforms with an offset and a smooth '
-    'ramp. Stranded coils with current or voltage waveforms or an external circuit (backward Euler only); applied '
+    'ramp. Stranded coils with current or voltage waveforms or an external circuit (SPICE-like netlist with diodes, '
+    'switches and transistors, the same time scheme; solid conductors too; steps land on its source corners and '
+    'switching events, adaptive_time_step sizes them by the local error of the circuit and coil flux linkages, '
+    'time_step the largest; the circuit table, B-H loops and energies get one row per sub-step, probes one sample per '
+    'time_step); applied '
     'tangential H(t) on outer faces; uniform external fields B(t) held on the insulation faces. B-H loops at points; '
     'a harmonic analysis over whole periods with a periodic steady-state stop. Outer faces default to magnetic insulation; symmetry (n x H = 0) '
     'and antisymmetry (n x A = 0) faces are model mirror planes (energies, coils and conductors unfolded; parity '

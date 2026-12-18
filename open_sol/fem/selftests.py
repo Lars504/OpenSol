@@ -10,6 +10,7 @@ from .selftests_elements import ELEMENT_SELFTEST_CASES
 from .selftests_gmsh_shapes3d import GMSH_SHAPES_3D_SELFTEST_CASES
 from .selftests_harmonic import HARMONIC_SELFTEST_CASES
 from .selftests_infinite_elements import INFINITE_ELEMENTS_SELFTEST_CASES
+from .selftests_interface_layers import INTERFACE_LAYERS_SELFTEST_CASES
 from .selftests_line_fem import LINE_FEM_SELFTEST_CASES
 from .selftests_mesh_sizes3d import MESH_SIZES_3D_SELFTEST_CASES
 from .selftests_mesh_symmetry import MESH_SYMMETRY_SELFTEST_CASES
@@ -39,4 +40,4 @@ FEM_SELFTEST_CASES = (MESHER_SELFTEST_CASES + ELEMENT_SELFTEST_CASES + DIFFUSION
                       + ELASTIC_DRIVES_SELFTEST_CASES + NEDELEC_FACES_3D_SELFTEST_CASES
                       + GMSH_SHAPES_3D_SELFTEST_CASES + CURVED_3D_SELFTEST_CASES + QUALITY_MEASURES_SELFTEST_CASES
                       + VORONOI_3D_SELFTEST_CASES + PERIODIC_CONSTRAINTS_SELFTEST_CASES
-                      + INFINITE_ELEMENTS_SELFTEST_CASES)
+                      + INFINITE_ELEMENTS_SELFTEST_CASES + INTERFACE_LAYERS_SELFTEST_CASES)

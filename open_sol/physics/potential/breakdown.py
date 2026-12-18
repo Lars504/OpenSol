@@ -151,7 +151,9 @@ class BreakdownIntegral:
         given = float(self.values['reference_voltage'])
         if given > 0.0:
             return given
-        voltages = [float(region.voltage) for region in getattr(solver, 'held_regions', ())]
+        # set voltages only: a floating / charge / current-driven region's voltage field is a 0 placeholder
+        voltages = [float(region.voltage) for region in getattr(solver, 'held_regions', ())
+                    if getattr(region, 'drive', 'voltage') == 'voltage']
         spread = (max(voltages) - min(voltages)) if len(voltages) > 1 else (abs(voltages[0]) if voltages else 0.0)
         if not spread > 0.0:
             raise ValueError(f'{self.label}: no voltage difference between the held electrodes ({voltages or "none"}); '
