@@ -46,6 +46,18 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   re-assembly; coupled source only: re-solve on the same matrix; driven terminals: basis solves, superposed per
   step). A change of those branches changes the repeat text; optimization studies declare no method yet.
 
+## Terminal networks (`terminal_network.py`)
+- Every terminal-matrix / floating-terminal algebra (principal pivot hybrid <-> Maxwell, mutual convention, the Schur
+  solve of free basis amplitudes `UnitSolve`, mirror scaling, `matrix_table`) goes through this numpy module, never a
+  local copy; it is shared by the tensor, triangle, tetrahedron and AC solvers (complex values pass through).
+- Pivot and Schur solves run on drawn-half fluxes; rows are scaled to unfolded totals only at the end
+  (`mirror_rows`), and unfolded targets enter as `mirror_drawn`. Mixed mirror factors make the Maxwell matrix
+  nonsymmetric by convention.
+- `UnitSolve` orders bases known first, then one free basis per target row (its terminal's own 1 V basis): keep that
+  order when building the response. A singular block raises (a floating terminal coupled to nothing).
+- Matrix features use `model.definition_helpers.apply_matrix_marker` (shared with magnetic) and `matrix_table`, whose
+  rows / keys match the magnetic inductance / impedance tables (magnetic cannot import this package).
+
 ## Element meshes
 - Moving mesh (moving_mesh_deformation, physics/ale): the FEM solvers re-assemble on the deformed view
   (fem sub file "Diffusion systems on a moving mesh"); held fluxes / charges come from the deformed assembly.
