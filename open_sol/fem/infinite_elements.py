@@ -1,8 +1,9 @@
 """Infinite-element coordinate maps (physics-neutral): InfiniteElementMap stretches a layer of elements around the
 modelled region onto the unbounded exterior by the rational depth map s -> s P / (P - s) (Cartesian per axis,
 cylindrical about an axis or in the plane, spherical about a centre), with the mapped points and Jacobian F = dx'/dx at
-quadrature points, the scalar-Laplace tensor factor det F F^-1 C F^-T and the 2D curl (Piola) transform of planar A_z /
-axisymmetric A_phi; infinite_element_map derives a map from a mesh and the layer's elements. Host numpy."""
+quadrature points, the scalar-Laplace tensor factor det F F^-1 C F^-T, the 3D Nedelec (H(curl)) factors F^T nu F / det F
+(curl-curl) and det F F^-1 sigma F^-T (vector mass), and the 2D curl (Piola) transform of planar A_z / axisymmetric
+A_phi; infinite_element_map derives a map from a mesh and the layer's elements. Host numpy."""
 # Map (decisions): s = the depth into the layer from its inner surface (an inner box face, or the inner radius r0 of a
 # radial part), P = the pole distance >= the layer thickness w: s' = s P / (P - s), ds'/ds = (P / (P - s))^2. The
 # slope is 1 at s = 0 and the tangential factor r' / r is 1 there, so F = I across the inner surface (no metric jump
@@ -24,6 +25,16 @@ axisymmetric A_phi; infinite_element_map derives a map from a mesh and the layer
 # F / det F), dV' = det F dV; axisymmetric B' = (F / det F) Rax (grad A + A F^T e_r / r'), Rax (g_r, g_z) = (-g_z,
 # g_r), per-radian weight r' det F dA = (r' / r) det F x (r dA) (curl_transform_2d). The unknown keeps its physical
 # value at the mapped point (A_phi, not psi; a scalar potential u, not a scaled one).
+# 3D H(curl) (Nedelec A): x' = phi(x), F = dx'/dx (F_ij = d x'_i / d x_j), J = det F > 0. The unknown is the covariant
+# pullback A(x) = F^T A'(phi(x)) (A . dx = A' . dx': tangential traces, hence the Nedelec dofs, unchanged; A = A' where
+# F = I, i.e. across the inner surface), so A' = F^-T A, curl' A' = F curl A / J (the curl transforms as a 2-form) and
+# dV' = J dV. Then int curl'A' . nu curl'B' dV' = int curl A . (F^T nu F / J) curl B dV (curl_tensor_factor /
+# curl_coefficient) and int A' . sigma B' dV' = int A . (J F^-1 sigma F^-T) B dV (tensor_factor /
+# vector_mass_coefficient: the scalar-Laplace factor, since grad u transforms like A). Both stay symmetric (complex
+# symmetric for complex nu / sigma). A Cartesian x layer (F = diag(g, 1, 1), g = ds'/ds): nu diag(g, 1 / g, 1 / g),
+# sigma diag(1 / g, g, g). The layer's field values (dofs, probes, displays) are the pulled-back A and B = curl A =
+# J F^-1 B', not the physical A' / B' at the mapped point. Gauge / mass terms on the layer take the same mass factor
+# (they are int A' . alpha A').
 from dataclasses import dataclass
 
 import numpy as np
@@ -206,6 +217,69 @@ class InfiniteElementMap:
             return self.tensor_factor(points, tensor[np.asarray(elements)][:, None, :, :], axisymmetric)
         return coefficient
 
+    def curl_tensor_factor(self, points, tensor=None) -> np.ndarray:
+        """(..., 3, 3) F^T C F / det F at points (..., 3) (3D maps only): the mapped curl-curl coefficient of a Nedelec
+        (H(curl)) unknown (module header; C (..., 3, 3) broadcast against the points, None = the identity; complex C
+        gives a complex factor); components written out. The vector-mass factor det F F^-1 C F^-T is tensor_factor."""
+        if self.dimensions != 3:
+            raise ValueError('infinite elements: the Nedelec curl factor F^T C F / det F needs a 3D map (a 2D curl '
+                             'is a scalar: its factor is C / det F)')
+        _, forward, _, determinant = self.jacobian(points)
+        if tensor is None:
+            product = forward.swapaxes(-1, -2)   # F^T C with C = I
+        else:
+            tensor = np.asarray(tensor)
+            tensor = np.broadcast_to(tensor, np.broadcast_shapes(tensor.shape, forward.shape))
+            product = np.empty(tensor.shape, dtype=np.result_type(tensor.dtype, np.float64))
+            for row in range(3):
+                for column in range(3):
+                    product[..., row, column] = sum(forward[..., k, row] * tensor[..., k, column] for k in range(3))
+        scale = 1.0 / determinant
+        result = np.empty(product.shape, dtype=product.dtype)
+        for row in range(3):
+            for column in range(3):
+                result[..., row, column] = scale * sum(product[..., row, k] * forward[..., k, column]
+                                                       for k in range(3))
+        return result
+
+    def curl_coefficient(self, tensor):
+        """Callable f(points (m, q, 3), elements (m,)) -> (m, q, 3, 3) F^T nu F / det F of the per-element nu over the
+        whole mesh ((n_elements,) isotropic, (n_elements, 3) diagonal or (n_elements, 3, 3) symmetric; real or complex,
+        kept): the varying function of a fem.assembly SplitCoefficient for the curl-curl term of
+        fem.assembly3d.nedelec_blocks_3d on the layer's elements (3D maps only)."""
+        tensor = self._element_tensors(tensor, 'curl')
+
+        def coefficient(points, elements):
+            return self.curl_tensor_factor(points, _expanded(tensor[np.asarray(elements)])[:, None, :, :])
+        return coefficient
+
+    def vector_mass_coefficient(self, tensor):
+        """Callable f(points (m, q, 3), elements (m,)) -> (m, q, 3, 3) det F F^-1 sigma F^-T of the per-element sigma
+        over the whole mesh (forms of curl_coefficient): the varying function of a SplitCoefficient for the vector mass
+        term (conductivity, j omega sigma, gauge) of fem.assembly3d.nedelec_blocks_3d on the layer's elements (3D maps
+        only; the 2D / 3D scalar stiffness takes stiffness_coefficient)."""
+        tensor = self._element_tensors(tensor, 'vector mass')
+
+        def coefficient(points, elements):
+            return self.tensor_factor(points, _expanded(tensor[np.asarray(elements)])[:, None, :, :])
+        return coefficient
+
+    def _element_tensors(self, tensor, what) -> np.ndarray:
+        """Per-element (n_elements,) / (n_elements, 3) / (n_elements, 3, 3) values of a Nedelec layer coefficient,
+        float64 unless complex (3D maps only; expanded to 3 x 3 per chunk by _expanded, never over the mesh)."""
+        if self.dimensions != 3:
+            raise ValueError(f'infinite elements: the Nedelec {what} coefficient needs a 3D map')
+        tensor = np.asarray(tensor)
+        if tensor.ndim not in (1, 2, 3) or tensor.shape[1:] not in ((), (3,), (3, 3)):
+            raise ValueError(f'infinite elements: the {what} coefficient must be per element (n_elements,), '
+                             f'(n_elements, 3) or (n_elements, 3, 3), got shape {tensor.shape}')
+        if tensor.shape[0] != self.layer.shape[0]:
+            raise ValueError(f'infinite elements: the {what} coefficient has {tensor.shape[0]} elements, the mesh '
+                             f'{self.layer.shape[0]}')
+        if not np.iscomplexobj(tensor):
+            tensor = tensor.astype(np.float64, copy=False)
+        return tensor
+
     def gradient_transform(self, points, gradients) -> tuple:
         """(physical gradients F^-T g (..., d), volume factor det F (...,)) of reference gradients g (..., d) at
         points (..., d)."""
@@ -253,6 +327,16 @@ class InfiniteElementMap:
         for face in self.layer_faces:
             parts.append(f'{face} thickness {self.thickness[face]:.6g} m, pole {self.poles[face]:.6g} m')
         return '; '.join(parts)
+
+
+def _expanded(values) -> np.ndarray:
+    """(m, 3, 3) tensors of per-element values (m,) isotropic, (m, 3) diagonal or (m, 3, 3) (returned as given)."""
+    if values.ndim == 3:
+        return values
+    full = np.zeros((values.shape[0], 3, 3), dtype=values.dtype)
+    for axis in range(3):
+        full[:, axis, axis] = values if values.ndim == 1 else values[:, axis]
+    return full
 
 
 def radial_axes_of(kind, dimensions, axisymmetric=False, axis=None) -> tuple:

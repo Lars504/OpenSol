@@ -713,10 +713,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (Params, apply, shared validation).
 - Covered: magnetostatics and magnetic_fields_ac on triangles (planar / axisymmetric, the shared
   `fem.magnetostatics.curl_quadrature` blocks) and magnetostatics_3d on tetrahedra (scalar potential,
-  `FEMDiffusionSystem3D.stretch`). NOT magnetic_fields_transient (own one-point curl assembly), nor the Nedelec types
-  magnetic_fields_ac_3d / magnetic_fields_transient_3d: `nedelec_blocks_3d` takes diagonal coefficients only, so a
-  radial layer needs a full-tensor curl coefficient nu F^T F / det F first (cartesian layers are diagonal); tensor
-  meshes have no layer either. The feature is not in those types' feature lists: keep it so until they apply the map.
+  `FEMDiffusionSystem3D.stretch`). NOT magnetic_fields_transient (own one-point curl assembly), nor (yet) the Nedelec
+  types magnetic_fields_ac_3d / magnetic_fields_transient_3d; tensor meshes have no layer either. The feature is not
+  in those types' feature lists: keep it so until they apply the map. The fem side is ready: `nedelec_blocks_3d` takes
+  a `SplitCoefficient` with full tensors (fem sub file "Infinite elements": `map.curl_coefficient(nu)` for the curl
+  term, `map.vector_mass_coefficient(...)` for every mass-type term on the layer: j omega sigma, the gauge alpha);
+  the Newton tangent blocks (`nedelec_curl_tangent_blocks_3d`) stay unmapped (the layer is linear air: none there).
 - The layer is source-free air (mu_dc = 1, no remanence / curve / coil / current / sigma / core_loss / held
   region): every solver refuses anything else at build, never silently. Elements beyond a radial layer's outer
   surface (window corners) are held at 0 (`InfiniteElementMap.outside`).
