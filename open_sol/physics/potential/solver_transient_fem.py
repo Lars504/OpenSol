@@ -1,0 +1,1175 @@
+"""Electric currents in the time domain (conduction plus displacement) on triangle (planar / axisymmetric) or
+tetrahedron meshes (PotentialTransientFEMPhysics): -div(sigma grad phi) - div(eps0 eps d/dt grad phi) = q by real
+Lagrange P1 / P2 on the window elements, sigma = sigma_dc and eps = eps_dc per axis (diagonal; electric_currents_ac's
+material arrays). In time: backward Euler or variable-step BDF2 (core.time_stepping.bdf_coefficients), each step
+(G + c0 / dt C) phi_n+1 = C (w_n phi_n + w_previous phi_n-1) / dt + loads with G the conduction and C the
+capacitance (eps0 eps) stiffness; held values at the step end.
+
+Terminals and grounds are electric_currents_ac's (solver_ac_fem module functions: claim_boundary, terminal_ties,
+terminal_partition, propagated_held): ground V = 0, a voltage terminal held at its level(t), a current / floating /
+circuit terminal ties its dofs to one floating unknown (fem.periodic_constraints class, shared with periodic pairs)
+whose row carries the injected current. Levels: value, or value x a core.circuit_sources.SourceSpec waveform (DC, SIN,
+PWL, PULSE, PWM; SPICE source text accepted), left-continuous at ideal edges. Volume current sources q [A/m^3]
+(add_current_source) likewise. Terminal currents are the reactions of the full operator: conduction G phi plus
+displacement C dphi/dt (the scheme's rate (c0 phi_n+1 - history) / dt), minus a volume source's share on the terminal's
+dofs, x scale (2D planar: thickness, axisymmetric: 2 pi, 3D: 1), so terminals + grounds + sources sum to zero
+(conservation_records).
+
+Steps (_sub_steps): every step(t, dt) runs sub-steps with core.time_stepping.StepController (max_step = time_step;
+adaptive_time_step on the local error of phi at the free dofs, and with an external circuit also
+FieldCircuit.step_error with the ports' terminal voltages as their 'flux linkages'), landing on the drive waveforms'
+and the circuit's breakpoints and switching events. Each sub-step is an _attempt (no committed state changes), then
+_accept-ed or _discard-ed (a circuit Newton failure retakes it shorter, a switching event retakes it to its time).
+Restarts: the initial state and every landing / switch flip is a restart point (an ideal edge makes phi jump right after
+it): the two steps after it are backward Euler (BDF2 history only from points after the restart), the first of them is
+not error-judged (from the jump no smooth stencil exists). Fields (element means) are published once per step() call,
+terminal values, totals and series per accepted sub-step.
+
+Initial state (initial): 'rest' phi = 0 at t0 (the drives switch on with the first step: an ideal step from 0);
+'stationary' the DC conduction solution G phi = q at the drives' t0 values (sigma_dc > 0 needed in every window
+element: an insulator leaves its potential undetermined; refused beside an external circuit, whose transient starts
+from its own IC state).
+
+Factors: one real symmetric host LDL^T per operator scale c0 / dt (magnetic.circuit RecycledFactor(real=True)) in an
+LRU of factor_cache entries in which the time_step operators (backward Euler and BDF2 at ratio 1) are evicted last;
+scales within SCALE_MATCH of a kept one reuse it (t + dt rounding). External circuits: the port protocol
+circuit_ports / circuit_solve (voltage_scale = scale: the port voltage is the terminal potential, independent of the
+scheme); the circuit's response cache is keyed per (operator revision, scale)."""
+import math
+from collections import OrderedDict, namedtuple
+from dataclasses import dataclass
+
+import numpy as np
+
+from ...core.backend import to_host
+from ...core.circuit import RESPONSE_CACHE_SIZE, TIME_MATCH, CircuitNotConverged, response_cache_bytes
+from ...core.circuit_mna import ERROR_VOLTAGE_ATOL
+from ...core.circuit_sources import SourceSpec, parse_source
+from ...core.constants import DTYPE, EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.fv_diffusion import host_copies, write_host_copies
+from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES
+from ...core.monitors import FieldProbe
+from ...core.solver_base import PhysicsSolver
+from ...core.time_stepping import (BDF_SCHEMES, LAND_FRACTION, StepController, bdf_coefficients, bdf_local_error,
+                                   error_norm)
+from ...fem.assembly import assemble_load, assemble_stiffness, pattern_sum
+from ...fem.assembly3d import assemble_lagrange_load_3d, assemble_lagrange_stiffness_3d
+from ...fem.diffusion import ReducedSplit
+from ...fem.dofs import lagrange_dofs
+from ...fem.dofs3d import lagrange_dofs_3d
+from ...fem.indicators import lagrange_at
+from ...fem.mesh3d import sliver_warnings
+from ...fem.renderer import FEMFieldRenderer
+from ...fem.renderer3d import LagrangeSampleRenderer
+from ...fem.sampling3d import evaluate_lagrange_3d
+from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
+from ..magnetic.circuit import RecycledFactor
+from .fields_ac import CONDUCTIVITY_ARRAYS, CURRENTS_AC_SCHEMA, OPERATOR_ARRAYS, PERMITTIVITY_ARRAYS
+from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, INITIAL_STATES,
+                               TRANSIENT_NODAL_FIELDS, TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES,
+                               TRANSIENT_TERMINAL_KEYS, TRANSIENT_TOTALS, transient_field_names)
+from .solver_ac_fem import (ORDERS, POST_CHUNK, claim_boundary, element_rule_values, locate_window_point,
+                            propagated_held, terminal_partition, terminal_ties)
+
+TIME_SCHEMES = BDF_SCHEMES       # ('backward_euler', 'bdf2')
+RENDERER_NAME = 'currents_transient'
+DEFAULT_TIME_TOLERANCE = 1e-3    # = physics.circuit_feature.DEFAULT_TIME_TOLERANCE (adaptive steps)
+FACTOR_CACHE_SIZE = 3            # kept operator factors (time_step BE + BDF2 + one landing / stationary operator)
+SCALE_MATCH = 1e-9               # relative: operator scales c0 / dt this close share one factor (t + dt rounding)
+# sub-steps (_sub_steps): step attempts per step() call, consecutive switching-event retakes at one time
+MAX_STEP_ATTEMPTS = 100_000
+MAX_EVENT_RETAKES = 64
+SERIES_VALUE_BYTES = 32          # one Python float in a series list (object + list slot), for the memory estimate
+_NAN = math.nan
+
+# A solved, not yet accepted step (_attempt -> _accept / _discard): end time, dt, operator scale c0 / dt, the scheme
+# history (w_n phi_n + w_previous phi_n-1), the solved phi (n_dofs), the volume-source load at the end time (None
+# without sources) and the terminals' committed circuit currents (restored by _discard)
+_Step = namedtuple('_Step', 'time dt scale history values load currents')
+
+
+def _landing_dt(start, t_new) -> float:
+    """dt with start + dt == t_new in floating point when one exists (a step landing on an ideal edge must evaluate
+    the drive exactly there, its old level). The same few lines as physics/magnetic/solver_transient_fem._landing_dt
+    (not imported: potential keeps to magnetic.circuit)."""
+    dt = t_new - start
+    reached = start + dt
+    if reached != t_new:
+        dt += t_new - reached
+    return dt
+
+
+def as_source(waveform, label) -> SourceSpec | None:
+    """None, a core.circuit_sources.SourceSpec, or SPICE source text ('PULSE(0 1 0 1u 1u 1m 2m)', 'SIN(0 1 50)', a
+    bare number = DC) parsed by parse_source."""
+    if waveform is None or isinstance(waveform, SourceSpec):
+        return waveform
+    if isinstance(waveform, str):
+        return parse_source(waveform.split(), label)
+    raise TypeError(f'{label}: a waveform is a SourceSpec or SPICE source text, got {type(waveform).__name__}')
+
+
+@dataclass(eq=False)
+class TransientTerminal:
+    """A terminal on boundary dofs (sorted int64, full numbering), drive one of TRANSIENT_TERMINAL_DRIVES: 'voltage'
+    (held at level(t) [V]), 'current' (level(t) [A] injected into the domain, a floating equipotential), 'floating' (an
+    equipotential with net current 0) or 'circuit' (an external circuit sets circuit_current). level(t) = value x
+    waveform.at(t) (value alone without a waveform). The last accepted sub-step's potential [V] and currents into the
+    domain [A] (whole device) are kept: current = conduction + displacement (minus a volume source's share)."""
+    name: str
+    dofs: np.ndarray
+    drive: str
+    value: float
+    waveform: SourceSpec | None = None
+    circuit_current: complex = 0j
+    voltage: float = _NAN
+    current: float = _NAN
+    conduction_current: float = _NAN
+    displacement_current: float = _NAN
+
+    def level(self, time) -> float:
+        if self.waveform is None:
+            return self.value
+        return self.value * self.waveform.at(time)
+
+    def breakpoints(self, t0, t1) -> np.ndarray:
+        if self.waveform is None or self.drive not in ('voltage', 'current'):
+            return np.zeros(0)
+        return self.waveform.breakpoints(t0, t1)
+
+
+@dataclass(eq=False)
+class TransientGround:
+    """V = 0 on boundary dofs; the last accepted sub-step's currents into the domain there [A]."""
+    name: str
+    dofs: np.ndarray
+    current: float = _NAN
+    conduction_current: float = _NAN
+    displacement_current: float = _NAN
+
+
+@dataclass(eq=False)
+class VolumeSource:
+    """A volume current source q(t) = value x waveform.at(t) [A/m^3] on window elements: load = int phi_i dV per unit
+    density (n_dofs; x r axisymmetric, per radian), total = its whole-device current per unit density [A m^3 / A]."""
+    name: str
+    load: np.ndarray
+    value: float
+    waveform: SourceSpec | None
+    total: float
+
+    def level(self, time) -> float:
+        if self.waveform is None:
+            return self.value
+        return self.value * self.waveform.at(time)
+
+
+@dataclass(frozen=True, eq=False)
+class _TransientHost:
+    """Host arrays of one assembly: the full conduction (G, sigma) and capacitance (C, eps0 eps) stiffness over the
+    window elements (reactions, rhs), the tie classes and the MasterSlaveReduction of the free dofs, the reduced
+    P^T G_ff P and P^T C_ff P, the sorted free / fixed dofs, the held mask, seed (terminal_partition), the tied
+    terminals with their reduced columns, the per-element sigma and eps0 eps (n_elements, d) and the assembly
+    revision."""
+    conduction: object
+    capacitance: object
+    constraints: object
+    reduction: object
+    conduction_reduced: object
+    capacitance_reduced: object
+    free: np.ndarray
+    fixed: np.ndarray
+    held: np.ndarray
+    seed: object
+    tied: tuple
+    columns: np.ndarray
+    sigma: np.ndarray
+    permittivity: np.ndarray
+    revision: int
+
+    @property
+    def n_unknowns(self) -> int:
+        return self.reduction.n_reduced
+
+
+@dataclass(eq=False)
+class _Operator:
+    """One kept operator G + scale C (reduced) of a host revision and its factor."""
+    scale: float
+    matrix: object
+    factor: object
+    revision: int
+
+
+class PotentialTransientFEMPhysics(PhysicsSolver):
+    """Time-domain electric currents (conduction + displacement) on a fem.domain.TriangleDomain (planar per
+    `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (straight tetrahedra): module header."""
+
+    name = 'currents_transient'
+    type_label = 'electric_currents_transient'
+    material_schema = dict(CURRENTS_AC_SCHEMA)
+
+    def __init__(self, domain, time_step: float, discretization: str = 'quadratic', axisymmetric: bool = False,
+                 thickness: float = 1.0, time_scheme: str = 'backward_euler', adaptive_time_step: bool = False,
+                 time_tolerance: float = DEFAULT_TIME_TOLERANCE, initial: str = 'rest', host_solver=None,
+                 factor_cache: int = FACTOR_CACHE_SIZE):
+        if not (math.isfinite(time_step) and time_step > 0.0):
+            raise ValueError(f'{self.type_label} needs a finite time_step > 0 s, got {time_step}')
+        if discretization not in ORDERS:
+            raise ValueError(f"discretization must be one of {', '.join(ORDERS)}, got {discretization!r}")
+        if not (math.isfinite(thickness) and thickness > 0.0):
+            raise ValueError(f'{self.type_label}: thickness must be finite and > 0 m, got {thickness}')
+        if time_scheme not in TIME_SCHEMES:
+            raise ValueError(f'{self.type_label}: time_scheme must be one of {TIME_SCHEMES}, got {time_scheme!r}')
+        if not 0.0 < time_tolerance <= 0.1:
+            raise ValueError(f'{self.type_label}: time_tolerance must be in (0, 0.1], got {time_tolerance}')
+        if initial not in INITIAL_STATES:
+            raise ValueError(f'{self.type_label}: initial must be one of {INITIAL_STATES}, got {initial!r}')
+        if int(factor_cache) < 1:
+            raise ValueError(f'{self.type_label}: factor_cache must be >= 1, got {factor_cache}')
+        self.time_step = float(time_step)
+        self.order = ORDERS[discretization]
+        self.axisymmetric = bool(axisymmetric)
+        self.thickness = float(thickness)
+        self.time_scheme = time_scheme
+        self.adaptive_time_step = bool(adaptive_time_step)
+        self.time_tolerance = float(time_tolerance)
+        self.initial = initial
+        self.factor_cache = int(factor_cache)
+        self._owns_host_solver = host_solver is None
+        self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
+        # the time_step operators (evicted last): backward Euler and BDF2 at step ratio 1
+        self._pinned = tuple(bdf_coefficients(self.time_step, previous, self.time_scheme)[0] / self.time_step
+                             for previous in (None, self.time_step))
+        self.circuit = None          # external circuit coupling (core.circuit FieldCircuit), None without one
+        self.finalize_warnings = []
+        self.prepare(domain)
+
+    # --- PhysicsSolver contract ---------------------------------------------
+    def prepare(self, domain) -> None:
+        """Register the conductivity / permittivity arrays, build the dof maps (clears grounds, terminals, sources and
+        probes; the state is at rest); assembly is deferred."""
+        self.domain = domain
+        self.xp = domain.xp
+        domain.materials.add_properties(self.material_schema)
+        mesh = domain.mesh
+        if domain.grid_kind == TETRAHEDRON_MESH:
+            if self.axisymmetric:
+                raise ValueError(f"{self.type_label}: geometry 'axisymmetric' needs a 2D triangle mesh")
+            if mesh.edge_midpoints is not None and mesh.curved_elements().any():
+                raise NotImplementedError(f'{self.type_label}: curved (second-order geometry) tetrahedra are not '
+                                          'supported (post-processing uses the affine map): mesh with straight '
+                                          'elements')
+            self.dimensions = 3
+            self.window = np.asarray(mesh.window_elements(), dtype=bool)
+            self.dofs = lagrange_dofs_3d(mesh, self.order)
+            self.element_map = lagrange_dofs_3d(mesh, 0)
+            self.scale = 1.0
+        elif domain.grid_kind == TRIANGLE_MESH:
+            self.dimensions = 2
+            self.window = np.asarray(mesh.pml_faces == 0, dtype=bool)
+            self.dofs = lagrange_dofs(mesh, self.order)
+            self.element_map = lagrange_dofs(mesh, 0)
+            self.scale = 2.0 * math.pi if self.axisymmetric else self.thickness
+        else:
+            raise ValueError(f'{self.type_label} runs on triangle or tetrahedron meshes, got {domain.grid_kind!r}')
+        self.elements = np.flatnonzero(self.window)
+        if self.elements.size == 0:
+            raise ValueError(f'{self.type_label}: the mesh has no window element')
+        self._post_degree = 2 * self.order + int(self.axisymmetric)
+        self._field_names = transient_field_names(self.dimensions)
+        self._material_names = (*CONDUCTIVITY_ARRAYS[:self.dimensions], *PERMITTIVITY_ARRAYS[:self.dimensions])
+        self._owner = np.full(self.dofs.n_dofs, -1, dtype=np.int64)   # index into _boundaries per held / tied dof
+        self._boundaries = []        # grounds and terminals in add order
+        self.terminals = []
+        self.grounds = []
+        self.sources = []            # VolumeSource
+        self.probes = []             # (FieldProbe, element, reference)
+        self._periodic_pairs = []    # (destination, source, sign) full-numbering ties (add_periodic_pairs)
+        self._constraints = None     # PeriodicConstraints of the electrode ties + periodic pairs, None: rebuild
+        self._split_conduction = ReducedSplit()   # free x free slot maps kept across re-assemblies
+        self._split_capacitance = ReducedSplit()
+        self._host = None
+        self._host_dirty = True
+        self._revision = 0
+        self._operators = OrderedDict()   # scale -> _Operator (LRU, at most factor_cache)
+        self._active = None          # the _Operator of the step being solved (circuit_solve)
+        self._n_solves = 0
+        self._n_operator_builds = 0
+        self._controller = None      # StepController of the sub-steps (None: a new one at the next step)
+        n_elements = mesh.n_elements
+        self._element_values = {name: np.zeros(n_elements) for name in self._field_names}
+        self._state = {name: self.xp.zeros(n_elements, dtype=DTYPE) for name in self._field_names}
+        self._rest()
+
+    def _rest(self) -> None:
+        """Before the first step (prepare, reset_records): no state yet (_start sets the initial state at the first
+        step's t), series and energies cleared, terminal values unknown."""
+        self._started = False
+        self.time = 0.0
+        self.n_steps = 0
+        self.values = np.zeros(self.dofs.n_dofs)
+        self._rate = np.zeros(self.dofs.n_dofs)   # dphi/dt of the last accepted step (J_disp), 0 at the start
+        self._past = []              # committed (time, phi) newest first: phi_n, phi_n-1, ... back to a restart point
+        self._since_restart = 0      # accepted steps since the restart point (_past[-1] when it is still kept)
+        self._fields_dirty = False
+        self._totals = {}
+        self._initial_energy = 0.0
+        self._source_current = 0.0
+        self._series = {}
+        for element_values in self._element_values.values():
+            element_values[...] = 0.0
+        for state in self._state.values():
+            state[...] = 0.0
+        for terminal in self.terminals:
+            terminal.voltage = terminal.current = terminal.conduction_current = _NAN
+            terminal.displacement_current = _NAN
+            terminal.circuit_current = 0j
+        for ground in self.grounds:
+            ground.current = ground.conduction_current = ground.displacement_current = _NAN
+        self._controller = None
+
+    def finalize(self) -> None:
+        """Build the host system early (bad materials, oversized systems fail before the first step). Errors: no
+        ground or voltage terminal (no reference potential), a circuit terminal no external circuit names, initial
+        'stationary' beside an external circuit."""
+        unbound = [terminal.name for terminal in self.terminals
+                   if terminal.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(terminal))]
+        if unbound:
+            raise ValueError(f"{self._label()}: terminal(s) {', '.join(unbound)} have drive 'circuit' but no "
+                             'external_circuit feature names them')
+        if not self.grounds and not any(terminal.drive == 'voltage' for terminal in self.terminals):
+            raise ValueError(f'{self._label()} needs a ground or a voltage-driven terminal: without one the potential '
+                             'has no reference')
+        self._check_initial()
+        self._build_host()
+        if self.dimensions == 3:
+            self.finalize_warnings = sliver_warnings(self.domain.mesh)
+
+    def materials_changed(self, names) -> None:
+        if set(names) & OPERATOR_ARRAYS:
+            self._host_dirty = True
+
+    def reset_records(self) -> None:
+        """RerunSolver (reused sweep build): back to the initial state at the next step (phi, history, energies,
+        series, circuit) and clear the probe series."""
+        for probe, _element, _reference in self.probes:
+            probe.clear()
+        self._rest()
+        if self.circuit is not None:
+            self.circuit.reset()
+
+    def step(self, t: float = 0.0, dt: float = math.inf) -> None:
+        """Sub-steps over [t, t + dt] (_sub_steps; fields, probes and terminal values belong to t + dt); dt None / inf:
+        only a probe sample at t (end-of-run flush; the initial state when no step ran)."""
+        t = 0.0 if t is None else float(t)
+        if dt is None or not math.isfinite(dt):
+            if not self._started:
+                self._start(t)
+            self._publish()
+            self._record_probes(t)
+            return
+        if not dt > 0.0:
+            raise ValueError(f'{self._label()}: a step needs dt > 0, got {dt}')
+        self._sub_steps(t, t + float(dt))
+        self._publish()
+        self._record_probes(t + dt)
+
+    def dt_limit(self) -> float:
+        return self.time_step
+
+    def state(self) -> dict:
+        """The per-element fields plus the conductivity / permittivity arrays of the run's axes."""
+        state = dict(self._state)
+        for array_name in self._material_names:
+            state[array_name] = getattr(self.domain.materials, array_name)
+        return state
+
+    def inject_source(self, name: str, array) -> None:
+        raise ValueError(f"{self.type_label} '{self.name}' has no source slots; got '{name}'")
+
+    def renderer(self):
+        def label():
+            return f't = {self.time:.4g} s, step {self.n_steps}'
+        if self.dimensions == 3:
+            return LagrangeSampleRenderer(self, RENDERER_NAME, CURRENTS_TRANSIENT_3D_FIELD_INFOS, label)
+        return FEMFieldRenderer(self, RENDERER_NAME, CURRENTS_TRANSIENT_FIELD_INFOS, label)
+
+    # --- properties and records ------------------------------------------------
+    @property
+    def n_solves(self) -> int:
+        return self._n_solves
+
+    @property
+    def host_factor_bytes(self):
+        """Host factor bytes of the kept factors (Simulation.memory_report), None before one."""
+        sizes = [entry.factor.factor_bytes for entry in self._operators.values()
+                 if entry.factor.factor_bytes is not None]
+        return sum(sizes) if sizes else None
+
+    def scalars(self) -> dict:
+        """TRANSIENT_TOTALS (joule_loss [W], electric_energy [J] at the latest accepted time; dissipated_energy,
+        input_energy, numerical_dissipation [J] since the start), per terminal <terminal>_<TRANSIENT_TERMINAL_KEYS>,
+        per ground <ground>_current; whole device (2D planar x thickness, axisymmetric whole ring); {} before the
+        initial state."""
+        if not self._started:
+            return {}
+        values = dict(self._totals)
+        for terminal in self.terminals:
+            values.update({f'{terminal.name}_{key}': getattr(terminal, key) for key in TRANSIENT_TERMINAL_KEYS})
+        for ground in self.grounds:
+            values[f'{ground.name}_current'] = ground.current
+        return values
+
+    def terminal_series(self) -> dict:
+        """Series of every accepted sub-step (and the initial state): 'times' [s], per terminal
+        <terminal>_<TRANSIENT_TERMINAL_KEYS>, per ground <ground>_current, 'joule_loss' [W], 'electric_energy' [J]
+        (lists of floats, whole device)."""
+        return {name: list(values) for name, values in self._series.items()}
+
+    def work_counters(self) -> dict:
+        """Field solves, operator builds (reduced G + scale C), sub-step counters since the controller started (a
+        restore restarts it); factorisations are the 'linear' role's record, or added here for a private solver."""
+        counters = {'solves': self._n_solves, 'steps': self.n_steps, 'operator_builds': self._n_operator_builds}
+        if self._controller is not None:
+            counters.update({f'sub_step_{name}': value for name, value in self._controller.counters().items()})
+        if self._owns_host_solver:
+            counters.update(self.host_solver.work_counters())
+        return counters
+
+    def solve_summary(self):
+        """One log line: back end, unknowns, circuit rows, steps, solves, operators and factorisations."""
+        if self._host is None:
+            return None
+        solver = self.host_solver
+        rows = 0 if self.circuit is None else self.circuit.n_rows
+        mesh = 'tetrahedra' if self.dimensions == 3 else 'triangles'
+        return (f'{solver.back_end} P{self.order} {mesh} ({self.time_scheme}), {self._host.n_unknowns:,} unknowns + '
+                f'{rows} circuit rows, {self.n_steps} steps, {self._n_solves} solves, {self._n_operator_builds} '
+                f'operators, {solver.n_factorizations} factorisations')
+
+    def conservation_records(self):
+        """ConservationSolver: terminal_current_sum of the last accepted step, |sum of the terminal, ground and volume
+        source currents| / their gross (every other boundary is insulating: the solve's residual); [] before a
+        step."""
+        if not self._started or self.n_steps == 0:
+            return []
+        currents = ([terminal.current for terminal in self.terminals] + [ground.current for ground in self.grounds]
+                    + ([self._source_current] if self.sources else []))
+        check = 'terminal_current_sum'
+        if len(currents) < 2:
+            return [{'check': check, 'skipped': 'fewer than two terminals / grounds / sources'}]
+        gross = float(sum(abs(current) for current in currents))
+        if not gross > 0.0:
+            return [{'check': check, 'skipped': 'no current flows in the last step'}]
+        total = float(sum(currents))
+        return [{'check': check, 'residual': abs(total) / gross, 'label': f't = {self.time:.6g} s',
+                 'terms': {'sum': total, 'gross': gross},
+                 'note': 'currents into the domain (conduction + displacement) [A] (whole device) at the latest '
+                         'accepted step; residual = |sum| / sum |I|'}]
+
+    # --- potential API (the definition callbacks) ---------------------------------
+    def boundary_dofs(self, entities) -> np.ndarray:
+        """Sorted int64 dofs on mesh boundary entities: triangle mesh edges or tetrahedron mesh faces."""
+        entities = np.asarray(entities, dtype=np.int64)
+        if self.dimensions == 3:
+            return self.dofs.face_dofs(entities)
+        return self.dofs.edge_dofs(entities)
+
+    def add_ground(self, name: str, entities) -> TransientGround:
+        """V = 0 on boundary entities (triangle edges / tetrahedron faces)."""
+        ground = TransientGround(name, claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities),
+                                                      name, self._label()))
+        self.grounds.append(ground)
+        self._host_dirty = True
+        return ground
+
+    def add_terminal(self, name: str, entities, drive: str = 'voltage', value: float = 1.0,
+                     waveform=None) -> TransientTerminal:
+        """Terminal on boundary entities: drive 'voltage' (V(t) = value x waveform), 'current' (I(t) = value x waveform
+        into the domain, whole device; a floating equipotential), 'floating' (net current 0, its potential solved;
+        value / waveform ignored) or 'circuit' (set by an external circuit). waveform: None (constant value), a
+        core.circuit_sources.SourceSpec or SPICE source text ('PULSE(0 1 0 1u 1u 1m 2m)'): its transient value
+        (DC without a waveform) scales value; the steps land on its breakpoints."""
+        if drive not in TRANSIENT_TERMINAL_DRIVES:
+            raise ValueError(f"terminal '{name}': drive must be one of {TRANSIENT_TERMINAL_DRIVES}, got {drive!r}")
+        if not math.isfinite(value):
+            raise ValueError(f"terminal '{name}': value must be finite, got {value}")
+        source = as_source(waveform, f"{self._label()} terminal '{name}'") if drive in ('voltage', 'current') else None
+        terminal = TransientTerminal(name, claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities),
+                                                          name, self._label()),
+                                     drive, float(value) if drive in ('voltage', 'current') else 0.0, source)
+        self.terminals.append(terminal)
+        if drive != 'voltage':
+            self._constraints = None   # a new electrode class
+        self._host_dirty = True
+        return terminal
+
+    def add_periodic_pairs(self, destination, source, sign) -> None:
+        """Tie full-numbering dofs V_destination = sign V_source (+1 periodic, -1 antiperiodic) in the same classes as
+        the tied terminals (electric_currents_ac's rule)."""
+        destination = np.asarray(destination, dtype=np.int64).reshape(-1)
+        self._periodic_pairs.append((destination, np.asarray(source, dtype=np.int64).reshape(-1),
+                                     np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
+        self._constraints = None
+        self._host_dirty = True
+
+    def set_terminal_value(self, terminal: TransientTerminal, value: float) -> None:
+        """New value (voltage [V] / current [A], or the waveform's scale) of a voltage / current terminal (swept
+        feature values; takes effect at the next step)."""
+        if terminal.drive not in ('voltage', 'current'):
+            raise ValueError(f"terminal '{terminal.name}' has drive {terminal.drive!r}: it has no value to set")
+        if not math.isfinite(value):
+            raise ValueError(f"terminal '{terminal.name}': value must be finite, got {value}")
+        terminal.value = float(value)
+
+    def add_current_source(self, name: str, mask, value: float, waveform=None) -> VolumeSource:
+        """Volume current source q(t) = value x waveform [A/m^3] (the divergence of J: -div J = q) on the window
+        elements where mask ((n_elements,) bool) is set; waveform as add_terminal."""
+        mask = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        if not mask.any():
+            raise ValueError(f"{self._label()}: current source '{name}' covers no window element")
+        if not math.isfinite(value):
+            raise ValueError(f"{self._label()}: current source '{name}': value must be finite, got {value}")
+        density = mask.astype(np.float64)
+        if self.dimensions == 3:
+            load = assemble_lagrange_load_3d(self.dofs, density, elements=np.flatnonzero(mask))
+        else:
+            load = assemble_load(self.dofs, density, axisymmetric=self.axisymmetric, elements=mask)
+        source = VolumeSource(name, np.asarray(load, dtype=np.float64), float(value),
+                              as_source(waveform, f"{self._label()} current source '{name}'"),
+                              self.scale * float(np.sum(load)))
+        self.sources.append(source)
+        return source
+
+    def add_probe_at(self, point, component: str = 'V') -> FieldProbe:
+        """Record V [V] (point value), |E| [V/m], |J|, |J_cond| or |J_disp| [A/m^2] (element means) at a point [m]
+        ((x, y) or (x, y, z)) at the end of every step() call."""
+        if component not in TRANSIENT_PROBE_COMPONENTS:
+            raise ValueError(f'{self.type_label} probe component must be one of {TRANSIENT_PROBE_COMPONENTS}, got '
+                             f'{component!r}')
+        element, reference = locate_window_point(self.domain, self.window, self.dimensions, point, self._label())
+        probe = FieldProbe(element, 0, component)
+        self.probes.append((probe, element, reference))
+        return probe
+
+    def fem_field(self, component) -> tuple:
+        """(DofMap, host values) of a renderer component: V nodal, the rest per element (P0 map)."""
+        if component in TRANSIENT_NODAL_FIELDS:
+            return self.dofs, self.values
+        if component in self._element_values:
+            return self.element_map, self._element_values[component]
+        if component in self.material_schema:
+            return self.element_map, np.asarray(to_host(getattr(self.domain.materials, component)),
+                                                dtype=np.float64).reshape(-1)
+        raise KeyError(f"{self._label()} has no field '{component}'")
+
+    lagrange_field = fem_field   # the tetrahedron renderer's name of the same read
+
+    def solution_state(self, materials=False) -> dict:
+        """Host copies of the committed state: phi, its rate, time, steps, element fields, totals, terminal / ground
+        values, the series length and the circuit snapshot; materials: the conductivity / permittivity arrays. A
+        restore restarts the steps (backward Euler from the restored phi)."""
+        self._publish()
+        state = {'started': self._started, 'values': self.values.copy(), 'rate': self._rate.copy(),
+                 'time': self.time, 'n_steps': self.n_steps,
+                 'element_values': {name: values.copy() for name, values in self._element_values.items()},
+                 'totals': dict(self._totals), 'initial_energy': self._initial_energy,
+                 'source_current': self._source_current,
+                 'terminals': [(terminal.voltage, terminal.current, terminal.conduction_current,
+                                terminal.displacement_current, terminal.circuit_current) for terminal in self.terminals],
+                 'grounds': [(ground.current, ground.conduction_current, ground.displacement_current)
+                             for ground in self.grounds],
+                 'series_length': len(self._series.get('times', ())),
+                 'circuit': None if self.circuit is None else self.circuit.snapshot()}
+        if materials:
+            state['materials'] = host_copies(self._material_arrays())
+        return state
+
+    def restore_solution(self, state) -> None:
+        self._started = state['started']
+        self.values = state['values'].copy()
+        self._rate = state['rate'].copy()
+        self.time, self.n_steps = state['time'], state['n_steps']
+        self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
+        self._totals = dict(state['totals'])
+        self._initial_energy = state['initial_energy']
+        self._source_current = state['source_current']
+        for terminal, values in zip(self.terminals, state['terminals']):
+            (terminal.voltage, terminal.current, terminal.conduction_current, terminal.displacement_current,
+             terminal.circuit_current) = values
+        for ground, values in zip(self.grounds, state['grounds']):
+            ground.current, ground.conduction_current, ground.displacement_current = values
+        length = state['series_length']
+        for values in self._series.values():
+            del values[length:]
+        self._past = [(self.time, self.values)] if self._started else []
+        self._since_restart = 0
+        self._fields_dirty = False
+        circuit = state.get('circuit')
+        if (circuit is None) != (self.circuit is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their external circuit')
+        if circuit is not None:   # its committed state at this time (FieldCircuit enforces time continuity)
+            self.circuit.restore(circuit)
+        self._controller = None   # the sub-steps restart (backward Euler) from the restored state
+        xp = self.xp
+        for name in self._field_names:
+            self._state[name][...] = xp.asarray(self._element_values[name], dtype=DTYPE)
+        if 'materials' in state:
+            write_host_copies(self._material_arrays(), state['materials'])
+
+    # --- external circuit port protocol (core.circuit) ----------------------------
+    def circuit_ports(self, host) -> list:
+        """[(terminal, column (n_unknowns,), voltage_scale, series, offset)] of the circuit terminals: the field rhs
+        gains column x I (I / scale on the terminal's class row), the port voltage is scale (column . x) = the
+        terminal potential (no scheme factor: voltage_scale = scale, series 0, offset 0)."""
+        ports = []
+        for terminal, index in zip(host.tied, host.columns.tolist()):
+            if terminal.drive == 'circuit':
+                column = np.zeros(host.n_unknowns)
+                column[index] = 1.0 / self.scale
+                ports.append((terminal, column, self.scale, 0.0, 0.0))
+        return ports
+
+    def circuit_solve(self, rhs) -> np.ndarray:
+        """Solution of the reduced system of the step being solved (its operator G + scale C) for a host rhs."""
+        active = self._active
+        if active is None:
+            raise RuntimeError(f'{self._label()}: circuit_solve outside a step (no operator selected)')
+        return active.factor.solve(active.matrix, np.asarray(rhs, dtype=np.float64), active.revision)
+
+    # --- internals: assembly and operators -----------------------------------------
+    def _label(self) -> str:
+        return f"{self.type_label} '{self.name}'"
+
+    def _material_arrays(self) -> dict:
+        materials = self.domain.materials
+        return {name: getattr(materials, name) for name in self._material_names}
+
+    def _host_material(self, name):
+        return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)
+
+    def _coefficients(self) -> tuple:
+        """(sigma, eps0 eps) (n_elements, d) per axis, checked on the window (0 off it)."""
+        d = self.dimensions
+        sigma = np.stack([self._host_material(name) for name in CONDUCTIVITY_ARRAYS[:d]], axis=1)
+        eps = np.stack([self._host_material(name) for name in PERMITTIVITY_ARRAYS[:d]], axis=1)
+        window = self.window
+        if not (np.isfinite(sigma[window]).all() and (sigma[window] >= 0.0).all()):
+            raise ValueError(f'{self._label()}: sigma_dc must be finite and >= 0 in every window element')
+        if not (np.isfinite(eps[window]).all() and (eps[window] > 0.0).all()):
+            raise ValueError(f'{self._label()}: eps_dc must be finite and > 0 in every window element')
+        return np.where(window[:, None], sigma, 0.0), np.where(window[:, None], EPS0 * eps, 0.0)
+
+    def _check_initial(self) -> None:
+        if self.initial == 'stationary' and self.circuit is not None:
+            raise ValueError(f"{self._label()}: initial 'stationary' beside an external circuit (the circuit's "
+                             "transient starts from its own IC state, not a coupled operating point): use 'rest'")
+
+    def _stiffness(self, coefficient):
+        if self.dimensions == 3:
+            matrix = assemble_lagrange_stiffness_3d(self.dofs, coefficient, elements=self.elements)
+        else:
+            matrix = assemble_stiffness(self.dofs, coefficient, axisymmetric=self.axisymmetric, elements=self.window)
+        return matrix.tocsr()
+
+    def _tie_constraints(self):
+        if self._constraints is None:
+            self._constraints = terminal_ties(self.dofs.n_dofs, [terminal for terminal in self.terminals
+                                                                 if terminal.drive != 'voltage'],
+                                              self._periodic_pairs, self._label)
+        return self._constraints
+
+    def _build_host(self) -> None:
+        """G and C over the window, the held / free partition (terminal_partition), their reduced free blocks
+        (ReducedSplit slot maps kept while the pattern and the partition repeat); the kept operators are dropped (a
+        new revision), the circuit's port responses forgotten."""
+        sigma, permittivity = self._coefficients()
+        conduction = self._stiffness(sigma)
+        capacitance = self._stiffness(permittivity)
+        constraints = self._tie_constraints()
+        tied = tuple(terminal for terminal in self.terminals if terminal.drive != 'voltage')
+        held_dofs = [ground.dofs for ground in self.grounds] + [terminal.dofs for terminal in self.terminals
+                                                               if terminal.drive == 'voltage']
+        held, seed, free, fixed, roots = terminal_partition(self.dofs.element_dofs, self.elements, constraints,
+                                                            held_dofs, tied, self._label())
+        reduction = constraints.reduction(free)
+        n_unknowns = reduction.n_reduced
+        rows = 0 if self.circuit is None else self.circuit.n_rows
+        self.host_solver.hint_unknowns(n_unknowns + rows)
+        limit = SPLU_3D_LIMIT_UNKNOWNS if self.dimensions == 3 else SPLU_LIMIT_UNKNOWNS
+        if self.host_solver.back_end not in CUDSS_BACK_ENDS and n_unknowns + rows > limit:
+            raise ValueError(f'{self._label()}: {n_unknowns + rows:,} unknowns exceed the {limit:,} limit of the host '
+                             'direct solver: coarsen the mesh, use linear elements or run on the gpu with cuDSS')
+        conduction_free, _ = self._split_conduction.split(conduction, free, fixed)
+        capacitance_free, _ = self._split_capacitance.split(capacitance, free, fixed)
+        self._revision += 1
+        self._host = _TransientHost(conduction, capacitance, constraints, reduction, reduction.reduce(conduction_free),
+                                    reduction.reduce(capacitance_free), free, fixed, held, seed, tied,
+                                    reduction.column_of(roots), sigma, permittivity, self._revision)
+        self._drop_operators()
+        self._host_dirty = False
+        if self.circuit is not None:
+            self.circuit.operator_changed()
+
+    def _ensure_host(self) -> _TransientHost:
+        if self._host_dirty or self._host is None:
+            self._build_host()
+        return self._host
+
+    def _drop_operators(self) -> None:
+        for entry in self._operators.values():
+            entry.factor.drop()
+        self._operators.clear()
+        self._active = None
+
+    def _select_operator(self, scale) -> _Operator:
+        """The kept operator G + scale C of the current host (a kept scale within SCALE_MATCH reused), else a new one
+        (its factor at its first solve); the LRU evicts non-time_step operators first. Sets the circuit's response
+        key."""
+        host = self._host
+        entry = None
+        for key, kept in self._operators.items():
+            if abs(key - scale) <= SCALE_MATCH * scale:
+                entry = kept
+                self._operators.move_to_end(key)
+                break
+        if entry is None:
+            matrix = (host.conduction_reduced if scale == 0.0 else
+                      pattern_sum([host.conduction_reduced, host.capacitance_reduced * scale]))
+            entry = _Operator(scale, matrix, RecycledFactor(self.host_solver, real=True), host.revision)
+            self._operators[scale] = entry
+            self._n_operator_builds += 1
+            while len(self._operators) > self.factor_cache:
+                victims = [key for key in self._operators if key != scale and not self._is_pinned(key)]
+                victim = victims[0] if victims else next(key for key in self._operators if key != scale)
+                self._operators.pop(victim).factor.drop()
+        self._active = entry
+        if self.circuit is not None:
+            self.circuit.operator_changed((host.revision, entry.scale))
+        return entry
+
+    def _is_pinned(self, scale) -> bool:
+        return any(abs(scale - pinned) <= SCALE_MATCH * pinned for pinned in self._pinned)
+
+    def _held_values(self, host, time) -> np.ndarray:
+        """(n_dofs,) the voltage terminals' levels at `time` on their dofs (propagated through the tie classes when a
+        tied dof is held), 0 elsewhere."""
+        values = np.zeros(self.dofs.n_dofs)
+        for terminal in self.terminals:
+            if terminal.drive == 'voltage':
+                values[terminal.dofs] = terminal.level(time)
+        return propagated_held(values, host.constraints, host.seed, host.held)
+
+    def _source_load(self, time):
+        """(n_dofs,) volume-source load at `time` (int q phi_i dV per depth / radian), None without sources."""
+        if not self.sources:
+            return None
+        load = np.zeros(self.dofs.n_dofs)
+        for source in self.sources:
+            level = source.level(time)
+            if level:
+                load += level * source.load
+        return load
+
+    def _reduced_rhs(self, host, full, time) -> np.ndarray:
+        """P^T full[free] plus the current terminals' injected level(time) / scale on their class rows."""
+        rhs = host.reduction.restrict(full[host.free])
+        for terminal, column in zip(host.tied, host.columns.tolist()):
+            if terminal.drive == 'current':
+                rhs[column] += terminal.level(time) / self.scale
+        return rhs
+
+    def _breakpoints(self, t0, t1) -> np.ndarray:
+        """Times in (t0, t1] the sub-steps land on: the drive waveforms' corners and the circuit's breakpoints."""
+        parts = [terminal.breakpoints(t0, t1) for terminal in self.terminals]
+        parts += [source.waveform.breakpoints(t0, t1) for source in self.sources if source.waveform is not None]
+        if self.circuit is not None:
+            parts.append(self.circuit.breakpoints(t0, t1))
+        return np.concatenate(parts) if parts else np.zeros(0)
+
+    # --- internals: time stepping ------------------------------------------------------
+    def _start(self, t0) -> None:
+        """The initial state at t0 (module header: rest or stationary), its terminal values, totals and series point;
+        a restart point."""
+        host = self._ensure_host()
+        self._check_initial()
+        values = np.zeros(self.dofs.n_dofs)
+        load = None
+        if self.initial == 'stationary':
+            if not (host.sigma[self.window] > 0.0).all():
+                raise ValueError(f"{self._label()}: initial 'stationary' (DC conduction) needs sigma_dc > 0 in every "
+                                 'window element on every axis (an insulator leaves its potential undetermined): '
+                                 "start from 'rest' or give the insulators a small conductivity")
+            held = self._held_values(host, t0)
+            load = self._source_load(t0)
+            full = -(host.conduction @ held)
+            if load is not None:
+                full += load
+            self._select_operator(0.0)
+            solution = self.circuit_solve(self._reduced_rhs(host, full, t0))
+            self._n_solves += 1
+            values = held
+            values[host.free] = host.reduction.prolong(np.asarray(solution)[:host.n_unknowns])
+        self._started = True
+        self.time = float(t0)
+        self.values = values
+        self._rate = np.zeros(self.dofs.n_dofs)
+        self._past = [(self.time, values)]
+        self._since_restart = 0
+        self._totals = {name: 0.0 for name in TRANSIENT_TOTALS}
+        self._series = {}
+        self._finish(self.time, values, self._rate, load, None)
+        self._initial_energy = self._totals['electric_energy']
+        self._totals['numerical_dissipation'] = 0.0
+
+    def _step_controller(self, t) -> StepController:
+        """The sub-step controller at time t: the running one when it is there, else a new one (restart) from the
+        committed time (the circuit's when there is one, bitwise, so stage times land exactly); the circuit gets the
+        port projections of the start state before its first step."""
+        if not self._started:
+            self._start(t)
+        controller = self._controller
+        if controller is not None and abs(controller.t - t) <= LAND_FRACTION * max(abs(t), controller.min_step):
+            return controller
+        if abs(self.time - t) > TIME_MATCH * max(abs(t), self.time_step):
+            raise RuntimeError(f'{self._label()}: the step starts at t = {t:.12g} s but the field is at t = '
+                               f'{self.time:.12g} s')
+        start = self.time
+        circuit = self.circuit
+        if circuit is not None:
+            committed = circuit.system.time
+            if abs(committed - t) <= TIME_MATCH * max(abs(t), self.time_step):
+                start = committed
+            elif circuit.history:   # (before its first step the circuit's reset state moves to the field's start)
+                raise RuntimeError(f'{self._label()}: the step starts at t = {t:.12g} s but the external circuit is '
+                                   f'committed at t = {committed:.12g} s')
+        controller = StepController(self.time_scheme, self.time_step, adaptive=self.adaptive_time_step,
+                                    label=self._label())
+        controller.reset(start)
+        if circuit is not None and not circuit.history and not circuit.system.pending:
+            terminals = {terminal.name: terminal for terminal in self.terminals if terminal.drive == 'circuit'}
+            circuit.set_port_start([float(self.values[terminals[name].dofs[0]]) / self.scale
+                                    for name in circuit.system.port_names])
+        self._controller = controller
+        return controller
+
+    def _sub_steps(self, t, t_end) -> None:
+        """Sub-steps from t to t_end (module header): StepController(time_scheme, max_step = time_step,
+        adaptive_time_step) landing on _breakpoints (restart after each); a circuit Newton failure retakes shorter
+        (newton_failed), a switching event inside the step retakes to its time, one at the start flips the switches
+        first (restart); adaptive steps are judged on _step_error (rtol = time_tolerance) except the first after a
+        restart point; flips at commit restart."""
+        circuit = self.circuit
+        controller = self._step_controller(t)
+        scheme, adaptive = self.time_scheme, self.adaptive_time_step
+        event_times = []
+        attempts = retakes = 0
+        last_failure = ''
+        while t_end - controller.t > LAND_FRACTION * max(abs(controller.t), controller.min_step):
+            start = controller.t
+            attempts += 1
+            if attempts > MAX_STEP_ATTEMPTS:
+                raise RuntimeError(f'{self._label()}: {MAX_STEP_ATTEMPTS} sub-step attempts at t = {start:.9g} s of '
+                                   f'the step to {t_end:.9g} s ({controller.counters()})')
+            upcoming = self._breakpoints(start, t_end)
+            if event_times:
+                upcoming = np.concatenate((upcoming, event_times))
+            try:
+                controller.propose(t_end, upcoming)
+            except RuntimeError as exc:
+                hint = f'; last failure: {last_failure}' if last_failure else ''
+                raise RuntimeError(f'{self._label()}: the step to t = {t_end:.9g} s stopped at t = {start:.9g} s: '
+                                   f'{exc}{hint}') from None
+            t_new = controller.pending_step[1]
+            dt = _landing_dt(start, t_new)
+            # BDF2 only from two points after the restart point (an ideal edge jumps phi right after it)
+            previous = controller.previous_step if self._since_restart >= 2 else None
+            coefficients = None
+            if circuit is not None:
+                coefficients = circuit.stage_coefficients(scheme, dt, previous, 0, start=start)
+                t_new = coefficients.time
+            first = self._since_restart == 0
+            try:
+                attempt = self._attempt(t_new, dt, previous, coefficients)
+            except CircuitNotConverged as exc:
+                last_failure = str(exc)
+                circuit.discard()
+                controller.newton_failed()
+                continue
+            if circuit is not None:
+                event = circuit.switch_event()
+                if event is not None and event.at != 'end':
+                    self._discard(attempt)
+                    controller.discard()
+                    retakes += 1
+                    if retakes > MAX_EVENT_RETAKES:
+                        raise RuntimeError(f'{self._label()}: {retakes} retakes for switching events at t = '
+                                           f'{start:.9g} s (switches {", ".join(event.switches)}): the switching time '
+                                           'does not settle; give the switch hysteresis (VH) or its control a finite '
+                                           'slope')
+                    if event.at == 'inside':
+                        event_times = [event.time]
+                    else:
+                        circuit.flip_switches(event.switches)
+                        event_times = []
+                        if not controller.restart:
+                            controller.mark_restart()
+                        self._mark_restart()
+                    continue
+            if adaptive and not first:
+                norm = self._step_error(attempt, previous)
+                if not controller.judge(norm):
+                    last_failure = f'local error norm {norm:.3g} (time_tolerance {self.time_tolerance:g})'
+                    self._discard(attempt)
+                    continue
+            else:
+                controller.accept(1.0 if adaptive else None)
+            flipped = self._accept(attempt)
+            if flipped and not controller.restart:
+                controller.mark_restart()
+            self._push_point(attempt.time, attempt.values, controller.restart)
+            event_times = []
+            retakes = 0
+            last_failure = ''
+
+    def _mark_restart(self) -> None:
+        """The committed point becomes a restart point (switches flipped at the start of a step)."""
+        self._past = self._past[:1]
+        self._since_restart = 0
+
+    def _push_point(self, time, values, restart) -> None:
+        """Commit (time, phi) to the history: a restart point (landing, switch flip) keeps only itself; else the
+        points the scheme and its error estimate need (BDF2: phi_n-1; adaptive one more)."""
+        if restart:
+            self._past = [(time, values)]
+            self._since_restart = 0
+            return
+        keep = (2 if self.time_scheme == 'bdf2' else 1) + int(self.adaptive_time_step)
+        self._past = [(time, values)] + self._past[:keep - 1]
+        self._since_restart += 1
+
+    def _attempt(self, time, dt, previous, coefficients=None) -> _Step:
+        """One step to `time` over dt, solved but not accepted (no committed state changes): the scheme's coefficients
+        (previous None: backward Euler), held values and loads at `time`, one solve on the kept operator of c0 / dt
+        (through the external circuit when there is one: coefficients = its StageCoefficients, c must be c0 / dt).
+        On an exception the circuit terminals' currents are back at their committed values."""
+        host = self._ensure_host()
+        c0, weight, weight_previous = bdf_coefficients(dt, previous, self.time_scheme)
+        scale = c0 / dt
+        if coefficients is not None and abs(coefficients.c - scale) > 1e-12 * scale:
+            raise RuntimeError(f'{self._label()}: the circuit stage (c = {coefficients.c:.9g} 1/s) and the field step '
+                               f'(c0 / dt = {scale:.9g} 1/s) use different time schemes')
+        history = weight * self._past[0][1]
+        if weight_previous:
+            if self._since_restart < 2 or len(self._past) < 2:
+                raise RuntimeError(f'{self._label()}: a BDF2 step without two points after the restart point')
+            spacing = self._past[0][0] - self._past[1][0]
+            if abs(spacing - previous) > 1e-9 * previous:
+                raise RuntimeError(f'{self._label()}: a BDF2 step after a previous step of {previous:.9g} s, but the '
+                                   f'history points are {spacing:.9g} s apart')
+            history = history + weight_previous * self._past[1][1]
+        held = self._held_values(host, time)
+        load = self._source_load(time)
+        full = host.capacitance @ (history / dt - scale * held) - host.conduction @ held
+        if load is not None:
+            full += load
+        rhs = self._reduced_rhs(host, full, time)
+        self._select_operator(scale)
+        currents = [terminal.circuit_current for terminal in self.terminals]
+        try:
+            if self.circuit is None:
+                solution = self.circuit_solve(rhs)
+            else:
+                solution = self.circuit.solve_transient(self, host, rhs, time, dt, coefficients=coefficients)
+        except Exception:
+            self._release_step(currents)
+            raise
+        self._n_solves += 1
+        values = held
+        values[host.free] = host.reduction.prolong(np.real(np.asarray(solution)[:host.n_unknowns]))
+        return _Step(time, dt, scale, history, values, load, currents)
+
+    def _step_error(self, step, previous) -> float:
+        """Local-error norm of an attempt (1 = on tolerance): phi at the free dofs from the points after the restart
+        point (bdf_local_error of the step's order; weights time_tolerance |phi| + ERROR_VOLTAGE_ATOL), with an
+        external circuit the larger of that and FieldCircuit.step_error (rtol = time_tolerance; the ports' 'flux
+        linkages' are the terminal potentials: flux_scales = scale, flux_atol = ERROR_VOLTAGE_ATOL)."""
+        free = self._host.free
+        kept = self._past[:self._since_restart]
+        times = [step.time] + [time for time, _ in kept]
+        values = [step.values[free]] + [past[free] for _, past in kept]
+        error = bdf_local_error(1 if previous is None else 2, times, values)
+        norm = error_norm(error, values[0], values[1], rtol=self.time_tolerance, atol=ERROR_VOLTAGE_ATOL)
+        if self.circuit is not None:
+            ports = len(self.circuit.system.port_names)
+            norm = max(norm, self.circuit.step_error(rtol=self.time_tolerance, flux_scales=np.full(ports, self.scale),
+                                                     flux_atol=ERROR_VOLTAGE_ATOL))
+        return norm
+
+    def _accept(self, step) -> tuple:
+        """Accept an _attempt: commit the circuit (returns its switches flipped at the step end, () without a
+        circuit), then terminal values, totals, energies and series at the step end (_finish)."""
+        flipped = () if self.circuit is None else self.circuit.commit()
+        rate = step.scale * step.values - step.history / step.dt
+        self.time = step.time
+        self.n_steps += 1
+        self.values = step.values
+        self._rate = rate
+        self._finish(step.time, step.values, rate, step.load, step.dt)
+        return flipped
+
+    def _discard(self, step) -> None:
+        """Drop an _attempt (rejected or retaken): the circuit's pending step, the terminals' circuit currents."""
+        if self.circuit is not None:
+            self.circuit.discard()
+        self._release_step(step.currents)
+
+    def _release_step(self, currents) -> None:
+        for terminal, current in zip(self.terminals, currents):
+            terminal.circuit_current = current
+
+    def _finish(self, time, values, rate, load, dt) -> None:
+        """Terminal / ground potentials and currents (reactions G phi + C rate minus the source share, x scale), the
+        totals (joule_loss = scale phi.G phi, electric_energy = scale phi.C phi / 2) and the energies (dt None: the
+        initial state, no step), one series point; fields marked for _publish."""
+        host = self._host
+        scale = self.scale
+        conduction = host.conduction @ values
+        displacement = host.capacitance @ rate
+        input_power = 0.0
+        for boundary in (*self.terminals, *self.grounds):
+            dofs = boundary.dofs
+            boundary.conduction_current = scale * float(conduction[dofs].sum())
+            boundary.displacement_current = scale * float(displacement[dofs].sum())
+            share = 0.0 if load is None else scale * float(load[dofs].sum())
+            boundary.current = boundary.conduction_current + boundary.displacement_current - share
+        for terminal in self.terminals:
+            terminal.voltage = float(values[terminal.dofs[0]])
+            input_power += terminal.voltage * terminal.current
+        self._source_current = 0.0 if load is None else scale * float(load.sum())
+        if load is not None:
+            input_power += scale * float(values @ load)
+        totals = self._totals
+        totals['joule_loss'] = scale * float(values @ conduction)
+        totals['electric_energy'] = 0.5 * scale * float(values @ (host.capacitance @ values))
+        if dt is not None:
+            totals['dissipated_energy'] += dt * totals['joule_loss']
+            totals['input_energy'] += dt * input_power
+            totals['numerical_dissipation'] = (totals['input_energy'] - totals['dissipated_energy']
+                                               - (totals['electric_energy'] - self._initial_energy))
+        series = self._series
+        point = {'times': time, 'joule_loss': totals['joule_loss'], 'electric_energy': totals['electric_energy']}
+        for terminal in self.terminals:
+            point.update({f'{terminal.name}_{key}': getattr(terminal, key) for key in TRANSIENT_TERMINAL_KEYS})
+        for ground in self.grounds:
+            point[f'{ground.name}_current'] = ground.current
+        for name, value in point.items():
+            series.setdefault(name, []).append(float(value))
+        self._fields_dirty = True
+
+    # --- internals: post-processing ------------------------------------------------------
+    def _publish(self) -> None:
+        """Element means of V, E, J_cond = sigma E, J_disp = eps0 eps dE/dt (the step's rate), J and the densities
+        q_joule = sigma |E|^2, w_e = eps0 eps |E|^2 / 2 at the latest accepted state; float32 state copies. Only when
+        a sub-step was accepted since the last call."""
+        if not self._fields_dirty:
+            return
+        host = self._host
+        values = {name: np.zeros(self.window.size) for name in self._field_names}
+        axes = 'xyz'[:self.dimensions]
+        for start in range(0, self.elements.size, POST_CHUNK):
+            chunk = self.elements[start:start + POST_CHUNK]
+            ((potential, gradient), (_, rate_gradient)), weights = element_rule_values(
+                self.dofs, (self.values, self._rate), chunk, self._post_degree, self.dimensions, self.axisymmetric)
+            volume = weights.sum(axis=1)
+            sigma, permittivity = host.sigma[chunk], host.permittivity[chunk]
+            field = -np.einsum('mqc,mq->mc', gradient, weights) / volume[:, None]
+            conduction = sigma * field
+            displacement = -permittivity * np.einsum('mqc,mq->mc', rate_gradient, weights) / volume[:, None]
+            parts = {'E': field, 'J_cond': conduction, 'J_disp': displacement, 'J': conduction + displacement}
+            squared = gradient * gradient
+            values['V'][chunk] = np.einsum('mq,mq->m', potential, weights) / volume
+            for name, mean in parts.items():
+                for axis, label in enumerate(axes):
+                    values[f'{name}_{label}'][chunk] = mean[:, axis]
+                values[f'{name}_abs'][chunk] = np.sqrt(np.sum(mean * mean, axis=1))
+            values['q_joule'][chunk] = np.einsum('mqc,mc,mq->m', squared, sigma, weights) / volume
+            values['w_e'][chunk] = 0.5 * np.einsum('mqc,mc,mq->m', squared, permittivity, weights) / volume
+        self._element_values = values
+        xp = self.xp
+        for name in self._field_names:
+            self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)
+        self._fields_dirty = False
+
+    def _point_potential(self, element, reference) -> float:
+        if self.dimensions == 3:
+            potential, _ = evaluate_lagrange_3d(self.dofs, self.values, np.array([element]), reference[None, :])
+            return float(potential[0])
+        potential, _ = lagrange_at(self.dofs, self.values, np.array([element]), reference[None, None, :])
+        return float(potential[0, 0])
+
+    def _record_probes(self, time) -> None:
+        for probe, element, reference in self.probes:
+            component = probe.field_component
+            value = (self._point_potential(element, reference) if component == 'V'
+                     else self._element_values[component][element])
+            probe.record_value(np.float32(value), time, True)
+
+
+# --- estimates for the definition (counted from the allocations above) ------------------------------------------------
+def kept_factor_count(time_scheme='backward_euler', adaptive=False, breakpoints=False, initial='rest',
+                      factor_cache=FACTOR_CACHE_SIZE) -> int:
+    """Host LDL^T factors (real float64) alive at once: the time_step operators (1 backward Euler, 2 BDF2: the restart
+    steps are backward Euler) plus, with drive / circuit breakpoints or adaptive steps, the landing / adapted ones
+    (up to the cache) and the stationary start's; at most factor_cache."""
+    needed = (1 if time_scheme == 'backward_euler' else 2) + int(initial == 'stationary')
+    if breakpoints or adaptive:
+        needed = factor_cache
+    return max(1, min(int(factor_cache), needed))
+
+
+def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, time_scheme='backward_euler',
+                           adaptive=False, factors=1, circuit_ports=0, n_records=0, n_terminals=0,
+                           n_grounds=0) -> dict:
+    """{'host_items': ((label, bytes), ...), 'device_items': (...)} of PotentialTransientFEMPhysics besides its factors
+    (the definition books `factors` = kept_factor_count host LDL^T factors of the n_dofs-ish reduced system, value
+    bytes 8): G and C (full, free blocks, reduced) and one summed operator per factor (float64 CSR, `entries` stored
+    entries of the full stiffness), the assembly's element blocks (local x local per element), dof maps and the dof
+    vectors (phi history points, held values, rhs, rate, reactions, loads), element results and materials, one
+    post-processing chunk, the circuit's port responses (RESPONSE_CACHE_SIZE operators x ports, float64), the series
+    (n_records accepted sub-steps x (times, 2 totals, 4 per terminal, 1 per ground) Python floats); device: the
+    float32 element state."""
+    n_fields = len(transient_field_names(dimensions))
+    past = (2 if time_scheme == 'bdf2' else 1) + int(adaptive)
+    host = [('host matrices (float64 CSR: G and C, their free blocks and reductions, one operator per factor)',
+             (6 + int(factors)) * FLOAT64_CSR_ENTRY_BYTES * float(entries)),
+            ('element blocks of the assembly (float64)', FLOAT64_BYTES * float(local * local) * float(n_elements)),
+            ('dof maps and dof vectors (potential history, held values, rhs, rate, reactions, loads)',
+             INT64_BYTES * float(local) * float(n_elements) + (8 + past) * FLOAT64_BYTES * float(n_dofs)),
+            ('element results and materials (host float64)',
+             (n_fields + 4 * dimensions) * FLOAT64_BYTES * float(n_elements)),
+            ('rule-point values of one post-processing chunk (float64)',
+             2 * (2 + dimensions) * 15 * FLOAT64_BYTES * float(min(n_elements, POST_CHUNK)))]
+    if circuit_ports:
+        host.append(('external circuit port responses (float64)',
+                     response_cache_bytes(n_dofs, circuit_ports, value_bytes=8, entries=RESPONSE_CACHE_SIZE)))
+    if n_records:
+        host.append(('terminal and total series (Python floats)',
+                     SERIES_VALUE_BYTES * float(n_records) * (3 + 4 * n_terminals + n_grounds)))
+    device = ((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * float(n_elements)),)
+    return {'host_items': tuple(host), 'device_items': device}
+
+
+def transient_solve_counts(n_steps, *, time_scheme='backward_euler', breakpoints=0, initial='rest',
+                           circuit_ports=0) -> dict:
+    """Machine-independent work of a non-adaptive run of n_steps time_step steps with `breakpoints` drive / circuit
+    breakpoints inside it: 'solves' (one per step, + 1 per breakpoint for the even split before it, + 1 for a
+    stationary start, + circuit_ports port-column solves per operator), 'factorizations' (one per distinct operator:
+    the time_step ones (backward Euler; BDF2 adds its ratio-1 operator), 2 per breakpoint (the split and landing steps'
+    unequal dt), 1 for a stationary start). Adaptive runs take as many steps as the error allows: n_steps is then a
+    guess (time_step steps)."""
+    operators = (1 if time_scheme == 'backward_euler' else 2) + 2 * int(breakpoints) + int(initial == 'stationary')
+    solves = int(n_steps) + int(breakpoints) + int(initial == 'stationary') + int(circuit_ports) * operators
+    return {'solves': solves, 'factorizations': operators}

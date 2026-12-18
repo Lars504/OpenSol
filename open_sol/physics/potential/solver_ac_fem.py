@@ -47,6 +47,97 @@ RENDERER_NAME = 'currents_ac'
 _NAN = complex(math.nan, math.nan)
 
 
+# --- terminal rules shared with the transient solver (solver_transient_fem): call these, never a copy ---------------
+def claim_boundary(owner, boundaries, dofs, name, label) -> np.ndarray:
+    """Claim the dofs of a new ground / terminal `name` in owner ((n_dofs,) int64, -1 = free; index into the list
+    boundaries of names, appended here); ValueError when it selects none or shares dofs with an earlier one (touching
+    electrodes would short)."""
+    if dofs.size == 0:
+        raise ValueError(f"{label}: '{name}' selects no boundary of the mesh")
+    owners = owner[dofs]
+    if (owners >= 0).any():
+        other = boundaries[int(owners[owners >= 0][0])]
+        raise ValueError(f"{label}: '{name}' shares {int((owners >= 0).sum())} mesh dofs with '{other}' (touching "
+                         'grounds / terminals are one electrode): separate them or merge the selections')
+    owner[dofs] = len(boundaries)
+    boundaries.append(name)
+    return dofs
+
+
+def terminal_ties(n_dofs, tied, periodic_pairs, label) -> PeriodicConstraints:
+    """Tie classes on the full numbering: every tied (current / floating / circuit) terminal's dofs +1 to its lowest dof
+    (electrode_pairs; tied: objects with .dofs and .name) plus the periodic (destination, source, sign) pairs."""
+    pairs = [electrode_pairs([terminal.dofs for terminal in tied], [terminal.name for terminal in tied], label=label),
+             *periodic_pairs]
+    return PeriodicConstraints(n_dofs, *(np.concatenate(parts) for parts in zip(*pairs)), label=label)
+
+
+def terminal_partition(element_dofs, elements, constraints, held_dofs, tied, label) -> tuple:
+    """(held, seed, free, fixed, roots) of one assembly: held (n_dofs,) bool = the held_dofs (ground / voltage terminal
+    dof arrays) plus dofs no window element touches (element_dofs[elements]) unless tied; a tie class with a held member
+    (or an antiperiodic zero class) is held as a whole (seed = the held mask before that propagation, else None); free /
+    fixed sorted int64; roots = the tied terminals' lowest dofs. ValueError when a tied terminal's class is held."""
+    held = np.ones(constraints.n_dofs, dtype=bool)
+    held[element_dofs[elements].ravel()] = False   # dofs no window element touches stay held
+    held[constraints.tied] = False   # unless tied: the class stands for them (its other members carry the rows)
+    for dofs in held_dofs:
+        held[dofs] = True
+    seed = None
+    if constraints.tied.size:
+        propagated = ~np.isnan(constraints.propagate(np.where(held, 0.0, np.nan)))   # incl. zero classes
+        if propagated[constraints.tied].any():
+            seed, held = held, propagated
+    roots = np.array([terminal.dofs[0] for terminal in tied], dtype=np.int64)
+    if held[roots].any():
+        name = tied[int(np.argmax(held[roots]))].name
+        raise ValueError(f"{label}: {name!r} (a current / floating / circuit terminal) is tied through a periodic "
+                         'condition to a ground, a voltage terminal or an antiperiodic zero: its potential is not '
+                         'floating; move it off the periodic boundary or drive it by voltage')
+    return held, seed, np.flatnonzero(~held), np.flatnonzero(held), roots
+
+
+def propagated_held(values, constraints, seed, held) -> np.ndarray:
+    """Held values (n_dofs,) real or complex (set on the held terminals' own dofs, 0 elsewhere) propagated through the
+    tie classes when a tied dof is held (seed not None), 0 off the held set."""
+    if seed is None:
+        return values
+    if np.iscomplexobj(values):
+        real, imag = (constraints.propagate(np.where(seed, part, np.nan)) for part in (values.real, values.imag))
+        return np.where(held, real + 1j * imag, 0.0)
+    return np.where(held, constraints.propagate(np.where(seed, values, np.nan)), 0.0)
+
+
+def element_rule_values(dofs, vectors, chunk, degree, dimensions, axisymmetric=False) -> tuple:
+    """([(V (m, q), grad V (m, q, d)) per nodal vector of `vectors`], weights (m, q): rule weight x det J, x r when
+    axisymmetric) at the triangle_rule / tetrahedron_rule(degree) points of mesh elements `chunk` (sorted)."""
+    if dimensions == 3:
+        parts = [rule_values_3d(dofs, vector, chunk, degree) for vector in vectors]
+        return [(potential, gradient) for potential, gradient, _ in parts], parts[0][2]
+    rule = triangle_rule(degree)
+    reference = np.ascontiguousarray(np.broadcast_to(rule.points, (chunk.size, *rule.points.shape)))
+    parts = [lagrange_at(dofs, vector, chunk, reference) for vector in vectors]
+    geometry = element_geometry(dofs.mesh, chunk, rule.points, dofs.geometry_order)
+    weights = rule.weights[None, :] * geometry.determinant
+    if axisymmetric:
+        weights = weights * geometry.points[..., 0]
+    return parts, weights
+
+
+def locate_window_point(domain, window, dimensions, point, label) -> tuple:
+    """(element, reference point (d,)) of a point [m] ((x, y) or (x, y, z)) in a window element; ValueError outside."""
+    point = np.asarray(point, dtype=np.float64).reshape(-1)
+    if dimensions == 3:
+        elements, reference = domain.locate(point[:3].reshape(1, 3))
+    else:
+        location = domain.located(point[:2].reshape(1, 2)).location
+        elements, reference = location.element, location.reference
+    element = int(elements[0])
+    if element < 0 or not window[element]:
+        raise ValueError(f'{label}: probe at {tuple(float(value) for value in point)} m lies outside the window '
+                         'elements')
+    return element, np.array(reference[0], dtype=np.float64)
+
+
 @dataclass(eq=False)
 class ACTerminal:
     """A terminal on boundary dofs (sorted int64, full numbering): drive 'voltage' (value = V [V], held), 'current'
@@ -409,18 +500,9 @@ class PotentialACFEMPhysics(PhysicsSolver):
         if component not in PROBE_COMPONENTS:
             raise ValueError(f'{self.type_label} probe component must be one of {PROBE_COMPONENTS}, got '
                              f'{component!r}')
-        point = np.asarray(point, dtype=np.float64).reshape(-1)
-        if self.dimensions == 3:
-            elements, reference = self.domain.locate(point[:3].reshape(1, 3))
-        else:
-            location = self.domain.located(point[:2].reshape(1, 2)).location
-            elements, reference = location.element, location.reference
-        element = int(elements[0])
-        if element < 0 or not self.window[element]:
-            raise ValueError(f'{self._label()}: probe at {tuple(float(value) for value in point)} m lies outside the '
-                             'window elements')
+        element, reference = locate_window_point(self.domain, self.window, self.dimensions, point, self._label())
         probe = FieldProbe(element, 0, component)
-        self.probes.append((probe, element, np.array(reference[0], dtype=np.float64)))
+        self.probes.append((probe, element, reference))
         return probe
 
     def fem_field(self, component) -> tuple:
@@ -486,20 +568,8 @@ class PotentialACFEMPhysics(PhysicsSolver):
         return f"{self.type_label} '{self.name}'"
 
     def _claim(self, name, entities) -> np.ndarray:
-        """Dofs of a new ground / terminal; ValueError when it selects none or shares dofs with an earlier one (touching
-        electrodes would short)."""
-        dofs = self.boundary_dofs(entities)
-        if dofs.size == 0:
-            raise ValueError(f"{self._label()}: '{name}' selects no boundary of the mesh")
-        owners = self._owner[dofs]
-        if (owners >= 0).any():
-            other = self._boundaries[int(owners[owners >= 0][0])]
-            raise ValueError(f"{self._label()}: '{name}' shares {int((owners >= 0).sum())} mesh dofs with "
-                             f"'{other}' (touching grounds / terminals are one electrode): separate them or merge "
-                             'the selections')
-        self._owner[dofs] = len(self._boundaries)
-        self._boundaries.append(name)
-        return dofs
+        """Dofs of a new ground / terminal (claim_boundary)."""
+        return claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities), name, self._label())
 
     def _material_arrays(self) -> dict:
         materials = self.domain.materials
@@ -539,11 +609,9 @@ class PotentialACFEMPhysics(PhysicsSolver):
         """Tie classes on the full numbering: every current / floating / circuit terminal's dofs +1 to its lowest dof
         (electrode_pairs) plus the periodic pairs; kept until a floating terminal or a pair is added."""
         if self._constraints is None:
-            floating = [terminal for terminal in self.terminals if terminal.drive != 'voltage']
-            pairs = [electrode_pairs([terminal.dofs for terminal in floating], [terminal.name for terminal in floating],
-                                     label=self._label), *self._periodic_pairs]
-            self._constraints = PeriodicConstraints(self.dofs.n_dofs, *(np.concatenate(parts) for parts in zip(*pairs)),
-                                                    label=self._label)
+            self._constraints = terminal_ties(self.dofs.n_dofs, [terminal for terminal in self.terminals
+                                                                 if terminal.drive != 'voltage'],
+                                              self._periodic_pairs, self._label)
         return self._constraints
 
     def _build_host(self):
@@ -559,29 +627,11 @@ class PotentialACFEMPhysics(PhysicsSolver):
                                           elements=self.window)
         operator = operator.tocsr()
         constraints = self._tie_constraints()
-        n_dofs = self.dofs.n_dofs
-        held = np.ones(n_dofs, dtype=bool)
-        held[self.dofs.element_dofs[self.elements].ravel()] = False   # dofs no window element touches stay held
-        held[constraints.tied] = False   # unless tied: the class stands for them (its other members carry the rows)
-        for ground in self.grounds:
-            held[ground.dofs] = True
-        for terminal in self.terminals:
-            if terminal.drive == 'voltage':
-                held[terminal.dofs] = True
-        seed = None
-        if constraints.tied.size:
-            propagated = ~np.isnan(constraints.propagate(np.where(held, 0.0, np.nan)))   # incl. zero classes
-            if propagated[constraints.tied].any():
-                seed, held = held, propagated
         floating = tuple(terminal for terminal in self.terminals if terminal.drive != 'voltage')
-        roots = np.array([terminal.dofs[0] for terminal in floating], dtype=np.int64)
-        if held[roots].any():
-            name = floating[int(np.argmax(held[roots]))].name
-            raise ValueError(f"{self._label()}: {name!r} (a current / floating / circuit terminal) is tied through "
-                             'a periodic condition to a ground, a voltage terminal or an antiperiodic zero: its '
-                             'potential is not floating; move it off the periodic boundary or drive it by voltage')
-        free = np.flatnonzero(~held)
-        fixed = np.flatnonzero(held)
+        held_dofs = [ground.dofs for ground in self.grounds] + [terminal.dofs for terminal in self.terminals
+                                                               if terminal.drive == 'voltage']
+        held, seed, free, fixed, roots = terminal_partition(self.dofs.element_dofs, self.elements, constraints,
+                                                            held_dofs, floating, self._label())
         reduction = constraints.reduction(free)
         n_unknowns = reduction.n_reduced
         rows = 0 if self.circuit is None else self.circuit.n_rows
@@ -608,11 +658,7 @@ class PotentialACFEMPhysics(PhysicsSolver):
         for terminal in self.terminals:
             if terminal.drive == 'voltage':
                 values[terminal.dofs] = terminal.value
-        if host.seed is not None:
-            real, imag = (host.constraints.propagate(np.where(host.seed, part, np.nan))
-                          for part in (values.real, values.imag))
-            values = np.where(host.held, real + 1j * imag, 0.0)
-        return values
+        return propagated_held(values, host.constraints, host.seed, host.held)
 
     def _solve(self):
         """Solve the reduced system (through the external circuit when one drives terminals), then the terminal and
@@ -662,11 +708,10 @@ class PotentialACFEMPhysics(PhysicsSolver):
             if terminal.drive == 'voltage':
                 lift = lifts[:, j]
                 lift[terminal.dofs] = 1.0
-                if host.seed is not None:
-                    lift[...] = np.where(host.held, host.constraints.propagate(np.where(host.seed, lift, np.nan)), 0.0)
+                lift[...] = propagated_held(lift, host.constraints, host.seed, host.held)
             else:
                 rhs[tied_columns[id(terminal)], j] = 1.0 / self.scale
-        prolongation = host.reduction.prolongation()
+        prolongation = host.reduction.prolongation   # a property (host CSR P)
         rhs -= prolongation.T @ (host.coupling @ lifts[host.fixed])
         values = lifts.astype(np.complex128)   # 0 on the free dofs
         values[host.free] = prolongation @ self._block_solve(host, rhs)
@@ -691,17 +736,9 @@ class PotentialACFEMPhysics(PhysicsSolver):
         return np.stack(columns, axis=1)
 
     def _rule_values(self, chunk):
-        """(V (m, q), grad V (m, q, d), weights (m, q): rule weight x det J, x r when axisymmetric) at the
-        post-processing rule of mesh elements `chunk`."""
-        if self.dimensions == 3:
-            return rule_values_3d(self.dofs, self.values, chunk, self._post_degree)
-        rule = triangle_rule(self._post_degree)
-        reference = np.ascontiguousarray(np.broadcast_to(rule.points, (chunk.size, *rule.points.shape)))
-        potential, gradient = lagrange_at(self.dofs, self.values, chunk, reference)
-        geometry = element_geometry(self.dofs.mesh, chunk, rule.points, self.dofs.geometry_order)
-        weights = rule.weights[None, :] * geometry.determinant
-        if self.axisymmetric:
-            weights = weights * geometry.points[..., 0]
+        """(V (m, q), grad V (m, q, d), weights (m, q)) at the post-processing rule of mesh elements `chunk`."""
+        ((potential, gradient),), weights = element_rule_values(self.dofs, (self.values,), chunk, self._post_degree,
+                                                                self.dimensions, self.axisymmetric)
         return potential, gradient, weights
 
     def _publish(self):

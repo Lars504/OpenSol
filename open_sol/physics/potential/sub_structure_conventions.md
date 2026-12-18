@@ -190,6 +190,33 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   coupling is currents_ac_heat_joule (`coupling/definitions_acdc.py`: q_joule into heat, a 'value' term right after
   each solve); a sigma_dc expression of heat_T closes the loop (no coupling).
 
+## Electric currents in time (`solver_transient_fem.py`, `fields_transient.py`; solver landed, definition pending)
+- `PotentialTransientFEMPhysics` (triangles planar / axisymmetric, straight tetrahedra): real G (sigma) + c0 / dt C
+  (eps0 eps) on electric_currents_ac's material arrays and terminal vocabulary. Terminal ties, the held / free
+  partition, held-value propagation, boundary claims, post-processing rule values and probe location are module
+  functions of `solver_ac_fem.py` (`claim_boundary`, `terminal_ties`, `terminal_partition`, `propagated_held`,
+  `element_rule_values`, `locate_window_point`) that both solvers call: a terminal rule changes there, never in a copy.
+- Every step() runs sub-steps on a `core.time_stepping.StepController` (also without a circuit): drive waveforms
+  (`core.circuit_sources.SourceSpec` scaled by the terminal / source value) and circuit breakpoints are landed on and
+  restart it. A restart point (initial state, landing, switch flip) is followed by two backward-Euler steps (BDF2
+  history only from points after it: an ideal edge makes phi jump right after the breakpoint) and its first step is
+  not error-judged. `_landing_dt` is a copy of the magnetic one (potential imports only magnetic.circuit).
+- Adaptive steps work without a circuit (local error of phi at the free dofs); with one, FieldCircuit.step_error is
+  called with flux_scales = scale and flux_atol = ERROR_VOLTAGE_ATOL: the port 'flux linkage' is the terminal
+  potential (voltage_scale = scale, not scale / c as for magnetic coils).
+- Factors: an LRU (`factor_cache`, default 3) of real LDL^T factors keyed by c0 / dt within SCALE_MATCH (t + dt
+  rounding); the time_step operators (BE, BDF2 ratio 1) are evicted last; each landing step is a new factorisation.
+  A material change rebuilds G / C and drops every kept factor (circuit operator_changed()).
+- Fields are published once per step() call (the sub-steps only update terminal values, totals and series):
+  J_disp uses the scheme's rate of the last accepted sub-step. Totals are the discrete quadratic forms (joule_loss =
+  scale phi.G phi, electric_energy = scale phi.C phi / 2); numerical_dissipation is the remainder of the energy
+  balance (the scheme's loss), not a check. Conservation: terminals + grounds + volume sources sum to 0.
+- initial 'stationary' (DC conduction at t0) needs sigma_dc > 0 in every window element and is refused beside an
+  external circuit (FieldCircuit has no coupled operating-point start yet: open item).
+- For the definition block: `kept_factor_count`, `transient_memory_items` (host / device items besides the factors)
+  and `transient_solve_counts` (solves / factorisations) are the estimate helpers (import them lazily: the solver
+  module imports cupy-backed modules); `terminal_series()` holds the per-sub-step terminal series.
+
 ## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`)
 - PotentialPhysics designs the kind's xx / yy coefficient arrays (sigma_dc or eps_dc; the coefficient carries
   `coefficient_scale`, so dJ/d eps_dc = EPS0 dJ/dc); a nonlinear electrolyte or driven terminals are refused at
