@@ -128,14 +128,18 @@ MAGNETIC_TRANSIENT_3D_HEAT_LOSS = CouplingType(
 
 CURRENTS_AC_HEAT_JOULE = CouplingType(
     CURRENTS_AC_JOULE_NAME, 'Joule heating (AC electric currents -> heat)', CURRENTS_AC_TYPE_NAME, HEAT_TYPE_NAME,
-    summary='Turns the resistive heating of the AC (or DC, at 0 Hz) currents into a heat source of the heat physics. '
+    summary='Turns the resistive and dielectric heating of the AC (or DC, at 0 Hz) currents into a heat source of the '
+            'heat physics. '
             'It adds up with the other heating couplings of that heat physics.',
-    description='q_joule [W/m^3] of the last electric_currents_ac solve (per element: the period average sigma_dc '
-                '|E|^2 / 2 of the peak phasors; at frequency 0 the DC value sigma_dc E^2) becomes the heat source. '
+    description='q_joule [W/m^3] of the last electric_currents_ac solve (per element: the period average Re(Y) '
+                '|E|^2 / 2 of the peak phasors, the conduction loss Re sigma(omega) plus the dielectric loss omega '
+                'eps0 (-Im eps(omega)) of eps_dc_loss / relaxations / poles: microwave heating; at frequency 0 the DC '
+                'value '
+                'sigma_dc E^2) becomes the heat source. '
                 + HEAT_SOURCE_SUM_TEXT + ' Its window integral (2D planar times the thickness setting, '
                 'axisymmetric over the rings) is joule_loss. Transfers right after each currents solve, which repeats '
-                'only when a material or drive changed (a sigma_dc expression of heat_T closes the electro-thermal loop). '
-                'Displacement-current (dielectric) loss is not part of q_joule.',
+                'only when a material or drive changed (a sigma_dc or relaxation_tau expression of heat_T closes the '
+                'electro-thermal loop).',
     create=_create_currents_ac_joule,
     validate=_geometry_issues,
     writes=writes_heat_source,

@@ -31,7 +31,7 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEAT
                                validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, TRANSIENT_FILM_UNITS
-from .definition_ac import ELECTRIC_CURRENTS_AC
+from .definition_ac import ELECTRIC_CURRENTS_AC, STATIC_MATERIAL_PROPERTIES, dispersion_material_names
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names,
                                         enabled_contact_layers)
@@ -234,9 +234,16 @@ def _has_circuit(physics_spec) -> bool:
 def _validate_transient(vctx, physics_spec, settings_values):
     """Mirror planes (error), axisymmetric on tetrahedra (error) and the axis rules, a reference (ground or voltage
     terminal; error without), initial 'stationary' beside an external circuit or without any conducting material
-    (errors), boundary conflicts, scipy, a cusolver_qr node (error), the host direct size limits."""
+    (errors), boundary conflicts, scipy, a cusolver_qr node (error), the host direct size limits, materials with
+    electric_currents_ac's dielectric dispersion properties (error: the time domain would take eps_dc alone)."""
     path = ('physics', physics_spec.name)
     issues = []
+    dispersive = dispersion_material_names(vctx.spec)
+    if dispersive:
+        issues.append(Issue('error', path, f"material(s) {', '.join(dispersive)} set dielectric dispersion properties "
+                                           '(eps_dc_loss, relaxation_*, debye_poles, lorentz_poles, drude_tau) that '
+                                           f'{CURRENTS_TRANSIENT_TYPE_NAME} does not model yet (it would use the '
+                                           'static sigma_dc / eps_dc alone): remove them for this model'))
     if mirror_faces(vctx.spec, physics_spec.name):
         issues.append(Issue('error', path, f'{CURRENTS_TRANSIENT_TYPE_NAME} does not unfold over model mirror planes '
                                            '(a symmetry face of another physics): draw the whole model'))
@@ -639,7 +646,8 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
     summary=_PHYSICS_SUMMARY,
     settings=_SETTINGS,
     features=_FEATURES,
-    material_properties=ELECTRIC_CURRENTS_AC.material_properties,   # the same sigma_dc / eps_dc Params and arrays
+    # the same sigma_dc / eps_dc Params and arrays; no dielectric dispersion yet (validation refuses it)
+    material_properties=STATIC_MATERIAL_PROPERTIES,
     material_schema=dict(ELECTRIC_CURRENTS_AC.material_schema),
     state_fields=tuple(CURRENTS_TRANSIENT_FIELD_INFOS.values()),
     output_fields=tuple({**CURRENTS_TRANSIENT_FIELD_INFOS, **CURRENTS_TRANSIENT_3D_FIELD_INFOS}.values()),

@@ -217,7 +217,7 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 
 ## electric_currents_ac (`definition_ac.py`, `solver_ac_fem.py`, `fields_ac.py`)
 - A separate complex solver (`PotentialACFEMPhysics`, triangles planar / axisymmetric and straight tetrahedra), not
-  on the DiffusionSystem: admittivity sigma_dc + j omega eps0 eps_dc per axis (diagonal only), host complex LDL^T via
+  on the DiffusionSystem: admittivity sigma(omega) + j omega eps0 eps(omega) per axis (diagonal only), host complex LDL^T via
   `magnetic.circuit.RecycledFactor` (the potential package may import magnetic, never the reverse). Its material
   Params are definition.py's own objects (schema `_require_matching_material_properties`), so definition_ac imports
   definition at module level and definition.register imports definition_ac inside the function (no cycle).
@@ -255,6 +255,23 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   insulator would leave its potential undetermined: `_admittivity` raises), the values are DC values, so the squared
   magnitudes are not halved (`_mean_square`: q_joule = sigma E^2, power = V I, w_e from the kept `_permittivity`), and
   the circuit solves its DC values (`solve_stationary`).
+- Dispersion (`core.dielectric_dispersion`, pure numpy, exp(+j omega t): lossy Im eps < 0): eps_dc and sigma_dc stay
+  the STATIC values (eps_inf = eps_dc - sum of strengths, must stay > 0: `_dispersion` and validation raise). Scalar
+  models are optional MaterialGrid arrays (`fields_ac.OPTIONAL_DISPERSION_SCHEMA`: eps_dc_loss, the relaxation_* group
+  under one trigger, drude_tau; allocated only when a material sets one, so a model without dispersion costs
+  nothing); the model is picked by which properties are set (no material 'choice' Param exists). Pole lists are
+  per-region 'table' properties (debye_poles, lorentz_poles) read at create from `ctx.material_regions`
+  (`_apply_pole_tables` -> `add_dispersion_poles`): not per-element arrays, not state-dependent (a sweep inside them
+  rebuilds). Column layouts `DEBYE_POLE_COLUMNS` / `LORENTZ_POLE_COLUMNS` and `PoleTerms` are the shared form for a
+  later time-domain block (auxiliary ODEs in the module docstring); the transient type refuses every dispersion
+  property until then (`dispersion_material_names`).
+- With dispersion every frequency re-assembles the operator (`_build_host`, same slot maps) and needs a new factor:
+  a factor is never exact for another frequency (a kept one is only a GMRES preconditioner). The admittivity must
+  be finite (an undamped Lorentz pole at its omega_0 raises).
+- Losses: q_joule / joule_loss = Re(Y) |E|^2 / 2 = conduction (Re sigma(omega)) + dielectric (omega eps0 (-Im eps)),
+  so the terminal powers still equal joule_loss; `dielectric_loss` is the dielectric part alone (`_dielectric_loss`
+  per element, plus the infinite-element layer's own matrix: `layer_terms` is a 3-tuple). w_e / electric_energy use
+  eps0 Re eps(omega) (`_permittivity`), as does the force feature's D. Im sigma (Drude) is reactive: in neither.
 - Stationary study only (one frequency per build, a parameter sweep follows `frequency`); no mirror planes. Its one
   coupling is currents_ac_heat_joule (`coupling/definitions_acdc.py`: q_joule into heat, a 'value' term right after
   each solve); a sigma_dc expression of heat_T closes the loop (no coupling).
@@ -288,14 +305,14 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   in the same edit. The definition books kept_factor_count factors (host heuristic or cuDSS items, each x factors)
   and counts the waveform / circuit corners of the study (`_breakpoint_count`: each a landing solve and up to two
   operators) by parsing the raw waveform / netlist text; adaptive sub-steps are not priced.
-- Definition: material Params and arrays are electric_currents_ac's (`ELECTRIC_CURRENTS_AC.material_properties`), so
-  definition_transient imports definition_ac (registered from definition.register after it). Terminal / ground
+- Definition: material Params are electric_currents_ac's static ones (`definition_ac.STATIC_MATERIAL_PROPERTIES`; the
+  operator reads `fields_ac.OPERATOR_ARRAYS`, never the dispersion arrays), so definition_transient imports definition_ac (registered from definition.register after it). Terminal / ground
   results are 'table's of the `terminal_series()` rows (one per accepted sub-step and the initial state), the latest
   values as top-level keys. The adaptive_time_step / time_tolerance Params are circuit_step_params with this type's
   help (adaptive also without a circuit). Waveforms are SPICE source text (`core.circuit_sources.parse_source`;
   validation parses it, an empty text is the constant value). Not yet: periodic_condition (the solver has
   add_periodic_pairs; it needs the SymmetryMap dof matching of electric_currents_ac's periodic feature), mirror
-  planes, a coupled operating-point start beside a circuit, couplings (heat Joule).
+  planes, a coupled operating-point start beside a circuit, couplings (heat Joule), dielectric dispersion (pole ODEs).
 - Self-tests (`selftests_transient.py`): Maxwell-Wagner two layers against the lumped network stepped on the run's
   own times (exact, any scheme / landing / circuit) and the closed form (convergence ratios); a current-charged
   insulator (exact ramp) on triangles and tetrahedra; example `potential/maxwell_wagner_two_layer_transient`.

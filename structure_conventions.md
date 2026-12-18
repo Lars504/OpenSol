@@ -32,7 +32,8 @@ open_sol/
 ├── core/            # constants (import, never redefine), grids and graded meshes, Domain / Domain3D, MaterialGrid,
 │                    # PhysicsSolver ABC, backend (cpu / gpu) and kernel twins, GPU / host memory, memory and run-time
 │                    # estimates, DiffusionSystem and its adjoint, design-density regions (EM and diffusion), metric,
-│                    # mirror planes, cut cells, grid transfers, resonance finder, Maxwell stress and body force totals
+│                    # mirror planes, cut cells, grid transfers, resonance finder, Maxwell stress and body force totals,
+│                    # dielectric dispersion models (eps_r(omega), pure numpy)
 ├── materials/       # library Materials (one file each), REGISTRY, crystal tensors
 ├── physics/<pkg>/   # one package per physics family (solvers, renderers, definition*.py, selftests*.py): em (2D
 │                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential

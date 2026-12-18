@@ -1,9 +1,12 @@
 """electric_currents_ac on triangle (planar / axisymmetric) or tetrahedron meshes (PotentialACFEMPhysics): the
 time-harmonic potential -div((sigma + j omega eps0 eps) grad V) = 0 by complex Lagrange P1 / P2 on the window
-elements, a diagonal admittivity per axis from the sigma_dc / eps_dc arrays. Grounds (V = 0) and terminals sit on
-boundaries (outer faces or object outlines / interfaces): a voltage terminal holds its dofs at V e^(j phase); a
-current, floating (net current 0) or circuit terminal ties its dofs to one floating unknown (an equipotential electrode:
-a fem.periodic_constraints class, shared with periodic pairs) whose row carries the injected current. One complex
+elements, a diagonal admittivity per axis from the sigma_dc / eps_dc arrays and, per frequency, the materials'
+dielectric dispersion (core.dielectric_dispersion: eps_dc is the static permittivity; constant loss, Havriliak-Negami
+relaxation, Debye / Lorentz poles, Drude carriers; the operator is re-assembled per frequency). Grounds (V = 0) and
+terminals sit on boundaries (outer faces or object outlines / interfaces): a voltage terminal holds its dofs at V
+e^(j phase); a current, floating (net current 0) or circuit terminal ties its dofs to one floating unknown (an
+equipotential electrode: a fem.periodic_constraints class, shared with periodic pairs) whose row carries the injected
+current. One complex
 symmetric host factor per operator through the 'linear' sparse_direct role (magnetic.circuit RecycledFactor: LDL^T,
 recycled GMRES after a material change). Terminal and ground currents are the reactions of the full operator (their
 sum is zero to the solve precision: conservation_records); fields are per element (D12: element means), V nodal for
@@ -21,6 +24,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import DTYPE, EPS0, FACES, FACES_3D, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.dielectric_dispersion import ElementDispersion, PoleTerms
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, quasi_static_step
@@ -41,9 +45,9 @@ from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNO
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..magnetic.circuit import RecycledFactor
 from .contact_layers import AC_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic
-from .fields_ac import (CONDUCTIVITY_ARRAYS, CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA,
-                        NODAL_FIELDS, OPERATOR_ARRAYS, PERMITTIVITY_ARRAYS, PROBE_COMPONENTS, TERMINAL_DRIVES,
-                        TERMINAL_RESULT_KEYS, element_field_names)
+from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS,
+                        CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS, NODAL_FIELDS, PERMITTIVITY_ARRAYS, PROBE_COMPONENTS,
+                        RELAXATION_ARRAYS, TERMINAL_DRIVES, TERMINAL_RESULT_KEYS, element_field_names)
 from .terminal_network import maxwell_from_hybrid, principal_pivot
 
 ORDERS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Lagrange order
@@ -174,8 +178,9 @@ class _HostSystem:
     class roots, the solved matrix P^T K_ff P, the sorted free / held dofs and the held mask, seed (the held mask before
     propagation through the classes when a tied dof is held, else None: held values then propagate per solve), the
     tied (current / floating / circuit) terminals with their reduced columns, the per-element admittivity
-    (n_elements, d) [S/m] and, with an infinite-element layer, its real stretched conductance / permittivity matrices
-    (layer elements only: the exterior's share of joule_loss and electric_energy), else None."""
+    (n_elements, d) [S/m] and, with an infinite-element layer, its real stretched loss (Re Y) / permittivity (eps0 Re
+    eps) matrices and the dielectric-loss one (omega eps0 (-Im eps), None when the layer has none) (layer elements
+    only: the exterior's share of joule_loss, dielectric_loss and electric_energy), else None."""
     operator: object
     coupling: object
     constraints: object
@@ -275,6 +280,9 @@ class PotentialACFEMPhysics(ContactLayerHost, PhysicsSolver):
         self._operator_revision = 0
         self._n_harmonic_solves = 0
         self._totals = {}
+        self._pole_regions = []      # (elements (n_elements,) bool, PoleTerms) per material region with pole tables
+        self._permittivity = None    # (n_elements, d) eps0 Re eps(omega) of the last assembly (w_e, forces)
+        self._dielectric_loss = None   # (n_elements, d) omega eps0 (-Im eps) [S/m], None without dielectric loss
         # open boundaries: periodic conditions (PeriodicCondition, destination, source); the infinite-element map,
         # its held dofs (outer surface and beyond: 0 V), the dofs inside it and the last current to infinity
         self._periodic = []
@@ -304,12 +312,13 @@ class PotentialACFEMPhysics(ContactLayerHost, PhysicsSolver):
             self.finalize_warnings = sliver_warnings(self.domain.mesh)
 
     def materials_changed(self, names) -> None:
-        if set(names) & OPERATOR_ARRAYS:
+        if set(names) & AC_OPERATOR_ARRAYS:
             self._host_dirty = True
 
     def set_frequency(self, frequency) -> None:
-        """New frequency [Hz] (a reused sweep build): the operator is rebuilt; RecycledFactor solves by GMRES on the
-        old factor or refactorises."""
+        """New frequency [Hz] (a reused sweep build): the operator is re-assembled (the dispersion evaluated at the
+        new frequency; the slot maps of the reduction are kept), RecycledFactor solves by GMRES on the old factor or
+        refactorises (a factor never serves another frequency exactly)."""
         frequency = float(frequency)
         if not (math.isfinite(frequency) and frequency >= 0.0):
             raise ValueError(f'{self.type_label} needs a finite frequency >= 0 Hz (0: DC conduction), got {frequency}')
@@ -340,7 +349,7 @@ class PotentialACFEMPhysics(ContactLayerHost, PhysicsSolver):
         return math.inf
 
     def state(self) -> dict:
-        """The per-element fields plus the conductivity / permittivity arrays of the run's axes."""
+        """The per-element fields plus the conductivity / (static) permittivity arrays of the run's axes."""
         state = dict(self._state)
         for array_name in self._material_names:
             state[array_name] = getattr(self.domain.materials, array_name)
@@ -367,9 +376,10 @@ class PotentialACFEMPhysics(ContactLayerHost, PhysicsSolver):
         return self._factor.factor_bytes
 
     def scalars(self) -> dict:
-        """joule_loss [W] (time average int sigma |E|^2 / 2), electric_energy [J] (time average int eps0 eps |E|^2 / 4),
-        per terminal <terminal>_<TERMINAL_RESULT_KEYS>, per ground <ground>_current_re / _im; whole device (2D planar x
-        thickness, axisymmetric whole ring); {} before a solve."""
+        """joule_loss [W] (time average int Re(Y) |E|^2 / 2: conduction Re sigma(omega) plus dielectric omega eps0
+        (-Im eps(omega))), dielectric_loss [W] (its dielectric part), electric_energy [J] (time average int eps0
+        Re eps(omega) |E|^2 / 4), per terminal <terminal>_<TERMINAL_RESULT_KEYS>, per ground <ground>_current_re /
+        _im; whole device (2D planar x thickness, axisymmetric whole ring); {} before a solve."""
         if self._n_harmonic_solves == 0:
             return {}
         values = dict(self._totals)
@@ -480,6 +490,23 @@ class PotentialACFEMPhysics(ContactLayerHost, PhysicsSolver):
                                      np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
         self._constraints = None
         self._host_dirty = True
+
+    def add_dispersion_poles(self, mask, debye_poles=(), lorentz_poles=(), name='') -> bool:
+        """Debye poles [(delta_eps, tau [s]), ...] and Lorentz poles [(delta_eps, omega_0 [rad/s], gamma [rad/s]),
+        ...] (core.dielectric_dispersion.PoleTerms; ValueError on bad rows) added to eps_r(omega) of the masked window
+        elements ((n_elements,) bool, a material region): eps_inf = eps_dc - their delta_eps (and the relaxation's)
+        must stay > 0. False (nothing added) when the mask covers no window element or there are no poles."""
+        terms = PoleTerms(debye_poles, lorentz_poles, label=f"{self._label()} material '{name}' dispersion poles")
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1)
+        if elements.size != self.window.size:
+            raise ValueError(f'{self._label()}: dispersion pole mask has {elements.size} values, expected one per '
+                             f'element ({self.window.size})')
+        elements = elements & self.window
+        if terms.empty or not elements.any():
+            return False
+        self._pole_regions.append((elements, terms))
+        self._host_dirty = True
+        return True
 
     # --- open boundaries (open_boundaries.py) --------------------------------------
     def _window_side(self, face) -> np.ndarray:
@@ -716,14 +743,19 @@ class PotentialACFEMPhysics(ContactLayerHost, PhysicsSolver):
         return claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities), name, self._label())
 
     def _material_arrays(self) -> dict:
+        """The conductivity / permittivity arrays of the run's axes and the allocated dispersion arrays."""
         materials = self.domain.materials
-        return {name: getattr(materials, name) for name in self._material_names}
+        allocated = set(materials.property_names())
+        names = (*self._material_names, *(name for name in DISPERSION_ARRAYS if name in allocated))
+        return {name: getattr(materials, name) for name in names}
 
     def _host_material(self, name):
         return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)
 
     def _admittivity(self):
-        """(n_elements, d) complex sigma_dc + j omega eps0 eps_dc per axis, checked on the window (0 off it)."""
+        """(n_elements, d) complex Y = sigma(omega) + j omega eps0 eps(omega) per axis, checked on the window (0 off
+        it): sigma_dc / eps_dc static, the dispersion (_dispersion) evaluated at this frequency. Keeps eps0 Re eps
+        (_permittivity: w_e, forces) and omega eps0 (-Im eps) (_dielectric_loss, None without one)."""
         d = self.dimensions
         sigma = np.stack([self._host_material(name) for name in CONDUCTIVITY_ARRAYS[:d]], axis=1)
         eps = np.stack([self._host_material(name) for name in PERMITTIVITY_ARRAYS[:d]], axis=1)
@@ -736,8 +768,45 @@ class PotentialACFEMPhysics(ContactLayerHost, PhysicsSolver):
             raise ValueError(f'{self._label()}: at 0 Hz (DC conduction) every window element needs sigma_dc > 0 on '
                              'every axis: an insulator leaves its potential undetermined (mesh only the conductors, '
                              'or use a frequency > 0)')
-        self._permittivity = np.where(window[:, None], EPS0 * eps, 0.0)   # w_e (the admittivity has none at 0 Hz)
-        return np.where(window[:, None], sigma + 1j * self.omega * EPS0 * eps, 0.0)
+        dispersion = self._dispersion()
+        if dispersion is None:
+            self._permittivity = np.where(window[:, None], EPS0 * eps, 0.0)   # w_e (the admittivity has none at 0 Hz)
+            self._dielectric_loss = None
+            return np.where(window[:, None], sigma + 1j * self.omega * EPS0 * eps, 0.0)
+        eps_inf = eps - dispersion.strength()[:, None]
+        if not (eps_inf[window] > 0.0).all():
+            raise ValueError(f'{self._label()}: eps_dc is the static (low-frequency) permittivity eps_s = eps_inf + '
+                             'the relaxation / pole strengths delta_eps, but eps_inf = eps_dc - sum delta_eps is '
+                             f'{float(eps_inf[window].min()):g} <= 0 in some window element: set eps_dc to the static '
+                             'value (not eps_inf) or lower the strengths')
+        permittivity = eps + dispersion.permittivity_shift(self.omega)[:, None]   # (n_elements, d) complex eps_r
+        factor = dispersion.conductivity_factor(self.omega)   # Drude: sigma(omega) / sigma_dc
+        conductivity = sigma if factor is None else sigma * factor[:, None]
+        admittivity = np.where(window[:, None], conductivity + 1j * self.omega * EPS0 * permittivity, 0.0)
+        if not np.isfinite(admittivity).all():
+            raise ValueError(f'{self._label()}: the dispersive admittivity is not finite at {self.frequency:g} Hz (an '
+                             'undamped Lorentz pole at its resonance: give it a damping gamma > 0)')
+        self._permittivity = np.where(window[:, None], EPS0 * permittivity.real, 0.0)
+        loss = np.where(window[:, None], -self.omega * EPS0 * permittivity.imag, 0.0)
+        self._dielectric_loss = loss if loss.any() else None
+        return admittivity
+
+    def _dispersion(self):
+        """ElementDispersion of the window (core.dielectric_dispersion) from the allocated dispersion arrays (host
+        float64 copies) and the pole regions; None when the materials set none (or every term is 0)."""
+        allocated = set(self.domain.materials.property_names())
+        arrays = {name: self._host_material(name) for name in DISPERSION_ARRAYS if name in allocated}
+        if not arrays and not self._pole_regions:
+            return None
+        relaxation = None
+        if RELAXATION_ARRAYS[0] in arrays:   # the four arrays are allocated together; scripts may skip some
+            defaults = {'relaxation_tau': 0.0, 'relaxation_alpha': 0.0, 'relaxation_beta': 1.0}
+            relaxation = tuple(arrays[name] if name in arrays else np.full(self.window.size, defaults[name])
+                               for name in RELAXATION_ARRAYS)
+        dispersion = ElementDispersion(self.window, eps_loss=arrays.get('eps_dc_loss'), relaxation=relaxation,
+                                       drude_tau=arrays.get('drude_tau'), poles=self._pole_regions,
+                                       label=self._label())
+        return None if dispersion.empty else dispersion
 
     @property
     def stationary(self) -> bool:
@@ -774,8 +843,11 @@ class PotentialACFEMPhysics(ContactLayerHost, PhysicsSolver):
         if self._infinite is not None:   # the exterior's dissipation / stored energy: stretched real layer matrices
             self._check_layer_boundaries()
             layer = self._infinite.layer
+            dielectric = self._dielectric_loss
             layer_terms = (self._stiffness(np.ascontiguousarray(admittivity.real), layer).tocsr(),
-                           self._stiffness(self._permittivity, layer).tocsr())
+                           self._stiffness(self._permittivity, layer).tocsr(),
+                           None if dielectric is None or not dielectric[layer].any()
+                           else self._stiffness(dielectric, layer).tocsr())
         constraints = self._tie_constraints()
         floating = tuple(terminal for terminal in self.terminals if terminal.drive != 'voltage')
         held_dofs = [ground.dofs for ground in self.grounds] + [terminal.dofs for terminal in self.terminals
@@ -896,15 +968,18 @@ class PotentialACFEMPhysics(ContactLayerHost, PhysicsSolver):
         return potential, gradient, weights
 
     def _publish(self):
-        """Element means of V, E, J = Y E, the densities q_joule = sigma |E|^2 / 2 and w_e = eps0 eps |E|^2 / 4 (0 Hz:
-        sigma E^2 and eps0 eps E^2 / 2) and their totals (x scale); float32 state copies. With an infinite-element
-        layer E, J, q_joule and w_e read 0 in it and beyond it, and its share of the totals is V^H K V of the stretched
-        layer matrices (the exterior's physical integrals); the contact layers add V^H K V of their jump terms."""
+        """Element means of V, E, J = Y E, the densities q_joule = Re(Y) |E|^2 / 2 (conduction + dielectric loss) and
+        w_e = eps0 Re(eps) |E|^2 / 4 (0 Hz: sigma E^2 and eps0 eps E^2 / 2) and the totals joule_loss, dielectric_loss
+        (omega eps0 (-Im eps) |E|^2 / 2, part of joule_loss) and electric_energy (x scale); float32 state copies.
+        With an infinite-element layer E, J, q_joule and w_e read 0 in it and beyond it, and its share of the totals
+        is V^H K V of the stretched layer matrices (the exterior's physical integrals); the contact layers add V^H K V
+        of their jump terms."""
         admittivity = self._host.admittivity
         off = None if self._infinite is None else self._infinite.layer | self._infinite.outside
         mean_square = self._mean_square()
         values = {name: np.zeros(self.window.size) for name in self._field_names}
-        joule = energy = 0.0
+        joule = energy = dielectric = 0.0
+        dielectric_loss = self._dielectric_loss
         axes = 'xyz'[:self.dimensions]
         for start in range(0, self.elements.size, POST_CHUNK):
             chunk = self.elements[start:start + POST_CHUNK]
@@ -934,16 +1009,21 @@ class PotentialACFEMPhysics(ContactLayerHost, PhysicsSolver):
             values['w_e'][chunk] = energy_density / volume
             joule += float(joule_density.sum())
             energy += float(energy_density.sum())
+            if dielectric_loss is not None:
+                dielectric += mean_square * float(np.einsum('mqc,mc,mq->', squared, dielectric_loss[chunk], weights))
         if self._host.layer_terms is not None:
-            conductance, permittivity = self._host.layer_terms
+            conductance, permittivity, dielectric_layer = self._host.layer_terms
             joule += mean_square * float(np.vdot(self.values, conductance @ self.values).real)
             energy += 0.5 * mean_square * float(np.vdot(self.values, permittivity @ self.values).real)
+            if dielectric_layer is not None:
+                dielectric += mean_square * float(np.vdot(self.values, dielectric_layer @ self.values).real)
         films = self._film_matrices()
         if films is not None:   # the contact layers' loss and stored energy (V^H K V = the jump's quadratic form)
             joule += mean_square * float(np.vdot(self.values, films[0] @ self.values).real)
             energy += 0.5 * mean_square * float(np.vdot(self.values, films[1] @ self.values).real)
         self._element_values = values
-        self._totals = {'joule_loss': self.scale * joule, 'electric_energy': self.scale * energy}
+        self._totals = {'joule_loss': self.scale * joule, 'dielectric_loss': self.scale * dielectric,
+                        'electric_energy': self.scale * energy}
         xp = self.xp
         for name in self._field_names:
             self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)
