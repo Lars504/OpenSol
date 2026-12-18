@@ -36,6 +36,10 @@ from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTO
                                  library_curve_note, magnet_material_issues, superconductor_feature,
                                  superconductor_scalar_names)
 from .definition_periodic import is_periodic_study, periodic_circuit_size, periodic_issues, periodic_memory_items
+from .definition_transient_homogenization import (HOMOGENIZATION_SCALARS_HELP, LITZ_COIL_DESCRIPTION,
+                                                  LITZ_COIL_PARAMS, homogenization_issues,
+                                                  homogenization_memory_items, homogenization_scalar_names,
+                                                  homogenization_time_items, transient_laminated_core_feature)
 from .definition_transient_surfaces import (SURFACE_SCALARS_HELP, TRANSIENT_SURFACE_FEATURES, edge_counts,
                                             surface_issues, surface_memory_items, surface_scalar_names,
                                             surface_time_items)
@@ -236,7 +240,9 @@ def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), turns=values['turns'],
                            direction=values['direction'], current=values['current'],
                            waveform=waveform_from_values(values, ctx.parameters), fill_factor=values['fill_factor'],
-                           drive=values['drive'])
+                           drive=values['drive'], winding=values['winding'], strands=values['strands'],
+                           strand_diameter=values['strand_diameter'], litz_f_min=values['litz_f_min'],
+                           litz_f_max=values['litz_f_max'], proximity_poles=values['proximity_poles'])
 
 
 COIL_RESULT_COLUMNS = ('current', 'voltage', 'flux_linkage', 'resistance')
@@ -590,6 +596,7 @@ def _validate_transient(vctx, physics_spec, settings_values):
                                     'model mirror planes keep their own condition)'))
     issues.extend(_material_issues(vctx, physics_spec))
     issues.extend(surface_issues(vctx, physics_spec, settings_values, _FACE_FEATURES | {'external_field'}, mirrors))
+    issues.extend(homogenization_issues(vctx, physics_spec, settings_values, is_periodic_study(vctx.spec)))
     if is_periodic_study(vctx.spec):
         issues.extend(periodic_issues(vctx, physics_spec, enabled))
     if not scipy_available():
@@ -792,6 +799,7 @@ def _memory_estimate(settings_values, mesh, context):
                                                   + amplitudes * (inner + outer)
                                                   + min(_CONDENSED_BLOCK_VALUES, 2 * amplitudes) * dofs))),)
     built_items += surface_memory_items(context, mesh)
+    built_items += homogenization_memory_items(context, mesh, _rule_points()[is_axisymmetric(settings_values)])
     if periodic_study:   # harmonic balance: one factor per kept order (periodic_fem.py)
         interior, one_sided, _, _ = edge_counts(context, mesh)   # 2 x 2 trace blocks (4 x 4 on a two-sided sheet)
         built_items += periodic_memory_items(context, dofs, int(saturating * points), single_factor,
@@ -1052,6 +1060,7 @@ def _time_estimate(settings_values, mesh, context):
         items.append(te.TimeItem('Jiles-Atherton evaluation', 'evaluation', evaluations, 'guess', ja_ops,
                                  per_step=True))
     items += surface_time_items(context, mesh, evaluations, evaluations_kind)
+    items += homogenization_time_items(context, mesh, points_per_element, evaluations, evaluations_kind)
     orders = _harmonic_orders(context)
     if orders:
         signals = _harmonic_signals(context)
@@ -1129,7 +1138,7 @@ def _scalar_outputs(settings_values, physics_spec):
         elif feature.enabled and feature.type == 'harmonic_analysis':
             names.extend(f'{feature.name}_{key}' for key in ('steady', 'steady_time', 'change'))
     return tuple(names + core_loss_scalar_names(physics_spec) + superconductor_scalar_names(physics_spec)
-                 + surface_scalar_names(physics_spec))
+                 + surface_scalar_names(physics_spec) + homogenization_scalar_names(physics_spec))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1249,7 +1258,7 @@ _SCALARS_HELP = (
     '<band>_mechanical_work that x period [J], <band>_angle at the shown sample, energy_balance_error = input_energy '
     '- eddy_energy - surface_loss_energy - <band>_mechanical_work (harmonic truncation), hysteresis_energy and '
     'numerical_dissipation 0; coil / conductor values at the shown sample. ' + SUPERCONDUCTOR_SCALARS_HELP + '; '
-    + SURFACE_SCALARS_HELP + '.')
+    + SURFACE_SCALARS_HELP + '; ' + HOMOGENIZATION_SCALARS_HELP + '.')
 _BAND_DESCRIPTION = (
     'Rotating machine air gap (no selection; planar only, never beside a model mirror plane): the window elements '
     'whose centroids lie between inner_radius and outer_radius about the centre form an air annulus (mu_dc 1, no '
@@ -1309,7 +1318,9 @@ _PHYSICS_DESCRIPTION = (
     'loss: feature core_loss (Steinmetz / iGSE / Bertotti over windows of the element B(t), field q_core). Periodic '
     'steady state and harmonics: feature harmonic_analysis. Unmeshed thin regions: thin_layer (a conducting / '
     'magnetic sheet, low-order in time), thin_gap and impedance_boundary (a good conductor by its fitted surface '
-    'admittance). Outer faces default to magnetic insulation.')
+    'admittance). Homogenized windings and cores in time: laminated_core (sheet eddy currents by exact sheet modes) and '
+    "coils with winding 'litz' (proximity and skin effect by auxiliary states). Outer faces default to magnetic "
+    'insulation.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 2D, flat or around an axis, with eddy currents, saturation, '
                     'magnetic hysteresis, permanent magnets and rotating machines: B-H loops, losses, torque, coils '
                     'driven by waveforms or circuits, harmonics and the periodic steady state.')
@@ -1370,9 +1381,10 @@ _FEATURES = (
                               tip='Number of wire turns in the winding.'),
                         Param('fill_factor', 'float', 1.0, label='Copper fill factor', unit='1', min=0.0, max=1.0,
                               min_exclusive=True, help='Conducting share of the winding (R_dc).',
-                              tip='Share of the winding cross-section that is wire; sets the coil resistance.')),
+                              tip='Share of the winding cross-section that is wire; sets the coil resistance.'),
+                        *LITZ_COIL_PARAMS),
                 summary='A winding of many thin turns; reports its current, voltage and flux linkage at every step.',
-                description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, validate=_validate_coil,
+                description=_COIL_DESCRIPTION + LITZ_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, validate=_validate_coil,
                 grids=_GRIDS),
     FeatureType('solid_conductor', 'Solid conductor', 'domain_condition', 'domain', result_kind='table',
                 params=(Param('drive', 'choice', 'current', label='Drive', choices=('current', 'voltage'),
@@ -1515,6 +1527,7 @@ _FEATURES = (
     core_loss_feature(_GRIDS, True, 'W', 'mean over the latest closed window of each region, in W for the model '
                                          'thickness (axisymmetric the whole ring), with the mirror images'),
     superconductor_feature(_GRIDS),
+    transient_laminated_core_feature(_GRIDS),
     periodic_feature_type(three_d=False),
     *TRANSIENT_SURFACE_FEATURES,
 )
@@ -1565,8 +1578,9 @@ def _selftest_cases():
     from .selftests_transient_motion import TRANSIENT_MOTION_SELFTEST_CASES
     from .selftests_periodic import PERIODIC_SELFTEST_CASES
     from .selftests_thin_layers import THIN_LAYER_TRANSIENT_CASES
+    from .selftests_transient_homogenization import TRANSIENT_HOMOGENIZATION_CASES
     return (TRANSIENT_SELFTEST_CASES + TRANSIENT_MOTION_SELFTEST_CASES + PERIODIC_SELFTEST_CASES
-            + TRANSIENT_MAGNET_CASES + THIN_LAYER_TRANSIENT_CASES)
+            + TRANSIENT_MAGNET_CASES + THIN_LAYER_TRANSIENT_CASES + TRANSIENT_HOMOGENIZATION_CASES)
 
 
 def register(registry):

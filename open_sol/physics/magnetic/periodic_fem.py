@@ -146,6 +146,13 @@ class PeriodicSteadyState:
         if solver.superconductors:
             raise ValueError(f'{label}: a superconductor (E-J power law) in a periodic steady-state study: harmonic '
                              'balance treats only the B-H law as nonlinear; run the time-dependent study')
+        homogenized = [core.name for core in solver.laminations]
+        homogenized += [coil.name for coil in solver.coils if coil.winding_model == 'litz']
+        if homogenized:
+            raise ValueError(f"{label}: laminated core / litz winding {', '.join(homogenized)} in a periodic "
+                             'steady-state study: their time-domain auxiliary states are not carried into the '
+                             'harmonic balance (not supported); run the time-dependent study, or magnetic_fields_ac '
+                             'for their exact frequency-domain models')
         if solver.band is not None and solver.band.dynamic:
             raise ValueError(f"{label}: moving band '{solver.band.name}' with motion 'dynamic' in a periodic "
                              'steady-state study: its speed follows the torque (no periodic drive); prescribe the '
