@@ -11,7 +11,9 @@ display. External circuits (circuit drive) use the port protocol circuit_ports /
 terminals' complex Maxwell admittance matrix (grounds = reference) from unit columns on the kept factor
 (terminal_network). Open boundaries (open_boundaries.py): periodic conditions tie dofs in the same classes as the
 electrodes (add_periodic_condition); an infinite-element layer (set_infinite_elements) stretches the admittivity onto
-the open exterior and holds its outer surface at 0 (ground at infinity)."""
+the open exterior and holds its outer surface at 0 (ground at infinity). Contact layers (add_contact_layer,
+contact_layers.ContactLayerHost): thin films / contact resistances as a jump of V with the admittance G + j omega C per
+area, on dofs doubled along them at create."""
 import math
 from dataclasses import dataclass
 
@@ -22,7 +24,7 @@ from ...core.constants import DTYPE, EPS0, FACES, FACES_3D, TETRAHEDRON_MESH, TR
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, quasi_static_step
-from ...fem.assembly import SplitCoefficient, assemble_stiffness, stiffness_degree
+from ...fem.assembly import SplitCoefficient, assemble_stiffness, pattern_sum, stiffness_degree
 from ...fem.assembly3d import assemble_lagrange_stiffness_3d, rule_values_3d
 from ...fem.diffusion import ReducedSplit, layer_outer_surface, window_face_edges
 from ...fem.dofs import lagrange_dofs
@@ -38,6 +40,7 @@ from ...fem.sampling3d import evaluate_lagrange_3d
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..magnetic.circuit import RecycledFactor
+from .contact_layers import AC_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic
 from .fields_ac import (CONDUCTIVITY_ARRAYS, CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA,
                         NODAL_FIELDS, OPERATOR_ARRAYS, PERMITTIVITY_ARRAYS, PROBE_COMPONENTS, TERMINAL_DRIVES,
                         TERMINAL_RESULT_KEYS, element_field_names)
@@ -192,7 +195,7 @@ class _HostSystem:
         return self.reduction.n_reduced
 
 
-class PotentialACFEMPhysics(PhysicsSolver):
+class PotentialACFEMPhysics(ContactLayerHost, PhysicsSolver):
     """-div(Y grad V) = 0, Y = sigma + j omega eps0 eps, at one frequency on a fem.domain.TriangleDomain (planar per
     `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (window elements; dofs no window element
     touches are held at 0): host complex factor of the reduced system, GMRES on the old factor after an operator
@@ -262,6 +265,7 @@ class PotentialACFEMPhysics(PhysicsSolver):
         self.grounds = []
         self.probes = []             # (FieldProbe, element, reference)
         self.values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
+        self._init_contact_layers()  # films split self.dofs at create (contact_layers.ContactLayerHost)
         self._periodic_pairs = []    # (destination, source, sign) full-numbering ties (add_periodic_pairs)
         self._constraints = None     # PeriodicConstraints of the electrode ties + periodic pairs, None: rebuild
         self._split = ReducedSplit()   # free x free / free x held slot maps kept across re-assemblies
@@ -375,7 +379,25 @@ class PotentialACFEMPhysics(PhysicsSolver):
         for ground in self.grounds:
             values[f'{ground.name}_current_re'] = ground.current.real
             values[f'{ground.name}_current_im'] = ground.current.imag
+        for layer in self.contact_layers:
+            result = self.contact_layer_results(layer)
+            values.update({f'{layer.name}_{key}': result[key] for key in AC_FILM_SCALAR_KEYS})
         return values
+
+    def contact_layer_results(self, layer) -> dict:
+        """current_re / current_im [A]: the phasor through the film from its inner to its outer side, int (G + j omega
+        C) (V_in - V_out) dS; loss [W]: time average int G |V_in - V_out|^2 / 2 dS; energy [J]: time average int C
+        |V_in - V_out|^2 / 4 dS (0 Hz: DC values, G dV^2 and C dV^2 / 2) of the last solve; whole device (2D planar x
+        thickness, axisymmetric the whole ring). Part of joule_loss / electric_energy."""
+        if self._n_harmonic_solves == 0:
+            raise RuntimeError(f"{self._label()}: contact layer '{layer.name}' needs a solve first")
+        first, second, (conductance, capacitance) = self._film_terms(layer)
+        jump = film_jump(self.values, first, second)
+        current = self.scale * (film_flux(jump, conductance) + 1j * self.omega * film_flux(jump, capacitance))
+        mean_square = self._mean_square()
+        return {'current_re': float(np.real(current)), 'current_im': float(np.imag(current)),
+                'loss': self.scale * mean_square * film_quadratic(jump, conductance),
+                'energy': 0.5 * self.scale * mean_square * film_quadratic(jump, capacitance)}
 
     def work_counters(self) -> dict:
         """Solves; factorisations / recycled GMRES are the 'linear' role's record, or added here for a private
@@ -451,8 +473,9 @@ class PotentialACFEMPhysics(PhysicsSolver):
     def add_periodic_pairs(self, destination, source, sign) -> None:
         """Tie full-numbering dofs V_destination = sign V_source (+1 periodic, -1 antiperiodic;
         fem.periodic_constraints) in the same classes as the current / circuit terminals' electrode ties; held values
-        (grounds, voltage terminals) propagate through the classes."""
+        (grounds, voltage terminals) propagate through the classes. None on dofs a contact layer doubles."""
         destination = np.asarray(destination, dtype=np.int64).reshape(-1)
+        self._refuse_film_ties(destination, source)
         self._periodic_pairs.append((destination, np.asarray(source, dtype=np.int64).reshape(-1),
                                      np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
         self._constraints = None
@@ -512,6 +535,7 @@ class PotentialACFEMPhysics(PhysicsSolver):
         if not outer.size:
             raise ValueError(f'{self._label()}: the infinite-element layer has no outer surface on the mesh (it must '
                              'end on the window edge or on elements beyond it)')
+        self._refuse_film_layer(mapping)
         held = [self.boundary_dofs(outer)]
         if mapping.outside.any():
             held.append(np.unique(self.dofs.element_dofs[mapping.outside]))
@@ -682,8 +706,13 @@ class PotentialACFEMPhysics(PhysicsSolver):
     def _label(self) -> str:
         return f"{self.type_label} '{self.name}'"
 
+    def _dofs_resized(self) -> None:
+        """ContactLayerHost: the dofs were split (V restarts at 0 on the new numbering)."""
+        self.values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
+
     def _claim(self, name, entities) -> np.ndarray:
-        """Dofs of a new ground / terminal (claim_boundary)."""
+        """Dofs of a new ground / terminal (claim_boundary); none on a contact layer (it would short the film)."""
+        self._refuse_film_entities(name, entities)
         return claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities), name, self._label())
 
     def _material_arrays(self) -> dict:
@@ -736,6 +765,11 @@ class PotentialACFEMPhysics(PhysicsSolver):
         free x held coupling of the rhs (ReducedSplit gathers while pattern and held set repeat)."""
         admittivity = self._admittivity()
         operator = self._stiffness(admittivity, self.window).tocsr()
+        films = self._film_matrices()
+        if films is not None:   # contact layers: (G + j omega C) on the jump (one pattern whatever the frequency)
+            if self.omega == 0.0:
+                self._refuse_insulating_films('at 0 Hz (DC conduction)')
+            operator = pattern_sum([operator, films[0], films[1] * (1j * self.omega)])
         layer_terms = None
         if self._infinite is not None:   # the exterior's dissipation / stored energy: stretched real layer matrices
             self._check_layer_boundaries()
@@ -865,7 +899,7 @@ class PotentialACFEMPhysics(PhysicsSolver):
         """Element means of V, E, J = Y E, the densities q_joule = sigma |E|^2 / 2 and w_e = eps0 eps |E|^2 / 4 (0 Hz:
         sigma E^2 and eps0 eps E^2 / 2) and their totals (x scale); float32 state copies. With an infinite-element
         layer E, J, q_joule and w_e read 0 in it and beyond it, and its share of the totals is V^H K V of the stretched
-        layer matrices (the exterior's physical integrals)."""
+        layer matrices (the exterior's physical integrals); the contact layers add V^H K V of their jump terms."""
         admittivity = self._host.admittivity
         off = None if self._infinite is None else self._infinite.layer | self._infinite.outside
         mean_square = self._mean_square()
@@ -904,6 +938,10 @@ class PotentialACFEMPhysics(PhysicsSolver):
             conductance, permittivity = self._host.layer_terms
             joule += mean_square * float(np.vdot(self.values, conductance @ self.values).real)
             energy += 0.5 * mean_square * float(np.vdot(self.values, permittivity @ self.values).real)
+        films = self._film_matrices()
+        if films is not None:   # the contact layers' loss and stored energy (V^H K V = the jump's quadratic form)
+            joule += mean_square * float(np.vdot(self.values, films[0] @ self.values).real)
+            energy += 0.5 * mean_square * float(np.vdot(self.values, films[1] @ self.values).real)
         self._element_values = values
         self._totals = {'joule_loss': self.scale * joule, 'electric_energy': self.scale * energy}
         xp = self.xp

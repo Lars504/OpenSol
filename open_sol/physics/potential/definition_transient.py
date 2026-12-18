@@ -30,7 +30,11 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEAT
                                circuit_port_count, circuit_step_params, external_circuit_feature, shortest_interval,
                                validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
+from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, TRANSIENT_FILM_UNITS
 from .definition_ac import ELECTRIC_CURRENTS_AC
+from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
+                                        contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names,
+                                        enabled_contact_layers)
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, INITIAL_STATES,
                                TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
                                TRANSIENT_TERMINAL_UNITS, TRANSIENT_TOTALS, transient_field_names)
@@ -150,6 +154,11 @@ def _series_table(solver, name, keys, units):
 
 def _ground_result(session, solver, ground, feature_spec, options):
     return _series_table(solver, ground.name, ('current',), ('A',))
+
+
+def _contact_layer_result(session, solver, layer, feature_spec, options):
+    """The film's series: [time, current, loss, energy] per accepted sub-step."""
+    return _series_table(solver, layer.name, TRANSIENT_FILM_SCALAR_KEYS, TRANSIENT_FILM_UNITS)
 
 
 def _apply_terminal(ctx, solver, feature_spec, values, selection):
@@ -312,16 +321,19 @@ def _validate_terminal(vctx, physics_spec, feature_spec, values):
 
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
-    """PotentialTransientFEMPhysics with the build's 'linear' runtime; model mirror planes are refused."""
+    """PotentialTransientFEMPhysics with the build's 'linear' runtime and its contact layers (before the grounds /
+    terminals: the films split the dofs); model mirror planes are refused."""
     if mirror_faces(ctx.spec, physics_spec.name):
         raise ValueError(f"{CURRENTS_TRANSIENT_TYPE_NAME} '{physics_spec.name}' does not unfold over model mirror "
                          'planes')
     from .solver_transient_fem import PotentialTransientFEMPhysics   # lazy: the solver imports cupy
-    return PotentialTransientFEMPhysics(
+    solver = PotentialTransientFEMPhysics(
         ctx.domain, values['time_step'], discretization=values[DISCRETIZATION_SETTING],
         axisymmetric=is_axisymmetric(values), thickness=values['thickness'], time_scheme=values['time_scheme'],
         adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING], time_tolerance=values[TIME_TOLERANCE_SETTING],
         initial=values['initial'], host_solver=ctx.solvers(physics_spec.name)['linear'])
+    apply_contact_layers(ctx, physics_spec, solver, 'transient')
+    return solver
 
 
 def _steps_in_time(settings_values):
@@ -408,7 +420,8 @@ def _memory_estimate(settings_values, mesh, context):
     parts = transient_memory_items(dofs, elements, entries, local, dimensions, time_scheme=scheme, adaptive=adaptive,
                                    factors=factors, circuit_ports=circuit_port_count(physics_spec, ('terminal',)),
                                    n_records=records, n_terminals=_terminal_count(physics_spec, 'terminal'),
-                                   n_grounds=_terminal_count(physics_spec, 'ground'))
+                                   n_grounds=_terminal_count(physics_spec, 'ground'),
+                                   n_films=len(enabled_contact_layers(physics_spec)))
     complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
     superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
     kept = f' x {factors} kept step lengths' if factors > 1 else ''
@@ -485,13 +498,15 @@ def _time_estimate(settings_values, mesh, context):
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """TRANSIENT_TOTALS, <terminal>_<TRANSIENT_TERMINAL_KEYS> per enabled terminal, <ground>_current per ground."""
+    """TRANSIENT_TOTALS, <terminal>_<TRANSIENT_TERMINAL_KEYS> per enabled terminal, <ground>_current per ground,
+    <layer>_<key> per enabled contact_layer."""
     names = list(TRANSIENT_TOTALS)
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'terminal':
             names.extend(f'{feature.name}_{key}' for key in TRANSIENT_TERMINAL_KEYS)
         elif feature.enabled and feature.type == 'ground':
             names.append(f'{feature.name}_current')
+    names.extend(contact_layer_scalar_names(physics_spec, 'transient'))
     return tuple(names)
 
 
@@ -608,6 +623,7 @@ _FEATURES = (
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
     external_circuit_feature(('terminal',), _GRIDS, analyses=('transient',), time_step_setting='time_step'),
+    contact_layer_feature('transient', result=_contact_layer_result),   # films (definition_contact_layers)
 )
 
 ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
@@ -635,8 +651,9 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
     validate=_validate_transient,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
+    build_time_estimate=contact_layer_build_time,   # the film split and matrices (definition_contact_layers)
     scalar_outputs=_scalar_outputs,
-    scalar_outputs_help=_SCALARS_HELP,
+    scalar_outputs_help=_SCALARS_HELP + FILM_SCALARS_HELP['transient'],
     solver_roles={'linear': CURRENTS_TRANSIENT_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled real system; the float32 element state on the Domain's xp
     grids=_GRIDS,

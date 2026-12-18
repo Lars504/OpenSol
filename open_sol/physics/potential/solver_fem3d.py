@@ -125,6 +125,10 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         """Full-mesh dofs on the window faces of an outer face (periodic pairs)."""
         return self.system.full.face_dofs(self.system.face_faces(face))
 
+    def _film_map(self) -> tuple:
+        """(the full map, V - reference on it): the contact layers' traces."""
+        return self.system.full, self.system.values
+
     def _element_nodes(self) -> np.ndarray:
         return self.domain.mesh.tets
 

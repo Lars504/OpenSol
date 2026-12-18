@@ -195,6 +195,26 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   (`check_stretch_periodic`, in both orders of adding the two), and periodic faces refuse any other face condition
   (`set_face_bc`, the shared periodic validation; non-voltage drives on cuts in `drive_issues`).
 
+## Contact layers (`contact_layers.py` solver side, `definition_contact_layers.py` feature)
+- contact_layer (film d / sigma_film / eps_film, or contact_resistance R_c) on interior edges / faces of triangles and
+  tetrahedra for all four FEM kinds. It applies at create (after periodic conditions, before every other feature)
+  because it splits the dofs: DC through `system.add_interface_layer` (must precede the first assembly), AC /
+  transient through `ContactLayerHost._split_contact_layers` (split_interface + split_dof_map on the full map, then
+  `interface_coupling_matrix` added to the operator; G in conduction, C in capacitance for transient).
+- Facets are oriented out of the first selected object that holds them (positive film current leaves that object).
+  Facets on the outer surface or with no solved neighbour are dropped silently, except next to an unsolved held /
+  driven region in DC (`check_dc_contact_layers` raises: the held side would be split away from the film).
+- DC solved mask (window & diagonal coefficient > 0) is fixed at create: a material change that makes a film side
+  insulating later is not re-checked. A swept film parameter rebuilds the session (no sweep reuse).
+- Refused on film entities: voltage outlines, grounds / terminals (AC, transient), periodic ties and the infinite
+  layer (raise at add; validation refuses the shared objects first). Tied DC electrodes (floating / charge / current
+  drives) next to a film hit fem's NotImplementedError for ties on split entities; validation refuses non-voltage
+  terminals sharing objects.
+- Callable coefficients are wrapped by `checked_coefficient` (every evaluation must be real, finite, >= 0). AC at 0 Hz
+  and a transient stationary start need a conducting film (an insulating film leaves a floating island).
+- AC tetrahedra: the admittivity SplitCoefficient whose constant part is an (n, 3) diagonal is accepted by
+  `assembly3d.tensor_coefficient_at` (complex included); the film coupling itself is a scalar per facet.
+
 ## electric_currents_ac (`definition_ac.py`, `solver_ac_fem.py`, `fields_ac.py`)
 - A separate complex solver (`PotentialACFEMPhysics`, triangles planar / axisymmetric and straight tetrahedra), not
   on the DiffusionSystem: admittivity sigma_dc + j omega eps0 eps_dc per axis (diagonal only), host complex LDL^T via
