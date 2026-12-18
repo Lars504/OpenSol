@@ -320,7 +320,7 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
             if (kinds != 0).any():
                 found = ', '.join(sorted({FACE_KINDS[kind] for kind in kinds[kinds != 0].tolist()}))
                 raise ValueError(f"{self._label()}: coil '{coil.name}' has its terminals on the window side {side}, "
-                                 f'which must be magnetic insulation (n x A = 0) where the coil field T reaches it, '
+                                 'which must be magnetic insulation (n x A = 0) where the coil field T reaches it, '
                                  f'but has {found} there: set magnetic_insulation / antisymmetry on {side}')
 
     def _check_mirror_face_kinds(self) -> None:
