@@ -17,7 +17,9 @@ terms (impedance boundaries, thin layers on outer faces: the tangential face mas
 thin sheets (the first host build doubles the Nedelec dofs on their faces, _split_sheets, and adds the exact two-port
 times the face mass on the two side traces, NedelecMagnetics3D._surface_parts). displacement_current: sigma -> sigma
 + j omega eps0 eps_dc on the element axes with sigma_dc > 0 only (insulators stay quasi-static: eps_dc != 1 there
-raises); a solid conductor keeps its DC terminal potential phi0 and takes the complex coupling and conductance."""
+raises); a solid conductor keeps its DC terminal potential phi0 and takes the complex coupling and conductance. Litz
+windings (homogenization.py): the strand tensor reluctivity per winding element (proximity loss in magnetic_loss /
+q_magnetic) and the skin factor on the coil's R_dc (skin loss in the coil's complex resistance)."""
 import math
 from dataclasses import dataclass
 
@@ -45,7 +47,9 @@ from .coils_general3d import coil_per_ampere, open_terminal
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
 from .displacement import absolute_permittivity, permittivity_columns
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
-from .homogenization import LAMINATION_NORMALS_3D, LaminationRegion, laminated_reluctivities_3d
+from .homogenization import (LAMINATION_NORMALS_3D, LaminationRegion, laminated_reluctivities_3d,
+                             litz_axial_permeability, litz_conductivity, litz_proximity_permeability,
+                             litz_strand_resistivity, litz_winding)
 from .materials import (CONDUCTIVITY_3D_ARRAYS, MAGNETIC_AC_3D_SCHEMA, MAGNETIZATION_SCALE_ARRAY,
                         PERMEABILITY_3D_ARRAYS, PERMITTIVITY_3D_ARRAYS, SATURATION_ARRAY)
 from .saturation import bh_curve
@@ -72,6 +76,17 @@ class _SurfaceHeat:
     heated: np.ndarray
 
 
+@dataclass(frozen=True, eq=False)
+class _TensorElements:
+    """Window elements (k,) int64 ascending whose curl blocks take a full symmetric reluctivity tensor (small-signal
+    bias, litz windings): real pairs (k, 6) [m/H] in (xx, yy, zz, xy, xz, yz) order times factors (k,) complex, plus j
+    imaginary (k, 6) (None: 0)."""
+    elements: np.ndarray
+    real: np.ndarray
+    factors: np.ndarray
+    imaginary: np.ndarray | None
+
+
 @dataclass(eq=False)
 class ACCoil3D:
     """Stranded coil on tetrahedra: axis index, turns, complex current [A] (> 0 counter-clockwise seen from +axis),
@@ -79,7 +94,11 @@ class ACCoil3D:
     per ampere on the solve's Nedelec map (n_dofs,), the DC resistance [Ohm] of the drawn winding, drive 'current'
     (prescribed) or 'circuit' (an external circuit sets the current: circuit_current holds the last solved value) and
     mirror_factor (2 per model mirror plane its winding reaches: its image joins it in series); terminal: a
-    'window_face' computed path's (side, faces where n x T is free; coils_general3d.open_terminal), else None."""
+    'window_face' computed path's (side, faces where n x T is free; coils_general3d.open_terminal), else None.
+    winding_model 'uniform' / 'litz' (homogenization.py; litz: fill_factor computed from the strands), strand_radius
+    [m], directions (k, 3) the unit strand direction (curl T) per winding element in flatnonzero order (zero rows where
+    curl T = 0), impedance_factor the litz skin factor sigma rho_litz(omega) on R_dc of the last host build (1
+    uniform)."""
     name: str
     axis_index: int
     turns: int
@@ -93,10 +112,19 @@ class ACCoil3D:
     circuit_current: complex = 0j
     mirror_factor: float = 1.0
     terminal: tuple | None = None
+    winding_model: str = 'uniform'
+    strand_radius: float = 0.0
+    directions: np.ndarray | None = None
+    impedance_factor: complex = 1.0
 
     @property
     def solved_current(self) -> complex:
         return self.circuit_current if self.drive == 'circuit' else self.current
+
+    @property
+    def series_resistance(self) -> complex:
+        """R_dc times the litz skin factor [Ohm] (complex for a litz winding, R_dc otherwise): the drawn winding."""
+        return self.resistance * self.impedance_factor
 
 
 @dataclass(eq=False)
@@ -149,9 +177,9 @@ class _HostSystem3D:
     row / column per current- or circuit-driven solid conductor (unknown q = V / (j omega): column j omega c[free],
     diagonal j omega G_c; complex symmetric), its lifting of the fixed values (bordered size), the applied-H face load
     (n_dofs,), per-element complex reluctivities (n, 3; nu_cross: the (xy, xz, yz) entries (n, 3) of a small-signal
-    tensor, None without one), conductivities (n, 3; eddy: 0 in coil windings), the bordered conductors in row
-    order and the absolute permittivity eps0 eps_dc (n, 3) on the eddy axes (sigma_eddy > 0; None with
-    displacement_current off)."""
+    or litz strand tensor, None without one), conductivities (n, 3; eddy: 0 in coil windings), the bordered
+    conductors in row order and the absolute permittivity eps0 eps_dc (n, 3) on the eddy axes (sigma_eddy > 0; None
+    with displacement_current off)."""
     free: np.ndarray
     fixed: np.ndarray
     fixed_values: np.ndarray
@@ -498,11 +526,14 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._host_dirty = True
 
     def add_coil(self, name: str, mask, axis: str, turns: int, current: float = 1.0, phase: float = 0.0,
-                 fill_factor: float = 1.0, drive: str = 'current', path=None) -> ACCoil3D:
+                 fill_factor: float = 1.0, drive: str = 'current', path=None, winding: str = 'uniform',
+                 strands: int = 1, strand_diameter: float = 0.0) -> ACCoil3D:
         """Stranded coil around axis 'x' / 'y' / 'z' on the masked winding elements (closed around a hole in every
         section normal to the axis, coils3d): J = turns I curl(T per ampere), no eddy current in the winding; I =
         current e^(j phase deg) (drive 'current') or set by an external circuit (drive 'circuit'). A winding reaching
-        model mirror planes joins its images in series (mirror_factor; set_mirror_faces first)."""
+        model mirror planes joins its images in series (mirror_factor; set_mirror_faces first). winding 'litz':
+        turns x strands round strands of strand_diameter [m] (fill_factor left at 1; the fill from the mean winding
+        cross-section turns V / int |curl T| dV), homogenized at build (_litz_tensors)."""
         if int(turns) < 1 or not 0.0 < float(fill_factor) <= 1.0:
             raise ValueError(f"coil '{name}': need turns >= 1 and 0 < fill_factor <= 1, got {turns}, {fill_factor}")
         if axis not in AXES:
@@ -510,15 +541,21 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         if drive not in ('current', 'circuit'):
             raise ValueError(f"coil '{name}': drive must be 'current' or 'circuit', got {drive!r}")
         self._refuse_duplicate(name)
-        winding = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
-        per_ampere, _length = coil_per_ampere(self.domain.mesh, winding, axis, int(turns), f"coil '{name}'",
+        winding_model = str(winding)
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        per_ampere, _length = coil_per_ampere(self.domain.mesh, elements, axis, int(turns), f"coil '{name}'",
                                               self.domain.locate, path)   # path: coils_general3d.CoilPath or None
+        directions, area = (self._strand_directions(name, elements, per_ampere, int(turns))
+                            if winding_model == 'litz' else (None, math.nan))
+        fill, radius = litz_winding(name, 'stranded', winding_model, int(turns), strands, strand_diameter,
+                                    fill_factor, area)
         value = complex(float(current) * np.exp(1j * math.radians(float(phase))))
-        coil = ACCoil3D(name, AXES.index(axis), int(turns), value, float(fill_factor), winding, per_ampere,
+        coil = ACCoil3D(name, AXES.index(axis), int(turns), value, fill, elements, per_ampere,
                         self._curl_load(per_ampere), math.nan, drive,
-                        mirror_factor=self._coil_mirror_factor(name, self._coil_touched_faces(winding, per_ampere),
+                        mirror_factor=self._coil_mirror_factor(name, self._coil_touched_faces(elements, per_ampere),
                                                                closed_winding=True),
-                        terminal=open_terminal(self.domain.mesh, per_ampere, path))
+                        terminal=open_terminal(self.domain.mesh, per_ampere, path), winding_model=winding_model,
+                        strand_radius=radius, directions=directions)
         self.coils.append(coil)
         self._host_dirty = True   # the winding loses its eddy currents
         self._source_dirty = True
@@ -676,14 +713,15 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._source_dirty = True
 
     def coil_results(self, coil: ACCoil3D) -> dict:
-        """Complex current and terminal voltage V = m (R_dc I + j omega flux linkage) (flux linkage = int T / I . B dV
-        over the hole and winding, all sources included; m the mirror_factor: the unfolded coil), Z = V / I ->
+        """Complex current and terminal voltage V = m (R I + j omega flux linkage) (R = series_resistance: R_dc, a
+        litz winding's times its skin factor; flux linkage = int T / I . B dV over the hole and winding, all sources
+        included; m the mirror_factor: the unfolded coil), Z = V / I ->
         resistance, inductance, power (COIL_RESULT_KEYS), flux_linkage_re / _im [Wb] (unfolded) and mirror_factor."""
         if self._n_harmonic_solves == 0:
             raise RuntimeError(f"{self._label()}: coil '{coil.name}' needs a solve first")
         current = coil.solved_current
         linkage = coil.mirror_factor * complex(coil.load @ self.values)
-        voltage = coil.mirror_factor * coil.resistance * current + 1j * self.omega * linkage
+        voltage = coil.mirror_factor * coil.series_resistance * current + 1j * self.omega * linkage
         return {**coil_result_values(current, voltage, self.omega, 'stranded', coil.drive),
                 'flux_linkage_re': linkage.real, 'flux_linkage_im': linkage.imag,
                 'mirror_factor': coil.mirror_factor}
@@ -691,7 +729,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     def impedance_matrix(self) -> tuple:
         """(device names, complex Z [n, n] in Ohm) of the coils, then the current- / circuit-driven solid conductors,
         by superposition on the kept factor: device j alone at unit current of the UNFOLDED device (held dofs, faces,
-        the external field and every other source off), Z_ij = V_i (unfolded terminal voltage: coils m (R_dc delta_ij
+        the external field and every other source off), Z_ij = V_i (unfolded terminal voltage: coils m (R delta_ij
         + j omega load . A), conductors voltage_factor j omega q). One direct re-solve per device; voltage-driven
         conductors refused (drive them by current)."""
         if self._periodic is not None:
@@ -723,7 +761,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             values[host.free] = solution[:n_free]
             for i, device in enumerate(devices):
                 if id(device) in coil_ids:
-                    resistance = device.resistance if i == j else 0.0
+                    resistance = device.series_resistance if i == j else 0.0
                     impedance[i, j] = device.mirror_factor * (resistance + 1j * self.omega
                                                               * complex(device.load @ values))
                 else:
@@ -828,7 +866,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     # --- external circuit port protocol (core.circuit) ----------------------------
     def circuit_ports(self, host) -> list:
         """[(device, column, voltage_scale, series, offset)] of the circuit-driven coils and conductors on the bordered
-        system (free dofs, then the conductor rows). Coil: column load[free], V = m (R_dc I + j omega load . A) with
+        system (free dofs, then the conductor rows). Coil: column load[free], V = m (R I + j omega load . A) with
         the held dofs' part as offset (m its mirror_factor: images in series). Conductor: the border row's rhs gains
         I / current_factor (the drawn share of the unfolded current), V = voltage_factor j omega q."""
         n_free = host.matrix.shape[0] - len(host.bordered)   # the free dofs, or their periodic class roots
@@ -841,7 +879,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                 factor = coil.mirror_factor
                 scale = 1j * self.omega * factor
                 held = complex(coil.load[host.fixed] @ host.fixed_values)
-                ports.append((coil, column, scale, factor * coil.resistance, scale * held))
+                ports.append((coil, column, scale, factor * coil.series_resistance, scale * held))
         for position, conductor in enumerate(host.bordered):
             if conductor.drive == 'circuit':
                 column = np.zeros(size, dtype=np.complex128)
@@ -859,11 +897,30 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         if any(item.name == name for item in (*self.coils, *self.conductors)):
             raise ValueError(f"{self._label()}: duplicate coil / conductor name '{name}'")
 
+    def _strand_directions(self, name, winding, per_ampere, turns) -> tuple:
+        """((k, 3) unit curl T per winding element in flatnonzero order (zero rows where curl T = 0), the mean winding
+        cross-section turns V / int |curl T| dV [m^2]) of a litz coil (curl T per ampere = turns / section)."""
+        elements = np.flatnonzero(winding)
+        directions = np.zeros((elements.size, 3))
+        carried = volume = 0.0
+        for start in range(0, elements.size, POST_CHUNK):
+            chunk = elements[start:start + POST_CHUNK]
+            _, curls, weights = rule_values_3d(self.edge_map, per_ampere, chunk, 1)
+            density = curls[:, 0, :]
+            magnitude = np.sqrt(np.einsum('mc,mc->m', density, density))
+            directions[start:start + chunk.size] = density / np.where(magnitude > 0.0, magnitude, 1.0)[:, None]
+            carried += float(magnitude @ weights[:, 0])
+            volume += float(weights[:, 0].sum())
+        if not carried > 0.0:
+            raise ValueError(f"coil '{name}': the litz winding carries no current (curl T = 0 on every element)")
+        return directions, turns * volume / carried
+
     def _reluctivities(self):
         """((n_elements, 3) complex diagonal nu = 1 / (mu0 (mu_dc - j mu_dc_loss)) per axis on the window (1 / mu0 off
-        it), (k,) complex loss factors 1 / (1 - j mu_dc_loss / mu_dc) of the bound small-signal elements, None without
-        a bias). effective_curve elements take exp(state) times their loss factor; the biased elements' tensor goes
-        in by _curl_matrix, their diagonal here (for the post-processing)."""
+        it), the full-tensor elements (_TensorElements, None without a small-signal bias or a litz coil)).
+        effective_curve elements take exp(state) times their loss factor; a bound small-signal bias its real pairs
+        times the loss factors 1 / (1 - j mu_dc_loss / mu_dc); a litz winding the strand tensor (_litz_tensors). The
+        tensors go in by _curl_matrix, their diagonal here (for the post-processing)."""
         window = self.window
         mu = self._permeabilities()
         loss = np.zeros(mu.shape[0])
@@ -873,56 +930,120 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                 raise ValueError(f'{self._label()}: mu_dc_loss must be finite and >= 0 in every window element')
         loss = np.where(window, loss, 0.0)
         nu = 1.0 / (MU0 * (mu - 1j * loss[:, None]))
+        special = [self._effective.items] if self._effective is not None else []
+        special += [self._bias[2]] if self._bias is not None else []
         if self.laminations:
             nu, self._laminated = laminated_reluctivities_3d(nu, self._conductivities(), self.omega,
                                                              self.laminations, self._label())
-            special = [self._effective.items] if self._effective is not None else []
-            special += [self._bias[2]] if self._bias is not None else []
             if any(self._laminated[np.asarray(items)].any() for items in special):
                 raise NotImplementedError(f'{self._label()}: a laminated core takes the linear sheet permeability; '
                                           'effective_curve / small_signal elements inside it are not supported')
+        else:
+            self._laminated = np.zeros(nu.shape[0], dtype=bool)
+        litz = self._litz_tensors(nu, special)
         if self._effective is not None:
             items = self._effective.items
             nu[items] = (np.exp(self._effective_state) * loss_factor(mu[items, 0], loss[items]))[:, None]
-        factors = None
+        parts = [] if litz is None else [litz]
         if self._bias is not None:
             _, _, elements, pairs = self._bias
             factors = loss_factor(mu[elements, 0], loss[elements])
             nu[elements] = pairs[:, :3] * factors[:, None]
-        return nu, factors
+            parts.append(_TensorElements(elements, pairs, factors, None))
+        if not parts:
+            return nu, None
+        if len(parts) == 1:
+            return nu, parts[0]
+        elements = np.concatenate([part.elements for part in parts])
+        order = np.argsort(elements, kind='stable')
+        imaginary = np.concatenate([np.zeros((part.elements.size, 6)) if part.imaginary is None else part.imaginary
+                                    for part in parts])
+        return nu, _TensorElements(elements[order], np.concatenate([part.real for part in parts])[order],
+                                   np.concatenate([part.factors for part in parts])[order], imaginary[order])
 
-    def _curl_matrix(self, nu, factors, mass):
+    def _litz_tensors(self, nu, special):
+        """_TensorElements of the litz windings (None without one), their diagonal written into nu (in place), each
+        litz coil's impedance_factor set: per winding element nu_t (I - d d^T) + nu_a d d^T, d the strand direction
+        (coil.directions; d = 0: isotropic nu_t), nu_t = 1 / (mu0 litz_proximity_permeability) across the strands (2D
+        Maxwell Garnett), nu_a = 1 / (mu0 litz_axial_permeability) along them. The winding must be non-magnetic and
+        lossless (mu_dc = 1, no mu_dc_loss), of one sigma_dc, outside every laminated core, effective_curve /
+        small_signal element and other litz winding."""
+        coils = [coil for coil in self.coils if coil.winding_model == 'litz']
+        if not coils:
+            return None
+        taken = self._laminated.copy()
+        for items in special:
+            taken[np.asarray(items)] = True
+        sigma = self._conductivities()
+        chunks = []
+        for coil in coils:
+            label = f"{self._label()}: litz coil '{coil.name}'"
+            elements = np.flatnonzero(coil.winding)
+            if taken[elements].any():
+                raise NotImplementedError(f'{label}: the winding overlaps a laminated core, an effective_curve / '
+                                          'small_signal element or another litz winding')
+            if np.any(np.abs(MU0 * nu[elements] - 1.0) > 1e-6):
+                raise ValueError(f'{label}: the winding must be non-magnetic (mu_dc = 1, no mu_dc_loss): the strands '
+                                 'sit in vacuum in the proximity model')
+            taken[elements] = True
+            conductivity = litz_conductivity(sigma[elements], label)
+            arguments = (self.omega, conductivity, coil.strand_radius, coil.fill_factor)
+            transverse = 1.0 / (MU0 * litz_proximity_permeability(*arguments))
+            axial = 1.0 / (MU0 * litz_axial_permeability(*arguments))
+            directions = coil.directions
+            tensor = np.empty((elements.size, 6), dtype=np.complex128)
+            tensor[:, :3] = transverse + (axial - transverse) * directions ** 2
+            for column, (a, b) in enumerate(_CROSS_PAIRS):
+                tensor[:, 3 + column] = (axial - transverse) * directions[:, a] * directions[:, b]
+            nu[elements] = tensor[:, :3]
+            coil.impedance_factor = conductivity * litz_strand_resistivity(*arguments)
+            chunks.append((elements, tensor))
+        elements = np.concatenate([item[0] for item in chunks])
+        order = np.argsort(elements, kind='stable')
+        tensor = np.concatenate([item[1] for item in chunks])[order]
+        return _TensorElements(elements[order], np.ascontiguousarray(tensor.real), np.ones(elements.size),
+                               np.ascontiguousarray(tensor.imag))
+
+    def _curl_matrix(self, nu, tensors, mass):
         """(K, M) of the window elements streamed into the dof map's kept pattern (assemble_nedelec_parts_3d: no block
-        stacks, the slot map kept across frequencies); a bound small-signal bias replaces its elements' K blocks per
-        chunk by the full tensor ones (nedelec_curl_tangent_blocks_3d of the real pairs, times the loss factors).
-        Returns (K, M, nu_cross (n, 3) complex or None)."""
+        stacks, the slot map kept across frequencies); the full-tensor elements (a bound small-signal bias, litz
+        windings: _TensorElements) replace their K blocks per chunk by nedelec_curl_tangent_blocks_3d of the real
+        pairs times the factors, + j those of the imaginary pairs. Returns (K, M, nu_cross (n, 3) complex or None)."""
         dofs = self.dofs
         nu_mapped, mass_mapped = self._mapped(nu, mass)   # infinite-element layer: SplitCoefficients
-        if self._bias is None:
+        if tensors is None:
             def blocks(chunk):
                 return nedelec_blocks_3d(dofs, nu_mapped, mass_mapped, chunk)[1:]
             curl, mass_matrix = assemble_nedelec_parts_3d(dofs, [(self.elements, blocks)])
             return curl, mass_matrix, None
-        _, _, biased, pairs = self._bias   # sorted window elements (bind_bias_source)
+        elements = tensors.elements   # sorted window elements
         n_points = tetrahedron_rule(2 * self.order).weights.size
 
-        def biased_blocks(chunk):
+        def point_blocks(pairs, start, stop):
+            tensor = np.broadcast_to(pairs[start:stop, None, :], (stop - start, n_points, 6))
+            return nedelec_curl_tangent_blocks_3d(dofs, tensor, elements[start:stop])
+
+        def tensor_blocks(chunk):
             _, curl_blocks, mass_blocks = nedelec_blocks_3d(dofs, nu_mapped, mass_mapped, chunk)
             if not len(chunk):
                 return curl_blocks, mass_blocks
-            low, high = (int(value) for value in np.searchsorted(biased, (chunk[0], chunk[-1] + 1)))
-            positions = np.searchsorted(chunk, biased[low:high])
-            if high > low and not np.array_equal(chunk[np.minimum(positions, len(chunk) - 1)], biased[low:high]):
-                raise ValueError(f'{self._label()}: a small-signal bias element is not a window element')
+            low, high = (int(value) for value in np.searchsorted(elements, (chunk[0], chunk[-1] + 1)))
+            positions = np.searchsorted(chunk, elements[low:high])
+            if high > low and not np.array_equal(chunk[np.minimum(positions, len(chunk) - 1)], elements[low:high]):
+                raise ValueError(f'{self._label()}: a small-signal bias or litz winding element is not a solved '
+                                 'window element')
             for start in range(low, high, POST_CHUNK):
                 stop = min(start + POST_CHUNK, high)
-                tensor = np.broadcast_to(pairs[start:stop, None, :], (stop - start, n_points, 6))
-                blocks = nedelec_curl_tangent_blocks_3d(dofs, tensor, biased[start:stop])
-                curl_blocks[positions[start - low:stop - low]] = blocks * factors[start:stop, None, None]
+                blocks = point_blocks(tensors.real, start, stop) * tensors.factors[start:stop, None, None]
+                if tensors.imaginary is not None and tensors.imaginary[start:stop].any():
+                    blocks = blocks + 1j * point_blocks(tensors.imaginary, start, stop)
+                curl_blocks[positions[start - low:stop - low]] = blocks
             return curl_blocks, mass_blocks
-        curl, mass_matrix = assemble_nedelec_parts_3d(dofs, [(self.elements, biased_blocks)])
+        curl, mass_matrix = assemble_nedelec_parts_3d(dofs, [(self.elements, tensor_blocks)])
         cross = np.zeros((self.window.size, 3), dtype=np.complex128)
-        cross[biased] = pairs[:, 3:] * factors[:, None]
+        cross[elements] = tensors.real[:, 3:] * tensors.factors[:, None]
+        if tensors.imaginary is not None:
+            cross[elements] += 1j * tensors.imaginary[:, 3:]
         return curl, mass_matrix, cross
 
     def _external_dofs(self):
@@ -1017,7 +1138,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         if self._surface_terms:   # impedance conductors leave the solve: no element blocks, their own dofs held
             self.elements, self._surface_matrices, self._surface_faces = self._surface_layout()
             self._surface_density_solve = -1
-        nu, factors = self._reluctivities()
+        nu, tensors = self._reluctivities()
         sigma = self._conductivities()
         winding = np.zeros(self.window.size, dtype=bool)
         for coil in self.coils:
@@ -1058,7 +1179,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             self._conductor_admittances(admittivity)
         alpha = self.gauge_regularization / (MU0 * self._diagonal ** 2)
         mass = alpha + 1j * self.omega * admittivity
-        curl, mass_matrix, nu_cross = self._curl_matrix(nu, factors, mass)
+        curl, mass_matrix, nu_cross = self._curl_matrix(nu, tensors, mass)
         operator = pattern_sum([curl, mass_matrix, *self._surface_matrices.values()])
         face_load = self._face_load()
         self._layer_curl = None

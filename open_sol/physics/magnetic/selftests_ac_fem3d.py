@@ -2,7 +2,8 @@
 conducting slab in a tangential applied field against the 1D phasor solution (and of a lossy-dielectric slab with
 displacement_current), a coil around a permeable core (no conductor): the energy identity W = L I^2 / 4, the half
 model cut by its midplane, the inductance against magnetostatics_3d and the cpu vs gpu backends, the coil in an external
-circuit, and a solid-conductor busbar (DC resistance, drives, skin-effect impedance, the Poynting identity, a circuit).
+circuit, a solid-conductor busbar (DC resistance, drives, skin-effect impedance, the Poynting identity, a circuit) and
+the proximity loss of a litz ring in a uniform field.
 Specs built fresh; registered by definition_ac3d (the busbar and coil builders are reused by selftests_mirror3d and
 selftests_transient3d)."""
 import cmath
@@ -357,6 +358,53 @@ def _check_bus(results_by_name):
     return checks.result(resistance=resistance, impedance=[by_current.real, by_current.imag])
 
 
+# ---- magnetic_ac_3d_litz_proximity ----
+# A litz ring around z (no current) in a uniform applied B_z: every strand (along curl T, in the x-y plane) sees a
+# transverse field; a / delta ~ 0.096, so the low-frequency proximity loss fill a^2 sigma omega^2 B^2 / 8 per winding
+# volume holds to O((a / delta)^4); the near-vacuum winding leaves B uniform to O(fill (a / delta)^2) in quadrature
+# (second order in the loss). The fill is the solver's own (the mean cross-section turns V / int |curl T| dV)
+_LITZ_CELL = 1e-3                      # m, Kuhn cubes
+_LITZ_CELLS = (10, 10, 4)
+_LITZ_OUTER = ((1, 1, 1), (9, 9, 3))   # cells: the ring between these boxes, 2 cells thick and high
+_LITZ_INNER = ((3, 3, 1), (7, 7, 3))
+_LITZ_SIGMA = 5.8e7                    # S/m
+_LITZ_FREQUENCY = 4e3                  # Hz: skin depth 1.04 mm
+_LITZ_TURNS, _LITZ_STRANDS, _LITZ_DIAMETER = 8, 8, 0.2e-3   # fill ~ 0.5 of the 4 mm^2 section
+_LITZ_FIELD = 1e-2                     # T, applied B_z
+_LITZ_TOLERANCE = 1e-2                 # the series O((a / delta)^4) and the strand directions of the ring corners
+_MAGNETIC_LOSS_VALUE = 'P_magnetic'
+
+
+def _litz_ring_spec():
+    geometry = [_box(name, *(tuple(index * _LITZ_CELL for index in corner) for corner in corners))
+                for name, corners in (('ring_outer', _LITZ_OUTER), ('ring_inner', _LITZ_INNER))]
+    geometry.append(GeometrySpec('ring', 'difference', {'base': 'ring_outer', 'subtract': ['ring_inner']}))
+    spec = _ac_spec(
+        '3D litz ring in a uniform field: proximity loss (magnetic_fields_ac_3d)',
+        tuple(count * _LITZ_CELL for count in _LITZ_CELLS),
+        [FeatureSpec('applied', 'external_field', ['all'], {'B_x': 0.0, 'B_y': 0.0, 'B_z': _LITZ_FIELD}),
+         FeatureSpec('ring', 'coil', ['ring'], {'axis': 'z', 'turns': _LITZ_TURNS, 'current': 0.0, 'winding': 'litz',
+                                                'strands': _LITZ_STRANDS, 'strand_diameter': _LITZ_DIAMETER})],
+        _LITZ_CELL, materials=[MaterialSpec('copper', properties={'sigma_dc': _LITZ_SIGMA}, selection=['ring'])],
+        geometry=geometry, settings={'frequency': _LITZ_FREQUENCY, 'discretization': 'linear'})
+    spec.derived_values = [DerivedValueSpec(_MAGNETIC_LOSS_VALUE, f'{_MAGNETIC}_magnetic_loss', [],
+                                            GLOBAL_DERIVED_OPERATION)]
+    return {'ring': spec}
+
+
+def _check_litz_ring(results_by_name):
+    results = results_by_name['ring']
+    fill = float(results.result(_MAGNETIC, 'ring')['fill_factor'])
+    omega = 2.0 * math.pi * _LITZ_FREQUENCY
+    volume = _LITZ_CELL ** 3 * (math.prod(high - low for low, high in zip(*_LITZ_OUTER))
+                                - math.prod(high - low for low, high in zip(*_LITZ_INNER)))
+    radius = 0.5 * _LITZ_DIAMETER
+    expected = fill * radius ** 2 * _LITZ_SIGMA * omega ** 2 * _LITZ_FIELD ** 2 / 8.0 * volume
+    checks = SubChecks()
+    checks.add_relative('proximity_loss', _derived(results, _MAGNETIC_LOSS_VALUE), expected, _LITZ_TOLERANCE)
+    return checks.result(fill=fill, a_over_delta=radius / math.sqrt(2.0 / (omega * MU0 * _LITZ_SIGMA)))
+
+
 AC_FEM_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_ac_3d_coil_circuit',
@@ -428,4 +476,17 @@ AC_FEM_3D_SELFTEST_CASES = (
                      'magnetostatics_3d (reduced scalar potential, quadratic) on the same cubes, tolerance '
                      f'{_REFERENCE_TOLERANCE:g} (the two discretisations bracket the true value).'),
         specs=_coil_runs, check=_check_coil, backends=('cpu', 'gpu')),
+    SelfTestCase(
+        name='magnetic_ac_3d_litz_proximity',
+        label='Magnetic fields AC 3D: litz winding proximity loss in a uniform field',
+        description=(f'A square litz ring around z ({_LITZ_TURNS} turns x {_LITZ_STRANDS} strands of '
+                     f'{_LITZ_DIAMETER * 1e3:g} mm, copper sigma_dc {_LITZ_SIGMA:g} S/m, no current; 2 x 2 cells '
+                     f'section) in a {_LITZ_CELLS[0]} x {_LITZ_CELLS[1]} x {_LITZ_CELLS[2]} box of '
+                     f'{_LITZ_CELL * 1e3:g} mm Kuhn cubes, linear edge elements, external_field B_z = '
+                     f'{_LITZ_FIELD:g} T at {_LITZ_FREQUENCY:g} Hz (a / delta ~ 0.096): every strand lies across the '
+                     'field, so '
+                     'magnetic_loss equals the low-frequency proximity loss fill a^2 sigma omega^2 B^2 / 8 x the '
+                     'winding volume (fill the solver\'s, read from the coil result); relative tolerance '
+                     f'{_LITZ_TOLERANCE:g} (the O((a / delta)^4) series and the corner strand directions).'),
+        specs=_litz_ring_spec, check=_check_litz_ring),
 )
