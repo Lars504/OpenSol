@@ -361,12 +361,17 @@ def display_triangulation(mesh, order=2) -> tuple:
 
 def node_values(dofs, coefficients) -> np.ndarray:
     """Values of a P1 / P2 Lagrange field at the display_triangulation(mesh, dofs.order) nodes without point location
-    (their numbering = the Lagrange global ids); NaN at nodes outside the dof map's elements."""
+    (their numbering = the Lagrange global ids); NaN at nodes outside the dof map's elements. A node split by an
+    interface layer (fem.interface_layers copies) shows its original side."""
     if dofs.family != 'lagrange' or dofs.order not in (1, 2):
         raise ValueError('node_values: P1 / P2 Lagrange maps only')
     mesh = dofs.mesh
     coefficients = np.asarray(coefficients)
     count = mesh.n_points + (mesh.n_edges if dofs.order == 2 else 0)
     values = np.full(count, np.nan, dtype=np.result_type(coefficients.dtype, np.float64))
-    values[dofs.global_ids] = coefficients
+    ids = dofs.global_ids
+    if dofs.copy_origin is not None:   # copies sit after the entities
+        kept = int(np.searchsorted(ids, count))
+        ids, coefficients = ids[:kept], coefficients[:kept]
+    values[ids] = coefficients
     return values
