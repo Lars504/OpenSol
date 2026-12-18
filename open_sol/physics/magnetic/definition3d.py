@@ -22,6 +22,7 @@ from ...model.definition_helpers import (CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATIO
                                          linear_solver_precision, mirror_feature_issues, point_cells,
                                          reports_model_checks, single_precision_contrast_issues,
                                          validate_points_inside)
+from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
 from ...solvers.roles import resolved_precision
@@ -39,6 +40,7 @@ from .definition_magnetostatics import (USE_LIBRARY_CURVE, _ANDERSON_STATE_ARRAY
 from .fields import MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PROBE_COMPONENTS
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_3D_PROPERTY_ARRAYS, MAGNETIC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
+from .body_force import MAGNETOSTATICS_3D_FORCE_FEATURE
 from .infinite_elements import INFINITE_ELEMENTS_3D
 from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_3D_FIELD_INFOS
@@ -656,6 +658,7 @@ _FEATURES = (
     INFINITE_ELEMENTS_3D,
     inductance_matrix_feature((TETRAHEDRON_MESH,)),   # MagneticFEMPhysics3D.inductance_matrix
     periodic_feature_type(three_d=True),
+    MAGNETOSTATICS_3D_FORCE_FEATURE,
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_3D_FIELD_INFOS.values())
@@ -686,8 +689,8 @@ MAGNETOSTATICS_3D = PhysicsType(
     validate=_validate_magnetostatics_3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    scalar_outputs=_scalar_outputs_3d,
-    scalar_outputs_help=_SCALARS_HELP,
+    scalar_outputs=with_force_scalars(_scalar_outputs_3d, 3),
+    scalar_outputs_help=_SCALARS_HELP + force_scalars_help(3),
     backends=('gpu', 'cpu'),   # MagneticPhysics3D on the Domain's xp; DiffusionSystem 3D runs on both (FEM: host)
     mesh_periodic_axes=periodic_mesh_axes,
 )

@@ -6,7 +6,8 @@ model mirror planes the body reaches. One 3D formula for every layout: 2D totals
 vector whatever the plane's field parity (quadratic in the fields), so the image of a body under the reflection
 x' = L x + t (L diagonal, t = 2 c e_axis for the plane at coordinate c) carries F' = L F and M' = det(L) L M + t x F';
 a body reaching k planes joins its 2^k - 1 images (every subset of the reflections). Two planes normal to one axis
-would repeat the body without end: refused. Moment about a point p: moment_about (M - p x F, after unfolding).
+would repeat the body without end: refused. A body reaching the cuts of a rotational sector joins its copies
+(sector_totals). Moment about a point p: moment_about (M - p x F, after unfolding).
 body_totals is xp-generic (one host sync); the rest numpy."""
 import itertools
 
@@ -138,6 +139,27 @@ def force_and_moment(density, positions, weights) -> tuple:
     force = np.einsum('mqc,mq->c', density, weights)
     moment = np.einsum('mqc,mq->c', np.cross(positions, density), weights)
     return force, moment
+
+
+def sector_totals(force, moment, centre, axis, copies) -> tuple:
+    """(F, M) (3,) about the origin of a body joined with its copies - 1 images under the rotations by k 360 / copies
+    deg about the axis (unit 3-vector) through centre (3,) (a rotational sector model; copies >= 2): the sum of the
+    rotated vectors keeps copies x their axial parts, F = n (F . a) a and, about the centre, M_c = n (M_c . a) a.
+    Unfold mirror planes first (a sector joins none)."""
+    copies = int(copies)
+    if copies < 2:
+        raise ValueError(f'sector_totals: a rotational sector has >= 2 copies, got {copies}')
+    axis = np.asarray(axis, dtype=np.float64)
+    norm = float(np.linalg.norm(axis))
+    if not norm > 0.0:
+        raise ValueError('sector_totals: the rotation axis is a zero vector')
+    axis = axis / norm
+    centre = np.asarray(centre, dtype=np.float64)
+    force = np.asarray(force, dtype=np.float64)
+    about_centre = moment_about(force, moment, centre)
+    total_force = copies * float(force @ axis) * axis
+    total_moment = copies * float(about_centre @ axis) * axis + np.cross(centre, total_force)
+    return total_force, total_moment
 
 
 def moment_about(force, moment, point) -> np.ndarray:

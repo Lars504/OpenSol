@@ -22,6 +22,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          material_follows_state, numpy_calls, on_triangles, optional_material_param,
                                          reports_model_checks, resolve_values, selected_material_data,
                                          validate_points_inside)
+from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import size_issue
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, scipy_available
@@ -38,6 +39,7 @@ from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CU
                                         validate_magnetic_common)
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, MAGNETIC_PROPERTY_ARRAYS, OPTIONAL_MAGNETIC_AC_SCHEMA,
                         OPTIONAL_MAGNETIC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY)
+from .body_force import magnetic_force_feature
 from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, periodic_mesh_axes
 from .saturation import ANDERSON_DEPTH
 from .renderer import MAGNETIC_AC_FIELD_INFOS
@@ -985,6 +987,7 @@ _FEATURES = (
                       'model mirror planes'),
     laminated_core_feature(_BOTH_GRIDS),
     impedance_matrix_feature(_BOTH_GRIDS, True),
+    magnetic_force_feature(2, _BOTH_GRIDS, ac=True),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_AC_FIELD_INFOS.values())
@@ -1026,8 +1029,8 @@ MAGNETIC_FIELDS_AC = PhysicsType(
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
     build_time_estimate=_build_time_estimate,
-    scalar_outputs=_scalar_outputs,
-    scalar_outputs_help=_SCALARS_HELP,
+    scalar_outputs=with_force_scalars(_scalar_outputs, 2),
+    scalar_outputs_help=_SCALARS_HELP + force_scalars_help(2, ' Time averages.'),
     dimensions=(2,),
     solver_roles={'linear': MAGNETIC_AC_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled complex system; fields and the real window system on the Domain's xp

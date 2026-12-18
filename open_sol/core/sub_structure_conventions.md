@@ -223,6 +223,13 @@ A new accepted sync joins this list.
   the body's touched faces, `unfold_totals`, then `moment_about` for another reference point (never before
   unfolding: the image rule assumes the origin). Scalar names `<body>_<suffix>` of `force_suffixes(dims,
   axisymmetric)` (`totals_scalars`).
+- Body force totals of a selected body (model.definition_force) take the surface path (`SurfaceFaces` from
+  `mesh_surface` / `grid_surface`, `surface_totals`): the stress of the item beside each outer face of the body, so
+  the result never depends on the vacuum measure or on what lies inside (held electrodes, magnets, anisotropic
+  material whose density carries a body torque), and the moment is the true surface integral r x (T . S). Densities
+  (`mesh_force` / `grid_force` + `body_totals`) stay for couplings that need f per item. Built once on the host per
+  body (static selection); each evaluation gathers the surface items' values only (one device-to-host copy). A body
+  on a rotational sector cut joins its copies by `sector_totals` (after `unfold_totals`, before `moment_about`).
 
 ## Cut geometry (`cut_cells`, host numpy)
 - Everything works on a membership test inside(x, y) -> bool of float64 host arrays (2D names wrap the
