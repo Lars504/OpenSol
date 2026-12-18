@@ -15,7 +15,9 @@ modelled region and the reduced one (total - A0, A0 about the layer centre) in t
 int_inner curl W . H0 + (K + M)_layer g (+ the natural window faces' n x H0 correction; _background_load). Robin face
 terms (impedance boundaries, thin layers on outer faces: the tangential face mass times the admittance) and interior
 thin sheets (the first host build doubles the Nedelec dofs on their faces, _split_sheets, and adds the exact two-port
-times the face mass on the two side traces, NedelecMagnetics3D._surface_parts)."""
+times the face mass on the two side traces, NedelecMagnetics3D._surface_parts). displacement_current: sigma -> sigma
++ j omega eps0 eps_dc on the element axes with sigma_dc > 0 only (insulators stay quasi-static: eps_dc != 1 there
+raises); a solid conductor keeps its DC terminal potential phi0 and takes the complex coupling and conductance."""
 import math
 from dataclasses import dataclass
 
@@ -26,7 +28,7 @@ from ...core.constants import DTYPE, FACES_3D, MU0
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.solver_base import quasi_static_step
 from ...fem.assembly import pattern_sum
-from ...fem.assembly3d import (assemble_nedelec_parts_3d, element_blocks_csr, nedelec_blocks_3d,
+from ...fem.assembly3d import (assemble_nedelec_3d, assemble_nedelec_parts_3d, element_blocks_csr, nedelec_blocks_3d,
                                nedelec_curl_tangent_blocks_3d, rule_values_3d)
 from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.dofs3d import lagrange_dofs_3d, nedelec_gradient_matrix
@@ -41,13 +43,14 @@ from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_s
 from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
 from .coils_general3d import coil_per_ampere, open_terminal
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
+from .displacement import absolute_permittivity, permittivity_columns
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .homogenization import LAMINATION_NORMALS_3D, LaminationRegion, laminated_reluctivities_3d
 from .materials import (CONDUCTIVITY_3D_ARRAYS, MAGNETIC_AC_3D_SCHEMA, MAGNETIZATION_SCALE_ARRAY,
-                        PERMEABILITY_3D_ARRAYS, SATURATION_ARRAY)
+                        PERMEABILITY_3D_ARRAYS, PERMITTIVITY_3D_ARRAYS, SATURATION_ARRAY)
 from .saturation import bh_curve
-from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, FACE_KINDS, ORDERS, PERMEABILITY_NAMES, POST_CHUNK,
-                               NedelecMagnetics3D, SurfaceTerm3D)
+from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, CONDUCTOR_CHUNK, FACE_KINDS, ORDERS, PERMEABILITY_NAMES,
+                               POST_CHUNK, NedelecMagnetics3D, SurfaceTerm3D)
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
 from .thin_layers import backed_admittance, layer_admittances, surface_admittance, surface_loss_and_energy
 
@@ -104,8 +107,9 @@ class ACSolidConductor3D:
     external circuit sets the unfolded current (circuit_current). current_factor / voltage_factor: 2 per even mirror
     plane it reaches (images in parallel) / per odd plane holding a terminal (images in series)
     (NedelecMagnetics3D._conductor_mirror_factors). Build data (NedelecMagnetics3D._bind_conductor): elements, phi0,
-    g = G phi0, coupling c = M_sigma g, conductance G_c = g . c [S] of the drawn part. current / voltage: the DRAWN
-    part's complex values of the last solve (terminal_current / terminal_voltage unfold them)."""
+    g = G phi0, coupling c = M_sigma g, conductance G_c = g . c [S] of the drawn part (displacement_current: complex,
+    M of sigma + j omega eps0 eps_dc on the same phi0) and dc_conductance, the binding's real g . M_sigma g. current /
+    voltage: the DRAWN part's complex values of the last solve (terminal_current / terminal_voltage unfold them)."""
     name: str
     mask: np.ndarray
     plus_face: str
@@ -118,7 +122,8 @@ class ACSolidConductor3D:
     potential: np.ndarray = None
     gradient: np.ndarray = None
     coupling: np.ndarray = None
-    conductance: float = math.nan
+    conductance: complex = math.nan
+    dc_conductance: float = math.nan
     circuit_current: complex = 0j
     current: complex = 0j
     voltage: complex = 0j
@@ -133,8 +138,9 @@ class ACSolidConductor3D:
 
     @property
     def dc_resistance(self) -> float:
-        """DC resistance [Ohm] of the unfolded conductor: voltage_factor / (current_factor G_c)."""
-        return self.voltage_factor / (self.current_factor * self.conductance)
+        """DC resistance [Ohm] of the unfolded conductor: voltage_factor / (current_factor G_c), G_c the real DC
+        conductance of the binding."""
+        return self.voltage_factor / (self.current_factor * self.dc_conductance)
 
 
 @dataclass(frozen=True, eq=False)
@@ -143,8 +149,9 @@ class _HostSystem3D:
     row / column per current- or circuit-driven solid conductor (unknown q = V / (j omega): column j omega c[free],
     diagonal j omega G_c; complex symmetric), its lifting of the fixed values (bordered size), the applied-H face load
     (n_dofs,), per-element complex reluctivities (n, 3; nu_cross: the (xy, xz, yz) entries (n, 3) of a small-signal
-    tensor, None without one), conductivities (n, 3; eddy: 0 in coil windings) and the bordered conductors in row
-    order."""
+    tensor, None without one), conductivities (n, 3; eddy: 0 in coil windings), the bordered conductors in row
+    order and the absolute permittivity eps0 eps_dc (n, 3) on the eddy axes (sigma_eddy > 0; None with
+    displacement_current off)."""
     free: np.ndarray
     fixed: np.ndarray
     fixed_values: np.ndarray
@@ -156,6 +163,11 @@ class _HostSystem3D:
     sigma: np.ndarray
     sigma_eddy: np.ndarray
     bordered: tuple
+    permittivity: np.ndarray | None = None
+
+    def admittivity(self, omega) -> np.ndarray:
+        """sigma_eddy + j omega eps0 eps_dc (n, 3) (sigma_eddy itself without displacement current)."""
+        return self.sigma_eddy if self.permittivity is None else self.sigma_eddy + 1j * omega * self.permittivity
 
 
 class MagneticACFEMPhysics3D(NedelecMagnetics3D):
@@ -172,9 +184,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     def __init__(self, domain, frequency: float, discretization: str = 'quadratic',
                  gauge_regularization: float = DEFAULT_GAUGE, host_solver=None, nonlinearity: str = 'none',
                  bias_physics=None, nonlinear_tolerance: float = 1e-6, nonlinear_max_iterations: int = 50,
-                 nonlinear_relaxation: float = 0.5):
+                 nonlinear_relaxation: float = 0.5, displacement: bool = False):
         if not (math.isfinite(frequency) and frequency > 0.0):
             raise ValueError(f'{self.type_label} needs a finite frequency > 0 Hz, got {frequency}')
+        self.displacement = bool(displacement)   # sigma + j omega eps0 eps_dc where sigma_dc > 0
         if discretization not in ORDERS:
             raise ValueError(f"discretization must be one of {', '.join(ORDERS)}, got {discretization!r}")
         if not (math.isfinite(gauge_regularization) and gauge_regularization > 0.0):
@@ -256,7 +269,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     def materials_changed(self, names) -> None:
         names = set(names)
         if names & (PERMEABILITY_3D_ARRAYS | CONDUCTIVITY_3D_ARRAYS
-                    | {'mu_dc_loss', SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
+                    | {'mu_dc_loss', SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}) or (
+                        self.displacement and not names.isdisjoint(PERMITTIVITY_3D_ARRAYS)):
             self._host_dirty = True
         if names & (PERMEABILITY_3D_ARRAYS | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._nonlinear_stale = True
@@ -408,7 +422,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
 
     def scalars(self) -> dict:
         """energy [J] (time average (1/4) Re int B* . nu B), eddy_loss [W] (int sigma |E|^2 / 2 over the conducting,
-        non-winding elements, solid conductors included), magnetic_loss [W] ((omega / 2) Im int B* . nu B), each x
+        non-winding elements, solid conductors included), magnetic_loss [W] ((omega / 2) Im int B* . nu B),
+        displacement_current: electric_energy [J] ((1/4) int eps0 eps_dc |E|^2 over the conducting axes), each x
         window_mirror_factor (its images on the model mirror planes); per coil and solid conductor COIL_RESULT_KEYS
         (unfolded), per conductor <name>_loss; per core_loss region and per impedance_boundary / thin_layer <name>_loss
         (the surface energies join energy); {} before a solve."""
@@ -416,6 +431,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             return {}
         factor = self.window_mirror_factor
         values = {key: factor * self._totals[key] for key in ('energy', 'eddy_loss', 'magnetic_loss')}
+        if self.displacement:
+            values['electric_energy'] = factor * self._totals['electric_energy']
         values['energy'] += factor * sum(energy for _, energy in self._surface_values.values())
         values.update({f'{name}_loss': factor * loss for name, (loss, _) in self._surface_values.items()})
         for coil in self.coils:
@@ -748,7 +765,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
 
     def lorentz_force_density(self) -> tuple:
         """(f_x, f_y, f_z) host (n_elements,) [N/m^3]: element means of the time-averaged force density Re(J x B*) / 2
-        of the last solve, J = coil + eddy + solid-conductor current density; the element integral is exact on the
+        of the last solve, J = coil + eddy + solid-conductor conduction current density (no displacement current);
+        the element integral is exact on the
         post-processing rule (degree 2 x Nedelec degree), divided by the volume; 0 off the conductors and windings.
         Reads only what solution_state keeps (A, the conductor voltages, the circuit currents)."""
         if self._n_harmonic_solves == 0 or self._host is None:
@@ -959,7 +977,38 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         lagrange = lagrange_dofs_3d(self.domain.mesh, self.order)
         for index, conductor in enumerate(self.conductors):
             self._bind_conductor(index, conductor, sigma_eddy, winding, gradient_matrix, lagrange)
+            conductor.dc_conductance = conductor.conductance
         self._binding = (key, sigma_eddy.copy(), self._face_kind.copy())
+
+    def _permittivity(self, sigma):
+        """(n_elements, 3) eps_dc per axis (1 off the window), None when no material set eps_dc (vacuum); ValueError
+        where eps_dc != 1 on a window element axis with sigma_dc = 0 (an insulator: no displacement current there in
+        this A formulation)."""
+        materials = self.domain.materials
+        window = self.window
+        values = permittivity_columns(materials, PERMITTIVITY_3D_ARRAYS,
+                                      lambda name: np.where(window, self._host_material(name), 1.0), self._label())
+        if values is None:
+            return None
+        insulating = window[:, None] & (sigma == 0.0)
+        if (values[insulating] != 1.0).any():
+            raise ValueError(f'{self._label()}: eps_dc != 1 on an insulator (sigma_dc = 0 on that axis): with '
+                             'displacement_current the A formulation adds the displacement current only where '
+                             'sigma_dc > 0 (in insulators A is fixed only by the gauge regularisation); keep eps_dc '
+                             'unset there or model the dielectric with em_fdfd_3d (full wave)')
+        return values
+
+    def _conductor_admittances(self, admittivity) -> None:
+        """displacement_current: each solid conductor's coupling c = M g and conductance G_c = g . c (complex) of the
+        admittivity sigma + j omega eps0 eps_dc on its DC terminal potential (any phi0 with the terminal values gives
+        the same current: A takes up the difference); the binding's real values otherwise stay."""
+        for conductor in self.conductors:
+            elements = conductor.elements
+            mass = pattern_sum([assemble_nedelec_3d(self.dofs, None, admittivity,
+                                                    elements[start:start + CONDUCTOR_CHUNK])[1]
+                                for start in range(0, elements.size, CONDUCTOR_CHUNK)])
+            conductor.coupling = mass @ conductor.gradient
+            conductor.conductance = complex(conductor.gradient @ conductor.coupling)
 
     def _build_host(self):
         """Complex operator K(nu) + M(alpha + j omega sigma_eddy) on the window elements, its elimination bordered by
@@ -977,6 +1026,11 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         for region in self.laminations:
             laminated |= region.mask
         sigma_eddy = np.where((winding | laminated)[:, None], 0.0, sigma)
+        permittivity = None
+        if self.displacement:   # eps0 eps_dc on the eddy axes (sigma_eddy > 0), vacuum (unset eps_dc = 1) included
+            eps = self._permittivity(sigma)
+            permittivity = absolute_permittivity(np.where(sigma_eddy > 0.0, 1.0 if eps is None else eps, 0.0))
+        admittivity = sigma_eddy if permittivity is None else sigma_eddy + 1j * self.omega * permittivity
         self._infinite_lift = None
         if self._infinite is not None:
             self._check_infinite_ac(nu, sigma)
@@ -1000,8 +1054,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                              f'{SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host direct solver: coarsen the mesh '
                              'away from the conductors, use linear elements or shrink the domain')
         self._bind_conductors(sigma_eddy, winding)
+        if permittivity is not None:
+            self._conductor_admittances(admittivity)
         alpha = self.gauge_regularization / (MU0 * self._diagonal ** 2)
-        mass = alpha + 1j * self.omega * sigma_eddy
+        mass = alpha + 1j * self.omega * admittivity
         curl, mass_matrix, nu_cross = self._curl_matrix(nu, factors, mass)
         operator = pattern_sum([curl, mass_matrix, *self._surface_matrices.values()])
         face_load = self._face_load()
@@ -1027,7 +1083,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         for coil in self.coils:
             coil.resistance = self._coil_resistance(coil, sigma)
         self._host = _HostSystem3D(free, fixed, fixed_values, matrix, lift, face_load, nu, nu_cross, sigma,
-                                   sigma_eddy, bordered)
+                                   sigma_eddy, bordered, permittivity)
         self._operator_revision += 1
         self._host_dirty = False
         self._source_dirty = True
@@ -1139,7 +1195,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         return self._subtract_conductor_fields(-1j * self.omega * potential, chunk, degree, voltages)
 
     def _publish(self):
-        """Element means of B, J (coil + sigma E, E = -j omega A - V grad phi0), q_eddy (solid conductors included),
+        """Element means of B, J (coil + sigma E, E = -j omega A - V grad phi0; displacement_current: + j omega eps0
+        eps_dc E), q_eddy (solid conductors included),
         q_magnetic, w_mag and their drawn totals, the per-conductor losses; float32 state copies. An infinite-element
         layer shows the pulled-back B = curl A (of the reduced A beside an external field) and w_mag 0; its energy
         joins the total from its mapped curl matrix."""
@@ -1150,7 +1207,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         voltages = [conductor.voltage for conductor in self.conductors]
         conductor_loss = np.zeros(len(self.conductors))
         degree = 2 * self.order
-        energy = eddy = magnetic = 0.0
+        energy = eddy = magnetic = electric = 0.0
+        admittivity = host.admittivity(self.omega)
         core = self._core_losses
         core_integrals = np.zeros((len(CORE_LOSS_COMPONENTS), count)) if core else None
         layer = None if self._infinite is None else self._infinite.layer
@@ -1165,7 +1223,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             nu = host.nu[chunk]
             mean_flux = np.einsum('mqc,mq->mc', flux, weights) / volume[:, None]
             field = self._electric_field(potential, chunk, degree, voltages)
-            eddy_density = host.sigma_eddy[chunk][:, None, :] * field
+            eddy_density = admittivity[chunk][:, None, :] * field   # conduction (+ displacement) current
             mean_current = coil_density[chunk] + np.einsum('mqc,mq->mc', eddy_density, weights) / volume[:, None]
             squared = np.abs(flux) ** 2
             energy_density = 0.25 * np.einsum('mqc,mc,mq->m', squared, nu.real, weights)
@@ -1179,6 +1237,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             if in_layer is not None:   # stretched coordinates: the layer's energy comes from its mapped matrix below
                 energy_density[in_layer] = 0.0
             eddy_loss = 0.5 * np.einsum('mqc,mc,mq->m', np.abs(field) ** 2, host.sigma_eddy[chunk], weights)
+            if host.permittivity is not None:
+                electric += 0.25 * float(np.einsum('mqc,mc,mq->', np.abs(field) ** 2, host.permittivity[chunk],
+                                                   weights))
             owners = self._conductor_of[chunk]
             if self.conductors:
                 inside = owners >= 0
@@ -1208,7 +1269,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._element_values = values
         self._surface_values = {name: surface_loss_and_energy(matrix, self.values, self.omega)
                                 for name, matrix in self._surface_matrices.items()}
-        self._totals = {'energy': energy, 'eddy_loss': eddy, 'magnetic_loss': magnetic,
+        self._totals = {'energy': energy, 'eddy_loss': eddy, 'magnetic_loss': magnetic, 'electric_energy': electric,
                         'conductor_loss': tuple(float(value) for value in conductor_loss)}
         if core:
             items = core.items
@@ -1232,6 +1293,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         layer = None if self._infinite is None else self._infinite.layer
         coil_density = self._coil_density() if any(probe.field_component == 'J_abs' for probe, _, _ in self.probes) \
             else None
+        admittivity = None if coil_density is None else host.admittivity(self.omega)
         for probe, element, reference in self.probes:
             points = reference[None, :]
             source = reduced if layer is not None and layer[element] else self.values
@@ -1245,6 +1307,6 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                     conductor = self.conductors[owner]
                     gradient, _ = evaluate_nedelec_3d(self.dofs, conductor.gradient, np.array([element]), points)
                     field = field - conductor.voltage * gradient[0]
-                current = coil_density[element] + host.sigma_eddy[element] * field
+                current = coil_density[element] + admittivity[element] * field
                 value = float(np.sqrt(np.sum(np.abs(current) ** 2)))
             probe.record_value(np.float32(value), time, replace_same_time)

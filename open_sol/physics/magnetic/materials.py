@@ -24,10 +24,14 @@ BH_CURVE_PROPERTY = 'bh_curve'
 USE_LIBRARY_CURVE_PROPERTY = 'use_library_curve'
 
 # magnetic_fields_ac: the electric_currents arrays sigma_dc_xx / _yy (same names and default, so a sigma_dc(heat_T)
-# update reaches both) and the imaginary relative permeability (mu = mu_dc - j mu_dc_loss).
+# update reaches both) and the imaginary relative permeability (mu = mu_dc - j mu_dc_loss); the electrostatics
+# permittivity arrays eps_dc_xx / _yy (same names and default 1; read only with the setting displacement_current, then
+# allocated when a material sets eps_dc; displacement.py).
 CONDUCTIVITY_ARRAYS = frozenset({'sigma_dc_xx', 'sigma_dc_yy'})
+PERMITTIVITY_ARRAYS = ('eps_dc_xx', 'eps_dc_yy')
 MAGNETIC_AC_SCHEMA = {**MAGNETIC_SCHEMA, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0}
-OPTIONAL_MAGNETIC_AC_SCHEMA = {'mu_dc_loss': (0.0, ('mu_dc_loss',))}
+OPTIONAL_MAGNETIC_AC_SCHEMA = {'mu_dc_loss': (0.0, ('mu_dc_loss',)),
+                               **{name: (1.0, ('eps_dc',)) for name in PERMITTIVITY_ARRAYS}}
 
 # Material property -> MaterialGrid arrays it writes (isotropic entries first, components override).
 MAGNETIC_PROPERTY_ARRAYS = {
@@ -36,6 +40,7 @@ MAGNETIC_PROPERTY_ARRAYS = {
     SATURATION_ARRAY: (SATURATION_ARRAY,),
     'mu_dc_loss': ('mu_dc_loss',),
     'sigma_dc': ('sigma_dc_xx', 'sigma_dc_yy'), 'sigma_dc_xx': ('sigma_dc_xx',), 'sigma_dc_yy': ('sigma_dc_yy',),
+    'eps_dc': PERMITTIVITY_ARRAYS,
 }
 
 PERMEABILITY_ARRAYS = frozenset(MAGNETIC_SCHEMA)
@@ -52,15 +57,18 @@ MAGNETIC_3D_PROPERTY_ARRAYS = {
 PERMEABILITY_3D_ARRAYS = frozenset(MAGNETIC_3D_SCHEMA)
 
 # magnetic_fields_ac_3d: mu_dc and the electric_currents conductivity arrays per axis (a sigma_dc(heat_T) update
-# reaches both), the imaginary permeability mu_dc_loss allocated only when set.
+# reaches both), the imaginary permeability mu_dc_loss allocated only when set, the permittivity per axis (setting
+# displacement_current) allocated only when a material sets eps_dc.
 CONDUCTIVITY_3D_ARRAYS = frozenset({'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz'})
+PERMITTIVITY_3D_ARRAYS = (*PERMITTIVITY_ARRAYS, 'eps_dc_zz')
 MAGNETIC_AC_3D_SCHEMA = {**MAGNETIC_3D_SCHEMA, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0, 'sigma_dc_zz': 0.0}
 MAGNETIC_AC_3D_PROPERTY_ARRAYS = {
     'mu_dc': ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz'), 'mu_dc_xx': ('mu_dc_xx',), 'mu_dc_yy': ('mu_dc_yy',),
     'mu_dc_zz': ('mu_dc_zz',), 'mu_dc_loss': ('mu_dc_loss',),
     'sigma_dc': ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz'), 'sigma_dc_xx': ('sigma_dc_xx',),
-    'sigma_dc_yy': ('sigma_dc_yy',), 'sigma_dc_zz': ('sigma_dc_zz',),
+    'sigma_dc_yy': ('sigma_dc_yy',), 'sigma_dc_zz': ('sigma_dc_zz',), 'eps_dc': PERMITTIVITY_3D_ARRAYS,
 }
+OPTIONAL_PERMITTIVITY_3D_SCHEMA = {name: (1.0, ('eps_dc',)) for name in PERMITTIVITY_3D_ARRAYS}
 
 # magnetic_fields_transient: mu_dc (linear elements), the electric_currents conductivity arrays (eddy currents) and the
 # optional arrays (allocated only when a material sets one): the Jiles-Atherton parameters of hysteresis.py (an element
@@ -85,7 +93,7 @@ MAGNETIC_TRANSIENT_3D_SCHEMA = dict(MAGNETIC_AC_3D_SCHEMA)
 OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA = {name: (0.0, (name,))
                                          for name in (SATURATION_ARRAY, *JA_PARAMETERS, *REMANENCE_3D_ARRAYS)}
 MAGNETIC_TRANSIENT_3D_PROPERTY_ARRAYS = {
-    **{name: arrays for name, arrays in MAGNETIC_AC_3D_PROPERTY_ARRAYS.items() if name != 'mu_dc_loss'},
+    **{name: arrays for name, arrays in MAGNETIC_AC_3D_PROPERTY_ARRAYS.items() if name not in ('mu_dc_loss', 'eps_dc')},
     SATURATION_ARRAY: (SATURATION_ARRAY,),
     **{name: (name,) for name in (*JA_PARAMETERS, *REMANENCE_3D_ARRAYS)},
 }

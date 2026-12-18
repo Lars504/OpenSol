@@ -32,16 +32,19 @@ from .coils_general3d import coil_path, coil_path_params
 from .circuit import COIL_RESULT_KEYS
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .ac_nonlinear import NO_NONLINEARITY, SMALL_SIGNAL
-from .definition_ac import (AC_NONLINEAR_SETTINGS, FREQUENCY_PARAM, MAGNETIC_AC_MATERIAL_PROPERTIES,
-                            add_effective_curves, nonlinear_arguments, nonlinear_material_issues,
-                            nonlinear_memory_items, nonlinear_setting_issues, nonlinear_time_estimate,
-                            saturating_material_names)
+from .definition_ac import (AC_NONLINEAR_SETTINGS, DISPLACEMENT_PARAM, EPS_DC_HELP_VALUES, EPS_DC_TIP, FREQUENCY_PARAM,
+                            MAGNETIC_AC_MATERIAL_PROPERTIES, add_effective_curves, displacement_issues,
+                            displacement_memory_items, displacement_scalar_names, nonlinear_arguments,
+                            nonlinear_material_issues, nonlinear_memory_items, nonlinear_setting_issues,
+                            nonlinear_time_estimate, saturating_material_names)
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .definition_curie import CURIE_PARAMS, curie_issues
+from .displacement import DISPLACEMENT_SETTING
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA, OPTIONAL_CURIE_SCHEMA,
-                        OPTIONAL_MAGNETIC_3D_SCHEMA, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)
+                        OPTIONAL_MAGNETIC_3D_SCHEMA, OPTIONAL_PERMITTIVITY_3D_SCHEMA, SATURATION_ARRAY,
+                        USE_LIBRARY_CURVE_PROPERTY)
 from .body_force import magnetic_force_feature
 from .infinite_elements import INFINITE_ELEMENTS_AC_3D, has_infinite_elements
 from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
@@ -76,7 +79,7 @@ _GAUGE_PARAM = Param(
          'The coil and face loads are orthogonal to gradients, so the solution is the discretely divergence-free A. '
          'Raise it (1e-4) only when the factorisation reports a singular matrix; lower values cost no accuracy.',
     tip='Small number that makes the vector potential unique in insulators. Keep the default.')
-_SETTINGS = (FREQUENCY_PARAM, DISCRETIZATION_PARAM, _GAUGE_PARAM, *AC_NONLINEAR_SETTINGS)
+_SETTINGS = (FREQUENCY_PARAM, DISCRETIZATION_PARAM, _GAUGE_PARAM, *AC_NONLINEAR_SETTINGS, DISPLACEMENT_PARAM)
 
 
 # ---- material vocabulary (the magnetostatics_3d mu_dc Params, the 2D AC mu_dc_loss, sigma_dc per axis) ----
@@ -84,6 +87,10 @@ def _conductivity(name, label, help_text, tip):
     return optional_material_param(name, label, 'S/m', MAGNETIC_AC_3D_PROPERTY_ARRAYS[name], 0.0, help_text, tip)
 
 
+_EPS_DC_3D_HELP = (
+    'Read only with the setting displacement_current, and only on the axes where sigma_dc > 0 (then j omega eps0 '
+    'eps_dc joins sigma_dc in the eddy term); elsewhere it must stay unset = 1 (validation / run error: em_fdfd_3d '
+    'models dielectric insulators). The electrostatics eps_dc: sets eps_dc_xx, _yy and _zz. ' + EPS_DC_HELP_VALUES)
 _STATIC_BY_NAME = {param.name: param for param in MAGNETOSTATICS_3D_MATERIAL_PROPERTIES}
 _MATERIAL_PROPERTIES = (
     *MAGNETOSTATICS_3D_MATERIAL_PROPERTIES[:4],   # mu_dc, mu_dc_xx, mu_dc_yy, mu_dc_zz
@@ -100,6 +107,9 @@ _MATERIAL_PROPERTIES = (
                   'an insulator.\n\nTypical: copper 5.8e7, aluminium 3.8e7, steel about 1e6 to 2e6.'),
     *(_conductivity(f'sigma_dc_{axis}{axis}', f'Static conductivity along {axis}', 'Overrides sigma_dc for this axis.',
                     f"Static conductivity along {axis}; replaces 'Static conductivity' there.") for axis in 'xyz'),
+    # kind, unit and bounds as the electrostatics eps_dc (min 1); 3D: only where sigma_dc > 0 on that axis
+    optional_material_param('eps_dc', 'Static relative permittivity', '1', MAGNETIC_AC_3D_PROPERTY_ARRAYS['eps_dc'],
+                            1.0, _EPS_DC_3D_HELP, EPS_DC_TIP),
     *CURIE_PARAMS,   # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
@@ -532,6 +542,7 @@ def _validate_ac_3d(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     issues = nedelec_mirror_issues(vctx, physics_spec, MAGNETIC_AC_3D_TYPE_NAME)
     issues.extend(curie_issues(vctx, physics_spec))
+    issues.extend(displacement_issues(vctx, physics_spec, settings_values, MAGNETIC_AC_3D_TYPE_NAME, True))
     n_external = sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'external_field')
     if n_external > 1:
         issues.append(Issue('error', path, f'{n_external} external_field features: at most one per physics'))
@@ -578,7 +589,8 @@ def _create(ctx, physics_spec, values):
     from .solver_ac_fem3d import MagneticACFEMPhysics3D   # lazy: the solver imports cupy
     solver = MagneticACFEMPhysics3D(ctx.domain, values['frequency'], discretization=values['discretization'],
                                     gauge_regularization=values['gauge_regularization'],
-                                    host_solver=ctx.solvers(physics_spec.name)['linear'], **nonlinear_arguments(values))
+                                    host_solver=ctx.solvers(physics_spec.name)['linear'],
+                                    displacement=bool(values[DISPLACEMENT_SETTING]), **nonlinear_arguments(values))
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     apply_periodic_conditions(ctx, physics_spec, solver)   # periodic / sector ties and copy factor: before the coils
     add_effective_curves(ctx, solver, values)   # one add_bh_curve per bh_curve region (effective_curve)
@@ -619,13 +631,18 @@ def _memory_estimate(settings_values, mesh, context):
                      if feature.enabled and feature.type == 'solid_conductor')
     conductor_items = ()
     if conductors:   # phi0, g, c per conductor; the bordered copy of the free block; the kept sigma_eddy (n, 3)
+        # displacement_current: c complex (the real one of the binding replaced) and one conductor's complex
+        # admittivity mass (CSR, its share of the operator entries; a guess at the whole operator, bounded)
+        complex_coupling = (conductors * (COMPLEX128_BYTES - FLOAT64_BYTES) * dofs
+                            + COMPLEX128_CSR_ENTRY_BYTES * entries if settings_values.get(DISPLACEMENT_SETTING) else 0)
         conductor_items = (('solid-conductor potentials, couplings and the bordered matrix (host)',
-                            3 * conductors * FLOAT64_BYTES * dofs
+                            3 * conductors * FLOAT64_BYTES * dofs + complex_coupling
                             + (COMPLEX128_CSR_ENTRY_BYTES * entries if rows else 0) + 3 * FLOAT64_BYTES * elements),)
     shown_item = ('rule-point values of one post-processing chunk (complex128)',
                   _POINT_VALUES * 3 * 11 * COMPLEX128_BYTES * min(elements, POST_CHUNK))
     fields_item = (f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements)
     built_items += nonlinear_memory_items(settings_values, context, elements, 3)
+    built_items += displacement_memory_items(settings_values, elements, 3)
     if _interior_sheets(context.physics_spec):   # _split_sheets: the split map's own element dofs (one per physics)
         built_items += (('interior thin layers: split Nedelec dof map (int64 element dofs)',
                          INT64_BYTES * local * elements),)
@@ -704,6 +721,8 @@ def _time_estimate(settings_values, mesh, context):
     not_estimated = ('tetrahedron Nedelec assembly and post-processing',) + (
         ('solid-conductor terminal potentials (one more factorisation each, at the first solve)',)
         if conductors else ()) + (
+        ('solid-conductor admittivity masses (displacement current: one Nedelec mass per conductor and build)',)
+        if conductors and settings_values.get(DISPLACEMENT_SETTING) else ()) + (
         ("infinite-element layer: its blocks at a rule 2 degrees higher, once more for the layer's own matrices",)
         if has_infinite_elements(context.physics_spec) else ())
     nonlinear = nonlinear_time_estimate(settings_values, context, unknowns, _ROW_ENTRIES[order] * unknowns, 3, solves,
@@ -712,9 +731,10 @@ def _time_estimate(settings_values, mesh, context):
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """energy, eddy_loss, magnetic_loss, then <coil>_<key> per enabled coil feature, <conductor>_<key> and
+    """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current), then <coil>_<key> per enabled coil
+    feature, <conductor>_<key> and
     <conductor>_loss per enabled solid_conductor, <feature>_loss per impedance_boundary / thin_layer and core_loss."""
-    names = ['energy', 'eddy_loss', 'magnetic_loss']
+    names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values)]
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in COIL_RESULT_KEYS)
@@ -808,7 +828,9 @@ _PROBE_DESCRIPTION = ('|B| or |J| (amplitudes of the complex vectors) evaluated 
 _SCALARS_HELP = (
     'energy [J]: time-averaged magnetic energy (1/4) Re int B* . nu B dV; eddy_loss [W]: time-averaged ohmic loss int '
     'sigma_dc |E|^2 / 2 dV of the eddy currents and solid conductors (windings excluded); magnetic_loss [W]: (omega / '
-    '2) Im int B* . nu B dV (mu_dc_loss); each over the unfolded model (x 2 per mirror plane); per enabled coil <coil>_'
+    '2) Im int B* . nu B dV (mu_dc_loss); with displacement_current electric_energy [J]: (1/4) int eps0 eps_dc |E|^2 '
+    'dV over the conducting elements (not in energy); each over the unfolded model (x 2 per mirror plane); per '
+    'enabled coil <coil>_'
     + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; per enabled solid_conductor <conductor>_'
     + ', <conductor>_'.join(_CONDUCTOR_COLUMNS) + ' as its table result; per enabled impedance_boundary / thin_layer '
     '<feature>_loss [W] (not in eddy_loss, but in the heat of magnetic_3d_heat_induction; its energy is in energy); '
@@ -820,7 +842,9 @@ _PHYSICS_DESCRIPTION = (
     'the window face sees n x A = 0 there), except in solid_conductor features (E = -j omega A - V grad phi0, with '
     'terminals; driven by a voltage, a current or an external circuit). Edge (Nedelec first kind) elements of degree '
     '2 (quadratic) or 1 on affine tetrahedra (setting discretization); in insulators A is fixed by a small '
-    'regularisation (setting gauge_regularization). B, J, q_eddy, q_magnetic and w_mag are element means. Iron loss of '
+    'regularisation (setting gauge_regularization). Setting displacement_current: sigma_dc + j omega eps0 eps_dc where '
+    'sigma_dc > 0 (lossy dielectric conductors; insulators stay quasi-static, eps_dc != 1 there is refused). B, J '
+    '(conduction plus displacement current), q_eddy, q_magnetic and w_mag are element means. Iron loss of '
     'laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the local peak B per rule point, '
     'field q_core). Outer faces default to magnetic insulation; symmetry (n x H = 0) and antisymmetry (n x A = 0) '
     'faces are model mirror planes (totals, coils and conductors unfolded; parity sectors are refused), and so are '
@@ -981,7 +1005,8 @@ MAGNETIC_FIELDS_AC_3D = PhysicsType(
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=dict(MAGNETIC_AC_3D_SCHEMA),
     optional_material_schema={'mu_dc_loss': (0.0, ('mu_dc_loss',)),
-                              SATURATION_ARRAY: OPTIONAL_MAGNETIC_3D_SCHEMA[SATURATION_ARRAY], **OPTIONAL_CURIE_SCHEMA},
+                              SATURATION_ARRAY: OPTIONAL_MAGNETIC_3D_SCHEMA[SATURATION_ARRAY], **OPTIONAL_CURIE_SCHEMA,
+                              **OPTIONAL_PERMITTIVITY_3D_SCHEMA},
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     supported_studies=(STATIONARY_STUDY,),

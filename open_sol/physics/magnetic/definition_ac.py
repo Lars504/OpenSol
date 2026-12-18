@@ -3,10 +3,11 @@ tensor or triangle meshes: settings, coils with solid conductors, material vocab
 plus its template
 and selftests; shares the face / held-region features, mu_dc Params and validate_magnetic_common with
 definition_magnetostatics. Imports no cupy at module level."""
+import math
 
 from .definition_homogenization import impedance_matrix_feature, laminated_core_feature, litz_coil_params
 from ...core import time_estimate as te
-from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...core.constants import C0, EPS0, TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      INT64_BYTES, MemoryEstimate, combine, diffusion_system_estimate, host_lu_bytes,
@@ -20,7 +21,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          element_order, element_term_ops, evaluates_to, host_direct_back_end,
                                          is_axisymmetric, linear_solver_cudss, make_point_probe,
                                          material_follows_state, numpy_calls, on_triangles, optional_material_param,
-                                         reports_model_checks, resolve_values, selected_material_data,
+                                         plain_number, reports_model_checks, resolve_values, selected_material_data,
                                          validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
@@ -33,6 +34,7 @@ from .ac_nonlinear import AC_NONLINEARITIES, EFFECTIVE_CURVE, NO_NONLINEARITY, S
 from .circuit import CIRCUIT_DRIVE, COIL_RESULT_KEYS, CONDUCTORS, DRIVES, triangle_size_issue
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .definition_curie import CURIE_PARAMS
+from .displacement import DISPLACEMENT_SETTING, ELECTRICALLY_SMALL, NO_EFFECT_RATIO
 from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CURVE, _BH_CURVE, _BOTH_GRIDS,
                                         _FEATURES as _DC_FEATURES,
                                         _GEOMETRY_PARAM, _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES,
@@ -59,7 +61,8 @@ _FREQUENCY_PARAM = Param(
     help='omega = 2 pi f. One frequency per build: sweep it with a parameter (each value refactorises; a reused sweep '
          'build (reuse_build) follows a parameters-only value and keeps the factor plan). Skin depth delta = sqrt(2 / '
          '(omega mu0 mu_dc sigma_dc)): copper 9.3 mm at 50 Hz, 0.66 mm at 10 kHz, 66 um at 1 MHz; resolve delta with '
-         '>= 3 cells near conductor surfaces. Quasi-static: no displacement current (sizes << c / f).',
+         '>= 3 cells near conductor surfaces. Quasi-static: no displacement current (sizes << c / f) unless the '
+         'setting displacement_current is on.',
     tip='Frequency of the alternating currents and fields.\n\n'
         'Higher frequencies push the current to conductor surfaces (skin effect): copper about 9 mm deep at 50 Hz, '
         '0.7 mm at 10 kHz. Use cells smaller than that depth near conductors.')
@@ -113,7 +116,32 @@ AC_NONLINEAR_SETTINGS = (
           tip='Fraction of each correction that is applied, between 0 and 1.\n\nKeep 0.5; lower it if the '
               'iteration does not settle.'),
 )
-_SETTINGS = (_GEOMETRY_PARAM, _FREQUENCY_PARAM, DISCRETIZATION_PARAM, *AC_NONLINEAR_SETTINGS)
+# public: magnetic_fields_ac_3d shares the Param object (its help states both meshes' rules)
+DISPLACEMENT_PARAM = Param(
+    DISPLACEMENT_SETTING, 'bool', False, label='Displacement current',
+    help='Off (default): magnetoquasistatic, eps_dc is not read. On: the eddy term takes the complex admittivity '
+         'sigma_dc + j omega eps0 eps_dc (material eps_dc, unset = 1), J_total = (sigma_dc + j omega eps0 eps_dc) E: '
+         'induction in weakly conducting or dielectric media (tissue, wet materials, ferrites with eps_dc 1e4 - 1e5 '
+         'near dimensional resonance; inside such a body the wave is resolved: gamma^2 = j omega mu (sigma_dc + j '
+         'omega eps0 eps_dc)). 2D (both meshes): exact within the 2D model, in every eddy-carrying cell / element, '
+         'insulators (vacuum eps_dc = 1) included, so the solve is the full 2D wave equation inside the closed window '
+         '(reflecting outer faces: box resonances, nothing radiates); stranded coils, laminated cores, held regions '
+         'and the infinite-element layer carry none (eps_dc must stay 1 in that layer). 3D: only where sigma_dc > 0 '
+         '(per axis; not in windings or laminated cores): in insulators the vector potential is fixed only by the '
+         'gauge regularisation, and -omega^2 eps0 there would make the operator the full-wave curl-curl, singular on '
+         'gradients near omega^2 eps0 = alpha; vacuum displacement in insulators is ignored and eps_dc != 1 on an '
+         'insulator (sigma_dc = 0 on an axis) is an error (use em_fdfd_3d, the full-wave physics). The conductor '
+         'surfaces then hold n . (sigma_dc + j omega eps0 eps_dc) E = 0 (the quasi-static air carries no current). '
+         'Losses stay sigma_dc |E|^2 / 2 (real eps_dc: the displacement current is lossless); the scalar '
+         'electric_energy (1/4) int eps0 eps_dc |E|^2 dV joins the outputs; solid conductors and coil impedances see '
+         'the complex conductance. Validation warns when it changes nothing (omega eps0 eps_dc / sigma_dc < 1e-6 '
+         'everywhere) and when the window is not small against the wavelength in an insulator (window diagonal > '
+         'lambda / 20: full-wave regime; em_fdfd_ez / em_fdfd_3d).',
+    tip='Adds the current that flows through a changing electric field (as in a capacitor) to the eddy currents.\n\n'
+        'Turn it on for weakly conducting or strongly polarisable materials at high frequency, for example biological '
+        'tissue, wet materials or ferrites, where the material permittivity matters. Leave it off for metals at '
+        'ordinary frequencies.')
+_SETTINGS = (_GEOMETRY_PARAM, _FREQUENCY_PARAM, DISCRETIZATION_PARAM, *AC_NONLINEAR_SETTINGS, DISPLACEMENT_PARAM)
 
 
 # ---- material vocabulary ----
@@ -134,6 +162,17 @@ _MU_LOSS_HELP = (
     'mu = mu_dc - j mu_dc_loss (exp(+j omega t)); unset = 0. Dissipates q_magnetic = omega Im(nu) |B|^2 / 2, nu = 1 / '
     "(mu0 mu). Dispersive (tabulated mu', mu''): an expression of the swept frequency parameter. Typical: soft ferrite "
     'mu_dc 2000, mu_dc_loss 10 - 200 (rising with f); Metglas ~1e4 / 1e3 at 100 kHz.')
+_EPS_DC_VALUES = ('The real permittivity at the solve frequency (a dispersive one: an expression of the swept '
+                  'frequency parameter): biological tissue 1e2 - 1e4 at MHz, water 80, MnZn ferrite 1e4 - 1e5 '
+                  '(dimensional resonance), coil insulation 2 - 5.')
+_EPS_DC_HELP = (
+    'Read only with the setting displacement_current (then j omega eps0 eps_dc joins sigma_dc in the eddy term); unset '
+    '= 1 (vacuum). The electrostatics eps_dc: sets eps_dc_xx and _yy, which must be equal here (2D: the out-of-plane '
+    'field). ' + _EPS_DC_VALUES)
+_EPS_DC_TIP = ('Relative permittivity of the material, used only when Displacement current is on; empty means vacuum, '
+               '1.\n\nTypical: water 80, ferrites 10000 or more, insulation 2 to 5.')
+# public: magnetic_fields_ac_3d builds its own eps_dc Param (three arrays) with these texts
+EPS_DC_HELP_VALUES, EPS_DC_TIP = _EPS_DC_VALUES, _EPS_DC_TIP
 _DC_BY_NAME = {param.name: param for param in _DC_MATERIAL_PROPERTIES}
 _MATERIAL_PROPERTIES = (
     *_DC_MATERIAL_PROPERTIES[:3],   # mu_dc, mu_dc_xx, mu_dc_yy (the magnetostatics Param objects)
@@ -149,6 +188,9 @@ _MATERIAL_PROPERTIES = (
     _material_property('sigma_dc_yy', 'Static conductivity along y', 'S/m',
                        'Overrides sigma_dc for this axis; must equal sigma_dc_xx.',
                        "Static conductivity along y; replaces 'Static conductivity' there."),
+    # kind, unit and bounds as the electrostatics eps_dc (min 1)
+    optional_material_param('eps_dc', 'Static relative permittivity', '1', MAGNETIC_PROPERTY_ARRAYS['eps_dc'], 1.0,
+                            _EPS_DC_HELP, _EPS_DC_TIP),
     *CURIE_PARAMS,   # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 
@@ -210,16 +252,20 @@ _SCALARS_HELP = (
     'approximately at material interfaces); planar per m (J/m, W/m), axisymmetric whole rings (J, W); per enabled '
     'coil <coil>_' + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; per enabled thin_layer / '
     'impedance_boundary <feature>_loss (its loss, not in eddy_loss but in the heat of magnetic_heat_induction; its '
-    'energy is in energy); ' + CORE_LOSS_SCALARS_HELP
+    'energy is in energy); with displacement_current electric_energy: time-averaged (1/4) int eps0 eps_dc |E|^2 dV '
+    'over the cells / elements carrying the displacement current (not in energy; eddy_loss unchanged: real eps_dc is '
+    'lossless); ' + CORE_LOSS_SCALARS_HELP
     + ' (W/m planar, W axisymmetric, unfolded).')
 _PHYSICS_DESCRIPTION = (
     '2D quasi-static time-harmonic magnetic fields (eddy currents): curl(nu curl A) + j omega sigma_dc A = J, nu = 1 / '
     '(mu0 (mu_dc - j mu_dc_loss)), phasors exp(+j omega t) of peak amplitude; planar A_z or axisymmetric psi = r A_phi '
     'as in magnetostatics (setting geometry). B from the complex face fluxes; J_conduction = sigma_dc E, E = -j omega '
-    'A (+ v of solid conductors); q_eddy, q_magnetic and w_mag are time averages. Outer faces default to magnetic '
-    'insulation. No remanence (a permanent magnet is static: magnetostatics). Tensor mesh: one complex host SuperLU '
-    'factorisation (scipy required); an operator change (sigma_dc(heat_T), mu_dc) first tries GMRES preconditioned '
-    'with the old factor. A time-dependent study re-solves only when a material, a source or a held value changed. '
+    'A (+ v of solid conductors); q_eddy, q_magnetic and w_mag are time averages. Setting displacement_current: '
+    'sigma_dc + j omega eps0 eps_dc in the eddy term (J_total includes the displacement current). Outer faces '
+    'default to magnetic insulation. No remanence (a permanent magnet is static: magnetostatics). Tensor mesh: one '
+    'complex host SuperLU factorisation (scipy required); an operator change (sigma_dc(heat_T), mu_dc) first tries '
+    'GMRES preconditioned with the old factor. A time-dependent study re-solves only when a material, a source or a '
+    'held value changed. '
     'Iron loss of laminated cores as a post-process: feature core_loss (Steinmetz / Bertotti from the local peak B, '
     'field q_core). Saturating materials (setting ac_nonlinearity): linear at mu_dc by default; effective_curve gives '
     'each one the effective permeability of its curve at the local peak |B| (fixed point; no harmonics); small_signal '
@@ -443,9 +489,92 @@ def nonlinear_setting_issues(vctx, physics_spec, settings_values, bias_type):
     return issues
 
 
+def _material_number(properties, name, axis, unset, parameters):
+    """Plain number of a material property component (<name>_<axis><axis>, else the isotropic <name>; axis None: the
+    isotropic one only): `unset` when neither is set, None when field- / state-dependent."""
+    raw = properties.get(name) if axis is None else properties.get(f'{name}_{axis}{axis}', properties.get(name))
+    return unset if raw is None else plain_number(raw, parameters)
+
+
+def _window_diagonal(spec, parameters, three_d):
+    """Diagonal [m] of a Cartesian window (None when a size is not a plain number or the domain is not Cartesian)."""
+    domain = spec.domain
+    if getattr(domain, 'coordinates', 'cartesian') != 'cartesian':
+        return None
+    sizes = [plain_number(value, parameters)
+             for value in (domain.size_x, domain.size_y, *((domain.size_z,) if three_d else ()))]
+    if any(size is None for size in sizes):
+        return None
+    return math.sqrt(sum(size * size for size in sizes))
+
+
+def displacement_issues(vctx, physics_spec, settings_values, type_name, three_d) -> list:
+    """Setting displacement_current on (both AC types; once per physics): 3D refuses eps_dc != 1 on a material with
+    sigma_dc = 0 on an axis (error: insulators carry no displacement current there, em_fdfd_3d is the full-wave
+    physics); warns when the window diagonal exceeds ELECTRICALLY_SMALL wavelengths in an insulator (vacuum included)
+    and when the term changes nothing (omega eps0 eps_dc / sigma_dc of every conductor, 2D also (k L)^2 of the
+    insulators, below NO_EFFECT_RATIO). Materials whose values depend on fields / states are skipped."""
+    if not settings_values.get(DISPLACEMENT_SETTING):
+        return []
+    path = ('physics', physics_spec.name)
+    frequency = plain_number(settings_values.get('frequency'), vctx.parameters)
+    if frequency is None or not frequency > 0.0:
+        return []
+    omega = 2.0 * math.pi * frequency
+    parameters = vctx.parameters
+    axes = ('x', 'y', 'z') if three_d else ('x', 'y')
+    issues = []
+    effect = 0.0
+    known = True
+    index = 1.0   # largest eps_dc mu_dc of the insulators (vacuum around everything; 3D: mu_dc only, eps ignored)
+    for material, properties, _ in selected_material_data(vctx.spec):
+        eps = _material_number(properties, 'eps_dc', None, 1.0, parameters)
+        sigmas = [_material_number(properties, 'sigma_dc', axis, 0.0, parameters) for axis in axes]
+        permeabilities = [_material_number(properties, 'mu_dc', axis, 1.0, parameters) for axis in axes]
+        if eps is None or any(value is None for value in (*sigmas, *permeabilities)):
+            known = False
+            continue
+        positive = [value for value in sigmas if value > 0.0]
+        if positive:   # inside conductors the complex wavenumber is resolved: no wavelength rule
+            effect = max(effect, omega * EPS0 * eps / min(positive))
+        if len(positive) == len(sigmas):
+            continue
+        if three_d and eps != 1.0:
+            issues.append(Issue('error', ('material', material.name),
+                                f"material '{material.name}' sets eps_dc = {eps:g} but sigma_dc = 0 on an axis: "
+                                f"{type_name} '{physics_spec.name}' (displacement_current on) adds the displacement "
+                                'current only where sigma_dc > 0 (in insulators the vector potential is fixed only by '
+                                'the gauge regularisation; there the term would make it the full-wave curl-curl): '
+                                'keep eps_dc unset there, or use em_fdfd_3d for a full-wave model'))
+        index = max(index, max(permeabilities) * (1.0 if three_d else eps))
+    diagonal = _window_diagonal(vctx.spec, parameters, three_d)
+    if diagonal is not None:
+        wavelength = C0 / (frequency * math.sqrt(index))
+        if not three_d:
+            effect = max(effect, (2.0 * math.pi * diagonal / wavelength) ** 2)
+        if diagonal > ELECTRICALLY_SMALL * wavelength:
+            regime = ('the 2D solve is then the wave equation inside the closed window: its outer faces reflect (box '
+                      'resonances), nothing radiates' if not three_d else
+                      'the insulators carry no displacement current here, so the model misses the wave there')
+            issues.append(Issue('warning', path,
+                                f'displacement_current at {frequency:.4g} Hz: the window diagonal {diagonal:.3g} m is '
+                                f'{diagonal / wavelength:.2g} wavelengths in the insulators (lambda = c / (f sqrt('
+                                f'eps_dc mu_dc)) = {wavelength:.3g} m, largest eps_dc mu_dc {index:.4g}), more than '
+                                f'{ELECTRICALLY_SMALL:g}: full-wave regime, where the magnetoquasistatic model is not '
+                                f'valid ({regime}); use a full-wave physics (em_fdfd_ez in 2D, em_fdfd_3d)'))
+    if known and effect < NO_EFFECT_RATIO:
+        where = ('omega eps0 eps_dc / sigma_dc of every conductor and (k L)^2 of the insulators' if not three_d else
+                 'omega eps0 eps_dc / sigma_dc of every conductor (3D: only conductors carry it)')
+        issues.append(Issue('warning', path,
+                            f'displacement_current changes nothing visible at {frequency:.4g} Hz: {where} stay '
+                            f'below {NO_EFFECT_RATIO:g} (largest {effect:.3g}); turn it off'))
+    return issues
+
+
 def _validate_ac(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     issues = validate_magnetic_common(vctx, physics_spec, settings_values, MAGNETIC_AC_TYPE_NAME)
+    issues.extend(displacement_issues(vctx, physics_spec, settings_values, MAGNETIC_AC_TYPE_NAME, False))
     issues.extend(_solver_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_material_issues(vctx, physics_spec, path, settings_values.get('ac_nonlinearity', NO_NONLINEARITY)))
     issues.extend(nonlinear_setting_issues(vctx, physics_spec, settings_values, MAGNETOSTATICS_TYPE_NAME))
@@ -462,11 +591,12 @@ def _create(ctx, physics_spec, values):
         from .solver_ac_fem import MagneticACFEMPhysics   # lazy: no solver code at definition import time
         solver = MagneticACFEMPhysics(ctx.domain, values['frequency'], axisymmetric=is_axisymmetric(values),
                                       discretization=values[DISCRETIZATION_SETTING], host_solver=host_solver,
-                                      **nonlinear)
+                                      displacement=bool(values[DISPLACEMENT_SETTING]), **nonlinear)
     else:
         from .solver_ac import MagneticACPhysics   # lazy: no solver code at definition import time
         solver = MagneticACPhysics(ctx.domain, values['frequency'], axisymmetric=is_axisymmetric(values),
-                                   host_solver=host_solver, **nonlinear)
+                                   host_solver=host_solver, displacement=bool(values[DISPLACEMENT_SETTING]),
+                                   **nonlinear)
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))   # before the coils: their image factors
     add_effective_curves(ctx, solver, values)
     if ctx.domain.grid_kind == TRIANGLE_MESH:   # periodic / sector ties and copy factor: before the coils too
@@ -669,6 +799,7 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     shown_item = ('quadrature point values of one post-processing (complex128)',
                   _FEM_POINT_VALUES * points * COMPLEX128_BYTES * elements)
     built_items += nonlinear_memory_items(settings_values, context, elements, 2)
+    built_items += displacement_memory_items(settings_values, elements, 1)
     cudss = _cudss_items(context, unknowns, entries)
     method = _harmonic_method(settings_values, context, (dofs, 'mesh nodes' + (' and edges' if order == 2 else '')),
                               _circuit_rows(context.physics_spec),
@@ -695,7 +826,8 @@ def _memory_estimate(settings_values, mesh, context):
     built_items = (('host matrices (kept stencil and eliminated; operator and rows while building, bordered per '
                     'solve; complex128)', 4 * 5 * COMPLEX128_CSR_ENTRY_BYTES * window_cells),
                    ('host window arrays (complex128)', _HOST_WINDOW_ARRAYS * COMPLEX128_BYTES * window_cells),
-                   *nonlinear_memory_items(settings_values, context, window_cells, 2))
+                   *nonlinear_memory_items(settings_values, context, window_cells, 2),
+                   *displacement_memory_items(settings_values, window_cells, 1))
     transfer_item = ('field transfer buffer (window float32)', FLOAT32_BYTES * window_cells)
     cudss = _cudss_items(context, window_cells + n_rows, 5 * window_cells)
     method = _harmonic_method(settings_values, context, (window_cells, 'window cells'), n_rows,
@@ -849,7 +981,8 @@ _FEM_UPDATE_NUMPY_CALLS = 250
 
 def _build_time_estimate(settings_values, mesh, context, shapes):
     """Triangles: the dof maps of the full mesh and the window and the first operator of finalize (complex curl, real
-    eddy mass); the tensor window builds its operator in the study (_time_estimate)."""
+    eddy mass, complex with displacement_current); the tensor window builds its operator in the study
+    (_time_estimate)."""
     if mesh.kind != TRIANGLE_MESH:
         return te.TimeEstimate()
     order = element_order(settings_values)
@@ -863,14 +996,29 @@ def _build_time_estimate(settings_values, mesh, context, shapes):
         te.TimeItem('triangle dof maps', 'build', 1.0, 'exact', (te.HostStream(maps), numpy_calls(30))),
         te.TimeItem('curl matrix assembly', 'build', 1.0, 'exact',
                     element_term_ops(kind='stiffness', value_bytes=COMPLEX128_BYTES, **term)),
-        te.TimeItem('eddy-current mass assembly', 'build', 1.0, 'exact',
-                    element_term_ops(kind='mass', value_bytes=FLOAT64_BYTES, **term))))
+        te.TimeItem('eddy-current mass assembly', 'build', 1.0, 'exact',   # complex admittivity: displacement current
+                    element_term_ops(kind='mass', value_bytes=(COMPLEX128_BYTES if settings_values.get(
+                        DISPLACEMENT_SETTING) else FLOAT64_BYTES), **term))))
+
+
+def displacement_scalar_names(settings_values) -> tuple:
+    """('electric_energy',) with the setting displacement_current on (both AC types), else ()."""
+    return ('electric_energy',) if settings_values.get(DISPLACEMENT_SETTING) else ()
+
+
+def displacement_memory_items(settings_values, items, components) -> tuple:
+    """Host items of displacement_current (both AC types): eps0 eps_dc (float64) and the complex admittivity
+    (complex128) of `components` per item, held beside the eddy conductivity; () when off."""
+    if not settings_values.get(DISPLACEMENT_SETTING):
+        return ()
+    return (('displacement current: permittivity and complex admittivity (host float64 / complex128)',
+             components * (FLOAT64_BYTES + COMPLEX128_BYTES) * int(items)),)
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """energy, eddy_loss, magnetic_loss, then <coil>_<key> per enabled coil, <feature>_loss per enabled thin_layer
-    / impedance_boundary feature, <feature>_loss per core_loss."""
-    names = ['energy', 'eddy_loss', 'magnetic_loss']
+    """energy, eddy_loss, magnetic_loss (electric_energy with displacement_current), then <coil>_<key> per enabled
+    coil, <feature>_loss per enabled thin_layer / impedance_boundary feature, <feature>_loss per core_loss."""
+    names = ['energy', 'eddy_loss', 'magnetic_loss', *displacement_scalar_names(settings_values)]
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
             names.extend(f'{feature.name}_{key}' for key in COIL_RESULT_KEYS)

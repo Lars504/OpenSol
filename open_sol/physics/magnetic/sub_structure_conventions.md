@@ -403,6 +403,39 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the loss factor per streamed chunk of `assemble_nedelec_parts_3d`; affine elements only (bind raises on curved ones). Iron makes the
   gauge term relatively larger (~gauge_regularization x mu_r): the small-signal self-test uses 1e-9.
 
+## Displacement current (setting `displacement_current`; magnetic_fields_ac both meshes, magnetic_fields_ac_3d)
+- `displacement.py` (numpy + constants only: definitions import it) holds the setting name, the warning thresholds
+  and the eps_dc readers. Off by default: with it off nothing reads eps_dc and every operator is the old one.
+- The admittivity sigma_eddy + j omega eps0 eps_dc replaces sigma_eddy in EVERY eddy term: the mass, solid-conductor
+  coupling and conductance (complex then), and J. Read it through the host's `admittivity(omega)`
+  (`permittivity` is None when off); losses stay on the real sigma_eddy (real eps is lossless), the displacement
+  current goes into J_total (2D) / J (3D) and the `electric_energy` scalar (eps |E|^2 / 4, x window_mirror_factor),
+  the Lorentz force stays on the conduction current. A new eddy reader must pick the right one of the two.
+- 2D: in every eddy cell / element, vacuum (eps_dc unset = 1) included, i.e. the exact 2D wave equation in the closed
+  window (reflecting outer faces: box resonances, nothing radiates). None in stranded coils, laminated cores, held
+  regions, impedance-excluded conductors and the infinite-element layer (eps_dc != 1 there raises: the layer maps
+  quasi-static space). Out-of-plane E: eps_dc_xx must equal eps_dc_yy (NotImplementedError otherwise).
+- 3D (option a): only on element axes with sigma_eddy > 0. In insulators A is fixed only by the gauge alpha M;
+  -omega^2 eps0 M there would turn the operator into the full-wave curl-curl, singular on gradient modes near
+  omega^2 eps0 = alpha (low-frequency breakdown). Vacuum displacement in insulators is therefore ignored, and eps_dc
+  != 1 on a window axis with raw sigma_dc = 0 raises (validation `definition_ac.displacement_issues` and
+  `MagneticACFEMPhysics3D._permittivity`), pointing to em_fdfd_3d.
+- 3D solid conductors keep the DC phi0 of G^T M_sigma G (any phi0 with the terminal values is valid); only c =
+  M_admittivity g and G_c (complex) are rebuilt per operator build (`_conductor_admittances`, CONDUCTOR_CHUNK
+  chunks). `ACSolidConductor3D.dc_conductance` keeps the real binding value for `dc_resistance`: never derive it from
+  `conductance` (complex with the displacement current).
+- Complex Poynting identity: V I* / 2 = eddy_loss + 2 j omega (energy - electric_energy) (+ magnetic loss); exact to
+  round-off on triangles (one quadrature for mass, rows and integrals; self-test magnet_ac_fem_displacement_slab).
+- eps_dc arrays (`PERMITTIVITY_ARRAYS` xx / yy, 3D + zz) are optional (`OPTIONAL_MAGNETIC_AC_SCHEMA`,
+  `OPTIONAL_PERMITTIVITY_3D_SCHEMA`): allocated only when a material sets eps_dc, unset reads 1. The property name is
+  shared with electrostatics, so its Param must match that one field by field (optional, min 1); magnetic never
+  imports physics.potential. The transient types carry neither the arrays nor the setting (no displacement current in
+  transient / harmonic balance).
+- Validation warnings: the window diagonal > lambda / 20 of the insulators (lambda = c0 / (f sqrt(max eps mu)), 3D
+  mu only; vacuum always counts): full-wave regime, use em_fdfd_3d; omega eps / sigma (2D also (k L)^2 of the
+  insulators) < 1e-6 everywhere: no effect. Memory: `displacement_memory_items` (FLOAT64 + COMPLEX128 per component
+  per item); 3D conductor couplings complex.
+
 ## magnetic_fields_transient (MagneticTransientFEMPhysics, planar or axisymmetric triangles; hysteresis, saturation)
 - Own step loop (not `quasi_static_step`): fields, probes and terminal values belong to t + dt; dt None / inf only
   samples the probes. dt_limit = time_step. time_scheme 'backward_euler' or variable-step 'bdf2'
