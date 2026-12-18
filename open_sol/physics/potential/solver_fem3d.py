@@ -37,6 +37,8 @@ class FEMHeldRegion3D:
     stern_capacitance: float = 0.0   # always 0 on tetrahedra (read by solver._face_held_by)
     outline: object = None        # add_surface_potential handle of the interface condition, or None
     hold: object = None           # add_fixed_potential index of the held elements, or None
+    drive: str = 'voltage'        # solver.HELD_DRIVES entry (non-voltage drives: not on element meshes yet)
+    target: float = 0.0           # charge / current drive: unfolded flux target [flux_unit]
 
 
 class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):

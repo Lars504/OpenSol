@@ -129,6 +129,9 @@ class FEMPotentialMixin:
         self._source_dirty = True
 
     def add_held_region(self, region):
+        if region.drive != 'voltage':   # electrode ties of floating / charge / current drives: not implemented yet
+            raise ValueError(f"{self.spec.label} '{self.name}': region '{region.name}' has drive {region.drive}, which "
+                             'element meshes do not support yet (drive voltage only)')
         self.held_regions.append(region)
         return region
 
@@ -269,6 +272,8 @@ class FEMHeldRegion:
     stern_capacitance: float = 0.0
     outline: object = None        # add_edge_potential handle of the outline condition, or None
     hold: object = None           # add_fixed_potential index of the held elements, or None
+    drive: str = 'voltage'        # solver.HELD_DRIVES entry (non-voltage drives: not on element meshes yet)
+    target: float = 0.0           # charge / current drive: unfolded flux target [flux_unit]
 
 
 class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):

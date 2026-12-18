@@ -22,6 +22,7 @@ from .electrolyte import (ELECTROLYTE_MODELS, MAX_BOLTZMANN_EXPONENT, boltzmann_
                           screening_coefficient, species_concentration, thermal_voltage)
 from .fields import PotentialFields2D
 from .renderer import CurrentsRenderer, ElectrostaticsRenderer
+from .terminal_network import UnitSolve, mirror_drawn
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,13 @@ POTENTIAL_PROPERTY_ARRAYS = {
 
 # Scalar output (E5) prefix per kind: <prefix><feature> = held_flux of a voltage / terminal region [A/m | C/m].
 HELD_SCALAR_PREFIXES = {'currents': 'current_', 'electrostatics': 'charge_'}
+# Drives of a held region per kind (HeldRegion.drive): 'voltage' holds region.voltage (x its waveform); the others
+# make the region an ideal conductor at the one potential whose flux hits region.target ('floating': 0), solved by
+# superposition of unit (1 V) solves on tensor meshes.
+HELD_DRIVES = {'currents': ('voltage', 'floating', 'current'), 'electrostatics': ('voltage', 'floating', 'charge')}
+_ALL_DRIVES = frozenset(drive for drives in HELD_DRIVES.values() for drive in drives)
+# Scalar output prefix of a non-voltage drive: voltage_<feature> = its solved potential [V] (PotentialPhysics.voltage).
+DRIVE_VOLTAGE_PREFIX = 'voltage_'
 # Scalar outputs of an electrolyte feature: <prefix><feature> = the ElectrolyteRegion attribute.
 ELECTROLYTE_SCALAR_PREFIXES = {'ionic_strength_': 'ionic_strength', 'debye_length_': 'debye_length'}
 
@@ -153,13 +161,33 @@ def _temporal(waveform):
 class HeldRegion:
     """Runtime object of a voltage / terminal feature: held outer faces and / or held window cells at one voltage
     (times its waveform when driven), the faces behind a Stern layer when stern_capacitance > 0; not frozen:
-    set_held_voltage re-sets voltage (a reused sweep build)."""
+    set_held_voltage re-sets voltage, set_drive_target target (a reused sweep build). drive != 'voltage'
+    (HELD_DRIVES): the region floats at the potential whose flux is target (PotentialPhysics.add_drive_region;
+    voltage unused, no waveform or Stern layer)."""
     name: str
     voltage: float
     faces: tuple            # outer faces held by a Dirichlet (Stern layer: Robin) condition
     mask_window: object     # cupy bool window mask of the held cells, or None
     waveform: object = None   # TerminalWaveform, None = held at the voltage
     stern_capacitance: float = 0.0   # C_S [F/m^2] of the faces' Stern layer, 0 = none
+    drive: str = 'voltage'  # HELD_DRIVES entry of the kind
+    target: float = 0.0     # charge / current drive: flux [flux_unit] of the unfolded region (x mirror images)
+
+    def __post_init__(self):
+        if self.drive not in _ALL_DRIVES:
+            raise ValueError(f"held region '{self.name}': drive must be one of {sorted(_ALL_DRIVES)}, got "
+                             f"{self.drive!r}")
+        self.target = float(self.target)
+        if not math.isfinite(self.target):
+            raise ValueError(f"held region '{self.name}': target must be finite, got {self.target!r}")
+        if self.drive == 'voltage':
+            return
+        if self.waveform is not None or self.stern_capacitance > 0.0:
+            raise ValueError(f"held region '{self.name}': drive {self.drive} takes no waveform and no Stern layer (its "
+                             'potential is solved, not set)')
+        if self.drive == 'floating' and self.target != 0.0:
+            raise ValueError(f"held region '{self.name}': a floating region has target 0 (use drive charge / current "
+                             f'for {self.target!r})')
 
 
 def held_face_bc(voltage, stern_capacitance=0.0) -> BCSide:
@@ -175,6 +203,22 @@ def _face_held_by(bc, region) -> bool:
     if region.stern_capacitance > 0.0:
         return bc.kind == 'robin' and bc.external == region.voltage and bc.h == region.stern_capacitance
     return bc.kind == 'dirichlet' and bc.value == region.voltage
+
+
+def _scaled_bc(bc, scale) -> BCSide:
+    """`bc` with its value (dirichlet value, robin external, neumann flux) times `scale`; bc itself at scale 1."""
+    if scale == 1.0:
+        return bc
+    if bc.kind == 'dirichlet':
+        return BCSide('dirichlet', value=scale * bc.value, conductance_factor=bc.conductance_factor)
+    if bc.kind == 'robin':
+        return BCSide('robin', h=bc.h, external=scale * bc.external, conductance_factor=bc.conductance_factor)
+    return BCSide('neumann', value=scale * bc.value)
+
+
+def _bc_value(bc) -> float:
+    """The value _scaled_bc scales (robin: external)."""
+    return bc.external if bc.kind == 'robin' else bc.value
 
 
 @dataclass(frozen=True)
@@ -232,8 +276,10 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
     """2D quasi-static potential V on the physical window (electric currents or electrostatics, `kind`; planar or
     axisymmetric (r, z); azimuthal_order m != 0: V is the amplitude of V cos(m phi)): one DiffusionSystem solve per
     change of operator or sources (a damped Newton loop of them with a nonlinear electrolyte); outputs edge-extended
-    into PML. Optimization study (2D, linear, no driven terminals): core.fv_adjoint.DiffusionDesignMixin designs the
-    xx / yy coefficient arrays."""
+    into PML. Floating / charge / current-driven regions (add_drive_region; the DiffusionSystem cannot tie cells to
+    one unknown) are drive units: one unit (1 V) solve each, their potentials from the small terminal_network Schur
+    solve (_solve_drives; with waveforms one stored basis each, _step_superposed). Optimization study (2D, linear, no
+    driven terminals or drive regions): core.fv_adjoint.DiffusionDesignMixin designs the xx / yy coefficient arrays."""
 
     name = "currents"
     _probe_field = 'V'
@@ -277,14 +323,26 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         self.ionic_media = []    # IonicMedium of every add_electrolyte: the assembly writes the ionic diagonal from them
         self._ion_mask = None    # union of their window masks
         self.runtime_warnings = []   # append-only (unconverged nonlinear electrolyte solves); the studies log new ones
-        # driven terminals: every held potential in order (waveform or None, window mask, values), the driven outer
-        # faces {face: (waveform, its BCSide)}, the basis solutions {waveform or None: (5, window) float32 V, E_x,
-        # E_y, flux_x, flux_y} and their held-region charges
+        # drive units (superposition): a TerminalWaveform or a non-voltage HeldRegion; None = the undriven rest. Every
+        # held potential in order (unit, window mask, values), the unit-owned outer faces {face: (unit, its BCSide)},
+        # with waveforms the stored basis solutions {unit or None: (5, window) float32 V, E_x, E_y, flux_x, flux_y},
+        # their held-region fluxes (host, drawn half) and the amplitudes of the current fields {unit: value}
         self._cell_holds = []
         self._driven_faces = {}
         self._bases = None
         self._basis_fluxes = None
+        self._units = ()
+        self._amplitudes = {}
+        self._face_scales = {}   # face -> unit scale its value has in the live assembly (absent: 1, the declared BC)
         self._zero_sources = None
+        self._unit_sources = None    # source density of the unit solves (0-d zero, or minus a linear electrolyte drive)
+        self._unit_solve = None      # terminal_network.UnitSolve of the non-voltage regions' unit response
+        self._drive_response = None  # (m, m) drawn-half flux of drive region i per 1 V on region j (no waveforms)
+        self._drive_factors = None   # mirror factors of the drive regions
+        self._drive_indices = ()     # their held_regions indices
+        self._drive_fluxes = None    # drawn-half drive-region fluxes of the live solve (no waveforms)
+        self._drive_amplitudes = None   # their potentials in the live solve (no waveforms)
+        self._drive_dirty = False    # a target changed (set_drive_target): re-solve
         self._drive_time = 0.0
         self._n_superpositions = 0
         self.newton = DampedIteration(
@@ -331,22 +389,27 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
             self.system.cross_term_dirty = True
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
-        """Re-solve only when the operator or a source changed (always at the first call); probes sample after a
-        re-solve and at every dt = inf call (stationary iteration, end-of-run flush), never on unchanged time steps.
-        With driven terminals: the superposition at t + dt (t when dt is inf) every call (_step_driven)."""
+        """Re-solve only when the operator, a source or a drive target changed (always at the first call); probes
+        sample after a re-solve and at every dt = inf call (stationary iteration, end-of-run flush), never on unchanged
+        time steps. With driven terminals (waveforms): the superposition at t + dt (t when dt is inf) every call
+        (_step_superposed)."""
         if self.waveforms:
-            self._step_driven(0.0 if t is None else float(t), dt)
+            self._step_superposed(0.0 if t is None else float(t), dt)
             return
         system = self.system
-        quasi_static_step(t, dt, system.operator_dirty or self._source_dirty or system.n_solves == 0, self._re_solve,
-                          self._record_probes)
+        quasi_static_step(t, dt, system.operator_dirty or self._source_dirty or self._drive_dirty
+                          or system.n_solves == 0, self._re_solve, self._record_probes)
 
     def _re_solve(self):
-        """The electrolyte Newton loop, else assembly (when dirty) and one solve; then V, its PML extension and the
-        derived fields."""
+        """The electrolyte Newton loop, else (non-voltage drives) the held-drive solves of _solve_drives, else assembly
+        (when dirty) and one solve; then V, its PML extension and the derived fields."""
         system = self.system
         if self.nonlinear:
+            if self.drive_regions:
+                raise ValueError(self._nonlinear_drive_text())
             self._solve_nonlinear()
+        elif self.drive_regions:
+            self._solve_drives()
         else:
             # held values alone changed (set_held_voltage): re-eliminated on the last assembly, no factorisation
             if system.operator_dirty and not system.refresh_held_values():
@@ -357,6 +420,7 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         self._extend_into_pml()
         self._update_derived_fields()
         self._source_dirty = False
+        self._drive_dirty = False
 
     def solve_coupled_source(self, time: float) -> None:
         """Re-solve within a tick after a coupled source change (two-way piezoelectric coupling): the fields at `time`
@@ -411,6 +475,9 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
             return 'a nonlinear electrolyte makes the solve nonlinear, which the adjoint does not cover'
         if self.waveforms:
             return 'driven terminals solve a superposition of bases, which the adjoint does not cover'
+        if self.drive_regions:
+            return ('floating / charge / current-driven regions solve a superposition of unit solves, which the '
+                    'adjoint does not cover')
         return None
 
     # --- potential-specific API (shared settings, set_face_bc, add_boundary_flux, probes: DiffusionPhysicsBase) ---
@@ -419,26 +486,103 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         """Hold V [V] (scalar or full-grid array) on window cells under mask, times a TerminalWaveform s(t) when given
         (driven); also writes V. inside(x, y) -> bool (host, the drawn held region; 2D): held edge at its drawn
         position (core.cut_cells cut cells). Returns the hold index for set_held_voltage."""
+        if waveform is not None and not isinstance(waveform, TerminalWaveform):
+            raise TypeError(f'waveform must be a TerminalWaveform or None, got {type(waveform).__name__}')
+        return self._hold_cells(mask, V, waveform, inside)
+
+    def _hold_cells(self, mask, V, unit, inside):
+        """add_fixed_potential of a drive unit (a TerminalWaveform, a non-voltage HeldRegion at V = 1, or None)."""
         system = self.system
         mask_window = system.window_mask(mask, 'fixed potential').copy()
         potential = system.window_values(V, 'fixed potential', system.dtype)
         system.set_fixed(mask_window, potential)
         if inside is not None:
             locate_held_edges(system, mask_window, inside)
-        self._cell_holds.append((waveform, mask_window, potential))
+        self._cell_holds.append((unit, mask_window, potential))
         self.xp.copyto(self._V_window, potential, where=mask_window)
         self._extend_into_pml()
         return len(self._cell_holds) - 1
+
+    def add_drive_region(self, region: HeldRegion, mask=None, inside=None) -> HeldRegion:
+        """Keep and hold a floating / charge / current-driven region (region.drive of HELD_DRIVES[kind], mask_window
+        None): its outer faces region.faces and its window cells under the full-grid `mask` (inside as
+        add_fixed_potential; sets region.mask_window) become one ideal conductor, a drive unit at the potential whose
+        flux is region.target (floating: 0). Without waveforms each change costs one unit solve per region after an
+        operator change plus two held solves (_solve_drives: fields, q_joule, rho_ion and fluxes of a real solve);
+        with waveforms the region is one more stored basis of the superposition. Needs a voltage reference
+        (_check_voltage_reference) and a linear operator (no nonlinear electrolyte). Returns region."""
+        label = f"{self.spec.label} '{self.name}'"
+        if region.drive not in HELD_DRIVES[self.kind][1:]:
+            raise ValueError(f"{label}: region '{region.name}' needs a drive of {HELD_DRIVES[self.kind][1:]} here, "
+                             f'got {region.drive!r} (voltage regions: add_held_region)')
+        if region.mask_window is not None:
+            raise ValueError(f"{label}: region '{region.name}': pass its cells as mask (add_drive_region sets "
+                             'mask_window)')
+        if not region.faces and mask is None:
+            raise ValueError(f"{label}: region '{region.name}' holds no face and no cell")
+        if any(kept is region for kept in self.held_regions):
+            raise ValueError(f"{label}: region '{region.name}' was already added")
+        if self.nonlinear:
+            raise ValueError(self._nonlinear_drive_text())
+        unit_bc = held_face_bc(1.0)   # the region's own unit basis value; superposition states scale it
+        for face in region.faces:
+            self.set_face_bc(face, unit_bc)
+            self._driven_faces[face] = (region, unit_bc)
+        if mask is not None:
+            region.mask_window = self._cell_holds[self._hold_cells(mask, 1.0, region, inside)][1]
+        self.held_regions.append(region)
+        self._unit_solve = self._bases = None
+        return region
+
+    def set_drive_target(self, region: HeldRegion, target) -> None:
+        """New target [flux_unit, unfolded total] of a charge / current-driven region (a reused sweep build): only the
+        small Schur solve and one held solve change (waveforms: the next superposition), no unit solve."""
+        if region.drive not in ('charge', 'current'):
+            raise ValueError(f"region '{region.name}' (drive {region.drive}) has no target to set")
+        target = float(target)
+        if not math.isfinite(target):
+            raise ValueError(f"region '{region.name}': target must be finite, got {target!r}")
+        region.target = target
+        self._drive_dirty = True
+
+    def _nonlinear_drive_text(self):
+        names = ', '.join(region.name for region in self.drive_regions) or 'a non-voltage drive'
+        return (f"{self.spec.label} '{self.name}': floating / charge / current-driven regions ({names}) cannot be "
+                'combined with a nonlinear electrolyte (their potentials come from superposed linear solves)')
+
+    @property
+    def drive_regions(self) -> tuple:
+        """Held regions with a non-voltage drive (floating / charge / current), in add order: one unit each."""
+        return tuple(region for region in self.held_regions if region.drive != 'voltage')
+
+    def voltage(self, region: HeldRegion) -> float:
+        """Potential [V] of a held region in the current fields: a non-voltage drive its solved potential, a voltage
+        region its voltage (x its waveform at the time of the fields when driven)."""
+        if region.drive == 'voltage':
+            return region.voltage * (1.0 if region.waveform is None else region.waveform(self._drive_time))
+        if region not in self._amplitudes:
+            raise RuntimeError(f"{self.spec.label} '{self.name}': the voltage of '{region.name}' needs a solve after "
+                               'the last change')
+        return float(self._amplitudes[region])
+
+    def set_face_value(self, face: str, bc: BCSide) -> None:
+        """DiffusionPhysicsBase.set_face_value; the face's value in the live assembly is the declared one again."""
+        super().set_face_value(face, bc)
+        self._face_scales.pop(face, None)
 
     def set_held_voltage(self, region: HeldRegion, voltage, hold=None, outline=None) -> None:
         """New voltage [V] of a voltage / terminal region (a reused sweep build): its faces still holding its BC take
         it in place (update_face_value), then its held cells (hold: add_fixed_potential's index; later holds are set
         again over shared cells); the next step re-eliminates them on the last assembly (refresh_held_values) or
-        assembles. Driven: every basis is re-solved. outline: unused (element meshes' outline handle)."""
+        assembles. Driven: every basis is re-solved. outline: unused (element meshes' outline handle). Non-voltage
+        drives raise (set_drive_target)."""
+        if region.drive != 'voltage':
+            raise ValueError(f"region '{region.name}' (drive {region.drive}) has no voltage to set: its potential is "
+                             'solved')
         voltage = float(voltage)
         for face in region.faces:
             bc = getattr(self.bcs, face)
-            if not _face_held_by(bc, region):
+            if not self._holds_face(region, face, bc):
                 continue   # a later feature took the face
             driven = self._driven_faces.get(face)
             if driven is not None and driven[1] is bc:
@@ -457,6 +601,7 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         region.voltage = voltage
         if self.waveforms:
             self._bases = None
+            self._amplitudes = {}
 
     def set_driven_face_voltage(self, face: str, voltage: float, waveform, stern_capacitance: float = 0.0) -> None:
         """V = voltage s(t) on an outer face (a TerminalWaveform s; behind a Stern layer of C_S [F/m^2] when > 0; a
@@ -468,8 +613,9 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
     @property
     def waveforms(self) -> tuple:
         """Distinct TerminalWaveforms of the driven held cells and of the driven faces still holding their BC."""
-        found = [waveform for waveform, _, _ in self._cell_holds if waveform is not None]
-        found += [waveform for face, (waveform, bc) in self._driven_faces.items() if getattr(self.bcs, face) is bc]
+        found = [unit for unit, _, _ in self._cell_holds if isinstance(unit, TerminalWaveform)]
+        found += [unit for face, (unit, bc) in self._driven_faces.items()
+                  if isinstance(unit, TerminalWaveform) and getattr(self.bcs, face) is bc]
         return tuple(dict.fromkeys(found))
 
     @property
@@ -495,6 +641,8 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         if model == 'nonlinear' and self.azimuthal_order:
             raise ValueError(f"{self.spec.label} '{self.name}': a nonlinear electrolyte needs azimuthal_order 0 (the "
                              f"Boltzmann charge of an order-{self.azimuthal_order} potential is no single order)")
+        if model == 'nonlinear' and self.drive_regions:
+            raise ValueError(self._nonlinear_drive_text())
         mask_window = self.system.window_mask(mask, 'electrolyte').copy()
         medium = ionic_medium(mask_window, model, concentrations, valences, temperature, bulk_potential)
         self.ionic_media.append(medium)
@@ -551,8 +699,10 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         return float(self.xp.where(mask_window, permittivity, 0.0).sum()) / n_cells if n_cells else math.nan
 
     def rebuild_operator(self) -> None:
-        """Re-assemble the operator, held-cell elimination, anchor check and Jacobi preconditioner."""
+        """Re-assemble the operator, held-cell elimination, anchor check and Jacobi preconditioner (the declared BCs and
+        holds: superposition bases and unit responses are solved again at the next step)."""
         self._assemble()
+        self._bases = self._unit_solve = self._drive_fluxes = None
 
     def warm_start_fields(self) -> dict:
         """Host copies of the window V and coupled source, to seed a build on the same mesh (sweep warm start)."""
@@ -581,7 +731,9 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         return {name: getattr(materials, name) for name in self.spec.coefficient_arrays[:2]}
 
     def add_held_region(self, region: HeldRegion) -> HeldRegion:
-        """Keep a voltage / terminal region for scalars(); returns it."""
+        """Keep a voltage / terminal region for scalars(); returns it. Non-voltage drives go through add_drive_region."""
+        if region.drive != 'voltage':
+            raise ValueError(f"held region '{region.name}' (drive {region.drive}): use add_drive_region")
         self.held_regions.append(region)
         return region
 
@@ -595,31 +747,39 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         return f'{self.spec.flux_unit}^2' if coordinates.line and not coordinates.polar else self.spec.flux_unit
 
     def scalars(self) -> dict:
-        """current_<feature> or charge_<feature> [flux_unit] = held_flux of every kept region, ionic_strength_<feature>
-        [mol/L] / debye_length_<feature> [m] of every electrolyte; {} before a solve."""
+        """current_<feature> or charge_<feature> [flux_unit] = held_flux of every kept region, voltage_<feature> [V] of
+        every non-voltage drive (DRIVE_VOLTAGE_PREFIX), ionic_strength_<feature> [mol/L] / debye_length_<feature> [m]
+        of every electrolyte; {} before a solve."""
         if self.system.n_solves == 0:
             return {}
         prefix = HELD_SCALAR_PREFIXES[self.kind]
         scalars = {f'{prefix}{region.name}': self.held_flux(region) for region in self.held_regions}
+        scalars.update({f'{DRIVE_VOLTAGE_PREFIX}{region.name}': self.voltage(region) for region in self.drive_regions})
         return {**scalars, **electrolyte_scalars(self.electrolytes)}
 
     def held_flux(self, region: HeldRegion) -> float:
         """Flux [flux_unit: A/m, C/m; axisymmetric A, C] leaving the held faces / cells of `region` (> 0 out);
-        faces a later feature re-set (no longer dirichlet at region.voltage) are skipped; held cells: sum of A V - b;
-        x mirror_factor(region) (its images under the model's mirror planes), applied here once: _region_flux and the
-        driven basis fluxes stay drawn-half values."""
+        faces a later feature re-set (no longer its held BC) are skipped; held cells: sum of A V - b; x
+        mirror_factor(region) (its images under the model's mirror planes), applied here once: _region_flux and the
+        basis fluxes stay drawn-half values. Waveforms: the basis fluxes x the amplitudes of the current fields; a
+        charge / current drive returns its target (to the solve tolerance)."""
         if self.system.n_solves == 0:
             raise RuntimeError(f"{self.spec.label} '{self.name}': the flux of '{region.name}' needs a solve first")
-        if self._bases is not None:   # driven: the basis fluxes superposed at the time of the current fields
-            index = next((position for position, kept in enumerate(self.held_regions) if kept is region), None)
-            if index is None:
-                raise ValueError(f"held region '{region.name}' was not added with add_held_region")
-            flux = (self._basis_fluxes[None][index]
-                    + sum(waveform(self._drive_time) * fluxes[index]
-                          for waveform, fluxes in self._basis_fluxes.items() if waveform is not None))
+        if self.waveforms:   # superposed: the basis fluxes at the amplitudes of the current fields
+            if self._bases is None or not self._amplitudes:
+                raise RuntimeError(f"{self.spec.label} '{self.name}': the flux of '{region.name}' needs a step after "
+                                   'the last change')
+            index = self._held_index(region)
+            flux = sum(self._amplitudes[unit] * fluxes[index] for unit, fluxes in self._basis_fluxes.items())
         else:
             flux = self._region_flux(region, {face: getattr(self.bcs, face) for face in region.faces})
         return float(flux) * self.mirror_factor(region)
+
+    def _held_index(self, region) -> int:
+        index = next((position for position, kept in enumerate(self.held_regions) if kept is region), None)
+        if index is None:
+            raise ValueError(f"held region '{region.name}' was not added with add_held_region / add_drive_region")
+        return index
 
     def mirror_factor(self, region: HeldRegion) -> float:
         """core.mirror.touch_factor of the mirror faces `region` touches: a held outer face on the plane or meeting it
@@ -637,9 +797,9 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         return touch_factor(self.mirror_faces, touched)
 
     def _region_flux(self, region, face_bcs) -> float:
-        """held_flux of the last assembly; a face counts while face_bcs[face] is still the region's voltage BC
-        (_face_held_by: dirichlet at region.voltage, Stern layer robin)."""
-        still_held_faces = [face for face in region.faces if _face_held_by(face_bcs[face], region)]
+        """held_flux of the last assembly (drawn half); a face counts while face_bcs[face] (the declared BCs) is still
+        the region's BC (_holds_face)."""
+        still_held_faces = [face for face in region.faces if self._holds_face(region, face, face_bcs[face])]
         flux = sum(self.system.face_inward_flux(face) for face in still_held_faces)
         if region.mask_window is not None:
             flux += self.system.fixed_region_outflow(region.mask_window)
@@ -671,6 +831,7 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
             return
         c_xx, c_yy, c_xy = self._coefficients()
         system.assemble(c_xx, c_yy, c_xy, self.bcs, 0.0)
+        self._face_scales = {}   # the faces of self.bcs (a superposition state overwrites this after its assembly)
 
     def _ionic_terms(self, potential):
         """(rho_ion [C/m^3], screening -d rho_ion / dV [F/m^3]) of every electrolyte at a window potential (float64)."""
@@ -739,72 +900,195 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
             reach = max(reach, peak * max(abs(valence) for valence in medium.valences))
         return reach
 
-    def _step_driven(self, t, dt):
-        """Driven terminals: (re)solve the basis solutions when stale (all after an operator change, the DC one after a
-        source change), then write V, E, D = DC + sum_w s_w(time) basis_w at time = t + dt (t for dt inf) and sample
-        the probes there."""
+    # --- superposition of drive units (TerminalWaveforms, non-voltage HeldRegions; None = the undriven rest) -----
+
+    def _holds_face(self, region, face, bc) -> bool:
+        """True while the declared BC `bc` of `face` is still `region`'s: a non-voltage drive's own unit BC, else
+        _face_held_by (dirichlet at region.voltage, Stern layer robin) unless a drive region's unit BC took the face."""
+        unit = self._face_unit(face, bc)
+        if region.drive != 'voltage':
+            return unit is region
+        return _face_held_by(bc, region) and not isinstance(unit, HeldRegion)
+
+    def _face_unit(self, face, bc):
+        """Drive unit owning outer face `face` whose declared BC is `bc` (the waveform or non-voltage region that set
+        it, while it still holds it), else None (undriven)."""
+        driven = self._driven_faces.get(face)
+        return driven[0] if driven is not None and driven[1] is bc else None
+
+    def _hold_state(self, scales, saved_bcs):
+        """Put the live assembly in one superposition state: every outer face and held cell at its declared value x the
+        scale of its unit (scales: unit -> factor, a unit not listed 0, None = the undriven faces and holds; saved_bcs
+        the declared BCs). Values only change: update_face_value on the faces whose scale in the live assembly
+        (_face_scales) differs, set_fixed + refresh_held_values; anything else assembles with the scaled BCs swapped
+        onto self.bcs, restored before returning (set_face_bc would dirty the operator)."""
+        system = self.system
+        face_scales = {face: scales.get(self._face_unit(face, bc), 0.0) for face, bc in saved_bcs.items()}
+        refreshed = True
+        for face, bc in saved_bcs.items():
+            scale = face_scales[face]
+            # a zero value (insulated face) is the same at any scale: no update (wrap faces would refuse one)
+            if refreshed and scale != self._face_scales.get(face, 1.0) and _bc_value(bc) != 0.0:
+                refreshed = system.update_face_value(face, bc, _scaled_bc(bc, scale))
+                if refreshed:
+                    self._face_scales[face] = scale
+        zero = None
+        for unit, mask_window, potential in self._cell_holds:
+            scale = scales.get(unit, 0.0)
+            if scale == 0.0:
+                if zero is None:
+                    zero = self.xp.zeros((), dtype=system.dtype)
+                value = zero
+            else:
+                value = potential if scale == 1.0 else potential * scale
+            system.set_fixed(mask_window, value)
+        if refreshed and (system.refresh_held_values() or not system.operator_dirty):
+            return
+        try:
+            for face, bc in saved_bcs.items():
+                setattr(self.bcs, face, _scaled_bc(bc, face_scales[face]))
+            self._assemble()
+        finally:
+            for face, bc in saved_bcs.items():
+                setattr(self.bcs, face, bc)
+        self._face_scales = {face: scale for face, scale in face_scales.items() if scale != 1.0}
+
+    def _check_voltage_reference(self, regions, saved_bcs):
+        """ValueError unless something besides the non-voltage regions fixes the potential level: a voltage hold
+        (held cells, or a dirichlet / robin h > 0 outer face no drive region owns), an electrolyte, azimuthal order
+        != 0 or an antiperiodic angle wrap. Without one a floating region's potential is undetermined."""
+        if self.ionic_media or self.azimuthal_order or self.system.wrap_sign < 0:
+            return
+        if any(not isinstance(unit, HeldRegion) for unit, _, _ in self._cell_holds):
+            return
+        if any((bc.kind == 'dirichlet' or (bc.kind == 'robin' and bc.h > 0.0))
+               and not isinstance(self._face_unit(face, bc), HeldRegion) for face, bc in saved_bcs.items()):
+            return
+        raise ValueError(f"{self.spec.label} '{self.name}': the floating / charge / current-driven regions "
+                         f"{', '.join(region.name for region in regions)} need a voltage reference: a voltage / "
+                         'terminal feature with drive voltage, a held (voltage) outer face or an electrolyte; without '
+                         'one their potentials are undetermined')
+
+    def _drive_unit_solve(self, regions, response):
+        """terminal_network.UnitSolve of the drawn-half response (rows: the non-voltage regions; columns: the known
+        units, then one per region); keeps their held_regions indices and mirror factors (build-time syncs)."""
+        self._drive_indices = tuple(self._held_index(region) for region in regions)
+        self._drive_factors = np.array([self.mirror_factor(region) for region in regions], dtype=np.float64)
+        try:
+            return UnitSolve(np.asarray(response, dtype=np.float64))
+        except ValueError as error:
+            raise ValueError(f"{self.spec.label} '{self.name}': the floating / charge / current-driven regions "
+                             f"{', '.join(region.name for region in regions)}: {error}") from error
+
+    def _drawn_targets(self, regions):
+        """Flux targets of the non-voltage regions as drawn-half values (floating: 0)."""
+        return mirror_drawn([region.target for region in regions], self._drive_factors)
+
+    def _unit_source_density(self):
+        """Source density of the unit solves: 0 (0-d), or with a linear electrolyte of non-zero bulk potential minus
+        its bulk drive (the ionic diagonal puts k V_bulk = rho_ion(V = 0) into the rhs; none on held cells), so a unit
+        solve stays source-free (float32: ~1e-7 relative of that drive)."""
+        xp = self.xp
+        if self._zero_sources is None:
+            self._zero_sources = xp.zeros((), dtype=DTYPE)   # 0-d: the source kernels broadcast it
+        if not any(medium.bulk_potential != 0.0 for medium in self.ionic_media):
+            return self._zero_sources
+        system = self.system
+        charge, _ = self._ionic_terms(xp.zeros(system.window_shape, dtype=np.float64))
+        return xp.where(system.fixed_user, 0.0, -charge).astype(DTYPE)
+
+    def _solve_drives(self):
+        """Non-voltage regions without waveforms (no stored bases; the live solve is a real one, so E, J / D, q_joule,
+        rho_ion and every held flux are exact): after an operator change one unit solve per region (its faces and cells
+        at 1 V, every other hold, BC value and source 0) gives the drawn-half response R; then a held solve with the
+        regions at their last potentials a (0 at first) and every source gives their fluxes f, a <- a + R^-1
+        (targets - f) (UnitSolve), and when a moved a last held solve at a. Held values alone changing
+        (set_held_voltage) keep R; a target change alone (set_drive_target) skips the first held solve."""
+        system = self.system
+        regions = self.drive_regions
+        saved_bcs = {face: getattr(self.bcs, face) for face in system.faces}
+        stale = system.operator_dirty or self._drive_fluxes is None
+        if self._unit_solve is None or (system.operator_dirty and not system.refresh_held_values()):
+            self._check_voltage_reference(regions, saved_bcs)
+            self._unit_sources = self._unit_source_density()
+            response = np.empty((len(regions), len(regions)))
+            for column, region in enumerate(regions):
+                self._hold_state({region: 1.0}, saved_bcs)
+                system.build_rhs(self._unit_sources, self._zero_sources)
+                system.solve()
+                response[:, column] = [self._region_flux(kept, saved_bcs) for kept in regions]
+            self._drive_response = response
+            self._unit_solve = self._drive_unit_solve(regions, response)
+            stale = True
+        if self._drive_amplitudes is None or self._drive_amplitudes.shape != (len(regions),):
+            self._drive_amplitudes = np.zeros(len(regions))
+        amplitudes = self._drive_amplitudes
+        if stale or self._source_dirty:
+            self._solve_held_drives(regions, amplitudes, saved_bcs)
+        solved = self._unit_solve(self._drive_fluxes - self._drive_response @ amplitudes,
+                                  self._drawn_targets(regions), np.zeros(0))
+        if not np.array_equal(solved, amplitudes):
+            self._solve_held_drives(regions, solved, saved_bcs)
+        self._drive_amplitudes = solved
+        self._amplitudes = dict(zip(regions, solved.tolist()))
+
+    def _solve_held_drives(self, regions, amplitudes, saved_bcs):
+        """Solve with every source and undriven hold, the non-voltage regions held at `amplitudes` [V]; keeps their
+        drawn-half fluxes (host)."""
+        system = self.system
+        self._hold_state({None: 1.0, **dict(zip(regions, amplitudes.tolist()))}, saved_bcs)
+        system.build_rhs(self._source_window, self._applied_source_window)
+        system.solve()
+        self._drive_fluxes = np.array([self._region_flux(region, saved_bcs) for region in regions])
+
+    def _step_superposed(self, t, dt):
+        """Waveforms: (re)solve the stored bases when stale (all after an operator change, the base one after a source
+        change), then write V, E, D = base + sum_u a_u basis_u at time = t + dt (t for dt inf) and sample the probes
+        there: a waveform's amplitude is s(time), a non-voltage region's comes from the UnitSolve of its target (host
+        values: no device sync per step)."""
         system = self.system
         if self._bases is None or system.operator_dirty or system.n_solves == 0:
             self._solve_bases()
-        elif self._source_dirty:   # the live assembly is the DC one (solved last)
+        elif self._source_dirty:   # the live assembly is the base one (solved last)
             self._solve_basis(None, {face: getattr(self.bcs, face) for face in system.faces})
         self._source_dirty = False
+        self._drive_dirty = False
         time = t + dt if dt is not None and math.isfinite(dt) else t
         self._superpose(time)
         self._record_probes(time, time > 0.0)   # as quasi_static_step: a sample at the same time > 0 is replaced
 
     def _solve_bases(self):
-        """One solve per distinct waveform (its holds at their voltage, every other hold, BC value and source 0), then
-        the DC solve (undriven holds, BCs and sources; driven holds 0), which stays the live assembly. The basis BCs
-        are swapped on self.bcs directly and restored (set_face_bc would dirty the operator)."""
+        """Waveforms: one stored basis per drive unit (each distinct waveform: its holds at their voltage; each
+        non-voltage region: its faces and cells at 1 V; every other hold, BC value and source 0), then the base solve
+        (undriven holds, BCs and sources; every unit 0), which stays the live assembly; then the UnitSolve of the
+        non-voltage regions from their fluxes per basis."""
         if self.ionic_media:
             raise ValueError(f"{self.spec.label} '{self.name}': driven terminals (waveform) cannot be combined with an "
                              'electrolyte (the superposition needs a source-free linear operator)')
         system = self.system
-        waveforms = self.waveforms
         saved_bcs = {face: getattr(self.bcs, face) for face in system.faces}
-        xp = self.xp
+        regions = self.drive_regions
+        if regions:
+            self._check_voltage_reference(regions, saved_bcs)
         if self._zero_sources is None:
-            self._zero_sources = xp.zeros((), dtype=DTYPE)   # 0-d: the source kernels broadcast it
-        # the stale bases go before the new ones are solved (one set alive; the DC-only re-solve reuses its buffer)
-        self._bases, self._basis_fluxes = {}, {}
-        try:
-            for waveform in (*waveforms, None):
-                # the bases differ only in held / face values: an assembled operator is re-eliminated, not rebuilt
-                refreshed = True
-                for face, bc in saved_bcs.items():
-                    old_bc, new_bc = getattr(self.bcs, face), self._basis_bc(face, bc, waveform)
-                    setattr(self.bcs, face, new_bc)
-                    if new_bc is not old_bc and refreshed:
-                        refreshed = system.update_face_value(face, old_bc, new_bc)
-                zero = xp.zeros((), dtype=system.dtype)
-                for hold_waveform, mask_window, potential in self._cell_holds:
-                    system.set_fixed(mask_window, potential if hold_waveform == waveform else zero)
-                if not (refreshed and (system.refresh_held_values() or not system.operator_dirty)):
-                    self._assemble()
-                self._solve_basis(waveform, saved_bcs)
-        finally:
-            for face, bc in saved_bcs.items():
-                setattr(self.bcs, face, bc)
+            self._zero_sources = self.xp.zeros((), dtype=DTYPE)   # 0-d: the source kernels broadcast it
+        self._units = (*self.waveforms, *regions)
+        # the stale bases go before the new ones are solved (one set alive; the base-only re-solve reuses its buffer)
+        self._bases, self._basis_fluxes, self._amplitudes, self._unit_solve = {}, {}, {}, None
+        for unit in (*self._units, None):
+            # the bases differ only in held / face values: an assembled operator is re-eliminated, not rebuilt
+            self._hold_state({unit: 1.0}, saved_bcs)
+            self._solve_basis(unit, saved_bcs)
+        if regions:
+            indices = [self._held_index(region) for region in regions]
+            self._unit_solve = self._drive_unit_solve(
+                regions, [[self._basis_fluxes[unit][index] for unit in self._units] for index in indices])
 
-    def _basis_bc(self, face, bc, waveform):
-        """The BC of `face` in the basis of `waveform` (None = DC): unchanged where the face belongs to that basis
-        (driven by it, or undriven in the DC basis), else the same kind with value 0."""
-        driven = self._driven_faces.get(face)
-        owner = driven[0] if driven is not None and driven[1] is bc else None
-        if owner == waveform:
-            return bc
-        if bc.kind == 'dirichlet':
-            return BCSide('dirichlet', value=0.0, conductance_factor=bc.conductance_factor)
-        if bc.kind == 'robin':
-            return BCSide('robin', h=bc.h, external=0.0, conductance_factor=bc.conductance_factor)
-        return BCSide('neumann')
-
-    def _solve_basis(self, waveform, saved_bcs):
-        """Solve the assembled basis (sources only in the DC one), keep V, E, D (into its kept buffer when it has one:
-        the DC-only re-solve after a source change) and the held-region fluxes."""
+    def _solve_basis(self, unit, saved_bcs):
+        """Solve the assembled basis of `unit` (sources only in the base one, unit None), keep V, E, D (into its kept
+        buffer when it has one: the base-only re-solve after a source change) and the held-region fluxes."""
         system = self.system
-        if waveform is None:
+        if unit is None:
             system.build_rhs(self._source_window, self._applied_source_window)
         else:
             system.build_rhs(self._zero_sources, self._zero_sources)
@@ -813,37 +1097,50 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         xp.copyto(self._V_window, system.unknown2d)
         self._update_derived_fields()
         fields, window = self.fields, system.window
-        basis = self._bases.get(waveform)
+        basis = self._bases.get(unit)
         if basis is None:
-            basis = self._bases[waveform] = xp.empty((_DRIVEN_QUANTITIES, *system.window_shape), dtype=DTYPE)
+            basis = self._bases[unit] = xp.empty((_DRIVEN_QUANTITIES, *system.window_shape), dtype=DTYPE)
         for plane, array in zip(basis, (fields.V, fields.E_x, fields.E_y, fields.flux_x, fields.flux_y)):
             xp.copyto(plane, array[window])
-        self._basis_fluxes[waveform] = [self._region_flux(region, {face: saved_bcs[face] for face in region.faces})
-                                        for region in self.held_regions]
+        self._basis_fluxes[unit] = [self._region_flux(region, saved_bcs) for region in self.held_regions]
+
+    def _superposition_amplitudes(self, time) -> dict:
+        """{unit: amplitude} at `time` (None: 1): s(time) of each waveform, the UnitSolve potentials of the non-voltage
+        regions (their drawn-half targets against the base flux and the waveform terms)."""
+        waveforms = [unit for unit in self._units if isinstance(unit, TerminalWaveform)]
+        known = np.array([waveform(time) for waveform in waveforms], dtype=np.float64)
+        amplitudes = {None: 1.0, **dict(zip(waveforms, known.tolist()))}
+        if self._unit_solve is not None:
+            regions = [unit for unit in self._units if isinstance(unit, HeldRegion)]
+            base = np.array([self._basis_fluxes[None][index] for index in self._drive_indices])
+            solved = self._unit_solve(base, self._drawn_targets(regions), known)
+            amplitudes.update(zip(regions, solved[len(waveforms):].tolist()))
+        return amplitudes
 
     def _superpose(self, time):
-        """V, E, D of the window = DC + sum_w s_w(time) basis_w (float32, in place on the fields' window views),
-        edge-extended into the PML ring."""
+        """V, E, D of the window = base + sum_u a_u basis_u (float32, in place on the fields' window views; a_u of
+        _superposition_amplitudes), edge-extended into the PML ring."""
         xp = self.xp
+        amplitudes = self._superposition_amplitudes(time)
         fields, window = self.fields, self.system.window
         views = tuple(array[window] for array in (fields.V, fields.E_x, fields.E_y, fields.flux_x, fields.flux_y))
-        dc = self._bases[None]
+        base = self._bases[None]
         written = False
-        for waveform, basis in self._bases.items():
-            if waveform is not None:
-                value = waveform(time)
-                if value != 0.0:
-                    if written:
-                        _add_basis(*basis, DTYPE(value), *views)
-                    else:
-                        _superpose_basis(*dc, *basis, DTYPE(value), *views)
-                        written = True
-        if not written:   # every waveform at 0 (e.g. t = 0): the DC basis alone
-            for plane, view in zip(dc, views):
+        for unit in self._units:
+            value = amplitudes[unit]
+            if value != 0.0:
+                if written:
+                    _add_basis(*self._bases[unit], DTYPE(value), *views)
+                else:
+                    _superpose_basis(*base, *self._bases[unit], DTYPE(value), *views)
+                    written = True
+        if not written:   # every amplitude 0 (e.g. waveforms at t = 0): the base alone
+            for plane, view in zip(base, views):
                 xp.copyto(view, plane)
         self._extend_into_pml()
         for destination, source in self._derived_pml_copies:
             xp.copyto(destination, source)
+        self._amplitudes = amplitudes
         self._drive_time = float(time)
         self._n_superpositions += 1
 

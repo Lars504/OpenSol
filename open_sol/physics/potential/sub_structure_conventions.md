@@ -36,15 +36,31 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Tensor meshes hand `DiffusionSystem.assemble` float32 coefficients (`PotentialPhysics._coefficients`: MaterialGrid
   views, eps0-scaled float32 temporaries for electrostatics), never solve-dtype copies: assemble makes its own, and
   the caller's references live through the factorisation / multigrid setup (the estimate books the scaled windows).
-- Driven terminals keep one (5, window) float32 basis per waveform + DC and superpose them in place into the fields'
-  window views (`_superpose`: no work buffer); held charges superpose the host float64 basis fluxes, never the
-  float32 fields.
+- Drive units (tensor meshes): every waveform and every non-voltage held region (drive floating / charge / current,
+  `add_drive_region`, never `add_held_region`) is a unit; a unit owns its faces (`_driven_faces`, by BCSide identity)
+  and holds (`_cell_holds`), None the undriven rest. A superposition state scales each owner's declared value
+  (`_hold_state`); the live assembly's face values are tracked in `_face_scales` (reset by `_assemble`,
+  `set_face_value`), so a state change is re-eliminated in place, never assembled, unless the operator is dirty.
+  Swapped BCs never stay on `self.bcs`: flux ownership compares the declared ones.
+- Waveforms present (electrostatics, `_step_superposed`): one stored (5, window) float32 basis per unit + the base,
+  superposed in place into the fields' window views (`_superpose`: no work buffer); non-voltage potentials come from
+  the per-step `UnitSolve` on host fluxes (no sync per step); held fluxes superpose the host float64 basis fluxes,
+  never the float32 fields. Electrolytes are refused there (rho_ion is not a superposed plane).
+- Non-voltage regions without waveforms (`_solve_drives`, both kinds): no stored bases; unit solves give the drawn-half
+  response once per operator change, then a real held solve (regions at their potentials), the Schur correction and
+  a last held solve: fields, q_joule (quadratic, not superposable) and rho_ion stay exact. A linear electrolyte with
+  bulk_potential != 0 has its bulk drive cancelled in the unit solves (`_unit_source_density`). A floating region
+  needs a voltage reference (`_check_voltage_reference`); a nonlinear electrolyte is refused. Non-voltage regions
+  publish `voltage_<feature>` (`DRIVE_VOLTAGE_PREFIX`, `PotentialPhysics.voltage`) beside their flux scalar. Element
+  meshes carry `drive` / `target` on their regions but refuse non-voltage drives (`add_held_region`) until electrode
+  ties exist.
 - Help texts are shared by both kinds and formatted per kind (`_KIND_NAMES`, `_COMMON_DESCRIPTION`, `_XY_HELP_TEXTS`,
   ...): an edit must read right for both (electrostatics has no q_joule and every cell conducts).
 - Solve method (`definition._with_potential_method` over `fem.diffusion.diffusion_solve_method`): what repeats mirrors
-  `PotentialPhysics._re_solve` / `_step_driven` (nonlinear electrolyte: damped Newton; coefficient following a state:
-  re-assembly; coupled source only: re-solve on the same matrix; driven terminals: basis solves, superposed per
-  step). A change of those branches changes the repeat text; optimization studies declare no method yet.
+  `PotentialPhysics._re_solve` / `_step_superposed` (nonlinear electrolyte: damped Newton; coefficient following a
+  state: re-assembly; coupled source only: re-solve on the same matrix; driven terminals: basis solves, superposed per
+  step; non-voltage drives: one unit solve each per operator change + two held solves per change). A change of those
+  branches changes the repeat text; optimization studies declare no method yet.
 
 ## Terminal networks (`terminal_network.py`)
 - Every terminal-matrix / floating-terminal algebra (principal pivot hybrid <-> Maxwell, mutual convention, the Schur
