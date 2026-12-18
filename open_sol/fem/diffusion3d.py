@@ -304,6 +304,9 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             load += np.asarray(extra_load, dtype=np.float64)
         if source_density is not None:
             density = np.asarray(source_density, dtype=np.float64)
+            if self.stretch is not None and density[self.stretch.layer].any():
+                raise NotImplementedError(f'{self.label()}: a volume source inside the infinite-element layer is not '
+                                          'mapped (keep sources in the modelled region)')
             if density.any():
                 load += assemble_lagrange_load_3d(full, density, elements=self.active)
         for faces, condition, _ in self._all_face_conditions():
@@ -311,6 +314,8 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
                 self._refuse_interface_facets(faces, 'a boundary flux')
                 load += assemble_face_load_3d(full, self._active_faces(faces), condition.value)
         sources = [entry for entry in self.point_sources if self.active[entry[0]]]
+        if self.stretch is not None and any(self.stretch.layer[entry[0]] for entry in sources):
+            raise NotImplementedError(f'{self.label()}: a point source inside the infinite-element layer is not mapped')
         if sources:
             elements, references, powers = zip(*sources)
             load += assemble_point_load_3d(full, np.array(elements), np.array(references), np.array(powers))

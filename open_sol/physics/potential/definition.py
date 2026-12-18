@@ -36,6 +36,7 @@ from ...model.schema import (FREE_MESH_KINDS, OPTIMIZATION_STUDY, STATIONARY_STU
                              Issue, Param, PhysicsType, feature_path)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
+from ...model.definition_periodic import apply_periodic_conditions, periodic_mesh_axes
 from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLTZMANN_EXPONENT, MAX_SPECIES_FIELDS,
                           debye_length, ionic_strength, screening_coefficient, stern_capacitance)
 from .renderer import DESIGN_DENSITY_INFO, THREE_D_FIELD_INFOS, CurrentsRenderer, ElectrostaticsRenderer
@@ -46,6 +47,7 @@ from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, HELD_SCA
 from .solver_fem import FEMHeldRegion, FEMPotentialPhysics
 from .solver_fem3d import FEMHeldRegion3D, FEMPotentialPhysics3D
 from .forces import ELECTROSTATIC_FORCE_FEATURE
+from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
 from .definition_terminals import (DRIVE_PARAM, anchors, apply_drive_region, design_refusal, drive_features, drive_of,
                                    drive_param, drive_solve_text, held_voltage, matrix_feature_type, target_param,
                                    terminal_memory_estimate, terminal_time_estimate, with_drive_validation)
@@ -754,9 +756,10 @@ _SCALAR_OUTPUTS_HELP = {
 def _has_anchor(vctx, physics_spec):
     """True when an enabled voltage or terminal feature with drive voltage (definition_terminals.anchors: a floating /
     charge / current-driven one does not fix the level), an enabled electrolyte with ions or infinite elements exist,
-    or an antiperiodic phi wrap fixes the level (no constant mode)."""
-    return antiperiodic_wrap(vctx) or has_infinite_elements(physics_spec) or any(
-        anchors(feature) or _electrolyte_anchors(vctx, feature) for feature in physics_spec.features)
+    or an antiperiodic phi wrap / periodic_condition fixes the level (no constant mode)."""
+    if antiperiodic_wrap(vctx) or has_infinite_elements(physics_spec) or antiperiodic_cut(vctx, physics_spec):
+        return True
+    return any(anchors(feature) or _electrolyte_anchors(vctx, feature) for feature in physics_spec.features)
 
 
 def _double_pockels_issues(material_name, properties, parameters, path) -> list:
@@ -916,10 +919,12 @@ def _make_create(kind):
             physics = FEMPotentialPhysics(ctx.domain, kind, order=element_order(values),
                                           axisymmetric=is_axisymmetric(values), linear_solver=linear_solver)
             physics.set_mirror_faces(mirror_faces(ctx.spec))
+            apply_periodic_conditions(ctx, physics_spec, physics)   # ties before the face / electrode features
             return physics
         if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # FEM 3D (fem.diffusion3d): element order, diagonal tensors
             physics = FEMPotentialPhysics3D(ctx.domain, kind, order=element_order(values), linear_solver=linear_solver)
             physics.set_mirror_faces(mirror_faces(ctx.spec))
+            apply_periodic_conditions(ctx, physics_spec, physics)   # ties before the face / electrode features
             return physics
         if ctx.spec.is_3d:
             raise ValueError(f"{_KIND_NAMES[kind].label} in a 3D model needs a tetrahedron mesh (MeshSpec kind "
@@ -1128,6 +1133,9 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
                         'the fixed-voltage fields plus each waveform value times its basis field.')
     if drives:
         solve_text = (solve_text or words.solution) + drive_solve_text(drives, driven_waveforms, fem_order != 0)
+    open_text = open_boundary_solve_text(context.physics_spec) if fem_order else ''
+    if open_text:
+        solve_text = (solve_text or words.solution) + open_text
     if nonlinear:
         tolerance = float(settings_values['nonlinear_tolerance'])
         repeat = ('Repeat until the potential settles (damped Newton)',
@@ -1320,7 +1328,9 @@ _TRIANGLE_DESCRIPTION = (
     'holds their outline edges, a terminal every node of its elements, object current_density / surface_charge is an '
     "outline edge source (both sides), a probe reads the point's node; held currents / charges are reactions (exact "
     'Gauss balance); E, J / D and q_joule are element means (q_joule integrates to V * I); electrolytes linear only '
-    '(none in terminal elements; a selected voltage object carries ions); no waveforms or azimuthal_order.')
+    '(none in terminal elements; a selected voltage object carries ions); no waveforms or azimuthal_order. Element '
+    'meshes (2D and 3D) take infinite_elements (open space, ground at infinity) and periodic_condition (periodic / '
+    'antiperiodic / sector ties) features.')
 _TETRAHEDRA_TEXTS = {   # kind -> (coefficient prefix, flux feature, held quantity, unit, outputs, z flux, balance)
     'currents': ('sigma_dc', 'current_density', 'current', 'A', 'J_x / J_y and q_joule', 'J_z',
                  '; the integral of q_joule equals the sum of V * I'),
@@ -1484,6 +1494,8 @@ def _potential_physics_type(kind):
                     grids=_FEM_GRIDS),
         *_DESIGN_FEATURES[kind],
         matrix_feature_type(kind, _FEM_GRIDS),   # capacitance_matrix / conductance_matrix (definition_terminals)
+        infinite_elements_feature(kind),   # open space around the model (open_boundaries.py; element meshes)
+        periodic_feature(kind),   # periodic / antiperiodic / sector ties (open_boundaries.py; element meshes)
     )
     if spec.with_ions:
         features += (FeatureType(
@@ -1517,6 +1529,7 @@ def _potential_physics_type(kind):
         # triangles: FEMPotentialPhysics (solver_fem.py); tetrahedra: FEMPotentialPhysics3D (3D models)
         grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH),
         mesh_method=_make_mesh_method(kind),
+        mesh_periodic_axes=periodic_mesh_axes,   # periodic_condition: matched opposite window sides
         material_properties=_MATERIAL_PROPERTIES[kind],
         material_schema=spec.schema,
         optional_material_schema=dict(OPTIONAL_POCKELS_SCHEMA) if kind == 'electrostatics' else {},
@@ -1555,12 +1568,13 @@ def _selftest_cases():
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
     from .selftests_forces import FORCE_SELFTEST_CASES
     from .selftests_mirror import MIRROR_SELFTEST_CASES
+    from .selftests_open_boundaries import OPEN_BOUNDARY_SELFTEST_CASES
     from .selftests_terminal_network import TERMINAL_NETWORK_SELFTEST_CASES
     from .selftests_terminals import TERMINAL_SELFTEST_CASES
     return (SELFTEST_CASES + AZIMUTHAL_SELFTEST_CASES + COORDINATE_SELFTEST_CASES + FEM_SELFTEST_CASES
             + FEM_3D_SELFTEST_CASES + ELECTROLYTE_SELFTEST_CASES + MIRROR_SELFTEST_CASES
             + TERMINAL_NETWORK_SELFTEST_CASES + TERMINAL_SELFTEST_CASES + FORCE_SELFTEST_CASES
-            + BREAKDOWN_SELFTEST_CASES)
+            + BREAKDOWN_SELFTEST_CASES + OPEN_BOUNDARY_SELFTEST_CASES)
 
 
 def register(registry):

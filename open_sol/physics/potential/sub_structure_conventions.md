@@ -172,6 +172,29 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   held changes (fem sub file "Scalar diffusion"), so a coupled sigma(T) loop is where the cuDSS plan / analysis reuse
   pays.
 
+## Open boundaries (`open_boundaries.py`: infinite_elements, periodic_condition)
+- Both features run on triangles and tetrahedra for electric_currents, electrostatics and electric_currents_ac (not
+  on tensor meshes: polar `angle_wrap` covers sectors there; PotentialTransientFEMPhysics wires none). One factory per
+  feature (`infinite_elements_feature(kind)`, `periodic_feature(kind)`, kind 'currents' / 'electrostatics' / 'ac'):
+  texts, validation and memory items live there, definition.py / definition_ac.py only list them and call
+  `apply_periodic_conditions` at create (after the mirror faces, before any face / electrode feature).
+- The infinite apply passes `axis=` / `pole_distance=` by keyword: the shared `model.definition_infinite` 2D apply
+  passes pole_distance positionally, which is `axis` of `FEMDiffusionPhysicsCommon.set_infinite_elements`.
+- The layer is ground at infinity: its outer surface (`fem.diffusion.layer_outer_surface`, shared by the DC and AC
+  solvers) and the elements beyond it are held at 0, so it counts as a voltage reference (`_has_anchor`,
+  `definition_ac._has_reference`, the matrix features' reference), as does an antiperiodic cut (`antiperiodic_cut`).
+  Held regions, outline conditions, grounds / terminals, sources and electrolytes may not reach into it
+  (`check_layer_contents` per DC assembly, AC `_check_layer_boundaries` per host build, the fem systems for volume
+  and point sources, `_infinite_issues` in validation). DC / AC element fields read 0 in it and beyond; the AC totals
+  add the layer's share as V^H K V of real stretched layer matrices (`_HostSystem.layer_terms`), the AC current to
+  infinity enters `conservation_records`.
+- Planar 2D with pole_distance 0 has no solution for a net line charge / current (ln r): validation errors for
+  sources and unbalanced charge / current targets, a warning for voltage electrodes (converges like 1 / ln size);
+  scripts calling `set_infinite_elements` directly are not checked.
+- Periodic ties join the electrode tie classes (one reduction); a stretch must repeat across every cut
+  (`check_stretch_periodic`, in both orders of adding the two), and periodic faces refuse any other face condition
+  (`set_face_bc`, the shared periodic validation; non-voltage drives on cuts in `drive_issues`).
+
 ## electric_currents_ac (`definition_ac.py`, `solver_ac_fem.py`, `fields_ac.py`)
 - A separate complex solver (`PotentialACFEMPhysics`, triangles planar / axisymmetric and straight tetrahedra), not
   on the DiffusionSystem: admittivity sigma_dc + j omega eps0 eps_dc per axis (diagonal only), host complex LDL^T via
