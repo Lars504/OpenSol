@@ -11,7 +11,7 @@ from ...core import time_estimate as te
 from ...core.time_estimate import diffusion_time_estimate
 from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teaching, cudss_back_end,
                               cudss_diffusion_estimate, diffusion_solve_method, fem_diffusion_estimate,
-                              fem_time_system, painted_fraction, pcg_linear_solver)
+                              fem_time_system, gradient_load_estimates, painted_fraction, pcg_linear_solver)
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, CG_DIFFUSION_LINEAR_ROLE,
                                          DISCRETIZATION_PARAM,
@@ -42,7 +42,8 @@ from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLT
 from .renderer import DESIGN_DENSITY_INFO, THREE_D_FIELD_INFOS, CurrentsRenderer, ElectrostaticsRenderer
 from .selftests import THERMO_OPTIC_HEATER_DESCRIPTION, THERMO_OPTIC_HEATER_LABEL, thermo_optic_heater_spec
 from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, HELD_SCALAR_PREFIXES, KINDS, NEWTON_MAX_STEP,
-                     OPTIONAL_POCKELS_SCHEMA, POCKELS_TENSOR_ARRAYS, POTENTIAL_PROPERTY_ARRAYS, TERMINAL_WAVEFORMS,
+                     OPTIONAL_POCKELS_SCHEMA, OPTIONAL_SEEBECK_SCHEMA, POCKELS_TENSOR_ARRAYS, POTENTIAL_PROPERTY_ARRAYS,
+                     SEEBECK_ARRAY, SEEBECK_COUPLING, SEEBECK_SLOT, TERMINAL_WAVEFORMS,
                      ElectrolyteRegion, HeldRegion, PotentialPhysics, TerminalWaveform, held_face_bc)
 from .solver_fem import FEMHeldRegion, FEMPotentialPhysics
 from .solver_fem3d import FEMHeldRegion3D, FEMPotentialPhysics3D
@@ -196,6 +197,14 @@ _SIGMA_DC_COMPONENT_TIP = ('Static conductivity along {axis} of a material that 
 _EPS_DC_COMPONENT_TIP = ('Static relative permittivity along {axis} of a material that responds differently along x '
                          "and y. Replaces 'Static relative permittivity' for this direction.")
 _CROSS_TERM_TIP_END = '\n\nIts square must stay below the x value times the y value.'
+_SEEBECK_HELP = (
+    'Seebeck coefficient S, read only with a heat_currents_seebeck coupling (triangles / tetrahedra): J = sigma_dc '
+    '(E - S grad T), and with currents_heat_peltier the Peltier heat flux S T J in heat. Isotropic; unset = 0. A '
+    'function of heat_T gives S(T) (the stationary loop iterates; the Thomson heat follows from grad S). Bi2Te3 about '
+    '+-2e-4, constantan -3.5e-5, copper +1.8e-6 (typical values: check your material).')
+_SEEBECK_TIP = ('Voltage a temperature difference drives across the material, per kelvin. Only the thermoelectric '
+                'couplings use it; empty means none.\n\nTypical: bismuth telluride about +-200e-6, constantan '
+                '-35e-6, copper about 2e-6.')
 _POCKELS_HELP = (
     'Isotropic Pockels coefficient: sets r_xx, r_yy and r_zz (component entries override it), read only by '
     'electrostatics_em_pockels: dn_ii = -1/2 n0_ii^3 r_ii E_k, E_k the applied component chosen by its '
@@ -234,6 +243,7 @@ _MATERIAL_PROPERTIES = {   # isotropic entries before their components (componen
                            help_text=_XY_HELP.format(**_XY_HELP_TEXTS['currents']),
                            tip='Cross term of a rotated conductor: current also flows sideways to the field. Usually '
                                'empty.' + _CROSS_TERM_TIP_END),
+        _material_property(SEEBECK_ARRAY, 'Seebeck coefficient', 'V/K', help_text=_SEEBECK_HELP, tip=_SEEBECK_TIP),
     ),
     'electrostatics': (
         _material_property('eps_dc', 'Static relative permittivity', '1', 1.0, _EPS_DC_HELP, tip=_EPS_DC_TIP),
@@ -314,6 +324,9 @@ _SLOT_DOCS = {   # coupled source slot: (unit, meaning)
                           'replaces it.'),
     'electrostatics': ('C/m^3', 'Field rho_free, added to rho_free_ext of the features; each transfer replaces it.'),
 }
+_SEEBECK_SLOT_DOC = {SEEBECK_SLOT: ('K/m', 'Element-mean grad T, one (d, n_elements) array (triangles / tetrahedra '
+                                           'only); with the material seebeck it adds the Seebeck current -sigma_dc S '
+                                           'grad T. Written by heat_currents_seebeck; each transfer replaces it.')}
 _PROBE_DESCRIPTION = ('Potential (V) of the cell containing the point. time_dependent: one sample per re-solve plus '
                       'one at the end (V holds in between; electrostatics with a waveform: one per step at its end '
                       'time); stationary and the frequency-domain background stage: one per fixed-point iteration, '
@@ -783,6 +796,22 @@ def _double_pockels_issues(material_name, properties, parameters, path) -> list:
                                  'effect twice. Keep one: clear r / r_ii (set 0) or drop the crystal entry')]
 
 
+def _seebeck_issues(vctx, physics_spec, path):
+    """Warning per material whose own properties (not a library entry's) set a non-zero seebeck while no enabled
+    heat_currents_seebeck coupling targets an electric_currents physics: S is then ignored."""
+    if any(coupling.enabled and coupling.type == SEEBECK_COUPLING for coupling in vctx.spec.couplings):
+        return []
+    issues = []
+    for material in vctx.spec.materials:
+        user_properties = material.properties if isinstance(material.properties, dict) else {}
+        value = user_properties.get(SEEBECK_ARRAY)
+        if value is not None and not evaluates_to(value, vctx.parameters, lambda number: number == 0.0):
+            issues.append(Issue('warning', path, f"material '{material.name}' sets seebeck, but no "
+                                                 f'{SEEBECK_COUPLING} coupling is enabled: the Seebeck coefficient '
+                                                 'is ignored (add the coupling from a heat physics)'))
+    return issues
+
+
 def _material_issues(vctx, physics_spec, kind, path):
     """Material checks over the spec materials, reported once (by the first physics of the type): a non-zero xy
     component with xy^2 >= xx*yy (both kinds); electrostatics: r / r_ii beside a crystal Pockels tensor; currents: no DC
@@ -812,6 +841,8 @@ def _material_issues(vctx, physics_spec, kind, path):
         if kind == 'electrostatics':
             issues.extend(_double_pockels_issues(material.name, properties, parameters, path))
 
+    if kind == 'currents':
+        issues.extend(_seebeck_issues(vctx, physics_spec, path))
     # a conductor smaller than a preview cell can be missed by the raster: no error then
     if kind == 'currents' and conducting_fraction(vctx, conducting) == 0.0 and not selected_conductor:
         issues.append(Issue('error', path, 'no physical cell has a DC conductivity: assign a material with '
@@ -949,6 +980,26 @@ def _make_create(kind):
     return create
 
 
+def _seebeck_coupled(context) -> bool:
+    """Whether an enabled heat_currents_seebeck coupling writes this physics' temperature_gradient slot."""
+    return any(coupling.enabled and coupling.type == SEEBECK_COUPLING and coupling.target == context.physics_spec.name
+               for coupling in context.spec.couplings)
+
+
+_SEEBECK_LOAD_ITEM = 'Seebeck load per solve (temperature_gradient slot)'
+
+
+def _seebeck_memory(mesh, order):
+    """The temperature_gradient slot and the seebeck array (float32 per axis / per element, run backend) and the host
+    temporaries of the Seebeck load per solve (fem.diffusion.gradient_load_estimates)."""
+    axes = 3 if mesh.kind == TETRAHEDRON_MESH else 2
+    host, _ = gradient_load_estimates(mesh, order, 'Seebeck load temporaries (host float64, per solve)')
+    return MemoryEstimate.from_items(
+        ((f'temperature_gradient slot ({axes} x float32) and seebeck array', (axes + 1) * FLOAT32_BYTES
+          * int(mesh.n_elements)),),
+        host_items=host)
+
+
 def _make_memory_estimate(kind):
     """memory_estimate: PotentialFields2D (float32 full grid; + q_joule with currents, + rho_ion with electrostatics)
     plus the window DiffusionSystem (a set xy coefficient: 9-point pattern; electrostatics: + the three eps0-scaled
@@ -982,7 +1033,10 @@ def _make_memory_estimate(kind):
             unknowns = active_dofs(n_dofs, fraction)
             terminals = terminal_memory_estimate(context, mesh, kind, solve_bytes=_solve_bytes(context),
                                                  n_dofs=n_dofs, active=unknowns, nnz=entries * unknowns)
-            return _with_potential_method(combine([fem_estimate, terminals]), kind, settings_values, context,
+            parts = [fem_estimate, terminals]
+            if _seebeck_coupled(context):
+                parts.append(_seebeck_memory(mesh, order))
+            return _with_potential_method(combine(parts), kind, settings_values, context,
                                           follows_state, unknowns, _FEM_UNKNOWNS_TEXTS[order], entries,
                                           fem_order=order, swept=swept,
                                           drives=len(drive_features(context.physics_spec)))
@@ -1241,6 +1295,12 @@ def _make_time_estimate(kind):
             linear = diffusion_time_estimate(context, unknowns, dimensions, every_step=False, held=_HELD_POTENTIAL,
                                              operator_changes=operator_changes, entries_per_row=entries)
             stencil = 7 if dimensions == 3 else 5
+            if _seebeck_coupled(context):   # the Seebeck load beside every solve
+                rhs = next(item for item in linear.items if item.label == te.DIFFUSION_RHS_ITEM)
+                _, ops = gradient_load_estimates(mesh, element_order(settings_values), '')
+                linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
+                    _SEEBECK_LOAD_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit,
+                    per_step=rhs.per_step, counter=rhs.counter),))))
         elif context.spec.is_3d:   # a 3D tensor mesh: refused by validate
             return te.TimeEstimate(not_estimated=('3D tensor mesh (not supported)',))
         else:
@@ -1544,10 +1604,11 @@ def _potential_physics_type(kind):
         mesh_periodic_axes=periodic_mesh_axes,   # periodic_condition: matched opposite window sides
         material_properties=_MATERIAL_PROPERTIES[kind],
         material_schema=spec.schema,
-        optional_material_schema=dict(OPTIONAL_POCKELS_SCHEMA) if kind == 'electrostatics' else {},
+        # electrostatics: the Pockels tensor (a material setting one); currents: S, allocated by heat_currents_seebeck
+        optional_material_schema=dict(OPTIONAL_POCKELS_SCHEMA if kind == 'electrostatics' else OPTIONAL_SEEBECK_SCHEMA),
         state_fields=state_infos,
         output_fields=field_infos + tuple(THREE_D_FIELD_INFOS[kind].values()),   # E_z, z flux, zz: 3D only
-        source_slots={spec.slot: _SLOT_DOCS[kind]},
+        source_slots={spec.slot: _SLOT_DOCS[kind], **(_SEEBECK_SLOT_DOC if kind == 'currents' else {})},
         supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY),
         default_study={'type': STATIONARY_STUDY},
         uses_dispersion=False,

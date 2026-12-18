@@ -171,6 +171,13 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   `DIFFUSION_DIRECT_BACK_ENDS` (shared with heat and magnetic). Element meshes re-factor only on material, BC-kind or
   held changes (fem sub file "Scalar diffusion"), so a coupled sigma(T) loop is where the cuDSS plan / analysis reuse
   pays.
+- Seebeck current (electric_currents on element meshes; coupling heat_currents_seebeck): the 'temperature_gradient'
+  slot (float32 (d, n_elements), buffer allocated at the first inject) times the optional `seebeck` array
+  (`OPTIONAL_SEEBECK_SCHEMA`, no trigger property: only the coupling allocates it, so a library seebeck costs nothing
+  elsewhere) gives the load -int sigma S grad T . grad v per solve (`_seebeck_load`, after the assembly that sets
+  `_tensor`); `_publish_fields` subtracts sigma S grad T from J and from q_joule (J . E, so the V I balance stays
+  exact). The tensor-grid PotentialPhysics has no such slot. terminal_matrix difference columns omit the load (they
+  are the operator's). A seebeck change (S(T)) marks the source dirty, not the operator.
 
 ## Open boundaries (`open_boundaries.py`: infinite_elements, periodic_condition)
 - Both features run on triangles and tetrahedra for electric_currents, electrostatics, electric_currents_ac and

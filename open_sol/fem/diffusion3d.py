@@ -14,9 +14,9 @@ from ..core.constants import FACES_3D, TETRAHEDRON_MESH
 from ..core.fv_diffusion import BCSide
 from ..core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ..core.monitors import FieldProbe
-from .assembly3d import (SplitCoefficient, assemble_face_load_3d, assemble_face_mass_3d, assemble_lagrange_load_3d,
-                         assemble_lagrange_mass_3d, assemble_lagrange_stiffness_3d, assemble_point_load_3d,
-                         element_integrals_3d)
+from .assembly3d import (SplitCoefficient, assemble_face_load_3d, assemble_face_mass_3d,
+                         assemble_lagrange_gradient_load_3d, assemble_lagrange_load_3d, assemble_lagrange_mass_3d,
+                         assemble_lagrange_stiffness_3d, assemble_point_load_3d, element_integrals_3d)
 from .diffusion import (EdgeCondition as FaceCondition,   # FaceCondition: the same kinds on faces
                         FEMDiffusionPhysicsCommon, FEMDiffusionSystemCommon, KeptTerms, active_dofs, diagonal_csr,
                         direct_factor_item, fem_system_estimate, host_direct_name, lagrange_entries_per_dof,
@@ -397,6 +397,23 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         """fem.assembly3d.element_integrals_3d of the last solution over the active elements (0 elsewhere)."""
         elements = np.zeros(self.mesh.n_elements, dtype=bool) if self.active is None else self.active
         return element_integrals_3d(self.full, self.values, elements=elements, tensor=tensor)
+
+    def gradient_load(self, vector, density=None) -> np.ndarray:
+        """(n_dofs,) load of int grad phi_i . g (+ int phi_i f) over the elements of the last assembly: g
+        (n_elements, 3) and f (n_elements,) constant per element; the weak divergence of a P0 flux, as
+        solve(extra_load=) takes it (exact on the affine tetrahedra)."""
+        if self.active is None:
+            raise RuntimeError(f'{self.label()}: assemble before gradient_load')
+        vector = np.asarray(vector, dtype=np.float64)
+        if vector.shape != (self.mesh.n_elements, 3):
+            raise ValueError(f'{self.label()}: gradient load of shape {vector.shape}, expected '
+                             f'({self.mesh.n_elements}, 3)')
+        elements = np.flatnonzero(self.active)
+        result = assemble_lagrange_gradient_load_3d(self.full, vector, elements=elements)
+        if density is not None:
+            result += assemble_lagrange_load_3d(self.full, np.asarray(density, dtype=np.float64),
+                                                elements=elements)
+        return result
 
 
 def shell_dof_locations(full) -> tuple:

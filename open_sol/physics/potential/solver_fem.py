@@ -23,8 +23,9 @@ from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, c
 from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS, species_concentration
 from .shells import DCShellMixin
-from .solver import (DRIVE_VOLTAGE_PREFIX, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT, RENDERERS, IonicMedium,
-                     _face_held_by, electrolyte_scalars, faces_touch_mirror, held_face_bc, ionic_medium)
+from .solver import (DRIVE_VOLTAGE_PREFIX, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT, RENDERERS, SEEBECK_ARRAY,
+                     SEEBECK_SLOT, IonicMedium, _face_held_by, electrolyte_scalars, faces_touch_mirror, held_face_bc,
+                     ionic_medium)
 from .terminal_matrix import fem_terminal_matrix, kind_matrix
 
 
@@ -51,7 +52,12 @@ class FEMPotentialMixin(DCShellMixin):
         self.kind = kind
         self.spec = KINDS[kind]
         self.material_schema = dict(self.spec.schema)
-        self.slot_names = (self.spec.slot,)
+        self.slot_names = (self.spec.slot, SEEBECK_SLOT) if kind == 'currents' else (self.spec.slot,)
+        # Seebeck (currents): the element-mean grad T of the SEEBECK_SLOT (float32 (d, n_elements) run backend, None
+        # until a heat_currents_seebeck transfer) and the host float64 (n_elements, d) sigma S grad T of the last solve
+        # (None: no Seebeck current), subtracted from sigma E in J and q_joule
+        self._temperature_gradient = None
+        self._seebeck_flux = None
         self.held_regions = []
         self._electrodes = ElectrodeTies(lambda: f"{self.spec.label} '{self.name}'")   # non-voltage drives
         self._source_dirty = True
@@ -84,6 +90,8 @@ class FEMPotentialMixin(DCShellMixin):
     def materials_changed(self, names) -> None:
         if set(self._operator_arrays) & set(names):
             self.system.operator_dirty = True
+        if SEEBECK_ARRAY in names:   # S(T) of a stationary loop: a new Seebeck load
+            self._source_dirty = True
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the operator or a source changed (always at the first call); probes sample after a
@@ -96,8 +104,11 @@ class FEMPotentialMixin(DCShellMixin):
         """Assembly when dirty, one solve and the published fields."""
         if self.system.operator_dirty:
             self.rebuild_operator()
-        self.system.solve(self._source(), self._electrodes.load(self.system, self._ring_scale()) if self._electrodes
-                          else None)
+        extra = self._electrodes.load(self.system, self._ring_scale()) if self._electrodes else None
+        seebeck = self._seebeck_load()
+        if seebeck is not None:
+            extra = seebeck if extra is None else extra + seebeck
+        self.system.solve(self._source(), extra)
         self._publish()
         self._source_dirty = False
 
@@ -113,10 +124,67 @@ class FEMPotentialMixin(DCShellMixin):
         return math.inf
 
     def inject_source(self, name: str, array) -> None:
+        if name == SEEBECK_SLOT and SEEBECK_SLOT in self.slot_names:
+            self._inject_temperature_gradient(array)
+            return
         if name != self.spec.slot:
-            raise ValueError(f"{self.spec.label} '{self.name}' accepts source '{self.spec.slot}'; got '{name}'")
+            raise ValueError(f"{self.spec.label} '{self.name}' accepts sources {', '.join(self.slot_names)}; got "
+                             f"'{name}'")
         self.xp.copyto(self.fields['source'], self.xp.asarray(array, dtype=DTYPE))
         self._source_dirty = True
+
+    # --- Seebeck current (heat_currents_seebeck) ------------------------------
+    def _inject_temperature_gradient(self, array) -> None:
+        """SEEBECK_SLOT: element-mean grad T [K/m], one (d, n_elements) array (d = len(_axes)) on this mesh; kept in
+        a float32 buffer, re-solved at the next step."""
+        xp = self.xp
+        shape = (len(self._axes), self.domain.mesh.n_elements)
+        if tuple(array.shape) != shape:
+            raise ValueError(f"{self.spec.label} '{self.name}': source '{SEEBECK_SLOT}' of shape {tuple(array.shape)}, "
+                             f'expected {shape} (grad T per axis and element, same mesh)')
+        if self._temperature_gradient is None:
+            self._temperature_gradient = xp.zeros(shape, dtype=DTYPE)
+        xp.copyto(self._temperature_gradient, xp.asarray(array, dtype=DTYPE), casting='same_kind')
+        self._source_dirty = True
+
+    def _seebeck_load(self):
+        """Full-numbering load -int sigma S grad T . grad v of the Seebeck current (sets _seebeck_flux = sigma S grad
+        T, host float64 (n_elements, d)); None without a temperature gradient or a seebeck array, or when S grad T is 0
+        everywhere. ValueError on non-finite values; NotImplementedError when it reaches an infinite-element layer."""
+        self._seebeck_flux = None
+        materials = self.domain.materials
+        if self._temperature_gradient is None or SEEBECK_ARRAY not in materials.property_names():
+            return None
+        seebeck = np.asarray(to_host(getattr(materials, SEEBECK_ARRAY)), dtype=np.float64).reshape(-1)
+        gradient = np.asarray(to_host(self._temperature_gradient), dtype=np.float64).T   # (n, d)
+        drive = seebeck[:, None] * gradient
+        if not np.isfinite(drive).all():
+            raise ValueError(f"{self.spec.label} '{self.name}': the Seebeck drive S grad T is not finite (a diverging "
+                             'thermoelectric loop or a non-finite seebeck / temperature)')
+        if not drive.any():
+            return None
+        flux = np.einsum('mcd,md->mc', self._tensor, drive)
+        if self.infinite is not None and flux[self.infinite.layer | self.infinite.outside].any():
+            raise NotImplementedError(f"{self.spec.label} '{self.name}': a Seebeck current inside the infinite-element "
+                                      'layer is not mapped (keep thermoelectric materials in the modelled region)')
+        self._seebeck_flux = flux
+        return -self.system.gradient_load(flux)
+
+    def seebeck_heat_flux(self, out=None):
+        """S J per element [W/(m^2 K)] of the last solve (J = sigma (E - S grad T), the Peltier heat flux over T),
+        float32 (d, n_elements) on the run backend, written into `out` when given; 0 without a seebeck array."""
+        xp = self.xp
+        shape = (len(self._axes), self.domain.mesh.n_elements)
+        if out is None:
+            out = xp.zeros(shape, dtype=DTYPE)
+        materials = self.domain.materials
+        if SEEBECK_ARRAY not in materials.property_names():
+            out[...] = 0.0
+            return out
+        seebeck = xp.asarray(getattr(materials, SEEBECK_ARRAY))
+        for axis_index, axis in enumerate(self._axes):
+            xp.multiply(seebeck, self.fields[f'flux_{axis}'], out=out[axis_index])
+        return out
 
     # --- potential API (the definition callbacks) -----------------------------
     @property
@@ -515,6 +583,9 @@ class FEMPotentialMixin(DCShellMixin):
         fields = self.fields
         electric = -gradient
         flux = np.einsum('mcd,md->mc', self._tensor, electric)
+        seebeck = self._seebeck_flux   # J = sigma E - sigma S grad T; J . E = the dissipation - sigma S grad T . E
+        if seebeck is not None:
+            flux = flux - seebeck
         fields['V'][...] = xp.asarray(self.system.centroid_values(), dtype=DTYPE)
         for axis_index, axis in enumerate(self._axes):
             fields[f'E_{axis}'][...] = xp.asarray(electric[:, axis_index], dtype=DTYPE)
@@ -522,6 +593,8 @@ class FEMPotentialMixin(DCShellMixin):
         if 'q_joule' in fields:
             measure = integrals['measure']
             density = np.where(measure > 0.0, integrals['dissipation'] / np.where(measure > 0.0, measure, 1.0), 0.0)
+            if seebeck is not None:
+                density = density - np.where(measure > 0.0, np.einsum('mc,mc->m', seebeck, electric), 0.0)
             shell_heat = self._shell_heat(measure)
             if shell_heat is not None:
                 density = density + shell_heat

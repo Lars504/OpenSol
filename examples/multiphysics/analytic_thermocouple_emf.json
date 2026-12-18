@@ -1,0 +1,73 @@
+{
+  "title": "Open-circuit thermocouple (analytic Seebeck EMF)",
+  "version": 1,
+  "description": "A copper / constantan thermocouple, unfolded into a 1D strip on linear triangles, read open-circuit: its EMF against (S_a - S_b)(T_h - T_c).\n\n### Model\n- `wire_a` 0 < x < `L_wire` (library copper), `junction` (copper) `L_wire` < x < `L_wire` + `b_jct`, `wire_b` beyond it (library constantan); height `W`, top and bottom insulated, so the problem is 1D in x. The Seebeck coefficients are set on the materials (`S_cu`, `S_con`, overriding the library values) so the reference is self-contained.\n- `heat`: both cold ends (x_lo, x_hi) held at `T_c`, the junction block held at `T_h`.\n- `currents`: `meter` on x_lo is a floating electrode (no current: an ideal voltmeter), x_hi grounded; `heat_currents_seebeck` adds the Seebeck current -sigma S grad T.\n- No current flows, so there is no Joule or Peltier heat: the heat side is plain conduction and the loop settles in two sweeps.\n- Stationary study; sweep over `T_h`.\n\n### Analytic\n- EMF = V(x_lo) - V(x_hi) = (S_cu - S_con)(T_h - T_c): the integral of S grad T along the open circuit\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `EMF` | `currents_voltage_meter` [V] | exact for linear elements up to the float32 slot (< 1e-5) |\n| `I_meter` | `currents_current_meter`, the open-circuit current [A/m] | 0 to the solve tolerance (absolute 1e-6 A/m, against Seebeck currents of ~0.5 A/m per wire if the circuit were shorted) |\n\n### Sweep tab\n`EMF` versus `T_h` with the dashed analytic line.",
+  "parameters": [
+    {"name": "T_h", "expression": 350.0, "description": "junction temperature [K]; swept"},
+    {"name": "T_c", "expression": 300.0, "description": "cold-end temperature [K]; also T0"},
+    {"name": "L_wire", "expression": "2*mm", "description": "length of each wire [m]"},
+    {"name": "b_jct", "expression": "0.2*mm", "description": "length of the copper junction block [m]"},
+    {"name": "W", "expression": "0.2*mm", "description": "height of the strip [m]; top and bottom insulated"},
+    {"name": "dx_mesh", "expression": "0.1*mm", "description": "triangle size [m]"},
+    {"name": "S_cu", "expression": 1.8e-6, "description": "Seebeck coefficient of copper [V/K]"},
+    {"name": "S_con", "expression": -3.5e-5, "description": "Seebeck coefficient of constantan [V/K]"},
+    {"name": "EMF_ref", "expression": "(S_cu - S_con)*(T_h - T_c)", "description": "analytic open-circuit EMF [V]"}
+  ],
+  "domain": {"size_x": "2*L_wire + b_jct", "size_y": "W"},
+  "geometry": [
+    {"name": "wire_a", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "L_wire", "y1": "W"}},
+    {"name": "junction", "kind": "rectangle", "params": {"x0": "L_wire", "y0": 0.0, "x1": "L_wire + b_jct", "y1": "W"}},
+    {"name": "wire_b", "kind": "rectangle", "params": {"x0": "L_wire + b_jct", "y0": 0.0, "x1": "2*L_wire + b_jct", "y1": "W"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "copper_wire", "library": "copper", "properties": {"seebeck": "S_cu"}, "dispersion": null,
+     "selection": ["wire_a", "junction"]},
+    {"name": "constantan_wire", "library": "constantan", "properties": {"seebeck": "S_con"}, "dispersion": null,
+     "selection": ["wire_b"]}
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents",
+      "settings": {"discretization": "linear"},
+      "features": [
+        {"name": "meter", "type": "voltage", "selection": ["x_lo"], "params": {"drive": "floating"}, "enabled": true},
+        {"name": "ground", "type": "voltage", "selection": ["x_hi"], "params": {"voltage": 0.0}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"T0": "T_c", "discretization": "linear"},
+      "features": [
+        {"name": "cold_ends", "type": "temperature", "selection": ["x_lo", "x_hi"], "params": {"temperature": "T_c"},
+         "enabled": true},
+        {"name": "hot_junction", "type": "temperature", "selection": ["junction"], "params": {"temperature": "T_h"},
+         "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [
+    {"name": "seebeck", "type": "heat_currents_seebeck", "source": "heat", "target": "currents", "every": null,
+     "params": {}, "enabled": true}
+  ],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_mesh"}
+  ],
+  "study": {"type": "stationary",
+            "settings": {"max_iterations": 20, "tolerance": 1e-6},
+            "stored_fields": ["heat.T", "currents.V"],
+            "sweep": {"parameter": "T_h", "values": [310.0, 400.0, 350.0]}},
+  "derived_values": [
+    {"name": "EMF", "expression": "currents_voltage_meter", "selection": [], "operation": "expression",
+     "reference": "EMF_ref", "tolerance": 1e-5},
+    {"name": "I_meter", "expression": "currents_current_meter", "selection": [], "operation": "expression",
+     "reference": 0.0, "tolerance": 1e-6}
+  ],
+  "analytic_curves": [
+    {"name": "EMF_vs_T_h", "target": "sweep", "expression": "EMF_ref", "tolerance": 1e-5, "series": "EMF"}
+  ]
+}

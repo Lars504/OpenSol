@@ -17,7 +17,7 @@ from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, P
 from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teaching, cudss_back_end,
                               cudss_diffusion_estimate, diffusion_item_groups, diffusion_solve_method,
                               diffusion_teaching, fem_diffusion_estimate, fem_solve_host_ops, fem_time_system,
-                              painted_fraction, pcg_linear_solver)
+                              gradient_load_estimates, painted_fraction, pcg_linear_solver)
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...fem.mesh3d import PLANE_TOLERANCE
 from ...fem.mesher import MERGE_TOLERANCE
@@ -50,7 +50,7 @@ from .selftests_3d import HEATED_CHIP_TEMPLATE_DESCRIPTION, HEATED_CHIP_TEMPLATE
 from .selftests_thermal_noise import (WAVEGUIDE_TEMPLATE_DESCRIPTION, WAVEGUIDE_TEMPLATE_SUMMARY,
                                       waveguide_thermal_noise_spec)
 from .solver import PHASE_MAX_ITERATIONS, RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, HeatPhysics
-from .solver_fem import FEMHeatPhysics
+from .solver_fem import PELTIER_COUPLING, THERMOELECTRIC_SLOT, FEMHeatPhysics
 from .solver_fem3d import FEMHeatPhysics3D
 from .surface_radiation import MAX_PATCHES as S2S_MAX_PATCHES, enclosure_build_ops
 from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, INCIDENT_SELECTIONS, STATISTICS,
@@ -74,6 +74,9 @@ _RADIATING_FEATURES = frozenset({'radiation', _S2S_FEATURE})   # T^4 losses: re-
 _SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES['heat']: its outer faces are model mirror planes
 CONTACT_LAYER_FEATURE = 'contact_layer'   # thin film / contact resistance (triangles, tetrahedra; not in heat_fluid)
 _CONTACT_SCALARS = ('heat_flow', 'temperature_jump')   # <feature>_<suffix> scalar outputs (ContactLayer)
+# Peltier heat / heat flow at selected boundaries (triangles, tetrahedra; with the thermoelectric couplings)
+THERMOELECTRIC_JUNCTION_FEATURE = 'thermoelectric_junction'
+_JUNCTION_SCALARS = ('peltier_heat', 'heat_flow')   # <feature>_<suffix> scalar outputs (ThermoelectricJunction)
 _IN_PLANE_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')   # mirror planes of the noise cross-section (x 2 each)
 # transient solves per step with a phase_change (time estimate): ~2 while the front crosses cells, 3 quadratic ones from
 # ~0.1 dT to below PHASE_TOLERANCE dT and the one whose step shows the convergence
@@ -548,6 +551,66 @@ def _contact_conductance(specify, thickness, k_film, contact_resistance):
     return k_film / thickness if specify == 'film' else 1.0 / contact_resistance
 
 
+def _facet_mirror_factor(mesh, facets, planes) -> float:
+    """core.mirror.touch_factor: 2 per mirror plane a node of the mesh facets (triangles: edges, tetrahedra: faces)
+    lies on (MERGE_TOLERANCE / PLANE_TOLERANCE x the longest window side)."""
+    import numpy as np
+    if not planes:
+        return 1.0
+    three_d = mesh.points.shape[1] == 3
+    nodes = np.unique((mesh.faces if three_d else mesh.edges)[facets])
+    points = mesh.points[nodes]
+    dimensions = points.shape[1]
+    low, high = np.asarray(mesh.window[:dimensions]), np.asarray(mesh.window[dimensions:])
+    tolerance = (PLANE_TOLERANCE if three_d else MERGE_TOLERANCE) * float(np.max(high - low))
+    touched = set()
+    for face in planes:
+        axis = 'xyz'.index(face[0])
+        if axis >= dimensions:
+            continue
+        plane = low[axis] if face.endswith('lo') else high[axis]
+        if bool((np.abs(points[:, axis] - plane) <= tolerance).any()):
+            touched.add(face)
+    return touch_factor(planes, touched)
+
+
+class ThermoelectricJunction:
+    """Runtime object of a thermoelectric_junction feature (solver_hooks.ScalarFeature): <feature>_peltier_heat and
+    <feature>_heat_flow of its mesh facets (FEMHeatMixin.thermoelectric_junction_totals) x the touch_factor of the
+    mirror planes they reach."""
+
+    def __init__(self, name, facets, factor):
+        self.name = name
+        self.facets = facets
+        self.factor = float(factor)
+
+    def feature_scalars(self, solver) -> dict:
+        """{<feature>_peltier_heat, <feature>_heat_flow}; {} before the first solve or for a feature name that is no
+        identifier (scalar_outputs declares none)."""
+        if not solver.n_solves or not is_identifier(self.name):
+            return {}
+        flow, peltier = solver.thermoelectric_junction_totals(self.facets)
+        return {f'{self.name}_peltier_heat': peltier * self.factor, f'{self.name}_heat_flow': flow * self.factor}
+
+
+def _apply_thermoelectric_junction(ctx, solver, feature_spec, values, selection):
+    """The window edges / faces of the selected outer faces and the outline edges (triangles) / interface faces
+    (tetrahedra) of the selected objects; returns their ThermoelectricJunction (the feature scalars)."""
+    import numpy as np
+    if ctx.domain.grid_kind not in FREE_MESH_KINDS:   # FeatureType.grids: validation refuses tensor meshes
+        raise ValueError(f"thermoelectric_junction '{feature_spec.name}' runs on triangle / tetrahedron meshes only")
+    parts = [np.asarray(solver._face_entities(face), dtype=np.int64) for face in selection.outer_faces]
+    if selection.objects:
+        parts.append(np.asarray(ctx.boundary_edges(selection.objects) if ctx.domain.grid_kind == TRIANGLE_MESH
+                                else ctx.boundary_faces(selection.objects), dtype=np.int64))
+    facets = np.unique(np.concatenate(parts)) if parts else np.zeros(0, dtype=np.int64)
+    if not facets.size:
+        raise ValueError(f"thermoelectric_junction '{feature_spec.name}': the selection holds no mesh edge / face")
+    mesh = ctx.domain.mesh
+    return ThermoelectricJunction(feature_spec.name, facets,
+                                  _facet_mirror_factor(mesh, facets, mirror_faces(ctx.spec)))
+
+
 class ContactLayer:
     """Runtime object of a contact_layer feature (solver_hooks.ScalarFeature): <feature>_heat_flow and
     <feature>_temperature_jump of the solver's layer `handle`, the flow x core.mirror.touch_factor of the mirror planes
@@ -559,37 +622,14 @@ class ContactLayer:
         self.planes = tuple(planes)   # model mirror faces
         self._factor = None
 
-    def _mirror_factor(self, solver) -> float:
-        """2 per mirror plane a node of the layer's facets lies on (MERGE_TOLERANCE / PLANE_TOLERANCE x the longest
-        window side)."""
-        import numpy as np
-        if not self.planes:
-            return 1.0
-        mesh = solver.domain.mesh
-        facets = solver.contact_layer_facets(self.handle)
-        three_d = mesh.points.shape[1] == 3
-        nodes = np.unique((mesh.faces if three_d else mesh.edges)[facets])
-        points = mesh.points[nodes]
-        dimensions = points.shape[1]
-        low, high = np.asarray(mesh.window[:dimensions]), np.asarray(mesh.window[dimensions:])
-        tolerance = (PLANE_TOLERANCE if three_d else MERGE_TOLERANCE) * float(np.max(high - low))
-        touched = set()
-        for face in self.planes:
-            axis = 'xyz'.index(face[0])
-            if axis >= dimensions:
-                continue
-            plane = low[axis] if face.endswith('lo') else high[axis]
-            if bool((np.abs(points[:, axis] - plane) <= tolerance).any()):
-                touched.add(face)
-        return touch_factor(self.planes, touched)
-
     def feature_scalars(self, solver) -> dict:
         """{<feature>_heat_flow, <feature>_temperature_jump}; {} before the first solve or for a feature name that is
         no identifier (scalar_outputs declares none)."""
         if not solver.n_solves or not is_identifier(self.name):
             return {}
         if self._factor is None:
-            self._factor = self._mirror_factor(solver)
+            self._factor = _facet_mirror_factor(solver.domain.mesh, solver.contact_layer_facets(self.handle),
+                                                self.planes)
         flow, jump = solver.contact_layer_totals(self.handle)
         return {f'{self.name}_heat_flow': flow * self._factor, f'{self.name}_temperature_jump': jump}
 
@@ -1177,6 +1217,19 @@ def _contact_layer_memory(values, n_selected_cells, mesh):
         ('contact layer result traces (host)', 4 * facets * trace * FLOAT64_BYTES)))
 
 
+def _junction_memory(values, n_selected_cells, mesh):
+    """Host: the kept int64 facet list and, per scalar read, the full-numbering float64 Peltier load (P2 dofs ~2
+    per element on triangles, ~1.5 on tetrahedra)."""
+    if mesh.kind not in FREE_MESH_KINDS:
+        return MemoryEstimate()
+    facets, trace = _contact_facets(n_selected_cells, mesh)
+    dofs_per_element = 1.5 if mesh.kind == TETRAHEDRON_MESH else 2.0
+    return MemoryEstimate.from_items(host_items=(
+        ('thermoelectric junction facets and dofs (host)', facets * (1 + trace) * 8),
+        ('thermoelectric junction Peltier load (host, per read)',
+         dofs_per_element * int(mesh.n_elements) * FLOAT64_BYTES)))
+
+
 def _on_3d_mesh(mesh) -> bool:
     return mesh.kind == TETRAHEDRON_MESH or int(getattr(mesh, 'nz', 1)) > 1
 
@@ -1331,6 +1384,25 @@ def _active_fraction(context, mesh, transient) -> float:
         conducts(properties, context.parameters, 'k') or (transient and 'rho' in properties and 'cp' in properties))))
 
 
+def _peltier_coupled(context) -> bool:
+    """Whether an enabled currents_heat_peltier coupling writes this heat physics' thermoelectric slot."""
+    return any(coupling.enabled and coupling.type == PELTIER_COUPLING and coupling.target == context.physics_spec.name
+               for coupling in context.spec.couplings)
+
+
+_PELTIER_LOAD_ITEM = 'Peltier load per solve (thermoelectric slot)'
+
+
+def _peltier_memory(mesh, order):
+    """The thermoelectric slot (float32 S J per axis and element, run backend) and the host temporaries of the
+    Peltier load per solve (fem.diffusion.gradient_load_estimates)."""
+    axes = 3 if mesh.kind == TETRAHEDRON_MESH else 2
+    host, _ = gradient_load_estimates(mesh, order, 'Peltier load temporaries (host float64, per solve)')
+    return MemoryEstimate.from_items(
+        ((f'thermoelectric slot S J ({axes} x float32)', axes * FLOAT32_BYTES * int(mesh.n_elements)),),
+        host_items=host)
+
+
 def _memory_estimate(settings_values, mesh, context):
     """T, Q, Q_ext (float32 full grid) plus the DiffusionSystem on the window (k_xy: 9-point pattern; 3D: 7-point on
     the window voxels, 9 slots with a cylindrical sector's phi wrap) at the linear solver's precision with its flux
@@ -1354,6 +1426,8 @@ def _memory_estimate(settings_values, mesh, context):
                              active_fraction=fraction,
                              precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
         n_dofs, entries = fem_time_system(mesh, order)
+        if _peltier_coupled(context):
+            estimate = combine([estimate, _peltier_memory(mesh, order)])
         return _with_heat_method(estimate, settings_values, mesh, context, transient, follows_state,
                                  active_dofs(n_dofs, fraction), FEM_UNKNOWNS_TEXTS[order], entries,
                                  sources_work=(FEM_HOST_WORK_ITEM,), fem_order=order, swept=swept, phase=phase)
@@ -1736,7 +1810,12 @@ def _time_estimate(settings_values, mesh, context):
         host = TimeItem(FEM_HOST_WORK_ITEM, 'solve', rhs.count, rhs.count_kind,
                         fem_solve_host_ops(mesh, order, transient), limit=rhs.limit, per_step=rhs.per_step,
                         counter=rhs.counter)
-        return combine_time((estimate, TimeEstimate((host,))))
+        items = [host]
+        if _peltier_coupled(context):   # the Peltier load beside every solve (and the element means it reads)
+            _, ops = gradient_load_estimates(mesh, order, '')
+            items.append(TimeItem(_PELTIER_LOAD_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit,
+                                  per_step=rhs.per_step, counter=rhs.counter))
+        return combine_time((estimate, TimeEstimate(tuple(items))))
     optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
     if optimization is not None:   # refuses radiation and transient runs
         iterations = optimization
@@ -2288,6 +2367,22 @@ _FEATURES = (
                             'supported (draw and mesh the layer instead).',
                 apply=_apply_contact_layer, grids=(TRIANGLE_MESH, TETRAHEDRON_MESH),
                 memory_estimate=_contact_layer_memory),
+    FeatureType(THERMOELECTRIC_JUNCTION_FEATURE, 'Thermoelectric junction (Peltier heat)', 'monitor', 'boundary',
+                summary='Reports the Peltier heat released or absorbed at the selected boundaries, and the heat '
+                        'flowing in where they are held at a temperature. Use with the thermoelectric couplings.',
+                description='Scalar outputs of the selected outer faces (their window edges / faces) and object '
+                            'outlines (triangles: outline edges, tetrahedra: interface faces), triangle / tetrahedron '
+                            'meshes only: <feature>_peltier_heat, the heat the thermoelectric terms of '
+                            'currents_heat_peltier release at their dofs (> 0 released, < 0 absorbed; (S_1 - S_2) T '
+                            'I at a junction crossed by the current I from material 1 to 2, -S T I where the current '
+                            'enters material S through an outer face; the sum over those dofs of int S T_e J . grad w '
+                            '+ int S J . grad T_e w, exact on linear elements for a uniform current), and '
+                            '<feature>_heat_flow, the heat entering the domain at the held (temperature) dofs among '
+                            'them (the reaction, Peltier flux included; ~0 on free dofs): the cooling power at a held '
+                            'cold face. W; planar 2D W/m of depth; axisymmetric the whole ring; x 2 per mirror plane '
+                            'they reach. Changes nothing in the solve; 0 Peltier heat without the coupling.',
+                apply=_apply_thermoelectric_junction, grids=(TRIANGLE_MESH, TETRAHEDRON_MESH),
+                memory_estimate=_junction_memory),
     FeatureType('heat_source', 'Heat source', 'domain_condition', 'domain',
                 params=(Param('Q', 'float', 1e12, label='Power density', unit='W/m^3', field_dependent=True,
                               time_dependent=True, follows_parameters=True,
@@ -2421,10 +2516,12 @@ _FEATURES = (
 )
 
 def _scalar_outputs(settings_values, physics_spec):
-    """<feature>_heat_flow / <feature>_temperature_jump of every enabled contact_layer with an identifier name."""
+    """<feature>_heat_flow / <feature>_temperature_jump of every enabled contact_layer and <feature>_peltier_heat /
+    <feature>_heat_flow of every enabled thermoelectric_junction with an identifier name."""
+    suffixes = {CONTACT_LAYER_FEATURE: _CONTACT_SCALARS, THERMOELECTRIC_JUNCTION_FEATURE: _JUNCTION_SCALARS}
     return tuple(f'{feature.name}_{suffix}' for feature in physics_spec.features
-                 if feature.enabled and feature.type == CONTACT_LAYER_FEATURE and is_identifier(feature.name)
-                 for suffix in _CONTACT_SCALARS)
+                 if feature.enabled and feature.type in suffixes and is_identifier(feature.name)
+                 for suffix in suffixes[feature.type])
 
 
 HEAT_PHYSICS = PhysicsType(
@@ -2462,7 +2559,12 @@ HEAT_PHYSICS = PhysicsType(
     output_fields=tuple(HeatRenderer.field_infos.values()),
     source_slots={'volumetric_power': ('W/m^3', 'Field Q: each transfer replaces it (PML ring ignored) with the sum '
                                                 'of the heating couplings (em_heat_joule, currents_heat_joule, '
-                                                'fluid_heat_convection, the magnetic and AC loss couplings).')},
+                                                'fluid_heat_convection, the magnetic and AC loss couplings).'),
+                  THERMOELECTRIC_SLOT: ('W/(m^2 K)', 'S J per element, one (d, n_elements) array (triangles / '
+                                                     'tetrahedra only): the Peltier heat flux S T J enters as the '
+                                                     'load int S T J . grad w, T of the solve before (lagged). '
+                                                     'Written by currents_heat_peltier; each transfer replaces '
+                                                     'it.')},
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, THERMAL_NOISE_STUDY, OPTIMIZATION_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # linear: the CG solves; shifted: (j omega C + q^2 k_zz A + K) u = w of the noise spectra (sparse_direct =
@@ -2486,7 +2588,9 @@ HEAT_PHYSICS = PhysicsType(
     scalar_outputs_help=('Per enabled contact_layer: <feature>_heat_flow, the heat crossing the layer out of the '
                          'selected objects (W; planar 2D W/m of depth; axisymmetric the whole ring in W; with mirror '
                          'planes the unfolded layer), and <feature>_temperature_jump, the area-weighted mean T_in - '
-                         'T_out across it (K). Triangle / tetrahedron meshes only.'),
+                         'T_out across it (K). Per enabled thermoelectric_junction: <feature>_peltier_heat, the '
+                         'Peltier heat released at the selection (W, < 0 absorbed), and <feature>_heat_flow, the heat '
+                         'entering the domain at its held dofs (W); same units. Triangle / tetrahedron meshes only.'),
 )
 
 

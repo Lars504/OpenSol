@@ -46,6 +46,8 @@ from .nizn_ferrite import NIZN_FERRITE
 from .cobalt_iron_49 import COBALT_IRON_49
 from .soft_magnetic_composite import SOFT_MAGNETIC_COMPOSITE
 from .copper import COPPER
+from .bismuth_telluride import BISMUTH_TELLURIDE_N, BISMUTH_TELLURIDE_P
+from .constantan import CONSTANTAN
 from .aluminum_1350 import ALUMINUM_1350
 from .brass import BRASS
 from .stainless_steel_304 import STAINLESS_STEEL_304
@@ -63,7 +65,9 @@ REGISTRY = {
                         # soft magnetic materials (B-H tables) and conductors
                         ELECTRICAL_STEEL_M270_35A, ELECTRICAL_STEEL_M400_50A, ELECTRICAL_STEEL_M111_30P_RD, PURE_IRON,
                         STEEL_1010, MNZN_FERRITE, NIZN_FERRITE, COBALT_IRON_49, SOFT_MAGNETIC_COMPOSITE, COPPER,
-                        ALUMINUM_1350, BRASS, STAINLESS_STEEL_304)
+                        ALUMINUM_1350, BRASS, STAINLESS_STEEL_304,
+                        # thermoelectric materials (seebeck)
+                        BISMUTH_TELLURIDE_N, BISMUTH_TELLURIDE_P, CONSTANTAN)
 }
 
 # library material -> (wavelength [m] of its optical dict, {optical property: IndexFormula it was evaluated from});

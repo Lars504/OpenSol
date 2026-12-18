@@ -125,6 +125,14 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   `_LoopBackMixer` act on arrays (the older writers' dict values only work at relaxation 1 without Anderson). The
   backward writer reads its target's own B (`reads_target`, B_abs in its source_fields), so it is a loop-back in any
   physics order. Not beside the older writer of the same arrays (validation error).
+- Thermoelectric (`definitions_thermoelectric.py`, weak forms in its header): heat_currents_seebeck (heat ->
+  electric_currents 'temperature_gradient', allocates the `seebeck` array through `target_material_arrays`: no
+  material property triggers it) and currents_heat_peltier (electric_currents -> heat 'thermoelectric_flux'). Both
+  slots are one float32 (d, n_elements) array, so they are same-mesh only (`mesh_transfer` None; `field_dofs` would
+  call them P0 scalars) and element meshes only (validation error on tensor meshes); the stationary loop relaxes /
+  mixes them like any array. Peltier without Seebeck on the pair is an error (Kelvin: one S, and only the Seebeck
+  coupling allocates it). The Seebeck part of J . E lives in q_joule (currents_heat_joule), the S T J flux in the
+  Peltier slot: dropping either breaks the junction balance. electric_currents_transient / _ac are not wired.
 
 ## Couplings across meshes
 - `CouplingType.mesh_transfer` / `value_kind` / `partner_materials` (comments in model/schema.py): 'field' transforms

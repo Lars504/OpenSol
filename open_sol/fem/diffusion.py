@@ -22,7 +22,7 @@ from ..core.monitors import FieldProbe
 from ..core.solver_base import PhysicsSolver
 from .assembly import (SplitCoefficient, _element_groups, _lagrange_at, _weights, assemble_edge_load,
                        assemble_edge_mass, assemble_load, assemble_mass, assemble_stiffness, element_basis_integrals,
-                       element_gradient_integrals, pattern_sum, stiffness_degree)
+                       element_gradient_integrals, pattern_sum, scatter_local, stiffness_degree)
 from .coefficient_pde import DeformedMesh
 from .dofs import lagrange_dofs
 from .elements import element_geometry, lagrange_basis
@@ -1045,6 +1045,31 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
                                                         point_gradients, weights)
         return self._clear_carriers(result)
 
+    def gradient_load(self, vector, density=None) -> np.ndarray:
+        """Full-numbering load (values.size) of int grad phi_i . g (+ int phi_i f) over the elements of the last
+        assembly: g (n_elements, 2) and f (n_elements,) constant per element (x r axisymmetric, per radian); the
+        weak divergence of a P0 flux, as solve(extra_load=) takes it. Exact for P0 g on straight elements (the
+        cached element_gradient_integrals rule)."""
+        if self.dofs is None:
+            raise RuntimeError(f'{self.label()}: assemble before gradient_load')
+        dofs = self.dofs
+        source = self.full if self.geometry is self.mesh else dofs
+        elements = dofs.elements
+        positions = source.element_position[elements]
+        degree = 2 * self.order + int(self.axisymmetric)
+        vector = np.asarray(vector, dtype=np.float64)
+        if vector.shape != (self.mesh.n_elements, 2):
+            raise ValueError(f'{self.label()}: gradient load of shape {vector.shape}, expected '
+                             f'({self.mesh.n_elements}, 2)')
+        gradients = element_gradient_integrals(source, degree, self.axisymmetric)[positions]
+        local = np.einsum('mnc,mc->mn', gradients, vector[elements])
+        if density is not None:
+            _, basis = element_basis_integrals(source, degree, self.axisymmetric)
+            local += basis[positions] * np.asarray(density, dtype=np.float64)[elements, None]
+        result = np.zeros(self.values.size)
+        result[dofs.global_ids] = scatter_local(dofs.n_dofs, dofs.element_dofs, local)
+        return result
+
     def _clear_carriers(self, result) -> dict:
         """Shell carriers (no conduction of their own, held dofs off the shell) read value and gradient 0, as unsolved
         elements; their measure stays (a shell's surface loss is put into them)."""
@@ -1821,6 +1846,21 @@ def fem_solve_host_ops(mesh, order, transient) -> tuple:
     if transient:   # C/dt u_old: one host CSR product (8 B value + 4 B index per entry, vector read and written)
         stream += unknowns * (12.0 * entries + 16.0)
     return (HostStream(stream), Transfer(12.0 * elements + 16.0 * unknowns), PythonCalls(_SOLVE_NUMPY_CALLS))
+
+
+def gradient_load_estimates(mesh, order, label) -> tuple:
+    """(host bytes, ops) of one FEMDiffusionSystem[3D].gradient_load with a density (the thermoelectric loads of
+    electric_currents / heat: per solve, coupled): the P0 vector and density, the cached int grad phi (n_local x d) and
+    int phi (n_local) rows, the per-element local load and its scatter, the full-numbering result; `label` names the
+    host temporaries item."""
+    from ..core.time_estimate import HostStream, PythonCalls   # lazy: estimates are CPU work of the model
+    unknowns, _ = fem_time_system(mesh, order)
+    elements = float(mesh.n_elements)
+    axes = 3 if mesh.kind == TETRAHEDRON_MESH else 2
+    local = _LOCAL_DOFS[(mesh.kind, int(order))]
+    temporaries = FLOAT64_BYTES * (elements * (2 * axes + 2 + local) + unknowns)
+    stream = FLOAT64_BYTES * (elements * (local * axes + 2 * local + axes + 1) + 2.0 * unknowns)
+    return ((label, int(temporaries)),), (HostStream(stream), PythonCalls(12))
 
 
 # ---- solve method (core.solve_method) of the diffusion physics: DiffusionSystem (core.fv_diffusion*) and the FEM

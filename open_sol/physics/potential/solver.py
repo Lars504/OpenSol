@@ -52,6 +52,14 @@ POCKELS_TENSOR_ARRAYS = ('pockels_r11', 'pockels_r12', 'pockels_r21', 'pockels_r
                          'pockels_r61', 'pockels_r62')
 OPTIONAL_POCKELS_SCHEMA = {name: (0.0, POCKELS_TENSOR_ARRAYS) for name in POCKELS_TENSOR_ARRAYS}
 
+# Seebeck coefficient S [V/K] per element: an optional electric_currents MaterialGrid array allocated only by the
+# heat_currents_seebeck coupling (no trigger property: a material's S alone allocates nothing), read on element meshes
+# with the element-mean grad T of the 'temperature_gradient' slot: J = sigma (E - S grad T).
+SEEBECK_ARRAY = 'seebeck'
+SEEBECK_SLOT = 'temperature_gradient'
+SEEBECK_COUPLING = 'heat_currents_seebeck'   # the coupling filling the slot (coupling.definitions_thermoelectric)
+OPTIONAL_SEEBECK_SCHEMA = {SEEBECK_ARRAY: (0.0, ())}
+
 # The schemas also hold the zz component (sigma_dc_zz / eps_dc_zz, read only by the tetrahedron solver
 # FEMPotentialPhysics3D; 2D ignores it, as heat's k_zz).
 KINDS = {
@@ -74,6 +82,7 @@ POTENTIAL_PROPERTY_ARRAYS = {
     'eps_dc_zz': ('eps_dc_zz',), 'eps_dc_xy': ('eps_dc_xy',),
     'r': tuple(POCKELS_SCHEMA), 'r_xx': ('r_xx',), 'r_yy': ('r_yy',), 'r_zz': ('r_zz',),
     **{name: (name,) for name in POCKELS_TENSOR_ARRAYS},
+    SEEBECK_ARRAY: (SEEBECK_ARRAY,),
 }
 
 # Scalar output (E5) prefix per kind: <prefix><feature> = held_flux of a voltage / terminal region [A/m | C/m].
