@@ -38,6 +38,7 @@ from .definition_transient import _ja_increments, _sets_ja, jiles_atherton_ops, 
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
+from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_3D, has_infinite_elements
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
                                  magnet_material_issues)
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_3D_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA,
@@ -836,6 +837,9 @@ def _time_estimate(settings_values, mesh, context):
                           'step)',)
     if _enabled(context.physics_spec, 'solid_conductor'):
         not_estimated += ('solid-conductor terminal potentials (one more factorisation each, at the first step)',)
+    if has_infinite_elements(context.physics_spec):
+        not_estimated += ("infinite-element layer: its blocks at a rule 2 degrees higher in the build, once more for "
+                          'its own curl matrix, and one product with it per step (its energy)',)
     if moving and on_cudss:
         not_estimated += ('the extra work of the unsymmetric (LU) cuDSS factorisation of moving conductors (the 3D '
                           'cuDSS fit prices an LDL^T; host SuperLU is an LU either way)',)
@@ -1182,6 +1186,7 @@ _FEATURES = (
                 description=_HARMONIC_DESCRIPTION, apply=_apply_harmonic_analysis, result=_harmonic_result,
                 validate=_validate_harmonic_analysis, grids=_GRIDS),
     external_circuit_feature(_DEVICE_FEATURES, _GRIDS),
+    INFINITE_ELEMENTS_TRANSIENT_3D,
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_TRANSIENT_3D_FIELD_INFOS.values())

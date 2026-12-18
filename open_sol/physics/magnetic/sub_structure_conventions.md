@@ -722,13 +722,25 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   mirror planes beside external_field) and the memory items over the shared factory `model.definition_infinite`
   (Params, apply, shared validation).
 - Covered: magnetostatics and magnetic_fields_ac on triangles (planar / axisymmetric, the shared
-  `fem.magnetostatics.curl_quadrature` blocks) and magnetostatics_3d on tetrahedra (scalar potential,
-  `FEMDiffusionSystem3D.stretch`). NOT magnetic_fields_transient (own one-point curl assembly), nor (yet) the Nedelec
-  types magnetic_fields_ac_3d / magnetic_fields_transient_3d; tensor meshes have no layer either. The feature is not
-  in those types' feature lists: keep it so until they apply the map. The fem side is ready: `nedelec_blocks_3d` takes
-  a `SplitCoefficient` with full tensors (fem sub file "Infinite elements": `map.curl_coefficient(nu)` for the curl
-  term, `map.vector_mass_coefficient(...)` for every mass-type term on the layer: j omega sigma, the gauge alpha);
-  the Newton tangent blocks (`nedelec_curl_tangent_blocks_3d`) stay unmapped (the layer is linear air: none there).
+  `fem.magnetostatics.curl_quadrature` blocks), magnetostatics_3d on tetrahedra (scalar potential,
+  `FEMDiffusionSystem3D.stretch`) and the Nedelec types magnetic_fields_ac_3d / magnetic_fields_transient_3d
+  (`nedelec_common3d`: feature types `INFINITE_ELEMENTS_AC_3D` / `_TRANSIENT_3D` with their own texts, entity rules
+  and memory). NOT magnetic_fields_transient (own one-point curl assembly); tensor meshes have no layer either.
+- Nedelec types: every `nedelec_blocks_3d` call over solved elements takes its coefficients through
+  `NedelecMagnetics3D._mapped(curl, mass)` (SplitCoefficients: `map.curl_coefficient` for the curl term,
+  `map.vector_mass_coefficient` for every mass-type term: gauge alpha, j omega sigma), so a new assembly pass that
+  calls `nedelec_blocks_3d` directly on the solved elements is wrong beside a layer. `set_infinite_elements` holds
+  the tangential dofs of the outer surface (`_infinite_dofs`, through `_held_dofs`; window faces only on the sides
+  the cartesian layer stretches, never a mirror plane's frame corner) and drops the `outside` elements from
+  `self.elements` (`_solvable_mask`: the AC surface layout starts from it). Totals take the layer's energy from its
+  own mapped curl matrix (`_layer_matrices`: AC (1/4) Re(a^H K a), transient (1/2) a K a and the right-point work
+  dA . K a), never from the rule-point B there; element B in the layer is the pulled-back curl A = det F F^-1 B'
+  (displayed, probes read it), w_mag / H / q read 0. The Newton tangent blocks (`nedelec_curl_tangent_blocks_3d`)
+  stay unmapped: saturating / hysteretic / magnet / small-signal elements in the layer are refused. AC external field:
+  the lift g (A0 about the layer centre on the inner region's dofs) holds the insulation faces and enters the load
+  int_inner curl W . H0 + (K + M)_layer g, the inner region's natural window faces corrected by +int W . (n x H0)
+  (`_background_load`); the layer's natural faces must be crossed normally. Transient: no external field beside the
+  layer (its held lift would have to move into the free inner dofs).
 - The layer is source-free air (mu_dc = 1, no remanence / curve / coil / current / sigma / core_loss / held
   region): every solver refuses anything else at build, never silently. Elements beyond a radial layer's outer
   surface (window corners) are held at 0 (`InfiniteElementMap.outside`).
@@ -738,14 +750,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   integral over the stretched exterior diverges. Insulation / Dirichlet faces the layer does not reach hold the lift,
   so the centre must lie on every mirror plane beside an external field (validated); natural faces must be crossed
   (2D symmetry) / passed (3D insulation) by the field as the mirror rules say.
-- Element-mean fields (B, H, w_mag, q_*) read 0 in the layer; its nodal display and any probe / 'at' value placed in it
+- Element-mean fields (B, H, w_mag, q_*) read 0 in the layer (Nedelec types: pulled-back B, see above); its nodal display and any probe / 'at' value placed in it
   are the stretched-coordinate field: self-tests read points >= 3 elements inside the inner surface. Totals (energy,
   losses) include the layer; with an external field its energy is that of the reduced field.
 - A system rebuilds its curl blocks on `set_infinite_elements` (one layer per physics): anything caching
   `element_measure` / `blocks` (AC `_measure`, `_kept_curl`, Newton `_tangent_pattern`) must refresh in
   `_infinite_changed`.
 - Self-tests `selftests_infinite.py`: cylinder / sphere in B0 against closed forms (1e-2 B0, 3D 3e-2) and the bifilar
-  energy (5e-3), each with a truncated-window run that must be >= 2x worse. A spherical layer needs >= 3 P2 elements
+  energy (5e-3), each with a truncated-window run that must be >= 2x worse; the Nedelec types against
+  magnetostatics_3d with the same cartesian layer (`magnetic_ac_3d_infinite_elements`, registered by
+  definition_ac3d; it also runs the transient type). A spherical layer needs >= 3 P2 elements
   across it: with two the mapped dipole is ~10 % too stiff (3D sphere: B inside +3 % of B0).
 
 ## Thin layers, thin gaps, impedance boundaries (`thin_layers.py`)
