@@ -1,15 +1,22 @@
 """The 'infinite_elements' feature of the magnetic types on element meshes (magnetostatics and magnetic_fields_ac on
-triangles, magnetostatics_3d on tetrahedra): its FeatureTypes (2D, 3D) over the shared factory of
-model.definition_infinite (Params, apply, shared validation) with the magnetic texts, the external-field centring rule
-and the memory estimate; the map itself is fem.infinite_elements, the solvers apply it in their assembly (system_fem /
-solver_ac_fem curl blocks, solver_fem3d stiffness). Imports no cupy at module level."""
+triangles, magnetostatics_3d, magnetic_fields_ac_3d and magnetic_fields_transient_3d on tetrahedra): its FeatureTypes
+(2D, 3D scalar potential, the two 3D edge-element types) over the shared factory of model.definition_infinite (Params,
+apply, shared validation) with the magnetic texts, the external-field centring rule, the edge-element types' entity
+rules and the memory estimates; the map itself is fem.infinite_elements, the solvers apply it in their assembly
+(system_fem / solver_ac_fem curl blocks, solver_fem3d stiffness, nedelec_common3d mapped curl / mass coefficients).
+Imports no cupy at module level."""
 from functools import partial
 
-from ...core.memory_estimate import BOOL_BYTES, FLOAT64_BYTES, MemoryEstimate
-from ...model.definition_infinite import (INFINITE_ELEMENTS_FEATURE, has_infinite_elements,
+from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
+                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate)
+from ...model.definition_infinite import (INFINITE_ELEMENTS_FEATURE, RADIAL_MIRROR_REASON, has_infinite_elements,
                                           infinite_elements_feature_type)
+from ...model.definition_periodic import PERIODIC_FEATURE
+from ...model.geometry import expand_entities
+from ...model.schema import Issue
 
-__all__ = ('INFINITE_ELEMENTS_2D', 'INFINITE_ELEMENTS_3D', 'INFINITE_ELEMENTS_FEATURE', 'has_infinite_elements')
+__all__ = ('INFINITE_ELEMENTS_2D', 'INFINITE_ELEMENTS_3D', 'INFINITE_ELEMENTS_AC_3D', 'INFINITE_ELEMENTS_FEATURE',
+           'INFINITE_ELEMENTS_TRANSIENT_3D', 'has_infinite_elements')
 
 _DESCRIPTION = (
     'Infinite-element domain: the selected domain objects form a layer around the modelled region (a frame of '
@@ -64,3 +71,112 @@ _magnetic_feature_type = partial(infinite_elements_feature_type, summary=_SUMMAR
                                  centred_on_mirrors=_external_field, memory_estimate=_memory)
 INFINITE_ELEMENTS_2D = _magnetic_feature_type(three_d=False)
 INFINITE_ELEMENTS_3D = _magnetic_feature_type(three_d=True)
+
+
+# ---- the 3D edge-element (Nedelec A) types: magnetic_fields_ac_3d, magnetic_fields_transient_3d ----
+_NEDELEC_LOCAL_DOFS = 20      # dofs per tetrahedron at Nedelec degree 2 (the upper figure of the layer's matrices)
+_NEDELEC_DOFS_PER_ELEMENT = 7   # ~2 (edges + faces) / elements at degree 2: the lift and load vectors (upper figure)
+_LAYER_CHUNK = 5_000          # = nedelec_common3d.LAYER_CHUNK (that module imports cupy)
+_NEDELEC_MAP = (
+    'Infinite-element domain (3D edge elements): the selected domain objects form a layer around the modelled region '
+    "(a frame of boxes for 'cartesian', a spherical or cylindrical shell for the others, e.g. a difference of two "
+    'spheres) whose coordinates are stretched onto the unbounded exterior, so the open-space field is modelled in a '
+    'small window. Map: depth s into the layer from its inner surface -> s P / (P - s), P = pole_distance (0 = the '
+    'layer thickness: the outer surface at infinity, the default; a larger P puts it at the finite distance w P / (P - '
+    "w)); slope 1 at the inner surface. 'cartesian' stretches each axis beyond the inner box (faces without a layer, "
+    "e.g. mirror planes, are not stretched); 'cylindrical' radially about the line through the centre along `axis` "
+    "plus the end caps; 'spherical' radially about the centre. The inner surface of a radial layer must be a sphere / "
+    'cylinder about the centre (checked at build). Weak form: in the layer A is the covariant pullback F^T A\' (F = '
+    "dx'/dx; tangential traces, so the edge dofs, unchanged), the curl-curl term takes F^T nu F / det F and the mass "
+    'terms (the gauge regularisation) det F F^-1 m F^-T, at a rule 2 degrees higher; the tangential dofs of the outer '
+    'surface are held at 0 (the far field) and the elements beyond it (the corners of a shell inscribed in the window) '
+    'leave the solve. The layer is source-free lossless linear air: mu_dc = 1, no sigma_dc, coil (winding or its '
+    'opening), solid or moving conductor, saturating, hysteretic or magnet material there or beyond it, no applied-'
+    'field face on it (build errors; features sharing domain objects with the layer: validation errors), and window '
+    'faces on its outer surface stay magnetic insulation. Totals: the energy includes the layer (the exterior field '
+    "energy, from the layer's mapped curl matrix). Element fields: B in the layer is the pulled-back curl A = det F "
+    "F^-1 B' (equal to the field at the inner surface, not the physical field deeper in), w_mag and H read 0 there; "
+    'probes placed in the layer read the pulled-back B. Not beside a periodic / sector condition; one per physics.')
+_AC_3D_DESCRIPTION = (
+    _NEDELEC_MAP + ' magnetic_fields_ac_3d: no mu_dc_loss, laminated core, core_loss, effective_curve / small_signal '
+    'material, impedance boundary or thin layer on the layer either. With external_field the field is applied at '
+    'infinity: the unknown is the total A in the modelled region and the reduced one (total minus A0 = B x (r - c) / '
+    '2, c = the layer centre) in the layer, coupled by a load on the dofs next to the inner surface; insulation faces '
+    'the layer does not reach hold the total A0, natural faces of the modelled region keep their condition on the '
+    'total field, natural faces of the layer (e.g. a symmetry plane through it) must be crossed normally by the field, '
+    'and the centre lies on every mirror plane; the energy then counts the scattered field in the layer, and its B '
+    'display and probes there show the pulled-back reduced field.')
+_TRANSIENT_3D_DESCRIPTION = (
+    _NEDELEC_MAP + ' magnetic_fields_transient_3d: no external_field beside the layer (drive the field by coils '
+    'inside it).')
+_NEDELEC_SUMMARY = ('Turns the selected outer layer of the model into open space reaching to infinity, so the '
+                    'magnetic field of coils and conductors can spread out freely and the drawn region can be kept '
+                    'small.')
+# features whose domain objects may not be part of the layer (validation; the solver refuses the elements at build)
+_AC_3D_DOMAIN_FEATURES = ('coil', 'solid_conductor', 'laminated_core', 'core_loss', 'impedance_boundary')
+_TRANSIENT_3D_DOMAIN_FEATURES = ('coil', 'solid_conductor', 'moving_conductor')
+
+
+def _entities(spec, selection) -> set:
+    try:
+        return set(expand_entities(spec, selection))
+    except (ValueError, KeyError, TypeError):   # reported by the selection checks
+        return set()
+
+
+def _nedelec_issues(vctx, physics_spec, feature_spec, values, path, domain_features=(), external_field=True) -> list:
+    """Domain features sharing objects with the layer, a periodic / sector condition beside it, and (external_field
+    False) an external field beside it: errors."""
+    layer = _entities(vctx.spec, feature_spec.selection) - {'all'}
+    issues = []
+    for feature in physics_spec.features:
+        if not feature.enabled or feature is feature_spec:
+            continue
+        if feature.type in domain_features:
+            shared = sorted(layer & _entities(vctx.spec, feature.selection))
+            if shared:
+                issues.append(Issue('error', path, f"{feature.type} '{feature.name}' shares {', '.join(shared)} with "
+                                                   'the infinite-element layer, which must be source-free air: keep '
+                                                   'it inside the layer'))
+        elif feature.type == PERIODIC_FEATURE:
+            issues.append(Issue('error', path, f"{PERIODIC_FEATURE} '{feature.name}' beside infinite elements is not "
+                                               'supported'))
+        elif feature.type == 'external_field' and not external_field:
+            issues.append(Issue('error', path, f"external_field '{feature.name}' beside infinite elements is not "
+                                               'supported by this physics (drive the field by coils inside the '
+                                               'layer)'))
+    return issues
+
+
+def _nedelec_memory(values, n_selected_cells, mesh, complex_values=True):
+    """Host bool masks of the layer, its inner region and outside (per element); the layer's own mapped matrices
+    (AC: curl and mass, complex128; transient: curl, float64) at n_local^2 entries per layer element (an upper figure,
+    degree 2) with one chunk of their COO temporaries; AC also the applied-field lift and load (complex128 per dof)."""
+    elements = int(getattr(mesh, 'n_elements', 0))
+    layer = int(n_selected_cells)
+    entries = _NEDELEC_LOCAL_DOFS * _NEDELEC_LOCAL_DOFS
+    chunk = min(layer, _LAYER_CHUNK) * entries
+    if complex_values:
+        items = (('infinite-element layer curl and mass matrices (complex128 CSR)',
+                  2 * COMPLEX128_CSR_ENTRY_BYTES * entries * layer),
+                 ('infinite-element applied-field lift and load (complex128)',
+                  2 * COMPLEX128_BYTES * _NEDELEC_DOFS_PER_ELEMENT * elements),
+                 ('infinite-element layer blocks of one chunk and their COO indices',
+                  chunk * (2 * COMPLEX128_BYTES + 2 * INT64_BYTES)))
+    else:
+        items = (('infinite-element layer curl matrix (float64 CSR)', FLOAT64_CSR_ENTRY_BYTES * entries * layer),
+                 ('infinite-element layer blocks of one chunk and their COO indices',
+                  chunk * (2 * FLOAT64_BYTES + 2 * INT64_BYTES)))
+    return MemoryEstimate.from_items(host_items=(
+        ('infinite-element masks (host bool)', 3 * BOOL_BYTES * elements), *items))
+
+
+INFINITE_ELEMENTS_AC_3D = infinite_elements_feature_type(
+    three_d=True, summary=_NEDELEC_SUMMARY, description=_AC_3D_DESCRIPTION, centre_note=_CENTRE_NOTE,
+    mirror_reason=_MIRROR_REASON, centred_on_mirrors=_external_field,
+    validate=partial(_nedelec_issues, domain_features=_AC_3D_DOMAIN_FEATURES),
+    memory_estimate=_nedelec_memory)
+INFINITE_ELEMENTS_TRANSIENT_3D = infinite_elements_feature_type(
+    three_d=True, summary=_NEDELEC_SUMMARY, description=_TRANSIENT_3D_DESCRIPTION, mirror_reason=RADIAL_MIRROR_REASON,
+    validate=partial(_nedelec_issues, domain_features=_TRANSIENT_3D_DOMAIN_FEATURES, external_field=False),
+    memory_estimate=partial(_nedelec_memory, complex_values=False))

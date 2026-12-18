@@ -231,6 +231,22 @@ A new accepted sync joins this list.
   body (static selection); each evaluation gathers the surface items' values only (one device-to-host copy). A body
   on a rotational sector cut joins its copies by `sector_totals` (after `unfold_totals`, before `moment_about`).
 
+## Field lines (`field_lines`, host numpy)
+- One tracer for every field-line user (breakdown integrals now, particle tracing later): `trace_field_lines` over a
+  FieldSampler (`dimensions` + `sampler(points) -> (field, valid)`, module header). Samplers hold host arrays: a gpu
+  caller copies the field down once per evaluation, never per stage. Tensor windows: `GridSampler` (cell-centre
+  components, stop cells left out of the interpolation: held electrodes carry E = 0); element meshes:
+  `fem.field_samplers.LagrangeGradientSampler` (core never imports fem). A new sampler keeps `valid` False outside
+  the region and in stop regions; weak fields end lines by `field_floor`, not by the sampler.
+- Line ends: a blocked step becomes a ceiling that later steps bisect, so a line ends within 2 min_step of the edge in
+  ~log2 iterations; do not replace it by a plain shrink factor (that costs ~2 log4 accepted steps per line end, each
+  a full stage set over all running lines). Steps <= JUMP_STEPS x min_step waive the field-change criterion, so field
+  jumps at material interfaces never stall a line.
+- `IonizationPaths` integrates alpha and eta per segment with the logarithmic mean (exact for exponential variation)
+  and clips (alpha - eta) per segment, so K counts only where alpha > eta; inception scales assume K rises with the
+  scale (log bisection). Gas models are objects with `coefficients(|E|) -> (alpha, eta)` (non-negative, finite:
+  refused otherwise); expression models live with their definition (core has no expressions).
+
 ## Cut geometry (`cut_cells`, host numpy)
 - Everything works on a membership test inside(x, y) -> bool of float64 host arrays (2D names wrap the
   any-dimension `segment_*` / `rectangle_free_areas`: em_fdtd_3d's conformal PEC passes 3D points). Callers locate only
@@ -602,8 +618,9 @@ A new accepted sync joins this list.
   caller's `time` from the committed state (a restart each step: the old companion model's equations, rounding may
   differ); upgraded callers pass `stage_coefficients(scheme, dt, dt_previous, stage, start=t)` and `time` = its stage
   time. The step must start at the committed circuit time (RuntimeError otherwise; before the first commit the reset
-  state moves to the field's start): commit() every accepted step, discard() a rejected one, reset() after restoring a
-  field state (the circuit state is not in the field's solution_state). A non-converged stage raises
+  state moves to the field's start): commit() every accepted step, discard() a rejected one; a field solver keeps
+  `snapshot()` in its solution_state and `restore()`s it with the field state (else reset()). snapshot shares the
+  committed points (CircuitSystem.snapshot / restore): never write committed arrays in place. A non-converged stage raises
   CircuitNotConverged (shrink dt). Default callers ignore events and breakpoints: a voltage-controlled switch then
   flips at commit() (one-step lag) and PWM / PULSE corners fall on step ends only by chance. Port flux linkages for
   the LTE: `port_flux_error` needs the reset state's projections (`set_port_start(column . x_start)`) and weighs with
@@ -651,6 +668,8 @@ A new accepted sync joins this list.
   and the stepper restart after it; breakpoints() already drops corners within rounding of t0, so call it from the
   current time, never from a time nudged past a corner.
 
+- Engine self-tests: `selftests_circuit` (cases mna_* registered in model.selftests_analytic; uncalibrated
+  tolerances listed at its top): a change of device / netlist / source / stepping behaviour updates its checks.
 - Export (`circuit_export.lumped_subckt`, layout in its header): takes plain arrays + port names, never physics
   objects or result tables; a caller holding a matrix table unpacks it. Per-length matrices (2D planar impedance /
   capacitance / conductance per metre) are multiplied only by an explicit `per_length=True, length=` (a length without

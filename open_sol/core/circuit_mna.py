@@ -919,6 +919,24 @@ class CircuitSystem:
             self.counters['discards'] += 1
         self._pending = []
 
+    def snapshot(self) -> tuple:
+        """The committed transient state (history points, rate, switch states) for restore(); RuntimeError with a
+        pending step. The points are shared, not copied: committed arrays are never written in place."""
+        if self._pending:
+            raise RuntimeError(f'{self.label}: snapshot with a pending step (commit or discard it first)')
+        return tuple(self._history), self._rate, self._states.copy()
+
+    def restore(self, snapshot) -> None:
+        """Back to a snapshot() of this system: its committed state, no pending step (counters keep counting)."""
+        history, rate, states = snapshot
+        if not history or np.shape(states) != (len(self._switches),) or history[0].x.shape != (self.size,):
+            raise ValueError(f'{self.label}: the snapshot is not of this circuit')
+        self._history = list(history)
+        self._rate = rate
+        self._states = np.array(states, dtype=bool)
+        self._pending = []
+        self._start_flips = 0
+
     def flip_switches(self, names) -> None:
         """Flip the named switches at the committed time (a 'start' SwitchEvent; no pending step). The caller restarts
         by backward Euler. RuntimeError after MAX_START_FLIPS flips at one time (chattering: add hysteresis VH)."""

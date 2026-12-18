@@ -49,6 +49,8 @@ from .forces import ELECTROSTATIC_FORCE_FEATURE
 from .definition_terminals import (DRIVE_PARAM, anchors, apply_drive_region, design_refusal, drive_features, drive_of,
                                    drive_param, drive_solve_text, held_voltage, matrix_feature_type, target_param,
                                    terminal_memory_estimate, terminal_time_estimate, with_drive_validation)
+from .breakdown import (BREAKDOWN_FEATURE_TYPE, BREAKDOWN_SCALARS_HELP, with_breakdown_scalars,
+                        with_breakdown_time)
 
 CURRENTS_TYPE_NAME = 'electric_currents'
 ELECTROSTATICS_TYPE_NAME = 'electrostatics'
@@ -1493,6 +1495,7 @@ def _potential_physics_type(kind):
             description=_ELECTROLYTE_DESCRIPTION, apply=_apply_electrolyte, validate=_validate_electrolyte,
             memory_estimate=_electrolyte_memory_estimate, grids=_BOTH_GRIDS),)
         features += (ELECTROSTATIC_FORCE_FEATURE,)   # force_calculation (forces.py); currents has no D
+        features += (BREAKDOWN_FEATURE_TYPE,)   # breakdown_integral (breakdown.py): field lines of E
     field_infos = tuple(names.renderer_class.field_infos.values())
     state_infos = tuple(info for info in field_infos   # computed on read, not in state()
                         if info.name not in ION_CONCENTRATION_FIELDS and info.name != DESIGN_DENSITY_INFO.name)
@@ -1530,9 +1533,10 @@ def _potential_physics_type(kind):
         create=_make_create(kind),
         validate=_make_validate(kind),
         memory_estimate=_make_memory_estimate(kind),
-        time_estimate=_make_time_estimate(kind),
-        scalar_outputs=with_force_scalars(_make_scalar_outputs(kind)),
-        scalar_outputs_help=_SCALAR_OUTPUTS_HELP[kind] + (force_scalars_help(None) if spec.with_ions else ''),
+        time_estimate=with_breakdown_time(_make_time_estimate(kind)),
+        scalar_outputs=with_force_scalars(with_breakdown_scalars(_make_scalar_outputs(kind))),
+        scalar_outputs_help=_SCALAR_OUTPUTS_HELP[kind] + (force_scalars_help(None) + BREAKDOWN_SCALARS_HELP
+                                                          if spec.with_ions else ''),
     )
 
 
@@ -1544,6 +1548,7 @@ def _selftest_cases():
     """The potential SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests import SELFTEST_CASES
     from .selftests_axisymmetric import AZIMUTHAL_SELFTEST_CASES
+    from .selftests_breakdown import BREAKDOWN_SELFTEST_CASES
     from .selftests_coordinates import COORDINATE_SELFTEST_CASES
     from .selftests_electrolyte import ELECTROLYTE_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
@@ -1554,7 +1559,8 @@ def _selftest_cases():
     from .selftests_terminals import TERMINAL_SELFTEST_CASES
     return (SELFTEST_CASES + AZIMUTHAL_SELFTEST_CASES + COORDINATE_SELFTEST_CASES + FEM_SELFTEST_CASES
             + FEM_3D_SELFTEST_CASES + ELECTROLYTE_SELFTEST_CASES + MIRROR_SELFTEST_CASES
-            + TERMINAL_NETWORK_SELFTEST_CASES + TERMINAL_SELFTEST_CASES + FORCE_SELFTEST_CASES)
+            + TERMINAL_NETWORK_SELFTEST_CASES + TERMINAL_SELFTEST_CASES + FORCE_SELFTEST_CASES
+            + BREAKDOWN_SELFTEST_CASES)
 
 
 def register(registry):

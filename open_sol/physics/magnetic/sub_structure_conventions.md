@@ -390,10 +390,26 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 
 ## magnetic_fields_transient (MagneticTransientFEMPhysics, planar or axisymmetric triangles; hysteresis, saturation)
 - Own step loop (not `quasi_static_step`): fields, probes and terminal values belong to t + dt; dt None / inf only
-  samples the probes. dt_limit = time_step. time_scheme 'backward_euler' or variable-step 'bdf2' (`bdf_coefficients`,
-  a local copy in the solver: importing the shared one is circular). BDF2 takes backward Euler for its first step and
-  keeps A_n-1 and dt_n-1 (solution_state; reset_records clears them). An external circuit steps by backward Euler:
-  BDF2 beside it raises at finalize and is a validation error.
+  samples the probes. dt_limit = time_step. time_scheme 'backward_euler' or variable-step 'bdf2'
+  (`core.time_stepping.bdf_coefficients`; core never imports physics, so no cycle). BDF2 takes backward Euler for its
+  first step and keeps A_n-1 and dt_n-1 (solution_state; reset_records clears them).
+- Steps are `_attempt` (solve; touches no committed state: the JA trial, magnet caps, circuit commit, conductors and
+  `_finish_step` wait) then `_accept` or `_discard` (circuit discard, the coils' circuit_current back to the committed
+  values). Anything new a step commits goes into `_accept`, never into the solve path: with a circuit an attempt may be
+  thrown away. `_seed_rest` (rest B / H, JA M0, core windows, the harmonic rest sample) must stay repeatable.
+- Without an external circuit step(t, dt) is exactly one attempt + accept (failures raise). With one, `_circuit_steps`
+  sub-steps [t, t + dt] (reference loop: core.circuit_transient.simulate_transient) with a `StepController`
+  (max_step = time_step, adaptive_time_step / time_tolerance from `circuit_step_params`) kept across step() calls
+  (`_controller`; None after reset_records / restore_solution: the next step restarts by backward Euler from the
+  committed circuit time, bitwise, and before the circuit's first step `set_port_start(load[free] . A[free])`). Field
+  and circuit share (dt, controller.previous_step): `_attempt` refuses a circuit stage whose c differs from c0 / dt, and
+  a BDF2 step whose dt_previous differs from the field's history. Order per attempt: breakpoints(t, t_end) (+ an
+  inside-event time) -> propose -> stage_coefficients(start=t) -> `_attempt` (FieldNotConverged / CircuitNotConverged:
+  newton_failed, retake) -> switch_event (inside: retake landing on it; start: flip_switches + restart) -> judge on
+  step_error (adaptive; the first step from rest is accepted unjudged and restarts) -> `_accept` (flips restart).
+  Limits MAX_STEP_ATTEMPTS / MAX_EVENT_RETAKES (not hysteresis' MAX_SUBSTEPS). History rows (circuit records, B-H
+  loops, harmonics, core-loss windows, the heat window) grow per sub-step; probes sample at the runner's step ends.
+  adaptive_time_step without a circuit is a validation error and a finalize raise (no field error estimate).
 - Geometry (`geometry` setting, AXISYMMETRIC_SPACE_SETTINGS): planar A_z x thickness, or axisymmetric A_phi per
   radian (depth 2 pi, r weights, x_lo is the axis: A_phi = 0 held, no natural feature there, validation error with a
   feature on x_lo). Curl at points: planar one point per element (exact for P1), axisymmetric the degree-4 rule
@@ -424,8 +440,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   fixed dt: two factorisations; RecycledFactor applies RECYCLE_MAX_ITERATIONS per operator, not per solve, so an
   operator that stays gets its own factor after a few recycled solves).
 - Circuit ports: column = coil load (turns dir / S int phi) on the free dofs, zero on the conductor border rows;
-  voltage_scale m depth / dt, series m R_dc, offset m depth / dt load . (A_held - A_start) (m = coil.mirror_factor);
-  the circuit's solve is pending until `circuit.commit()` after convergence. The factor is complex though the system
+  voltage_scale m depth c0 / dt, series m R_dc, offset m depth (c0 load . A_held - load . history) / dt (m =
+  coil.mirror_factor, history = w_n A_n + w_previous A_n-1 of the step: `_step_context`; backward Euler gives the old
+  m depth / dt load . (A_held - A_start)); the port flux linkage of the LTE is then voltage_scale / c = m depth column
+  . x. The circuit's solve is pending until `_accept` commits it. The outer Newton also needs the coil currents of the
+  coupled solve settled (`_currents_settled`, tolerance x |I| + circuit ABSTOL); the line search keeps them frozen.
+  Circuit state is in solution_state (`FieldCircuit.snapshot` / `restore`). The factor is complex though the system
   is real: real parts are kept.
 - Eddy currents outside solid conductors carry no electric potential; windings carry none. Solid conductors
   (`SolidConductor`): J = sigma (-dA/dt + g v), g = 1 planar / 1 / r axisymmetric, v = V / depth. Voltage drive:
@@ -491,7 +511,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   . dB), the band terms (energy change at the ACCEPTED angle, frozen-flux rotor work, (1/2) dA . K_b dA), dt x ohmic
   loss and the BDF2 remainder (dA - dt dA/dt) . (M dA/dt - sum v coupling) (0 for backward Euler), the rest is
   numerical_dissipation. Keep it exact when adding terms: the rest state seeds `_last_*` before the first step, held
-  values enter through the held-row residual. The mechanical side (kinetic + friction + load) is NOT exactly the rotor
+  values enter through the held-row residual, and every term uses the accepted sub-step's own dt, scale and history
+  (variable steps: a restart step is backward Euler, its remainder 0). The mechanical side (kinetic + friction + load) is NOT exactly the rotor
   work (backward Euler damps the swing).
 - Estimates (`definition_transient`): memory counts the rule points (`_rule_points`), _POINT_VALUES /
   _ELEMENT_VALUES, live evaluations (_EVALUATION_*, _EVALUATIONS_ALIVE), _DOF_VECTORS, curve terms
@@ -722,13 +743,25 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   mirror planes beside external_field) and the memory items over the shared factory `model.definition_infinite`
   (Params, apply, shared validation).
 - Covered: magnetostatics and magnetic_fields_ac on triangles (planar / axisymmetric, the shared
-  `fem.magnetostatics.curl_quadrature` blocks) and magnetostatics_3d on tetrahedra (scalar potential,
-  `FEMDiffusionSystem3D.stretch`). NOT magnetic_fields_transient (own one-point curl assembly), nor (yet) the Nedelec
-  types magnetic_fields_ac_3d / magnetic_fields_transient_3d; tensor meshes have no layer either. The feature is not
-  in those types' feature lists: keep it so until they apply the map. The fem side is ready: `nedelec_blocks_3d` takes
-  a `SplitCoefficient` with full tensors (fem sub file "Infinite elements": `map.curl_coefficient(nu)` for the curl
-  term, `map.vector_mass_coefficient(...)` for every mass-type term on the layer: j omega sigma, the gauge alpha);
-  the Newton tangent blocks (`nedelec_curl_tangent_blocks_3d`) stay unmapped (the layer is linear air: none there).
+  `fem.magnetostatics.curl_quadrature` blocks), magnetostatics_3d on tetrahedra (scalar potential,
+  `FEMDiffusionSystem3D.stretch`) and the Nedelec types magnetic_fields_ac_3d / magnetic_fields_transient_3d
+  (`nedelec_common3d`: feature types `INFINITE_ELEMENTS_AC_3D` / `_TRANSIENT_3D` with their own texts, entity rules
+  and memory). NOT magnetic_fields_transient (own one-point curl assembly); tensor meshes have no layer either.
+- Nedelec types: every `nedelec_blocks_3d` call over solved elements takes its coefficients through
+  `NedelecMagnetics3D._mapped(curl, mass)` (SplitCoefficients: `map.curl_coefficient` for the curl term,
+  `map.vector_mass_coefficient` for every mass-type term: gauge alpha, j omega sigma), so a new assembly pass that
+  calls `nedelec_blocks_3d` directly on the solved elements is wrong beside a layer. `set_infinite_elements` holds
+  the tangential dofs of the outer surface (`_infinite_dofs`, through `_held_dofs`; window faces only on the sides
+  the cartesian layer stretches, never a mirror plane's frame corner) and drops the `outside` elements from
+  `self.elements` (`_solvable_mask`: the AC surface layout starts from it). Totals take the layer's energy from its
+  own mapped curl matrix (`_layer_matrices`: AC (1/4) Re(a^H K a), transient (1/2) a K a and the right-point work
+  dA . K a), never from the rule-point B there; element B in the layer is the pulled-back curl A = det F F^-1 B'
+  (displayed, probes read it), w_mag / H / q read 0. The Newton tangent blocks (`nedelec_curl_tangent_blocks_3d`)
+  stay unmapped: saturating / hysteretic / magnet / small-signal elements in the layer are refused. AC external field:
+  the lift g (A0 about the layer centre on the inner region's dofs) holds the insulation faces and enters the load
+  int_inner curl W . H0 + (K + M)_layer g, the inner region's natural window faces corrected by +int W . (n x H0)
+  (`_background_load`); the layer's natural faces must be crossed normally. Transient: no external field beside the
+  layer (its held lift would have to move into the free inner dofs).
 - The layer is source-free air (mu_dc = 1, no remanence / curve / coil / current / sigma / core_loss / held
   region): every solver refuses anything else at build, never silently. Elements beyond a radial layer's outer
   surface (window corners) are held at 0 (`InfiniteElementMap.outside`).
@@ -738,14 +771,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   integral over the stretched exterior diverges. Insulation / Dirichlet faces the layer does not reach hold the lift,
   so the centre must lie on every mirror plane beside an external field (validated); natural faces must be crossed
   (2D symmetry) / passed (3D insulation) by the field as the mirror rules say.
-- Element-mean fields (B, H, w_mag, q_*) read 0 in the layer; its nodal display and any probe / 'at' value placed in it
+- Element-mean fields (B, H, w_mag, q_*) read 0 in the layer (Nedelec types: pulled-back B, see above); its nodal display and any probe / 'at' value placed in it
   are the stretched-coordinate field: self-tests read points >= 3 elements inside the inner surface. Totals (energy,
   losses) include the layer; with an external field its energy is that of the reduced field.
 - A system rebuilds its curl blocks on `set_infinite_elements` (one layer per physics): anything caching
   `element_measure` / `blocks` (AC `_measure`, `_kept_curl`, Newton `_tangent_pattern`) must refresh in
   `_infinite_changed`.
 - Self-tests `selftests_infinite.py`: cylinder / sphere in B0 against closed forms (1e-2 B0, 3D 3e-2) and the bifilar
-  energy (5e-3), each with a truncated-window run that must be >= 2x worse. A spherical layer needs >= 3 P2 elements
+  energy (5e-3), each with a truncated-window run that must be >= 2x worse; the Nedelec types against
+  magnetostatics_3d with the same cartesian layer (`magnetic_ac_3d_infinite_elements`, registered by
+  definition_ac3d; it also runs the transient type). A spherical layer needs >= 3 P2 elements
   across it: with two the mapped dipole is ~10 % too stiff (3D sphere: B inside +3 % of B0).
 
 ## Thin layers, thin gaps, impedance boundaries (`thin_layers.py`)
@@ -853,7 +888,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Superconductor (feature, 2D transient only): A formulation, J = J(E) at E = -dA/dt of the BDF rate replaces sigma E
   (`_Evaluation.current_force`, added in `_base_residual`, `_residual_norm` and the external-field reaction; the
   tangent c0 / dt int J' phi phi on a degree-4 rule). The step context (`SuperconductorTerms.set_step`) is set in
-  `_advance` after the rest evaluation and cleared after the step: `_constitutive` outside a step has no SC term.
+  `_attempt` after the rest evaluation and cleared by `_accept` / `_release_step`: `_constitutive` outside a step has
+  no SC term.
   Loss int J . E dV joins eddy_energy / eddy_loss / q_eddy / J_z; the BDF2 difference change . current_force - dt
   loss goes to the scheme remainder. Kim J_c uses the step-start element-mean B (lag). Its elements need sigma_dc 0,
   no coil / solid conductor / band; the all-natural pin of `_bind_held` is skipped with superconductors (they fix

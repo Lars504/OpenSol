@@ -139,6 +139,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   point sets read-only and reuse them (TriangleAccess keeps them per raster shape), and a renderer keeps its DofMap (a
   new map per read rebuilds the sampler). Session code never keeps basis arrays at module level (root "Selftest
   reuse"); `raster_sampler` / `locator` module caches are for scripts and self-tests.
+- Ever-new point sets (field-line stages: `field_samplers.LagrangeGradientSampler`) locate through
+  `TriangleDomain.point_locator(order)` / `TetrahedronDomain.point_locator()`, the same locators without the point-set
+  store: `located()` / `locate()` would hash every set and evict the Session's kept rasters.
 - PointLocator: locate with the dof map's geometry order. On strongly graded meshes one bucket can hold ~40 % of the
   elements (seconds for ~10^4 points in the refined zone): locate few points there or read values from the dofs.
 - Transfers (`transfer.py` header and docstrings): the build uses them through `model.mesh_transfer.TriangleTransfer`

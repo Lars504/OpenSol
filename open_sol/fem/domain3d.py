@@ -96,6 +96,13 @@ class TetrahedronDomain:
     def release_coordinate_grids(self):
         self._coordinate_cache.clear()
 
+    def point_locator(self) -> PointLocator3D:
+        """The kept PointLocator3D (the one locate() uses, built on first use) for callers locating ever-new points
+        (field-line tracing): no point-set store, where locate() would hash and keep every set."""
+        if self._locator is None:
+            self._locator = PointLocator3D(self.mesh)
+        return self._locator
+
     def locate(self, points) -> tuple:
         """(elements (p,) int64, -1 outside; reference coordinates (p, 3)) of points (p, 3) [m], read-only arrays
         remembered per point set (lattice planes come again for every component) up to LOCATE_CACHE_POINTS; a read-only
@@ -107,9 +114,7 @@ class TetrahedronDomain:
         key = hashlib.blake2b(host.tobytes(), digest_size=16).digest()
         located = self._located.get(key)
         if located is None:
-            if self._locator is None:
-                self._locator = PointLocator3D(self.mesh)
-            located = self._locator.locate(host)
+            located = self.point_locator().locate(host)
             for array in located:
                 array.flags.writeable = False
             if len(host) <= LOCATE_CACHE_POINTS:
