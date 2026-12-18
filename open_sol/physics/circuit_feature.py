@@ -65,7 +65,13 @@ _NETLIST_HELP = (
     '...] ... .ends [<name>], used as X<inst> node ... <name> [NAME=value ...] (elements become X<inst>.<element>, '
     'internal nodes X<inst>.<node>; .param / .model only at the top level); .end (only comments after it); other '
     'cards are errors. Ideal edges (PULSE / PWM tr or tf = 0) are left-continuous jumps: at the jump time the old '
-    'level holds, the new one right after. Analyses: frequency-domain physics use the AC phasors of a linear netlist '
+    'level holds, the new one right after. Transient stepping: the steps land on every source corner (PWL points, '
+    'PULSE / PWM edge starts and ends) and switching time and restart by backward Euler after it; a time-controlled '
+    'switch flips exactly at its waveform crossings; a voltage-controlled switch flips where its control crosses '
+    'VT + VH (on) or VT - VH (off), the step retaken to end there (linear interpolation of the control), so its '
+    'control needs a finite slope at the crossing: an ideal edge driving it cannot be located and stops the run '
+    '(give that source tr / tf > 0, or use a time-controlled switch); VH > 0 keeps a control that hovers at VT from '
+    'chattering. Analyses: frequency-domain physics use the AC phasors of a linear netlist '
     '(no AC = 0, as a SPICE AC analysis; D / S / M / Q are refused there); stationary (0 Hz / DC) solves the DC '
     'operating point with inductors shorted and capacitors open (D / S / M / Q by Newton); transient physics use the '
     'SIN / PWL / PULSE / PWM waveforms, else DC, from the IC= values (0 without), as SPICE UIC.')
@@ -260,6 +266,10 @@ def external_circuit_feature(device_feature_types, grids, *, analyses, time_step
                      "from n+ through the element; 'analysis' names the solve); transient runs add per committed "
                      "step 'times', current_<element> and voltage_<node> series (flattened subcircuit names "
                      "X1.R2 / X1.n3) and the 'newton_iterations' (circuit Newton iterations of the step) and "
-                     "'coupled_solves' (field solves coupled to the circuit in the step) series."),
+                     "'coupled_solves' (field solves coupled to the circuit in the step) series (derived values cannot "
+                     'reduce them, the table abscissa being its element rows: read a '
+                     'field probe over time, or the device scalars at the end, instead). Netlists '
+                     'without field devices run in scripts through core.circuit_transient (operating_point, '
+                     'ac_sweep, simulate_transient with backward Euler / BDF2 / TR-BDF2 and adaptive steps).'),
         apply=_apply_circuit, result=_circuit_result,
         validate=_make_validate(tuple(device_feature_types), analyses, time_step_setting), grids=tuple(grids))

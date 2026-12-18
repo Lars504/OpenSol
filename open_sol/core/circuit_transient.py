@@ -445,8 +445,9 @@ def simulate_transient(netlist, t_end, *, scheme='bdf2', max_step=None, toleranc
             retakes += 1
             if retakes > MAX_RETAKES:
                 raise RuntimeError(f'{label}: {retakes} retakes for switching events at t = {t:.9g} s (switches '
-                                   f'{", ".join(event.switches)}): the switching time does not settle; give the '
-                                   'switch hysteresis (VH) or its control a finite slope')
+                                   f'{", ".join(event.switches)}): the switching time does not settle; a '
+                                   'control that jumps (an ideal PULSE / PWM edge) needs tr / tf > 0 or a '
+                                   'time-controlled switch; one that hovers at the threshold needs hysteresis (VH)')
             if event.at == 'inside':
                 event_times = [event.time]
             else:

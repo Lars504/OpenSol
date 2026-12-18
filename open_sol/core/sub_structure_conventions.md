@@ -624,7 +624,10 @@ A new accepted sync joins this list.
   CircuitNotConverged (shrink dt). Default callers ignore events and breakpoints: a voltage-controlled switch then
   flips at commit() (one-step lag) and PWM / PULSE corners fall on step ends only by chance. Port flux linkages for
   the LTE: `port_flux_error` needs the reset state's projections (`set_port_start(column . x_start)`) and weighs with
-  voltage_scale / c per port by default; `step_error` = max(error_norm, port_flux_error).
+  voltage_scale / c per port by default; `step_error` = max(error_norm, port_flux_error). `result_table()` puts the
+  transient series (times, current_<element>, voltage_<node>) beside the element rows: model.analytic samples only
+  arrays of the row count, so derived values / analytic curves cannot read them (the magnetic circuit examples read a
+  field probe proportional to the current, scaled by the coil current scalar at the end).
 - The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).
   Every physics passes `analyses=` (core.circuit.ANALYSES it runs, or a callable of its resolved settings such as
   `frequency_analyses` of electric_currents_ac): a harmonic analysis refuses D / S / M / Q at validation, so a new
@@ -643,7 +646,11 @@ A new accepted sync joins this list.
   stage_coefficients means restart (backward Euler, LTE history cut): pass the StepController's `previous_step` as is.
   (3) Switch states are frozen per step (time-controlled: waveform at the step middle, crossings are breakpoints); a
   voltage-controlled crossing is reported by switch_event() and handled by the caller (end: commit flips; inside:
-  discard + land on event.time; start: discard + flip_switches), never flipped inside Newton. (4) error_norm maps the y
+  discard + land on event.time; start: discard + flip_switches), never flipped inside Newton. The crossing time is a
+  linear interpolation between the committed control (at t0, the LEFT limit of an ideal edge) and the step end, so a
+  control that jumps at t0 lands 'inside' every retake (half the step each time) until the caller's retake limit
+  raises: a voltage-controlled switch needs a control with tr / tf > 0 (netlist help says so; VH does not help);
+  examples use a time-controlled switch for an ideal PWM. (4) error_norm maps the y
   error through the last Jacobian (dx = J^-1 c P err) onto V / A tolerances: stiff rows are filtered, so a charge error
   on a node held by a source costs nothing. (5) A singular matrix raises ValueError (structural: floating node, V / L
   loop at DC) even inside a stage; non-convergence returns converged False (the caller shrinks dt), operating_point
