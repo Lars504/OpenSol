@@ -36,3 +36,16 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   header comment; a 3D model needs `'plane': 'full'` written out, 2D defaults to 'sagittal' (validation
   `_check_crystal_entries`). `materials/__init__` detects crystal entries itself and imports crystal_tensors only to
   expand one, so a crystal_tensors edit reruns only crystal-model selftests (root "Selftest reuse and shared code").
+- Tabulated curves (`Material.tables`, {`TABLE_KINDS` key: `MaterialTable`}, built with `MaterialTable.of_kind`):
+  a kind fixes the axes, units, interpolation / extrapolation (what its consumer implements: a table cannot declare
+  another) and the model property its rows feed; `model_properties()` puts the rows there ('B-H' -> `bh_curve`
+  [[H, B], ...]), so the library merge carries them to every physics like a user-set table (a set property replaces
+  the library rows; None keeps them; a model cannot remove a library table, the magnetic messages say so through
+  `definition_magnets.library_curve_note`). Consumers of `model_properties()` / merged properties meet lists beside
+  floats (placeholders, describe, finite checks). The kind's property name is a literal in `_base` (materials imports
+  no physics.magnetic): a rename of `BH_CURVE_PROPERTY` edits both. A new kind adds its TABLE_KINDS entry, its rules to
+  `TABLE_INTERPOLATIONS` / `TABLE_EXTRAPOLATIONS` only when its consumer implements them, and the consumer's warning
+  or refusal for types that read the material but ignore the curve.
+- A library entry with a B-H table keeps its mu_dc (initial permeability: the linear types and AC 'none' use it);
+  magnetostatics warns about mu_dc beside a bh_curve only when the user set it. The GUI property forms show no library
+  placeholder for table properties: the entry's `summary` names its curve.

@@ -138,8 +138,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - B-H tables propose H-based (centre |H| = nu |B|), J_s curves B-based: with s = d ln B / d ln H and w the cell's
   share of its circuit reluctance, the Picard factor is -(1/s - 1) w B-based but (1 - s)(1 - w) H-based. A B-based
   table loop diverged on the mu0 extension; deep J_s saturation under a current drive has the same limit (Anderson
-  covers s down to ~0.12). Tables reach `add_bh_curve` per `ctx.material_regions` entry; `Simulation.add_material`
-  refuses them.
+  covers s down to ~0.12). Tables reach `add_bh_curve` per `ctx.material_regions` entry (user-set or a library
+  'B-H' table, merged alike: materials sub file); `Simulation.add_material` hands a merged bh_curve to `add_bh_curve`
+  of every physics on the domain that has one, refuses it when a present magnetic type reads it but no physics there
+  takes it, and refuses a curve-less material over earlier curve cells (curves are never removed).
+- Types that read mu_dc but not the curve say so in validation for any merged bh_curve: magnetic_fields_ac /
+  _ac_3d with ac_nonlinearity 'none', magnetostrictive_vibration (tanh law of J_s). A new such type does the same.
 - Energy / inductance are secant values; `field_energy` (1/2 u^T K u) is the discrete identity W = I Lambda / 2, w_mag
   (centre B) integrates to it only approximately at interfaces.
 

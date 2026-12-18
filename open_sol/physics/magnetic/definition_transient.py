@@ -30,7 +30,8 @@ from ..harmonic_direct import RECYCLED_ITEM, cudss_ldlt_estimate_items, host_ldl
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTOR_SCALARS_HELP, ja_initial_issues,
-                                 magnet_material_issues, superconductor_feature, superconductor_scalar_names)
+                                 library_curve_note, magnet_material_issues, superconductor_feature,
+                                 superconductor_scalar_names)
 from .definition_periodic import is_periodic_study, periodic_issues, periodic_memory_items
 from .definition_magnetostatics import (_BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES, _curve_material_issues,
                                         external_field_mirror_issues, mirror_plane_issues, validate_whole_window)
@@ -158,7 +159,8 @@ _BH_CURVE_HELP = (
     '[1000, 1.4], [5000, 1.7]]. H(B) is linear between rows; beyond the last row B = B_n + mu0 (H - H_n), so end the '
     'table well into saturation. Isotropic (the mu_dc entries are ignored there), Newton with the segment slope in the '
     'full 2 x 2 tangent, exact stored energy. Not with saturation_polarization, ja_ms or a remanence in the same '
-    'material (validation error). A constant table per material (entries may be parameter expressions).')
+    'material (validation error). A constant table per material (entries may be parameter expressions). A library '
+    'material with a B-H table fills it when left unset (a set value replaces the library curve).')
 _MATERIAL_PROPERTIES = (
     *MAGNETOSTATICS_MATERIAL_PROPERTIES[:3],   # mu_dc, mu_dc_xx, mu_dc_yy (the magnetostatics Param objects)
     *(param for param in MAGNETIC_AC_MATERIAL_PROPERTIES if param.name in ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy')),
@@ -476,7 +478,8 @@ def _material_issues(vctx, physics_spec):
             if _saturates(properties, vctx.parameters):
                 issues.append(Issue('error', path, f"material '{material.name}' sets ja_ms and a saturating curve "
                                                    f'({SATURATION_ARRAY} or {BH_CURVE_PROPERTY}): the hysteresis '
-                                                   'model saturates itself (remove the curve)'))
+                                                   'model saturates itself (remove the curve)'
+                                                   f'{library_curve_note(material, properties)}'))
         issues.extend(_curve_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
                                              _PERMEABILITY_NAMES))
         issues.extend(magnet_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,

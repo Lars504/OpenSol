@@ -38,7 +38,8 @@ from .definition_waveforms import parse_harmonics, waveform_from_values, wavefor
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
 from .lorentz3d import FORCE_SUFFIXES
-from .definition_magnets import JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, magnet_material_issues
+from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
+                                 magnet_material_issues)
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_3D_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA,
                         REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
 from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
@@ -432,12 +433,13 @@ def _material_issues(vctx, physics_spec):
                      or properties.get(BH_CURVE_PROPERTY) is not None)):
             issues.append(Issue('error', path, f"material '{material.name}' sets a remanence beside ja_ms, "
                                                f'{SATURATION_ARRAY} or a {BH_CURVE_PROPERTY}: a permanent magnet is '
-                                               'linear here (give it mu_dc only)'))
+                                               'linear here (give it mu_dc only)'
+                                               f'{library_curve_note(material, properties)}'))
         if _sets(properties, 'ja_ms', vctx.parameters):
             if _sets(properties, SATURATION_ARRAY, vctx.parameters) or properties.get(BH_CURVE_PROPERTY) is not None:
                 issues.append(Issue('error', path, f"material '{material.name}' sets ja_ms beside {SATURATION_ARRAY} "
                                                    f'or a {BH_CURVE_PROPERTY}: give one magnetisation law (remove '
-                                                   'one)'))
+                                                   f'one){library_curve_note(material, properties)}'))
             missing = [name for name in ('ja_a', 'ja_k') if not _sets(properties, name, vctx.parameters)]
             if missing:
                 issues.append(Issue('error', path, f"material '{material.name}' sets ja_ms but not "
@@ -448,7 +450,8 @@ def _material_issues(vctx, physics_spec):
             continue
         if properties.get(BH_CURVE_PROPERTY) is not None:
             issues.append(Issue('error', path, f"material '{material.name}' sets both {SATURATION_ARRAY} and "
-                                               f'{BH_CURVE_PROPERTY}: give one B-H curve (remove one)'))
+                                               f'{BH_CURVE_PROPERTY}: give one B-H curve (remove one)'
+                                               f'{library_curve_note(material, properties)}'))
             continue
         components = [properties.get(name, properties.get('mu_dc')) for name in _PERMEABILITY_NAMES]
         if components[1] != components[0] or components[2] != components[0]:

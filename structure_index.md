@@ -343,8 +343,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 ## open_sol/materials/
 
-- `__init__.py`: Material library: REGISTRY of the library Materials, get, effective_material_data (library merge, 'crystal' entry, 'nk_fit' pole expansion), fitted_library_poles and INDEX_FORMULAS (the formulas behind library optical values).
-- `_base.py`: Material (library dataclass: EM poles, optical, thermal, mechanical, electrical and fluid property dicts) and NkTable (tabulated n + j k per wavelength for the nk_fit dispersion fit).
+- `__init__.py`: Material library: REGISTRY of the library Materials, get, effective_material_data (library merge incl. tables, 'crystal' entry, 'nk_fit' pole expansion), fitted_library_poles and INDEX_FORMULAS (the formulas behind library optical values).
+- `_base.py`: Material (library dataclass: EM poles, optical, thermal, mechanical, electrical, fluid property dicts, tables), NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x) curve, its axes, units and rules) and TABLE_KINDS.
 - `air.py`: Library material AIR: room-temperature air with vacuum optics (eps_r = 1), heat conduction without convection and no DC conductivity.
 - `algaas.py`: Library material AL30_GA70_AS: the alloy Al(0.3)Ga(0.7)As at 1.55 um from the Afromowitz 1974 model (index_formulas.afromowitz_algaas, any direct-gap composition), with its static permittivity.
 - `aluminum.py`: Library material ALUMINUM: a near-IR Drude pole (fit at 1.55 um), thermal, elastic and DC-conductivity data, and its Rakic 1995 n, k table.

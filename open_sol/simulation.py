@@ -60,6 +60,7 @@ class Simulation:
         self.callbacks = []
         self._physics_by_name = {}
         self._finalized_names = set()   # physics finalized by finalize() (run() or model.builder)
+        self._curve_masks = {}          # id(Domain) -> full-grid masks add_material gave a B-H curve (never removed)
         self.viz = Visualizer(self)
 
     # ------------------------------------------------------------- accessors
@@ -107,11 +108,16 @@ class Simulation:
     def add_material(self, mask, material=None, dispersion=None, domain=None, **properties):
         """Paint library `material` (name, Material or None) + model-vocabulary `properties` (eps_r, k, sigma_dc, ...)
         on a full-grid cupy bool mask (domain.rect_mask / circle_mask) of `domain` (None: sim.domain; only its
-        physics see it) with the builder's rules; later calls win cells."""
+        physics see it) with the builder's rules; later calls win cells. A bh_curve (the library 'B-H' table or a
+        `bh_curve=` rows argument) goes to add_bh_curve of every physics on the domain that has it; ValueError when a
+        present physics type reads it but no physics there takes it (a magnetic physics would solve at mu_dc: paint
+        dataclasses.replace(the Material, tables=None) for a linear one), when a curve-less material would repaint cells
+        of an earlier curve (curves are never removed: paint curve materials last), and for other table properties."""
         from .materials import Material, effective_material_data
         from .model.builder import merged_property_params, owned_property_writes
         from .model.schema import get_registry
         from .physics.em.definition_common import background_permittivity, make_pole
+        from .physics.magnetic.materials import BH_CURVE_PROPERTY
         if self.domain is None:
             raise RuntimeError('simulation cleared')
         domain = self.domain if domain is None else domain
@@ -139,9 +145,6 @@ class Simulation:
         table_names = sorted({param.name for physics_type in registry.physics_types()
                               for param in physics_type.material_properties if param.kind == 'table'}
                              & set(merged))
-        if table_names:
-            raise ValueError(f'material properties {table_names} are tables, which add_material does not write: use '
-                             "the physics' own method (magnetostatics: add_bh_curve)")
         for name, value in merged.items():
             if isinstance(value, str):
                 raise ValueError(f'material property {name}={value!r}: scripts take numbers or full-grid arrays; '
@@ -158,6 +161,31 @@ class Simulation:
                    for _, box, cropped_mask in getattr(solver, 'dispersive_regions', ())):
                 raise ValueError(f"add_material: the mask overlaps dispersive cells of physics '{name}' (poles are "
                                  f"never removed): paint dispersive materials after the materials they replace")
+        curve_rows = None
+        for name in table_names:
+            if name not in property_params:   # no physics type present here reads it (as the builder skips it)
+                if name in overrides:
+                    raise ValueError(f'material property {name}: no physics on this domain reads it')
+                continue
+            if name != BH_CURVE_PROPERTY:
+                raise ValueError(f"material property {name} is a table, which add_material does not write: use the "
+                                 "physics' own method")
+            curve_rows = merged[name]
+        curve_solvers = ([solver for solver in on_domain.values() if hasattr(solver, 'add_bh_curve')]
+                         if curve_rows is not None else [])
+        if curve_rows is not None and not curve_solvers:
+            raise ValueError(f'material {getattr(material, "name", material)!r} has a {BH_CURVE_PROPERTY}, but no '
+                             'physics on this domain takes a B-H curve (add_bh_curve): its magnetic physics would '
+                             'solve at mu_dc. Paint dataclasses.replace(open_sol.materials.get(name), tables=None) '
+                             'to make it linear')
+        curve_masks = self._curve_masks.setdefault(id(domain), [])
+        if curve_rows is None and any(bool(domain.xp.any(mask & earlier)) for earlier in curve_masks):
+            raise ValueError('add_material: the mask overlaps cells of an earlier B-H curve material (curves are '
+                             'never removed): paint B-H curve materials after the materials they replace')
+        if curve_rows is not None:   # before any array write: a refused curve (bad rows, AC 'none') paints nothing
+            for solver in curve_solvers:
+                solver.add_bh_curve(mask, curve_rows)
+            curve_masks.append(mask.copy())
 
         written_arrays = []
         for name, param, owned_arrays in owned_property_writes(merged, property_params, array_names):
@@ -199,6 +227,7 @@ class Simulation:
         self._physics_by_name.clear()
         self._physics_domains.clear()
         self._finalized_names.clear()
+        self._curve_masks.clear()
         self.callbacks = []
         self.viz = None
         self.domain = None

@@ -809,6 +809,11 @@ _MATERIAL_NOTES = (
     'for heat, sigma_dc = 0 for electric_currents, eps_dc = 1 for electrostatics.',
     'Only the properties of the physics types present, and only those the merged material sets, are written. A '
     'table property (e.g. magnetostatics bh_curve) is one constant table per material region, written to no array.',
+    'A library material may carry tabulated curves ("tables": kind -> axes, units, interpolation, extrapolation, '
+    'source); each feeds one table property as its rows (the "B-H" table: bh_curve, listed under properties). A set '
+    'property replaces the library table; a null one keeps it (a library table cannot be removed per model). A type '
+    'that ignores a curve the merged material has says so in validation (magnetic_fields_ac with ac_nonlinearity '
+    '"none", magnetostrictive_vibration).',
     'eps_r is isotropic; eps_xx, eps_yy, eps_zz are components written after it (a component wins): the E_z types '
     '(em_fdtd_ez, em_fdfd_ez) see eps_zz (their eps_r array), the H_z types (em_fdtd_hz, em_fdfd_hz) eps_xx and '
     'eps_yy, em_modes all three.',
@@ -2164,12 +2169,20 @@ def _materials_section(registry):
         'notes': list(_MATERIAL_NOTES),
         'library': {name: {'name': name, 'description': MATERIAL_LIBRARY[name].description,
                            'properties': _plain(MATERIAL_LIBRARY[name].model_properties()),
+                           'tables': {kind: _library_table_entry(table)
+                                      for kind, table in (MATERIAL_LIBRARY[name].tables or {}).items()},
                            'dispersion': _plain(MATERIAL_LIBRARY[name].dispersion_models())}
                     for name in sorted(MATERIAL_LIBRARY)},
         'property_vocabulary': vocabulary,
         'dispersion_models': {model: [_param_entry(param) for param in params]
                               for model, params in DISPERSION_POLE_PARAMS.items()},
     }
+
+
+def _library_table_entry(table):
+    """describe() entry of a library MaterialTable: axes, rules, row count and source (the rows are the property)."""
+    return {'x': [table.x_name, table.x_unit], 'y': [table.y_name, table.y_unit], 'rows': len(table.x),
+            'interpolation': table.interpolation, 'extrapolation': table.extrapolation, 'reference': table.reference}
 
 
 def _mesh_section(physics_types):
@@ -2645,6 +2658,10 @@ def _materials_blocks(section):
         dispersion = _value_text(entry['dispersion']) if entry['dispersion'] else 'none'
         blocks += [[f"#### Library material `{entry['name']}`"], _paragraph(entry['description']),
                    [f"- Properties: {_value_text(entry['properties'])}; dispersion poles: {dispersion}"]]
+        blocks += [[f"- Table {kind}: {table['y'][0]} [{table['y'][1]}] of {table['x'][0]} [{table['x'][1]}], "
+                    f"{table['rows']} rows, {table['interpolation']} interpolation, {table['extrapolation']} "
+                    f"extrapolation; source: {table['reference']}" for kind, table in entry['tables'].items()]
+                   ] if entry['tables'] else []
     blocks.append(['### Material property names by physics type (arrays written, when not the own name)'])
     blocks.append([f'- `{type_name}`: ' + ', '.join(
         name if arrays == [name] else f"{name} ({', '.join(arrays) or 'table, no array'})"

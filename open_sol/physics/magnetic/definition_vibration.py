@@ -14,7 +14,8 @@ from ...core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate, 
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_LINEAR_ROLE, element_order, geometry_param, is_axisymmetric,
-                                         mirror_feature_issues, optional_material_param, validate_points_inside)
+                                         mirror_feature_issues, optional_material_param, reports_model_checks,
+                                         selected_material_data, validate_points_inside)
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue,
                              Param, PhysicsType, feature_path)
 from ..mechanics.definition_beam import resonance_table_feature
@@ -22,7 +23,7 @@ from ..mechanics.definition_common import DENSITY_PARAM, LOSS_PROPERTIES
 from ..mechanics.material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_magnetostatics import MAGNETOSTATICS_MATERIAL_PROPERTIES
-from .materials import SATURATION_ARRAY
+from .materials import BH_CURVE_PROPERTY, SATURATION_ARRAY
 from .solver_vibration import (FIELD_INFOS, MAGNETOSTRICTION_ARRAYS, MATERIAL_SCHEMA, PROBE_QUANTITIES, TONES,
                                TYPE_NAME)
 
@@ -351,6 +352,13 @@ def _validate(vctx, physics_spec, settings_values):
     if vctx.study_type not in (STATIONARY_STUDY, FREQUENCY_RESPONSE_STUDY, EIGENFREQUENCY_STUDY):
         issues.append(Issue('error', path, f'{TYPE_NAME} runs stationary, frequency_response and eigenfrequency '
                                            f'studies, not {vctx.study_type}'))
+    if reports_model_checks(vctx, physics_spec, TYPE_NAME):   # a library B-H table reaches every magnetic type
+        for material, properties, _ in selected_material_data(vctx.spec):
+            if properties.get(BH_CURVE_PROPERTY) is not None:
+                issues.append(Issue('warning', ('material', material.name),
+                                    f"material '{material.name}' has a {BH_CURVE_PROPERTY}, which {TYPE_NAME} "
+                                    f"'{physics_spec.name}' ignores: its magnetisation is the tanh law of "
+                                    f'{SATURATION_ARRAY} with mu_dc the initial permeability'))
     return issues
 
 

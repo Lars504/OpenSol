@@ -56,6 +56,17 @@ JA_INITIAL_3D_PARAMS = tuple(
 JA_INITIAL_PARAMS = JA_INITIAL_3D_PARAMS[:2]
 
 
+def library_curve_note(material, properties) -> str:
+    """Message suffix naming the source of a merged bh_curve the user did not set (the B-H table of the material's
+    library entry, which a model cannot unset), else ''."""
+    user_set = material.properties if isinstance(material.properties, dict) else {}
+    if (properties.get(BH_CURVE_PROPERTY) is None or user_set.get(BH_CURVE_PROPERTY) is not None
+            or material.library in (None, '')):
+        return ''
+    return (f" ({BH_CURVE_PROPERTY} = the B-H table of library material '{material.library}': to drop it choose no "
+            'library entry and set the properties yourself)')
+
+
 def _positive(properties, name, parameters) -> bool:
     return evaluates_to(properties.get(name), parameters, lambda value: value > 0.0)
 
@@ -79,7 +90,8 @@ def magnet_material_issues(material, properties, parameters, remanence_names, pe
             or _positive(properties, 'ja_ms', parameters)):
         issues.append(Issue('error', path, f"material '{material.name}' sets {MAGNET_COERCIVITY} beside "
                                            f'{SATURATION_ARRAY}, a {BH_CURVE_PROPERTY} or ja_ms: give the magnet one '
-                                           f'law ({MAGNET_SATURATION} saturates it)'))
+                                           f'law ({MAGNET_SATURATION} saturates it)'
+                                           f'{library_curve_note(material, properties)}'))
     components = [properties.get(name, properties.get('mu_dc')) for name in permeability_names]
     if any(component != components[0] for component in components[1:]):
         issues.append(Issue('error', path, f"material '{material.name}' sets {MAGNET_COERCIVITY} with differing "
