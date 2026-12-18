@@ -2,6 +2,7 @@
 feature tuples): 'inductance_matrix' (magnetostatics_3d, tetrahedra), 'impedance_matrix' (magnetic_fields_ac and
 magnetic_fields_ac_3d), 'laminated_core' (magnetic_fields_ac) and the litz Params of the magnetic_fields_ac coil.
 The physics lives in the solvers (inductance_matrix / impedance_matrix / add_lamination) and homogenization.py."""
+from ...model.definition_helpers import apply_matrix_marker
 from ...model.schema import FeatureType, Param
 from .homogenization import LAMINATION_NORMALS_2D, LAMINATION_NORMALS_3D, WINDINGS
 
@@ -13,17 +14,6 @@ _MATRIX_DESCRIPTION = (
     'symmetric (reciprocity) up to the solver tolerance when the coils share one mirror factor. Saturating models: '
     'the operator at the solved operating point (secant permeability, frozen). Result: a table of (row, column) '
     'entries plus names and the full matrix.')
-
-
-class _MatrixMarker:
-    """Runtime object of a matrix feature: the result reads the solver's matrix at request time."""
-
-    def __init__(self, name):
-        self.name = name
-
-
-def _apply_marker(ctx, solver, feature_spec, values, selection):
-    return _MatrixMarker(feature_spec.name)
 
 
 def _inductance_result(session, solver, marker, feature_spec, options):
@@ -58,7 +48,7 @@ def inductance_matrix_feature(grids) -> FeatureType:
         'inductance_matrix', 'Inductance matrix', 'monitor', None, result_kind='table',
         summary='Self and mutual inductances of all coils, from one extra solve per coil.',
         description=_MATRIX_DESCRIPTION + ' L_ij = flux linkage of coil i per ampere in coil j [H]. Tetrahedra only.',
-        apply=_apply_marker, result=_inductance_result, grids=grids)
+        apply=apply_matrix_marker, result=_inductance_result, grids=grids)
 
 
 def impedance_matrix_feature(grids, planar) -> FeatureType:
@@ -71,7 +61,7 @@ def impedance_matrix_feature(grids, planar) -> FeatureType:
         description=_MATRIX_DESCRIPTION + ' Z_ij = V_i / I_j: resistance Re Z, inductance Im Z / omega (planar 2D: '
                     'per metre of length). Stranded windings include their resistance on the diagonal (litz: its '
                     'skin impedance); voltage-driven solid conductors are refused (drive them by current).',
-        apply=_apply_marker, result=_impedance_result_2d if planar else _impedance_result_3d, grids=grids)
+        apply=apply_matrix_marker, result=_impedance_result_2d if planar else _impedance_result_3d, grids=grids)
 
 
 def _apply_lamination(ctx, solver, feature_spec, values, selection):

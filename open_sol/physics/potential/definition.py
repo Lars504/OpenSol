@@ -1476,8 +1476,10 @@ def _selftest_cases():
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
     from .selftests_mirror import MIRROR_SELFTEST_CASES
+    from .selftests_terminal_network import TERMINAL_NETWORK_SELFTEST_CASES
     return (SELFTEST_CASES + AZIMUTHAL_SELFTEST_CASES + COORDINATE_SELFTEST_CASES + FEM_SELFTEST_CASES
-            + FEM_3D_SELFTEST_CASES + ELECTROLYTE_SELFTEST_CASES + MIRROR_SELFTEST_CASES)
+            + FEM_3D_SELFTEST_CASES + ELECTROLYTE_SELFTEST_CASES + MIRROR_SELFTEST_CASES
+            + TERMINAL_NETWORK_SELFTEST_CASES)
 
 
 def register(registry):

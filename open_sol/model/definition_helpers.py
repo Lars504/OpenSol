@@ -1,8 +1,8 @@
 """Validate / apply helpers shared by the physics definition.py modules (point features, outer-face and
 held-object conflicts, parameter-evaluable predicates, the xy-tensor bound, the study duration, the wavelength-range
 check, the solver roles and the CG iteration-limit warning (numbers from solvers.pcg), plus the material Params, flux /
-probe callbacks and conductor checks of the DiffusionSystem types, and the shared 'geometry' setting (planar /
-axisymmetric) with its (r, z) validation)."""
+probe callbacks and conductor checks of the DiffusionSystem types, the matrix-feature marker, and the shared
+'geometry' setting (planar / axisymmetric) with its (r, z) validation)."""
 import math
 
 import numpy as np
@@ -1247,6 +1247,19 @@ def make_point_probe(quantity, unit):
     def probe_result_callback(session, solver, probe, feature_spec, options):
         return probe_result(probe, unit=unit)
     return apply_probe, probe_result_callback
+
+
+class MatrixMarker:
+    """Runtime object of a matrix feature (inductance / impedance / terminal matrices): apply only records the feature
+    name, the result callback computes the matrix from the solver at request time."""
+
+    def __init__(self, name):
+        self.name = name
+
+
+def apply_matrix_marker(ctx, solver, feature_spec, values, selection):
+    """FeatureType apply of a matrix feature: a MatrixMarker of the feature name."""
+    return MatrixMarker(feature_spec.name)
 
 
 def reports_model_checks(vctx, physics_spec, type_name):
