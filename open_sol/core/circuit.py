@@ -48,8 +48,12 @@ the field's business: set_port_start(column . x_start) once after reset() before
 without them).
 
 History: one CircuitRecord per committed step (time, element currents in netlist order, node voltages in
-netlist.nodes order, circuit Newton iterations and coupled solves of the step); result_table returns them as series."""
+netlist.nodes order, circuit Newton iterations and coupled solves of the step); result_table returns them as series
+beside the element rows, series(quantity) one node voltage / element current (circuit_quantity: 'V(a)', 'V(a, b)',
+'I(L1)') over time, the samples of a physics' circuit_probe feature (a 'timeseries' result derived values can
+reduce)."""
 import math
+import re
 from collections import OrderedDict, namedtuple
 from dataclasses import dataclass
 
@@ -75,6 +79,11 @@ CircuitRecord.__doc__ = """One committed transient step: time [s], element curre
 result rows), node voltages [V] (netlist.nodes order), the circuit Newton iterations of all its solves and the number
 of coupled solves (field Newton iterations) of the step."""
 
+CircuitQuantity = namedtuple('CircuitQuantity', 'text kind plus minus element unit')
+CircuitQuantity.__doc__ = """A recorded circuit series (circuit_quantity): canonical text ('V(a, b)', 'I(L1)'), kind
+'voltage' (node indices plus / minus in netlist.nodes, -1 = ground) or 'current' (element index in
+netlist.elements), unit 'V' / 'A'."""
+_QUANTITY = re.compile(r'^\s*([VvIi])\s*\(\s*([^,()\s]+)\s*(?:,\s*([^,()\s]+)\s*)?\)\s*$')
 _Responses = namedtuple('_Responses', 'responses projected')     # X [n, m], C^T X [m, m]
 _PortPoint = namedtuple('_PortPoint', 'time values')             # committed port projections (values None: unknown)
 _PortStage = namedtuple('_PortStage', 'coefficients values rate flux_scale')
@@ -91,6 +100,35 @@ def response_cache_bytes(unknowns, ports, value_bytes=16, entries=1) -> float:
     if not 1 <= entries <= RESPONSE_CACHE_SIZE:
         raise ValueError(f'response_cache_bytes: entries must be 1..{RESPONSE_CACHE_SIZE}, got {entries}')
     return float(entries) * float(unknowns) * float(ports) * float(value_bytes)
+
+
+def circuit_quantity(netlist, text, label='circuit') -> CircuitQuantity:
+    """CircuitQuantity of a series name of a flat Netlist: 'V(node)' (to ground), 'V(node1, node2)' (node1 - node2)
+    or 'I(element)' (from n+ through the element; any element but K); nodes case-sensitive ('0' / 'gnd' ground),
+    element names and the V / I case-insensitive. ValueError naming the nodes / elements otherwise."""
+    match = _QUANTITY.match(str(text))
+    if match is None:
+        raise ValueError(f"{label}: {text!r} is no circuit quantity: write V(node), V(node1, node2) or I(element)")
+    letter, first, second = match.group(1).upper(), match.group(2), match.group(3)
+    canonical = f'{letter}({first}' + (f', {second})' if second is not None else ')')
+    if letter == 'I':
+        if second is not None:
+            raise ValueError(f'{label}: {text!r}: I() takes one element name')
+        names = [element.name.upper() for element in netlist.elements]
+        if first.upper() not in names:
+            raise ValueError(f"{label}: {text!r}: no element {first!r} (elements: "
+                             f"{', '.join(element.name for element in netlist.elements)})")
+        return CircuitQuantity(canonical, 'current', -1, -1, names.index(first.upper()), 'A')
+    nodes = []
+    for name in (first, second if second is not None else GROUND_NAMES[0]):
+        if name.lower() in GROUND_NAMES:
+            nodes.append(-1)
+        elif name in netlist.nodes:
+            nodes.append(netlist.nodes.index(name))
+        else:
+            raise ValueError(f"{label}: {text!r}: no node {name!r} (nodes: {', '.join(netlist.nodes)}; ground 0 / "
+                             'gnd; node names are case-sensitive)')
+    return CircuitQuantity(canonical, 'voltage', nodes[0], nodes[1], -1, 'V')
 
 
 @dataclass(eq=False)
@@ -497,6 +535,23 @@ class FieldCircuit:
             result['newton_iterations'] = [record.newton_iterations for record in history]
             result['coupled_solves'] = [record.solves for record in history]
         return result
+
+    def series(self, quantity) -> tuple:
+        """(times [s], values, CircuitQuantity) of a node voltage or element current (circuit_quantity text or a
+        CircuitQuantity of this netlist) over the committed transient steps since reset (float64 arrays, empty
+        before the first step; the reset state is no sample)."""
+        if not isinstance(quantity, CircuitQuantity):
+            quantity = circuit_quantity(self.netlist, quantity, self.label)
+        history = self.history
+        times = np.array([record.time for record in history], dtype=np.float64)
+        if quantity.kind == 'current':
+            values = np.array([record.currents[quantity.element] for record in history], dtype=np.float64)
+        else:
+            values = np.zeros(times.size)
+            for node, sign in ((quantity.plus, 1.0), (quantity.minus, -1.0)):
+                if node >= 0:
+                    values += sign * np.array([record.node_voltages[node] for record in history], dtype=np.float64)
+        return times, values, quantity
 
     @staticmethod
     def _parts(values):

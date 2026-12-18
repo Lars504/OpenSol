@@ -27,8 +27,8 @@ from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECT
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE, TIME_TOLERANCE_SETTING,
-                               circuit_port_count, circuit_step_params, external_circuit_feature,
-                               validate_circuit_drive)
+                               circuit_port_count, circuit_probe_feature, circuit_step_params,
+                               external_circuit_feature, validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_items, host_ldlt_factor_items
 from .coils_general3d import coil_path, coil_path_params
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
@@ -712,10 +712,12 @@ def _memory_estimate(settings_values, mesh, context):
     at 8 B on the 3D fill law, LU with moving conductors), one assembly chunk of element blocks, A and its history,
     the element results, materials and loss window, the motion term, the saturating elements' rule-point tangents and
     the Jiles-Atherton state when a material saturates / is hysteretic, the conductors' vectors, the cached port
-    responses of the external circuit (core.circuit.response_cache_bytes, one operator) and of the voltage-driven
-    coils; device: the float32 element state (uncalibrated). The unknowns include the bordered conductor rows. Its
-    solve method: _transient_method."""
-    from .solver_transient_fem3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
+    responses of the external circuit (core.circuit.response_cache_bytes: one operator, OPERATOR_CACHE_SIZE for a
+    linear model on a host back end) and of the voltage-driven coils; a linear model beside a circuit on a host back
+    end keeps OPERATOR_CACHE_SIZE c0 / dt operators (constant matrix + factor; the solver's _caches_operators, an
+    upper figure: a fixed dt without landings fills one); device: the float32 element state (uncalibrated). The
+    unknowns include the bordered conductor rows. Its solve method: _transient_method."""
+    from .solver_transient_fem3d import ASSEMBLY_CHUNK, OPERATOR_CACHE_SIZE   # lazy: the solver imports cupy
     order = element_order(settings_values)
     rows = bordered_conductor_rows(context.physics_spec)
     dofs = _unknowns(mesh, settings_values)
@@ -728,6 +730,14 @@ def _memory_estimate(settings_values, mesh, context):
                                           'uncalibrated)',
                                           int(host_lu_bytes(unknowns, dimensions=3) * _REAL_FACTOR_SHARE),
                                           unknowns, entries, value_bytes=FLOAT64_BYTES, symmetric=not moving)
+    ports, voltage_coils = _port_counts(context.physics_spec)
+    operators = (OPERATOR_CACHE_SIZE if ports and not _saturates(context) and not linear_solver_cudss(context.solvers)
+                 else 1)   # the solver's _caches_operators
+    if operators > 1:   # the further cached factors and their constant (data, bordered matrix) pairs
+        factor_items += ((f'{operators - 1} further cached c0 / dt operators: factors and constant matrices (host '
+                          'float64, the adaptive ladder and landings)',
+                          (operators - 1) * (sum(size for _, size in factor_items)
+                                             + FLOAT64_CSR_ENTRY_BYTES * entries + FLOAT64_BYTES * entries)),)
     built_items = (('operator pattern and its float64 data arrays (host)',
                     FLOAT64_CSR_ENTRY_BYTES * entries + _CSR_DATA * FLOAT64_BYTES * entries),
                    ('element blocks of one assembly chunk (float64 curl and mass stacks)',
@@ -766,10 +776,10 @@ def _memory_estimate(settings_values, mesh, context):
         label = 'Jiles-Atherton state and evaluation (host float64' + (', vector model)' if vector else ')')
         nonlinear_items += ((label,
                              per_row * _JA_ROWS[order] * FLOAT64_BYTES * elements),)
-    ports, voltage_coils = _port_counts(context.physics_spec)
-    if ports:   # core.circuit.FieldCircuit: one cached response per port (real factor solves, key-less)
+    if ports:   # core.circuit.FieldCircuit: one cached response per port and operator (real factor solves)
         nonlinear_items += (('external-circuit port responses (host float64)',
-                             int(response_cache_bytes(unknowns + voltage_coils, ports, FLOAT64_BYTES))),)
+                             int(response_cache_bytes(unknowns + voltage_coils, ports, FLOAT64_BYTES,
+                                                      entries=operators))),)
     if voltage_coils:   # the responses and their columns while built (circuit_solve's Schur complement)
         nonlinear_items += (('voltage-coil port responses (host float64)',
                              2 * voltage_coils * FLOAT64_BYTES * unknowns),)
@@ -1215,7 +1225,8 @@ _FEATURES = (
                         'motion series, with a periodic steady-state check.',
                 description=_HARMONIC_DESCRIPTION, apply=_apply_harmonic_analysis, result=_harmonic_result,
                 validate=_validate_harmonic_analysis, grids=_GRIDS),
-    external_circuit_feature(_DEVICE_FEATURES, _GRIDS, analyses=('transient',), time_step_setting='time_step'),
+    external_circuit_feature(_DEVICE_FEATURES, _GRIDS, analyses=('transient',)),
+    circuit_probe_feature(_GRIDS),
     INFINITE_ELEMENTS_TRANSIENT_3D,
 )
 

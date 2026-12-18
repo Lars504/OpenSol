@@ -2,7 +2,8 @@
 Jacobians against central differences and the limiting round trip (circuit_devices), .subckt / .param / .model
 parsing (circuit_netlist), the lumped_subckt export read back by ac_sweep (circuit_export), PULSE / PWM values,
 period means and breakpoints (circuit_sources) with their exact landing in simulate_transient, analytic transients
-and operating points (circuit_transient on circuit_mna.CircuitSystem) and FieldCircuit with a one-unknown fake field
+and operating points (circuit_transient on circuit_mna.CircuitSystem), a voltage-controlled switch flipped by an
+ideal gate edge (the switch_event start probe) and FieldCircuit with a one-unknown fake field
 port (circuit). The SelfTestCases live in model.selftests_analytic, which passes its SubChecks.add (core imports no
 model).
 
@@ -535,6 +536,57 @@ def check_circuit_switching_transients(add):
            _window_mean(result.times, result['I(L1)'], t_end - 5.0 * period, t_end), current, _BUCK_AVERAGE_RTOL)
 
 
+# a voltage-controlled switch whose control v(c) = v(g) / 2 an ideal-edge gate pulse (on 1 ms .. 3 ms) drives through
+# a resistive divider: the switch charges C1 through RON + R1 (tau 1 ms) and leaks through ROFF (tau 1000 s) off
+_EDGE_SWITCH_NETLIST = """.model swv SW(RON=1 ROFF=1g VT=0.5 VH=0.1)
+VG g 0 PULSE(0 2 1m 0 0 2m 10m 1)
+RG g c 1k
+RD c 0 1k
+V1 in 0 DC 1
+S1 in a c 0 swv
+R1 a out 999
+C1 out 0 1u
+"""
+_EDGE_ON, _EDGE_OFF, _EDGE_END = 1e-3, 3e-3, 4e-3
+
+
+def _edge_switch_exact(times) -> np.ndarray:
+    """v(out) of _EDGE_SWITCH_NETLIST: charging from 0 through ROFF + R1, through RON + R1 while on, ROFF + R1 after."""
+    tau_on, tau_off = (1.0 + 999.0) * 1e-6, (1e9 + 999.0) * 1e-6
+    v_on = 1.0 - math.exp(-_EDGE_ON / tau_off)
+    v_off = 1.0 - (1.0 - v_on) * math.exp(-(_EDGE_OFF - _EDGE_ON) / tau_on)
+    times = np.asarray(times, dtype=np.float64)
+    return np.where(times <= _EDGE_ON, 1.0 - np.exp(-times / tau_off),
+                    np.where(times <= _EDGE_OFF, 1.0 - (1.0 - v_on) * np.exp(-(times - _EDGE_ON) / tau_on),
+                             1.0 - (1.0 - v_off) * np.exp(-(times - _EDGE_OFF) / tau_off)))
+
+
+def check_circuit_switch_ideal_edge(add):
+    """Fill the sub-checks through add(name, passed, value=None, **details) (model's SubChecks.add)."""
+    from .circuit_transient import simulate_transient
+
+    try:
+        result = simulate_transient(_EDGE_SWITCH_NETLIST, _EDGE_END, max_step=0.1e-3, tolerance=_ADAPTIVE_TOLERANCE,
+                                    label='edge_switch')
+    except RuntimeError as exc:
+        add('edge_switch_run_completes', False, str(exc))
+        return
+    add('edge_switch_run_completes', True, int(result.times.size))
+    times, states = result.times, result['S1']
+    flips = np.flatnonzero(states[1:] != states[:-1]) + 1     # first rows solved with the new state
+    add('edge_switch_two_flips', flips.size == 2, flips.size)
+    for label, k, edge, state in zip(('on', 'off'), flips[:2], (_EDGE_ON, _EDGE_OFF), (True, False)):
+        deviation = abs(float(times[k - 1]) - edge) / _EDGE_END   # the step before the flip ends on the edge
+        add(f'edge_switch_{label}_at_edge', deviation <= _LANDING_RTOL and bool(states[k]) == state, deviation,
+            time=float(times[k - 1]), edge=edge)
+    add('edge_switch_start_events', result.counters['switch_events_start'] == 2
+        and result.counters['switch_events_inside'] == 0,
+        [result.counters['switch_events_start'], result.counters['switch_events_inside']])
+    error = float(np.max(np.abs(result['out'] - _edge_switch_exact(times))))
+    add('edge_switch_rc_response', error <= _ADAPTIVE_ERROR, error, tolerance=_ADAPTIVE_ERROR,
+        steps=int(times.size))
+
+
 # --- 6. FieldCircuit with a fake one-port field ------------------------------------------------------------------
 
 _PORT_RESISTANCE, _PORT_VOLTAGE = 50.0, 0.2          # the fake field's Thevenin port: V = Z I + V0
@@ -627,3 +679,21 @@ def check_circuit_field_port(add):
         worst = max(worst, _compare_states(circuit.system, equivalent, names))
         time, previous = coefficients.time, _FIELD_STEP
     add('bdf2_equals_resistor', worst <= _EXACT_RTOL, worst, tolerance=_EXACT_RTOL)
+
+    # series (the circuit_probe samples): one value per committed step, V(a, b) = v(a) - v(b), I(X1) = the port current
+    times, port_current, _ = circuit.series('i(x1)')
+    _, device_voltage, quantity = circuit.series('V(a, b)')
+    _, node_a, _ = circuit.series('V(a)')
+    history = circuit.history
+    add('series_times', times.size == len(history) and bool(np.all(times == [record.time for record in history])),
+        times.size)
+    add('series_port_current', bool(np.all(port_current == [record.currents[3] for record in history])),
+        float(port_current[-1]))
+    nodes = circuit.netlist.nodes
+    add('series_node_difference', quantity.text == 'V(a, b)' and bool(np.allclose(
+        device_voltage, [record.node_voltages[nodes.index('a')] - record.node_voltages[nodes.index('b')]
+                         for record in history], rtol=0.0, atol=1e-15))
+        and bool(np.all(node_a == [record.node_voltages[nodes.index('a')] for record in history])), quantity.text)
+    for label, bad in (('node_case', 'V(A)'), ('element', 'I(R9)'), ('three_nodes', 'V(a, b, c)'),
+                       ('letter', 'P(a)'), ('two_elements', 'I(R1, R2)')):
+        _raises(add, f'series_refuses_{label}', lambda bad=bad: circuit.series(bad))

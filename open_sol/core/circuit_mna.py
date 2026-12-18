@@ -43,9 +43,12 @@ currents IC, node voltages 0) or start(t) (operating point), then per step:
 Each solve is pending (repeated stage() calls of one stage, e.g. by a field Newton loop, replace it) until commit();
 discard() leaves no trace. switch_event: a voltage-controlled switch whose control voltage at the step end implies a
 flip (circuit_devices.switch_next_state) gives the crossing time by linear interpolation of the control voltage
-between t_n and t_n+1; at 'end' (within event_fraction dt of t_n+1): commit() flips it (the caller restarts by
-backward Euler); 'inside': discard() and retake landing on event.time (a breakpoint); 'start' (within event_fraction
-dt of t_n): discard(), flip_switches(event.switches) and retake from t_n with a restart. A time-controlled switch (on
+between t_n and t_n+1, its value at t_n being the right limit there when t_n sits on a source corner or has no
+committed step yet (the start probe: a backward-Euler solve over event_fraction dt, charges and field-port currents
+held), so a control that an ideal edge at t_n pushes past its threshold reports 'start'; at 'end' (within
+event_fraction dt of t_n+1): commit() flips it (the caller restarts by backward Euler); 'inside': discard() and
+retake landing on event.time (a breakpoint); 'start' (within event_fraction dt of t_n): discard(),
+flip_switches(event.switches) and retake from t_n with a restart. A time-controlled switch (on
 while its PULSE / PWM waveform > SWITCH_ON_LEVEL) takes its state at the middle of each step; its level crossings are
 breakpoints, and a step jumping over one reports an 'inside' event at the exact crossing.
 
@@ -208,7 +211,8 @@ class CircuitSystem:
         self._build_index()
         self._build_matrices()
         self.counters = {'stages': 0, 'newton_iterations': 0, 'newton_failures': 0, 'operating_points': 0,
-                         'gmin_steps': 0, 'source_steps': 0, 'commits': 0, 'discards': 0, 'switch_flips': 0}
+                         'gmin_steps': 0, 'source_steps': 0, 'commits': 0, 'discards': 0, 'switch_flips': 0,
+                         'start_probes': 0}
         self.last = None          # the last Solution of any solve (diagnostics)
         self.operating = None     # the last operating point (linearisation point of harmonic solves)
         self._switch_cache = {}
@@ -546,15 +550,16 @@ class CircuitSystem:
         return impedance, open_voltage
 
     def _newton(self, *, analysis, time, c, h_y, x0, junctions, states, impedance, open_voltage, max_iterations,
-                scale=1.0, shunt=0.0, coefficients=None) -> Solution:
+                scale=1.0, shunt=0.0, coefficients=None, held=None) -> Solution:
         """Solve F(x) + c Q(x) + h = 0 (c = 0, h_y None: F = 0) at `time` (None: DC source values) from x0; a
-        Solution, converged or not."""
+        Solution, converged or not. held: port currents the field ports keep (their rows become I = held; the
+        start probe of switch_event), else the ports are V = Z I + V0."""
         where = f'at t = {time:.9g} s' if time is not None else '(DC)'
         constant = self._S @ self._source_values(time, scale)
         linear = self._G0 + self._switch_matrix(states)    # a new array: modified in place below
         if c:
             linear += c * self._C0
-        if self.port_rows.size:
+        if self.port_rows.size and held is None:
             linear[np.ix_(self.port_rows, self.port_rows)] -= impedance
             constant[self.port_rows] -= scale * open_voltage
         if shunt:
@@ -562,6 +567,10 @@ class CircuitSystem:
             linear[diagonal, diagonal] += shunt
         if h_y is not None:
             constant += self._P @ h_y
+        if self.port_rows.size and held is not None:
+            linear[self.port_rows] = 0.0
+            linear[self.port_rows, self.port_rows] = 1.0
+            constant[self.port_rows] = -np.asarray(held, dtype=np.float64)
         if self.linear:
             x = self._solve(linear, -constant, where)
             converged = bool(np.all(np.isfinite(x)))
@@ -962,14 +971,19 @@ class CircuitSystem:
         dt = t1 - t0
         window = self.event_fraction * dt
         crossings = []
-        if self._controlled.size:
-            following = self._next_states(last.x, last.states)
-            before, after = self._control_voltages(self._history[0].x), self._control_voltages(last.x)
+        following = self._next_states(last.x, last.states) if self._controlled.size else last.states
+        if np.any(following != last.states):
+            before = self._control_voltages(self._start_values(last.states, window))
+            after = self._control_voltages(last.x)
             for k, vc0, vc1 in zip(self._controlled, before, after):
                 if following[k] == last.states[k]:
                     continue
-                threshold = float(devices.switch_threshold(last.states[k], self._switches[k].model))
-                fraction = (threshold - vc0) / (vc1 - vc0) if vc1 != vc0 else 1.0
+                model = self._switches[k].model
+                if bool(devices.switch_next_state(vc0, last.states[k], model)) != bool(last.states[k]):
+                    fraction = 0.0    # past its threshold right after t0 (a control that jumped there)
+                else:
+                    threshold = float(devices.switch_threshold(last.states[k], model))
+                    fraction = (threshold - vc0) / (vc1 - vc0) if vc1 != vc0 else 1.0
                 crossings.append((t0 + min(max(fraction, 0.0), 1.0) * dt, self.switch_names[k]))
         for k in np.flatnonzero(self._timed):
             times = _level_crossings(self._switches[k].source, t0, t1)
@@ -984,6 +998,29 @@ class CircuitSystem:
         if t1 - earliest <= window:
             return SwitchEvent(t1, tuple(name for _, name in crossings), 'end')
         return SwitchEvent(earliest, tuple(name for time, name in crossings if time - earliest <= window), 'inside')
+
+    def _start_values(self, states, window) -> np.ndarray:
+        """Unknowns right after the committed time t0 for switch_event: the committed x, unless t0 has no committed
+        step yet (a reset / start state) or a source / time-controlled-switch corner lies within `window` of it (an
+        ideal edge is left-continuous: x at t0 holds the old level). Then the start probe: one backward-Euler solve
+        over `window` (= event_fraction dt) from the committed point with the voltage-controlled switches in `states`,
+        the field ports holding their committed currents (inductive devices keep their flux; there is no (Z, V0) of
+        the field for so short a step): charges / fluxes stay, the algebraic unknowns (a control driven through
+        resistors) take the new source levels. RuntimeError when that solve does not converge."""
+        point = self._history[0]
+        t0 = point.time
+        if self._rate is not None and not self.breakpoints(t0 - window, t0 + window).size:
+            return point.x
+        c = 1.0 / window
+        held = point.x[self.port_rows] if self.port_rows.size else None
+        solution = self._newton(analysis='transient', time=t0 + window, c=c, h_y=-c * point.charges, x0=point.x,
+                                junctions=point.junctions, states=self._timed_states(states, t0 + 0.5 * window),
+                                impedance=None, open_voltage=None, max_iterations=STAGE_ITERATIONS, held=held)
+        self.counters['start_probes'] += 1
+        if not solution.converged:
+            raise RuntimeError(f'{self.label}: the start probe of a switching event at t = {t0:.9g} s (the control '
+                               f'right after a source corner) did not converge: {solution.message}')
+        return solution.x
 
     def breakpoints(self, t0, t1) -> np.ndarray:
         """Sorted times in (t0, t1] a stepper lands on: corners of the V / I source waveforms and level crossings of

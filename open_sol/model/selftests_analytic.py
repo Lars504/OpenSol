@@ -937,6 +937,21 @@ ANALYTIC_SELFTEST_CASES = (
         check=_core_circuit_check('check_circuit_switching_transients'),
         max_wall_time=60.0),
     SelfTestCase(
+        name='mna_switch_ideal_edge',
+        label='Electrical circuits: voltage-controlled switch on an ideal-edge gate',
+        description='CPU checks of core.circuit_transient.simulate_transient (no model run, ~100 steps): a '
+                    'voltage-controlled switch (RON 1 ohm, ROFF 1 Gohm, VT 0.5 V, VH 0.1 V) whose control is an '
+                    'ideal-edge PULSE gate (0 -> 2 V at 1 ms, back at 3 ms) halved by a resistive divider, charging '
+                    '1 uF through RON + 999 ohm from 1 V (adaptive BDF2, tolerance 1e-4): the run completes (the '
+                    'control right after each edge, CircuitSystem start probe, reports a start event instead of '
+                    'endless retakes), the switch flips on the step that starts at each edge (the step before ends '
+                    'on it within 1e-12 of t_end; two start events, no inside event) and v(out) follows the '
+                    'piecewise RC charging (tau 1 ms on, ROFF leakage off) within 2e-3 V. Tolerances uncalibrated. '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_circuit_switch_ideal_edge'),
+        max_wall_time=10.0),
+    SelfTestCase(
         name='mna_field_port',
         label='Electrical circuits: FieldCircuit with a one-port fake field',
         description='CPU checks of core.circuit.FieldCircuit (no model run) with a one-unknown field x = R (rhs + '
@@ -944,8 +959,9 @@ ANALYTIC_SELFTEST_CASES = (
                     '(1 - V0) / (R1 + Z); 20 default backward-Euler steps and 20 BDF2 steps through '
                     'stage_coefficients equal to the same circuit with a resistor and a 0.2 V source in place of the '
                     'port (1e-9), the returned field solution equal to the port voltage, the port current to the '
-                    'resistor current, one history row per step and the column response solved once. error = number '
-                    'of failed sub-checks, tolerance 0.',
+                    'resistor current, one history row per step and the column response solved once; series '
+                    '(the circuit_probe samples) of I(X1), V(a, b) and V(a) equal to the history rows, refusals of '
+                    'bad names. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_core_circuit_check('check_circuit_field_port'),
         max_wall_time=10.0),
