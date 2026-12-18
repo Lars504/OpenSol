@@ -787,9 +787,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Formulas and conventions: module header (two-port nu gamma [[coth, -csch], [-csch, coth]](gamma d) on the side
   traces, backed one-sided coth / tanh, gap d nu int B_n^2, Leontovich nu_c gamma; loss (omega / 2) Im(a^H K a),
   energy Re / 4). The drawn material under a sheet or gap line is never reduced by d.
-- magnetic_fields_ac triangles: interior sheets double the dofs (`split_sheet_dofs`: union-find of the elements
-  around each sheet node across non-sheet edges; > 2 groups raise; P2 mid nodes always split, on the side of a split
-  end node). Every assembly / load / post-process of the solve must use the split `_blocks` and the split numbering
+- magnetic_fields_ac triangles: interior sheets double the dofs (`split_sheet_dofs` = `fem.interface_layers`
+  split_interface on the window map's elements with junctions refused (> 2 sides raise), copies numbered after the
+  map's dofs; fem sub file "Interface layers"). Every assembly / load / post-process of the solve must use the split `_blocks` and the split numbering
   (n_dofs = window dofs + copies, copies after them; `_potential` has that size, `values` = full_values of the first
   n_original only, i.e. the window side). A new pass over `system.blocks` with `_potential` is wrong beside a sheet.
   A closed sheet (a tube) links its inside to the outside only through its layer matrix: any connectivity / anchor
