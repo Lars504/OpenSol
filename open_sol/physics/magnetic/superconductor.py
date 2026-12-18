@@ -6,8 +6,8 @@ J(E) with E = -dA/dt (the BDF rate of the step: E = -(c0 A_n+1 - history) / dt, 
 the eddy regions the region carries no imposed net current; a symmetric drive leaves it at 0). It replaces sigma E of
 an eddy region in the residual (the term -int phi J(E) dV) with the tangent (c0 / dt) int dJ/dE phi phi dV. The A
 formulation reuses the transient machinery unchanged (Newton, line search, held dofs, couplings, energies) and is
-exact for in-plane fields with J along z; the H formulation (the usual choice for 3D thin tapes) would need a second
-solver. J(E) is evaluated at a degree-4 rule (6 points) since E is linear over a P1 element while J(E) is not.
+exact for in-plane fields with J along z, but carries no imposed net current; the 2D H formulation with transport
+currents is the separate type magnetic_fields_h_transient (h_formulation.py, E(J) form of the same law). J(E) is evaluated at a degree-4 rule (6 points) since E is linear over a P1 element while J(E) is not.
 
 Law: J = J_c sign(E) (|E| / E_c)^(1/n) for |E| >= E_0 = REGULARISATION E_c, below it the C1 cubic J = a E + b E^3
 matching J and dJ/dE at E_0 (a = J_0 / E_0 (3 - 1/n) / 2, b = J_0 (1/n - 1) / (2 E_0^3), J_0 = J_c (E_0 / E_c)^(1/n);
@@ -41,6 +41,17 @@ def power_law_current(field_strength, critical_current, power_index, critical_fi
     current = np.where(above, np.sign(field_strength) * power, linear * field_strength + cubic * field_strength ** 3)
     slope = np.where(above, exponent * power / safe, linear + 3.0 * cubic * field_strength * field_strength)
     return current, slope
+
+
+def cycle_energy(times, energies, period) -> float:
+    """Growth of a cumulative energy over the last whole period (energies at the accepted step times, 0 at t = 0;
+    linear in time between steps); 0 before one period has passed or without a period (None). Also used by the H
+    formulation (h_formulation.py)."""
+    if period is None or not len(times) or times[-1] < period * (1.0 - 1e-9):
+        return 0.0
+    times = np.concatenate(([0.0], times))
+    energies = np.concatenate(([0.0], energies))
+    return float(energies[-1] - np.interp(times[-1] - period, times, energies))
 
 
 @dataclass(eq=False)
@@ -87,13 +98,8 @@ class SuperconductorRegion:
         self.energies.append(self.energy)
 
     def cycle_loss(self, period) -> float:
-        """Energy dissipated over the last whole period [J per depth] (linear in time between steps); 0 before one
-        period has passed or without a period."""
-        if period is None or not self.times or self.times[-1] < period * (1.0 - 1e-9):
-            return 0.0
-        times = np.concatenate(([0.0], self.times))
-        energies = np.concatenate(([0.0], self.energies))
-        return float(energies[-1] - np.interp(times[-1] - period, times, energies))
+        """Energy dissipated over the last whole period [J per depth] (cycle_energy)."""
+        return cycle_energy(self.times, self.energies, period)
 
 
 class SuperconductorTerms:

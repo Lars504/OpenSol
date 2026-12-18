@@ -9,7 +9,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   held-region FeatureTypes and `validate_magnetic_common`; `sigma_dc` Params and arrays shared with electric_currents),
   then magnetostatics_3d (own per-axis mu_dc Params, the 2D saturation / bh_curve / nonlinear settings objects), then
   magnetic_fields_ac_3d (tetrahedra only), then magnetic_fields_transient (triangles only, `definition_transient.py`).
-  magnetic_fields_transient_3d (tetrahedra only, `definition_transient3d.py`), then magnetostrictive_vibration
+  magnetic_fields_transient_3d (tetrahedra only, `definition_transient3d.py`), then magnetic_fields_h_transient
+  (`definition_h.py`, planar triangles; it reuses the mu_dc / sigma_dc Params and the superconductor FeatureType of
+  `definition_magnets.superconductor_feature(grids, description=)`), then magnetostrictive_vibration
   (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params). Both transient
   types also register `definition_machine`'s machine_outputs / machine_series (rotating-machine post-processing).
   `selftests_coupled.py` is registered by coupling/definitions_magnetic, `selftests_curie.py` by
@@ -1177,7 +1179,30 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   Loss int J . E dV joins eddy_energy / eddy_loss / q_eddy / J_z; the BDF2 difference change . current_force - dt
   loss goes to the scheme remainder. Kim J_c uses the step-start element-mean B (lag). Its elements need sigma_dc 0,
   no coil / solid conductor / band; the all-natural pin of `_bind_held` is skipped with superconductors (they fix
-  the constant). 3D superconductors are not implemented (an H formulation would be the natural choice there).
+  the constant). 3D superconductors are not implemented; transport currents in 2D: magnetic_fields_h_transient.
+
+## magnetic_fields_h_transient (MagneticHTransientFEMPhysics, `h_formulation.py`; planar triangles only)
+- Unknowns are Whitney edge circulations (`nedelec_dofs(mesh, 1)`, lower -> higher node); J_K = sum_k s_k h_k / |K|
+  needs ccw triangles (checked: a non-positive area raises). The P0 fields B / H are element means of the Whitney
+  field, J / E / q constant per element. It shares no code path with the A-formulation solvers (no MirrorTotals, no
+  circuit, no coils): mirror planes are refused in validate and create, axisymmetric is not offered (spaces_2d).
+- Every non-superconducting element with sigma_dc_xx = 0 gets `air_resistivity` (iron included); sigma_dc_xx is read
+  as the out-of-plane conductivity. A superconductor over sigma_dc > 0 material raises (stabiliser = own domain).
+- Transport currents: one Lagrange multiplier per `conductor` feature on C_c (the curl signs summed over its elements:
+  only its boundary edges stay, +-1), solved by the Schur complement on the SPD tangent (held rows = identity x the
+  mean free diagonal), K^-1 C cached per operator revision. A conductor may not touch the window edge, share an edge
+  with another conductor, or hold air elements (raises at the build). With a nonzero current every outer face must
+  stay at the default: the held profile adds I_c d_theta / 2 pi per edge about the conductor centroid, so the window
+  edge circles sum I_c exactly (a face feature there is a validation error, the build raises too). Superconducting
+  or conducting regions outside any conductor feature carry no constrained net current: their return path is the air.
+- Newton: the line search is the exact minimum of the convex step functional along the direction (1D safeguarded
+  Newton, bracket grown to ALPHA_MAX), not a residual-norm halving: E ~ J^n is far too steep for Armijo halving from
+  the slow side. Every failure raises FieldNotConverged, which `_advance` turns into StepController.newton_failed
+  (also without adaptive steps: a quarter step, growing back); the run stops only below min_step.
+- A linear model (no superconductor) keeps its factor while c0 / dt holds (`_linear_key`); invalidate it on any
+  material or face change (`_built` False rebuilds; the Kim J_c lag uses `_mean_flux` of the last accepted step).
+- Energies per depth inside, x thickness in `scalars`; the balance error is dt (-lambda . I - h_free . r_free): it
+  measures the Newton residual outside span C, so keep the multiplier the least-squares one of the converged residual.
 
 ## Curie law (`curie.py`, coupling heat_magnetic_curie in coupling/definitions_curie)
 - Scaling law only (no temperature axis on MaterialTable): M_s(T) / M_s(T_ref) = s =
@@ -1275,6 +1300,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   transversely magnetised cylinder (uniform interior field: the load line B = -mu0 N H, N from the far box, 1e-2), H = 0
   with all faces PMC (B = B_r(T)), and the superconducting slab (heavy) against a 1D H-formulation solution of
   the same power law: never Bean's closed form, flux creep at n = 30 puts the loss well above it.
+- `selftests_h_formulation.py` (definition_h): a round superconducting wire with an AC transport current (heavy)
+  against a 1D power-law solution in the enclosed current u(r) and against Norris (looser: at E ~ E_c the power law
+  carries J slightly above J_c, so its loss lies below Bean's). Tolerances set before a first run (uncalibrated).
 - `selftests_curie.py` (coupling/definitions_curie): the law, the scaled tables against tables rebuilt with B - mu0 H
   x s and the AC effective reluctivity of the rebuilt table (no run); a 1D core between two current sheets (P2,
   linear A: exact) from iron to air above T_c, and a magnet with all faces PMC (B = B_r(T)) in
