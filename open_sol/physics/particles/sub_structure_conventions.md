@@ -27,8 +27,8 @@ feature texts in definition.py.
 
 ## Walls and records
 - Free space is per element (`ChargedParticlePhysics.free`); a wall is any face between a free element and a
-  non-free one or the mesh boundary. A face between two free elements is never a wall, so a `particle_wall` on an
-  interior line does nothing (no thin walls, no counting planes). Wall index 0 = window / unclaimed (setting
+  non-free one or the mesh boundary. A face between two free elements is never a wall, so a `particle_wall` whose faces all
+  lie between free elements raises at finalize (`_check_walls`: no thin walls, no counting planes). Wall index 0 = window / unclaimed (setting
   `wall_interaction`); face claims (particle_wall) beat element claims (particle_obstacle).
 - Wall identification at a crossing uses the straight element's barycentric coordinates (`MeshParticleFields.wall`):
   on curved P2 boundaries the normal is the chord's; fine for counting and specular / diffuse reflection at mesh

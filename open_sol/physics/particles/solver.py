@@ -378,6 +378,7 @@ class ChargedParticlePhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: no release: add a point_release or boundary_release')
         if not self.free.any():
             raise ValueError(f'{self._label()}: no element is free for the particles (obstacles cover the window)')
+        self._check_walls()
         mesh = self.mesh
         if self.dimensions == 2:
             areas = np.asarray(self.domain.element_areas(), dtype=np.float64)
@@ -499,6 +500,23 @@ class ChargedParticlePhysics(PhysicsSolver):
         if mask.size != self.mesh.n_elements:
             raise ValueError(f'{self._label()}: element mask has {mask.size} values, expected {self.mesh.n_elements}')
         return mask
+
+    def _check_walls(self) -> None:
+        """A wall none of whose faces bounds the free region (all between two free elements: no thin walls) would
+        never act: ValueError."""
+        mesh = self.mesh
+        pairs = np.asarray(mesh.edge_elements if self.dimensions == 2 else mesh.face_elements, dtype=np.int64)
+        free_first = (pairs[:, 0] >= 0) & self.free[np.maximum(pairs[:, 0], 0)]
+        free_second = (pairs[:, 1] >= 0) & self.free[np.maximum(pairs[:, 1], 0)]
+        closing = free_first != free_second            # one free side: the face bounds the free region
+        claimed = self.face_wall >= 0
+        acting = np.unique(self.face_wall[claimed & closing])
+        idle = [name for index, (name, _) in enumerate(self.walls)
+                if index not in acting and np.any(self.face_wall == index)]
+        if idle:
+            raise ValueError(f"{self._label()}: particle wall(s) {', '.join(idle)} lie only between free elements "
+                             '(interior lines / faces): particles cross them freely (no thin walls); select a '
+                             'boundary of the free region or make the far side a particle_obstacle')
 
     def wall_labels(self) -> list:
         return [label for label, _ in self.walls]
