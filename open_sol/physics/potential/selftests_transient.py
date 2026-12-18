@@ -5,8 +5,10 @@ the lumped two-layer network on the run's own step times (exact: the potential i
 solution is the lumped one) and against the closed-form relaxation (tau = eps0 (eps1 d2 + eps2 d1) / (sigma1 d2 +
 sigma2 d1)) with the first- and second-order convergence of the two schemes; an insulating capacitor charged by a
 current terminal (dV/dt = I / C, exact in both schemes) on quadratic triangles (BDF2, a probe; also on the gpu
-backend) and on Kuhn tetrahedra (backward Euler: its numerical dissipation in closed form). Specs built fresh;
-registered by definition_transient."""
+backend) and on Kuhn tetrahedra (backward Euler: its numerical dissipation in closed form); a dispersive dielectric
+(Debye relaxation, a Debye and a Lorentz pole, Drude carriers) charged by a current against its lumped network stepped
+by the same scheme (exact: uniform field), on linear and quadratic triangles and on Kuhn tetrahedra with adaptive BDF2.
+Specs built fresh; registered by definition_transient."""
 import math
 
 from ...core.constants import EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -19,7 +21,8 @@ CURRENTS_TRANSIENT_TYPE_NAME = 'electric_currents_transient'   # = definition_tr
 _PHYSICS = 'currents'
 _EXACT = 1e-8          # the element solution equals the lumped recursion: float64 solves and sums only
 _PROBE_EXACT = 1e-6    # float32 probe samples
-_TOTALS = ('joule_loss', 'electric_energy', 'numerical_dissipation')   # scalars read back as derived values
+_TOTALS = ('joule_loss', 'dielectric_loss', 'electric_energy', 'kinetic_energy',
+           'numerical_dissipation')   # scalars read back as derived values
 
 
 def _spec(title, size, features, mesh, materials, geometry, settings, duration, backend='cpu'):
@@ -279,6 +282,140 @@ def _check_cap(results_by_name):
     return checks.result()
 
 
+# ---- currents_transient_dispersion ----
+_DISP_LENGTH = 1e-3                                 # m between the terminal (x_lo) and the ground (x_hi)
+_DISP_MATERIAL = {'sigma_dc': 1e-5, 'eps_dc': 10.0, 'relaxation_delta_eps': 3.0, 'relaxation_tau': 5e-6,
+                  'drude_tau': 3e-6, 'debye_poles': [[2.0, 2e-5]], 'lorentz_poles': [[1.5, 2e5, 5e4]]}
+_DISP_STEP, _DISP_DURATION = 1e-6, 4e-5             # s
+_DISP_PULSE = (7.3e-6, 1.53e-5)                     # s: delay and width of the ideal-edged current PULSE
+_DISP_RUNS = {   # run -> (mesh kind, cross-section (y[, z]) [m], current [A], scheme, discretization, adaptive, pulse)
+    'triangles_backward_euler': (TRIANGLE_MESH, (0.5e-3,), 1e-6, 'backward_euler', 'linear', False, False),
+    'triangles_bdf2_pulse': (TRIANGLE_MESH, (0.5e-3,), 1e-6, 'bdf2', 'quadratic', False, True),
+    'tetrahedra_bdf2_adaptive': (TETRAHEDRON_MESH, (0.5e-3, 0.5e-3), 1e-9, 'bdf2', 'linear', True, False),
+}
+
+
+def _disp_waveform(pulse):
+    return f'PULSE(0 1 {_DISP_PULSE[0]:.17g} 0 0 {_DISP_PULSE[1]:.17g} 1)' if pulse else ''
+
+
+def _disp_spec(run):
+    kind, section, current, scheme, order, adaptive, pulse = _DISP_RUNS[run]
+    mesh = (MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_CAP_CELL, mesher='builtin')
+            if kind == TETRAHEDRON_MESH
+            else MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CAP_CELL))
+    features = [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'current', 'current': current,
+                                                            'waveform': _disp_waveform(pulse)}),
+                FeatureSpec('ground', 'ground', ['x_hi'])]
+    return _spec(f'Transient currents: dispersive dielectric charged by a current ({run})', (_DISP_LENGTH, *section),
+                 features, mesh, [MaterialSpec('dispersive', properties=dict(_DISP_MATERIAL), selection=['all'])], [],
+                 {'time_step': _DISP_STEP, 'time_scheme': scheme, 'discretization': order,
+                  'thickness': _CAP_THICKNESS, 'adaptive_time_step': adaptive}, _DISP_DURATION)
+
+
+def _disp_lumped(times, currents, scheme, area, corners):
+    """Per time (v, conduction current, (joule, dielectric, stored, kinetic)) of the lumped network of the slab
+    (C_inf = eps0 eps_inf A / d beside a Debye branch per relaxation / pole (C_k = eps0 delta_k A / d, tau_k q_k' + q_k
+    = v, current C_k q_k'), a Lorentz branch (q'' + gamma q' + omega_0^2 q = omega_0^2 v, current C_l q') and the Drude
+    carriers (tau u' + u = v, current G u)) driven by the currents, from rest: the 6 x 6 linear system M x' = A x + b
+    of x = (v, q_relaxation, q_debye, q_lorentz, r = q_lorentz', u) stepped as the solver does (core.time_stepping
+    bdf_coefficients on the actual step lengths; BDF2 from two steps after a restart point: t0 and the corners), so
+    independent of the solver's per-pole elimination. Float32 values of the MaterialGrid arrays (the pole tables are
+    float64)."""
+    import numpy as np   # lazy: selftests import no numerics at module level
+    from ...core.time_stepping import bdf_coefficients
+    m = _DISP_MATERIAL
+    geometry = area / _DISP_LENGTH
+    delta_relaxation, tau_relaxation = float32_value(m['relaxation_delta_eps']), float32_value(m['relaxation_tau'])
+    (delta_debye, tau_debye), = m['debye_poles']
+    (delta_lorentz, omega, gamma), = m['lorentz_poles']
+    tau_drude = float32_value(m['drude_tau'])
+    eps_inf = float32_value(m['eps_dc']) - delta_relaxation - delta_debye - delta_lorentz
+    c_inf, c_relaxation, c_debye, c_lorentz = (EPS0 * value * geometry for value in
+                                               (eps_inf, delta_relaxation, delta_debye, delta_lorentz))
+    conductance = float32_value(m['sigma_dc']) * geometry
+    square = omega * omega
+    mass = np.diag([0.0, tau_relaxation, tau_debye, 1.0, 1.0, tau_drude])
+    mass[0, :4] = (c_inf, c_relaxation, c_debye, c_lorentz)
+    coupling = np.zeros((6, 6))
+    coupling[0, 5] = -conductance
+    coupling[1, :2] = (1.0, -1.0)
+    coupling[2, [0, 2]] = (1.0, -1.0)
+    coupling[3, 4] = 1.0
+    coupling[4, [0, 3, 4]] = (square, -square, -gamma)
+    coupling[5, [0, 5]] = (1.0, -1.0)
+    states = [np.zeros(6)]
+    outputs = [(0.0, 0.0, (0.0, 0.0, 0.0, 0.0))]
+    since_restart = 0
+    for n in range(1, len(times)):
+        dt = times[n] - times[n - 1]
+        previous = times[n - 1] - times[n - 2] if since_restart >= 2 else None
+        c0, weight, weight_previous = bdf_coefficients(dt, previous, scheme)
+        history = weight * states[-1] + (weight_previous * states[-2] if weight_previous else 0.0)
+        load = mass @ history / dt
+        load[0] += currents[n]
+        x = np.linalg.solve(c0 / dt * mass - coupling, load)
+        states.append(x)
+        v, q_relaxation, q_debye, q_lorentz, rate, u = (float(value) for value in x)
+        dielectric = (c_relaxation * (v - q_relaxation) ** 2 / tau_relaxation
+                      + c_debye * (v - q_debye) ** 2 / tau_debye + gamma * c_lorentz * rate ** 2 / square)
+        stored = 0.5 * (c_inf * v * v + c_relaxation * q_relaxation ** 2 + c_debye * q_debye ** 2
+                        + c_lorentz * (q_lorentz ** 2 + rate ** 2 / square))
+        outputs.append((v, conductance * u, (conductance * u * u, dielectric, stored, 0.5 * tau_drude * conductance
+                                             * u * u)))
+        landed = any(abs(times[n] - corner) <= 1e-12 * _DISP_DURATION for corner in corners)
+        since_restart = 0 if landed else since_restart + 1
+    return outputs
+
+
+def _check_disp(results_by_name):
+    """Per run the terminal voltage, conduction (Drude) and displacement current series against _disp_lumped on the
+    run's own times (exact), the ground current = -I, joule_loss, dielectric_loss, electric_energy, kinetic_energy at
+    the end and numerical_dissipation (input - dissipated - stored, accumulated as the solver does: step-end powers x
+    dt; of the input energy); the pulse run lands on both edges."""
+    checks = SubChecks()
+    for run, results in results_by_name.items():
+        kind, section, current, scheme, _, _, pulse = _DISP_RUNS[run]
+        area = section[0] * (_CAP_THICKNESS if kind == TRIANGLE_MESH else section[1])
+        times, table = _table(results, 'drive')
+        corners = ()
+        if pulse:
+            from ...core.circuit_sources import parse_source   # lazy: selftests import no numerics at module level
+            source = parse_source(_disp_waveform(pulse).split(), 'pulse')
+            drive = [current * source.at(time) for time in times]
+            corners = (_DISP_PULSE[0], sum(_DISP_PULSE))
+            landed = all(min(abs(time - corner) for time in times) <= 1e-12 * _DISP_DURATION for corner in corners)
+            checks.add(f'{run}_lands_on_edges', landed, value=list(corners))
+        else:
+            drive = [0.0] + [current] * (len(times) - 1)
+        lumped = _disp_lumped(times, drive, scheme, area, corners)
+        voltages = [v for v, _, _ in lumped]
+        scale = max(abs(v) for v in voltages)
+        checks.add_error(f'{run}_voltage', max(abs(a - b) for a, b in zip(table['voltage'], voltages)) / scale,
+                         _EXACT, steps=len(times) - 1, final_voltage=voltages[-1])
+        checks.add_error(f'{run}_conduction_current', max(abs(a - b) for a, (_, b, _) in
+                                                          zip(table['conduction_current'], lumped)) / current, _EXACT)
+        checks.add_error(f'{run}_displacement_current',
+                         max(abs(a - (i - b)) for a, i, (_, b, _) in zip(table['displacement_current'][1:], drive[1:],
+                                                                         lumped[1:])) / current, _EXACT)
+        _, ground = _table(results, 'ground')
+        checks.add_error(f'{run}_current_balance', max(abs(a + b) for a, b in zip(table['current'], ground['current']))
+                         / current, _EXACT)
+        joule, dielectric, stored, kinetic = lumped[-1][2]
+        for name, expected in (('joule_loss', joule), ('dielectric_loss', dielectric), ('electric_energy', stored),
+                               ('kinetic_energy', kinetic)):
+            checks.add_relative(f'{run}_{name}', _derived(results, name), expected, _EXACT)
+        supplied = dissipated = 0.0
+        for n in range(1, len(times)):
+            dt = times[n] - times[n - 1]
+            supplied += dt * voltages[n] * drive[n]
+            dissipated += dt * (lumped[n][2][0] + lumped[n][2][1])
+        numerical = supplied - dissipated - (stored + kinetic)
+        checks.add_error(f'{run}_numerical_dissipation', abs(_derived(results, 'numerical_dissipation') - numerical)
+                         / supplied, _EXACT, expected=numerical, input_energy=supplied)
+    return checks.result()
+
+
 CURRENTS_TRANSIENT_SELFTEST_CASES = (
     SelfTestCase(
         name='currents_transient_maxwell_wagner',
@@ -316,4 +453,21 @@ CURRENTS_TRANSIENT_SELFTEST_CASES = (
             'Euler numerical_dissipation I^2 / C (sum dt_n t_n - T^2 / 2); tolerance '
             f'{_EXACT:g} (the float32 probe {_PROBE_EXACT:g}).'),
         specs=lambda: {run: _cap_spec(run) for run in _CAP_RUNS}, check=_check_cap, backends=('cpu', 'gpu')),
+    SelfTestCase(
+        name='currents_transient_dispersion',
+        label='Electric currents in time: dispersive dielectric (Debye, Lorentz, Drude) charged by a current',
+        description=(
+            f'electric_currents_transient: a {_DISP_LENGTH * 1e3:g} mm slab of one dispersive material '
+            f'{_DISP_MATERIAL} (eps_dc the static permittivity: eps_inf = eps_dc - 3 - 2 - 1.5; drude_tau moves the '
+            'conduction into a Drude carrier ODE) between a current-driven terminal (x_lo) and a ground (x_hi), '
+            f'from rest, time step {_DISP_STEP:g} s for {_DISP_DURATION:g} s: linear planar triangles (thickness '
+            f'{_CAP_THICKNESS:g} m) with backward Euler and a constant current, quadratic triangles with BDF2 and the '
+            f'current x PULSE(0 1 {_DISP_PULSE[0]:g} 0 0 {_DISP_PULSE[1]:g} 1) (ideal edges: landing steps and '
+            'restarts), linear Kuhn tetrahedra with adaptive BDF2. Every run against the lumped network (C_inf, a '
+            'Debye branch per relaxation / pole, the Lorentz branch, the Drude R-L branch) solved as one 6 x 6 linear '
+            "system per step by the same scheme on the run's own step times (exact: the field is uniform, so every "
+            'pole state is linear in x): the terminal voltage, conduction (Drude) and displacement current series, '
+            'the ground current, joule_loss, dielectric_loss, electric_energy (field + polarisation), '
+            f'kinetic_energy and numerical_dissipation; tolerance {_EXACT:g}.'),
+        specs=lambda: {run: _disp_spec(run) for run in _DISP_RUNS}, check=_check_disp),
 )

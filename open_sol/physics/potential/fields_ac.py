@@ -15,9 +15,9 @@ CURRENTS_AC_PROPERTY_ARRAYS = {
     'eps_dc_xx': ('eps_dc_xx',), 'eps_dc_yy': ('eps_dc_yy',), 'eps_dc_zz': ('eps_dc_zz',),
 }
 OPERATOR_ARRAYS = frozenset(CURRENTS_AC_SCHEMA)
-# Dielectric dispersion (electric_currents_ac only; core.dielectric_dispersion): optional per-element arrays, each a
-# material property of the same name, allocated when a material sets one (the four relaxation arrays together), and
-# the per-region pole tables (no array: the create reads the material regions).
+# Dielectric dispersion (electric_currents_ac and _transient; core.dielectric_dispersion): optional per-element arrays,
+# each a material property of the same name, allocated when a material sets one (the four relaxation arrays
+# together), and the per-region pole tables (no array: the create reads the material regions).
 RELAXATION_ARRAYS = ('relaxation_delta_eps', 'relaxation_tau', 'relaxation_alpha', 'relaxation_beta')
 DISPERSION_ARRAYS = ('eps_dc_loss', *RELAXATION_ARRAYS, 'drude_tau')
 _DISPERSION_DEFAULTS = {'eps_dc_loss': 0.0, 'relaxation_delta_eps': 0.0, 'relaxation_tau': 0.0,
@@ -26,7 +26,7 @@ OPTIONAL_DISPERSION_SCHEMA = {name: (_DISPERSION_DEFAULTS[name], RELAXATION_ARRA
                                      else (name,)) for name in DISPERSION_ARRAYS}
 POLE_TABLE_PROPERTIES = ('debye_poles', 'lorentz_poles')
 DISPERSION_PROPERTY_NAMES = (*DISPERSION_ARRAYS, *POLE_TABLE_PROPERTIES)
-AC_OPERATOR_ARRAYS = OPERATOR_ARRAYS | frozenset(DISPERSION_ARRAYS)   # the AC operator reads these too
+AC_OPERATOR_ARRAYS = OPERATOR_ARRAYS | frozenset(DISPERSION_ARRAYS)   # the AC / transient operators read these too
 # voltage: held at its phasor; current: a floating equipotential carrying a given current; floating: one with net
 # current 0 (unknown potential, reported); circuit: current set by an external circuit
 TERMINAL_DRIVES = ('voltage', 'current', 'floating', 'circuit')
