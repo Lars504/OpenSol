@@ -35,23 +35,29 @@ from ...model.definition_diffusion_design import diffusion_design_features, diff
 from ...model.schema import (FREE_MESH_KINDS, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType,
                              Issue, Param, PhysicsType, feature_path)
 from ...model.definition_force import force_scalars_help, with_force_scalars
+from ...model.definition_infinite import has_infinite_elements
 from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLTZMANN_EXPONENT, MAX_SPECIES_FIELDS,
                           debye_length, ionic_strength, screening_coefficient, stern_capacitance)
 from .renderer import DESIGN_DENSITY_INFO, THREE_D_FIELD_INFOS, CurrentsRenderer, ElectrostaticsRenderer
 from .selftests import THERMO_OPTIC_HEATER_DESCRIPTION, THERMO_OPTIC_HEATER_LABEL, thermo_optic_heater_spec
-from .solver import (ELECTROLYTE_SCALAR_PREFIXES, HELD_SCALAR_PREFIXES, KINDS, NEWTON_MAX_STEP,
+from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, HELD_SCALAR_PREFIXES, KINDS, NEWTON_MAX_STEP,
                      OPTIONAL_POCKELS_SCHEMA, POCKELS_TENSOR_ARRAYS, POTENTIAL_PROPERTY_ARRAYS, TERMINAL_WAVEFORMS,
                      ElectrolyteRegion, HeldRegion, PotentialPhysics, TerminalWaveform, held_face_bc)
 from .solver_fem import FEMHeldRegion, FEMPotentialPhysics
 from .solver_fem3d import FEMHeldRegion3D, FEMPotentialPhysics3D
 from .forces import ELECTROSTATIC_FORCE_FEATURE
+from .definition_terminals import (DRIVE_PARAM, anchors, apply_drive_region, design_refusal, drive_features, drive_of,
+                                   drive_param, drive_solve_text, held_voltage, matrix_feature_type, target_param,
+                                   terminal_memory_estimate, terminal_time_estimate, with_drive_validation)
 from .breakdown import (BREAKDOWN_FEATURE_TYPE, BREAKDOWN_SCALARS_HELP, with_breakdown_scalars,
                         with_breakdown_time)
 
 CURRENTS_TYPE_NAME = 'electric_currents'
 ELECTROSTATICS_TYPE_NAME = 'electrostatics'
 
-_ANCHOR_FEATURES = frozenset({'voltage', 'terminal'})   # held features (scalar outputs); electrolytes anchor too
+# held features (one held region / terminal each, scalar outputs); only drive voltage anchors
+# (definition_terminals.anchors), electrolytes anchor too
+_ANCHOR_FEATURES = frozenset({'voltage', 'terminal'})
 _ELECTROLYTE_FEATURE = 'electrolyte'
 _WATER_PERMITTIVITY = 80.0          # eps_dc of water near room temperature (Debye length info)
 _NEUTRALITY_TOLERANCE = 1e-6        # allowed |sum z_i c_i| / sum |z_i| c_i of an electrolyte bulk
@@ -270,6 +276,14 @@ _HELD_RESULT_TEXT = {
     'electrostatics': ("Result 'table', one row [feature, voltage, charge] (units '', V, C/m; axisymmetric and 3D C) "
                        f'and the extras voltage and charge: {_HELD_SIGN_TEXT}'),
 }
+_DRIVE_TEXT = {   # the non-voltage drives (definition_terminals; details in the drive help)
+    'currents': 'drive floating / current: the selection is one ideal equipotential electrode drawing no net current '
+                '/ feeding current (A/m; axisymmetric and 3D A) whose potential is solved (the voltage of its result, '
+                'scalar voltage_<feature>); it does not anchor the solve.',
+    'electrostatics': 'drive floating / charge: the selection is one ideal conductor with net charge 0 / charge '
+                      '(C/m; axisymmetric and 3D C) whose potential is solved (the voltage of its result, scalar '
+                      'voltage_<feature>); it does not anchor the solve.',
+}
 _TERMINAL_BODY_TEXT = {
     'currents': 'A metal with its own sigma_dc is equipotential anyway: a terminal feeds current in and reads it out '
                 '(its cells need no sigma_dc).',
@@ -484,7 +498,8 @@ def _electrolyte_memory_estimate(values, n_selected_cells, mesh):
 
 def _voltage_param(help_text, tip):
     return Param('voltage', 'float', 1.0, label='Voltage', unit='V', follows_parameters=True,
-                 help=f'{help_text} Follows reuse_build.', tip=tip)
+                 visible_if=((DRIVE_PARAM, ('voltage',)),),
+                 help=f'{help_text} Drive voltage only. Follows reuse_build.', tip=tip)
 
 
 # ---- driven terminals (electrostatics) ----
@@ -492,7 +507,7 @@ _DRIVEN = (('waveform', TERMINAL_WAVEFORMS[1:]),)
 _WAVEFORM_PARAMS = (
     Param('waveform', 'choice', 'none', label='Voltage waveform', choices=TERMINAL_WAVEFORMS,
           choice_labels=(('none', 'Constant'), ('ricker', 'Ricker wavelet'), ('gaussian', 'Gaussian pulse'),
-                         ('cw', 'Continuous wave')),
+                         ('cw', 'Continuous wave')), visible_if=((DRIVE_PARAM, ('voltage',)),),
           help='V(t) = voltage s(t) (the elastic_waves source waveforms): none = constant; ricker = Ricker wavelet '
                'peaking at frequency, value 1 at t0 = 4 / frequency; gaussian = sin carrier under a gaussian envelope '
                'of relative bandwidth (t0 = 4.5 / (pi bandwidth frequency)); cw = sin(2 pi f t) ramped in by 1 - '
@@ -500,7 +515,7 @@ _WAVEFORM_PARAMS = (
                'distinct waveform plus the constant part (redone after every operator change), written at the end '
                'time of each step, charges included. time_dependent only (stationary: s(0) ~ 0, validation warns); '
                'not with an electrolyte (validation error). A 2D interdigital transducer is two terminals with the '
-               'same waveform and opposite voltages.',
+               'same waveform and opposite voltages. Drive voltage only.',
           tip='How the voltage varies in time; Constant holds it.\n\n- Ricker wavelet: one short pulse.\n- Gaussian '
               'pulse: a few oscillations at the frequency.\n- Continuous wave: a steady sine.'),
     Param('frequency', 'float', 1e8, label='Frequency', unit='Hz', min=0.0, min_exclusive=True, visible_if=_DRIVEN,
@@ -516,15 +531,17 @@ _WAVEFORM_PARAMS = (
 # ---- Stern layer of voltage faces (electrostatics) ----
 _STERN_PARAMS = (
     Param('stern_thickness', 'float', 0.0, label='Stern layer thickness', unit='m', min=0.0,
+          visible_if=((DRIVE_PARAM, ('voltage',)),),
           help='Thickness d_S of a compact (Stern / Helmholtz) layer between the electrode and the first cells; 0 = '
                'none (V on the face). > 0: a Robin face h = C_S = eps0 stern_permittivity / d_S [F/m^2], external = '
                'voltage, so V drops by sigma / C_S across it (sigma = D.n into the domain = electrode charge per area; '
                'Gouy-Chapman-Stern: voltage = psi_d + sigma / C_S). The layer is not drawn and holds no ions (the '
                'electrolyte begins at the face). Outer faces only (validation error with objects); the charge is the '
-               'D flux through it. Typical 0.2 to 0.5 nm.',
+               'D flux through it. Typical 0.2 to 0.5 nm. Drive voltage only.',
           tip='Thickness of the ion-free layer between the electrode and the electrolyte; 0 means none.\n\n'
               'Typical 0.3 nanometres. Only on domain edges.'),
     Param('stern_permittivity', 'float', 10.0, label='Stern layer permittivity', unit='1', min=1.0,
+          visible_if=((DRIVE_PARAM, ('voltage',)),),
           help='eps_S (oriented water: 6 to 30); only with stern_thickness > 0.',
           tip='Relative permittivity of the ion-free layer; water next to an electrode is often given 6 to 30.'),
 )
@@ -598,7 +615,10 @@ def _driven_waveform_count(physics_spec):
 def _apply_voltage(ctx, solver, feature_spec, values, selection):
     """Dirichlet on outer faces (Robin behind a Stern layer); object perimeters hold their boundary cells (times the
     waveform when driven), triangles their outline edges, tetrahedra their interface faces; returns the held region.
-    A parameter voltage follows a reused sweep build (set_held_voltage on every grid kind)."""
+    A parameter voltage follows a reused sweep build (set_held_voltage on every grid kind). A non-voltage drive:
+    definition_terminals.apply_drive_region."""
+    if values[DRIVE_PARAM] != 'voltage':
+        return apply_drive_region(ctx, solver, solver.kind, feature_spec, values, selection, terminal=False)
     voltage = values['voltage']
     waveform = _terminal_waveform(values)
     stern = _stern_capacitance(values)
@@ -637,7 +657,10 @@ def _apply_voltage(ctx, solver, feature_spec, values, selection):
 
 def _apply_terminal(ctx, solver, feature_spec, values, selection):
     """Every selected cell held at the voltage (times the waveform when driven); returns the HeldRegion. A parameter
-    voltage follows a reused sweep build (set_held_voltage on every grid kind)."""
+    voltage follows a reused sweep build (set_held_voltage on every grid kind). A non-voltage drive:
+    definition_terminals.apply_drive_region."""
+    if values[DRIVE_PARAM] != 'voltage':
+        return apply_drive_region(ctx, solver, solver.kind, feature_spec, values, selection, terminal=True)
     voltage = values['voltage']
     waveform = _terminal_waveform(values)
     held_mask = ctx.domain_mask(selection.entities)
@@ -668,21 +691,23 @@ _apply_potential_probe, _potential_probe_result = make_point_probe('potential', 
 
 
 def _make_held_result(kind):
-    """result callback of voltage / terminal: one table row [feature, voltage, current | charge] of the latest solve."""
+    """result callback of voltage / terminal: one table row [feature, voltage, current | charge] of the latest solve
+    (a non-voltage drive: its solved potential)."""
     quantity = _KIND_NAMES[kind].held_quantity
 
     def held_result(session, solver, region, feature_spec, options):
         flux = solver.held_flux(region)
+        voltage = held_voltage(solver, region)
         return {'kind': 'table', 'columns': ['feature', 'voltage', quantity], 'units': ['', 'V', solver.flux_unit],
-                'rows': [[region.name, region.voltage, flux]], 'voltage': region.voltage, quantity: flux}
+                'rows': [[region.name, voltage, flux]], 'voltage': voltage, quantity: flux}
     return held_result
 
 
 # ---- scalar outputs (E5) ----
 def _make_scalar_outputs(kind):
-    """scalar_outputs: <prefix><feature> per enabled voltage / terminal and ionic_strength_ / debye_length_<feature>
-    per enabled electrolyte (PotentialPhysics.scalars); invalid, repeated or field-named results are skipped
-    (validation reports bad feature names at the feature)."""
+    """scalar_outputs: <prefix><feature> per enabled voltage / terminal (+ voltage_<feature> with a non-voltage
+    drive) and ionic_strength_ / debye_length_<feature> per enabled electrolyte (PotentialPhysics.scalars); invalid,
+    repeated or field-named results are skipped (validation reports bad feature names at the feature)."""
     prefixes_by_type = {feature_type: (HELD_SCALAR_PREFIXES[kind],) for feature_type in _ANCHOR_FEATURES}
     prefixes_by_type[_ELECTROLYTE_FEATURE] = tuple(ELECTROLYTE_SCALAR_PREFIXES)
     field_names = frozenset(_KIND_NAMES[kind].renderer_class.field_infos)
@@ -692,7 +717,10 @@ def _make_scalar_outputs(kind):
         for feature in physics_spec.features:
             if not feature.enabled or not is_identifier(feature.name):
                 continue
-            for prefix in prefixes_by_type.get(feature.type, ()):
+            prefixes = prefixes_by_type.get(feature.type, ())
+            if feature.type in _ANCHOR_FEATURES and drive_of(feature) != 'voltage':
+                prefixes += (DRIVE_VOLTAGE_PREFIX,)
+            for prefix in prefixes:
                 name = f'{prefix}{feature.name}'
                 if name not in names and name not in field_names:
                     names.append(name)
@@ -706,24 +734,29 @@ _SCALAR_OUTPUTS_HELP = {
                 '"currents_current_anode"}; a voltage sweep gives the I-V curve. A name equal to an output field (a '
                 "terminal named source) gets none. Under a mirror plane of the model (a symmetry feature of any "
                 "physics, an EM bc_<face> symmetric / antisymmetric): the unfolded structure's value, x 2 per mirror "
-                'plane the voltage face or terminal touches (a face on the opposite side does not touch).',
+                'plane the voltage face or terminal touches (a face on the opposite side does not touch). '
+                'voltage_<feature> (V) per enabled voltage / terminal with drive floating or current: its solved '
+                'potential.',
     'electrostatics': 'charge_<feature> (C/m; axisymmetric and 3D: C) per enabled voltage / terminal: its table '
                       'result charge of the last solve. Example {"name": "C_top", "expression": '
-                      '"electrostatics_charge_top / V_top"} = the capacitance (F/m) with every other electrode at 0 '
-                      'V. Per enabled electrolyte: ionic_strength_<feature> (mol/L, 1/2 sum z_i^2 c_i) and '
-                      'debye_length_<feature> (m; bulk, linearised, at the mean eps_dc of its cells), constants of '
-                      "the build. Under a mirror plane of the model (as currents): the unfolded structure's value, x 2 "
-                      'per mirror plane the voltage face or terminal touches.',
+                      '"electrostatics_charge_top / V_top"} = the diagonal entry C_top,top of the Maxwell capacitance '
+                      'matrix (F/m) when every other electrode is a voltage at 0 V (with floating electrodes it is '
+                      'not; the capacitance_matrix feature gives the whole matrix). voltage_<feature> (V) per '
+                      'enabled voltage / terminal with drive floating or charge: its solved potential. Per enabled '
+                      'electrolyte: ionic_strength_<feature> (mol/L, 1/2 sum z_i^2 c_i) and debye_length_<feature> '
+                      '(m; bulk, linearised, at the mean eps_dc of its cells), constants of the build. Under a mirror '
+                      "plane of the model (as currents): the unfolded structure's value, x 2 per mirror plane the "
+                      'voltage face or terminal touches.',
 }
 
 
 # ---- validation helpers (CPU only) ----
 def _has_anchor(vctx, physics_spec):
-    """True when an enabled voltage or terminal feature, or an enabled electrolyte with ions, exists, or an antiperiodic
-    phi wrap fixes the level (no constant mode)."""
-    return antiperiodic_wrap(vctx) or any(
-        (feature.enabled and feature.type in _ANCHOR_FEATURES) or _electrolyte_anchors(vctx, feature)
-        for feature in physics_spec.features)
+    """True when an enabled voltage or terminal feature with drive voltage (definition_terminals.anchors: a floating /
+    charge / current-driven one does not fix the level), an enabled electrolyte with ions or infinite elements exist,
+    or an antiperiodic phi wrap fixes the level (no constant mode)."""
+    return antiperiodic_wrap(vctx) or has_infinite_elements(physics_spec) or any(
+        anchors(feature) or _electrolyte_anchors(vctx, feature) for feature in physics_spec.features)
 
 
 def _double_pockels_issues(material_name, properties, parameters, path) -> list:
@@ -790,9 +823,11 @@ def _make_validate(kind):
         if not _has_anchor(vctx, physics_spec) and not order:   # an order m != 0 anchors by its m^2 / r^2 term
             alternatives = 'a Voltage boundary condition, a Terminal or an Electrolyte' if KINDS[kind].with_ions \
                 else 'a Voltage boundary condition or a Terminal'
+            floating = ('; floating / charge / current-driven electrodes do not fix the level, they need such a '
+                        'voltage reference' if drive_features(physics_spec) else '')
             issues.append(Issue('error', path,
-                                f'a potential solve needs an anchor: add {alternatives} (a pure Neumann problem is '
-                                'singular whatever the sources)'))
+                                f'a potential solve needs an anchor: add {alternatives} with drive voltage (a pure '
+                                f'Neumann problem is singular whatever the sources){floating}'))
         issues.extend(cg_solver_issues(vctx, physics_spec, path))
         issues.extend(face_conflicts(vctx, physics_spec, boundary_features, path))
         own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)   # its symmetry faces: no other face feature there
@@ -906,9 +941,10 @@ def _make_memory_estimate(kind):
     the run re-assembles (_operator_changes, or a reused sweep build repainting a coefficient: refactorizes), its
     re-assembly / re-setup phases) and a
     cuDSS 'linear' factor (fem.diffusion.cudss_diffusion_estimate); element meshes: on the active elements; driven
-    terminals: the basis solutions (DC + one per waveform; superposed in place into the fields: run items, first
-    step); tetrahedra: the 3D fields (+ E_z and the z flux) per element + the FEM 3D system; a 3D tensor mesh (refused
-    by validate) nothing."""
+    terminals: the basis solutions (DC + one per waveform + one per floating / charge / current electrode; superposed
+    in place into the fields: run items, first step); tetrahedra: the 3D fields (+ E_z and the z flux) per element +
+    the FEM 3D system; the drives' ties / unit source and the matrix feature's columns
+    (definition_terminals.terminal_memory_estimate); a 3D tensor mesh (refused by validate) nothing."""
     spec = KINDS[kind]
     n_fields = 7 + int(spec.with_joule) + int(spec.with_ions)
 
@@ -928,18 +964,23 @@ def _make_memory_estimate(kind):
                                      cudss=cudss, refactorizes=refactorizes, active_fraction=fraction,
                                      precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
             n_dofs, entries = fem_time_system(mesh, order)
-            return _with_potential_method(fem_estimate, kind, settings_values, context, follows_state,
-                                          active_dofs(n_dofs, fraction), _FEM_UNKNOWNS_TEXTS[order], entries,
-                                          fem_order=order, swept=swept)
+            unknowns = active_dofs(n_dofs, fraction)
+            terminals = terminal_memory_estimate(context, mesh, kind, solve_bytes=_solve_bytes(context),
+                                                 n_dofs=n_dofs, active=unknowns, nnz=entries * unknowns)
+            return _with_potential_method(combine([fem_estimate, terminals]), kind, settings_values, context,
+                                          follows_state, unknowns, _FEM_UNKNOWNS_TEXTS[order], entries,
+                                          fem_order=order, swept=swept,
+                                          drives=len(drive_features(context.physics_spec)))
         if context.spec.is_3d:
             return MemoryEstimate()
         n_waveforms = _driven_waveform_count(context.physics_spec) if spec.with_ions else 0
+        n_drives = len(drive_features(context.physics_spec))   # with waveforms: one stored basis each
         window_cells = window_cell_count(mesh)
-        driven_bytes = (n_waveforms + 1) * 5 * FLOAT32_BYTES * window_cells if n_waveforms else 0
+        driven_bytes = (n_waveforms + n_drives + 1) * 5 * FLOAT32_BYTES * window_cells if n_waveforms else 0
         fields = MemoryEstimate.from_items(
             ((f'fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * int(mesh.n_cells)),),
-            run_items=((f'driven terminal bases ({n_waveforms} waveforms + DC, 5 x float32 window each)',
-                        driven_bytes),))
+            run_items=((f'driven terminal bases ({n_waveforms} waveforms + {n_drives} floating / flux-driven '
+                        'electrodes + DC, 5 x float32 window each)', driven_bytes),))
         cross_term = context.material_sets(spec.coefficient_arrays[2])
         from ...model.schema import solver_backend   # where a multigrid setup aggregates
         system = diffusion_system_estimate(window_cells, linear_solver_precision(context), cross_term=cross_term,
@@ -968,14 +1009,20 @@ def _make_memory_estimate(kind):
                              if linear_solver_multigrid(context) else ()))
                 scaled.append(MemoryEstimate.from_items(
                     transient_items=tuple((phase, text, scaled_bytes) for phase, text in phases)))
-        parts = [fields, system, *scaled]
+        parts = [fields, system, *scaled,
+                 terminal_memory_estimate(context, mesh, kind, solve_bytes=_solve_bytes(context))]
         if cudss:   # DiffusionDirectSolver factorises the kept A_solve
             parts.append(cudss_diffusion_estimate(window_cells, (9 if cross_term else 5) * window_cells, 2, cudss,
                                                   input_copy=False, refactorizes=refactorizes, symmetric_known=True))
         return _with_potential_method(combine(parts), kind, settings_values, context, follows_state, window_cells,
                                       'one value per cell of the window', 9 if cross_term else 5,
-                                      driven_waveforms=n_waveforms, swept=swept)
+                                      driven_waveforms=n_waveforms, swept=swept, drives=n_drives)
     return estimate
+
+
+def _solve_bytes(context) -> int:
+    """Bytes per value of the 'linear' solve (float32 / float64)."""
+    return FLOAT32_BYTES if linear_solver_precision(context) == 'float32' else FLOAT64_BYTES
 
 
 _FEM_UNKNOWNS_TEXTS = {1: 'one value per mesh node', 2: 'one value per mesh node and per edge midpoint'}
@@ -1050,13 +1097,14 @@ _ION_LOSS = {
 
 
 def _with_potential_method(estimate, kind, settings_values, context, refactorizes, unknowns, unknowns_text,
-                           row_entries, driven_waveforms=0, fem_order=0, swept=False):
+                           row_entries, driven_waveforms=0, fem_order=0, swept=False, drives=0):
     """The estimate with the solve method of a potential physics (fem.diffusion.diffusion_solve_method) as
     PotentialPhysics.step runs it: one solve, re-done only when the operator or a source changed (a nonlinear
     electrolyte: damped Newton rounds; driven terminals: one basis solve per waveform and the DC one, superposed at
-    every step; swept: a reused sweep build repaints a coefficient, so the solver is set up per value); fem_order: the
-    Lagrange order on an element mesh (0: the finite-volume cells). An optimization study (forward and adjoint solves
-    per design) declares none yet."""
+    every step; swept: a reused sweep build repaints a coefficient, so the solver is set up per value; drives: the
+    floating / charge / current electrodes, definition_terminals.drive_solve_text); fem_order: the Lagrange order on an
+    element mesh (0: the finite-volume cells). An optimization study (forward and adjoint solves per design) declares
+    none yet."""
     from ...model.schema import solver_backend
     if context.spec.study.type == OPTIMIZATION_STUDY:
         return estimate
@@ -1078,6 +1126,8 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
                       'sources give the basis fields; they are solved again only when the matrix changes.')
         words = replace(words, fields=words.fields.replace(': the result you plot.', '') + '. At each time they are '
                         'the fixed-voltage fields plus each waveform value times its basis field.')
+    if drives:
+        solve_text = (solve_text or words.solution) + drive_solve_text(drives, driven_waveforms, fem_order != 0)
     if nonlinear:
         tolerance = float(settings_values['nonlinear_tolerance'])
         repeat = ('Repeat until the potential settles (damped Newton)',
@@ -1158,30 +1208,42 @@ _HELD_POTENTIAL = te.HeldValues(feature_types=frozenset({'voltage', 'terminal', 
 def _make_time_estimate(kind):
     """time_estimate: the DiffusionSystem recipe on the window, re-solved in a time-dependent study only when
     something changed (coupled); triangles / tetrahedra: at the active elements' Lagrange unknowns with their CSR entries
-    per row (fem.diffusion.fem_time_system); driven-terminal bases and nonlinear electrolyte Newton loops are listed as
-    not estimated."""
+    per row (fem.diffusion.fem_time_system); the extra solves of the drives and the matrix feature
+    (definition_terminals.terminal_time_estimate); driven-terminal bases and nonlinear electrolyte Newton loops are
+    listed as not estimated."""
     spec = KINDS[kind]
 
     def estimate(settings_values, mesh, context):
         operator_changes = _operator_changes(context, spec)
+        waveforms = _driven_waveform_count(context.physics_spec) if spec.with_ions else 0
         if mesh.kind in FREE_MESH_KINDS:
             unknowns, entries = fem_time_system(mesh, element_order(settings_values))
-            linear = diffusion_time_estimate(context, active_dofs(unknowns, _active_fraction(context, mesh, kind)),
-                                             3 if mesh.kind == TETRAHEDRON_MESH else 2,
-                                             every_step=False, held=_HELD_POTENTIAL,
+            unknowns = active_dofs(unknowns, _active_fraction(context, mesh, kind))
+            dimensions = 3 if mesh.kind == TETRAHEDRON_MESH else 2
+            linear = diffusion_time_estimate(context, unknowns, dimensions, every_step=False, held=_HELD_POTENTIAL,
                                              operator_changes=operator_changes, entries_per_row=entries)
+            stencil = 7 if dimensions == 3 else 5
         elif context.spec.is_3d:   # a 3D tensor mesh: refused by validate
             return te.TimeEstimate(not_estimated=('3D tensor mesh (not supported)',))
         else:
             optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
-            linear = diffusion_time_estimate(context, context.window_cells(),
-                                             cross_term=context.material_sets(spec.coefficient_arrays[2]),
+            cross_term = context.material_sets(spec.coefficient_arrays[2])
+            unknowns, dimensions = context.window_cells(), 2
+            entries = stencil = 9 if cross_term else 5
+            linear = diffusion_time_estimate(context, unknowns, cross_term=cross_term,
                                              every_step=False, held=_HELD_POTENTIAL,
                                              operator_changes=operator_changes or optimization is not None,
                                              iterations=optimization)
+        terminals = terminal_time_estimate(context, kind, element_mesh=mesh.kind in FREE_MESH_KINDS,
+                                           unknowns=unknowns, entries=entries, stencil_entries=stencil,
+                                           dimensions=dimensions, held=_HELD_POTENTIAL,
+                                           operator_changes=operator_changes, waveforms=waveforms)
+        if terminals is not None:
+            linear = te.combine((linear, terminals))
         missing = []
-        if spec.with_ions and _driven_waveform_count(context.physics_spec):
-            missing.append('driven terminal basis solves (one per waveform after each operator change)')
+        if waveforms:
+            missing.append('driven terminal basis solves (one per waveform and per floating / charge-driven '
+                           'electrode after each operator change)')
         if _has_nonlinear_electrolyte(context.physics_spec):
             missing.append('nonlinear electrolyte Newton iterations (one solve each; priced as one solve)')
         return te.combine((linear, te.TimeEstimate(not_estimated=tuple(missing)))) if missing else linear
@@ -1242,8 +1304,9 @@ _PHYSICS_DESCRIPTIONS = {
                       + _COMMON_DESCRIPTION.format(
                           insulated='zero normal D',
                           anchor='one voltage, terminal or electrolyte anywhere (every cell is a dielectric)',
-                          units='charges C/m, capacitances F/m (charge / voltage of a terminal with the others at '
-                                '0 V)',
+                          units='charges C/m, capacitances F/m (charge / voltage of a terminal with every other '
+                                'held region a voltage at 0 V is the Maxwell diagonal C_ii; the capacitance_matrix '
+                                'feature gives the whole matrix and the circuit elements)',
                           flux='D_x / D_y', field_zero='E = D / (eps0 eps_dc) without eps_dc_xy, both 0 in held '
                                                        'cells', joule='.',
                           state_example='eps_dc of heat_T', coefficient='eps_dc',
@@ -1316,7 +1379,7 @@ def _design_refusal(feature):
         return 'a driven waveform solves a superposition of bases'
     if feature.type == _ELECTROLYTE_FEATURE and feature.params.get('model', 'linear') == 'nonlinear':
         return 'a nonlinear electrolyte makes the solve nonlinear'
-    return None
+    return design_refusal(feature)   # non-voltage drives, terminal matrices
 
 
 _DESIGN_FEATURES = {
@@ -1374,31 +1437,37 @@ def _potential_physics_type(kind):
     driven_params = _WAVEFORM_PARAMS if spec.with_ions else ()   # electrostatics only
     driven_validate = _validate_driven if spec.with_ions else None
     stern_params = _STERN_PARAMS if spec.with_ions else ()   # electrostatics only
+    drive_params = (drive_param(kind),)   # definition_terminals: voltage | floating | charge / current
     features = (
         FeatureType('voltage', 'Voltage', 'boundary_condition', 'boundary',
-                    params=(_voltage_param('Held on the selected outer faces or in the boundary cells inside the '
-                                           'selected objects.',
-                                           'Potential held on the selected domain edges, or in the boundary cells '
-                                           'just inside the selected objects.'),) + driven_params + stern_params,
-                    validate=_validate_electrostatic_voltage if spec.with_ions else None,
+                    params=drive_params + (_voltage_param('Held on the selected outer faces or in the boundary cells '
+                                                          'inside the selected objects.',
+                                                          'Potential held on the selected domain edges, or in the '
+                                                          'boundary cells just inside the selected objects.'),
+                                           target_param(kind)) + driven_params + stern_params,
+                    validate=with_drive_validation(kind, _validate_electrostatic_voltage if spec.with_ions else None),
                     result_kind='table',
                     summary=_VOLTAGE_SUMMARIES[kind],
                     description='Fixed potential (Dirichlet): outer faces at the face (half-cell conductance 2 '
                                 f'{coefficient} / dx); on object perimeters the boundary cells inside the object are '
                                 'held, the value on their faces toward the free cells (the window edge is no '
-                                f'perimeter: select the outer face). Anchors the solve. {_HELD_RESULT_TEXT[kind]}',
+                                f'perimeter: select the outer face). Anchors the solve. {_DRIVE_TEXT[kind]} '
+                                f'{_HELD_RESULT_TEXT[kind]}',
                     apply=_apply_voltage, result=held_result, grids=_FEM_GRIDS),
         FeatureType('terminal', 'Terminal', 'domain_condition', 'domain',
-                    params=(_voltage_param('Held in every selected cell (times the waveform when one is set).',
-                                           'Voltage the selected domains are held at for the whole run.'),)
-                    + driven_params,
-                    validate=driven_validate,
+                    params=drive_params + (_voltage_param('Held in every selected cell (times the waveform when one '
+                                                          'is set).',
+                                                          'Voltage the selected domains are held at for the whole '
+                                                          'run.'),
+                                           target_param(kind)) + driven_params,
+                    validate=with_drive_validation(kind, driven_validate),
                     result_kind='table',
                     summary=_TERMINAL_SUMMARIES[kind],
                     description=f'Holds every selected cell at the voltage ({quantity} flows in or out freely), the '
                                 'value on their faces toward the free cells (half-cell conductance 2 '
                                 f"{coefficient} / dx of the free neighbour, whatever the held cells' own); anchors "
-                                f'the solve. {_TERMINAL_BODY_TEXT[kind]} {_HELD_RESULT_TEXT[kind]}',
+                                f'the solve. {_TERMINAL_BODY_TEXT[kind]} {_DRIVE_TEXT[kind]} '
+                                f'{_HELD_RESULT_TEXT[kind]}',
                     apply=_apply_terminal, result=held_result, grids=_FEM_GRIDS),
         flux_feature_type,
         FeatureType(_SYMMETRY_FEATURE, 'Symmetry', 'boundary_condition', 'boundary', allow_interior=False,
@@ -1414,6 +1483,7 @@ def _potential_physics_type(kind):
                     apply=_apply_potential_probe, result=_potential_probe_result, validate=validate_points_inside,
                     grids=_FEM_GRIDS),
         *_DESIGN_FEATURES[kind],
+        matrix_feature_type(kind, _FEM_GRIDS),   # capacitance_matrix / conductance_matrix (definition_terminals)
     )
     if spec.with_ions:
         features += (FeatureType(
@@ -1486,9 +1556,11 @@ def _selftest_cases():
     from .selftests_forces import FORCE_SELFTEST_CASES
     from .selftests_mirror import MIRROR_SELFTEST_CASES
     from .selftests_terminal_network import TERMINAL_NETWORK_SELFTEST_CASES
+    from .selftests_terminals import TERMINAL_SELFTEST_CASES
     return (SELFTEST_CASES + AZIMUTHAL_SELFTEST_CASES + COORDINATE_SELFTEST_CASES + FEM_SELFTEST_CASES
             + FEM_3D_SELFTEST_CASES + ELECTROLYTE_SELFTEST_CASES + MIRROR_SELFTEST_CASES
-            + TERMINAL_NETWORK_SELFTEST_CASES + FORCE_SELFTEST_CASES + BREAKDOWN_SELFTEST_CASES)
+            + TERMINAL_NETWORK_SELFTEST_CASES + TERMINAL_SELFTEST_CASES + FORCE_SELFTEST_CASES
+            + BREAKDOWN_SELFTEST_CASES)
 
 
 def register(registry):

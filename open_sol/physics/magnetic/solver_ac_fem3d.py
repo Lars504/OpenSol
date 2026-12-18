@@ -9,7 +9,10 @@ physics' planes: MirrorTotals factors on every total). One complex symmetric hos
 'linear' sparse_direct role (circuit.RecycledFactor). Fields per element (D12), display by lagrange_field. Saturating
 materials (ac_nonlinear): 'effective_curve' (fixed point on ln nu_eff of the J_s / bh_curve elements) or
 'small_signal' (the full differential reluctivity tensor of a magnetostatics_3d bias on the same tetrahedra, assembled
-by fem.assembly3d.nedelec_curl_tangent_blocks_3d)."""
+by fem.assembly3d.nedelec_curl_tangent_blocks_3d). Infinite elements (NedelecMagnetics3D.set_infinite_elements):
+the layer's curl and gauge terms on the mapped exterior; with an external field A is the total potential in the
+modelled region and the reduced one (total - A0, A0 about the layer centre) in the layer, coupled by the load
+int_inner curl W . H0 + (K + M)_layer g (+ the natural window faces' n x H0 correction; _background_load)."""
 import math
 from dataclasses import dataclass
 
@@ -232,6 +235,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._surface_density_solve = -1   # _n_harmonic_solves the density was computed for
         self.laminations = []        # homogenization.LaminationRegion (laminated_core features)
         self._laminated = np.zeros(mesh.n_elements, dtype=bool)   # of the last _reluctivities
+        self._layer_curl = None      # infinite-element layer: its mapped curl matrix (CSR) of the last host build
+        self._infinite_lift = None   # its applied-field lift g (n_dofs,) complex of that build, None without a field
 
     def finalize(self) -> None:
         """Build the host system early: a non-positive permeability, a bad terminal, a wrong face kind on a mirror
@@ -658,7 +663,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                     raise NotImplementedError(f"{self._label()}: coil '{coil.name}' has its drive field T inside an "
                                               'impedance-boundary conductor (in its opening): keep the conductor out '
                                               'of the coil opening')
-        solved = self.window & ~excluded
+        solved = self._solvable_mask() & ~excluded
         if not solved.any():
             raise ValueError(f'{self._label()}: the impedance-boundary conductors fill the window')
         pmc = FACE_KINDS.index('perfect_magnetic_conductor')
@@ -928,16 +933,17 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         chunk by the full tensor ones (nedelec_curl_tangent_blocks_3d of the real pairs, times the loss factors).
         Returns (K, M, nu_cross (n, 3) complex or None)."""
         dofs = self.dofs
+        nu_mapped, mass_mapped = self._mapped(nu, mass)   # infinite-element layer: SplitCoefficients
         if self._bias is None:
             def blocks(chunk):
-                return nedelec_blocks_3d(dofs, nu, mass, chunk)[1:]
+                return nedelec_blocks_3d(dofs, nu_mapped, mass_mapped, chunk)[1:]
             curl, mass_matrix = assemble_nedelec_parts_3d(dofs, [(self.elements, blocks)])
             return curl, mass_matrix, None
         _, _, biased, pairs = self._bias   # sorted window elements (bind_bias_source)
         n_points = tetrahedron_rule(2 * self.order).weights.size
 
         def biased_blocks(chunk):
-            _, curl_blocks, mass_blocks = nedelec_blocks_3d(dofs, nu, mass, chunk)
+            _, curl_blocks, mass_blocks = nedelec_blocks_3d(dofs, nu_mapped, mass_mapped, chunk)
             if not len(chunk):
                 return curl_blocks, mass_blocks
             low, high = (int(value) for value in np.searchsorted(biased, (chunk[0], chunk[-1] + 1)))
@@ -969,15 +975,18 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         return self._applied_potential_dofs(self._external)
 
     def _constraints(self):
-        """(fixed dofs, fixed values): the insulation faces' tangential dofs (0, or the applied field's A0) and every
-        dof no window element touches (0)."""
+        """(fixed dofs, fixed values): the insulation faces' tangential dofs (0, or the applied field's A0; beside
+        infinite elements the lift g: A0 about the layer centre on the inner region's dofs, 0 on the layer's), the
+        layer's outer surface (0) and every dof no solved element touches (0)."""
         fixed = self._held_dofs()
         if self._external is None:
             return fixed, np.zeros(fixed.size, dtype=np.complex128)
         values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
         held = self.dofs.face_dofs(self.outer_faces[self._face_kind == 0])
         if held.size:
-            values[held] = self._external_dofs()[held]
+            source = self._external_dofs() if self._infinite is None else self._infinite_lift
+            values[held] = source[held]
+        values[self._infinite_dofs] = 0.0
         return fixed, values[fixed]
 
     def _face_load(self):
@@ -1030,6 +1039,11 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         for region in self.laminations:
             laminated |= region.mask
         sigma_eddy = np.where((winding | laminated)[:, None], 0.0, sigma)
+        self._infinite_lift = None
+        if self._infinite is not None:
+            self._check_infinite_ac(nu, sigma)
+            if self._external is not None:
+                self._infinite_lift = self._background_lift()
         fixed, fixed_values = self._constraints()
         if self._periodic is not None:   # every held value is 0 (no external field beside the ties)
             fixed, free, self._reduction = self._periodic_split(fixed)
@@ -1052,6 +1066,12 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         mass = alpha + 1j * self.omega * sigma_eddy
         curl, mass_matrix, nu_cross = self._curl_matrix(nu, factors, mass)
         operator = pattern_sum([curl, mass_matrix, *self._surface_matrices.values()])
+        face_load = self._face_load()
+        self._layer_curl = None
+        if self._infinite is not None:
+            self._layer_curl, layer_mass = self._layer_matrices(nu, mass)
+            if self._infinite_lift is not None:
+                face_load = face_load + self._background_load(self._layer_curl, layer_mass)
         rows = operator[free]
         matrix = rows[:, free].tocsr()
         lift = rows[:, fixed] @ fixed_values
@@ -1068,13 +1088,79 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                                           for conductor in bordered]))
         for coil in self.coils:
             coil.resistance = self._coil_resistance(coil, sigma)
-        self._host = _HostSystem3D(free, fixed, fixed_values, matrix, lift, self._face_load(), nu, nu_cross, sigma,
+        self._host = _HostSystem3D(free, fixed, fixed_values, matrix, lift, face_load, nu, nu_cross, sigma,
                                    sigma_eddy, bordered)
         self._operator_revision += 1
         self._host_dirty = False
         self._source_dirty = True
         if self.circuit is not None:
             self.circuit.operator_changed()
+
+    # --- infinite elements -----------------------------------------------------------------------------------------
+    def _check_infinite_ac(self, nu, sigma) -> None:
+        """NedelecMagnetics3D._check_infinite_layer, then: nu = 1 / mu0 in the layer (no mu_dc_loss, laminated core,
+        effective curve or small-signal bias there), no core_loss region and no impedance boundary / thin layer on or
+        beyond it; beside an external field every natural window face of the layer is crossed normally by it (n x H0
+        = 0: the layer's natural condition holds the reduced field)."""
+        mapping = self._infinite
+        label = self._label()
+        self._check_infinite_layer(self._permeabilities(), sigma)
+        layer = mapping.layer & self.window
+        beyond = (mapping.layer | mapping.outside) & self.window
+        if not np.allclose(nu[layer], 1.0 / MU0, rtol=1e-9, atol=0.0):
+            raise ValueError(f'{label}: the infinite-element layer must be lossless air: no mu_dc_loss, laminated core, '
+                             'effective_curve or small_signal (saturating) material there')
+        if (self._core_losses.region_of[beyond] >= 0).any():
+            raise ValueError(f'{label}: a core_loss region reaches the infinite-element layer or beyond it: keep it '
+                             'inside')
+        owners = self._outer_face_owners()
+        for term in self._surface_terms:
+            if term.excluded is not None and (term.excluded & beyond).any():
+                raise ValueError(f"{label}: impedance boundary '{term.name}' has its conductor in the infinite-element "
+                                 'layer: keep it inside')
+            if term.faces.size and layer[owners[np.searchsorted(self.outer_faces, term.faces)]].any():
+                raise ValueError(f"{label}: '{term.name}' lies on faces of the infinite-element layer (stretched "
+                                 'coordinates): keep impedance boundaries and thin layers off it')
+        if self._external is not None:
+            natural = (self._face_kind != 0) & layer[owners]
+            for face in FACES_3D:
+                tangential = np.delete(self._external, AXES.index(face[0]))
+                positions = np.searchsorted(self.outer_faces, self._side_faces[face])
+                if np.any(tangential != 0.0) and natural[positions].any():
+                    raise ValueError(f'{label}: the external field runs along the natural (perfect magnetic '
+                                     f'conductor) face {face} of the infinite-element layer, whose natural condition '
+                                     'holds the reduced field there: make the field normal to that face or make it '
+                                     'magnetic insulation')
+
+    def _background_lift(self) -> np.ndarray:
+        """(n_dofs,) complex g: A0 = B x (r - c) / 2 about the layer centre c on the dofs of the inner region, 0
+        elsewhere: A is the total potential inside, the reduced one (total - A0) on the layer's own dofs."""
+        mapping = self._infinite
+        lift = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
+        ids = self.dofs.element_dofs_of(mapping.inner & self.window)
+        lift[ids] = self._applied_potential_dofs(self._external, centre=mapping.center)[ids]
+        return lift
+
+    def _background_load(self, layer_curl, layer_mass) -> np.ndarray:
+        """(n_dofs,) complex load of the applied field beside infinite elements: int_inner curl W . H0 dV (H0 = B /
+        mu0; with the natural window faces of the inner region corrected by +int W . (n x H0) dS, so their condition
+        holds the total field) + (K + M)_layer g. Equals -int_layer' curl'W' . H0 dV' of the reduced layer field
+        without its divergent outer-surface term; orthogonal to gradients but for the gauge part M_layer g (consistent
+        with the operator)."""
+        mapping = self._infinite
+        mesh = self.domain.mesh
+        field = np.asarray(self._external, dtype=np.float64) / MU0
+        edge_values = (mesh.points[mesh.edges[:, 1]] - mesh.points[mesh.edges[:, 0]]) @ field
+        inner = np.flatnonzero(mapping.inner & self.window)
+        load = self._curl_load(edge_values, inner).astype(np.complex128)
+        rows = np.flatnonzero((self._face_kind != 0) & mapping.inner[self._outer_face_owners()])
+        if rows.size:
+            load -= self._field_face_load(rows, field)
+        lift = self._infinite_lift
+        load += layer_curl @ lift
+        if layer_mass is not None:
+            load += layer_mass @ lift
+        return load
 
     def _source_load(self):
         """(n_dofs,) complex coil, face and voltage-conductor (-V c, V the drawn share) load of the prescribed sources
@@ -1122,7 +1208,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
 
     def _publish(self):
         """Element means of B, J (coil + sigma E, E = -j omega A - V grad phi0), q_eddy (solid conductors included),
-        q_magnetic, w_mag and their drawn totals, the per-conductor losses; float32 state copies."""
+        q_magnetic, w_mag and their drawn totals, the per-conductor losses; float32 state copies. An infinite-element
+        layer shows the pulled-back B = curl A (of the reduced A beside an external field) and w_mag 0; its energy
+        joins the total from its mapped curl matrix."""
         host = self._host
         count = self.window.size
         values = {name: np.zeros(count) for name in AC_3D_FIELD_NAMES}
@@ -1133,9 +1221,14 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         energy = eddy = magnetic = 0.0
         core = self._core_losses
         core_integrals = np.zeros((len(CORE_LOSS_COMPONENTS), count)) if core else None
+        layer = None if self._infinite is None else self._infinite.layer
+        reduced = self._layer_values()
         for start in range(0, self.elements.size, POST_CHUNK):
             chunk = self.elements[start:start + POST_CHUNK]
             potential, flux, weights = rule_values_3d(self.dofs, self.values, chunk, degree)
+            in_layer = None if layer is None else layer[chunk]
+            if reduced is not self.values and in_layer.any():   # the reduced field in the layer
+                flux[in_layer] = rule_values_3d(self.dofs, reduced, chunk[in_layer], degree)[1]
             volume = weights.sum(axis=1)
             nu = host.nu[chunk]
             mean_flux = np.einsum('mqc,mq->mc', flux, weights) / volume[:, None]
@@ -1151,6 +1244,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                                     axis=-1)
                 energy_density += 0.25 * np.einsum('mqc,mc,mq->m', products, cross.real, weights)
                 magnetic_density += 0.5 * self.omega * np.einsum('mqc,mc,mq->m', products, cross.imag, weights)
+            if in_layer is not None:   # stretched coordinates: the layer's energy comes from its mapped matrix below
+                energy_density[in_layer] = 0.0
             eddy_loss = 0.5 * np.einsum('mqc,mc,mq->m', np.abs(field) ** 2, host.sigma_eddy[chunk], weights)
             owners = self._conductor_of[chunk]
             if self.conductors:
@@ -1176,6 +1271,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             energy += float(energy_density.sum())
             magnetic += float(magnetic_density.sum())
             eddy += float(eddy_loss.sum())
+        if self._layer_curl is not None:   # (1/4) Re(a^H K_layer a), a the (reduced) potential; lossless air
+            energy += 0.25 * float(np.real(np.vdot(reduced, self._layer_curl @ reduced)))
         self._element_values = values
         self._surface_values = {name: surface_loss_and_energy(matrix, self.values, self.omega)
                                 for name, matrix in self._surface_matrices.items()}
@@ -1188,16 +1285,25 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         for name in AC_3D_FIELD_NAMES:
             self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)
 
+    def _layer_values(self) -> np.ndarray:
+        """A as the infinite-element layer's elements read it: self.values, minus the applied field's lift beside an
+        external field (the reduced potential; the very array self.values without one)."""
+        return self.values if self._infinite_lift is None else self.values - self._infinite_lift
+
     def _record_probes(self, time, replace_same_time) -> None:
-        """|B| or |J| (coil density + sigma_eddy E, E with the conductor term) at the probe points."""
+        """|B| or |J| (coil density + sigma_eddy E, E with the conductor term) at the probe points (in an
+        infinite-element layer the pulled-back B of the reduced field)."""
         if not self.probes:
             return
         host = self._host
+        reduced = self._layer_values()
+        layer = None if self._infinite is None else self._infinite.layer
         coil_density = self._coil_density() if any(probe.field_component == 'J_abs' for probe, _, _ in self.probes) \
             else None
         for probe, element, reference in self.probes:
             points = reference[None, :]
-            potential, flux = evaluate_nedelec_3d(self.dofs, self.values, np.array([element]), points)
+            source = reduced if layer is not None and layer[element] else self.values
+            potential, flux = evaluate_nedelec_3d(self.dofs, source, np.array([element]), points)
             if probe.field_component == 'B_abs':
                 value = float(np.sqrt(np.sum(np.abs(flux[0]) ** 2)))
             else:

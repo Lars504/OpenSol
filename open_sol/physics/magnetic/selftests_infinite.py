@@ -2,20 +2,23 @@
 permeable cylinder (planar triangles, magnetostatics and magnetic_fields_ac), a permeable sphere (axisymmetric
 triangles, full and half model on a mirror plane; tetrahedra, gmsh) in a uniform applied field against the closed
 forms, and the energy of a bifilar line in open space; each against the same window truncated without the layer
-(the external field held on its faces, or A = 0), which must be clearly worse. cpu backend, Automatic host direct
-solvers. Registered by definition_magnetostatics / definition_ac / definition3d."""
+(the external field held on its faces, or A = 0), which must be clearly worse. The edge-element types
+(magnetic_fields_ac_3d, magnetic_fields_transient_3d): an air coil and a permeable block in a field with a cartesian
+layer against magnetostatics_3d, the energy identities and transient = AC. cpu backend, Automatic host direct
+solvers. Registered by definition_magnetostatics / definition_ac / definition3d / definition_ac3d."""
 import math
 
 import numpy as np
 
 from ...core.constants import MU0, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...model.schema import STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import last_value, scaled_worst_result, skip_result
+from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.selftest_helpers import SubChecks, last_value, relative_error, scaled_worst_result, skip_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import _MAGNETIC, MAGNETOSTATICS_TYPE_NAME, _derived_value, _energy_value
-from .selftests_3d import MAGNETOSTATICS_3D_TYPE_NAME
+from .selftests_3d import MAGNETOSTATICS_3D_TYPE_NAME, _box
 from .selftests_ac import MAGNETIC_AC_TYPE_NAME
+from .selftests_ac_fem3d import MAGNETIC_AC_3D_TYPE_NAME
 
 # Layout (every case): object radius a at the centre of a window of half-width 2.4 a; the layer from 1.6 a to 2.2 a
 # about the centre (a 'cartesian' frame from the inner box of half-width 1.6 a to the window faces); field probes at
@@ -396,4 +399,145 @@ INFINITE_3D_CASES = (
                      f'the exterior dipole; |B_abs - B_exact| / B0 <= {_FIELD_TOLERANCE_3D:g} (faceted sphere, '
                      f'three P2 elements across the layer). {_COMPARISON}'),
         specs=_sphere_3d_runs, check=_check_sphere_3d, heavy=True),
+)
+
+
+# ---- 3D edge-element (Nedelec A) types: magnetic_fields_ac_3d / magnetic_fields_transient_3d ----
+# Builtin Kuhn cubes of 2 units (unit _NEDELEC_UNIT): the half model (x >= the coil midplane, symmetry on x_lo) of an
+# air coil around x (the magnetic_ac_3d_coil_inductance winding without its core), the modelled region a box of 6 x 10
+# x 10 units around it, a 'cartesian' frame layer of 6 units (3 cells) on the other five faces; window 12 x 22 x 22.
+_NEDELEC_UNIT = 4e-5               # m
+_NEDELEC_CELL = 2 * _NEDELEC_UNIT  # m, Kuhn cubes
+_NEDELEC_LAYER = 6                 # units, layer thickness (also the offset of the modelled region in y and z)
+_NEDELEC_INNER = (6, 10, 10)       # units, the modelled region (x from the midplane)
+_NEDELEC_TURNS, _NEDELEC_CURRENT = 25, 0.2   # half of the 50 turns, A
+_NEDELEC_FREQUENCY = 1e3           # Hz (no conductor: the static field)
+_NEDELEC_BLOCK_MU = 10.0           # the permeable block of the external-field runs
+_NEDELEC_FIELD = 1e-3              # T, applied B_x (normal to the symmetry plane x_lo)
+_NEDELEC_STEP = 1e-6               # s, the transient run's single backward-Euler step at constant current
+_NEDELEC_IDENTITY_TOLERANCE = 1e-4   # W = L I^2 / 4 (AC), I lambda / 2 (transient): the gauge term
+_NEDELEC_SAME_TOLERANCE = 1e-6     # transient L = lambda / I vs AC: one real system (same gauge, no sigma)
+_NEDELEC_REFERENCE_TOLERANCE = 5e-2  # edge elements vs the reduced scalar potential (P2), one mesh and layer
+_NEDELEC_TRANSIENT = 'magnetic_fields_transient_3d'   # = definition_transient3d.MAGNETIC_TRANSIENT_3D_TYPE_NAME
+_NEDELEC_ENERGY = 'W_transient'
+
+
+def _units(*values):
+    return tuple(value * _NEDELEC_UNIT for value in values)
+
+
+def _nedelec_window(layer):
+    """(window size [m], (low, high) corners of the modelled region [m]); without the layer the region is the window."""
+    offset = _NEDELEC_LAYER if layer else 0
+    inner = _NEDELEC_INNER
+    size = _units(inner[0] + offset, inner[1] + 2 * offset, inner[2] + 2 * offset)
+    return size, (_units(0, offset, offset), _units(inner[0], inner[1] + offset, inner[2] + offset))
+
+
+def _nedelec_spec(run, type_name, source, layer=True, window_layer=True):
+    """One half-model run: source 'coil' (the air coil) or 'external' (the mu_dc 10 block in B_x, a B_abs probe in
+    it); layer: the cartesian infinite-element frame (selection 'layer' = window minus the modelled region);
+    window_layer: the window keeps the layer's size (False: the modelled region alone)."""
+    size, (low, high) = _nedelec_window(window_layer)
+    offset = low[1] / _NEDELEC_UNIT
+    centre = 0.5 * (low[1] + high[1])
+    geometry, materials = [], []
+    features = [FeatureSpec('midplane', 'symmetry', ['x_lo'])]
+    if source == 'coil':
+        geometry += [_box('coil_outer', _units(0, offset + 2, offset + 2), _units(2, offset + 8, offset + 8)),
+                     _box('coil_inner', _units(0, offset + 4, offset + 4), _units(2, offset + 6, offset + 6)),
+                     GeometrySpec('winding', 'difference', {'base': 'coil_outer', 'subtract': ['coil_inner']})]
+        params = {'axis': 'x', 'turns': _NEDELEC_TURNS, 'current': _NEDELEC_CURRENT}
+        if type_name == _NEDELEC_TRANSIENT:
+            params.update({'drive': 'current', 'waveform': 'constant'})
+        features.append(FeatureSpec('coil', 'coil', ['winding'], params))
+    else:
+        geometry += [_box('block', _units(0, offset + 2, offset + 2), _units(4, offset + 8, offset + 8)),
+                     GeometrySpec('p_block', 'point', {'x': _NEDELEC_UNIT, 'y': centre, 'z': centre})]
+        materials.append(MaterialSpec('block', properties={'mu_dc': _NEDELEC_BLOCK_MU}, selection=['block']))
+        features += [FeatureSpec('applied', 'external_field', ['all'], {'B_x': _NEDELEC_FIELD, 'B_y': 0.0, 'B_z': 0.0}),
+                     FeatureSpec('probe_block', 'probe', ['p_block'], {'component': 'B_abs'})]
+    if layer:
+        geometry += [_box('window_box', (0.0, 0.0, 0.0), size), _box('region', low, high),
+                     GeometrySpec('layer', 'difference', {'base': 'window_box', 'subtract': ['region']})]
+        features.append(FeatureSpec('open_space', 'infinite_elements', ['layer'],
+                                    {'geometry_type': 'cartesian', 'center_x': 0.0, 'center_y': centre,
+                                     'center_z': centre}))
+    settings = {'discretization': 'quadratic'}
+    study = StudySpec(type=STATIONARY_STUDY)
+    derived = []
+    if type_name == MAGNETIC_AC_3D_TYPE_NAME:
+        settings['frequency'] = _NEDELEC_FREQUENCY
+    elif type_name == _NEDELEC_TRANSIENT:
+        settings.update({'time_step': _NEDELEC_STEP, 'time_scheme': 'backward_euler'})
+        study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _NEDELEC_STEP})
+        derived = [DerivedValueSpec(_NEDELEC_ENERGY, f'{_MAGNETIC}_energy', [], GLOBAL_DERIVED_OPERATION)]
+    return ModelSpec(
+        title=f'Self-test: infinite elements on edge elements, {run} ({type_name})',
+        domain=DomainSpec(size_x=size[0], size_y=size[1], size_z=size[2]), geometry=geometry, materials=materials,
+        physics=[PhysicsSpec(_MAGNETIC, type_name, settings=settings, features=features)],
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_NEDELEC_CELL,
+                         mesher='builtin')],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=study, derived_values=derived)
+
+
+def _nedelec_runs():
+    return {'ac': _nedelec_spec('coil', MAGNETIC_AC_3D_TYPE_NAME, 'coil'),
+            'reference': _nedelec_spec('coil', MAGNETOSTATICS_3D_TYPE_NAME, 'coil'),
+            'truncated': _nedelec_spec('coil, no layer', MAGNETIC_AC_3D_TYPE_NAME, 'coil', layer=False),
+            'transient': _nedelec_spec('coil', _NEDELEC_TRANSIENT, 'coil'),
+            'ac_external': _nedelec_spec('block in a field', MAGNETIC_AC_3D_TYPE_NAME, 'external'),
+            'reference_external': _nedelec_spec('block in a field', MAGNETOSTATICS_3D_TYPE_NAME, 'external')}
+
+
+def _check_nedelec(results_by_name):
+    """AC energy identity, transient = AC (L and the identity), AC vs magnetostatics_3d (coil inductance, the block's
+    B_abs), the improvement over the truncated window."""
+    checks = SubChecks()
+    coils = {run: results_by_name[run].result(_MAGNETIC, 'coil') for run in ('ac', 'reference', 'truncated')}
+    inductances = {run: float(coil['inductance']) for run, coil in coils.items()}
+    energy = float(coils['ac']['energy'])
+    checks.add_error('ac_energy_identity', abs(energy - 0.25 * inductances['ac'] * _NEDELEC_CURRENT ** 2) / energy,
+                     _NEDELEC_IDENTITY_TOLERANCE)
+    transient = results_by_name['transient']
+    linkage = float(transient.result(_MAGNETIC, 'coil')['flux_linkage'])
+    stored = float(transient.summary()['derived'][_NEDELEC_ENERGY])
+    checks.add_error('transient_energy_identity', abs(stored - 0.5 * _NEDELEC_CURRENT * linkage) / stored,
+                     _NEDELEC_IDENTITY_TOLERANCE)
+    checks.add_error('transient_vs_ac', relative_error(linkage / _NEDELEC_CURRENT, inductances['ac']),
+                     _NEDELEC_SAME_TOLERANCE)
+    infinite = relative_error(inductances['ac'], inductances['reference'])
+    truncated = relative_error(inductances['truncated'], inductances['reference'])
+    checks.add_error('ac_vs_magnetostatics_3d', infinite, _NEDELEC_REFERENCE_TOLERANCE)
+    checks.add_error('vs_truncated', infinite / truncated if truncated > 0.0 else math.inf, _IMPROVEMENT)
+    block = {run: last_value(results_by_name[run], _MAGNETIC, 'probe_block')
+             for run in ('ac_external', 'reference_external')}
+    checks.add_relative('external_block_B', block['ac_external'], block['reference_external'],
+                        _NEDELEC_REFERENCE_TOLERANCE)
+    return checks.result(inductances=inductances, transient_inductance=linkage / _NEDELEC_CURRENT, block_B=block)
+
+
+INFINITE_AC_3D_CASES = (
+    SelfTestCase(
+        name='magnetic_ac_3d_infinite_elements',
+        label='Magnetic fields AC / transient 3D: infinite elements (cartesian layer) against magnetostatics_3d',
+        description=(
+            f'Half models (symmetry on the coil midplane x_lo) on builtin Kuhn cubes of {_NEDELEC_CELL * 1e6:g} um, '
+            'quadratic: an air coil around x (the magnetic_ac_3d_coil_inductance winding without its core, '
+            f'{_NEDELEC_TURNS} turns x {_NEDELEC_CURRENT:g} A) in a {_NEDELEC_INNER[0]} x {_NEDELEC_INNER[1]} x '
+            f'{_NEDELEC_INNER[2]} x {_NEDELEC_UNIT * 1e6:g} um region inside a cartesian infinite_elements frame '
+            f'{_NEDELEC_LAYER * _NEDELEC_UNIT * 1e6:g} um thick on the other five faces (pole_distance 0: open space). '
+            f'magnetic_fields_ac_3d at {_NEDELEC_FREQUENCY:g} Hz: the energy (the layer from its mapped curl matrix) '
+            f'against L I^2 / 4 of the coil inductance ({_NEDELEC_IDENTITY_TOLERANCE:g}); magnetic_fields_transient_3d '
+            'one backward-Euler step at constant current: L = lambda / I against the AC inductance (the same real '
+            f'system: {_NEDELEC_SAME_TOLERANCE:g}) and its energy against I lambda / 2 '
+            f'({_NEDELEC_IDENTITY_TOLERANCE:g}); the AC inductance against magnetostatics_3d (reduced scalar '
+            f'potential, P2) with the same layer ({_NEDELEC_REFERENCE_TOLERANCE:g}: the two discretisations bracket '
+            'the open-space value), and that error at most '
+            f'{_IMPROVEMENT:g} x the one of the same window without the layer (insulation on its faces). External '
+            f'field: a mu_dc {_NEDELEC_BLOCK_MU:g} block in B_x = {_NEDELEC_FIELD:g} T (normal to the symmetry plane; '
+            'the layer centred on it; the reduced field in the layer): B_abs inside the block against '
+            f'magnetostatics_3d with the same layer ({_NEDELEC_REFERENCE_TOLERANCE:g}). error = the largest error '
+            'over its tolerance; tolerance 1.'),
+        specs=_nedelec_runs, check=_check_nedelec, heavy=True),
 )

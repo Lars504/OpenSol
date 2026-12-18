@@ -618,8 +618,9 @@ A new accepted sync joins this list.
   caller's `time` from the committed state (a restart each step: the old companion model's equations, rounding may
   differ); upgraded callers pass `stage_coefficients(scheme, dt, dt_previous, stage, start=t)` and `time` = its stage
   time. The step must start at the committed circuit time (RuntimeError otherwise; before the first commit the reset
-  state moves to the field's start): commit() every accepted step, discard() a rejected one, reset() after restoring a
-  field state (the circuit state is not in the field's solution_state). A non-converged stage raises
+  state moves to the field's start): commit() every accepted step, discard() a rejected one; a field solver keeps
+  `snapshot()` in its solution_state and `restore()`s it with the field state (else reset()). snapshot shares the
+  committed points (CircuitSystem.snapshot / restore): never write committed arrays in place. A non-converged stage raises
   CircuitNotConverged (shrink dt). Default callers ignore events and breakpoints: a voltage-controlled switch then
   flips at commit() (one-step lag) and PWM / PULSE corners fall on step ends only by chance. Port flux linkages for
   the LTE: `port_flux_error` needs the reset state's projections (`set_port_start(column . x_start)`) and weighs with
@@ -667,6 +668,8 @@ A new accepted sync joins this list.
   and the stepper restart after it; breakpoints() already drops corners within rounding of t0, so call it from the
   current time, never from a time nudged past a corner.
 
+- Engine self-tests: `selftests_circuit` (cases mna_* registered in model.selftests_analytic; uncalibrated
+  tolerances listed at its top): a change of device / netlist / source / stepping behaviour updates its checks.
 - Export (`circuit_export.lumped_subckt`, layout in its header): takes plain arrays + port names, never physics
   objects or result tables; a caller holding a matrix table unpacks it. Per-length matrices (2D planar impedance /
   capacitance / conductance per metre) are multiplied only by an explicit `per_length=True, length=` (a length without

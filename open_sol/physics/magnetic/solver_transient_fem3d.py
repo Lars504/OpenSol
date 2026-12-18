@@ -33,7 +33,9 @@ vector (hysteresis_model; vector_hysteresis.py). bh_loop recorders (element mean
 steady_state_stop) and magnetic_stress_fields (element means of B and H for the Maxwell-stress coupling). Nonlinear
 magnets (magnet_law.MagnetLaw where magnet_coercivity > 0, curve index MAGNET; one cap per Newton rule point, committed
 after Newton: the stored-energy jump at the accepted B joins hysteresis_energy with its sign flipped). The initial
-Jiles-Atherton magnetisation ja_initial_m_x / _y / _z starts the JA rows at H = 0, B = mu0 M0."""
+Jiles-Atherton magnetisation ja_initial_m_x / _y / _z starts the JA rows at H = 0, B = mu0 M0. Infinite elements
+(NedelecMagnetics3D.set_infinite_elements): the layer's linear curl and gauge terms on the mapped exterior, its energy
+and right-point work from its mapped curl matrix (_layer_curl); source-free linear air, no external field."""
 import math
 from dataclasses import dataclass, replace
 
@@ -408,6 +410,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._voltage_responses = None   # (revision, columns, responses) of the voltage-driven coils
         self._step_context = None    # (c0 / dt, dt, history) of the step being solved
         self._numpy_points = 0       # rule points the numpy post-processing did (transient_points3d.step_kernels)
+        self._layer_curl = None      # infinite-element layer: its mapped curl matrix (CSR) of the last build
 
     def finalize(self) -> None:
         """Validate the drives against the circuit, build the operator data (bad inputs fail before the first step);
@@ -1135,6 +1138,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._gauge_conditioning = self._gauge_condition(mesh, float(initial.max(initial=1.0)))
         reluctivity = 1.0 / (MU0 * permeability)
         linear_reluctivity = np.where((curve_index != -2)[:, None], 0.0, reluctivity)
+        if self._infinite is not None:
+            self._check_infinite_transient(permeability, sigma, curve_index)
         fixed = self._held_dofs()
         free_mask = np.ones(dofs.n_dofs, dtype=bool)
         free_mask[fixed] = False
@@ -1152,9 +1157,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         pattern = FixedPatternCsr(dofs.n_dofs, [dofs.element_dofs[self.elements]], slots=False).with_groups(
             groups, free=free_mask)
         curl_data, gauge_data, sigma_data = pattern.zeros(), pattern.zeros(), pattern.zeros()
+        curl_coefficient, gauge_coefficient = self._mapped(linear_reluctivity, alpha)   # infinite elements: mapped
         for start in range(0, self.elements.size, ASSEMBLY_CHUNK):
             chunk = self.elements[start:start + ASSEMBLY_CHUNK]
-            _, curl_blocks, gauge_blocks = nedelec_blocks_3d(dofs, linear_reluctivity, alpha, chunk)
+            _, curl_blocks, gauge_blocks = nedelec_blocks_3d(dofs, curl_coefficient, gauge_coefficient, chunk)
             pattern.add_elements(curl_data, dofs.element_dofs[chunk], curl_blocks)
             pattern.add_elements(gauge_data, dofs.element_dofs[chunk], gauge_blocks)
         conducting = self.elements[sigma_eddy[self.elements].any(axis=1)]
@@ -1164,6 +1170,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             pattern.add_elements(sigma_data, dofs.element_dofs[chunk], sigma_blocks)
         self._pattern = pattern
         self._curl_data, self._gauge_data, self._sigma_data = curl_data, gauge_data, sigma_data
+        self._layer_curl = None if self._infinite is None else self._layer_matrices(linear_reluctivity)[0]
         self._sigma_matrix = pattern.full(sigma_data)
         self._gauge_matrix = pattern.full(gauge_data)   # the bookkeeping's gauge work dA . M_alpha A
         self._free, self._free_mask = free, free_mask
@@ -1209,6 +1216,32 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._voltage_responses = None
         self._host_dirty = False
         self._built = True
+
+    def _check_infinite_transient(self, permeability, sigma, curve_index) -> None:
+        """NedelecMagnetics3D._check_infinite_layer, then: no saturating, hysteretic or magnet law (the Newton tangent
+        blocks are not mapped), remanence or moving conductor in the layer or beyond it, and no external field (its
+        lift holds the insulation faces; the reduced-field split of the layer is not implemented here)."""
+        mapping = self._infinite
+        label = self._label()
+        self._check_infinite_layer(permeability, sigma)
+        beyond = (mapping.layer | mapping.outside) & self.window
+        if (curve_index[beyond] != -2).any():
+            raise ValueError(f'{label}: a saturating, Jiles-Atherton or nonlinear magnet material reaches the '
+                             'infinite-element layer: the layer is linear air, keep those materials inside it')
+        names = self.domain.materials.property_names()
+        for name in REMANENCE_3D_ARRAYS:
+            if name in names and np.any(self._host_material(name)[beyond] != 0.0):
+                raise ValueError(f'{label}: a remanence ({name}) reaches the infinite-element layer: keep magnets '
+                                 'inside it')
+        for region in self.moving:
+            if (region.mask & beyond).any():
+                raise ValueError(f"{label}: moving conductor '{region.name}' reaches the infinite-element layer: keep "
+                                 'it inside')
+        if self.external_fields:
+            raise ValueError(f'{label}: an external field beside infinite elements is not supported in '
+                             f'{self.type_label} (its lift holds the insulation faces at A0, which grows without '
+                             'bound in the layer): drive the field by coils inside the layer, or use '
+                             'magnetic_fields_ac_3d / magnetostatics_3d')
 
     def _bind_remanence(self, curve_index) -> None:
         """self._remanent = nu B_r (n, 3) and the load int nu B_r . curl W of the elements with a remanence (None
@@ -1851,8 +1884,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         """Element means of B, H, J (coils + sigma E), q_eddy, w_mag (single-valued materials), w_hyst (cumulative,
         hysteretic elements) and the Lorentz density J x B (rule-point products); energy (single-valued materials),
         eddy_loss and eddy_energy; the moving regions' mechanical power int v . (J x B) dV (and mechanical_power /
-        _energy); the loss window (ohmic + hysteretic work); float32 state copies. Returns the step's
-        (right-point work int H_n+1 . (B_n+1 - B_n) dV, hysteretic trapezoid work) for _bookkeeping (old_hysteresis:
+        _energy); the loss window (ohmic + hysteretic work); float32 state copies. An infinite-element layer shows the
+        pulled-back B = curl A, H and w_mag 0 there; its stored energy and right-point work come from its mapped curl
+        matrix (_layer_curl). Returns the step's (right-point work int H_n+1 . (B_n+1 - B_n) dV, hysteretic trapezoid work) for _bookkeeping (old_hysteresis:
         the JA state before the step)."""
         count = self.window.size
         values = {name: np.zeros(count) for name in TRANSIENT_3D_FIELD_NAMES}
@@ -1927,6 +1961,11 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             volume = integrals[:, VOLUME]
             mean_flux, mean_current = integrals[:, FLUX] / volume[:, None], integrals[:, CURRENT] / volume[:, None]
             element_force, element_moment = integrals[:, FORCE], integrals[:, MOMENT]
+            if self._layer_curl is not None:   # stretched coordinates: the layer's terms from its matrix below
+                in_layer = self._infinite.layer[chunk]
+                integrals[in_layer, ENERGY] = integrals[in_layer, RIGHT_WORK] = 0.0
+                integrals[in_layer, FIELD_MAGNITUDE] = 0.0
+                field[in_layer] = 0.0
             right_work += float(integrals[:, RIGHT_WORK].sum())
             lorentz[chunk] = element_force / volume[:, None]
             owners = self._body_of[chunk]
@@ -1948,6 +1987,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             values['q_eddy'][chunk] = element_loss / volume
             energy += float(element_energy.sum())
             eddy += float(element_loss.sum())
+        if self._layer_curl is not None:   # 1/2 A K_layer A and int H . dB = (A_n+1 - A_n) . K_layer A_n+1 (linear air)
+            layer_force = self._layer_curl @ self.values
+            energy += 0.5 * float(self.values @ layer_force)
+            right_work += float((self.values - self._previous) @ layer_force)
         values['w_hyst'] += work_density
         self._element_values = values
         self._mean_field = mean_field

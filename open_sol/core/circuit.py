@@ -29,7 +29,8 @@ Transient protocol. Default (coefficients None, what every caller had): each ste
 committed state with c = 1 / dt (a restart: no history), the stage time = the caller's `time`; this is the old
 companion model exactly (capacitor C (v - v_n) / dt, inductor (flux - flux_n) / dt with flux = L i + sum M i_j). The
 first solve after reset() moves the reset state to time - dt; later steps must start at the committed time (a
-RuntimeError otherwise: commit() every accepted step, discard() a rejected one, reset() after restoring a field state).
+RuntimeError otherwise: commit() every accepted step, discard() a rejected one; after restoring a field state
+restore() the snapshot() saved with it, or reset()).
 Upgraded callers (BDF2 / TR-BDF2, sub-steps) pass coefficients = stage_coefficients(scheme, dt, dt_previous, stage,
 start=t) with `time` = coefficients.time; a field Newton loop re-solves a stage with new (Z, V0) (the pending stage is
 replaced, warm start), then
@@ -283,8 +284,8 @@ class FieldCircuit:
             self._port_points = [_PortPoint(start, values)]
             return
         raise RuntimeError(f'{self.label}: the field steps from t = {start:.12g} s but the circuit is committed at '
-                           f't = {committed:.12g} s (commit() every accepted step, discard() a rejected one, reset() '
-                           'after restoring a field state)')
+                           f't = {committed:.12g} s (commit() every accepted step, discard() a rejected one, restore() '
+                           'the snapshot() of a restored field state, or reset())')
 
     def stage_coefficients(self, scheme, dt, dt_previous=None, stage=0, *, start=None) -> StageCoefficients:
         """CircuitSystem.stage_coefficients from the committed time (dt_previous None: restart, backward Euler);
@@ -366,6 +367,27 @@ class FieldCircuit:
     def flip_switches(self, names) -> None:
         """Flip voltage-controlled switches at the committed time (a 'start' SwitchEvent, after discard())."""
         self.system.flip_switches(names)
+
+    def snapshot(self) -> dict:
+        """The committed transient state (circuit history and switch states, port projections, history rows, the
+        last solve) for restore(): what a field solver's solution_state keeps beside its own state (time continuity).
+        RuntimeError with a pending step."""
+        return {'system': self.system.snapshot(), 'history': list(self.history), 'steps': self._steps,
+                'port_points': list(self._port_points), 'port_rate': self._port_rate, 'last_kind': self.last_kind,
+                'solution': self._solution}
+
+    def restore(self, snapshot) -> None:
+        """Back to a snapshot() of this circuit (no pending step; the response cache and counters stay)."""
+        self.system.restore(snapshot['system'])
+        self.history = list(snapshot['history'])
+        self._steps = snapshot['steps']
+        self._port_points = list(snapshot['port_points'])
+        self._port_rate = snapshot['port_rate']
+        self._port_pending = []
+        self.last_kind = snapshot['last_kind']
+        self._solution = snapshot['solution']
+        self._last_values = None
+        self._step_iterations = self._step_solves = 0
 
     # --- events, breakpoints, local error -----------------------------------------
     def switch_event(self):

@@ -8,6 +8,7 @@ import math
 from dataclasses import replace
 
 from ...core import time_estimate as te
+from ...core.circuit import response_cache_bytes
 from ...core.constants import AXISYMMETRIC, GEOMETRY_SETTING, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      INT64_BYTES, MemoryEstimate, host_lu_bytes)
@@ -25,7 +26,8 @@ from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, 
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end, scipy_available
-from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature, validate_circuit_drive
+from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE, TIME_TOLERANCE_SETTING,
+                               circuit_step_params, external_circuit_feature, validate_circuit_drive)
 from ..harmonic_direct import RECYCLED_ITEM, cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
@@ -85,7 +87,8 @@ _GEOMETRY_PARAM = geometry_param(
 _SETTINGS = (
     _GEOMETRY_PARAM,
     Param('time_step', 'float', 1e-4, label='Time step', unit='s', min=0.0, min_exclusive=True,
-          help='Step of the time scheme (dt_limit). Keep it well below the waveform period (backward Euler 50 steps '
+          help='Step of the time scheme (dt_limit; with an external_circuit the largest sub-step: steps land on its '
+               'breakpoints and switching events). Keep it well below the waveform period (backward Euler 50 steps '
                'per period or more for hysteresis loops, BDF2 20 or more) and the eddy-current time mu sigma L^2 of '
                'interest. Hysteretic elements integrate Jiles-Atherton in sub-increments of 2e-3 mu0 Ms; a step '
                'needing more than 20000 (|dB| > 40 mu0 Ms) raises.',
@@ -95,10 +98,12 @@ _SETTINGS = (
                          ('bdf2', 'Second-order backward differences')),
           help="'backward_euler': first order, strongly damped; 'bdf2': variable-step second-order backward "
                'differences (backward Euler on the first step; a step-length change keeps second order). An '
-               "external_circuit needs 'backward_euler' (the circuit steps by backward Euler; validation error). The "
-               'energy bookkeeping closes with either (numerical_dissipation holds the algorithmic part).',
+               'external_circuit steps with the same scheme, both restarting by backward Euler after each circuit '
+               'breakpoint and switching event. The energy bookkeeping closes with either (numerical_dissipation '
+               'holds the algorithmic part).',
           tip='How the time steps are taken. Backward Euler is robust; the second-order scheme is more accurate for '
-              'the same step, but does not work with an external circuit.'),
+              'the same step.'),
+    *circuit_step_params(),   # adaptive_time_step (only beside an external_circuit: validation error), time_tolerance
     Param('thickness', 'float', 1.0, label='Thickness', unit='m', min=0.0, min_exclusive=True, visible_if=_PLANAR,
           help='Out-of-plane length of the planar model: coil flux linkages, voltages and resistances, energies and '
                'losses are for this length (1 m: per metre). Unused axisymmetric.',
@@ -504,9 +509,9 @@ _CHOOSE_PARITY = ('Set a magnetic_insulation (odd image), or a symmetry or perfe
 
 def _validate_transient(vctx, physics_spec, settings_values):
     """Face conflicts, the mirror planes (mirror_plane_issues: no magnetic_field on any plane), a moving band beside a
-    plane or axisymmetric, the axisymmetric axis rules, bdf2 beside an external circuit, one external field and no
-    natural face condition on the faces it holds, the material rules (once per model), scipy, a cusolver_qr node
-    (error), the host direct size limits."""
+    plane or axisymmetric, the axisymmetric axis rules, adaptive_time_step without an external circuit, one external
+    field and no natural face condition on the faces it holds, the material rules (once per model), scipy, a
+    cusolver_qr node (error), the host direct size limits."""
     path = ('physics', physics_spec.name)
     axisymmetric = is_axisymmetric(settings_values)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
@@ -526,10 +531,11 @@ def _validate_transient(vctx, physics_spec, settings_values):
         if bands:
             issues.append(Issue('error', path, f"moving band '{bands[0]}' needs geometry 'planar': a rotor turning "
                                                'about z is no body of revolution about the axis'))
-    if (settings_values or {}).get('time_scheme') == 'bdf2' and any(feature.type == EXTERNAL_CIRCUIT_FEATURE
-                                                                    for feature in enabled):
-        issues.append(Issue('error', path, "an external_circuit steps by backward Euler: set time_scheme "
-                                           "'backward_euler'"))
+    if (settings_values or {}).get(ADAPTIVE_TIME_STEP_SETTING) and not any(feature.type == EXTERNAL_CIRCUIT_FEATURE
+                                                                           for feature in enabled):
+        issues.append(Issue('error', path, f'{ADAPTIVE_TIME_STEP_SETTING} needs an external_circuit (the step error '
+                                           "is measured on the circuit and its coils' flux linkages): turn it off "
+                                           'or add the circuit'))
     externals = [feature.name for feature in enabled if feature.type == 'external_field']
     if len(externals) > 1:
         issues.append(Issue('error', path, f"{len(externals)} external_field features ({', '.join(externals)}): at "
@@ -579,7 +585,9 @@ def _create(ctx, physics_spec, values):
                                          nonlinear_max_iterations=values['nonlinear_max_iterations'],
                                          host_solver=ctx.solvers(physics_spec.name)['linear'],
                                          axisymmetric=is_axisymmetric(values), time_scheme=values['time_scheme'],
-                                         hysteresis_model=values['hysteresis_model'])
+                                         hysteresis_model=values['hysteresis_model'],
+                                         adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING],
+                                         time_tolerance=values[TIME_TOLERANCE_SETTING])
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     apply_periodic_conditions(ctx, physics_spec, solver)   # periodic / sector ties and copy factor: before the coils
     for region in ctx.material_regions:
@@ -627,6 +635,11 @@ def _enabled(context, feature_type) -> list:
     return [feature for feature in context.physics_spec.features if feature.enabled and feature.type == feature_type]
 
 
+def _circuit_coils(context) -> int:
+    """Enabled coils with drive 'circuit' (the external circuit's ports)."""
+    return sum(1 for feature in _enabled(context, 'coil') if feature.params.get('drive') == 'circuit')
+
+
 def _harmonic_orders(context) -> float:
     """n_harmonics + 1 of the enabled harmonic_analysis (0 without one)."""
     analyses = _enabled(context, 'harmonic_analysis')
@@ -655,7 +668,8 @@ def _memory_estimate(settings_values, mesh, context):
     scaled; cuDSS: harmonic_direct.cudss_ldlt_items), the rule-point and element arrays (1 point per element planar,
     6 axisymmetric), the live constitutive evaluations, A and its history, loads and Newton vectors, the element
     results, the saturating points' curve terms, the Jiles-Atherton state where a material sets ja_ms (all elements
-    counted), the harmonic windows; device: the float32 element state (uncalibrated)."""
+    counted), the harmonic windows, the external circuit's cached port responses (core.circuit.response_cache_bytes,
+    one operator); device: the float32 element state (uncalibrated)."""
     dofs = _unknowns(mesh)
     elements = int(mesh.n_elements)
     points = elements * _rule_points()[is_axisymmetric(settings_values)]
@@ -680,6 +694,10 @@ def _memory_estimate(settings_values, mesh, context):
                                                                                            * dofs)),)
     if any(context.material_sets(name) for name in REMANENCE_ARRAYS):
         built_items += (('remanent flux density B_r (host float64)', 2 * FLOAT64_BYTES * elements),)
+    circuit_coils = _circuit_coils(context)
+    if circuit_coils:   # core.circuit.FieldCircuit: one cached response per port (complex factor solves, key-less)
+        built_items += (('external-circuit port responses (host complex128)',
+                         int(response_cache_bytes(dofs, circuit_coils, COMPLEX128_BYTES))),)
     saturating = _saturating_fraction(context, mesh)
     if saturating:
         built_items += (('saturating curve terms (host float64)',
@@ -849,7 +867,10 @@ def _time_estimate(settings_values, mesh, context):
     residual norms (nonlinear), band block, curve and Jiles-Atherton work, the 'linear' role (a changed operator: GMRES
     on the old host factor, else refactorised; a linear model factorises once, twice with bdf2, its turning rotor the
     first angles and then once more: the condensed band's small dense system per angle), the energies, fields and
-    harmonic windows of the accepted step. Line-search halvings (counter line_search_steps) are not priced."""
+    harmonic windows of the accepted step. Line-search halvings (counter line_search_steps) are not priced. With an
+    external circuit the steps are counted at time_step: the extra sub-steps of its breakpoints (each a landing step
+    and a restart), switching events, retakes and adaptive steps are not (not_estimated 'external circuit
+    sub-steps')."""
     unknowns = float(_unknowns(mesh))
     elements = float(mesh.n_elements)
     axisymmetric = is_axisymmetric(settings_values)
@@ -871,8 +892,7 @@ def _time_estimate(settings_values, mesh, context):
     # a Newton loop evaluates its start once, then each proposal; a linear model the accepted field only
     evaluations = iterations + angles if nonlinear else 1.0
     evaluations_kind = 'guess' if nonlinear else 'exact'
-    circuit_coils = sum(1 for feature in features
-                        if feature.type == 'coil' and feature.params.get('drive') == 'circuit')
+    circuit_coils = _circuit_coils(context)
     counters = ('solvers', context.name, 'counters')
     field_solves = (*counters, 'newton_iterations')
     # assembled per field solve with the nonlinear tangent, else once per scale (bdf2: the backward-Euler first step
@@ -998,12 +1018,15 @@ def _time_estimate(settings_values, mesh, context):
                                  solve_scale=FEM_FILL_FACTOR, **({} if on_cudss else {'backend': 'cpu'}))
     missing = tuple(label for label, present in (
         ('core-loss windows', any(feature.type == 'core_loss' for feature in features)),
-        ('external circuit network solve', circuit_coils > 0)) if present)
+        ('external circuit network solve', circuit_coils > 0),
+        ('external circuit sub-steps (breakpoints, switching events, retakes, adaptive steps)',
+         any(feature.type == EXTERNAL_CIRCUIT_FEATURE for feature in features))) if present)
     return te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
 
 
 def _steps_in_time(settings_values):
-    """Always: backward Euler / BDF2 with dt_limit = time_step (finite), so the type steps a time_dependent study."""
+    """Always: backward Euler / BDF2 with dt_limit = time_step (finite; with an external circuit the largest of its
+    sub-steps), so the type steps a time_dependent study."""
     return True
 
 
@@ -1170,8 +1193,9 @@ _PHYSICS_DESCRIPTION = (
     'currents J = -sigma_dc dA/dt (conductors joined at infinity: no electric scalar potential, so a conductor carries '
     'a net current), except in solid_conductor features: J = sigma_dc (-dA/dt + g v) with v per conductor from its '
     'net current (0: isolated) or voltage. Stranded coils with waveforms (sine, step, sum of sines, expression, a DC '
-    'offset, a ramped start) or an external circuit (R / L / C / V / I netlist, backward Euler, committed per '
-    'accepted step). Applied fields: tangential H on faces (magnetic_field) or a uniform B0 f(t) held on the window '
+    'offset, a ramped start) or an external circuit (SPICE-like netlist with diodes, switches and transistors, the '
+    'same time scheme; steps land on its source corners and switching events, adaptive_time_step sizes them by the '
+    'local error of the circuit and coil flux linkages, time_step the largest). Applied fields: tangential H on faces (magnetic_field) or a uniform B0 f(t) held on the window '
     'edge (external_field). Mirror planes: symmetry features (A even), the planes of other physics (their parity), '
     'quarter models included; totals count the images. Rotating machines (planar): one moving band (an analytic '
     'air-gap annulus) turns the rotor at a prescribed speed or by its equation of motion and gives torque, angle and '
