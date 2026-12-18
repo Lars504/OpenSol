@@ -2,8 +2,9 @@
 scalar Lagrange unknown across interior facets (edges on triangles, faces on tetrahedra). split_interface groups the
 elements around each interface entity into sides and gives every side but the first a copy dof; split_dof_map /
 split_dof_map_3d put the copies into a Lagrange map; interface_coupling_matrix assembles the jump term int h (u0 - u1)
-(v0 - v1) dS; interface_facets finds the facets between a member region and the rest; the edge trace helpers are shared
-with the magnetic thin layers. Host numpy, scipy inside functions."""
+(v0 - v1) dS (facet_trace_weights: its row sums, for layer fluxes and mean jumps); interface_facets finds the facets
+between a member region and the rest; the edge trace helpers are shared with the magnetic thin layers. Host numpy,
+scipy inside functions."""
 # Conventions:
 # - Entities: the Lagrange numbering of fem.dofs / fem.dofs3d (P1 node, P2 node or n_points + edge). A copy of entity e
 #   is entity n_entities + i (InterfaceSplit.origin[i] = e): a full-mesh map with copies keeps global id == full index,
@@ -324,6 +325,20 @@ def facet_trace_dofs(dofs, facets, elements) -> np.ndarray:
     if (positions < 0).any():
         raise ValueError('facet_trace_dofs: an element is not in the map')
     return edge_local_dofs(dofs, dofs.element_dofs, facets, positions)
+
+
+def facet_trace_weights(dofs, facets, coefficient=None, *, axisymmetric=False) -> np.ndarray:
+    """(k, n) float64 int h phi_i dS of the facet traces in trace order (facet_trace_dofs; 2D edges, 3D faces): the
+    row sums of the jump term's facet block, so sum(w * (u0 - u1)) over a layer is its flux and with h None (1) the
+    area-weighted jump integral; coefficient as interface_coupling_matrix. Axisymmetric (2D only): x r, per radian."""
+    facets = np.asarray(facets, dtype=np.int64)
+    if _three_d(dofs.mesh):
+        if axisymmetric:
+            raise ValueError('facet_trace_weights: axisymmetric is a 2D (r, z) option')
+        from .assembly3d import _face_terms
+        _, basis, weights = _face_terms(dofs, facets, 1.0 if coefficient is None else coefficient, 2 * dofs.order)
+        return weights @ basis
+    return edge_trace_mass(dofs, facets, axisymmetric, coefficient).sum(axis=2)
 
 
 # ---- the jump term ----

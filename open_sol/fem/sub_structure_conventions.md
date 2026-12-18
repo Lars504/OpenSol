@@ -550,7 +550,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 
 ## Interface layers (`interface_layers.py`; thin films, contact resistances)
 - Rules (sides, ends, junctions, copy numbering, the jump block): module header. Users: the diffusion systems'
-  `add_interface_layer` (below), magnetic thin_layers `split_sheet_dofs` (junctions refused), and the place a
+  `add_interface_layer` (below; heat contact_layer, whose layer fluxes / mean jumps read `facet_trace_weights` on the
+  same map as the coupling), magnetic thin_layers `split_sheet_dofs` (junctions refused), and the place a
   complex system (electric_currents_ac) would take it: split_interface + split_dof_map(_3d) of its full map +
   interface_coupling_matrix (complex h) in its operator.
 - Copies are numbered after every mesh entity (`DofMap` / `DofMap3D.copy_origin`): entity lookups (`edge_dofs`,

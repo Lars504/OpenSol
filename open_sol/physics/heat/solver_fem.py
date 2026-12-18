@@ -28,7 +28,7 @@ class FEMHeatMixin:
     """Heat physics over a FEMDiffusionPhysicsBase[3D] (FEMHeatPhysics, FEMHeatPhysics3D): T0 handling, steps, state,
     sources, radiation and per-element fields; a subclass gives _operator_materials, _coefficient_tensor(materials) and
     the boundary-entity hooks of radiation (_entity_count, _add_entity_condition, _set_entity_condition,
-    _entity_rise)."""
+    _entity_rise) and of the contact layers (_facet_elements, _contact_trace_map, _contact_traces)."""
 
     name = 'heat'
     material_schema = THERMAL_SCHEMA
@@ -65,6 +65,10 @@ class FEMHeatMixin:
         self._phase = None
         self._phase_capacity = None   # full-numbering latent diagonal L m d alpha / dT / dt of the last iterate
         self.phase_iterations = 0     # enthalpy Newton solves beyond the first of each step (work counter)
+        # contact layers (add_contact_layer; fem.interface_layers): per layer {'facets', 'inside', 'outside' (mesh
+        # elements per facet), 'h', 'version', 'handle' (system interface handle, None until finalize registers it),
+        # 'traces' (the cached result traces of contact_layer_totals)}
+        self._contact_layers = []
 
     # --- PhysicsSolver contract ---------------------------------------------
     def prepare(self, domain) -> None:
@@ -82,9 +86,10 @@ class FEMHeatMixin:
         self._T0_device = xp.asarray(self.T0, dtype=DTYPE)
 
     def finalize(self) -> None:
-        """Re-record the thermo-optic reference indices, build and linearise a surface-to-surface enclosure and
-        assemble (fails early on unanchored regions)."""
+        """Re-record the thermo-optic reference indices, register the contact layers (their dof copies), build and
+        linearise a surface-to-surface enclosure and assemble (fails early on unanchored regions)."""
         record_reference_index(self.domain.materials)
+        self._register_contact_layers()
         if self._s2s_sets and self._s2s is None:
             self._linearise_radiation()
         self.rebuild_operator()
@@ -390,6 +395,112 @@ class FEMHeatMixin:
         self._s2s = {'term': term, 'entities': entities, 'handle': handle}
         self.s2s_patches = patches.count
 
+    # --- contact layers (feature contact_layer; fem.interface_layers) ------------
+    def add_contact_layer(self, facets, h, inside=None) -> int:
+        """Thin layer of conductance h [W/(m^2 K)] (a film's k_film / d, or 1 / R_c of a contact resistance; > 0: a
+        number or a callable f(points (k, q, d), facets (k,)), checked at every assembly) on interior mesh facets
+        (triangles: edges, tetrahedra: faces) across which T jumps: the flux h (T_in - T_out) crosses it, no heat is
+        stored in it. inside: (k,) the mesh element on the 'in' side of each facet (heat flow > 0 leaves it; default
+        the first of edge_elements / face_elements). Registered at finalize (system.add_interface_layer, sides grouped
+        on the window elements that conduct then): facets on the window edge or beside an element of k = 0 are dropped
+        there (no heat crosses them), none left raises. Before finalize only; returns the handle of
+        set_contact_coefficient / contact_layer_totals."""
+        if self._assembled_time_step is not None:   # finalize assembled: the numbering is fixed
+            raise RuntimeError(f"heat '{self.name}': contact layers are added before finalize (they split the dof "
+                               'numbering)')
+        facets = np.asarray(facets, dtype=np.int64).reshape(-1)
+        pairs = self._facet_elements()[facets]
+        inside = pairs[:, 0].astype(np.int64) if inside is None else np.asarray(inside, dtype=np.int64).reshape(-1)
+        if inside.shape != facets.shape or not ((pairs == inside[:, None]) & (inside[:, None] >= 0)).any(axis=1).all():
+            raise ValueError(f"heat '{self.name}': contact layer 'inside' must name one of the two elements of each "
+                             'facet')
+        facets, first = np.unique(facets, return_index=True)   # each facet once (the traces sum over them)
+        inside = inside[first]
+        self._contact_layers.append({'facets': facets, 'inside': inside, 'outside': None,
+                                     'h': _contact_coefficient(self.name, h), 'version': 0, 'handle': None,
+                                     'traces': None})
+        return len(self._contact_layers) - 1
+
+    def set_contact_coefficient(self, handle, h) -> None:
+        """New conductance h [W/(m^2 K)] (> 0) of an add_contact_layer handle (same facets): re-assembled at the next
+        step (a reused sweep build of a contact_layer feature)."""
+        layer = self._contact_layers[handle]
+        layer['h'] = _contact_coefficient(self.name, h)
+        layer['version'] += 1
+        if layer['handle'] is not None:
+            self.system.set_interface_coefficient(layer['handle'], layer['h'])
+
+    def contact_layer_facets(self, handle) -> np.ndarray:
+        """Int64 mesh facets of a registered contact layer (after finalize: the kept interior ones)."""
+        layer = self._contact_layers[handle]
+        if layer['handle'] is None:
+            raise RuntimeError(f"heat '{self.name}': contact layer {handle} is registered at finalize")
+        return layer['facets']
+
+    def contact_layer_totals(self, handle) -> tuple:
+        """(heat flow [W; planar triangles: W/m of depth; (r, z): the whole ring] from the 'in' side to the 'out' side,
+        area-weighted mean jump T_in - T_out [K]) of a contact layer at the current solution, from the traces of both
+        sides (cached per assembly map and coefficient). Mirror images are the caller's (touch_factor)."""
+        layer = self._contact_layers[handle]
+        if layer['handle'] is None:
+            raise RuntimeError(f"heat '{self.name}': contact layer {handle} is registered at finalize")
+        trace_map = self._contact_trace_map()
+        cached = layer['traces']
+        if cached is None or cached[0] is not trace_map or cached[1] != layer['version']:
+            cached = (trace_map, layer['version']) + self._contact_traces(trace_map, layer)
+            layer['traces'] = cached
+        _, _, inner, outer, unit, weighted = cached
+        values = self.system.values
+        jump = values[inner] - values[outer]
+        scale = self.ring_angle if getattr(self, 'axisymmetric', False) else 1.0
+        return float(np.sum(weighted * jump)) * scale, float(np.sum(unit * jump)) / float(np.sum(unit))
+
+    def _register_contact_layers(self) -> None:
+        """system.add_interface_layer of every contact layer not yet registered, sides grouped on the window elements
+        that conduct (any diagonal k > 0) now; drops facets with a side outside them; ValueError when a layer keeps no
+        facet or two layers share one. The phase-change node arrays follow the copies."""
+        pending = [layer for layer in self._contact_layers if layer['handle'] is None]
+        if not pending:
+            return
+        system = self.system
+        tensor = self._coefficient_tensor(self.domain.materials)
+        elements = system.window_elements & (np.einsum('mii->mi', tensor) > 0.0).any(axis=1)
+        table = self._facet_elements()
+        claimed = np.zeros(table.shape[0], dtype=bool)
+        for layer in pending:
+            pairs = table[layer['facets']].astype(np.int64)
+            keep = (pairs >= 0).all(axis=1) & elements[np.maximum(pairs, 0)].all(axis=1)
+            if not keep.any():
+                raise ValueError(f"heat '{self.name}': a contact layer selects no interior boundary between two "
+                                 'conducting parts (its outline lies on the domain edge or beside a material of k = '
+                                 '0, where no heat crosses): select an object that touches another conducting one')
+            facets, pairs, inside = layer['facets'][keep], pairs[keep], layer['inside'][keep]
+            if claimed[facets].any():
+                raise ValueError(f"heat '{self.name}': two contact layers share {int(claimed[facets].sum())} mesh "
+                                 'facet(s) (e.g. the common boundary of two selected objects): one layer per boundary')
+            claimed[facets] = True
+            layer['facets'], layer['inside'] = facets, inside
+            layer['outside'] = np.where(pairs[:, 0] == inside, pairs[:, 1], pairs[:, 0])
+            layer['handle'] = system.add_interface_layer(facets, layer['h'], elements=elements)
+        split = system.interface_split
+        if self._phase is not None and split is not None:   # a copy carries its original node's transition
+            for key in ('centre', 'width'):
+                original = self._phase[key][:split.n_entities]
+                self._phase[key] = np.concatenate([original, original[split.origin]])
+
+    def _facet_elements(self) -> np.ndarray:
+        """(n_facets, 2) elements beside each mesh facet (-1: outer boundary)."""
+        raise NotImplementedError
+
+    def _contact_trace_map(self):
+        """The Lagrange map the contact traces are read on (identity marks a new assembly map)."""
+        raise NotImplementedError
+
+    def _contact_traces(self, trace_map, layer) -> tuple:
+        """(inner, outer (k, n) full-numbering dofs of the facet traces of the in / out elements, unit, weighted (k, n)
+        float64 int phi_i dS without / with h; (r, z): x r, per radian)."""
+        raise NotImplementedError
+
     # --- internals ------------------------------------------------------------
     def _source(self):
         """Host float64 Q_ext + Q per element."""
@@ -585,6 +696,20 @@ class FEMHeatPhysics(FEMHeatMixin, FEMDiffusionPhysicsBase):
             return values[mesh.n_points + edges]
         return values[mesh.edges[edges]].mean(axis=1)
 
+    def _facet_elements(self) -> np.ndarray:
+        return self.domain.mesh.edge_elements
+
+    def _contact_trace_map(self):
+        return self.system.dofs   # the active map of the last assembly, with the copies (system.values via global_ids)
+
+    def _contact_traces(self, trace_map, layer) -> tuple:
+        from ...fem.interface_layers import facet_trace_dofs, facet_trace_weights
+        facets, axisymmetric = layer['facets'], self.system.axisymmetric
+        inner = trace_map.global_ids[facet_trace_dofs(trace_map, facets, layer['inside'])]
+        outer = trace_map.global_ids[facet_trace_dofs(trace_map, facets, layer['outside'])]
+        return (inner, outer, facet_trace_weights(trace_map, facets, axisymmetric=axisymmetric),
+                facet_trace_weights(trace_map, facets, layer['h'], axisymmetric=axisymmetric))
+
     def add_point_heat_source_node(self, node: int, line_power: float) -> None:
         """Point heat source at a mesh node: P [W/m] planar, the ring's total power [W] axisymmetric."""
         self.add_point_source_node(node, line_power)
@@ -596,3 +721,21 @@ class FEMHeatPhysics(FEMHeatMixin, FEMDiffusionPhysicsBase):
 
     def _coefficient_tensor(self, materials):
         return coefficient_tensor(materials.k_xx, materials.k_yy, materials.k_xy)
+
+
+def _contact_coefficient(name, h):
+    """A contact layer conductance h [W/(m^2 K)]: a finite number > 0, or a callable wrapped to raise on values that
+    are not real, finite and > 0 (checked where the assembly or a result evaluates it)."""
+    if callable(h):
+        def checked(points, facets):
+            values = np.asarray(h(points, facets))
+            if np.iscomplexobj(values) or not (np.isfinite(values).all() and (values > 0.0).all()):
+                raise ValueError(f"heat '{name}': a contact layer conductance h evaluated to a value that is not real, "
+                                 'finite and > 0 (thickness, k_film and R_c must stay > 0)')
+            return values.astype(np.float64, copy=False)
+        return checked
+    value = float(h)
+    if not (math.isfinite(value) and value > 0.0):
+        raise ValueError(f"heat '{name}': a contact layer needs a conductance h > 0 (k_film / d or 1 / R_c, both > 0), "
+                         f'got {value!r}')
+    return value
