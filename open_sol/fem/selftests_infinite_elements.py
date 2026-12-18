@@ -1,6 +1,7 @@
 """Self-tests of the scalar stiffness on an infinite-element layer (CPU, specs() empty, check({}) assembles directly):
 fem.assembly.assemble_stiffness with a SplitCoefficient whose varying part is
-fem.infinite_elements.InfiniteElementMap.stiffness_coefficient, on polar P2 meshes (an annulus a .. r0 modelled, a ring
+fem.infinite_elements.InfiniteElementMap.stiffness_coefficient (and through FEMDiffusionSystem.set_infinite_elements),
+on polar P2 meshes (an annulus a .. r0 modelled, a ring
 / half-shell r0 .. r0 + w as the layer): a planar line charge ln r' (finite pole), a planar line dipole cos(theta) / r'
 and an axisymmetric (r, z) point charge 1 / R' (outer surface at infinity) against the closed forms in the mapped
 radius; a complex coefficient keeps its dtype. error = number of failed sub-checks (tolerance 0), values in
@@ -135,7 +136,38 @@ def _check_infinite_stiffness(_):
     checks.add_error('complex_scaling', difference, _COMPLEX_TOLERANCE)
     split = SplitCoefficient(1.0, lambda points, elements: np.ones(points.shape[:2]), planar_layer)
     checks.add_raises('mass_refuses_split', lambda: assemble_mass(lagrange_dofs(planar, 2), split))
+    _check_system_layer(checks, planar, planar_layer)
     return checks.result()
+
+
+def _check_system_layer(checks, mesh, layer):
+    """The planar line dipole through FEMDiffusionSystem.set_infinite_elements (stretch hook of the 2D assembly): the
+    held outer-surface dofs it finds are those of the r0 + w circle, u = a cos(theta) / r' with only the inner circle
+    held by add_fixed_dofs; a loss on the layer is refused at assembly."""
+    from .diffusion import FEMDiffusionSystem
+    from .infinite_elements import infinite_element_map
+    system = FEMDiffusionSystem(mesh, 2, None, backend='cpu')
+    mapping = infinite_element_map(mesh.points, mesh.triangles, system.window_elements, layer, 'cylindrical',
+                                   (0.0, 0.0), pole_distance=0.0)
+    outer = system.set_infinite_elements(mapping)
+    expected_outer = _circle_dofs(mesh, system.full, _SURFACE + _WIDTH)
+    checks.add('system_outer_surface_held', np.array_equal(outer, expected_outer),
+               {'held': int(outer.size), 'circle': int(expected_outer.size)})
+    points = system.full.dof_points()
+    reachable = np.ones(system.full.n_dofs, dtype=bool)
+    reachable[expected_outer] = False
+    rho, theta = np.hypot(points[:, 0], points[:, 1]), np.arctan2(points[:, 1], points[:, 0])
+    expected = np.zeros(system.full.n_dofs)
+    expected[reachable] = _INNER * np.cos(theta[reachable]) / _mapped_radius(rho[reachable], _WIDTH)
+    inner = _circle_dofs(mesh, system.full, _INNER)
+    system.add_fixed_dofs(inner, expected[inner])
+    identity = np.broadcast_to(np.eye(2), (mesh.n_elements, 2, 2))
+    system.assemble(identity)
+    system.solve()
+    error = float(np.abs(system.values - expected)[reachable].max() / np.abs(expected[reachable]).max())
+    checks.add_error('system_line_dipole_cos_over_r', error, _DECAY_TOLERANCE)
+    system.add_loss(layer, 1.0, 0.0)
+    checks.add_raises('system_layer_loss_refused', lambda: system.assemble(identity), NotImplementedError)
 
 
 INFINITE_ELEMENTS_SELFTEST_CASES = (
@@ -154,7 +186,10 @@ INFINITE_ELEMENTS_SELFTEST_CASES = (
             f'spherical layer (r\' / r weight) with a point charge, u = a / R\', both <= {_DECAY_TOLERANCE:g}; r\' the '
             'mapped radius written out in the test. A complex coefficient (1 - 0.5j) keeps its dtype and scales the '
             'matrix '
-            f'({_COMPLEX_TOLERANCE:g}); assemble_mass refuses a SplitCoefficient. error = number of failed '
+            f'({_COMPLEX_TOLERANCE:g}); assemble_mass refuses a SplitCoefficient. The line dipole again through '
+            'FEMDiffusionSystem.set_infinite_elements (the 2D assembly\'s stretch hook): the held outer-surface dofs '
+            'it finds are those of the r0 + w circle, the solution within the same tolerance, a loss on the layer '
+            'refused. error = number of failed '
             'sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_infinite_stiffness,

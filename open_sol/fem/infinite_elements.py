@@ -79,6 +79,27 @@ class InfiniteElementMap:
         inside the window or touches it only at points)."""
         return tuple(face for face in sorted(self.poles) if self.poles[face] > 0.0)
 
+    def on_outer_surface(self, points) -> np.ndarray:
+        """Bool (...,) of points (..., d) [m] on the layer's outer surface (some part's depth within tolerance of its
+        thickness: the far field, at infinity when the pole equals the thickness); tolerance _SURFACE_SPREAD x the
+        outer radius (radial part, faceted outlines) or 1e-9 x the layer's extent (Cartesian faces)."""
+        points = np.asarray(points, dtype=np.float64)
+        d = self.dimensions
+        extent = (max(self.bounds[d + axis] - self.bounds[axis] for axis in range(d))
+                  + 2.0 * max(self.thickness.values()))
+        reached = np.zeros(points.shape[:-1], dtype=bool)
+        for axis in self.cartesian_axes:
+            for face, sign, edge in ((f'{AXES[axis]}_lo', -1.0, self.bounds[axis]),
+                                     (f'{AXES[axis]}_hi', 1.0, self.bounds[d + axis])):
+                if face in self.thickness:
+                    reached |= sign * (points[..., axis] - edge) >= self.thickness[face] - 1e-9 * extent
+        if self.radial_axes:
+            axes = np.asarray(self.radial_axes)
+            rho = np.sqrt(np.sum((points[..., axes] - np.asarray(self.center)[axes]) ** 2, axis=-1))
+            outer = self.radius + self.thickness['radial']
+            reached |= rho >= outer - _SURFACE_SPREAD * outer
+        return reached
+
     def quadrature_degree(self, degree) -> int:
         """Rule degree of the layer's elements for a form of rule degree `degree` elsewhere."""
         return int(degree) + INFINITE_RULE_EXTRA
