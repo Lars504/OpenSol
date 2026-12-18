@@ -20,7 +20,7 @@ from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UN
                                          SPLU_WARN_UNKNOWNS)
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
-from ..circuit_feature import external_circuit_feature, validate_circuit_drive
+from ..circuit_feature import external_circuit_feature, frequency_analyses, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition import MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES
 from .forces import AC_FORCE_FEATURE
@@ -354,7 +354,7 @@ _FEATURES = (
                 summary='Records the potential, field or current density at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
-    external_circuit_feature(('terminal',), _GRIDS),
+    external_circuit_feature(('terminal',), _GRIDS, analyses=frequency_analyses),
     AC_FORCE_FEATURE,
     admittance_matrix_feature(_GRIDS),
 )

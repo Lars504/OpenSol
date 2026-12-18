@@ -1181,7 +1181,7 @@ _FEATURES = (
                         'motion series, with a periodic steady-state check.',
                 description=_HARMONIC_DESCRIPTION, apply=_apply_harmonic_analysis, result=_harmonic_result,
                 validate=_validate_harmonic_analysis, grids=_GRIDS),
-    external_circuit_feature(_DEVICE_FEATURES, _GRIDS),
+    external_circuit_feature(_DEVICE_FEATURES, _GRIDS, analyses=('transient',), time_step_setting='time_step'),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_TRANSIENT_3D_FIELD_INFOS.values())

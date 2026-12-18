@@ -981,7 +981,8 @@ _FEATURES = (
                 summary='Records the amplitude of the magnetic vector potential at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_BOTH_GRIDS),
-    external_circuit_feature(('coil',), (TRIANGLE_MESH,)),   # MagneticACFEMPhysics only (its circuit_ports)
+    # MagneticACFEMPhysics only (its circuit_ports)
+    external_circuit_feature(('coil',), (TRIANGLE_MESH,), analyses=('harmonic',)),
     core_loss_feature(_BOTH_GRIDS, False, lambda solver: 'W' if solver.axisymmetric else 'W/m',
                       'time averages; planar per m of length in W/m, axisymmetric whole rings in W; unfolded over the '
                       'model mirror planes'),
