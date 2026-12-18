@@ -270,10 +270,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   under one trigger, drude_tau; allocated only when a material sets one, so a model without dispersion costs
   nothing); the model is picked by which properties are set (no material 'choice' Param exists). Pole lists are
   per-region 'table' properties (debye_poles, lorentz_poles) read at create from `ctx.material_regions`
-  (`_apply_pole_tables` -> `add_dispersion_poles`): not per-element arrays, not state-dependent (a sweep inside them
-  rebuilds). Column layouts `DEBYE_POLE_COLUMNS` / `LORENTZ_POLE_COLUMNS` and `PoleTerms` are the shared form for a
-  later time-domain block (auxiliary ODEs in the module docstring); the transient type refuses every dispersion
-  property until then (`dispersion_material_names`).
+  (`apply_pole_tables` -> `add_dispersion_poles`): not per-element arrays, not state-dependent (a sweep inside them
+  rebuilds). The pole regions and `_dispersion` (ElementDispersion of the window) are `solver_ac_fem.DispersionHost`,
+  shared by the AC and transient solvers; validation is `dispersion_issues(vctx, time_domain)` for both types.
 - With dispersion every frequency re-assembles the operator (`_build_host`, same slot maps) and needs a new factor:
   a factor is never exact for another frequency (a kept one is only a GMRES preconditioner). The admittivity must
   be finite (an undamped Lorentz pole at its omega_0 raises).
@@ -304,8 +303,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   A material change rebuilds G / C and drops every kept factor (circuit operator_changed()).
 - Fields are published once per step() call (the sub-steps only update terminal values, totals and series):
   J_disp uses the scheme's rate of the last accepted sub-step. Totals are the discrete quadratic forms (joule_loss =
-  scale phi.G phi, electric_energy = scale phi.C phi / 2); numerical_dissipation is the remainder of the energy
-  balance (the scheme's loss), not a check. Conservation: terminals + grounds + volume sources sum to 0.
+  scale phi.G phi, electric_energy = scale phi.C phi / 2; plus the poles' terms); numerical_dissipation is the
+  remainder of the energy balance (the scheme's loss), not a check. Conservation: terminals + grounds + volume sources sum to 0.
 - initial 'stationary' (DC conduction at t0) needs sigma_dc > 0 in every window element and is refused beside an
   external circuit (FieldCircuit has no coupled operating-point start yet: open item).
 - Estimates: `kept_factor_count`, `transient_memory_items` (host / device items besides the factors) and
@@ -314,13 +313,30 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   in the same edit. The definition books kept_factor_count factors (host heuristic or cuDSS items, each x factors)
   and counts the waveform / circuit corners of the study (`_breakpoint_count`: each a landing solve and up to two
   operators) by parsing the raw waveform / netlist text; adaptive sub-steps are not priced.
-- Definition: material Params are electric_currents_ac's static ones (`definition_ac.STATIC_MATERIAL_PROPERTIES`; the
-  operator reads `fields_ac.OPERATOR_ARRAYS`, never the dispersion arrays), so definition_transient imports definition_ac (registered from definition.register after it). Terminal / ground
+- Definition: material Params and the optional dispersion arrays are electric_currents_ac's
+  (`ELECTRIC_CURRENTS_AC.material_properties`, `OPTIONAL_DISPERSION_SCHEMA`), so definition_transient imports
+  definition_ac (registered from definition.register after it). Terminal / ground
   results are 'table's of the `terminal_series()` rows (one per accepted sub-step and the initial state), the latest
   values as top-level keys. The adaptive_time_step / time_tolerance Params are circuit_step_params with this type's
   help (adaptive also without a circuit). Waveforms are SPICE source text (`core.circuit_sources.parse_source`;
   validation parses it, an empty text is the constant value). Open boundaries: section above. Not yet: mirror
-  planes, a coupled operating-point start beside a circuit, dielectric dispersion (pole ODEs).
+  planes, a coupled operating-point start beside a circuit.
+- Dielectric dispersion (`dispersion_transient.py`, module docstring = the representation): eps_dc is the STATIC
+  permittivity (C uses eps_inf = eps_dc - sum delta > 0). Each relaxation / Debye row / Lorentz row / Drude set is a
+  pole term with its own Lagrange dofs: one copy of the field dofs per group of term elements sharing the time
+  constants (np.unique of the per-element params), so an element- or state-varying relaxation_tau / drude_tau breaks
+  the term into per-element dofs (memory; validation warns). The pole ODEs are eliminated per step (c = beta phi +
+  alpha per pole dof): the operator is G + s C + the poles' coefficient(s) stiffness, assembled on G's pattern per
+  new operator (`_operator_matrix`, `_split_poles`), so it still depends only on s = c0 / dt (the factor LRU holds).
+  Drude elements leave G (their conduction is the Drude term: J = -sigma grad u, tau u' + u = phi); `dc_sigma` keeps
+  the static sigma for the stationary check and the DC start (beta = 1). The pole states ride in `_past` beside phi
+  (history on the same points and scheme), in `solution_state` and the restore; the adaptive error judges phi
+  only. A material change that changes the pole layout (`same_layout`) mid-run raises (the states do not map); poles
+  in the infinite-element layer are refused. eps_dc_loss and fractional (alpha != 0 / beta != 1) relaxations have no
+  finite pole form: validation errors and the solver raises. Totals: joule_loss includes the Drude dissipation,
+  dielectric_loss the relaxation / pole losses, electric_energy the polarisation energy, kinetic_energy the Drude
+  carriers'; terminal currents include the polarisation (displacement) and Drude (conduction) currents; q_joule and
+  the heat loss window include both losses (as the AC q_joule).
 - Heat (currents_transient_heat_joule, `coupling/definitions_acdc.py`): the coupling's create calls
   `enable_loss_window()` (nothing is accumulated without a reader); each accepted sub-step then adds dt x the element
   means of sigma |grad phi|^2 (one extra grad phi pass over the conducting elements outside the infinite-element
@@ -331,7 +347,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   those.
 - Self-tests (`selftests_transient.py`): Maxwell-Wagner two layers against the lumped network stepped on the run's
   own times (exact, any scheme / landing / circuit) and the closed form (convergence ratios); a current-charged
-  insulator (exact ramp) on triangles and tetrahedra; example `potential/maxwell_wagner_two_layer_transient`. Open
+  insulator (exact ramp) on triangles and tetrahedra; a dispersive slab (relaxation, Debye, Lorentz, Drude) against
+  its lumped 6-state network solved per step by the same scheme (exact; BE, BDF2 with pulse landings, adaptive BDF2
+  on tetrahedra); example `potential/maxwell_wagner_two_layer_transient`. Open
   boundaries: `selftests_open_boundaries.py` (a current-charged sphere in an infinite-element layer: phi_n = a_n
   phi_DC exactly when C = tau G; the periodic column cell); heat: `coupling/selftests_acdc_heat.py`.
 

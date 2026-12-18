@@ -17,7 +17,8 @@ periodic conditions tie dofs in the same classes as the electrodes (add_periodic
 layer (set_infinite_elements) stretches the admittivity onto the open exterior and holds its outer surface at 0
 (ground at infinity). Contact layers (add_contact_layer,
 contact_layers.ContactLayerHost): thin films / contact resistances as a jump of V with the admittance G + j omega C per
-area, on dofs doubled along them at create."""
+area, on dofs doubled along them at create. Dispersion inputs (pole tables, ElementDispersion of the arrays):
+DispersionHost, shared with the transient solver (which steps them as poles: dispersion_transient)."""
 import math
 from dataclasses import dataclass
 
@@ -275,6 +276,51 @@ class OpenBoundaryHost:
         return assemble_stiffness(self.dofs, coefficient, axisymmetric=self.axisymmetric, elements=elements_mask)
 
 
+class DispersionHost:
+    """Dielectric dispersion inputs of PotentialACFEMPhysics and PotentialTransientFEMPhysics: the materials' pole
+    tables per region (add_dispersion_poles, from definition_ac.apply_pole_tables at create) and the window's
+    core.dielectric_dispersion.ElementDispersion of the allocated dispersion arrays (_dispersion, per host build). One
+    implementation, never a copy. The host gives window, domain, _host_material, _host_dirty and _label(); it calls
+    _init_dispersion in prepare."""
+
+    def _init_dispersion(self) -> None:
+        self._pole_regions = []      # (elements (n_elements,) bool, PoleTerms) per material region with pole tables
+
+    def add_dispersion_poles(self, mask, debye_poles=(), lorentz_poles=(), name='') -> bool:
+        """Debye poles [(delta_eps, tau [s]), ...] and Lorentz poles [(delta_eps, omega_0 [rad/s], gamma [rad/s]),
+        ...] (core.dielectric_dispersion.PoleTerms; ValueError on bad rows) added to eps_r(omega) of the masked window
+        elements ((n_elements,) bool, a material region): eps_inf = eps_dc - their delta_eps (and the relaxation's)
+        must stay > 0. False (nothing added) when the mask covers no window element or there are no poles."""
+        terms = PoleTerms(debye_poles, lorentz_poles, label=f"{self._label()} material '{name}' dispersion poles")
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1)
+        if elements.size != self.window.size:
+            raise ValueError(f'{self._label()}: dispersion pole mask has {elements.size} values, expected one per '
+                             f'element ({self.window.size})')
+        elements = elements & self.window
+        if terms.empty or not elements.any():
+            return False
+        self._pole_regions.append((elements, terms))
+        self._host_dirty = True
+        return True
+
+    def _dispersion(self):
+        """ElementDispersion of the window (core.dielectric_dispersion) from the allocated dispersion arrays (host
+        float64 copies) and the pole regions; None when the materials set none (or every term is 0)."""
+        allocated = set(self.domain.materials.property_names())
+        arrays = {name: self._host_material(name) for name in DISPERSION_ARRAYS if name in allocated}
+        if not arrays and not self._pole_regions:
+            return None
+        relaxation = None
+        if RELAXATION_ARRAYS[0] in arrays:   # the four arrays are allocated together; scripts may skip some
+            defaults = {'relaxation_tau': 0.0, 'relaxation_alpha': 0.0, 'relaxation_beta': 1.0}
+            relaxation = tuple(arrays[name] if name in arrays else np.full(self.window.size, defaults[name])
+                               for name in RELAXATION_ARRAYS)
+        dispersion = ElementDispersion(self.window, eps_loss=arrays.get('eps_dc_loss'), relaxation=relaxation,
+                                       drude_tau=arrays.get('drude_tau'), poles=self._pole_regions,
+                                       label=self._label())
+        return None if dispersion.empty else dispersion
+
+
 @dataclass(eq=False)
 class ACTerminal:
     """A terminal on boundary dofs (sorted int64, full numbering): drive 'voltage' (value = V [V], held), 'current'
@@ -328,7 +374,7 @@ class _HostSystem:
         return self.reduction.n_reduced
 
 
-class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSolver):
+class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, DispersionHost, PhysicsSolver):
     """-div(Y grad V) = 0, Y = sigma + j omega eps0 eps, at one frequency on a fem.domain.TriangleDomain (planar per
     `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (window elements; dofs no window element
     touches are held at 0): host complex factor of the reduced system, GMRES on the old factor after an operator
@@ -408,7 +454,7 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSolver):
         self._operator_revision = 0
         self._n_harmonic_solves = 0
         self._totals = {}
-        self._pole_regions = []      # (elements (n_elements,) bool, PoleTerms) per material region with pole tables
+        self._init_dispersion()     # pole tables of the material regions (DispersionHost)
         self._permittivity = None    # (n_elements, d) eps0 Re eps(omega) of the last assembly (w_e, forces)
         self._dielectric_loss = None   # (n_elements, d) omega eps0 (-Im eps) [S/m], None without dielectric loss
         self._init_open_boundaries()
@@ -613,23 +659,6 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSolver):
         self._constraints = None
         self._host_dirty = True
 
-    def add_dispersion_poles(self, mask, debye_poles=(), lorentz_poles=(), name='') -> bool:
-        """Debye poles [(delta_eps, tau [s]), ...] and Lorentz poles [(delta_eps, omega_0 [rad/s], gamma [rad/s]),
-        ...] (core.dielectric_dispersion.PoleTerms; ValueError on bad rows) added to eps_r(omega) of the masked window
-        elements ((n_elements,) bool, a material region): eps_inf = eps_dc - their delta_eps (and the relaxation's)
-        must stay > 0. False (nothing added) when the mask covers no window element or there are no poles."""
-        terms = PoleTerms(debye_poles, lorentz_poles, label=f"{self._label()} material '{name}' dispersion poles")
-        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1)
-        if elements.size != self.window.size:
-            raise ValueError(f'{self._label()}: dispersion pole mask has {elements.size} values, expected one per '
-                             f'element ({self.window.size})')
-        elements = elements & self.window
-        if terms.empty or not elements.any():
-            return False
-        self._pole_regions.append((elements, terms))
-        self._host_dirty = True
-        return True
-
     def set_terminal_value(self, terminal: ACTerminal, amplitude: float, phase: float = 0.0) -> None:
         """New voltage [V] or current [A] amplitude (phase [deg]) of a voltage / current terminal (swept feature
         values)."""
@@ -812,23 +841,6 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSolver):
         loss = np.where(window[:, None], -self.omega * EPS0 * permittivity.imag, 0.0)
         self._dielectric_loss = loss if loss.any() else None
         return admittivity
-
-    def _dispersion(self):
-        """ElementDispersion of the window (core.dielectric_dispersion) from the allocated dispersion arrays (host
-        float64 copies) and the pole regions; None when the materials set none (or every term is 0)."""
-        allocated = set(self.domain.materials.property_names())
-        arrays = {name: self._host_material(name) for name in DISPERSION_ARRAYS if name in allocated}
-        if not arrays and not self._pole_regions:
-            return None
-        relaxation = None
-        if RELAXATION_ARRAYS[0] in arrays:   # the four arrays are allocated together; scripts may skip some
-            defaults = {'relaxation_tau': 0.0, 'relaxation_alpha': 0.0, 'relaxation_beta': 1.0}
-            relaxation = tuple(arrays[name] if name in arrays else np.full(self.window.size, defaults[name])
-                               for name in RELAXATION_ARRAYS)
-        dispersion = ElementDispersion(self.window, eps_loss=arrays.get('eps_dc_loss'), relaxation=relaxation,
-                                       drude_tau=arrays.get('drude_tau'), poles=self._pole_regions,
-                                       label=self._label())
-        return None if dispersion.empty else dispersion
 
     @property
     def stationary(self) -> bool:

@@ -162,21 +162,22 @@ CURRENTS_TRANSIENT_HEAT_JOULE = CouplingType(
     summary='Turns the resistive heating of the time-dependent currents, averaged over the time since the previous '
             'transfer, into a heat source of the heat physics. It adds up with the other heating couplings of that '
             'heat physics.',
-    description='Per element the mean of sigma_dc |E|^2 (element means of the instantaneous conduction loss of each '
+    description='Per element the mean of sigma_dc |E|^2 plus the dielectric dispersion\'s losses (relaxation / '
+                'pole and Drude-carrier losses, as the AC q_joule: element means of the instantaneous loss of each '
                 'accepted step, dt-weighted over the steps and sub-steps since the previous transfer: '
                 'take_loss_power) becomes the heat source; ' + HEAT_SOURCE_SUM_TEXT + ' Its window integral (2D '
                 'planar times the thickness setting, axisymmetric over the rings) is the gain of dissipated_energy '
                 'over the window / its length, less two parts that are not volume heat in the drawn region: the '
                 'contact_layer film losses (surface terms, <feature>_loss) and the share of an infinite-element layer '
-                '(the exterior). Displacement currents dissipate nothing (eps_dc is real; dielectric dispersion is '
-                'refused by the transient type). Transient heat: each heat step gets the mean loss of its window '
-                '(every 1: the previous currents step). Steady heat (time_mode stationary): each heat solve follows '
-                'the mean loss of its window, a quasi-static temperature: choose the every (here, or through the heat '
-                'every) so a window spans whole periods of a periodic drive (e.g. every = the study steps: the mean '
-                'over the whole run). Each transfer restarts the window: one such coupling per currents physics '
-                '(validation error). No step since the last transfer: the heat keeps its last source. A sigma_dc '
-                'expression of heat_T closes the electro-thermal loop (each change rebuilds and refactorises the '
-                'currents operators).',
+                '(the exterior). The eps_inf displacement current dissipates nothing; with dielectric dispersion the '
+                'polarisation losses (dielectric_loss) are heat too. Transient heat: each heat step gets the mean '
+                'loss of its window (every 1: the previous currents step). Steady heat (time_mode stationary): each '
+                'heat solve follows the mean loss of its window, a quasi-static temperature: choose the every (here, '
+                'or through the heat every) so a window spans whole periods of a periodic drive (e.g. every = the '
+                'study steps: the mean over the whole run). Each transfer restarts the window: one such coupling per '
+                'currents physics (validation error). No step since the last transfer: the heat keeps its last '
+                'source. A sigma_dc expression of heat_T closes the electro-thermal loop (each change rebuilds and '
+                'refactorises the currents operators).',
     create=_create_currents_transient_joule,
     validate=_transient_loss_issues,
     writes=writes_heat_source,

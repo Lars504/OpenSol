@@ -110,7 +110,8 @@ _POLE_PARAMS = (
                '- 1) to eps(omega) (' + _DISPERSION_FORMULA + '); tau > 0 (a run error otherwise). Their strengths '
                'count in eps_inf = eps_dc - sum delta_eps (> 0). For multi-pole fits of measured spectra, beside or '
                'instead of the relaxation_* term. Read per material region at build (a swept parameter in it '
-               'rebuilds per value; no time domain yet: electric_currents_transient refuses it).',
+               'rebuilds per value). electric_currents_transient steps each pole as an auxiliary polarisation '
+               '(tau dP/dt + P = eps0 delta_eps E).',
           tip='Dielectric relaxations of the material, one per line: the drop of the permittivity and its relaxation '
               'time. The permittivity falls by the drop around a frequency set by the time (the shorter the time, '
               'the higher the frequency), and the material absorbs there.\n\nThe static relative permittivity '
@@ -121,7 +122,8 @@ _POLE_PARAMS = (
                'omega^2 + j omega gamma) - 1) to eps(omega) (' + _DISPERSION_FORMULA + '); omega_0 > 0, gamma >= 0 '
                '(gamma 0 is infinite at omega_0: a run error there, a validation warning). Strengths count in eps_inf. '
                'Above a resonance Re eps may turn negative (electric_energy is then no stored energy). Read per '
-               'material region at build.',
+               'material region at build. electric_currents_transient steps each as d2P/dt2 + gamma dP/dt + '
+               'omega_0^2 P = eps0 delta_eps omega_0^2 E (gamma 0 allowed there: a lossless oscillator).',
           tip='Resonances of the material, one per line: the permittivity they add at low frequency, the angular '
               'resonance frequency and its damping (both in radians per second). Rarely needed below microwave '
               'frequencies.'),
@@ -132,7 +134,8 @@ _DISPERSION_PROPERTIES = (
         'A frequency-independent dielectric loss: eps = eps_dc - j eps_dc_loss (exp(+j omega t)), loss tangent '
         'eps_dc_loss / eps_dc; unset = 0. Dissipates omega eps0 eps_dc_loss |E|^2 / 2 (q_joule, joule_loss, '
         'dielectric_loss); nothing at 0 Hz. Typical near 1 GHz: FR4 0.09 (tan delta 0.02 x 4.4), PTFE 4e-4. A loss '
-        'that varies with frequency: the relaxation_* or pole properties (' + _DISPERSION_FORMULA + ').',
+        'that varies with frequency: the relaxation_* or pole properties (' + _DISPERSION_FORMULA + '). '
+        'electric_currents_transient refuses it (no time-domain form).',
         'Imaginary part of the relative permittivity: how much the insulator heats per cycle. Empty means no '
         'dielectric loss.\n\nIt is the loss tangent times the static relative permittivity.'),
     _dispersion_property(
@@ -155,13 +158,14 @@ _DISPERSION_PROPERTIES = (
     _dispersion_property(
         'relaxation_alpha', 'Relaxation broadening (Cole-Cole)', '1',
         'Cole-Cole broadening of the relaxation_delta_eps term, 0 <= alpha < 1 (1 is refused): a symmetric spread of '
-        'relaxation times; unset = 0 (Debye).',
+        'relaxation times; unset = 0 (Debye). electric_currents_transient needs 0 (no finite pole form).',
         'Widens the relaxation symmetrically over more frequencies; 0 (empty) is a single relaxation time. Must stay '
         'below 1.', maximum=1.0),
     _dispersion_property(
         'relaxation_beta', 'Relaxation asymmetry (Havriliak-Negami)', '1',
         'Havriliak-Negami asymmetry of the relaxation_delta_eps term, 0 < beta <= 1: a slower fall above the loss '
-        'peak; unset = 1 (Debye / Cole-Cole); alpha 0 with beta < 1 is Cole-Davidson.',
+        'peak; unset = 1 (Debye / Cole-Cole); alpha 0 with beta < 1 is Cole-Davidson. electric_currents_transient '
+        'needs 1.',
         'Skews the relaxation towards high frequencies; 1 (empty) is symmetric.', maximum=1.0, min_exclusive=True),
     _dispersion_property(
         'drude_tau', 'Carrier collision time (Drude)', 's',
@@ -169,13 +173,13 @@ _DISPERSION_PROPERTIES = (
         'from a plasma frequency omega_p and collision rate gamma: sigma_dc = eps0 omega_p^2 / gamma, drude_tau = 1 / '
         'gamma. Unset = 0: sigma_dc at every frequency. Metals ~1e-14 s (matters only far above the quasi-static '
         "range), doped semiconductors and plasmas ~1e-13 - 1e-10 s. The carriers' inertia adds an inductive Im Y; "
-        'their kinetic energy is not in electric_energy.',
+        'their kinetic energy is not in electric_energy (electric_currents_transient: tau dJ/dt + J = sigma_dc E, its '
+        'scalar kinetic_energy).',
         'Mean time between collisions of the charge carriers: at frequencies whose period approaches this time the '
         'conductivity falls and turns inductive. Empty means the static conductivity at every frequency.'),
 )
+# also electric_currents_transient's (ELECTRIC_CURRENTS_AC.material_properties: the same Param objects)
 _MATERIAL_PROPERTIES = (*_dc_params('currents'), *_dc_params('electrostatics'), *_DISPERSION_PROPERTIES, *_POLE_PARAMS)
-STATIC_MATERIAL_PROPERTIES = tuple(param for param in _MATERIAL_PROPERTIES
-                                   if param.name not in DISPERSION_PROPERTY_NAMES)   # the transient type's
 
 
 # ---- feature callbacks ----
@@ -256,7 +260,7 @@ def _has_reference(vctx, physics_spec) -> bool:
 def _validate_ac(vctx, physics_spec, settings_values):
     """Mirror planes (error), axisymmetric on tetrahedra (error), a reference (ground, voltage terminal, infinite
     elements or an antiperiodic cut; error without), boundary conflicts, scipy, a cusolver_qr node (error), the host
-    direct size limits, the materials' dispersion values (_dispersion_issues)."""
+    direct size limits, the materials' dispersion values (dispersion_issues)."""
     path = ('physics', physics_spec.name)
     issues = []
     if mirror_faces(vctx.spec, physics_spec.name):
@@ -289,7 +293,7 @@ def _validate_ac(vctx, physics_spec, settings_values):
         elif unknowns > warn:
             issues.append(Issue('warning', path, f'{unknowns:,} complex unknowns: the host direct factor needs many '
                                                  'GB; consider cuDSS on the gpu backend'))
-    issues.extend(_dispersion_issues(vctx))
+    issues.extend(dispersion_issues(vctx))
     return issues
 
 
@@ -307,9 +311,9 @@ def _pole_rows(properties, name, parameters):
     return [[plain_number(value, parameters) for value in row] for row in rows if isinstance(row, (list, tuple))]
 
 
-def _material_dispersion_issues(material, properties, parameters, axes) -> list:
+def _material_dispersion_issues(material, properties, parameters, axes, time_domain=False) -> list:
     """One selected material's dispersion values where they are plain numbers (field- / state-dependent ones are
-    checked by the solver at run time): see _dispersion_issues."""
+    checked by the solver at run time): see dispersion_issues."""
     path = ('material', material.name)
     issues = []
     relaxation = _dispersion_numbers(properties, RELAXATION_ARRAYS, parameters)
@@ -329,6 +333,8 @@ def _material_dispersion_issues(material, properties, parameters, axes) -> list:
             properties.get(name) is not None for name in ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz')):
         issues.append(Issue('warning', path, 'drude_tau without sigma_dc has no effect (the Drude conductivity is '
                                              'sigma_dc / (1 + j omega drude_tau))'))
+    if time_domain:
+        issues.extend(_time_domain_issues(path, properties, relaxation, delta, parameters))
     strengths = [delta]
     for row in _pole_rows(properties, 'debye_poles', parameters):
         strengths.append(row[0] if row else None)
@@ -338,7 +344,7 @@ def _material_dispersion_issues(material, properties, parameters, axes) -> list:
         strengths.append(row[0] if row else None)
         if len(row) == 3 and row[1] is not None and row[1] <= 0.0:
             issues.append(Issue('error', path, f'lorentz_poles: omega_0 must be > 0 rad/s, got {row[1]:g}'))
-        elif len(row) == 3 and row[2] == 0.0:
+        elif len(row) == 3 and row[2] == 0.0 and not time_domain:
             issues.append(Issue('warning', path, 'lorentz_poles: an undamped resonance (gamma 0) is infinite at '
                                                  'omega_0 (a run error at that frequency); give it a damping'))
     if any(value is None for value in strengths):
@@ -355,24 +361,56 @@ def _material_dispersion_issues(material, properties, parameters, axes) -> list:
     return issues
 
 
-def _dispersion_issues(vctx) -> list:
+def _time_domain_issues(path, properties, relaxation, delta, parameters) -> list:
+    """electric_currents_transient (exact pole ODEs only): eps_dc_loss set (error: a constant loss has no time-domain
+    form), a plain relaxation_alpha != 0 or relaxation_beta != 1 with a strength (error: Cole-Cole / Havriliak-Negami
+    are fractional), a relaxation_tau / drude_tau that is no plain number (warning: each distinct value is a pole group
+    of its own, and a change during the run that regroups the elements stops it)."""
+    issues = []
+    loss = properties.get('eps_dc_loss')
+    if loss is not None and plain_number(loss, parameters) != 0.0:
+        issues.append(Issue('error', path, 'eps_dc_loss (a frequency-independent dielectric loss) has no time-domain '
+                                           f'form: {_TRANSIENT_NAME} refuses it; remove it or fit the loss over the '
+                                           'band of interest with debye_poles'))
+    if delta is None or delta > 0.0:
+        alpha, beta = relaxation.get('relaxation_alpha', 0.0), relaxation.get('relaxation_beta', 1.0)
+        if (alpha is not None and alpha != 0.0) or (beta is not None and beta != 1.0):
+            issues.append(Issue('error', path, 'relaxation_alpha != 0 or relaxation_beta != 1 (Cole-Cole / '
+                                               'Havriliak-Negami) is a fractional relaxation without a finite pole '
+                                               f'form: {_TRANSIENT_NAME} steps Debye relaxations only (alpha 0, '
+                                               'beta 1); fit the spectrum with debye_poles'))
+        if properties.get('relaxation_tau') is not None and relaxation.get('relaxation_tau', 0.0) is None:
+            issues.append(Issue('warning', path, _VARYING_TIME_TEXT.format(name='relaxation_tau')))
+    if properties.get('drude_tau') is not None and plain_number(properties.get('drude_tau'), parameters) is None:
+        issues.append(Issue('warning', path, _VARYING_TIME_TEXT.format(name='drude_tau')))
+    return issues
+
+
+_TRANSIENT_NAME = 'electric_currents_transient'
+_VARYING_TIME_TEXT = (
+    '{name} varies over the elements or with the state: in electric_currents_transient each distinct value is a pole '
+    'group of its own (up to one set of element dofs per element: memory), and a change during the run that splits or '
+    'merges the groups stops it')
+
+
+def dispersion_issues(vctx, time_domain=False) -> list:
     """Dispersion values of every selected material (library merged) where plain numbers: relaxation_delta_eps > 0
     without relaxation_tau > 0, relaxation_alpha >= 1, a pole tau / omega_0 <= 0, eps_inf = eps_dc - sum delta_eps
-    <= 0 (errors, at the material); relaxation_* without a strength, drude_tau without sigma_dc, an undamped Lorentz
-    pole (warnings)."""
+    <= 0 (errors, at the material); relaxation_* without a strength, drude_tau without sigma_dc (warnings); an undamped
+    Lorentz pole (warning, frequency domain only); time_domain (electric_currents_transient): _time_domain_issues."""
     axes = 'xyz' if vctx.spec.is_3d else 'xy'
     issues = []
     for material, properties, _ in merged_materials(vctx):
         if properties is None or not material.selection:
             continue
         if any(properties.get(name) is not None for name in DISPERSION_PROPERTY_NAMES):
-            issues.extend(_material_dispersion_issues(material, properties, vctx.parameters, axes))
+            issues.extend(_material_dispersion_issues(material, properties, vctx.parameters, axes, time_domain))
     return issues
 
 
 def dispersion_material_names(spec) -> list:
-    """Names of the selected spec materials (library merged) setting a dispersion property (the transient type
-    refuses them; the estimates book the evaluation)."""
+    """Names of the selected spec materials (library merged) setting a dispersion property (the estimates book the
+    evaluation)."""
     return [material.name for material, properties, _ in spec_merged_materials(spec)
             if material.selection and properties is not None
             and any(properties.get(name) is not None for name in DISPERSION_PROPERTY_NAMES)]
@@ -391,15 +429,16 @@ def _create(ctx, physics_spec, values):
                                    host_solver=ctx.solvers(physics_spec.name)['linear'])
     apply_periodic_conditions(ctx, physics_spec, solver)
     apply_contact_layers(ctx, physics_spec, solver, 'ac')
-    _apply_pole_tables(ctx, solver)
+    apply_pole_tables(ctx, solver)
     ctx.follow_parameters(physics_spec.settings, values, ('frequency',), solver.set_frequency, solver,
                           f"physics '{physics_spec.name}' frequency")
     return solver
 
 
-def _apply_pole_tables(ctx, solver) -> None:
-    """add_dispersion_poles per material region setting debye_poles / lorentz_poles (rows resolved over the
-    parameters; the per-element dispersion arrays need nothing here: the solver reads them per assembly)."""
+def apply_pole_tables(ctx, solver) -> None:
+    """add_dispersion_poles (solver_ac_fem.DispersionHost: the AC and transient solvers) per material region setting
+    debye_poles / lorentz_poles (rows resolved over the parameters; the per-element dispersion arrays need nothing
+    here: the solver reads them per assembly)."""
     for region in ctx.material_regions:
         rows = {}
         for param in _POLE_PARAMS:
@@ -419,7 +458,7 @@ def _memory_estimate(settings_values, mesh, context):
     n^(4/3); MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items, its refactor items keyed to this type's
     operator properties), V and its reactions, the element results and materials, one post-processing chunk, the
     admittance_matrix columns (definition_matrices.admittance_memory_items: host block, cuDSS block solve as its own
-    phase), the periodic_condition ties, the dielectric dispersion evaluation of an assembly (_dispersion_items; the
+    phase), the periodic_condition ties, the dielectric dispersion evaluation of an assembly (dispersion_items; the
     infinite_elements feature books its own items); device: the float32 element state (uncalibrated)."""
     from .solver_ac_fem import POST_CHUNK   # lazy: the solver imports cupy
     three_d = mesh.kind == TETRAHEDRON_MESH
@@ -447,13 +486,13 @@ def _memory_estimate(settings_values, mesh, context):
     periodic = len(enabled_periodic(context.physics_spec))
     tie_items = ((f'periodic ties ({periodic} conditions: pair ids, root maps; host int64)',
                   4 * INT64_BYTES * dofs),) if periodic else ()
-    dispersion_items = _dispersion_items(context.spec, elements, 3 if three_d else 2)
+    dispersion = dispersion_items(context.spec, elements, 3 if three_d else 2)
     return MemoryEstimate.from_items(((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * elements),),
                                      host_items=(factor_items + built_items + (shown_item,) + tie_items + matrix_host
-                                                 + dispersion_items), **cudss)
+                                                 + dispersion), **cudss)
 
 
-def _dispersion_items(spec, elements, d) -> tuple:
+def dispersion_items(spec, elements, d) -> tuple:
     """Host items of PotentialACFEMPhysics._admittivity / _dispersion when a selected material sets a dispersion
     property: float64 host copies of the dispersion arrays (at most all of them), the strength, the complex shift and
     Drude factor, the complex permittivity and the kept dielectric loss per axis, and one bool element mask per

@@ -42,9 +42,21 @@ stiffnesses: G and C of the layer), holds its outer surface and the elements bey
 totals (phi.G phi, phi.C phi / 2) include the exterior, the element fields read 0 there, and the current to infinity
 (conduction + displacement reactions on the held outer surface) joins the current balance.
 
+Dielectric dispersion (dispersion_transient.py; the materials' arrays and pole tables of electric_currents_ac through
+solver_ac_fem.DispersionHost): eps_dc is the static permittivity, C is assembled from eps_inf = eps_dc - the strengths,
+and every Debye relaxation / pole, Lorentz pole and Drude conductor (drude_tau: its conduction leaves G) is a pole term
+whose auxiliary state steps with the field's scheme and history points and is eliminated per step: the operator per
+scale c0 / dt is the stiffness of sigma + scale eps0 eps_inf + the poles' coefficient(scale) (one more assembly per new
+operator), their history a load. Their currents join the terminal reactions (polarisation: displacement, Drude:
+conduction), the totals add dielectric_loss, the polarisation energy (in electric_energy) and the carriers'
+kinetic_energy, the element fields their current, loss and energy densities. eps_dc_loss and Cole-Cole /
+Havriliak-Negami relaxations are refused (no finite pole form); poles inside the infinite-element layer are refused;
+a host rebuild during the run that changes the pole grouping raises (the committed states would not map).
+
 Heat port (currents_transient_heat_joule): enable_loss_window() makes every accepted sub-step add dt x the element means
-of sigma |grad phi|^2 (0 in the infinite-element layer; contact-layer film losses are surface terms and not included);
-take_loss_power(out) writes the mean since the previous call and restarts the window.
+of the loss density (sigma |grad phi|^2 plus the poles' dielectric and Drude losses; 0 in the infinite-element layer;
+contact-layer film losses are surface terms and not included); take_loss_power(out) writes the mean since the previous
+call and restarts the window.
 
 Factors: one real symmetric host LDL^T per operator scale c0 / dt (magnetic.circuit RecycledFactor(real=True)) in an
 LRU of factor_cache entries in which the time_step operators (backward Euler and BDF2 at ratio 1) are evicted last;
@@ -82,12 +94,15 @@ from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNO
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..magnetic.circuit import RecycledFactor
 from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic
-from .fields_ac import CONDUCTIVITY_ARRAYS, CURRENTS_AC_SCHEMA, OPERATOR_ARRAYS, PERMITTIVITY_ARRAYS
+from .dispersion_transient import PoleState, pole_memory_items, transient_poles
+from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS,
+                        PERMITTIVITY_ARRAYS)
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, INITIAL_STATES,
                                TRANSIENT_NODAL_FIELDS, TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES,
                                TRANSIENT_TERMINAL_KEYS, TRANSIENT_TOTALS, transient_field_names)
-from .solver_ac_fem import (ORDERS, POST_CHUNK, OpenBoundaryHost, claim_boundary, element_rule_values,
-                            locate_window_point, propagated_held, terminal_partition, terminal_ties)
+from .solver_ac_fem import (ORDERS, POST_CHUNK, DispersionHost, OpenBoundaryHost, claim_boundary,
+                            element_rule_values, locate_window_point, propagated_held, terminal_partition,
+                            terminal_ties)
 
 TIME_SCHEMES = BDF_SCHEMES       # ('backward_euler', 'bdf2')
 RENDERER_NAME = 'currents_transient'
@@ -102,8 +117,9 @@ _NAN = math.nan
 
 # A solved, not yet accepted step (_attempt -> _accept / _discard): end time, dt, operator scale c0 / dt, the scheme
 # history (w_n phi_n + w_previous phi_n-1), the solved phi (n_dofs), the volume-source load at the end time (None
-# without sources) and the terminals' committed circuit currents (restored by _discard)
-_Step = namedtuple('_Step', 'time dt scale history values load currents')
+# without sources), the terminals' committed circuit currents (restored by _discard) and the poles' state at the end
+# time (dispersion_transient.PoleState, None without dispersion)
+_Step = namedtuple('_Step', 'time dt scale history values load currents poles')
 
 
 def _landing_dt(start, t_new) -> float:
@@ -186,11 +202,12 @@ class VolumeSource:
 
 @dataclass(frozen=True, eq=False)
 class _TransientHost:
-    """Host arrays of one assembly: the full conduction (G, sigma) and capacitance (C, eps0 eps) stiffness over the
+    """Host arrays of one assembly: the full conduction (G, sigma) and capacitance (C, eps0 eps_inf) stiffness over the
     window elements (reactions, rhs), the tie classes and the MasterSlaveReduction of the free dofs, the reduced
     P^T G_ff P and P^T C_ff P, the sorted free / fixed dofs, the held mask, seed (terminal_partition), the tied
-    terminals with their reduced columns, the per-element sigma and eps0 eps (n_elements, d) and the assembly
-    revision."""
+    terminals with their reduced columns, the per-element sigma of G (0 on Drude elements), eps0 eps_inf and the static
+    sigma_dc (n_elements, d), the assembly revision and the pole terms (dispersion_transient.TransientPoles, None
+    without dispersion)."""
     conduction: object
     capacitance: object
     constraints: object
@@ -205,7 +222,9 @@ class _TransientHost:
     columns: np.ndarray
     sigma: np.ndarray
     permittivity: np.ndarray
+    dc_sigma: np.ndarray
     revision: int
+    poles: object = None
 
     @property
     def n_unknowns(self) -> int:
@@ -221,7 +240,7 @@ class _Operator:
     revision: int
 
 
-class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSolver):
+class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, DispersionHost, PhysicsSolver):
     """Time-domain electric currents (conduction + displacement) on a fem.domain.TriangleDomain (planar per
     `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (straight tetrahedra): module header."""
 
@@ -310,8 +329,10 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         self._periodic_pairs = []    # (destination, source, sign) full-numbering ties (add_periodic_pairs)
         self._constraints = None     # PeriodicConstraints of the electrode ties + periodic pairs, None: rebuild
         self._init_open_boundaries()   # periodic conditions, the infinite-element layer (OpenBoundaryHost)
+        self._init_dispersion()      # pole tables of the material regions (DispersionHost)
         self._split_conduction = ReducedSplit()   # free x free slot maps kept across re-assemblies
         self._split_capacitance = ReducedSplit()
+        self._split_poles = ReducedSplit()   # the poles' operator part (one per new operator scale)
         self._host = None
         self._host_dirty = True
         self._revision = 0
@@ -337,7 +358,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         self.n_steps = 0
         self.values = np.zeros(self.dofs.n_dofs)
         self._rate = np.zeros(self.dofs.n_dofs)   # dphi/dt of the last accepted step (J_disp), 0 at the start
-        self._past = []              # committed (time, phi) newest first: phi_n, phi_n-1, ... back to a restart point
+        self._pole_state = None      # PoleState of the last accepted step (None: no dispersion or not started)
+        # committed (time, phi, PoleState or None) newest first: phi_n, phi_n-1, ... back to a restart point
+        self._past = []
         self._since_restart = 0      # accepted steps since the restart point (_past[-1] when it is still kept)
         self._fields_dirty = False
         self._totals = {}
@@ -379,7 +402,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
             self.finalize_warnings = sliver_warnings(self.domain.mesh)
 
     def materials_changed(self, names) -> None:
-        if set(names) & OPERATOR_ARRAYS:
+        if set(names) & AC_OPERATOR_ARRAYS:   # sigma_dc / eps_dc and the dispersion arrays
             self._host_dirty = True
 
     def reset_records(self) -> None:
@@ -440,8 +463,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         return sum(sizes) if sizes else None
 
     def scalars(self) -> dict:
-        """TRANSIENT_TOTALS (joule_loss [W], electric_energy [J] at the latest accepted time; dissipated_energy,
-        input_energy, numerical_dissipation [J] since the start), per terminal <terminal>_<TRANSIENT_TERMINAL_KEYS>,
+        """TRANSIENT_TOTALS (joule_loss, dielectric_loss [W], electric_energy, kinetic_energy [J] at the latest
+        accepted time; dissipated_energy, input_energy, numerical_dissipation [J] since the start), per terminal
+        <terminal>_<TRANSIENT_TERMINAL_KEYS>,
         per ground <ground>_current; whole device (2D planar x thickness, axisymmetric whole ring); {} before the
         initial state."""
         if not self._started:
@@ -477,17 +501,18 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
 
     def enable_loss_window(self) -> None:
         """Heat port (currents_transient_heat_joule, at its create): from now on every accepted sub-step adds dt x its
-        element Joule loss density to the window that take_loss_power reads (one post-processing pass of grad phi per
-        sub-step over the conducting modelled elements)."""
+        element loss density (Joule, dielectric, Drude) to the window that take_loss_power reads (one post-processing
+        pass of grad phi per sub-step over the conducting modelled elements, one per pole term over its elements)."""
         if not self._loss_enabled:
             self._loss_enabled = True
             self._loss_energy = np.zeros(self.domain.mesh.n_elements)
             self._loss_time = 0.0
 
     def take_loss_power(self, out) -> bool:
-        """Heat port: write the mean Joule loss density [W/m^3] per element since the last call (sigma |grad phi|^2,
-        element means, dt-weighted over the accepted sub-steps; 0 off the window, in insulators and in the
-        infinite-element layer; film losses of contact layers are not included) into out ((n_elements,) on the
+        """Heat port: write the mean loss density [W/m^3] per element since the last call (sigma |grad phi|^2 plus the
+        poles' dielectric and Drude loss densities, element means, dt-weighted over the accepted sub-steps; 0 off the
+        window, in lossless insulators and in the infinite-element layer; film losses of contact layers are not
+        included) into out ((n_elements,) on the
         backend), then restart the window; False (out untouched) when no sub-step was accepted since. Each call
         restarts the window: one reader per physics. RuntimeError before enable_loss_window."""
         if self._loss_energy is None:
@@ -644,11 +669,14 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
     lagrange_field = fem_field   # the tetrahedron renderer's name of the same read
 
     def solution_state(self, materials=False) -> dict:
-        """Host copies of the committed state: phi, its rate, time, steps, element fields, totals, terminal / ground /
-        source / infinity currents, the loss window, the series length and the circuit snapshot; materials: the
-        conductivity / permittivity arrays. A restore restarts the steps (backward Euler from the restored phi)."""
+        """Host copies of the committed state: phi, its rate, the poles' state, time, steps, element fields, totals,
+        terminal / ground / source / infinity currents, the loss window, the series length and the circuit snapshot;
+        materials: the conductivity / permittivity (and allocated dispersion) arrays. A restore restarts the steps
+        (backward Euler from the restored phi and pole state)."""
         self._publish()
+        poles = self._pole_state
         state = {'started': self._started, 'values': self.values.copy(), 'rate': self._rate.copy(),
+                 'poles': None if poles is None else (poles.q.copy(), poles.current.copy()),
                  'time': self.time, 'n_steps': self.n_steps,
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'totals': dict(self._totals), 'initial_energy': self._initial_energy,
@@ -668,6 +696,12 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         self._started = state['started']
         self.values = state['values'].copy()
         self._rate = state['rate'].copy()
+        poles = state['poles']
+        host_poles = None if self._host is None else self._host.poles
+        if poles is not None and host_poles is not None and poles[0].size != host_poles.size:
+            raise ValueError(f'{self._label()}: the saved pole state has {poles[0].size} values, this run '
+                             f'{host_poles.size} (another dispersion layout)')
+        self._pole_state = None if poles is None else PoleState(poles[0].copy(), poles[1].copy())
         self.time, self.n_steps = state['time'], state['n_steps']
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
         self._totals = dict(state['totals'])
@@ -689,7 +723,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         length = state['series_length']
         for values in self._series.values():
             del values[length:]
-        self._past = [(self.time, self.values)] if self._started else []
+        self._past = [(self.time, self.values, self._pole_state)] if self._started else []
         self._since_restart = 0
         self._fields_dirty = False
         circuit = state.get('circuit')
@@ -733,14 +767,19 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         self._rest()
 
     def _material_arrays(self) -> dict:
+        """The conductivity / permittivity arrays of the run's axes and the allocated dispersion arrays."""
         materials = self.domain.materials
-        return {name: getattr(materials, name) for name in self._material_names}
+        allocated = set(materials.property_names())
+        names = (*self._material_names, *(name for name in DISPERSION_ARRAYS if name in allocated))
+        return {name: getattr(materials, name) for name in names}
 
     def _host_material(self, name):
         return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)
 
     def _coefficients(self) -> tuple:
-        """(sigma, eps0 eps) (n_elements, d) per axis, checked on the window (0 off it)."""
+        """(sigma of G, eps0 eps_inf, static sigma_dc) (n_elements, d) per axis, checked on the window (0 off it), and
+        the pole terms (dispersion_transient.transient_poles, None without dispersion): eps_inf = eps_dc - the
+        relaxation / pole strengths (> 0), the Drude elements' conduction moved into their pole term (sigma of G 0)."""
         d = self.dimensions
         sigma = np.stack([self._host_material(name) for name in CONDUCTIVITY_ARRAYS[:d]], axis=1)
         eps = np.stack([self._host_material(name) for name in PERMITTIVITY_ARRAYS[:d]], axis=1)
@@ -749,7 +788,21 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
             raise ValueError(f'{self._label()}: sigma_dc must be finite and >= 0 in every window element')
         if not (np.isfinite(eps[window]).all() and (eps[window] > 0.0).all()):
             raise ValueError(f'{self._label()}: eps_dc must be finite and > 0 in every window element')
-        return np.where(window[:, None], sigma, 0.0), np.where(window[:, None], EPS0 * eps, 0.0)
+        sigma = np.where(window[:, None], sigma, 0.0)
+        conduction, poles = sigma, None
+        dispersion = self._dispersion()
+        if dispersion is not None:
+            eps = eps - dispersion.strength()[:, None]
+            if not (eps[window] > 0.0).all():
+                raise ValueError(f'{self._label()}: eps_dc is the static (low-frequency) permittivity eps_s = eps_inf '
+                                 '+ the relaxation / pole strengths delta_eps, but eps_inf = eps_dc - sum delta_eps is '
+                                 f'{float(eps[window].min()):g} <= 0 in some window element: set eps_dc to the static '
+                                 'value (not eps_inf) or lower the strengths')
+            poles, drude = transient_poles(dispersion, sigma, self.dofs, self.dimensions, self.axisymmetric,
+                                           self._label())
+            if drude.any():
+                conduction = np.where(drude[:, None], 0.0, sigma)
+        return conduction, np.where(window[:, None], EPS0 * eps, 0.0), sigma, poles
 
     def _check_initial(self) -> None:
         if self.initial == 'stationary' and self.circuit is not None:
@@ -775,13 +828,26 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         return self._constraints
 
     def _build_host(self) -> None:
-        """G and C over the window (stretched alike in an infinite-element layer, whose outer surface is held at 0;
-        plus the contact layers' jump terms), the held / free partition (terminal_partition), their reduced free blocks
+        """G and C (eps_inf) over the window (stretched alike in an infinite-element layer, whose outer surface is held
+        at 0; plus the contact layers' jump terms) and the pole terms (_coefficients; refused in the layer, and a
+        changed pole layout after the start raises), the held / free partition (terminal_partition), their reduced free
+        blocks
         (ReducedSplit slot maps kept while the pattern and the partition repeat); the kept operators are dropped (a new
         revision), the circuit's port responses forgotten."""
-        sigma, permittivity = self._coefficients()
+        sigma, permittivity, dc_sigma, poles = self._coefficients()
         if self._infinite is not None:
             self._check_layer_boundaries()
+            if poles is not None and (poles.elements_mask & self._layer_elements()).any():
+                raise ValueError(f'{self._label()}: dielectric dispersion (relaxation / poles / Drude carriers) in the '
+                                 'infinite-element layer (its exterior is a stretched, dispersion-free medium): keep '
+                                 'dispersive materials inside the modelled region')
+        if self._started and self._host is not None:
+            old = self._host.poles
+            if (old is None) != (poles is None) or (poles is not None and not poles.same_layout(old)):
+                raise RuntimeError(f'{self._label()}: a material change during the run changed the dielectric '
+                                   'dispersion pole structure (a pole appeared / vanished, or relaxation_tau / '
+                                   'drude_tau regrouped the elements): the committed polarisation states do not carry '
+                                   'over; keep the time constants constant during the run')
         # stretched alike in an infinite-element layer (OpenBoundaryHost._stiffness): C = tau G stays exact there
         conduction = self._stiffness(sigma, self.window).tocsr()
         capacitance = self._stiffness(permittivity, self.window).tocsr()
@@ -810,7 +876,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         self._revision += 1
         self._host = _TransientHost(conduction, capacitance, constraints, reduction, reduction.reduce(conduction_free),
                                     reduction.reduce(capacitance_free), free, fixed, held, seed, tied,
-                                    reduction.column_of(roots), sigma, permittivity, self._revision)
+                                    reduction.column_of(roots), sigma, permittivity, dc_sigma, self._revision, poles)
         self._drop_operators()
         self._host_dirty = False
         self._loss_elements = None
@@ -840,9 +906,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
                 self._operators.move_to_end(key)
                 break
         if entry is None:
-            matrix = (host.conduction_reduced if scale == 0.0 else
-                      pattern_sum([host.conduction_reduced, host.capacitance_reduced * scale]))
-            entry = _Operator(scale, matrix, RecycledFactor(self.host_solver, real=True), host.revision)
+            entry = _Operator(scale, self._operator_matrix(host, scale), RecycledFactor(self.host_solver, real=True),
+                              host.revision)
             self._operators[scale] = entry
             self._n_operator_builds += 1
             while len(self._operators) > self.factor_cache:
@@ -853,6 +918,18 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         if self.circuit is not None:
             self.circuit.operator_changed((host.revision, entry.scale))
         return entry
+
+    def _operator_matrix(self, host, scale):
+        """Reduced G + scale C, plus with dispersion the poles' part: the stiffness of TransientPoles.coefficient(scale)
+        assembled over the window (G's element set), split and reduced (one assembly per new operator)."""
+        parts = [host.conduction_reduced]
+        if scale != 0.0:
+            parts.append(host.capacitance_reduced * scale)
+        if host.poles is not None:
+            full = self._stiffness(host.poles.coefficient(scale), self.window).tocsr()
+            reduced, _ = self._split_poles.split(full, host.free, host.fixed)
+            parts.append(host.reduction.reduce(reduced))
+        return parts[0] if len(parts) == 1 else pattern_sum(parts)
 
     def _is_pinned(self, scale) -> bool:
         return any(abs(scale - pinned) <= SCALE_MATCH * pinned for pinned in self._pinned)
@@ -895,14 +972,15 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
 
     # --- internals: time stepping ------------------------------------------------------
     def _start(self, t0) -> None:
-        """The initial state at t0 (module header: rest or stationary), its terminal values, totals and series point;
-        a restart point."""
+        """The initial state at t0 (module header: rest or stationary; the poles at rest or in equilibrium with the DC
+        potential), its terminal values, totals and series point; a restart point."""
         host = self._ensure_host()
         self._check_initial()
         values = np.zeros(self.dofs.n_dofs)
         load = None
+        poles = host.poles
         if self.initial == 'stationary':
-            if not (host.sigma[self.window] > 0.0).all():
+            if not (host.dc_sigma[self.window] > 0.0).all():
                 raise ValueError(f"{self._label()}: initial 'stationary' (DC conduction) needs sigma_dc > 0 in every "
                                  'window element on every axis (an insulator leaves its potential undetermined): '
                                  "start from 'rest' or give the insulators a small conductivity")
@@ -910,6 +988,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
             held = self._held_values(host, t0)
             load = self._source_load(t0)
             full = -(host.conduction @ held)
+            if poles is not None:   # the Drude conduction (beta 1 at DC)
+                beta, _ = poles.step_terms(0.0)
+                full -= poles.load(beta * held[poles.gather])
             if load is not None:
                 full += load
             self._select_operator(0.0)
@@ -917,16 +998,19 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
             self._n_solves += 1
             values = held
             values[host.free] = host.reduction.prolong(np.asarray(solution)[:host.n_unknowns])
+        if poles is not None:
+            self._pole_state = (poles.stationary_state(values) if self.initial == 'stationary'
+                                else poles.zero_state())
         self._started = True
         self.time = float(t0)
         self.values = values
         self._rate = np.zeros(self.dofs.n_dofs)
-        self._past = [(self.time, values)]
+        self._past = [(self.time, values, self._pole_state)]
         self._since_restart = 0
         self._totals = {name: 0.0 for name in TRANSIENT_TOTALS}
         self._series = {}
-        self._finish(self.time, values, self._rate, load, None)
-        self._initial_energy = self._totals['electric_energy']
+        self._finish(self.time, values, self._rate, load, None, self._pole_state)
+        self._initial_energy = self._totals['electric_energy'] + self._totals['kinetic_energy']
         self._totals['numerical_dissipation'] = 0.0
 
     def _step_controller(self, t) -> StepController:
@@ -1035,7 +1119,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
             flipped = self._accept(attempt)
             if flipped and not controller.restart:
                 controller.mark_restart()
-            self._push_point(attempt.time, attempt.values, controller.restart)
+            self._push_point(attempt.time, attempt.values, attempt.poles, controller.restart)
             event_times = []
             retakes = 0
             last_failure = ''
@@ -1045,22 +1129,23 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         self._past = self._past[:1]
         self._since_restart = 0
 
-    def _push_point(self, time, values, restart) -> None:
-        """Commit (time, phi) to the history: a restart point (landing, switch flip) keeps only itself; else the
-        points the scheme and its error estimate need (BDF2: phi_n-1; adaptive one more)."""
+    def _push_point(self, time, values, poles, restart) -> None:
+        """Commit (time, phi, pole state) to the history: a restart point (landing, switch flip) keeps only itself; else
+        the points the scheme and its error estimate need (BDF2: phi_n-1; adaptive one more)."""
         if restart:
-            self._past = [(time, values)]
+            self._past = [(time, values, poles)]
             self._since_restart = 0
             return
         keep = (2 if self.time_scheme == 'bdf2' else 1) + int(self.adaptive_time_step)
-        self._past = [(time, values)] + self._past[:keep - 1]
+        self._past = [(time, values, poles)] + self._past[:keep - 1]
         self._since_restart += 1
 
     def _attempt(self, time, dt, previous, coefficients=None) -> _Step:
         """One step to `time` over dt, solved but not accepted (no committed state changes): the scheme's coefficients
-        (previous None: backward Euler), held values and loads at `time`, one solve on the kept operator of c0 / dt
-        (through the external circuit when there is one: coefficients = its StageCoefficients, c must be c0 / dt).
-        On an exception the circuit terminals' currents are back at their committed values."""
+        (previous None: backward Euler), held values and loads at `time`, the poles' history on the same points
+        (their load S^T K (beta held + alpha)), one solve on the kept operator of c0 / dt (through the external circuit
+        when there is one: coefficients = its StageCoefficients, c must be c0 / dt), the poles' state at `time`. On an
+        exception the circuit terminals' currents are back at their committed values."""
         host = self._ensure_host()
         c0, weight, weight_previous = bdf_coefficients(dt, previous, self.time_scheme)
         scale = c0 / dt
@@ -1079,6 +1164,16 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         held = self._held_values(host, time)
         load = self._source_load(time)
         full = host.capacitance @ (history / dt - scale * held) - host.conduction @ held
+        poles = host.poles
+        if poles is not None:
+            committed = self._past[0][2]
+            if committed is None or committed.q.size != poles.size:
+                raise RuntimeError(f'{self._label()}: the committed state has no pole state of this dispersion layout '
+                                   '(restored from a run without / with other dielectric dispersion)')
+            pole_history = poles.history(weight, self._past[0][2], weight_previous,
+                                         self._past[1][2] if weight_previous else None)
+            beta, alpha = poles.step_terms(scale, dt, pole_history)
+            full -= poles.load(beta * held[poles.gather] + alpha)
         if load is not None:
             full += load
         rhs = self._reduced_rhs(host, full, time)
@@ -1095,17 +1190,19 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         self._n_solves += 1
         values = held
         values[host.free] = host.reduction.prolong(np.real(np.asarray(solution)[:host.n_unknowns]))
-        return _Step(time, dt, scale, history, values, load, currents)
+        state = None if poles is None else poles.advance(values, scale, dt, beta, alpha, pole_history)
+        return _Step(time, dt, scale, history, values, load, currents, state)
 
     def _step_error(self, step, previous) -> float:
-        """Local-error norm of an attempt (1 = on tolerance): phi at the free dofs from the points after the restart
-        point (bdf_local_error of the step's order; weights time_tolerance |phi| + ERROR_VOLTAGE_ATOL), with an
-        external circuit the larger of that and FieldCircuit.step_error (rtol = time_tolerance; the ports' 'flux
-        linkages' are the terminal potentials: flux_scales = scale, flux_atol = ERROR_VOLTAGE_ATOL)."""
+        """Local-error norm of an attempt (1 = on tolerance): phi at the free dofs (the pole states follow phi and are
+        not judged) from the points after the restart point (bdf_local_error of the step's order; weights
+        time_tolerance |phi| + ERROR_VOLTAGE_ATOL), with an external circuit the larger of that and
+        FieldCircuit.step_error (rtol = time_tolerance; the ports' 'flux linkages' are the terminal potentials:
+        flux_scales = scale, flux_atol = ERROR_VOLTAGE_ATOL)."""
         free = self._host.free
         kept = self._past[:self._since_restart]
-        times = [step.time] + [time for time, _ in kept]
-        values = [step.values[free]] + [past[free] for _, past in kept]
+        times = [step.time] + [time for time, _, _ in kept]
+        values = [step.values[free]] + [past[free] for _, past, _ in kept]
         error = bdf_local_error(1 if previous is None else 2, times, values)
         norm = error_norm(error, values[0], values[1], rtol=self.time_tolerance, atol=ERROR_VOLTAGE_ATOL)
         if self.circuit is not None:
@@ -1123,9 +1220,10 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         self.n_steps += 1
         self.values = step.values
         self._rate = rate
-        self._finish(step.time, step.values, rate, step.load, step.dt)
+        self._pole_state = step.poles
+        self._finish(step.time, step.values, rate, step.load, step.dt, step.poles)
         if self._loss_energy is not None:
-            self._accumulate_loss(step.values, step.dt)
+            self._accumulate_loss(step.values, step.dt, step.poles)
         return flipped
 
     def _discard(self, step) -> None:
@@ -1138,14 +1236,22 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         for terminal, current in zip(self.terminals, currents):
             terminal.circuit_current = current
 
-    def _finish(self, time, values, rate, load, dt) -> None:
-        """Terminal / ground potentials and currents (reactions G phi + C rate minus the source share, x scale), the
-        totals (joule_loss = scale phi.G phi, electric_energy = scale phi.C phi / 2) and the energies (dt None: the
-        initial state, no step), one series point; fields marked for _publish."""
+    def _finish(self, time, values, rate, load, dt, poles=None) -> None:
+        """Terminal / ground potentials and currents (reactions G phi + C rate + the poles' currents (polarisation:
+        displacement, Drude: conduction) minus the source share, x scale), the totals (joule_loss = scale (phi.G phi
+        + the Drude dissipation), dielectric_loss, electric_energy = scale (phi.C phi / 2 + the polarisation energy),
+        kinetic_energy of the Drude carriers) and the energies (dt None: the initial state, no step), one series point;
+        fields marked for _publish. poles: the PoleState at `time` (None without dispersion)."""
         host = self._host
         scale = self.scale
-        conduction = host.conduction @ values
+        static = host.conduction @ values
+        conduction = static
         displacement = host.capacitance @ rate
+        pole_totals = (0.0, 0.0, 0.0, 0.0)
+        if poles is not None:
+            pole_displacement, pole_conduction, pole_totals = host.poles.reactions(poles)
+            conduction = static + pole_conduction
+            displacement = displacement + pole_displacement
         input_power = 0.0
         for boundary in (*self.terminals, *self.grounds):
             dofs = boundary.dofs
@@ -1164,15 +1270,22 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
         if load is not None:
             input_power += scale * float(values @ load)
         totals = self._totals
-        totals['joule_loss'] = scale * float(values @ conduction)
-        totals['electric_energy'] = 0.5 * scale * float(values @ (host.capacitance @ values))
+        pole_joule, dielectric, polarisation, kinetic = pole_totals
+        totals['joule_loss'] = scale * (float(values @ static) + pole_joule)
+        totals['dielectric_loss'] = scale * dielectric
+        totals['electric_energy'] = scale * (0.5 * float(values @ (host.capacitance @ values)) + polarisation)
+        totals['kinetic_energy'] = scale * kinetic
         if dt is not None:
-            totals['dissipated_energy'] += dt * totals['joule_loss']
+            totals['dissipated_energy'] += dt * (totals['joule_loss'] + totals['dielectric_loss'])
             totals['input_energy'] += dt * input_power
             totals['numerical_dissipation'] = (totals['input_energy'] - totals['dissipated_energy']
-                                               - (totals['electric_energy'] - self._initial_energy))
+                                               - (totals['electric_energy'] + totals['kinetic_energy']
+                                                  - self._initial_energy))
         series = self._series
         point = {'times': time, 'joule_loss': totals['joule_loss'], 'electric_energy': totals['electric_energy']}
+        if host.poles is not None:
+            point['dielectric_loss'] = totals['dielectric_loss']
+            point['kinetic_energy'] = totals['kinetic_energy']
         for terminal in self.terminals:
             point.update({f'{terminal.name}_{key}': getattr(terminal, key) for key in TRANSIENT_TERMINAL_KEYS})
         for ground in self.grounds:
@@ -1186,16 +1299,18 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
 
     # --- internals: post-processing ------------------------------------------------------
     def _publish(self) -> None:
-        """Element means of V, E, J_cond = sigma E, J_disp = eps0 eps dE/dt (the step's rate), J and the densities
-        q_joule = sigma |E|^2, w_e = eps0 eps |E|^2 / 2 at the latest accepted state (all but V 0 in an
-        infinite-element layer and beyond it); float32 state copies. Only when a sub-step was accepted since the last
-        call."""
+        """Element means of V, E, J_cond = sigma E (+ the Drude current -sigma grad u), J_disp = eps0 eps_inf dE/dt (the
+        step's rate; + the polarisation current dP/dt), J and the densities q_joule = sigma |E|^2 (+ the poles'
+        dielectric and Drude losses), w_e = eps0 eps_inf |E|^2 / 2 (+ the polarisation energy) at the latest accepted
+        state (all but V 0 in an infinite-element layer and beyond it); float32 state copies. Only when a sub-step was
+        accepted since the last call."""
         if not self._fields_dirty:
             return
         host = self._host
         off = self._layer_elements()
-        values = {name: np.zeros(self.window.size) for name in self._field_names}
-        axes = 'xyz'[:self.dimensions]
+        n_elements, d = self.window.size, self.dimensions
+        values = {name: np.zeros(n_elements) for name in ('V', 'q_joule', 'w_e')}
+        means = {name: np.zeros((n_elements, d)) for name in ('E', 'J_cond', 'J_disp')}
         for start in range(0, self.elements.size, POST_CHUNK):
             chunk = self.elements[start:start + POST_CHUNK]
             ((potential, gradient), (_, rate_gradient)), weights = element_rule_values(
@@ -1207,27 +1322,34 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
                 gradient = np.where(outside, 0.0, gradient)
                 rate_gradient = np.where(outside, 0.0, rate_gradient)
             field = -np.einsum('mqc,mq->mc', gradient, weights) / volume[:, None]
-            conduction = sigma * field
-            displacement = -permittivity * np.einsum('mqc,mq->mc', rate_gradient, weights) / volume[:, None]
-            parts = {'E': field, 'J_cond': conduction, 'J_disp': displacement, 'J': conduction + displacement}
+            means['E'][chunk] = field
+            means['J_cond'][chunk] = sigma * field
+            means['J_disp'][chunk] = -permittivity * np.einsum('mqc,mq->mc', rate_gradient, weights) / volume[:, None]
             squared = gradient * gradient
             values['V'][chunk] = np.einsum('mq,mq->m', potential, weights) / volume
-            for name, mean in parts.items():
-                for axis, label in enumerate(axes):
-                    values[f'{name}_{label}'][chunk] = mean[:, axis]
-                values[f'{name}_abs'][chunk] = np.sqrt(np.sum(mean * mean, axis=1))
             values['q_joule'][chunk] = np.einsum('mqc,mc,mq->m', squared, sigma, weights) / volume
             values['w_e'][chunk] = 0.5 * np.einsum('mqc,mc,mq->m', squared, permittivity, weights) / volume
+        if host.poles is not None and self._pole_state is not None:   # (never in the infinite-element layer)
+            for kind, chunk, current, loss, stored in host.poles.element_terms(self._pole_state, self._post_degree):
+                means['J_cond' if kind == 'drude' else 'J_disp'][chunk] += current
+                values['q_joule'][chunk] += loss
+                if stored is not None:
+                    values['w_e'][chunk] += stored
+        means['J'] = means['J_cond'] + means['J_disp']
+        for name, mean in means.items():
+            for axis, label in enumerate('xyz'[:d]):
+                values[f'{name}_{label}'] = np.ascontiguousarray(mean[:, axis])
+            values[f'{name}_abs'] = np.sqrt(np.sum(mean * mean, axis=1))
         self._element_values = values
         xp = self.xp
         for name in self._field_names:
             self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)
         self._fields_dirty = False
 
-    def _accumulate_loss(self, values, dt) -> None:
+    def _accumulate_loss(self, values, dt, poles=None) -> None:
         """Loss window: dt x the element means of sigma |grad phi|^2 (the post-processing rule: exact for affine
         elements) at an accepted potential, over the window elements with sigma > 0 outside the infinite-element layer
-        (kept per host revision)."""
+        (kept per host revision), plus the poles' dielectric and Drude loss densities of the accepted state `poles`."""
         host = self._host
         if self._loss_elements is None:
             keep = self.window & (host.sigma > 0.0).any(axis=1)
@@ -1243,6 +1365,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, PhysicsSo
                                                             self.dimensions, self.axisymmetric)
             density = np.einsum('mqc,mc,mq->m', gradient * gradient, host.sigma[chunk], weights) / weights.sum(axis=1)
             energy[chunk] += dt * density
+        if poles is not None:
+            for _, chunk, _, loss, _ in host.poles.element_terms(poles, self._post_degree, fields=False):
+                energy[chunk] += dt * loss
         self._loss_time += dt
 
     def _point_potential(self, element, reference) -> float:
@@ -1274,17 +1399,20 @@ def kept_factor_count(time_scheme='backward_euler', adaptive=False, breakpoints=
 
 def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, time_scheme='backward_euler',
                            adaptive=False, factors=1, circuit_ports=0, n_records=0, n_terminals=0,
-                           n_grounds=0, n_films=0, periodic=False, loss_window=False) -> dict:
+                           n_grounds=0, n_films=0, periodic=False, loss_window=False, pole_dofs=0,
+                           pole_entries=0, pole_term_rows=0) -> dict:
     """{'host_items': ((label, bytes), ...), 'device_items': (...)} of PotentialTransientFEMPhysics besides its factors
     (the definition books `factors` = kept_factor_count host LDL^T factors of the n_dofs-ish reduced system, value
     bytes 8): G and C (full, free blocks, reduced) and one summed operator per factor (float64 CSR, `entries` stored
     entries of the full stiffness), the assembly's element blocks (local x local per element), dof maps and the dof
     vectors (phi history points, held values, rhs, rate, reactions, loads), element results and materials, one
     post-processing chunk, the circuit's port responses (RESPONSE_CACHE_SIZE operators x ports, float64), the series
-    (n_records accepted sub-steps x (times, 2 totals, 4 per terminal, 1 per ground, 3 per contact layer) Python
-    floats), the periodic ties (PeriodicConstraints pair ids and root maps, int64; the tied terminals' share is
-    small), the heat coupling's loss window (float64 per element and the conducting element ids); device: the float32
-    element state."""
+    (n_records accepted sub-steps x (times, 2 totals (4 with dispersion), 4 per terminal, 1 per ground, 3 per contact
+    layer) Python floats), the periodic ties (PeriodicConstraints pair ids and root maps, int64; the tied terminals'
+    share is small), the heat coupling's loss window (float64 per element and the conducting element ids), the
+    dielectric dispersion's pole dofs (pole_dofs; pole_entries stored entries of their block-diagonal stiffness,
+    pole_term_rows = sum over the terms of element rows x local: dispersion_transient.pole_memory_items); device: the
+    float32 element state."""
     n_fields = len(transient_field_names(dimensions))
     past = (2 if time_scheme == 'bdf2' else 1) + int(adaptive)
     host = [('host matrices (float64 CSR: G and C, their free blocks and reductions, one operator per factor)',
@@ -1304,9 +1432,11 @@ def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, ti
     if loss_window:
         host.append(('Joule loss window of the heat coupling (float64 and element ids per element)',
                      (FLOAT64_BYTES + INT64_BYTES) * float(n_elements)))
+    host.extend(pole_memory_items(pole_dofs, pole_entries, pole_term_rows, past + 1, entries))
     if n_records:
         host.append(('terminal and total series (Python floats)',
-                     SERIES_VALUE_BYTES * float(n_records) * (3 + 4 * n_terminals + n_grounds + 3 * n_films)))
+                     SERIES_VALUE_BYTES * float(n_records)
+                     * (3 + 2 * int(pole_dofs > 0) + 4 * n_terminals + n_grounds + 3 * n_films)))
     device = ((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * float(n_elements)),)
     return {'host_items': tuple(host), 'device_items': device}
 

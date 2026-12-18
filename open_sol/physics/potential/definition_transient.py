@@ -4,8 +4,8 @@ tetrahedra; grounds, voltage / current / floating / circuit terminals with SPICE
 probes, an external circuit, contact layers, infinite elements and periodic conditions (open_boundaries.py); settings,
 validation, estimates, scalars, the terminal series tables) and its selftest loader; registered by definition.register.
 Material Params and arrays are electric_currents_ac's (sigma_dc / eps_dc per axis: one set of MaterialGrid arrays for
-both types). The create builds PotentialTransientFEMPhysics (solver_transient_fem.py). Imports no cupy at module
-level."""
+both types; its dielectric dispersion too, stepped as auxiliary pole ODEs: dispersion_transient.py). The create
+builds PotentialTransientFEMPhysics (solver_transient_fem.py). Imports no cupy at module level."""
 import math
 from dataclasses import replace
 
@@ -16,12 +16,12 @@ from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, 
                                      MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...core.time_stepping import BDF_SCHEMES
-from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
+from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_DIRECT_BACK_ENDS, axisymmetric_issues, element_order,
                                          face_conflicts, geometry_param, is_axisymmetric, linear_solver_cudss,
-                                         material_follows_state, numpy_calls, selected_material_sets,
-                                         validate_points_inside)
+                                         material_follows_state, numpy_calls, plain_number, selected_material_sets,
+                                         spec_merged_materials, validate_points_inside)
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
@@ -34,10 +34,11 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEAT
                                validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, TRANSIENT_FILM_UNITS
-from .definition_ac import ELECTRIC_CURRENTS_AC, STATIC_MATERIAL_PROPERTIES, dispersion_material_names
+from .definition_ac import ELECTRIC_CURRENTS_AC, apply_pole_tables, dispersion_issues, dispersion_items
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names,
                                         enabled_contact_layers)
+from .fields_ac import DISPERSION_ARRAYS, OPTIONAL_DISPERSION_SCHEMA
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, INITIAL_STATES,
                                TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
                                TRANSIENT_TERMINAL_UNITS, TRANSIENT_TOTALS, transient_field_names)
@@ -56,7 +57,7 @@ CURRENTS_TRANSIENT_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisio
                                             setting_choices={'back_end': MAGNETIC_AC_DIRECT_BACK_ENDS},
                                             auto_back_ends={TRIANGLE_MESH: 'cudss', TETRAHEDRON_MESH: 'cudss'})
 _OPERATOR_PROPERTY_NAMES = ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz', 'eps_dc', 'eps_dc_xx',
-                            'eps_dc_yy', 'eps_dc_zz')
+                            'eps_dc_yy', 'eps_dc_zz', *DISPERSION_ARRAYS)
 _CONDUCTIVITY_NAMES = _OPERATOR_PROPERTY_NAMES[:4]
 
 
@@ -250,16 +251,11 @@ def _validate_transient(vctx, physics_spec, settings_values):
     """Mirror planes (error), axisymmetric on tetrahedra (error) and the axis rules, a reference (ground, voltage
     terminal, infinite elements or an antiperiodic cut; error without), initial 'stationary' beside an external
     circuit or without any conducting material (errors), boundary conflicts, scipy, a cusolver_qr node (error), the
-    host direct size limits, materials with electric_currents_ac's dielectric dispersion properties (error: the time
-    domain would take eps_dc alone)."""
+    host direct size limits, the materials' dielectric dispersion (definition_ac.dispersion_issues with time_domain:
+    eps_dc_loss and Cole-Cole / Havriliak-Negami relaxations are errors, element- / state-varying relaxation_tau /
+    drude_tau warnings)."""
     path = ('physics', physics_spec.name)
-    issues = []
-    dispersive = dispersion_material_names(vctx.spec)
-    if dispersive:
-        issues.append(Issue('error', path, f"material(s) {', '.join(dispersive)} set dielectric dispersion properties "
-                                           '(eps_dc_loss, relaxation_*, debye_poles, lorentz_poles, drude_tau) that '
-                                           f'{CURRENTS_TRANSIENT_TYPE_NAME} does not model yet (it would use the '
-                                           'static sigma_dc / eps_dc alone): remove them for this model'))
+    issues = list(dispersion_issues(vctx, time_domain=True))
     if mirror_faces(vctx.spec, physics_spec.name):
         issues.append(Issue('error', path, f'{CURRENTS_TRANSIENT_TYPE_NAME} does not unfold over model mirror planes '
                                            '(a symmetry face of another physics): draw the whole model'))
@@ -333,7 +329,8 @@ def _validate_terminal(vctx, physics_spec, feature_spec, values):
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
     """PotentialTransientFEMPhysics with the build's 'linear' runtime, its periodic conditions and contact layers
-    (before the grounds / terminals: the films split the dofs); model mirror planes are refused."""
+    (before the grounds / terminals: the films split the dofs) and the materials' pole tables; model mirror planes are
+    refused."""
     if mirror_faces(ctx.spec, physics_spec.name):
         raise ValueError(f"{CURRENTS_TRANSIENT_TYPE_NAME} '{physics_spec.name}' does not unfold over model mirror "
                          'planes')
@@ -345,6 +342,7 @@ def _create(ctx, physics_spec, values):
         initial=values['initial'], host_solver=ctx.solvers(physics_spec.name)['linear'])
     apply_periodic_conditions(ctx, physics_spec, solver)
     apply_contact_layers(ctx, physics_spec, solver, 'transient')
+    apply_pole_tables(ctx, solver)
     return solver
 
 
@@ -407,11 +405,50 @@ def _terminal_count(physics_spec, feature_type) -> int:
     return len(_enabled(physics_spec, feature_type))
 
 
+def _pole_counts(spec, parameters, mesh, dofs, entries, local) -> dict:
+    """Estimated pole terms of the dielectric dispersion (solver: dispersion_transient.transient_poles) of the
+    selected materials (library merged): one Debye term per material setting relaxation_delta_eps, one per row of its
+    debye_poles / lorentz_poles, one Drude term when it sets drude_tau and sigma_dc; each over the material's painted
+    share of the mesh (fem.diffusion.painted_fraction, 1 without the counts): grouped (share x dofs, share x entries)
+    when its time constant is a plain number, broken (one dof set per element: share x elements x local dofs, x local
+    entries per dof) when relaxation_tau / drude_tau varies. {'dofs', 'entries', 'rows' (element rows x local of the
+    term dof maps), 'elements' (term elements), 'terms'}."""
+    counts = dict(dofs=0.0, entries=0.0, rows=0.0, elements=0.0, terms=0)
+    elements = float(mesh.n_elements)
+    for material, properties, _ in spec_merged_materials(spec):
+        if properties is None or not material.selection:
+            continue
+        share = painted_fraction(mesh, [material.name])
+        terms = []   # (count, time constant name or None)
+        if properties.get('relaxation_delta_eps') is not None:
+            terms.append((1, 'relaxation_tau'))
+        for name in ('debye_poles', 'lorentz_poles'):
+            rows = properties.get(name)
+            if isinstance(rows, (list, tuple)) and rows:
+                terms.append((len(rows), None))
+        if properties.get('drude_tau') is not None and properties.get('sigma_dc') is not None:
+            terms.append((1, 'drude_tau'))
+        for count, time_name in terms:
+            broken = time_name is not None and plain_number(properties.get(time_name), parameters) is None
+            term_elements = share * elements
+            counts['terms'] += count
+            counts['elements'] += count * term_elements
+            counts['rows'] += count * term_elements * local
+            if broken:
+                counts['dofs'] += count * term_elements * local
+                counts['entries'] += count * term_elements * local * local
+            else:
+                counts['dofs'] += count * share * dofs
+                counts['entries'] += count * share * entries
+    return counts
+
+
 def _memory_estimate(settings_values, mesh, context):
     """Host: transient_memory_items (G, C, their reductions and one summed operator per kept factor, the assembly's
     element blocks, dof vectors and the potential history, element results, one post-processing chunk, the circuit's
-    port responses, the terminal series over the study, the periodic ties, the heat coupling's loss window; the
-    infinite_elements feature books its own items), kept_factor_count real LDL^T factors (SuperLU heuristic:
+    port responses, the terminal series over the study, the periodic ties, the heat coupling's loss window, the
+    dielectric dispersion's pole terms (_pole_counts) and its evaluation per build (definition_ac.dispersion_items);
+    the infinite_elements feature books its own items), kept_factor_count real LDL^T factors (SuperLU heuristic:
     2D FEM fill, 3D n^(4/3), float64; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items per factor);
     device: the float32 element state."""
     from .solver_transient_fem import kept_factor_count, transient_memory_items   # lazy: the solver imports cupy
@@ -430,13 +467,16 @@ def _memory_estimate(settings_values, mesh, context):
     duration = _study_duration(context.spec, context.registry, context.parameters)
     records = 0 if duration is None else (int(math.ceil(duration / float(settings_values['time_step']))) + 1
                                           + _breakpoint_count(physics_spec, duration))
+    poles = _pole_counts(context.spec, context.parameters, mesh, dofs, entries, local)
     parts = transient_memory_items(dofs, elements, entries, local, dimensions, time_scheme=scheme, adaptive=adaptive,
                                    factors=factors, circuit_ports=circuit_port_count(physics_spec, ('terminal',)),
                                    n_records=records, n_terminals=_terminal_count(physics_spec, 'terminal'),
                                    n_grounds=_terminal_count(physics_spec, 'ground'),
                                    n_films=len(enabled_contact_layers(physics_spec)),
                                    periodic=bool(enabled_periodic(physics_spec)),
-                                   loss_window=_heat_coupled(context.spec, physics_spec))
+                                   loss_window=_heat_coupled(context.spec, physics_spec),
+                                   pole_dofs=poles['dofs'], pole_entries=poles['entries'],
+                                   pole_term_rows=poles['rows'])
     complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
     superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
     kept = f' x {factors} kept step lengths' if factors > 1 else ''
@@ -447,7 +487,8 @@ def _memory_estimate(settings_values, mesh, context):
                                       dimensions=dimensions)
     for group in ('run_items', 'external_items'):   # every kept operator holds its own cuDSS factor and copies
         cudss[group] = [(f'{label}{kept}', factors * size) for label, size in cudss[group]]
-    return MemoryEstimate.from_items(parts['device_items'], host_items=factor_items + parts['host_items'], **cudss)
+    host_items = factor_items + parts['host_items'] + dispersion_items(context.spec, elements, dimensions)
+    return MemoryEstimate.from_items(parts['device_items'], host_items=host_items, **cudss)
 
 
 # Host work per accepted sub-step (solver_transient_fem _attempt / _finish / _publish), counted from the code: bytes
@@ -457,12 +498,18 @@ _STEP_DOF_PASSES = 24       # float64 dof vectors: history, held, rhs, prolongat
 _STEP_NUMPY_CALLS = 60
 _POST_POINTS = {2: 7, 3: 15}   # rule points per element of the post-processing (degree 2 order + axisymmetric)
 _POST_PASSES = 6            # float64 passes per rule-point value: gather, gradients, weights, einsums
+# per pole dof and step (dispersion_transient: history, step_terms, load, advance, reactions): float64 vector passes,
+# pole stiffness products (load, reactions: K c, K q) and numpy calls per term (+ a fixed share)
+_POLE_DOF_PASSES = 40
+_POLE_CSR_PRODUCTS = 3
+_POLE_NUMPY_CALLS = (40, 12)
 
 
 def _time_estimate(settings_values, mesh, context):
     """Per time step one field solve on a kept factor ('linear' role), the right-hand side, reactions, totals and the
-    element fields (and, read by currents_transient_heat_joule, the loss window's grad phi pass); once per run the
-    factorisations of the distinct step lengths (transient_solve_counts: the time_step operators, two per waveform /
+    element fields (and, read by currents_transient_heat_joule, the loss window's grad phi pass), the dielectric
+    dispersion's pole update and its element fields / loss window passes per term element (_pole_counts); once per run
+    the factorisations of the distinct step lengths (transient_solve_counts: the time_step operators, two per waveform /
     circuit corner, the stationary start) and the extra solves of the corner landings, the stationary start and the
     circuit port columns. An operator following a state (sigma_dc of heat_T) rebuilds and refactorises once per step
     (a guess). Adaptive sub-steps and the circuit's own network solves are not priced."""
@@ -496,6 +543,18 @@ def _time_estimate(settings_values, mesh, context):
         items += (te.TimeItem('Joule loss window (heat coupling)', 'step', 1.0, 'exact',
                               (te.HostStream(_POST_PASSES * (1 + dimensions) * FLOAT64_BYTES * points
                                              + 2 * FLOAT64_BYTES * elements), numpy_calls(15)), per_step=True),)
+    poles = _pole_counts(context.spec, context.parameters, mesh, unknowns, entries,
+                         (4 if order == 1 else 10) if three_d else (3 if order == 1 else 6))
+    if poles['terms']:   # _attempt / _finish per step; _publish and the loss window per term element
+        term_points = _POST_POINTS[dimensions] * poles['elements']
+        passes = 2 if _heat_coupled(context.spec, physics_spec) else 1
+        items += (te.TimeItem(f"dielectric dispersion ({poles['terms']} pole terms)", 'step', 1.0, 'exact',
+                              (te.HostStream(_POLE_CSR_PRODUCTS * csr_entry_bytes * poles['entries']
+                                             + _POLE_DOF_PASSES * FLOAT64_BYTES * poles['dofs']
+                                             + passes * _POST_PASSES * 2 * (1 + dimensions) * FLOAT64_BYTES
+                                             * term_points),
+                               numpy_calls(_POLE_NUMPY_CALLS[0] + _POLE_NUMPY_CALLS[1] * poles['terms'])),
+                              per_step=True),)
     host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
     system = dict(unknowns=unknowns, nnz=entries, value_bytes=FLOAT64_BYTES, dimensions=dimensions, **host)
     linear = context.solver_work('linear', solves=1.0, solves_kind='guess' if adaptive else 'exact', per_step=True,
@@ -566,11 +625,15 @@ _SOURCE_DESCRIPTION = (
 _PROBE_DESCRIPTION = ('V (point value), |E|, |J|, |J_cond| or |J_disp| (element means; J = J_cond + J_disp, J_disp = '
                       'eps0 eps dE/dt of the time scheme) at the point at the end of every study step.')
 _SCALARS_HELP = (
-    'joule_loss [W]: int sigma_dc |E|^2 at the latest step; electric_energy [J]: int eps0 eps_dc |E|^2 / 2; '
-    'dissipated_energy [J]: int joule_loss dt; input_energy [J]: int (sum of terminal V I + source power) dt; '
-    'numerical_dissipation [J]: input - dissipated - stored change (the time scheme\'s own loss, >= 0 for backward '
-    'Euler); per enabled terminal <terminal>_' + ', <terminal>_'.join(TRANSIENT_TERMINAL_KEYS) + ' [V, A]; per ground '
-    '<ground>_current [A]. Whole device: 2D planar x thickness, axisymmetric whole rings. Currents are into the '
+    'joule_loss [W]: int sigma_dc |E|^2 at the latest step (with drude_tau the carriers\' sigma_dc |J_drude / '
+    'sigma_dc|^2); dielectric_loss [W]: the relaxation / pole losses of the dielectric dispersion (0 without); '
+    'electric_energy [J]: int eps0 eps_dc |E|^2 / 2 (with dispersion eps_inf, plus the energy stored in the '
+    'polarisations); kinetic_energy [J]: the Drude carriers\' tau |J|^2 / (2 sigma_dc) (0 without); '
+    'dissipated_energy [J]: int (joule_loss + dielectric_loss) dt; input_energy [J]: int (sum of terminal V I + '
+    'source power) dt; numerical_dissipation [J]: input - dissipated - change of electric + kinetic energy (the time '
+    'scheme\'s own loss, >= 0 for backward Euler); per enabled terminal <terminal>_'
+    + ', <terminal>_'.join(TRANSIENT_TERMINAL_KEYS) + ' [V, A]; per ground <ground>_current [A].'
+    ' Whole device: 2D planar x thickness, axisymmetric whole rings. Currents are into the '
     'domain.')
 _PHYSICS_DESCRIPTION = (
     'Electric currents in the time domain: -div(sigma_dc grad V) - div(eps0 eps_dc d/dt grad V) = q, conduction and '
@@ -584,8 +647,11 @@ _PHYSICS_DESCRIPTION = (
     '(Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU), a few kept. Fields are '
     'element means; V is nodal in the display. Needs a ground or a voltage terminal (or infinite_elements: open space '
     'grounded at infinity; or an antiperiodic periodic_condition); periodic_condition ties periodic / antiperiodic / '
-    'sector cuts. Mirror planes are refused. Same material properties as electric_currents_ac (static values only: '
-    'no dielectric dispersion). Heat: currents_transient_heat_joule.')
+    'sector cuts. Mirror planes are refused. Same material properties as electric_currents_ac, its dielectric '
+    'dispersion included (Debye relaxation_* with alpha 0 / beta 1, debye_poles, lorentz_poles, drude_tau: auxiliary '
+    'polarisation / carrier ODEs stepped with the same scheme, eps_dc the static permittivity; eps_dc_loss and '
+    'Cole-Cole / Havriliak-Negami relaxations are refused). Heat: currents_transient_heat_joule (Joule + dielectric '
+    'loss).')
 _PHYSICS_SUMMARY = ('Switching and relaxation transients of currents in conductors and lossy dielectrics: terminal '
                     'currents and voltages in time, with external circuits, in 2D and 3D.')
 
@@ -663,14 +729,15 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
     summary=_PHYSICS_SUMMARY,
     settings=_SETTINGS,
     features=_FEATURES,
-    # the same sigma_dc / eps_dc Params and arrays; no dielectric dispersion yet (validation refuses it)
-    material_properties=STATIC_MATERIAL_PROPERTIES,
+    # the same sigma_dc / eps_dc and dielectric dispersion Params and arrays (dispersion stepped as pole ODEs)
+    material_properties=ELECTRIC_CURRENTS_AC.material_properties,
     material_schema=dict(ELECTRIC_CURRENTS_AC.material_schema),
+    optional_material_schema=dict(OPTIONAL_DISPERSION_SCHEMA),   # dispersion arrays, when a material sets one
     state_fields=tuple(CURRENTS_TRANSIENT_FIELD_INFOS.values()),
     output_fields=tuple({**CURRENTS_TRANSIENT_FIELD_INFOS, **CURRENTS_TRANSIENT_3D_FIELD_INFOS}.values()),
     supported_studies=(TIME_DEPENDENT_STUDY,),
     default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 1e-4}},
-    uses_dispersion=False,
+    uses_dispersion=False,   # the builder's em pole tables (family 'em'); the material tables: apply_pole_tables
     create=_create,
     steps_in_time=_steps_in_time,
     validate=_validate_transient,
