@@ -119,6 +119,22 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Self-test `selftests_forces.py` (parallel plates, tensor / triangles / mirrored half): the only check of the shared
   feature; the AC and magnetic readers are not separately checked (they reuse surface_totals unchanged).
 
+## Breakdown integral (`breakdown.py`, over core.field_lines)
+- electrostatics only (every mesh kind, Cartesian 2D / tetrahedra); a ScalarFeature evaluated on read, kept per digest
+  of the host field (tensor: E window + held mask; element meshes: the nodal V), so repeated scalar reads and the
+  table result trace once per changed field. definition.py only wires it (feature tuple, `with_breakdown_scalars`,
+  `with_breakdown_time`): rules and texts stay in breakdown.py.
+- Start points on curved element boundaries lie on the P2 geometry (`element_surface`: midside node / face point),
+  never the chord midpoint: inside a convex curved conductor the chord point sits in the field-free body. Tensor
+  start points are the staircase faces (`core.maxwell_stress.grid_surface`); both moved SEED_OFFSET x the window
+  diagonal outward.
+- Tensor lines stop in held cells (`system.fixed_user`) and interpolate around them; element-mesh lines read the FE
+  gradient per element and stop by the weak field inside conductors (voltage outlines hold only the outline, the
+  interior is solved field-free), in the PML ring and infinite-element layers.
+- The inception scale multiplies every source of the linear problem (held voltages, surface / space charges);
+  reference_voltage 0 = the spread of the held voltages. Electrolytes are not refused (E is E) but make the problem
+  nonlinear in the nonlinear model, where the scale is no longer exact.
+
 ## Element meshes
 - Moving mesh (moving_mesh_deformation, physics/ale): the FEM solvers re-assemble on the deformed view
   (fem sub file "Diffusion systems on a moving mesh"); held fluxes / charges come from the deformed assembly.

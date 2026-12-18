@@ -534,7 +534,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - Point location dominates reads on element meshes (renderers, checks, derived values): locate through
   `TetrahedronDomain.locate` / `TriangleDomain.located` (remembers point sets, a kept read-only points array by
   identity, and on triangles the sampling operator per dof map; read-only results), never a fresh locator or points
-  array per component or plane. A selftest whose time split shows a large 'other' is paying for its check's reads
+  array per component or plane; ever-new point sets (field-line stages) through their `point_locator()` (no store).
+  A selftest whose time split shows a large 'other' is paying for its check's reads
   (model sub file "CLI time split").
 - Allocate where needed (mandatory for new engines): pole arrays on their bounding box, optional accumulators once
   enabled, build temporaries only in BuildContext caches (`release_caches()`); status of the EM engines: physics/em
@@ -567,7 +568,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   terms (ports), vector elasticity on tetrahedra, complex scalar harmonic systems, mixed u-p, squeeze film, reduced
   sweeps, line elements, prestress, total-Lagrangian kernels (finite_strain), self-tests.
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
-  grid transfers, mirror planes, forces (Maxwell stress, body totals), cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
+  grid transfers, mirror planes, forces (Maxwell stress, body totals), field lines (tracer, samplers, ionisation
+  integrals), cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
   (host parking), resonance finder, run-time estimate, step graphs, damped iteration, iteration log, DiffusionSystem (`fv_diffusion`;
   heat, potential, magnetic), S-parameters (the shared format, port sweeps).
 - `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), iteration log
@@ -596,7 +598,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading, heat_fluid),
   thermal noise (and its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
 - `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes), terminal networks, DC terminal matrices,
-  element meshes, self-tests and open items (+ the DiffusionSystem notes of core).
+  forces, breakdown integral (field lines, start points, stops), element meshes, self-tests and open items (+ the
+  DiffusionSystem notes of core).
 - `open_sol/physics/mechanics/`: layout, backends, SolidMechanicsPhysics / ElasticSystem, anisotropic stiffness,
   eigenfrequency (2D, 3D), piezoelectric plane strain, frequency response, guided modes, 2D Bloch cells,
   optomechanical g0, spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and
