@@ -87,7 +87,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Matrix features use `model.definition_helpers.apply_matrix_marker` (shared with magnetic) and `matrix_table`, whose
   rows / keys match the magnetic inductance / impedance tables (magnetic cannot import this package). Several matrices
   in one result go through `definition_matrices.matrix_tables` (every full-matrix key named after its quantity, never
-  'matrix'), a SPICE export through `definition_matrices.node_subckt_export` (export_file / export_text, written into
+  'matrix'), a SPICE export through `definition_matrices.node_subckt_export` (on the shared
+  `model.definition_helpers.subckt_export`, which magnetic uses too; export_file / export_text, written into
   the run directory by results_io; export_note when the network has a negative branch or the names do not fit SPICE:
   the matrices stay, no raise).
 

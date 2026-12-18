@@ -16,7 +16,8 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
   so their values are shown as they are.
 - Exports: a feature result carrying 'export_file' (a plain file name) and 'export_text' is written into the run
   directory by `save_results` (`_write_exports`, summary files.exports; the Touchstone .sNp of the sparameters features
-  and of em_fdfd_3d's touchstone feature, all through `core.sparameters.sparameter_result`): a new file export uses these keys, never a writer of its own in a physics module (physics never imports
+  and of em_fdfd_3d's touchstone feature, all through `core.sparameters.sparameter_result`; the SPICE .sub of the potential / magnetic matrix features, all through
+  `model.definition_helpers.subckt_export`): a new file export uses these keys, never a writer of its own in a physics module (physics never imports
   io). The text stays in the result too (results.npz), so a loaded run can rewrite it.
 - Non-finite floats: `json_safe` writes 'nan' / 'inf' / '-inf'; loading maps them back to floats only in the numeric
   slots `load_summary` names (whole slots of numeric records: `_NUMERIC_SUMMARY_TREES`; and result scalars / table

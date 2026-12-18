@@ -7,6 +7,7 @@ import math
 
 import numpy as np
 
+from ..core.circuit_export import spice_name
 from ..core.constants import (AXISYMMETRIC, AZIMUTHAL_ORDER_SETTING, FACES_3D, GEOMETRY_SETTING, TENSOR_MESH,
                               TETRAHEDRON_MESH, TRIANGLE_MESH)
 from ..core.fv_diffusion import BCSide
@@ -1251,15 +1252,52 @@ def make_point_probe(quantity, unit):
 
 class MatrixMarker:
     """Runtime object of a matrix feature (inductance / impedance / terminal matrices): apply only records the feature
-    name, the result callback computes the matrix from the solver at request time."""
+    name and its resolved values (e.g. a subcircuit length), the result callback computes the matrix from the solver
+    at request time."""
 
-    def __init__(self, name):
+    def __init__(self, name, values=None):
         self.name = name
+        self.values = dict(values or {})
 
 
 def apply_matrix_marker(ctx, solver, feature_spec, values, selection):
-    """FeatureType apply of a matrix feature: a MatrixMarker of the feature name."""
-    return MatrixMarker(feature_spec.name)
+    """FeatureType apply of a matrix feature: a MatrixMarker of the feature name and values."""
+    return MatrixMarker(feature_spec.name, values)
+
+
+SUBCKT_EXTENSION = '.sub'   # export_file of a matrix feature's subcircuit: '<feature>.sub' in the run directory
+
+
+def subckt_export(feature_name, text_fn) -> dict:
+    """Result keys of a matrix feature's SPICE subcircuit (io sub file "Exports"): export_file '<feature>.sub' +
+    export_text = text_fn() (a core.circuit_export.lumped_subckt call), or export_note 'no subcircuit export: <reason>'
+    when text_fn raises ValueError (a non-reciprocal, indefinite or non-passive matrix, names that do not fit SPICE);
+    the result's matrices stay either way."""
+    try:
+        text = text_fn()
+    except ValueError as error:
+        return {'export_note': f'no subcircuit export: {error}'}
+    return {'export_file': spice_name(feature_name, 'feature name') + SUBCKT_EXTENSION, 'export_text': text}
+
+
+def subckt_name_issues(path, names, what) -> list:
+    """Warning per name the subcircuit export cannot take as a port (no SPICE name, or the same SPICE name as an
+    earlier one after sanitising to [A-Za-z0-9_], case-insensitive): the export is skipped, the matrices stay. what:
+    the port noun of the message ('coil', ...)."""
+    issues, seen = [], {}
+    for name in names:
+        try:
+            token = spice_name(name).lower()
+        except ValueError:
+            issues.append(Issue('warning', path, f"{what} '{name}' gives no SPICE name: the subcircuit export is "
+                                                 f'skipped; rename the {what}'))
+            continue
+        if token in seen:
+            issues.append(Issue('warning', path, f"{what} '{name}' gives the same SPICE name as '{seen[token]}' "
+                                                 f'(names map to [A-Za-z0-9_], case-insensitive): the subcircuit '
+                                                 f'export is skipped; rename the {what}'))
+        seen.setdefault(token, name)
+    return issues
 
 
 def reports_model_checks(vctx, physics_spec, type_name):

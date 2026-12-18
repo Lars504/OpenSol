@@ -9,12 +9,11 @@ import numpy as np
 from ...core.circuit_export import REFERENCE_PIN, lumped_subckt, spice_name
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, solver_items
 from ...fem.diffusion import cudss_back_end
-from ...model.definition_helpers import apply_matrix_marker
+from ...model.definition_helpers import apply_matrix_marker, subckt_export
 from ...model.schema import FeatureType, Issue, feature_path
 from .terminal_network import TERMINAL_COLUMNS, matrix_table, principal_pivot
 
 ADMITTANCE_MATRIX_FEATURE = 'admittance_matrix'
-SUBCKT_EXTENSION = '.sub'          # export_file of a matrix feature: '<feature>.sub' in the run directory
 # transient phase of the cuDSS block solve of the matrix columns (after the run's own solves; never overlaps them)
 MATRIX_SOLVE_PHASE = 'terminal matrix columns'
 _TABLE_KEYS = frozenset({'kind', 'columns', 'units', 'rows', 'names'})
@@ -61,12 +60,9 @@ def node_subckt_export(feature_name, names, *, capacitance=None, conductance=Non
     matrices = {'capacitance': None if capacitance is None else np.asarray(capacitance) / scale,
                 'conductance': None if conductance is None else np.asarray(conductance) / scale,
                 'admittance': None if admittance is None else np.asarray(admittance) / scale}
-    try:
-        text = lumped_subckt(feature_name, names, kind='node', frequency=frequency, per_length=per_length,
-                             length=length if per_length else None, comment=comment, **matrices)
-    except ValueError as error:
-        return {'export_note': f'no subcircuit export: {error}'}
-    return {'export_file': spice_name(feature_name, 'feature name') + SUBCKT_EXTENSION, 'export_text': text}
+    return subckt_export(feature_name, lambda: lumped_subckt(
+        feature_name, names, kind='node', frequency=frequency, per_length=per_length,
+        length=length if per_length else None, comment=comment, **matrices))
 
 
 # ---- admittance_matrix of electric_currents_ac ----

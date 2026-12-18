@@ -857,6 +857,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   solution (AC). They read `RecycledFactor.solve` at the current revision: after a recycled (GMRES) solve the revision
   is the old factor's, so the matrix re-solves by GMRES too (correct, slower). Mirror conventions = coil_results'
   (2D solid: current x m of the driven conductor; 3D conductors: unfolded current 1 = 1 / current_factor drawn).
+- Their SPICE export (`definition_homogenization`, `core.circuit_export.lumped_subckt` kind 'pair' through
+  `model.definition_helpers.subckt_export`, the same helper potential's node_subckt_export uses; magnetic never
+  imports physics.potential): inductance_matrix -> L + K only (magnetostatics_3d coils carry no DC resistance);
+  impedance_matrix -> R + L (+ H for mutual R) at the frequency; planar 2D (per metre) multiplies by the feature's
+  own `length` Param (magnetic_fields_ac has no thickness setting), axisymmetric / 3D are whole-device. Ports are the
+  device names in solver order; a non-symmetric matrix (devices of different mirror factors), L not PD or R not PSD
+  gives export_note, never a raise. The feature's resolved values reach the result through `MatrixMarker.values`.
 - Homogenization (`homogenization.py`, its header holds the formulas): litz = stranded coil `winding` 'litz' (2D AC
   tensor and triangles): complex nu on the winding (proximity) and a COMPLEX stranded resistance (skin + local strand
   field) through `_stranded_resistance` (also the circuit port's series term on triangles); fill from turns x strands.
