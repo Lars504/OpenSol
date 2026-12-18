@@ -18,10 +18,12 @@ axisymmetric A_phi; infinite_element_map derives a map from a mesh and the layer
 # layer is radial in the (r, z) plane about a centre on the axis (r = 0 maps to r' = 0), a 'cylindrical' / 'cartesian'
 # one stretches r and z separately (a cylinder shell and its end caps).
 # Weak forms (physical = mapped coordinates x'): scalar int a grad'u . grad'v dV' = int grad u . (det F F^-1 a F^-T)
-# grad v dV (tensor_factor / stiffness_coefficient); 2D curl: planar B' = F B / det F (B = (dA/dy, -dA/dx), the 2D
-# Piola transform: R F^-T R^T = F / det F), dV' = det F dV; axisymmetric B' = (F / det F) Rax (grad A + A F^T e_r / r'),
-# Rax (g_r, g_z) = (-g_z, g_r), per-radian weight r' det F dA = (r' / r) det F x (r dA) (curl_transform_2d). The unknown
-# keeps its physical value at the mapped point (A_phi, not psi).
+# grad v dV (tensor_factor / stiffness_coefficient; axisymmetric (r, z): the per-radian measure r' dA' = (r' / r)
+# det F x (r dA), so the factor gains r' / r, the assembly's weights already holding r; m = 0 has no phi gradient, so
+# nothing else changes); 2D curl: planar B' = F B / det F (B = (dA/dy, -dA/dx), the 2D Piola transform: R F^-T R^T =
+# F / det F), dV' = det F dV; axisymmetric B' = (F / det F) Rax (grad A + A F^T e_r / r'), Rax (g_r, g_z) = (-g_z,
+# g_r), per-radian weight r' det F dA = (r' / r) det F x (r dA) (curl_transform_2d). The unknown keeps its physical
+# value at the mapped point (A_phi, not psi; a scalar potential u, not a scaled one).
 from dataclasses import dataclass
 
 import numpy as np
@@ -135,33 +137,52 @@ class InfiniteElementMap:
         return (mapped.reshape(lead + (d,)), forward.reshape(lead + (d, d)), inverse.reshape(lead + (d, d)),
                 determinant.reshape(lead))
 
-    def tensor_factor(self, points, tensor=None) -> np.ndarray:
-        """(..., d, d) det F F^-1 C F^-T at points (..., d): the mapped coefficient of a scalar operator
-        -div(C grad u) (C (..., d, d) broadcast against the points, None = the identity); components written out."""
-        _, _, inverse, determinant = self.jacobian(points)
+    def tensor_factor(self, points, tensor=None, axisymmetric=False) -> np.ndarray:
+        """(..., d, d) det F F^-1 C F^-T (x r' / r when axisymmetric: 2D (r, z), weights holding r) at points (..., d):
+        the mapped coefficient of a scalar operator -div(C grad u) (C (..., d, d) broadcast against the points, None =
+        the identity; complex C gives a complex factor); components written out. ValueError for an axisymmetric point
+        at r <= 0 (rule points never are)."""
+        mapped, _, inverse, determinant = self.jacobian(points)
         d = self.dimensions
+        if axisymmetric:
+            if d != 2:
+                raise ValueError('infinite elements: an axisymmetric tensor factor needs a 2D (r, z) map')
+            radius = np.asarray(points, dtype=np.float64)[..., 0]
+            if not (radius > 0.0).all():
+                raise ValueError('infinite elements: an axisymmetric stiffness point lies on or beyond the axis '
+                                 '(r <= 0): only rule points inside elements can be mapped')
+            determinant = determinant * (mapped[..., 0] / radius)
         if tensor is None:
             product = inverse   # F^-1 C with C = I
         else:
-            tensor = np.broadcast_to(np.asarray(tensor, dtype=np.float64), inverse.shape)
-            product = np.zeros_like(inverse)
+            tensor = np.asarray(tensor)
+            tensor = np.broadcast_to(tensor, np.broadcast_shapes(tensor.shape, inverse.shape))
+            product = np.empty(tensor.shape, dtype=np.result_type(tensor.dtype, np.float64))
             for row in range(d):
                 for column in range(d):
                     product[..., row, column] = sum(inverse[..., row, k] * tensor[..., k, column] for k in range(d))
-        result = np.empty_like(inverse)
+        result = np.empty(product.shape, dtype=product.dtype)
         for row in range(d):
             for column in range(d):
                 result[..., row, column] = determinant * sum(product[..., row, k] * inverse[..., column, k]
                                                              for k in range(d))
         return result
 
-    def stiffness_coefficient(self, tensor):
+    def stiffness_coefficient(self, tensor, axisymmetric=False):
         """Callable f(points (m, q, d), elements (m,)) -> (m, q, d, d) of the mapped per-element tensors C (n_elements,
-        d, d) (the fem.assembly3d coefficient form of the layer's elements)."""
-        tensor = np.asarray(tensor, dtype=np.float64)
+        d, d) over the whole mesh, real or complex (kept: AC admittivities), x r' / r when axisymmetric (2D (r, z)):
+        the varying function of a fem.assembly SplitCoefficient (2D assemble_stiffness, 3D Lagrange stiffness) on the
+        layer's elements."""
+        tensor = np.asarray(tensor)
+        d = self.dimensions
+        if tensor.ndim != 3 or tensor.shape[1:] != (d, d):
+            raise ValueError(f'infinite elements: the stiffness tensor must be per element (n_elements, {d}, {d}), '
+                             f'got shape {tensor.shape}')
+        if not (np.issubdtype(tensor.dtype, np.floating) or np.issubdtype(tensor.dtype, np.complexfloating)):
+            tensor = tensor.astype(np.float64)
 
         def coefficient(points, elements):
-            return self.tensor_factor(points, tensor[np.asarray(elements)][:, None, :, :])
+            return self.tensor_factor(points, tensor[np.asarray(elements)][:, None, :, :], axisymmetric)
         return coefficient
 
     def gradient_transform(self, points, gradients) -> tuple:

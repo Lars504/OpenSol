@@ -60,7 +60,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 
 ## Dofs and assembly
 - Coefficient forms: `assembly` / `assembly3d` headers. A constant tensor goes per element
-  (`np.broadcast_to(K, (n_elements, 2, 2))`): a bare (2, 2) array reads as per-element values.
+  (`np.broadcast_to(K, (n_elements, 2, 2))`): a bare (2, 2) array reads as per-element values. `SplitCoefficient` is
+  one class (assembly; assembly3d re-exports it): its `degree` (rule of the varying elements) is honoured by the 2D
+  `assemble_stiffness` only, the 3D assemblers refuse it.
 - Element blocks are batched matmuls (`_tensor_blocks`, elasticity `_material_blocks` / `_basis_product_blocks`):
   coefficient tensors and shared rules broadcast, never materialised per (element, point); basis values alone via
   `elements.lagrange_values`. Element-constant coefficients on straight elements take the affine reference form.
@@ -500,8 +502,16 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Radial kinds need the inner surface to be a circle / sphere about the centre (checked to 1e-6 relative on the inner
   nodes): a faceted mesh is fine as long as its vertices lie on the surface (curved / gmsh outlines). A 3D layer
   element may then have all four corners on the inner sphere (a notch between facets): the map is the identity in it.
-- Consumers: `magnetostatics.curl_quadrature` (2D curl blocks: Piola B' = F B / det F), `diffusion3d` stiffness via
-  `SplitCoefficient` (det F F^-1 C F^-T). Stiffness only: loss / capacity on a stretched layer raise.
+- Consumers: `magnetostatics.curl_quadrature` (2D curl blocks: Piola B' = F B / det F), the scalar stiffness via
+  `assembly.SplitCoefficient(tensor, map.stiffness_coefficient(tensor, axisymmetric), map.layer[, degree=])`
+  (det F F^-1 C F^-T, x r' / r on (r, z): the assembly's weights hold r, the mapped measure r'): 3D
+  `assemble_lagrange_stiffness_3d` (one `degree=` per call), 2D `assemble_stiffness` (the layer at
+  `SplitCoefficient.degree` = `map.quadrature_degree(stiffness_degree(dofs, axisymmetric))`, the rest at the default
+  rule / reference matrices). The tensor keeps its dtype (complex AC admittivities). Stiffness only: loss / capacity on
+  a stretched layer raise (a mass-type term would need det F x r' / r; `assemble_mass` refuses a SplitCoefficient).
+- A planar 2D layer holds no net line charge with the outer surface at infinity: ln r' diverges there (and the natural
+  condition would force zero total flux). Fix u = 0 there only for charge-neutral fields (dipoles); a monopole needs a
+  finite pole (pole_distance > thickness) with a held value, or a held electrode taking the charge.
 
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh
