@@ -25,6 +25,9 @@ class DofMap:
     element_dofs: np.ndarray      # int64 (m, n_local)
     global_ids: np.ndarray        # int64 (n_dofs,)
     element_position: np.ndarray  # int64 (n_elements,): position in `elements`, -1 outside the subset
+    # Lagrange copies of an interface split (fem.interface_layers): global id entity_count + i is a copy of entity
+    # copy_origin[i] (ids past every mesh entity, so global ids stay sorted with the copies last); None: no copies
+    copy_origin: np.ndarray | None = None
     edge_quadrature: dict = field(default_factory=dict, init=False, repr=False)   # assembly's edge rule cache
     element_quadrature: dict = field(default_factory=dict, init=False, repr=False)   # per-element integral cache
 
@@ -41,13 +44,28 @@ class DofMap:
         """True when every mesh element is in the subset."""
         return len(self.elements) == self.mesh.n_elements
 
+    @property
+    def entity_count(self) -> int:
+        """Lagrange P1 / P2 entities of the mesh (n_points (+ n_edges)): the first copy id of an interface split."""
+        return self.mesh.n_points + (self.mesh.n_edges if self.order == 2 else 0)
+
+    def entity_ids(self) -> np.ndarray:
+        """Int64 (n_dofs,) mesh entity of every dof: global_ids with interface copies mapped to their original."""
+        if self.copy_origin is None:
+            return self.global_ids
+        ids = self.global_ids.copy()
+        copies = ids >= self.entity_count
+        ids[copies] = self.copy_origin[ids[copies] - self.entity_count]
+        return ids
+
     def boundary_edges(self) -> np.ndarray:
         """Int64 mesh edges adjacent to exactly one subset element (the outer boundary of the subset)."""
         return np.flatnonzero(one_sided(self.mesh.edge_elements, self.element_position >= 0))
 
     def edge_dofs(self, edges) -> np.ndarray:
         """Sorted int64 dofs whose support touches mesh edges `edges` along them (Lagrange: end nodes and the P2 edge
-        node; Nedelec: the edge's tangential dofs); entities outside the subset are skipped. P0: none."""
+        node; Nedelec: the edge's tangential dofs); entities outside the subset are skipped. P0: none. Interface copies
+        (copy_origin) count as their entity: every side of a split entity."""
         edges = np.asarray(edges, dtype=np.int64)
         mesh = self.mesh
         if self.family == 'lagrange':
@@ -61,7 +79,8 @@ class DofMap:
         return self._dofs_of(np.concatenate(ids))
 
     def node_dofs(self, nodes) -> np.ndarray:
-        """Sorted int64 Lagrange dofs of mesh nodes (P1 / P2); nodes outside the subset skipped."""
+        """Sorted int64 Lagrange dofs of mesh nodes (P1 / P2); nodes outside the subset skipped; every side of a split
+        node (interface copies)."""
         if self.family != 'lagrange' or self.order == 0:
             raise ValueError('node_dofs: only P1 / P2 Lagrange maps have node dofs')
         return self._dofs_of(np.asarray(nodes, dtype=np.int64))
@@ -69,7 +88,12 @@ class DofMap:
     def _dofs_of(self, ids) -> np.ndarray:
         found = np.minimum(np.searchsorted(self.global_ids, ids), max(self.n_dofs - 1, 0))
         hit = self.global_ids[found] == ids if self.n_dofs else np.zeros(len(ids), dtype=bool)
-        return np.unique(found[hit])
+        found = found[hit]
+        if self.copy_origin is not None:   # the copies of these entities (they sit at the end of the numbering)
+            start = int(np.searchsorted(self.global_ids, self.entity_count))
+            origins = self.copy_origin[self.global_ids[start:] - self.entity_count]
+            found = np.concatenate([found, start + np.flatnonzero(np.isin(origins, ids))])
+        return np.unique(found)
 
     def dof_points(self) -> np.ndarray:
         """Float64 (n_dofs, 2) interpolation points (Lagrange): nodes, P2 edge nodes (on the curve for geometry order
@@ -82,6 +106,7 @@ class DofMap:
         points = np.empty((self.n_dofs, 2))
         ids = self.global_ids
         if self.family == 'lagrange':
+            ids = self.entity_ids()   # an interface copy sits at its entity
             is_node = ids < mesh.n_points
             points[is_node] = mesh.points[ids[is_node]]
             edges = ids[~is_node] - mesh.n_points
@@ -112,14 +137,15 @@ def _subset(mesh, elements):
     return np.unique(elements.astype(np.int64))
 
 
-def _compress(mesh, family, order, geometry_order, elements, local_ids) -> DofMap:
-    """DofMap numbering the global ids of local_ids (m, n) consecutively in increasing id order."""
+def _compress(mesh, family, order, geometry_order, elements, local_ids, copy_origin=None) -> DofMap:
+    """DofMap numbering the global ids of local_ids (m, n) consecutively in increasing id order (copy_origin: the
+    interface copies' entities, DofMap field)."""
     global_ids, inverse = np.unique(local_ids, return_inverse=True)
     position = np.full(mesh.n_elements, -1, dtype=np.int64)
     position[elements] = np.arange(len(elements))
     return DofMap(mesh=mesh, family=family, order=order, geometry_order=geometry_order, elements=elements,
                   element_dofs=inverse.reshape(local_ids.shape).astype(np.int64), global_ids=global_ids,
-                  element_position=position)
+                  element_position=position, copy_origin=copy_origin)
 
 
 def lagrange_dofs(mesh, order, elements=None, geometry_order=None) -> DofMap:

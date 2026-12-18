@@ -25,6 +25,9 @@ class DofMap3D:
     order: int                    # Lagrange 0 / 1 / 2, Nedelec degree 1 / 2
     element_dofs: np.ndarray      # int64 (n_elements, n_local)
     n_dofs: int
+    # Lagrange copies of an interface split (fem.interface_layers): dof entity_count + i is a copy of entity
+    # copy_origin[i] (numbered after every mesh entity); None: no copies, a dof = its mesh entity
+    copy_origin: np.ndarray | None = None
     face_quadrature: dict = field(default_factory=dict, init=False, repr=False)   # assembly3d's face term cache
     # elasticity3d's host J^-1 per element (element_inverse_jacobians_3d; a device copy is never kept), read-only
     element_geometry: dict = field(default_factory=dict, init=False, repr=False)
@@ -32,6 +35,18 @@ class DofMap3D:
     @property
     def n_local(self) -> int:
         return int(self.element_dofs.shape[1])
+
+    @property
+    def entity_count(self) -> int:
+        """Lagrange P1 / P2 entities of the mesh (n_points (+ n_edges)): the first copy dof of an interface split."""
+        return self.mesh.n_points + (self.mesh.n_edges if self.order == 2 else 0)
+
+    def entity_ids(self) -> np.ndarray:
+        """Int64 (n_dofs,) mesh entity of every dof (interface copies mapped to their original)."""
+        ids = np.arange(self.n_dofs, dtype=np.int64)
+        if self.copy_origin is not None:
+            ids[self.entity_count:] = self.copy_origin
+        return ids
 
     def face_dofs(self, faces) -> np.ndarray:
         """Sorted int64 dofs with a tangential (Nedelec) / nonzero (Lagrange) trace on mesh faces: their nodes, edges
@@ -52,35 +67,66 @@ class DofMap3D:
         else:
             ids = [2 * face_edges.ravel(), 2 * face_edges.ravel() + 1,
                    2 * mesh.n_edges + 2 * faces, 2 * mesh.n_edges + 2 * faces + 1]
-        return np.unique(np.concatenate(ids))
+        ids = np.unique(np.concatenate(ids))
+        if self.copy_origin is not None:   # every side of a split entity (interface copies)
+            ids = np.union1d(ids, self.entity_count + np.flatnonzero(np.isin(self.copy_origin, ids)))
+        return ids
 
-    def face_local_dofs(self, faces) -> np.ndarray:
+    def face_local_dofs(self, faces, elements=None) -> np.ndarray:
         """(k, 3 | 6) int64 Lagrange P1 / P2 dofs of mesh faces in the face-local order: the face nodes ascending (a,
-        b, c), then (P2) the edges ab, ac, bc (fem.assembly3d face integrals)."""
+        b, c), then (P2) the edges ab, ac, bc (fem.assembly3d face integrals). With interface copies (copy_origin) the
+        trace is read from an element holding each face (`elements` (k,), default the first of face_elements): the
+        side of a split entity that element uses."""
         if self.family != 'lagrange' or self.order not in (1, 2):
             raise ValueError('face_local_dofs needs a Lagrange P1 / P2 map')
         faces = np.asarray(faces, dtype=np.int64)
-        nodes = self.mesh.faces[faces].astype(np.int64)
-        if self.order == 1:
-            return nodes
-        return np.concatenate([nodes, self.mesh.n_points + _face_edges(self.mesh, faces)], axis=1)
+        entities = face_entities(self.mesh, self.order, faces)
+        if self.copy_origin is None and elements is None:
+            return entities
+        if elements is None:
+            elements = self.mesh.face_elements[faces, 0]
+        elements = np.asarray(elements, dtype=np.int64)
+        local = element_entities(self.mesh, self.order, elements)   # (k, n_local) entities in local order
+        slots = np.argmax(local[:, None, :] == entities[:, :, None], axis=2)
+        if not (np.take_along_axis(local, slots, axis=1) == entities).all():
+            raise ValueError('face_local_dofs: a face is not a face of the element given for it')
+        return self.element_dofs[elements[:, None], slots]
 
     def element_dofs_of(self, elements) -> np.ndarray:
         """Sorted int64 dofs of mesh elements (int indices or a bool mask)."""
         return np.unique(self.element_dofs[np.asarray(elements)].ravel())
 
     def dof_points(self) -> np.ndarray:
-        """(n_dofs, 3) entity centres: nodes, edge midpoints, face centroids (P0: element centroids)."""
+        """(n_dofs, 3) entity centres: nodes, edge midpoints, face centroids (P0: element centroids); an interface copy
+        at its entity."""
         mesh = self.mesh
         if self.family == 'lagrange' and self.order == 0:
             return mesh.centroids()
         edge_centres = mesh.points[mesh.edges].mean(axis=1)
         if self.family == 'lagrange':
-            return mesh.points.copy() if self.order == 1 else np.concatenate([mesh.points, edge_centres])
+            points = mesh.points.copy() if self.order == 1 else np.concatenate([mesh.points, edge_centres])
+            return points if self.copy_origin is None else np.concatenate([points, points[self.copy_origin]])
         if self.order == 1:
             return edge_centres
         face_centres = mesh.points[mesh.faces].mean(axis=1)
         return np.concatenate([np.repeat(edge_centres, 2, axis=0), np.repeat(face_centres, 2, axis=0)])
+
+
+def face_entities(mesh, order, faces) -> np.ndarray:
+    """(k, 3 | 6) int64 Lagrange entities of mesh faces in the face-local order (nodes ascending, then P2 n_points +
+    the edges ab, ac, bc)."""
+    nodes = mesh.faces[faces].astype(np.int64)
+    if order == 1:
+        return nodes
+    return np.concatenate([nodes, mesh.n_points + _face_edges(mesh, faces)], axis=1)
+
+
+def element_entities(mesh, order, elements) -> np.ndarray:
+    """(m, 4 | 10) int64 Lagrange P1 / P2 entities of mesh elements in the local order of lagrange_dofs_3d."""
+    nodes = mesh.tets[elements].astype(np.int64)
+    if order == 1:
+        return nodes
+    return np.concatenate([nodes, mesh.n_points + mesh.element_edges[elements].astype(np.int64)], axis=1)
 
 
 def _face_edges(mesh, faces) -> np.ndarray:
