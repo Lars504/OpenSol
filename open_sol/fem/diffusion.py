@@ -109,6 +109,13 @@ class FEMDiffusionSystemCommon:
         self.interface_layers = []
         self.interface_split = None
         self.interface_elements = None
+        # thin conducting shells (add_shell; fem.surface_stiffness): [facets, coefficient, version] per shell; their
+        # (ShellTraces, facet blocks) on the last assembly's map; carriers (2D): bool per element of the elements of
+        # the last assembly active only for a shell (no term of their own), None without one
+        self.shells = []
+        self._shell_parts = {}
+        self.carriers = None
+        self._orphans = None   # 2D: bool per map dof of the carriers' dofs held at their values
 
     def _full_ids(self, ids) -> np.ndarray:
         """Full-mesh ids (into `values`) of system dofs (the numbering of _free / _fixed)."""
@@ -217,6 +224,82 @@ class FEMDiffusionSystemCommon:
         if split is not None and len(facets) and np.isin(facets, split.facets).any():
             raise NotImplementedError(f'{self.label()}: {what} on an interface layer is not supported (it would act on '
                                       'one side of the doubled dofs only)')
+
+    # ---- thin conducting shells (tangential conduction along facets) ----
+    def add_shell(self, facets, coefficient) -> int:
+        """Thin conducting shell on mesh facets (2D mesh edges, 3D mesh faces; outer or interior): the tangential
+        stiffness int_S h grad_t u . grad_t v dS of the traces beside them (fem.surface_stiffness), h [c u x m] a sheet
+        conductance sigma d (real >= 0: a number, one per mesh facet or a callable f(points, facets)). The trace is the
+        active elements' beside each facet; a facet with none (an insulator under the shell, its outer face) reads a
+        carrier element: 2D adds it to the active map and holds its dofs no active element or shell trace uses at their
+        values (untied ones; `carriers`), 3D adds the shell's trace dofs to the active dofs (a Dirichlet face holds the
+        shell dofs on it even without an active element beside it). Facets on dofs an interface layer doubles take the
+        linear-profile film form. Zero row sums: anchors nothing. Not in an infinite-element layer. Any time (re-
+        assembly); returns the handle of set_shell_coefficient."""
+        facets = np.unique(np.asarray(facets, dtype=np.int64))
+        if not facets.size:
+            raise ValueError(f'{self.label()}: a shell needs at least one facet')
+        _check_interface_coefficient(coefficient, self.label, 'a shell')
+        self.shells.append([facets, coefficient, 0])
+        self.operator_dirty = True
+        return len(self.shells) - 1
+
+    def set_shell_coefficient(self, handle, coefficient) -> None:
+        """New coefficient h of an add_shell handle (same facets): re-assembled at the next assembly."""
+        _check_interface_coefficient(coefficient, self.label, 'a shell')
+        entry = self.shells[handle]
+        entry[1], entry[2] = coefficient, entry[2] + 1
+        self.operator_dirty = True
+
+    def shell_parts(self, handle) -> tuple:
+        """(fem.surface_stiffness.ShellTraces, facet blocks (k, n, n) with h) of a shell on the last assembly's map
+        (2D: `dofs`, 3D: `full`; the map of `values` of the last solve). RuntimeError before an assembly."""
+        parts = self._shell_parts.get(int(handle))
+        if parts is None:
+            raise RuntimeError(f'{self.label()}: shell {handle} needs an assembly of the current operator')
+        return parts
+
+    def _shell_carriers(self, active) -> np.ndarray | None:
+        """Bool per element of the window elements a shell facet with no `active` element beside it reads (None:
+        none)."""
+        if not self.shells:
+            return None
+        from .surface_stiffness import shell_carriers
+        facets = np.unique(np.concatenate([entry[0] for entry in self.shells]))
+        carrier = shell_carriers(self.mesh, facets, active, self.window_elements)
+        mask = np.zeros(self.mesh.n_elements, dtype=bool)
+        mask[carrier[carrier >= 0]] = True
+        return mask if mask.any() else None
+
+    def _shell_terms(self, kept, dofs, solved, axisymmetric) -> list:
+        """Shell CSRs on an assembly map (kept while map, solved set, facets, coefficient and version repeat); their
+        parts kept for shell_parts. A complex result or a shell touching the infinite-element layer raises."""
+        if not self.shells:
+            return []
+        from .surface_stiffness import facet_stiffness_blocks, shell_matrix, shell_traces
+        if self.stretch is not None:
+            off = self.stretch.layer | self.stretch.outside
+            for facets, _, _ in self.shells:
+                sides = _facet_elements(self.mesh)[facets]
+                if off[sides[sides >= 0]].any():
+                    raise NotImplementedError(f'{self.label()}: a shell touching the infinite-element layer is not '
+                                              'mapped (keep shells in the modelled region)')
+        terms = []
+        for index, (facets, coefficient, version) in enumerate(self.shells):
+            def build(index=index, facets=facets, coefficient=coefficient):
+                traces = shell_traces(dofs, facets, solved, self.window_elements)
+                blocks = facet_stiffness_blocks(dofs, facets, coefficient, axisymmetric=axisymmetric)
+                if np.iscomplexobj(blocks):
+                    raise ValueError(f'{self.label()}: a shell coefficient is complex; this system is real')
+                self._shell_parts[index] = (traces, blocks)
+                return shell_matrix(dofs, traces, blocks)
+            terms.append(kept.term(f'shell {index}', (dofs, solved, facets, coefficient, version), build))
+        return terms
+
+    def _shell_dofs(self) -> np.ndarray:
+        """Sorted int64 trace dofs of every shell on the last assembly's map (empty without shells)."""
+        parts = [self._shell_parts[index][0].dofs() for index in range(len(self.shells)) if index in self._shell_parts]
+        return np.unique(np.concatenate(parts)) if parts else np.zeros(0, dtype=np.int64)
 
     # ---- conditions and sources ----
     def _next_sequence(self) -> int:
@@ -665,6 +748,10 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             capacity_over_dt = np.broadcast_to(np.asarray(capacity_over_dt, dtype=np.float64), (mesh.n_elements,))
             active |= capacity_over_dt > 0.0
         active &= self.window_elements
+        solved = active
+        carriers = self._shell_carriers(solved)   # shells over unsolved elements: their carriers join the map
+        if carriers is not None:
+            active = solved | carriers
         if not active.any():
             raise ValueError(f'{self.label()}: no window element conducts, loses or stores (all coefficients 0)')
         dofs = self._active_dof_map(active)
@@ -708,7 +795,15 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         if self.extra_operator is not None:   # zero row sums assumed: it anchors nothing
             terms.append(self.extra_operator(dofs.elements, dofs.element_dofs, dofs.n_dofs, tensor))
         terms.extend(self._interface_terms(kept, dofs, dofs, None, axisymmetric))   # zero row sums: no anchor
+        terms.extend(self._shell_terms(kept, dofs, solved, axisymmetric))         # zero row sums: no anchor
         kept.drop_unused()
+        self.carriers = carriers
+        self._orphans = None
+        if carriers is not None:   # carrier dofs no solved element or shell trace uses: no row of their own
+            used = np.zeros(dofs.n_dofs, dtype=bool)
+            used[dofs.element_dofs[dofs.element_position[solved]].ravel()] = True
+            used[self._shell_dofs()] = True
+            self._orphans = ~used
         matrix = self._sum.sum(terms)   # pattern_sum: one pattern whatever the coefficients (cuDSS plan reuse)
         fixed_value, _ = self._fixed_values(dofs)   # propagated through the periodic classes
         fixed = np.flatnonzero(~np.isnan(fixed_value))
@@ -764,6 +859,14 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         edges, held regions and fixed dofs; later sequences win shared dofs; then propagated through the periodic
         classes (a class with a fixed member is fixed as a whole: owner one past the last sequence)."""
         constraints = []   # (sequence, dof indices, value)
+        periodic = self._periodic_on(dofs)
+        orphans = self._orphans
+        if orphans is not None:   # shell carriers' other dofs: held at their values (first: every condition wins)
+            if periodic is not None:   # a tied one stays free: its class carries it
+                orphans = orphans.copy()
+                orphans[periodic.tied] = False
+            indices = np.flatnonzero(orphans)
+            constraints.append((0, indices, self.values[dofs.global_ids[indices]]))
         for edges, condition, sequence in self._all_edge_conditions():
             if len(edges) and condition.kind == 'dirichlet':
                 constraints.append((sequence, dofs.edge_dofs(edges), condition.value))
@@ -780,7 +883,6 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         for sequence, indices, value in sorted(constraints, key=lambda entry: entry[0]):
             fixed_value[indices] = value
             owner[indices] = sequence
-        periodic = self._periodic_on(dofs)
         if periodic is not None:
             propagated = periodic.propagate(fixed_value)
             owner[np.isnan(fixed_value) & ~np.isnan(propagated)] = self._sequence + 1
@@ -928,7 +1030,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             result['measure'][elements] = measure[positions]
             result['value'][elements] = np.einsum('mn,mn->m', value_integrals[positions], local)
             result['gradient'][elements] = np.einsum('mnc,mn->mc', gradient_integrals[positions], local)
-            return result
+            return self._clear_carriers(result)
         for positions, rule in _element_groups(dofs, base_degree):   # straight / curved chunks (CURVED_DEGREE)
             elements = dofs.elements[positions]
             geometry = element_geometry(mesh, elements, rule.points, self.geometry_order)
@@ -941,16 +1043,24 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             result['gradient'][elements] = np.einsum('mqc,mq->mc', point_gradients, weights)
             result['dissipation'][elements] = np.einsum('mqc,mcd,mqd,mq->m', point_gradients, tensor[elements],
                                                         point_gradients, weights)
+        return self._clear_carriers(result)
+
+    def _clear_carriers(self, result) -> dict:
+        """Shell carriers (no conduction of their own, held dofs off the shell) read value and gradient 0, as unsolved
+        elements; their measure stays (a shell's surface loss is put into them)."""
+        if self.carriers is not None:
+            result['value'][self.carriers] = 0.0
+            result['gradient'][self.carriers] = 0.0
         return result
 
 
-def _check_interface_coefficient(coefficient, label) -> None:
-    """ValueError for a complex or negative interface coefficient (a callable is checked at assembly)."""
+def _check_interface_coefficient(coefficient, label, what='an interface layer') -> None:
+    """ValueError for a complex or negative interface / shell coefficient (a callable is checked at assembly)."""
     if callable(coefficient):
         return
     value = np.asarray(coefficient)
     if np.iscomplexobj(value) or not (np.isfinite(value).all() and (value >= 0.0).all()):
-        raise ValueError(f'{label()}: an interface layer coefficient h must be real, finite and >= 0')
+        raise ValueError(f'{label()}: {what} coefficient h must be real, finite and >= 0')
 
 
 def _facet_elements(mesh) -> np.ndarray:

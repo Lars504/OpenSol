@@ -32,6 +32,8 @@ from .definition import MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES
 from .forces import AC_FORCE_FEATURE
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names)
+from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
+                                with_shell_build_time)
 from .definition_matrices import admittance_matrix_feature, admittance_memory_items, matrix_column_count
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
 from .fields_ac import (CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS,
@@ -536,7 +538,7 @@ def _time_estimate(settings_values, mesh, context):
 
 def _scalar_outputs(settings_values, physics_spec):
     """joule_loss, dielectric_loss, electric_energy, <terminal>_<key> per enabled terminal, <ground>_current_re / _im
-    per ground, <layer>_<key> per enabled contact_layer."""
+    per ground, <layer>_<key> per enabled contact_layer, <shell>_<key> per enabled current_shell."""
     names = ['joule_loss', 'dielectric_loss', 'electric_energy']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'terminal':
@@ -544,6 +546,7 @@ def _scalar_outputs(settings_values, physics_spec):
         elif feature.enabled and feature.type == 'ground':
             names.extend((f'{feature.name}_current_re', f'{feature.name}_current_im'))
     names.extend(contact_layer_scalar_names(physics_spec, 'ac'))
+    names.extend(current_shell_scalar_names(physics_spec, 'ac'))
     return tuple(names)
 
 
@@ -645,6 +648,7 @@ _FEATURES = (
     infinite_elements_feature('ac'),   # open space, ground at infinity (open_boundaries.py)
     periodic_feature('ac'),   # periodic / antiperiodic / sector ties (open_boundaries.py)
     contact_layer_feature('ac'),   # thin films / contact resistances (definition_contact_layers)
+    current_shell_feature('ac'),   # thin conducting / dielectric shells (definition_shells)
 )
 
 ELECTRIC_CURRENTS_AC = PhysicsType(
@@ -672,9 +676,10 @@ ELECTRIC_CURRENTS_AC = PhysicsType(
     validate=_validate_ac,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    build_time_estimate=contact_layer_build_time,   # the film split and matrices (definition_contact_layers)
+    # the film split and matrices (definition_contact_layers), the shell matrices (definition_shells)
+    build_time_estimate=with_shell_build_time(contact_layer_build_time),
     scalar_outputs=with_force_scalars(_scalar_outputs),
-    scalar_outputs_help=_SCALARS_HELP + FILM_SCALARS_HELP['ac'] + force_scalars_help(
+    scalar_outputs_help=_SCALARS_HELP + FILM_SCALARS_HELP['ac'] + SHELL_SCALARS_HELP['ac'] + force_scalars_help(
         None, ' Time averages; 2D planar here the whole device (x thickness: N, N m), not per unit depth.'),
     solver_roles={'linear': CURRENTS_AC_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled complex system; the float32 element state on the Domain's xp
@@ -689,7 +694,9 @@ def _selftest_cases():
     from .selftests_ac import CURRENTS_AC_SELFTEST_CASES
     from .selftests_contact_layers import CONTACT_LAYER_AC_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_AC_SELFTEST_CASES
-    return CURRENTS_AC_SELFTEST_CASES + OPEN_BOUNDARY_AC_SELFTEST_CASES + CONTACT_LAYER_AC_SELFTEST_CASES
+    from .selftests_shells import CURRENT_SHELL_AC_SELFTEST_CASES
+    return (CURRENTS_AC_SELFTEST_CASES + OPEN_BOUNDARY_AC_SELFTEST_CASES + CONTACT_LAYER_AC_SELFTEST_CASES
+            + CURRENT_SHELL_AC_SELFTEST_CASES)
 
 
 def register(registry):

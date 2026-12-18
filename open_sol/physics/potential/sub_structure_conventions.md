@@ -224,6 +224,19 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - AC tetrahedra: the admittivity SplitCoefficient whose constant part is an (n, 3) diagonal is accepted by
   `assembly3d.tensor_coefficient_at` (complex included); the film coupling itself is a scalar per facet.
 
+## Current shells (`shells.py` solver side, `definition_shells.py` feature)
+- current_shell (one layer d / sigma_shell / eps_shell, or a layers table) on boundary selections (outer faces and
+  object outlines) of triangles and tetrahedra for all four FEM kinds: the tangential term of fem.surface_stiffness
+  with the sheet coefficients G_s = sum d sigma [S], C_s = eps0 sum d eps [F]. Applied by the ordinary feature apply
+  (shells do not renumber): DC through `system.add_shell` (DCShellMixin of FEMPotentialMixin), AC / transient through
+  `ShellHost` (K_G, K_C kept per dof-map object: a later contact-layer split rebuilds them; added in `_build_host`).
+- Heat: the conductance part of the shell loss is put into q_joule of the elements beside it (half each side of an
+  interior facet; 3D DC heated insulators use their mesh volumes) and into the transient loss window, so the heat
+  couplings need no change and the q_joule integral stays joule_loss. Contact-layer film losses are NOT in q_joule.
+- DC 2D over an insulator: carriers join the active map (fem gotcha); their centroid V mixes shell values with held
+  orphan values (cosmetic). A shell lying in a model mirror plane is refused (DC); AC / transient have no mirror
+  factors (as films). Scalars: DC shell_loss_ / shell_energy_<feature>, AC / transient <feature>_loss / _energy.
+
 ## electric_currents_ac (`definition_ac.py`, `solver_ac_fem.py`, `fields_ac.py`)
 - A separate complex solver (`PotentialACFEMPhysics`, triangles planar / axisymmetric and straight tetrahedra), not
   on the DiffusionSystem: admittivity sigma(omega) + j omega eps0 eps(omega) per axis (diagonal only), host complex LDL^T via

@@ -33,7 +33,9 @@ from its own IC state).
 Contact layers (add_contact_layer, contact_layers.ContactLayerHost): a film's conductance G per area joins the
 conduction operator and its capacitance C per area the capacitance operator on dofs doubled along it (at create), so
 reactions, totals and energies include them; per film its current G dphi + C d(dphi)/dt, loss and stored energy are
-series and scalars.
+series and scalars. Current shells (add_current_shell, shells.ShellHost): a shell's sheet conductance G_s joins the
+conduction and its C_s the capacitance operator as tangential terms; per shell its loss and stored energy are series
+and scalars, its loss also in q_joule and the heat port's loss window (the elements beside it).
 
 Open boundaries (solver_ac_fem.OpenBoundaryHost, shared with electric_currents_ac): periodic conditions tie dofs in
 the same classes as the tied terminals (add_periodic_condition: both operators see the ties through the one
@@ -94,6 +96,7 @@ from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNO
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..magnetic.circuit import RecycledFactor
 from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic
+from .shells import ShellHost
 from .dispersion_transient import PoleState, pole_memory_items, transient_poles
 from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS,
                         PERMITTIVITY_ARRAYS)
@@ -240,7 +243,7 @@ class _Operator:
     revision: int
 
 
-class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, DispersionHost, PhysicsSolver):
+class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, DispersionHost, PhysicsSolver):
     """Time-domain electric currents (conduction + displacement) on a fem.domain.TriangleDomain (planar per
     `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (straight tetrahedra): module header."""
 
@@ -324,6 +327,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, Dispersio
         self.terminals = []
         self.grounds = []
         self._init_contact_layers()  # films split self.dofs at create (contact_layers.ContactLayerHost)
+        self._init_shells()          # current shells (shells.ShellHost): tangential terms, no renumbering
         self.sources = []            # VolumeSource
         self.probes = []             # (FieldProbe, element, reference)
         self._periodic_pairs = []    # (destination, source, sign) full-numbering ties (add_periodic_pairs)
@@ -478,6 +482,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, Dispersio
         for layer in self.contact_layers:
             values.update({f'{layer.name}_{key}': value for key, value in
                            zip(TRANSIENT_FILM_SCALAR_KEYS, self.contact_layer_values(layer, self.values, self._rate))})
+        values.update(self._shell_scalars(self.values))   # <shell>_loss [W], _energy [J]
         return values
 
     def contact_layer_values(self, layer, values, rate) -> tuple:
@@ -495,8 +500,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, Dispersio
     def terminal_series(self) -> dict:
         """Series of every accepted sub-step (and the initial state): 'times' [s], per terminal
         <terminal>_<TRANSIENT_TERMINAL_KEYS>, per ground <ground>_current, per contact layer
-        <layer>_<TRANSIENT_FILM_SCALAR_KEYS>, 'joule_loss' [W], 'electric_energy' [J] (lists of floats, whole
-        device)."""
+        <layer>_<TRANSIENT_FILM_SCALAR_KEYS>, per current shell <shell>_<shells.SHELL_SCALAR_KEYS>, 'joule_loss' [W],
+        'electric_energy' [J] (lists of floats, whole device)."""
         return {name: list(values) for name, values in self._series.items()}
 
     def enable_loss_window(self) -> None:
@@ -512,7 +517,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, Dispersio
         """Heat port: write the mean loss density [W/m^3] per element since the last call (sigma |grad phi|^2 plus the
         poles' dielectric and Drude loss densities, element means, dt-weighted over the accepted sub-steps; 0 off the
         window, in lossless insulators and in the infinite-element layer; film losses of contact layers are not
-        included) into out ((n_elements,) on the
+        included, those of current shells are, in the elements beside them) into out ((n_elements,) on the
         backend), then restart the window; False (out untouched) when no sub-step was accepted since. Each call
         restarts the window: one reader per physics. RuntimeError before enable_loss_window."""
         if self._loss_energy is None:
@@ -855,6 +860,10 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, Dispersio
         if films is not None:   # contact layers: G in the conduction, C in the capacitance operator
             conduction = pattern_sum([conduction, films[0]])
             capacitance = pattern_sum([capacitance, films[1]])
+        shells = self._shell_matrices()
+        if shells is not None:   # current shells: G_s in the conduction, C_s in the capacitance operator
+            conduction = pattern_sum([conduction, shells[0]])
+            capacitance = pattern_sum([capacitance, shells[1]])
         constraints = self._tie_constraints()
         tied = tuple(terminal for terminal in self.terminals if terminal.drive != 'voltage')
         held_dofs = [ground.dofs for ground in self.grounds] + [terminal.dofs for terminal in self.terminals
@@ -1293,6 +1302,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, Dispersio
         for layer in self.contact_layers:
             point.update({f'{layer.name}_{key}': value for key, value in
                           zip(TRANSIENT_FILM_SCALAR_KEYS, self.contact_layer_values(layer, values, rate))})
+        point.update(self._shell_scalars(values))
         for name, value in point.items():
             series.setdefault(name, []).append(float(value))
         self._fields_dirty = True
@@ -1335,6 +1345,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, Dispersio
                 values['q_joule'][chunk] += loss
                 if stored is not None:
                     values['w_e'][chunk] += stored
+        shell_heat = self._shell_heat(self.values)   # current shells: their loss in the elements beside them
+        if shell_heat is not None:
+            values['q_joule'] += shell_heat
         means['J'] = means['J_cond'] + means['J_disp']
         for name, mean in means.items():
             for axis, label in enumerate('xyz'[:d]):
@@ -1349,7 +1362,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, Dispersio
     def _accumulate_loss(self, values, dt, poles=None) -> None:
         """Loss window: dt x the element means of sigma |grad phi|^2 (the post-processing rule: exact for affine
         elements) at an accepted potential, over the window elements with sigma > 0 outside the infinite-element layer
-        (kept per host revision), plus the poles' dielectric and Drude loss densities of the accepted state `poles`."""
+        (kept per host revision), plus the poles' dielectric and Drude loss densities of the accepted state `poles` and
+        the current shells' loss beside them (shells.ShellHost._shell_heat)."""
         host = self._host
         if self._loss_elements is None:
             keep = self.window & (host.sigma > 0.0).any(axis=1)
@@ -1368,6 +1382,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, Dispersio
         if poles is not None:
             for _, chunk, _, loss, _ in host.poles.element_terms(poles, self._post_degree, fields=False):
                 energy[chunk] += dt * loss
+        shell_heat = self._shell_heat(values)
+        if shell_heat is not None:
+            energy += dt * shell_heat
         self._loss_time += dt
 
     def _point_potential(self, element, reference) -> float:
@@ -1399,7 +1416,7 @@ def kept_factor_count(time_scheme='backward_euler', adaptive=False, breakpoints=
 
 def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, time_scheme='backward_euler',
                            adaptive=False, factors=1, circuit_ports=0, n_records=0, n_terminals=0,
-                           n_grounds=0, n_films=0, periodic=False, loss_window=False, pole_dofs=0,
+                           n_grounds=0, n_films=0, n_shells=0, periodic=False, loss_window=False, pole_dofs=0,
                            pole_entries=0, pole_term_rows=0) -> dict:
     """{'host_items': ((label, bytes), ...), 'device_items': (...)} of PotentialTransientFEMPhysics besides its factors
     (the definition books `factors` = kept_factor_count host LDL^T factors of the n_dofs-ish reduced system, value
@@ -1408,11 +1425,11 @@ def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, ti
     vectors (phi history points, held values, rhs, rate, reactions, loads), element results and materials, one
     post-processing chunk, the circuit's port responses (RESPONSE_CACHE_SIZE operators x ports, float64), the series
     (n_records accepted sub-steps x (times, 2 totals (4 with dispersion), 4 per terminal, 1 per ground, 3 per contact
-    layer) Python floats), the periodic ties (PeriodicConstraints pair ids and root maps, int64; the tied terminals'
-    share is small), the heat coupling's loss window (float64 per element and the conducting element ids), the
-    dielectric dispersion's pole dofs (pole_dofs; pole_entries stored entries of their block-diagonal stiffness,
-    pole_term_rows = sum over the terms of element rows x local: dispersion_transient.pole_memory_items); device: the
-    float32 element state."""
+    layer, 2 per current shell) Python floats), the periodic ties (PeriodicConstraints pair ids and root maps, int64;
+    the tied terminals' share is small), the heat coupling's loss window (float64 per element and the conducting
+    element ids), the dielectric dispersion's pole dofs (pole_dofs; pole_entries stored entries of their block-diagonal
+    stiffness, pole_term_rows = sum over the terms of element rows x local: dispersion_transient.pole_memory_items);
+    device: the float32 element state."""
     n_fields = len(transient_field_names(dimensions))
     past = (2 if time_scheme == 'bdf2' else 1) + int(adaptive)
     host = [('host matrices (float64 CSR: G and C, their free blocks and reductions, one operator per factor)',
@@ -1436,7 +1453,7 @@ def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, ti
     if n_records:
         host.append(('terminal and total series (Python floats)',
                      SERIES_VALUE_BYTES * float(n_records)
-                     * (3 + 2 * int(pole_dofs > 0) + 4 * n_terminals + n_grounds + 3 * n_films)))
+                     * (3 + 2 * int(pole_dofs > 0) + 4 * n_terminals + n_grounds + 3 * n_films + 2 * n_shells)))
     device = ((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * float(n_elements)),)
     return {'host_items': tuple(host), 'device_items': device}
 
