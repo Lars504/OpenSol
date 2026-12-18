@@ -21,6 +21,7 @@ from ...core.sources import ContinuousWave, GaussianPulse, RickerWavelet
 from .electrolyte import (ELECTROLYTE_MODELS, MAX_BOLTZMANN_EXPONENT, boltzmann_terms, number_densities,
                           screening_coefficient, species_concentration, thermal_voltage)
 from .fields import PotentialFields2D
+from .piezoresistive import PIEZORESISTIVE_ARRAYS
 from .renderer import CurrentsRenderer, ElectrostaticsRenderer
 from .terminal_network import UnitSolve, mirror_drawn
 
@@ -83,6 +84,7 @@ POTENTIAL_PROPERTY_ARRAYS = {
     'r': tuple(POCKELS_SCHEMA), 'r_xx': ('r_xx',), 'r_yy': ('r_yy',), 'r_zz': ('r_zz',),
     **{name: (name,) for name in POCKELS_TENSOR_ARRAYS},
     SEEBECK_ARRAY: (SEEBECK_ARRAY,),
+    **{name: (name,) for name in PIEZORESISTIVE_ARRAYS},   # read by solid_currents_piezoresistive (piezoresistive.py)
 }
 
 # Scalar output (E5) prefix per kind: <prefix><feature> = held_flux of a voltage / terminal region [A/m | C/m].

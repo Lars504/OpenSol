@@ -179,11 +179,11 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
                 np.unique(np.concatenate(surface)) if surface else empty)
 
     def rebuild_operator(self) -> None:
-        """Assemble the diagonal coefficient tensor (sigma_dc or eps0 eps_dc), eliminate the held dofs, reduce the tied
-        electrodes, factorise."""
+        """Assemble the diagonal coefficient tensor (sigma_dc or eps0 eps_dc; a full one with a piezoresistive change),
+        eliminate the held dofs, reduce the tied electrodes, factorise."""
         materials = self.domain.materials
-        self._tensor = self.spec.coefficient_scale * coefficient_tensor_3d(
-            *(getattr(materials, name) for name in self.diagonal_arrays))
+        self._tensor = self._coupled_tensor(self.spec.coefficient_scale * coefficient_tensor_3d(
+            *(getattr(materials, name) for name in self.diagonal_arrays)))
         self._assemble(self._tensor)
         self._source_dirty = True
 

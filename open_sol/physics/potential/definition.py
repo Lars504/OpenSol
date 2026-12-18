@@ -45,6 +45,8 @@ from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, HELD_SCA
                      OPTIONAL_POCKELS_SCHEMA, OPTIONAL_SEEBECK_SCHEMA, POCKELS_TENSOR_ARRAYS, POTENTIAL_PROPERTY_ARRAYS,
                      SEEBECK_ARRAY, SEEBECK_COUPLING, SEEBECK_SLOT, TERMINAL_WAVEFORMS,
                      ElectrolyteRegion, HeldRegion, PotentialPhysics, TerminalWaveform, held_face_bc)
+from .piezoresistive import (GAUGE_FACTOR_ARRAY, OPTIONAL_PIEZORESISTIVE_SCHEMA, PI_ARRAYS, PIEZORESISTIVE_ARRAYS,
+                             PIEZORESISTIVE_COUPLING, RESISTIVITY_CHANGE_SLOT)
 from .solver_fem import FEMHeldRegion, FEMPotentialPhysics
 from .solver_fem3d import FEMHeldRegion3D, FEMPotentialPhysics3D
 from .forces import ELECTROSTATIC_FORCE_FEATURE
@@ -205,6 +207,28 @@ _SEEBECK_HELP = (
 _SEEBECK_TIP = ('Voltage a temperature difference drives across the material, per kelvin. Only the thermoelectric '
                 'couplings use it; empty means none.\n\nTypical: bismuth telluride about +-200e-6, constantan '
                 '-35e-6, copper about 2e-6.')
+_PI_HELP = (
+    'Piezoresistive coefficient {name} of a cubic crystal in its cube axes [1/Pa], Smith\'s Voigt convention: Delta '
+    'rho_xx / rho0 = pi_11 sigma_xx + pi_12 (sigma_yy + sigma_zz), Delta rho_yz / rho0 = pi_44 sigma_yz (tension > 0). '
+    'Read only with a solid_currents_piezoresistive coupling from a solid on the same triangle / tetrahedron mesh '
+    '(its Euler angles turn the crystal into model axes; sigma_dc must be isotropic here). Unset = 0. Literature '
+    'values (Smith 1954, room temperature): p-Si 7.8 Ohm cm pi_11 6.6e-11, pi_12 -1.1e-11, pi_44 138.1e-11; n-Si '
+    '11.7 Ohm cm -102.2e-11, 53.4e-11, -13.6e-11 (library silicon_p_doped / silicon_n_doped); they fall with doping '
+    'and temperature. Not together with gauge_factor in one material.')
+_PI_TIPS = {'pi_11': 'stress along the current', 'pi_12': 'stress across the current', 'pi_44': 'shear stress'}
+_PI_TIP = ('How strongly mechanical stress changes the resistivity of a crystal such as silicon, per pascal: the '
+           'part from {what}, in the axes of the crystal cube. Only the piezoresistive coupling from a solid '
+           'mechanics physics uses it; empty means none.\n\nTypical for p-type silicon: {typical}.')
+_PI_TYPICAL = {'pi_11': '6.6e-11', 'pi_12': '-1.1e-11', 'pi_44': '138e-11'}
+_GAUGE_FACTOR_HELP = (
+    'Effective gauge factor GF of an isotropic piezoresistive material: Delta rho_ij / rho0 = GF strain_ij (the tensor '
+    'strain of the solid), read only with a solid_currents_piezoresistive coupling (sigma_dc isotropic here). The '
+    'solve keeps the undeformed shape, so GF carries the whole resistance sensitivity: a bar strained by eps along its '
+    'current changes R by GF eps (a metal foil gauge, GF about 2, is mostly geometry, 1 + 2 nu; polysilicon 20-40). '
+    'Unset = 0. Not together with pi_11 / pi_12 / pi_44 in one material.')
+_GAUGE_FACTOR_TIP = ('Relative resistance change per unit strain along the current, as on a strain gauge data sheet. '
+                     'Only the piezoresistive coupling from a solid mechanics physics uses it; empty means none.'
+                     '\n\nTypical: metal foil gauges about 2, polysilicon 20 to 40.')
 _POCKELS_HELP = (
     'Isotropic Pockels coefficient: sets r_xx, r_yy and r_zz (component entries override it), read only by '
     'electrostatics_em_pockels: dn_ii = -1/2 n0_ii^3 r_ii E_k, E_k the applied component chosen by its '
@@ -244,6 +268,12 @@ _MATERIAL_PROPERTIES = {   # isotropic entries before their components (componen
                            tip='Cross term of a rotated conductor: current also flows sideways to the field. Usually '
                                'empty.' + _CROSS_TERM_TIP_END),
         _material_property(SEEBECK_ARRAY, 'Seebeck coefficient', 'V/K', help_text=_SEEBECK_HELP, tip=_SEEBECK_TIP),
+        *(_material_property(name, f'Piezoresistive coefficient {name[-2:]}', '1/Pa',
+                             help_text=_PI_HELP.format(name=name),
+                             tip=_PI_TIP.format(what=_PI_TIPS[name], typical=_PI_TYPICAL[name]))
+          for name in PI_ARRAYS),
+        _material_property(GAUGE_FACTOR_ARRAY, 'Gauge factor', '1', help_text=_GAUGE_FACTOR_HELP,
+                           tip=_GAUGE_FACTOR_TIP),
     ),
     'electrostatics': (
         _material_property('eps_dc', 'Static relative permittivity', '1', 1.0, _EPS_DC_HELP, tip=_EPS_DC_TIP),
@@ -327,6 +357,11 @@ _SLOT_DOCS = {   # coupled source slot: (unit, meaning)
 _SEEBECK_SLOT_DOC = {SEEBECK_SLOT: ('K/m', 'Element-mean grad T, one (d, n_elements) array (triangles / tetrahedra '
                                            'only); with the material seebeck it adds the Seebeck current -sigma_dc S '
                                            'grad T. Written by heat_currents_seebeck; each transfer replaces it.')}
+_PIEZORESISTIVE_SLOT_DOC = {RESISTIVITY_CHANGE_SLOT: (
+    '1', 'Relative resistivity change Delta rho_ij / rho0 per element, one (6, n_elements) array in Voigt order xx, '
+    'yy, zz, yz, xz, xy (tensor components; triangles / tetrahedra only): sigma_dc becomes sigma (I + Delta)^-1, a '
+    'full tensor, at the next assembly (re-factorised). Written by solid_currents_piezoresistive; each transfer '
+    'replaces it.')}
 _PROBE_DESCRIPTION = ('Potential (V) of the cell containing the point. time_dependent: one sample per re-solve plus '
                       'one at the end (V holds in between; electrostatics with a waveform: one per step at its end '
                       'time); stationary and the frequency-domain background stage: one per fixed-point iteration, '
@@ -812,6 +847,24 @@ def _seebeck_issues(vctx, physics_spec, path):
     return issues
 
 
+def _piezoresistive_issues(vctx, path):
+    """Warning per material whose own properties (not a library entry's) set a non-zero pi_11 / pi_12 / pi_44 /
+    gauge_factor while no enabled solid_currents_piezoresistive coupling targets an electric_currents physics."""
+    if any(coupling.enabled and coupling.type == PIEZORESISTIVE_COUPLING for coupling in vctx.spec.couplings):
+        return []
+    issues = []
+    for material in vctx.spec.materials:
+        user_properties = material.properties if isinstance(material.properties, dict) else {}
+        names = [name for name in PIEZORESISTIVE_ARRAYS if user_properties.get(name) is not None
+                 and not evaluates_to(user_properties[name], vctx.parameters, lambda number: number == 0.0)]
+        if names:
+            issues.append(Issue('warning', path, f"material '{material.name}' sets {', '.join(names)}, but no "
+                                                 f'{PIEZORESISTIVE_COUPLING} coupling is enabled: the piezoresistive '
+                                                 'coefficients are ignored (add the coupling from a solid mechanics '
+                                                 'physics)'))
+    return issues
+
+
 def _material_issues(vctx, physics_spec, kind, path):
     """Material checks over the spec materials, reported once (by the first physics of the type): a non-zero xy
     component with xy^2 >= xx*yy (both kinds); electrostatics: r / r_ii beside a crystal Pockels tensor; currents: no DC
@@ -843,6 +896,7 @@ def _material_issues(vctx, physics_spec, kind, path):
 
     if kind == 'currents':
         issues.extend(_seebeck_issues(vctx, physics_spec, path))
+        issues.extend(_piezoresistive_issues(vctx, path))
     # a conductor smaller than a preview cell can be missed by the raster: no error then
     if kind == 'currents' and conducting_fraction(vctx, conducting) == 0.0 and not selected_conductor:
         issues.append(Issue('error', path, 'no physical cell has a DC conductivity: assign a material with '
@@ -989,6 +1043,36 @@ def _seebeck_coupled(context) -> bool:
 _SEEBECK_LOAD_ITEM = 'Seebeck load per solve (temperature_gradient slot)'
 
 
+def _piezoresistive_coupled(context) -> bool:
+    """Whether an enabled solid_currents_piezoresistive coupling writes this physics' resistivity_change slot."""
+    return any(coupling.enabled and coupling.type == PIEZORESISTIVE_COUPLING
+               and coupling.target == context.physics_spec.name for coupling in context.spec.couplings)
+
+
+_PIEZORESISTIVE_ITEM = 'Piezoresistive transfer and conductivity tensors (per solid solve)'
+_PIEZORESISTIVE_PHASE = 'piezoresistive transfer'
+# float64 values per element: the transform's Delta, the solid's stress / strain rows, the matrix product and its
+# scaled copy (6 each) and the four coefficient copies; the assembly's host Delta copy (6), the adjugate /
+# determinant rows (~12) and the new tensor (<= 9)
+_PIEZORESISTIVE_TRANSFORM_VALUES = 34
+_PIEZORESISTIVE_HOST_VALUES = 27
+
+
+def _piezoresistive_memory(mesh):
+    """piezoresistive.PiezoresistiveChange and FEMPotentialMixin._coupled_tensor: the four coefficient arrays (float32
+    per element, build), the coupling buffer and the slot (6 x float32 each, from the first transfer), the
+    transform's float64 temporaries (transient) and the host temporaries of each re-assembly."""
+    elements = int(mesh.n_elements)
+    return MemoryEstimate.from_items(
+        ((f'piezoresistive coefficient arrays ({len(PIEZORESISTIVE_ARRAYS)} x float32)',
+          len(PIEZORESISTIVE_ARRAYS) * FLOAT32_BYTES * elements),),
+        run_items=(('resistivity_change slot and coupling buffer (2 x 6 x float32)', 12 * FLOAT32_BYTES * elements),),
+        transient_items=((_PIEZORESISTIVE_PHASE, 'piezoresistive transfer temporaries (float64)',
+                          _PIEZORESISTIVE_TRANSFORM_VALUES * FLOAT64_BYTES * elements),),
+        host_items=(('piezoresistive conductivity tensors (host float64, per assembly)',
+                     _PIEZORESISTIVE_HOST_VALUES * FLOAT64_BYTES * elements),))
+
+
 def _seebeck_memory(mesh, order):
     """The temperature_gradient slot and the seebeck array (float32 per axis / per element, run backend) and the host
     temporaries of the Seebeck load per solve (fem.diffusion.gradient_load_estimates)."""
@@ -1036,6 +1120,8 @@ def _make_memory_estimate(kind):
             parts = [fem_estimate, terminals]
             if _seebeck_coupled(context):
                 parts.append(_seebeck_memory(mesh, order))
+            if _piezoresistive_coupled(context):
+                parts.append(_piezoresistive_memory(mesh))
             return _with_potential_method(combine(parts), kind, settings_values, context,
                                           follows_state, unknowns, _FEM_UNKNOWNS_TEXTS[order], entries,
                                           fem_order=order, swept=swept,
@@ -1249,10 +1335,12 @@ def _has_nonlinear_electrolyte(physics_spec) -> bool:
 
 
 def _operator_changes(context, spec) -> bool:
-    """Whether the run re-assembles the operator: a nonlinear electrolyte (Newton) or a coefficient of the kind that
-    follows a state field (a piezo / coupling source leaves the build's factor)."""
-    return _has_nonlinear_electrolyte(context.physics_spec) or material_follows_state(
-        context, _coefficient_properties(spec))
+    """Whether the run re-assembles the operator: a nonlinear electrolyte (Newton), a coefficient of the kind that
+    follows a state field (a piezo / coupling source leaves the build's factor) or a piezoresistive coupling (each
+    transfer re-assembles and re-factorises)."""
+    return (_has_nonlinear_electrolyte(context.physics_spec)
+            or material_follows_state(context, _coefficient_properties(spec))
+            or (spec is KINDS['currents'] and _piezoresistive_coupled(context)))
 
 
 def _coefficient_properties(spec) -> tuple:
@@ -1301,6 +1389,13 @@ def _make_time_estimate(kind):
                 linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
                     _SEEBECK_LOAD_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit,
                     per_step=rhs.per_step, counter=rhs.counter),))))
+            if _piezoresistive_coupled(context):   # transform + tensors beside each re-assembly (bounded by solves)
+                rhs = next(item for item in linear.items if item.label == te.DIFFUSION_RHS_ITEM)
+                stream = FLOAT64_BYTES * float(mesh.n_elements) * (
+                    _PIEZORESISTIVE_TRANSFORM_VALUES + _PIEZORESISTIVE_HOST_VALUES)
+                linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
+                    _PIEZORESISTIVE_ITEM, 'solve', rhs.count, 'bounded', (te.HostStream(stream), te.PythonCalls(40)),
+                    limit=rhs.limit, per_step=rhs.per_step, counter=rhs.counter),))))
         elif context.spec.is_3d:   # a 3D tensor mesh: refused by validate
             return te.TimeEstimate(not_estimated=('3D tensor mesh (not supported)',))
         else:
@@ -1604,11 +1699,14 @@ def _potential_physics_type(kind):
         mesh_periodic_axes=periodic_mesh_axes,   # periodic_condition: matched opposite window sides
         material_properties=_MATERIAL_PROPERTIES[kind],
         material_schema=spec.schema,
-        # electrostatics: the Pockels tensor (a material setting one); currents: S, allocated by heat_currents_seebeck
-        optional_material_schema=dict(OPTIONAL_POCKELS_SCHEMA if kind == 'electrostatics' else OPTIONAL_SEEBECK_SCHEMA),
+        # electrostatics: the Pockels tensor (a material setting one); currents: S, allocated by heat_currents_seebeck,
+        # and pi_11 / pi_12 / pi_44 / gauge_factor, allocated by solid_currents_piezoresistive
+        optional_material_schema=dict(OPTIONAL_POCKELS_SCHEMA) if kind == 'electrostatics' else {
+            **OPTIONAL_SEEBECK_SCHEMA, **OPTIONAL_PIEZORESISTIVE_SCHEMA},
         state_fields=state_infos,
         output_fields=field_infos + tuple(THREE_D_FIELD_INFOS[kind].values()),   # E_z, z flux, zz: 3D only
-        source_slots={spec.slot: _SLOT_DOCS[kind], **(_SEEBECK_SLOT_DOC if kind == 'currents' else {})},
+        source_slots={spec.slot: _SLOT_DOCS[kind],
+                      **({**_SEEBECK_SLOT_DOC, **_PIEZORESISTIVE_SLOT_DOC} if kind == 'currents' else {})},
         supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY),
         default_study={'type': STATIONARY_STUDY},
         uses_dispersion=False,

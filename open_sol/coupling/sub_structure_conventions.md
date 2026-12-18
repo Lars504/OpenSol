@@ -133,6 +133,16 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   mixes them like any array. Peltier without Seebeck on the pair is an error (Kelvin: one S, and only the Seebeck
   coupling allocates it). The Seebeck part of J . E lives in q_joule (currents_heat_joule), the S T J flux in the
   Peltier slot: dropping either breaks the junction balance. electric_currents_transient / _ac are not wired.
+- Piezoresistive (`definitions_piezoresistive.py`; law, transform and conductivity in
+  `physics/potential/piezoresistive.py`): solid_currents_piezoresistive (solid_mechanics / _3d -> electric_currents
+  'resistivity_change', one float32 (6, n_elements) Voigt slot: same-mesh, element meshes only, like the
+  thermoelectric slots). The transform computes Delta itself from the solid's stress_* / strain_* and the target's
+  pi_11 / pi_12 / pi_44 / gauge_factor arrays (allocated through `target_material_arrays`, no trigger property), so
+  the currents solver only knows "a resistivity change": it re-assembles sigma (I + Delta)^-1 and re-factorises per
+  transfer. The crystal rotation is a coupling param (one wafer orientation per target); several targets of one
+  solid each get their own coupling. Those arrays are read at transfer time only: a field-dependent pi changes the
+  conductivity at the next solid solve, not on its own `materials_changed`. One-way; electric_currents_ac /
+  _transient are not wired (diagonal conductivity there).
 
 ## Couplings across meshes
 - `CouplingType.mesh_transfer` / `value_kind` / `partner_materials` (comments in model/schema.py): 'field' transforms

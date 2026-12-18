@@ -22,6 +22,7 @@ from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, c
                              film_flux, film_jump, film_quadratic, film_trace_terms, make_contact_layer)
 from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS, species_concentration
+from .piezoresistive import RESISTIVITY_CHANGE_SLOT, piezoresistive_tensor
 from .shells import DCShellMixin
 from .solver import (DRIVE_VOLTAGE_PREFIX, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT, RENDERERS, SEEBECK_ARRAY,
                      SEEBECK_SLOT, IonicMedium, _face_held_by, electrolyte_scalars, faces_touch_mirror, held_face_bc,
@@ -52,12 +53,17 @@ class FEMPotentialMixin(DCShellMixin):
         self.kind = kind
         self.spec = KINDS[kind]
         self.material_schema = dict(self.spec.schema)
-        self.slot_names = (self.spec.slot, SEEBECK_SLOT) if kind == 'currents' else (self.spec.slot,)
+        self.slot_names = ((self.spec.slot, SEEBECK_SLOT, RESISTIVITY_CHANGE_SLOT) if kind == 'currents'
+                           else (self.spec.slot,))
         # Seebeck (currents): the element-mean grad T of the SEEBECK_SLOT (float32 (d, n_elements) run backend, None
         # until a heat_currents_seebeck transfer) and the host float64 (n_elements, d) sigma S grad T of the last solve
         # (None: no Seebeck current), subtracted from sigma E in J and q_joule
         self._temperature_gradient = None
         self._seebeck_flux = None
+        # piezoresistivity (currents, coupling solid_currents_piezoresistive): Delta rho / rho0 of the
+        # RESISTIVITY_CHANGE_SLOT, float32 (6, n_elements) run backend, None until the first transfer; folded into the
+        # operator tensor at each assembly (_coupled_tensor)
+        self._resistivity_change = None
         self.held_regions = []
         self._electrodes = ElectrodeTies(lambda: f"{self.spec.label} '{self.name}'")   # non-voltage drives
         self._source_dirty = True
@@ -127,11 +133,35 @@ class FEMPotentialMixin(DCShellMixin):
         if name == SEEBECK_SLOT and SEEBECK_SLOT in self.slot_names:
             self._inject_temperature_gradient(array)
             return
+        if name == RESISTIVITY_CHANGE_SLOT and RESISTIVITY_CHANGE_SLOT in self.slot_names:
+            self._inject_resistivity_change(array)
+            return
         if name != self.spec.slot:
             raise ValueError(f"{self.spec.label} '{self.name}' accepts sources {', '.join(self.slot_names)}; got "
                              f"'{name}'")
         self.xp.copyto(self.fields['source'], self.xp.asarray(array, dtype=DTYPE))
         self._source_dirty = True
+
+    # --- piezoresistivity (solid_currents_piezoresistive) ----------------------
+    def _inject_resistivity_change(self, array) -> None:
+        """RESISTIVITY_CHANGE_SLOT: Delta rho / rho0 per element, (6, n_elements) Voigt xx, yy, zz, yz, xz, xy on this
+        mesh; kept in a float32 buffer, re-assembled (and re-factorised) at the next step."""
+        xp = self.xp
+        shape = (6, self.domain.mesh.n_elements)
+        if tuple(array.shape) != shape:
+            raise ValueError(f"{self.spec.label} '{self.name}': source '{RESISTIVITY_CHANGE_SLOT}' of shape "
+                             f'{tuple(array.shape)}, expected {shape} (Voigt Delta per element, same mesh)')
+        if self._resistivity_change is None:
+            self._resistivity_change = xp.zeros(shape, dtype=DTYPE)
+        xp.copyto(self._resistivity_change, xp.asarray(array, dtype=DTYPE), casting='same_kind')
+        self.system.operator_dirty = True
+
+    def _coupled_tensor(self, tensor):
+        """The assembly tensor with the piezoresistive change folded in (piezoresistive.piezoresistive_tensor; the
+        base tensor itself without a transferred change)."""
+        if self._resistivity_change is None:
+            return tensor
+        return piezoresistive_tensor(tensor, to_host(self._resistivity_change), f"{self.spec.label} '{self.name}'")
 
     # --- Seebeck current (heat_currents_seebeck) ------------------------------
     def _inject_temperature_gradient(self, array) -> None:
@@ -859,7 +889,8 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         the tied electrodes, factorise."""
         materials = self.domain.materials
         names = self.spec.coefficient_arrays
-        self._tensor = self.spec.coefficient_scale * coefficient_tensor(*(getattr(materials, name) for name in names))
+        self._tensor = self._coupled_tensor(
+            self.spec.coefficient_scale * coefficient_tensor(*(getattr(materials, name) for name in names)))
         if self.ionic_media:   # the whole loss term is potential's: rewritten from the media and current held regions
             coefficient, drive = self._ionic_loss()
             inside = coefficient > 0.0

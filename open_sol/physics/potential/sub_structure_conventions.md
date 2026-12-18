@@ -178,6 +178,12 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   `_tensor`); `_publish_fields` subtracts sigma S grad T from J and from q_joule (J . E, so the V I balance stays
   exact). The tensor-grid PotentialPhysics has no such slot. terminal_matrix difference columns omit the load (they
   are the operator's). A seebeck change (S(T)) marks the source dirty, not the operator.
+- Piezoresistivity (electric_currents on element meshes; coupling solid_currents_piezoresistive, rules in
+  `piezoresistive.py`): the 'resistivity_change' slot (Delta, float32 (6, n_elements)) marks the operator dirty; both
+  rebuild_operators pass their base tensor through `FEMPotentialMixin._coupled_tensor`, so `_tensor` (J, q_joule,
+  the Seebeck load, terminal matrices, `operator_tensor()`) is the strained one. A new assembly path must go through
+  it too. 3D tetrahedra then assemble a full 3 x 3 tensor although their sigma_dc arrays are diagonal. The base must
+  be isotropic where Delta != 0 (raises); renderer material fields still show the unstrained sigma_dc.
 
 ## Open boundaries (`open_boundaries.py`: infinite_elements, periodic_condition)
 - Both features run on triangles and tetrahedra for electric_currents, electrostatics, electric_currents_ac and

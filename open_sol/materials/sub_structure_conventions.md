@@ -69,3 +69,6 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   so adding it to an entry changes no other model.
 - The library has no temperature coefficient property: conductor entries state theirs in the description as a
   sigma_dc(heat_T) expression for the user to write.
+- `pi_11` / `pi_12` / `pi_44` (cube axes, 1/Pa) and `gauge_factor` (electrical dict) are read only with
+  solid_currents_piezoresistive (arrays allocated by the coupling): `silicon_p_doped` / `silicon_n_doped` carry them;
+  the plain `silicon` entry (intrinsic, no sigma_dc) does not, since the coefficients depend on the doping type.
