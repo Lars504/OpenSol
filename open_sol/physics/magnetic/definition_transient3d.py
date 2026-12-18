@@ -9,6 +9,7 @@ level."""
 from dataclasses import replace
 
 from ...core import time_estimate as te
+from ...core.body_totals import FORCE_SUFFIXES
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES,
                                      MemoryEstimate, host_lu_bytes)
@@ -37,7 +38,6 @@ from .definition_transient import _ja_increments, _sets_ja, jiles_atherton_ops, 
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
-from .lorentz3d import FORCE_SUFFIXES
 from .definition_magnets import JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, magnet_material_issues
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_3D_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA,
                         REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
@@ -848,7 +848,7 @@ def _scalar_outputs(settings_values, physics_spec):
     numerical_dissipation, energy_balance_error, the window's Lorentz totals lorentz_force_x .. lorentz_torque_z, then
     <coil>_current / _voltage / _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled
     solid_conductor and <region>_power (+ _axis_torque for a rotation) per enabled moving_conductor, each with its
-    Lorentz totals <feature>_force_x .. _torque_z (lorentz3d.FORCE_SUFFIXES); per enabled harmonic_analysis
+    Lorentz totals <feature>_force_x .. _torque_z (core.body_totals.FORCE_SUFFIXES); per enabled harmonic_analysis
     <feature>_steady, _steady_time, _change."""
     names = ['energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'mechanical_power', 'mechanical_energy',
              'input_energy', 'numerical_dissipation', 'energy_balance_error',

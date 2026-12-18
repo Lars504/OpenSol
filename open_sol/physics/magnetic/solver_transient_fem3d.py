@@ -40,6 +40,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ...core.backend import to_host
+from ...core.body_totals import reached_planes, totals_scalars, unfold_totals
 from ...core.constants import DTYPE, FACES_3D, MU0
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.iteration_log import IterationStream, active_log
@@ -61,7 +62,7 @@ from .harmonic_analysis import PeriodicSteadyState, RunningHarmonics
 from .hysteresis3d import _PAIR_COLUMNS, _PAIR_ROWS, HYSTERESIS_MODELS, HysteresisPoints3D
 from .magnet_law import (MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION, magnet_law_from_arrays,
                          magnetize_ja)
-from .lorentz3d import reached_planes, rule_positions, totals_scalars, unfold_totals
+from .lorentz3d import rule_positions
 from .materials import (CONDUCTIVITY_3D_ARRAYS, JA_INITIAL_3D_ARRAYS, MAGNETIC_TRANSIENT_3D_SCHEMA,
                         PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
 from .motion3d import element_peclet, moving_conductor, refuse_mirror_misfit, velocity_blocks
@@ -623,7 +624,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
     def lorentz_scalars(self) -> dict:
         """<body>_force_x / _y / _z [N] and _torque_x / _y / _z [N m] (about the model origin) of each coil, solid
         conductor and of the whole window ('lorentz') at the latest step: int J x B dV and int r x (J x B) dV, unfolded
-        over the model mirror planes the body reaches (lorentz3d; none without mirror planes)."""
+        over the model mirror planes the body reaches (core.body_totals; none without mirror planes)."""
         mirror = getattr(self, 'mirror_faces', {}) or {}
         window = self.domain.mesh.window
         values = {}

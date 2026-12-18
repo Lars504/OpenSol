@@ -7,6 +7,7 @@ import math
 from dataclasses import replace
 
 from .definition_homogenization import inductance_matrix_feature
+from ...core.body_totals import FORCE_SUFFIXES
 from ...core.constants import MU0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
@@ -35,7 +36,6 @@ from .definition_magnetostatics import (_ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURV
                                         magnetostatics_solve_method, mirror_plane_issues, saturation_iterations,
                                         with_solve_method)
 from .fields import MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PROBE_COMPONENTS
-from .lorentz3d import FORCE_SUFFIXES
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_3D_PROPERTY_ARRAYS, MAGNETIC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
 from .infinite_elements import INFINITE_ELEMENTS_3D
@@ -197,7 +197,7 @@ _PHYSICS_SUMMARY = ('Static magnetic fields of coils, permanent magnets, magneti
 
 def _scalar_outputs_3d(settings_values, physics_spec):
     """energy, then per enabled coil <coil>_flux_linkage / _inductance and the Lorentz totals <coil>_force_x / _y /
-    _z, _torque_x / _y / _z (lorentz3d.FORCE_SUFFIXES)."""
+    _z, _torque_x / _y / _z (core.body_totals.FORCE_SUFFIXES)."""
     names = list(_scalar_outputs(settings_values, physics_spec))
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
