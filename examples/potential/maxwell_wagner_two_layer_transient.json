@@ -1,0 +1,262 @@
+{
+  "title": "Maxwell-Wagner charging of two lossy layers after a voltage step (electric currents, transient, analytic)",
+  "description": "Two lossy dielectric layers in series are switched onto a voltage: charge builds up at their interface (Maxwell-Wagner relaxation), checked against the closed-form exponential.\n\n### Model\n- `electric_currents_transient` on planar triangles (linear elements, 0.25 mm), out-of-plane thickness `t_out`.\n- Layer `left` (`d_1`, `sigma_1`, `eps_1`) from x = 0 and layer `right` (`d_2`, `sigma_2`, `eps_2`) after it; top and bottom faces insulated, so the problem is 1D.\n- `drive`: terminal on the left face at `V0` (drive voltage, no waveform: an ideal step at t = 0, the model starts at rest); `ground` on the right face.\n- `interface`: potential probe on the interface.\n- Time scheme BDF2 (second-order backward differences) with `dt_step` = tau / 50 up to `t_end` = 3 tau.\n\n### Analytic\n- Per layer a conductance G_k = sigma_k W t / d_k and a capacitance C_k = eps0 eps_k W t / d_k in parallel; the two in series.\n- Right after the step the capacitances divide the voltage: u_0 = V0 C_1 / (C_1 + C_2); at the end the conductances: u_inf = V0 G_1 / (G_1 + G_2).\n- u(t) = u_inf + (u_0 - u_inf) exp(-t / tau), tau = eps0 (eps_1 d_2 + eps_2 d_1) / (sigma_1 d_2 + sigma_2 d_1).\n- Terminal current I(t) = G_1 (V0 - u) - C_1 du/dt: a capacitive spike, then a decay to V0 G_1 G_2 / (G_1 + G_2).\n- The potential is linear in each layer, so the elements are exact in space: only the time scheme errs, by about (dt / tau)^2.\n\n### Probes tab\nThe `interface` probe with the dashed `interface_exact` (the sample at t = 0 is the state at rest, before the step).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `u_check` | interface potential at t = tau [V] | 2e-3 (BDF2 time error ~1e-4) |\n| `I_end` | terminal current at `t_end` [A] | 1e-3 |\n\n### Curves & tables\n`currents.drive` lists the terminal voltage and its current (conduction and displacement parts) at every step.\n\n### Notes\nRuns in about a second on the cpu. Switch `time_scheme` to backward Euler to see the first-order lag (~1 % at tau), or give `drive` a waveform such as `PULSE(0 1 0 0 0 2e-7 4e-7)` to see the interface charge and discharge.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "V0",
+      "expression": 1.0,
+      "description": "step voltage of the terminal [V]"
+    },
+    {
+      "name": "d_1",
+      "expression": "1*mm",
+      "description": "thickness of the left layer [m]"
+    },
+    {
+      "name": "d_2",
+      "expression": "1*mm",
+      "description": "thickness of the right layer [m]"
+    },
+    {
+      "name": "W",
+      "expression": "0.5*mm",
+      "description": "height of the slab in the drawing [m]"
+    },
+    {
+      "name": "t_out",
+      "expression": 0.5,
+      "description": "out-of-plane thickness [m]"
+    },
+    {
+      "name": "sigma_1",
+      "expression": 0.0001,
+      "description": "electrical conductivity of the left layer [S/m]"
+    },
+    {
+      "name": "eps_1",
+      "expression": 2.0,
+      "description": "relative permittivity of the left layer"
+    },
+    {
+      "name": "sigma_2",
+      "expression": 1e-05,
+      "description": "electrical conductivity of the right layer [S/m]"
+    },
+    {
+      "name": "eps_2",
+      "expression": 8.0,
+      "description": "relative permittivity of the right layer"
+    },
+    {
+      "name": "G_1",
+      "expression": "sigma_1*W*t_out/d_1",
+      "description": "conductance of the left layer [S]"
+    },
+    {
+      "name": "G_2",
+      "expression": "sigma_2*W*t_out/d_2",
+      "description": "conductance of the right layer [S]"
+    },
+    {
+      "name": "C_1",
+      "expression": "eps0_const*eps_1*W*t_out/d_1",
+      "description": "capacitance of the left layer [F]"
+    },
+    {
+      "name": "C_2",
+      "expression": "eps0_const*eps_2*W*t_out/d_2",
+      "description": "capacitance of the right layer [F]"
+    },
+    {
+      "name": "tau",
+      "expression": "(C_1 + C_2)/(G_1 + G_2)",
+      "description": "interface relaxation time [s]; derived: eps0 (eps_1 d_2 + eps_2 d_1) / (sigma_1 d_2 + sigma_2 d_1), ~0.8 us"
+    },
+    {
+      "name": "u_0",
+      "expression": "V0*C_1/(C_1 + C_2)",
+      "description": "interface potential right after the step (capacitive divider) [V]"
+    },
+    {
+      "name": "u_inf",
+      "expression": "V0*G_1/(G_1 + G_2)",
+      "description": "final interface potential (resistive divider) [V]"
+    },
+    {
+      "name": "dt_step",
+      "expression": "tau/50",
+      "description": "time step [s]"
+    },
+    {
+      "name": "t_end",
+      "expression": "3*tau",
+      "description": "study duration [s]"
+    },
+    {
+      "name": "t_check",
+      "expression": "tau",
+      "description": "time of the derived value u_check [s]"
+    }
+  ],
+  "domain": {
+    "size_x": "d_1 + d_2",
+    "size_y": "W"
+  },
+  "geometry": [
+    {
+      "name": "left",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": 0.0,
+        "x1": "d_1",
+        "y1": "W"
+      }
+    },
+    {
+      "name": "right",
+      "kind": "rectangle",
+      "params": {
+        "x0": "d_1",
+        "y0": 0.0,
+        "x1": "d_1 + d_2",
+        "y1": "W"
+      }
+    },
+    {
+      "name": "interface_point",
+      "kind": "point",
+      "params": {
+        "x": "d_1",
+        "y": "W/2"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "left_layer",
+      "library": null,
+      "properties": {
+        "sigma_dc": "sigma_1",
+        "eps_dc": "eps_1"
+      },
+      "dispersion": null,
+      "selection": [
+        "left"
+      ]
+    },
+    {
+      "name": "right_layer",
+      "library": null,
+      "properties": {
+        "sigma_dc": "sigma_2",
+        "eps_dc": "eps_2"
+      },
+      "dispersion": null,
+      "selection": [
+        "right"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents_transient",
+      "settings": {
+        "time_step": "dt_step",
+        "time_scheme": "bdf2",
+        "discretization": "linear",
+        "thickness": "t_out"
+      },
+      "features": [
+        {
+          "name": "drive",
+          "type": "terminal",
+          "selection": [
+            "x_lo"
+          ],
+          "params": {
+            "drive": "voltage",
+            "voltage": "V0"
+          },
+          "enabled": true
+        },
+        {
+          "name": "ground",
+          "type": "ground",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "interface",
+          "type": "probe",
+          "selection": [
+            "interface_point"
+          ],
+          "params": {
+            "component": "V"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "0.25*mm"
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "cpu"
+  },
+  "study": {
+    "type": "time_dependent",
+    "settings": {
+      "duration": "t_end",
+      "output_interval": "t_end/6"
+    },
+    "stored_fields": [
+      "currents.V"
+    ],
+    "sweep": null
+  },
+  "derived_values": [
+    {
+      "name": "u_check",
+      "expression": "values",
+      "selection": [],
+      "operation": "at",
+      "source": "currents.interface",
+      "at": "t_check",
+      "reference": "u_inf + (u_0 - u_inf)*exp(-t_check/tau)",
+      "tolerance": 0.002
+    },
+    {
+      "name": "I_end",
+      "expression": "currents_drive_current",
+      "selection": [],
+      "operation": "mean",
+      "reference": "G_1*(V0 - u_inf - (u_0 - u_inf)*exp(-t_end/tau)) + C_1*(u_0 - u_inf)/tau*exp(-t_end/tau)",
+      "tolerance": 0.001
+    }
+  ],
+  "analytic_curves": [
+    {
+      "name": "interface_exact",
+      "target": "currents.interface",
+      "expression": "u_inf + (u_0 - u_inf)*exp(-t/tau)"
+    }
+  ]
+}

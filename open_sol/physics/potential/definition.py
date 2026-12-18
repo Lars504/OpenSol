@@ -1575,3 +1575,5 @@ def register(registry):
                 "waveguide's refractive index, and the guided light gains a phase of about 0.1 rad. Steady state.")
     registry.register_selftests(_selftest_cases)
     register_ac(registry)
+    from .definition_transient import register as register_transient   # electric_currents_transient, after AC
+    register_transient(registry)

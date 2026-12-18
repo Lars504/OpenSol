@@ -216,7 +216,7 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   coupling is currents_ac_heat_joule (`coupling/definitions_acdc.py`: q_joule into heat, a 'value' term right after
   each solve); a sigma_dc expression of heat_T closes the loop (no coupling).
 
-## Electric currents in time (`solver_transient_fem.py`, `fields_transient.py`; solver landed, definition pending)
+## electric_currents_transient (`definition_transient.py`, `solver_transient_fem.py`, `fields_transient.py`)
 - `PotentialTransientFEMPhysics` (triangles planar / axisymmetric, straight tetrahedra): real G (sigma) + c0 / dt C
   (eps0 eps) on electric_currents_ac's material arrays and terminal vocabulary. Terminal ties, the held / free
   partition, held-value propagation, boundary claims, post-processing rule values and probe location are module
@@ -239,9 +239,23 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   balance (the scheme's loss), not a check. Conservation: terminals + grounds + volume sources sum to 0.
 - initial 'stationary' (DC conduction at t0) needs sigma_dc > 0 in every window element and is refused beside an
   external circuit (FieldCircuit has no coupled operating-point start yet: open item).
-- For the definition block: `kept_factor_count`, `transient_memory_items` (host / device items besides the factors)
-  and `transient_solve_counts` (solves / factorisations) are the estimate helpers (import them lazily: the solver
-  module imports cupy-backed modules); `terminal_series()` holds the per-sub-step terminal series.
+- Estimates: `kept_factor_count`, `transient_memory_items` (host / device items besides the factors) and
+  `transient_solve_counts` (solves / factorisations) live beside the solver (the definition imports them lazily: the
+  solver module imports cupy-backed modules); a change of the solver's allocations, LRU or restart rules changes them
+  in the same edit. The definition books kept_factor_count factors (host heuristic or cuDSS items, each x factors)
+  and counts the waveform / circuit corners of the study (`_breakpoint_count`: each a landing solve and up to two
+  operators) by parsing the raw waveform / netlist text; adaptive sub-steps are not priced.
+- Definition: material Params and arrays are electric_currents_ac's (`ELECTRIC_CURRENTS_AC.material_properties`), so
+  definition_transient imports definition_ac (registered from definition.register after it). Terminal / ground
+  results are 'table's of the `terminal_series()` rows (one per accepted sub-step and the initial state), the latest
+  values as top-level keys. The adaptive_time_step / time_tolerance Params are circuit_step_params with this type's
+  help (adaptive also without a circuit). Waveforms are SPICE source text (`core.circuit_sources.parse_source`;
+  validation parses it, an empty text is the constant value). Not yet: periodic_condition (the solver has
+  add_periodic_pairs; it needs the SymmetryMap dof matching of electric_currents_ac's periodic feature), mirror
+  planes, a coupled operating-point start beside a circuit, couplings (heat Joule).
+- Self-tests (`selftests_transient.py`): Maxwell-Wagner two layers against the lumped network stepped on the run's
+  own times (exact, any scheme / landing / circuit) and the closed form (convergence ratios); a current-charged
+  insulator (exact ramp) on triangles and tetrahedra; example `potential/maxwell_wagner_two_layer_transient`.
 
 ## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`)
 - PotentialPhysics designs the kind's xx / yy coefficient arrays (sigma_dc or eps_dc; the coefficient carries

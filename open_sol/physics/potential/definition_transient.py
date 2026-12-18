@@ -1,0 +1,656 @@
+"""Model-layer definition of the 'electric_currents_transient' physics type (electric currents in the time domain:
+conduction sigma_dc plus displacement eps0 eps_dc d/dt, the potential on triangles (planar / axisymmetric) or
+tetrahedra; grounds, voltage / current / floating / circuit terminals with SPICE waveforms, volume current sources,
+probes, an external circuit; settings, validation, estimates, scalars, the terminal series tables) and its selftest
+loader; registered by definition.register. Material Params and arrays are electric_currents_ac's (sigma_dc / eps_dc per
+axis: one set of MaterialGrid arrays for both types). The create builds PotentialTransientFEMPhysics
+(solver_transient_fem.py). Imports no cupy at module level."""
+import math
+from dataclasses import replace
+
+from ...core import time_estimate as te
+from ...core.circuit_sources import parse_source
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
+                                     MemoryEstimate, host_lu_bytes)
+from ...core.mirror import mirror_faces
+from ...core.time_stepping import BDF_SCHEMES
+from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
+from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
+                                         MAGNETIC_AC_DIRECT_BACK_ENDS, axisymmetric_issues, element_order,
+                                         face_conflicts, geometry_param, is_axisymmetric, linear_solver_cudss,
+                                         material_follows_state, numpy_calls, selected_material_sets,
+                                         validate_points_inside)
+from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
+from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
+                                         SPLU_WARN_UNKNOWNS)
+from ...solvers.roles import SolverRole
+from ...solvers.sparse_direct import scipy_available
+from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE, TIME_TOLERANCE_SETTING,
+                               circuit_port_count, circuit_step_params, external_circuit_feature, shortest_interval,
+                               validate_circuit_drive)
+from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
+from .definition_ac import ELECTRIC_CURRENTS_AC
+from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, INITIAL_STATES,
+                               TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
+                               TRANSIENT_TERMINAL_UNITS, TRANSIENT_TOTALS, transient_field_names)
+
+CURRENTS_TRANSIENT_TYPE_NAME = 'electric_currents_transient'   # = selftests_transient.CURRENTS_TRANSIENT_TYPE_NAME
+_GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
+_BOUNDARY_FEATURES = frozenset({'ground', 'terminal'})
+_WAVEFORM_FEATURES = ('terminal', 'current_source')
+_DRIVEN = ('voltage', 'current')   # terminal drives with a value and a waveform
+# The 'linear' job: one real symmetric factor per operator scale c0 / dt (magnetic.circuit.RecycledFactor(real=True):
+# LDL^T, kept in an LRU); Automatic on the gpu backend with nvmath-python a double cuDSS factor, else host SuperLU.
+CURRENTS_TRANSIENT_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
+                                            setting_choices={'back_end': MAGNETIC_AC_DIRECT_BACK_ENDS},
+                                            auto_back_ends={TRIANGLE_MESH: 'cudss', TETRAHEDRON_MESH: 'cudss'})
+_OPERATOR_PROPERTY_NAMES = ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz', 'eps_dc', 'eps_dc_xx',
+                            'eps_dc_yy', 'eps_dc_zz')
+_CONDUCTIVITY_NAMES = _OPERATOR_PROPERTY_NAMES[:4]
+
+
+# ---- settings ----
+_GEOMETRY_PARAM = geometry_param(
+    'currents in the (x, y) plane of a slab `thickness` deep (terminal currents in A)',
+    'currents in (r, z) planes of a body of revolution; terminal currents, joule_loss and the energies are whole '
+    'rings',
+    'currents flow in the drawing plane; results are those of the out-of-plane thickness.',
+    'Currents flow in the (r, z) plane; results are those of the whole ring.')
+_TIME_STEP_PARAM = Param(
+    'time_step', 'float', 1e-6, label='Time step', unit='s', min=0.0, min_exclusive=True,
+    help='Step of the time scheme (dt_limit) and the largest sub-step: the steps land on the corners of the terminal '
+         'and current-source waveforms and of an external circuit (PULSE / PWM edges, PWL points, the SIN delay, '
+         'switching events; backward Euler restarts after each). Resolve the relaxation times of interest: a '
+         'homogeneous lossy medium relaxes with tau = eps0 eps_dc / sigma_dc, two layers in series (Maxwell-Wagner) '
+         'with tau = eps0 (eps1 d2 + eps2 d1) / (sigma1 d2 + sigma2 d1); backward Euler needs ~50 steps per tau for '
+         '1 %, BDF2 ~10. Each distinct step length is one factorisation (kept: time_step operators first).',
+    tip='Length of one time step. Use several steps per charging or relaxation time of the device.')
+_TIME_SCHEME_PARAM = Param(
+    'time_scheme', 'choice', 'backward_euler', label='Time scheme', choices=BDF_SCHEMES,
+    choice_labels=(('backward_euler', 'Backward Euler (first order)'),
+                   ('bdf2', 'Second-order backward differences')),
+    help="'backward_euler': first order, strongly damped (numerical_dissipation > 0); 'bdf2': variable-step "
+         'second-order backward differences. Both restart by two backward-Euler steps after the initial state and '
+         'every waveform corner or switching event (an ideal edge makes the potential jump), the first of them '
+         'never error-judged. An external circuit steps with the same scheme.',
+    tip='How the time steps are taken. Backward Euler is robust; the second-order scheme is more accurate for the '
+        'same step.')
+
+
+def _step_params():
+    """circuit_step_params with this type's help: adaptive steps here also work without a circuit (the local error
+    of the potential at the free nodes)."""
+    adaptive, tolerance = circuit_step_params()
+    return (replace(adaptive, help=(
+                'False: every step is time_step, shortened only to land on the waveform / circuit corners and '
+                'switching events (backward Euler restarts after each). True: the step length follows the local '
+                'truncation error of the potential at the free nodes (and, with an external circuit, of its charges '
+                'and fluxes and the terminal potentials) against time_tolerance (core.time_stepping.StepController: '
+                'rejected steps are retaken shorter, growth at most x2), time_step being the largest step, landing on '
+                'the same corners. Works with or without an external circuit.'),
+                    tip='Let the solver choose shorter steps where the potential changes fast (switching edges) and '
+                        'longer ones elsewhere, up to the time step.'),
+            replace(tolerance, help=(
+                'Relative local-error tolerance of an adaptive step on the potential (absolute floor 1e-6 V; with an '
+                'external circuit also its charges, fluxes and currents): a step whose error norm exceeds 1 is '
+                'retaken shorter. Unused with a fixed step.')))
+
+
+_INITIAL_PARAM = Param(
+    'initial', 'choice', 'rest', label='Initial state', choices=INITIAL_STATES,
+    choice_labels=(('rest', 'At rest (zero potential)'), ('stationary', 'Direct-current state at the start')),
+    help="'rest': V = 0 everywhere at the study start; the drives switch on with the first step (a voltage "
+         "terminal is an ideal step from 0, its displacement current a large first-step spike). 'stationary': the "
+         'DC conduction solution -div(sigma_dc grad V) = q at the drives\' start values (no displacement current '
+         'before t0): needs sigma_dc > 0 in every window element (a run error otherwise; an insulator leaves its '
+         'potential undetermined) and refused with an external circuit (its transient starts from its own IC '
+         'values).',
+    tip='Where the run starts: everything at zero volts, or the steady direct-current state of the drives at the '
+        'start time.')
+_THICKNESS_PARAM = Param(
+    'thickness', 'float', 1.0, label='Out-of-plane thickness', unit='m', min=0.0, min_exclusive=True,
+    visible_if=(('geometry', ('planar',)),),
+    help='2D planar runs: terminal currents, joule_loss and the energies are those of a slab this thick (the '
+         'per-metre values x thickness). Ignored when axisymmetric (whole rings) and in 3D.',
+    tip='Depth of the drawn cross-section along z; terminal currents are those of this thickness.')
+_SETTINGS = (_GEOMETRY_PARAM, _TIME_STEP_PARAM, _TIME_SCHEME_PARAM, *_step_params(), _INITIAL_PARAM, _THICKNESS_PARAM,
+             DISCRETIZATION_PARAM)
+
+
+# ---- feature callbacks ----
+def _boundary_entities(ctx, selection):
+    """Mesh edges (triangles) or faces (tetrahedra) of a boundary selection (outer faces, object outlines)."""
+    if ctx.domain.grid_kind == TETRAHEDRON_MESH:
+        return ctx.boundary_faces(selection.entities)
+    return ctx.boundary_edges(selection.entities)
+
+
+def _waveform(values):
+    """The feature's waveform text, None when empty (a constant value)."""
+    text = str(values.get('waveform') or '').strip()
+    return text or None
+
+
+def _apply_ground(ctx, solver, feature_spec, values, selection):
+    return solver.add_ground(feature_spec.name, _boundary_entities(ctx, selection))
+
+
+def _series_table(solver, name, keys, units):
+    """'table' of one boundary's series: a row [time, <keys>] per accepted sub-step (and the initial state), the latest
+    values as top-level keys, the time list as 'times'."""
+    series = solver.terminal_series()
+    times = series.get('times', [])
+    columns = [series.get(f'{name}_{key}', [math.nan] * len(times)) for key in keys]
+    rows = [[time, *(column[index] for column in columns)] for index, time in enumerate(times)]
+    latest = {key: (column[-1] if column else math.nan) for key, column in zip(keys, columns)}
+    return {'kind': 'table', 'columns': ['time', *keys], 'units': ['s', *units], 'rows': rows, 'feature': name,
+            'times': list(times), 'time': solver.time, **latest}
+
+
+def _ground_result(session, solver, ground, feature_spec, options):
+    return _series_table(solver, ground.name, ('current',), ('A',))
+
+
+def _apply_terminal(ctx, solver, feature_spec, values, selection):
+    """A terminal of the drive; the value (voltage / current, the waveform's scale) of a voltage / current drive
+    follows a reused sweep build."""
+    drive = values['drive']
+    value = values[drive] if drive in _DRIVEN else 0.0
+    terminal = solver.add_terminal(feature_spec.name, _boundary_entities(ctx, selection), drive, value,
+                                   _waveform(values) if drive in _DRIVEN else None)
+    if drive in _DRIVEN:
+        ctx.follow_parameters(feature_spec.params, values, (drive,),
+                              lambda level: solver.set_terminal_value(terminal, level), solver,
+                              f"feature '{feature_spec.name}'")
+    return terminal
+
+
+def _terminal_result(session, solver, terminal, feature_spec, options):
+    return _series_table(solver, terminal.name, TRANSIENT_TERMINAL_KEYS, TRANSIENT_TERMINAL_UNITS)
+
+
+def _apply_current_source(ctx, solver, feature_spec, values, selection):
+    return solver.add_current_source(feature_spec.name, ctx.domain_mask(selection.entities), values['current_density'],
+                                     _waveform(values))
+
+
+def _source_result(session, solver, source, feature_spec, options):
+    """The source's whole-device current [A] at the latest accepted time (level x int dV of its elements)."""
+    current = source.total * source.level(solver.time)
+    return {'kind': 'table', 'columns': ['feature', 'current'], 'units': ['', 'A'],
+            'rows': [[source.name, current]], 'current': current, 'time': solver.time}
+
+
+def _apply_probe(ctx, solver, feature_spec, values, selection):
+    if len(selection.objects) != 1:
+        raise ValueError(f"probe '{feature_spec.name}' needs exactly one point object, got {len(selection.objects)}")
+    name = selection.objects[0]
+    point = ctx.point_position(name) if ctx.domain.grid_kind == TETRAHEDRON_MESH else ctx.point(name)
+    return solver.add_probe_at(point, values['component'])
+
+
+_PROBE_UNITS = {'V': 'V', 'E_abs': 'V/m', 'J_abs': 'A/m^2', 'J_cond_abs': 'A/m^2', 'J_disp_abs': 'A/m^2'}
+
+
+def _probe_result(session, solver, probe, feature_spec, options):
+    from ...core.monitors import probe_result   # lazy: core.monitors imports cupy
+    return probe_result(probe, unit=_PROBE_UNITS[probe.field_component])
+
+
+# ---- validation (CPU only) ----
+def _unknowns(mesh, settings_values) -> int:
+    """Lagrange dofs of a Triangle- / TetrahedronMeshEstimate (nodes, + edges for P2; held dofs not taken out)."""
+    return int(mesh.n_nodes) + (int(mesh.n_edges) if element_order(settings_values) == 2 else 0)
+
+
+def _enabled(physics_spec, feature_type) -> list:
+    return [feature for feature in physics_spec.features if feature.enabled and feature.type == feature_type]
+
+
+def _params(feature) -> dict:
+    return feature.params if isinstance(feature.params, dict) else {}
+
+
+def _has_reference(physics_spec) -> bool:
+    """An enabled ground or voltage-driven terminal (the potential's reference)."""
+    return bool(_enabled(physics_spec, 'ground')) or any(_params(feature).get('drive', 'voltage') == 'voltage'
+                                                          for feature in _enabled(physics_spec, 'terminal'))
+
+
+def _has_circuit(physics_spec) -> bool:
+    return bool(_enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE))
+
+
+def _validate_transient(vctx, physics_spec, settings_values):
+    """Mirror planes (error), axisymmetric on tetrahedra (error) and the axis rules, a reference (ground or voltage
+    terminal; error without), initial 'stationary' beside an external circuit or without any conducting material
+    (errors), boundary conflicts, scipy, a cusolver_qr node (error), the host direct size limits."""
+    path = ('physics', physics_spec.name)
+    issues = []
+    if mirror_faces(vctx.spec, physics_spec.name):
+        issues.append(Issue('error', path, f'{CURRENTS_TRANSIENT_TYPE_NAME} does not unfold over model mirror planes '
+                                           '(a symmetry face of another physics): draw the whole model'))
+    mesh = vctx.mesh
+    axisymmetric = is_axisymmetric(settings_values)
+    if mesh is not None and mesh.kind == TETRAHEDRON_MESH and axisymmetric:
+        issues.append(Issue('error', path, "geometry 'axisymmetric' needs a 2D model; use 'planar' in 3D"))
+    elif axisymmetric:
+        issues.extend(axisymmetric_issues(vctx, physics_spec, path, CURRENTS_TRANSIENT_TYPE_NAME))
+    if not _has_reference(physics_spec):
+        issues.append(Issue('error', path, 'no ground and no voltage-driven terminal: the potential has no reference; '
+                                           'add a ground feature'))
+    if (settings_values or {}).get('initial') == 'stationary':
+        if _has_circuit(physics_spec):
+            issues.append(Issue('error', path, "initial 'stationary' beside an external_circuit: the circuit's "
+                                               'transient starts from its own IC values, not a coupled operating '
+                                               "point; use 'rest'"))
+        if not selected_material_sets(vctx, _CONDUCTIVITY_NAMES):
+            issues.append(Issue('error', path, "initial 'stationary' is the DC conduction state, but no material sets "
+                                               'sigma_dc (0 everywhere: the potential is undetermined); use '
+                                               "'rest' or give the materials a conductivity"))
+    issues.extend(face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, path))
+    if not scipy_available():
+        issues.append(Issue('error', path, f'{CURRENTS_TRANSIENT_TYPE_NAME} assembles on the host with scipy: pip '
+                                           'install scipy'))
+        return issues
+    resolved = (vctx.solvers(physics_spec) or {}).get('linear')
+    if resolved is not None and resolved.values.get('back_end') == 'cusolver_qr':
+        issues.append(Issue('error', path, f"linear solver '{resolved.node}': {CURRENTS_TRANSIENT_TYPE_NAME} "
+                                           'factorises host matrices: use a host direct or cuDSS back end, or '
+                                           'Automatic'))
+    if mesh is not None and mesh.kind in _GRIDS and not linear_solver_cudss(vctx.solvers(physics_spec)):
+        unknowns = _unknowns(mesh, settings_values)
+        three_d = mesh.kind == TETRAHEDRON_MESH
+        limit, warn = ((SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS) if three_d
+                       else (SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS))
+        if unknowns > limit:
+            issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the {limit:,} limit of the host direct '
+                                               'solver: coarsen the mesh, use linear elements or run on the gpu with '
+                                               'cuDSS'))
+        elif unknowns > warn:
+            issues.append(Issue('warning', path, f'{unknowns:,} unknowns: each host direct factor (one per distinct '
+                                                 'step length, a few kept) needs many GB; consider cuDSS on the gpu '
+                                                 'backend'))
+    return issues
+
+
+def _settings_of(vctx, physics_spec):
+    """Resolved settings of the physics (None when they do not resolve: the settings checks report that)."""
+    settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
+    return vctx.values(vctx.registry.physics_type(physics_spec.type).settings, settings)
+
+
+def _waveform_issues(vctx, physics_spec, feature_spec, values):
+    """The waveform text parses as a SPICE source (error otherwise); a PULSE / PWM whose corners lie closer than a fixed
+    time_step warns (the edge shape is not resolved; the steps still land on every corner)."""
+    text = _waveform(values)
+    if text is None or (feature_spec.type == 'terminal' and values.get('drive') not in _DRIVEN):
+        return []
+    path = feature_path(physics_spec, feature_spec)
+    try:
+        source = parse_source(text.split(), f"waveform of '{feature_spec.name}'")
+    except ValueError as exc:
+        return [Issue('error', path, str(exc))]
+    settings = _settings_of(vctx, physics_spec)
+    if settings is None or settings.get(ADAPTIVE_TIME_STEP_SETTING):
+        return []
+    interval = shortest_interval(source)
+    step = settings.get('time_step')
+    if interval is not None and isinstance(step, (int, float)) and step > interval:
+        return [Issue('warning', path, f'its {source.waveform.upper()} waveform has corners {interval:g} s apart, '
+                                       f'shorter than the fixed time_step {step:g} s: the edge shape is not resolved '
+                                       f'(the steps land on each corner); use a smaller time_step or '
+                                       f'{ADAPTIVE_TIME_STEP_SETTING}')]
+    return []
+
+
+def _validate_terminal(vctx, physics_spec, feature_spec, values):
+    return validate_circuit_drive(vctx, physics_spec, feature_spec, values) + _waveform_issues(vctx, physics_spec,
+                                                                                               feature_spec, values)
+
+
+# ---- physics factory, estimates ----
+def _create(ctx, physics_spec, values):
+    """PotentialTransientFEMPhysics with the build's 'linear' runtime; model mirror planes are refused."""
+    if mirror_faces(ctx.spec, physics_spec.name):
+        raise ValueError(f"{CURRENTS_TRANSIENT_TYPE_NAME} '{physics_spec.name}' does not unfold over model mirror "
+                         'planes')
+    from .solver_transient_fem import PotentialTransientFEMPhysics   # lazy: the solver imports cupy
+    return PotentialTransientFEMPhysics(
+        ctx.domain, values['time_step'], discretization=values[DISCRETIZATION_SETTING],
+        axisymmetric=is_axisymmetric(values), thickness=values['thickness'], time_scheme=values['time_scheme'],
+        adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING], time_tolerance=values[TIME_TOLERANCE_SETTING],
+        initial=values['initial'], host_solver=ctx.solvers(physics_spec.name)['linear'])
+
+
+def _steps_in_time(settings_values):
+    """Always: backward Euler / BDF2 with dt_limit = time_step."""
+    return True
+
+
+def _study_duration(spec, registry, parameters):
+    """Resolved time_dependent duration [s] of the model's study, None when it has none or does not resolve."""
+    study = spec.study
+    try:
+        params = registry.study_type(study.type).params
+        values = resolve_values(params, study.settings if isinstance(study.settings, dict) else {}, parameters)
+    except (KeyError, ValueError, TypeError):   # reported by validate
+        return None
+    duration = values.get('duration')
+    return float(duration) if isinstance(duration, (int, float)) and duration > 0 else None
+
+
+def _sources(physics_spec) -> list:
+    """SourceSpecs of the enabled features' waveforms and of the external circuit's sources and time-controlled
+    switches (raw params; text that does not parse is left out: validation reports it)."""
+    from ...core.circuit_netlist import parse_netlist
+    sources = []
+    for feature in physics_spec.features:
+        if not feature.enabled:
+            continue
+        params = _params(feature)
+        try:
+            if feature.type in _WAVEFORM_FEATURES and (feature.type != 'terminal' or
+                                                       params.get('drive', 'voltage') in _DRIVEN):
+                text = _waveform(params)
+                if text is not None:
+                    sources.append(parse_source(text.split(), feature.name))
+            elif feature.type == EXTERNAL_CIRCUIT_FEATURE:
+                netlist = parse_netlist(params.get('netlist'), feature.name)
+                sources.extend(element.source for element in netlist.elements
+                               if element.kind in 'VIS' and element.source is not None)
+        except (ValueError, TypeError):
+            continue
+    return [source for source in sources if not source.is_constant]
+
+
+def _breakpoint_count(physics_spec, duration) -> int:
+    """Waveform / circuit corners inside the study (each costs a landing step and up to two operators), 0 without a
+    duration."""
+    if duration is None:
+        return 0
+    count = 0
+    for source in _sources(physics_spec):
+        try:
+            count += int(source.breakpoints(0.0, duration).size)
+        except ValueError:   # a window over the waveform's period limit
+            continue
+    return count
+
+
+def _terminal_count(physics_spec, feature_type) -> int:
+    return len(_enabled(physics_spec, feature_type))
+
+
+def _memory_estimate(settings_values, mesh, context):
+    """Host: transient_memory_items (G, C, their reductions and one summed operator per kept factor, the assembly's
+    element blocks, dof vectors and the potential history, element results, one post-processing chunk, the circuit's
+    port responses, the terminal series over the study), kept_factor_count real LDL^T factors (SuperLU heuristic:
+    2D FEM fill, 3D n^(4/3), float64; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items per factor);
+    device: the float32 element state."""
+    from .solver_transient_fem import kept_factor_count, transient_memory_items   # lazy: the solver imports cupy
+    three_d = mesh.kind == TETRAHEDRON_MESH
+    dimensions = 3 if three_d else 2
+    dofs = _unknowns(mesh, settings_values)
+    elements = int(mesh.n_elements)
+    order = element_order(settings_values)
+    entries = int(round(lagrange_entries_per_dof(mesh, order) * dofs))
+    local = (4 if order == 1 else 10) if three_d else (3 if order == 1 else 6)
+    physics_spec = context.physics_spec
+    scheme = settings_values['time_scheme']
+    adaptive = bool(settings_values[ADAPTIVE_TIME_STEP_SETTING])
+    corners = _has_circuit(physics_spec) or bool(_sources(physics_spec))
+    factors = kept_factor_count(scheme, adaptive, corners, settings_values['initial'])
+    duration = _study_duration(context.spec, context.registry, context.parameters)
+    records = 0 if duration is None else (int(math.ceil(duration / float(settings_values['time_step']))) + 1
+                                          + _breakpoint_count(physics_spec, duration))
+    parts = transient_memory_items(dofs, elements, entries, local, dimensions, time_scheme=scheme, adaptive=adaptive,
+                                   factors=factors, circuit_ports=circuit_port_count(physics_spec, ('terminal',)),
+                                   n_records=records, n_terminals=_terminal_count(physics_spec, 'terminal'),
+                                   n_grounds=_terminal_count(physics_spec, 'ground'))
+    complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
+    superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
+    kept = f' x {factors} kept step lengths' if factors > 1 else ''
+    factor_items = tuple((f'{label}{kept}', factors * size) for label, size in host_ldlt_factor_items(
+        context, 'SuperLU L + U factors (float64, FEM heuristic, uncalibrated)', superlu, dofs, entries,
+        value_bytes=FLOAT64_BYTES))
+    cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, value_bytes=FLOAT64_BYTES,
+                                      dimensions=dimensions)
+    for group in ('run_items', 'external_items'):   # every kept operator holds its own cuDSS factor and copies
+        cudss[group] = [(f'{label}{kept}', factors * size) for label, size in cudss[group]]
+    return MemoryEstimate.from_items(parts['device_items'], host_items=factor_items + parts['host_items'], **cudss)
+
+
+# Host work per accepted sub-step (solver_transient_fem _attempt / _finish / _publish), counted from the code: bytes
+# read + written by the numpy / scipy passes, never fitted to seconds
+_STEP_CSR_PRODUCTS = 6      # C (history - held), G held, G phi, C rate, C phi, the reduction's restriction
+_STEP_DOF_PASSES = 24       # float64 dof vectors: history, held, rhs, prolongation, rate, reactions, sums, series
+_STEP_NUMPY_CALLS = 60
+_POST_POINTS = {2: 7, 3: 15}   # rule points per element of the post-processing (degree 2 order + axisymmetric)
+_POST_PASSES = 6            # float64 passes per rule-point value: gather, gradients, weights, einsums
+
+
+def _time_estimate(settings_values, mesh, context):
+    """Per time step one field solve on a kept factor ('linear' role), the right-hand side, reactions, totals and the
+    element fields; once per run the factorisations of the distinct step lengths (transient_solve_counts: the
+    time_step operators, two per waveform / circuit corner, the stationary start) and the extra solves of the corner
+    landings, the stationary start and the circuit port columns. An operator following a state (sigma_dc of heat_T)
+    rebuilds and refactorises once per step (a guess). Adaptive sub-steps and the circuit's own network solves are not
+    priced."""
+    from .solver_transient_fem import transient_solve_counts   # lazy: the solver imports cupy
+    three_d = mesh.kind == TETRAHEDRON_MESH
+    dimensions = 3 if three_d else 2
+    order = element_order(settings_values)
+    unknowns = float(_unknowns(mesh, settings_values))
+    elements = float(mesh.n_elements)
+    entries = lagrange_entries_per_dof(mesh, order) * unknowns
+    physics_spec = context.physics_spec
+    adaptive = bool(settings_values[ADAPTIVE_TIME_STEP_SETTING])
+    duration = context.count('duration')
+    corners = _breakpoint_count(physics_spec, duration)
+    counts = transient_solve_counts(0, time_scheme=settings_values['time_scheme'], breakpoints=corners,
+                                    initial=settings_values['initial'],
+                                    circuit_ports=circuit_port_count(physics_spec, ('terminal',)))
+    rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES)
+    csr_entry_bytes = FLOAT64_BYTES + te.INDEX_BYTES
+    points = _POST_POINTS[dimensions] * elements
+    n_fields = len(transient_field_names(dimensions))
+    items = (te.TimeItem('right-hand side, terminal reactions and totals', 'step', 1.0, 'exact',
+                         (te.HostStream(_STEP_CSR_PRODUCTS * csr_entry_bytes * entries
+                                        + _STEP_DOF_PASSES * FLOAT64_BYTES * unknowns),
+                          numpy_calls(_STEP_NUMPY_CALLS)), per_step=True),
+             te.TimeItem('element fields', 'step', 1.0, 'exact',
+                         (te.HostStream(_POST_PASSES * 2 * (1 + dimensions) * FLOAT64_BYTES * points
+                                        + 2 * n_fields * FLOAT64_BYTES * elements),
+                          numpy_calls(40), te.Transfer(n_fields * FLOAT32_BYTES * elements)), per_step=True))
+    host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
+    system = dict(unknowns=unknowns, nnz=entries, value_bytes=FLOAT64_BYTES, dimensions=dimensions, **host)
+    linear = context.solver_work('linear', solves=1.0, solves_kind='guess' if adaptive else 'exact', per_step=True,
+                                 factorizations=1.0 if rebuilds else float(counts['factorizations']),
+                                 factorizations_kind='guess' if rebuilds or adaptive else 'exact',
+                                 factorizations_per_step=rebuilds, **system)
+    parts = [te.TimeEstimate(items, dt_limit=float(settings_values['time_step'])), linear]
+    if counts['solves']:
+        parts.append(context.solver_work('linear', solves=float(counts['solves']), per_step=False,
+                                         factorizations=0.0, **system))
+    missing = [label for label, present in (
+        ('Lagrange assembly and reduction', True),
+        ('adaptive sub-steps (counted at time_step)', adaptive),
+        ('waveform / circuit corner landings (study duration unknown)',
+         duration is None and bool(_sources(physics_spec))),
+        ('external circuit network solve, switching events and retakes', _has_circuit(physics_spec))) if present]
+    parts.append(te.TimeEstimate(not_estimated=tuple(missing)))
+    return te.combine(parts)
+
+
+def _scalar_outputs(settings_values, physics_spec):
+    """TRANSIENT_TOTALS, <terminal>_<TRANSIENT_TERMINAL_KEYS> per enabled terminal, <ground>_current per ground."""
+    names = list(TRANSIENT_TOTALS)
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type == 'terminal':
+            names.extend(f'{feature.name}_{key}' for key in TRANSIENT_TERMINAL_KEYS)
+        elif feature.enabled and feature.type == 'ground':
+            names.append(f'{feature.name}_current')
+    return tuple(names)
+
+
+def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
+    order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
+    cells = 'tetrahedra' if mesh_kind == TETRAHEDRON_MESH else 'triangles'
+    return (f'Finite elements on {cells} ({order}) for the electric potential, stepped in time with one direct solve '
+            'per step.', [])
+
+
+# ---- texts ----
+_WAVEFORM_HELP = (
+    "Empty: the constant value. Else a SPICE transient source scaling the value (level(t) = value x waveform(t)): "
+    'SIN(vo va freq [td [theta [phase_deg]]]), PWL(t1 v1 t2 v2 ...), PULSE(v1 v2 td tr tf pw per [ncycles]) (all '
+    'seven values; ncycles 0 = no end), PWM(vlo vhi freq duty [td [tr [tf [fmod [index [phase_deg]]]]]]) (one pulse '
+    'per carrier period, centred in it), or a bare number / DC v (a constant factor); SPICE suffixes f p n u m k meg '
+    'g t. Ideal edges (tr or tf 0) are left-continuous jumps: the old level holds at the edge time. The steps land on '
+    'every corner (backward Euler restarts after it). A normalised waveform (PULSE(0 1 ...)) keeps the value '
+    'sweepable.')
+_GROUND_DESCRIPTION = (
+    'V = 0 on the selected boundaries (outer faces or object outlines / interfaces). Result \'table\': a row [time, '
+    'current] per accepted sub-step (the current into the domain there [A], conduction + displacement, whole device); '
+    'also the scalar <feature>_current.')
+_TERMINAL_DESCRIPTION = (
+    'An electrode on the selected boundaries. drive voltage: V = voltage x waveform(t) held on every node; drive '
+    'current: the boundary is one floating equipotential carrying I = current x waveform(t) into the domain; drive '
+    'floating: an isolated equipotential with net current 0 whose potential is solved; drive circuit: an '
+    'external_circuit feature of this physics sets its current. Grounds and terminals must not touch (a shared mesh '
+    "node is a build error). Result 'table': a row [time, " + ', '.join(TRANSIENT_TERMINAL_KEYS) + '] per accepted '
+    'sub-step and the initial state (the potential [V] and the current into the domain [A] = conduction + '
+    'displacement, whole device: 2D planar x thickness, axisymmetric whole ring); also scalars <feature>_<key> of the '
+    'latest step.')
+_SOURCE_DESCRIPTION = (
+    'Volume current source q(t) = current_density x waveform(t) [A/m^3] on the selected domains (-div J = q: current '
+    'appears there and leaves through the grounds and terminals). Its share on terminal / ground nodes is taken out of '
+    "their currents, so terminals + grounds + sources sum to zero. Result 'table': its whole-device current [A] at the "
+    'latest step.')
+_PROBE_DESCRIPTION = ('V (point value), |E|, |J|, |J_cond| or |J_disp| (element means; J = J_cond + J_disp, J_disp = '
+                      'eps0 eps dE/dt of the time scheme) at the point at the end of every study step.')
+_SCALARS_HELP = (
+    'joule_loss [W]: int sigma_dc |E|^2 at the latest step; electric_energy [J]: int eps0 eps_dc |E|^2 / 2; '
+    'dissipated_energy [J]: int joule_loss dt; input_energy [J]: int (sum of terminal V I + source power) dt; '
+    'numerical_dissipation [J]: input - dissipated - stored change (the time scheme\'s own loss, >= 0 for backward '
+    'Euler); per enabled terminal <terminal>_' + ', <terminal>_'.join(TRANSIENT_TERMINAL_KEYS) + ' [V, A]; per ground '
+    '<ground>_current [A]. Whole device: 2D planar x thickness, axisymmetric whole rings. Currents are into the '
+    'domain.')
+_PHYSICS_DESCRIPTION = (
+    'Electric currents in the time domain: -div(sigma_dc grad V) - div(eps0 eps_dc d/dt grad V) = q, conduction and '
+    'displacement currents in every material (insulators carry displacement current only; charge relaxation, '
+    'Maxwell-Wagner interface charging, capacitive switching transients), diagonal tensors per axis. Lagrange '
+    'elements (setting discretization) on triangles (2D planar with an out-of-plane thickness, or axisymmetric) or '
+    'straight tetrahedra (3D); boundaries without a feature are insulating (n . J = 0). Grounds hold V = 0; terminals '
+    'are voltage- or current-driven by waveforms (SPICE SIN / PWL / PULSE / PWM), floating, or driven by an external '
+    'circuit (SPICE netlist with diodes, switches, transistors). Backward Euler or BDF2, fixed or adaptive steps, '
+    'landing on every waveform / circuit corner. One real symmetric LDL^T per step length through the linear solver '
+    '(Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU), a few kept. Fields are '
+    'element means; V is nodal in the display. Needs a ground or a voltage terminal. Mirror planes are refused. Same '
+    'material properties as electric_currents_ac.')
+_PHYSICS_SUMMARY = ('Switching and relaxation transients of currents in conductors and lossy dielectrics: terminal '
+                    'currents and voltages in time, with external circuits, in 2D and 3D.')
+
+
+# ---- type ----
+_FEATURES = (
+    FeatureType('ground', 'Ground', 'boundary_condition', 'boundary', result_kind='table',
+                summary='Holds the selected boundaries at 0 V and records the current through them.',
+                description=_GROUND_DESCRIPTION, apply=_apply_ground, result=_ground_result, grids=_GRIDS),
+    FeatureType('terminal', 'Terminal', 'boundary_condition', 'boundary', result_kind='table',
+                params=(Param('drive', 'choice', 'voltage', label='Drive', choices=TRANSIENT_TERMINAL_DRIVES,
+                              choice_labels=(('voltage', 'Voltage'), ('current', 'Current'),
+                                             ('floating', 'Floating (no connection)'),
+                                             ('circuit', 'External circuit')),
+                              help="'voltage' holds voltage x waveform(t); 'current' injects current x waveform(t) "
+                                   "into a floating equipotential; 'floating': an isolated equipotential electrode "
+                                   'with net current 0 (its potential solved; not a reference); '
+                                   "'circuit': an external_circuit feature naming this terminal.",
+                              tip='How the terminal is driven. Floating: an isolated conductor that takes whatever '
+                                  'voltage the field gives it.'),
+                        Param('voltage', 'float', 1.0, label='Voltage', unit='V', follows_parameters=True,
+                              visible_if=(('drive', ('voltage',)),),
+                              help='Against ground; scaled by the waveform when one is given.',
+                              tip='Voltage of the electrode (multiplied by the waveform, if any).'),
+                        Param('current', 'float', 1e-3, label='Current', unit='A', follows_parameters=True,
+                              visible_if=(('drive', ('current',)),),
+                              help='Into the domain; whole device (2D planar x thickness, axisymmetric ring); scaled '
+                                   'by the waveform when one is given.',
+                              tip='Current fed into the electrode (multiplied by the waveform, if any).'),
+                        Param('waveform', 'str', '', label='Waveform', visible_if=(('drive', _DRIVEN),),
+                              help=_WAVEFORM_HELP,
+                              tip='Time shape of the drive in SPICE notation, e.g. PULSE(0 1 0 1u 1u 1m 2m); empty '
+                                  'for a constant value.')),
+                summary='An electrode driven by a voltage or current waveform or an external circuit; records its '
+                        'voltage and current in time.',
+                description=_TERMINAL_DESCRIPTION, apply=_apply_terminal, result=_terminal_result,
+                validate=_validate_terminal, grids=_GRIDS),
+    FeatureType('current_source', 'Current source', 'source', 'domain', result_kind='table',
+                params=(Param('current_density', 'float', 1.0, label='Current density', unit='A/m^3',
+                              help='Volume source density q; scaled by the waveform when one is given.',
+                              tip='Current created per unit volume (multiplied by the waveform, if any).'),
+                        Param('waveform', 'str', '', label='Waveform', help=_WAVEFORM_HELP,
+                              tip='Time shape of the source in SPICE notation; empty for a constant value.')),
+                summary='Creates current inside the selected domains, constant or following a waveform.',
+                description=_SOURCE_DESCRIPTION, apply=_apply_current_source, result=_source_result,
+                validate=_waveform_issues, grids=_GRIDS),
+    FeatureType('probe', 'Potential probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
+                params=(Param('component', 'choice', 'V', label='Quantity', choices=TRANSIENT_PROBE_COMPONENTS,
+                              choice_labels=(('V', 'Potential'), ('E_abs', 'Electric field magnitude'),
+                                             ('J_abs', 'Total current density magnitude'),
+                                             ('J_cond_abs', 'Conduction current density magnitude'),
+                                             ('J_disp_abs', 'Displacement current density magnitude')),
+                              help='Evaluated at the point.', tip='Quantity recorded at the point.'),),
+                result_kind='timeseries',
+                summary='Records the potential, field or current density at a point in time.',
+                description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
+                validate=validate_points_inside, grids=_GRIDS),
+    external_circuit_feature(('terminal',), _GRIDS, analyses=('transient',), time_step_setting='time_step'),
+)
+
+ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
+    name=CURRENTS_TRANSIENT_TYPE_NAME,
+    label='Electric Currents, Transient',
+    default_instance_name='currents_transient',
+    family='',
+    group='electrical',
+    dimensions=(2, 3),
+    spaces_2d=('planar', 'axisymmetric'),
+    space_settings=AXISYMMETRIC_SPACE_SETTINGS,
+    description=_PHYSICS_DESCRIPTION,
+    summary=_PHYSICS_SUMMARY,
+    settings=_SETTINGS,
+    features=_FEATURES,
+    material_properties=ELECTRIC_CURRENTS_AC.material_properties,   # the same sigma_dc / eps_dc Params and arrays
+    material_schema=dict(ELECTRIC_CURRENTS_AC.material_schema),
+    state_fields=tuple(CURRENTS_TRANSIENT_FIELD_INFOS.values()),
+    output_fields=tuple({**CURRENTS_TRANSIENT_FIELD_INFOS, **CURRENTS_TRANSIENT_3D_FIELD_INFOS}.values()),
+    supported_studies=(TIME_DEPENDENT_STUDY,),
+    default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 1e-4}},
+    uses_dispersion=False,
+    create=_create,
+    steps_in_time=_steps_in_time,
+    validate=_validate_transient,
+    memory_estimate=_memory_estimate,
+    time_estimate=_time_estimate,
+    scalar_outputs=_scalar_outputs,
+    scalar_outputs_help=_SCALARS_HELP,
+    solver_roles={'linear': CURRENTS_TRANSIENT_LINEAR_ROLE},
+    backends=('gpu', 'cpu'),   # host-assembled real system; the float32 element state on the Domain's xp
+    grids=_GRIDS,
+    mesh_method=_mesh_method,
+)
+
+
+def _selftest_cases():
+    """The electric_currents_transient SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_transient import CURRENTS_TRANSIENT_SELFTEST_CASES
+    return CURRENTS_TRANSIENT_SELFTEST_CASES
+
+
+def register(registry):
+    """The electric_currents_transient type, then its selftest loader."""
+    registry.register_physics(ELECTRIC_CURRENTS_TRANSIENT)
+    registry.register_selftests(_selftest_cases)
