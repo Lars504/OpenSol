@@ -183,12 +183,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   derived values raise on tetrahedra. Not done: a tetrahedra mirror-plane self-test, nodal B display.
 - Self-tests that read volumes: the sample lattice has 96 points along the longest side whatever the element count
   (`fem/domain3d.py`), so a slender box makes the reads cheap, a coarser mesh does not.
-- Lorentz force (both 3D layouts; `lorentz3d`): only the coils carry J (no eddy currents), so the totals per coil are
-  int J x B dV of its own J (tensor: J from the centre gradient of T, moments about the cell centres, cached per
-  n_solves; tetrahedra: current x curl(T per ampere) x B at the rule points in `_coil_linkages`) and
-  `lorentz_force_density()` is J x B per cell / element (tensor: persistent full-grid buffers, one component at a
-  time). Scalars `<coil>_force_x .. _torque_z` (about the model origin) unfold over the mirror planes the coil reaches
-  (`CoilRegion*.touched`).
+- Lorentz force (both 3D layouts; totals and unfolding in `core.body_totals`, `lorentz3d` keeps rule_positions):
+  only the coils carry J (no eddy currents), so the totals per coil are int J x B dV of its own J (tensor: J from the
+  centre gradient of T, moments about the cell centres, cached per n_solves; tetrahedra: current x curl(T per
+  ampere) x B at the rule points in `_coil_linkages`) and `lorentz_force_density()` is J x B per cell / element
+  (tensor: persistent full-grid buffers, one component at a time). Scalars `<coil>_force_x .. _torque_z` (about the
+  model origin) unfold over the mirror planes the coil reaches (`CoilRegion*.touched`).
 - Bias source of the AC small-signal solves (`bias_reluctivity`): the tensor from B-indexed curve terms at the
   element's B_rms, while the loop itself is H-indexed: both are the same curve, so at the fixed point they agree.
 - cuDSS (unmeasured): saturation refactors per iteration (15-50), so plan reuse (`CudssFactorization.refactorize`) is
@@ -632,8 +632,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Lorentz: `lorentz_force_density()` (`model.solver_hooks.LorentzForceSolver`, the magnetic_solid_lorentz_force_3d
   source hook) = element means of rule-point J x B, J = coil + sigma E (+ sigma v x B on moving conductors).
   `lorentz_scalars`: totals per coil, conductor and moving region and of the window (`lorentz_*`) about the model
-  origin, unfolded over the mirror planes each body reaches (`lorentz3d.unfold_totals`: the image under x' = L x + t
-  has F' = L F, M' = det(L) L M + t x F'; two planes on one axis raise).
+  origin, unfolded over the mirror planes each body reaches (`core.body_totals.unfold_totals`: the image under
+  x' = L x + t has F' = L F, M' = det(L) L M + t x F'; two planes on one axis raise).
 - Moving conductors (`motion3d`, feature moving_conductor): Eulerian only, J = sigma (E + v x B) with a prescribed
   rigid translation or rotation; the operator gains -C, C_ij = int sigma (v x curl W_j) . W_i (nonsymmetric:
   `RecycledFactor(symmetric=False)`, LU; Newton uses the residual search). The conductor must be invariant under its

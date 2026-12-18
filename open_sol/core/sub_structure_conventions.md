@@ -95,6 +95,8 @@ A new accepted sync joins this list.
   sums are cupyx.scatter_add, never cupy.bincount, which syncs on max(x) per call); per assembly with the
   solid_mechanics_3d multigrid preconditioner (`multigrid3d.BrickMultigrid.build`) the power-iteration dots of every
   level and the coarsest probe reads (never inside a V-cycle).
+- Forces: `body_totals.body_totals` one stacked transfer per body per call (call it per solve / reported step, never
+  per inner iteration).
 
 ## Kernel twins (`kernels`)
 - A cupy kernel that a cpu-capable path launches is a `twin` / `raw_twin` / `real_raw_twin` (dispatch on the first
@@ -208,6 +210,19 @@ A new accepted sync joins this list.
   only) and mean / 2^k of quadratic totals over regions / surfaces symmetric about every plane (never a line off a
   plane); `combine_sector_result` holds the rule per feature result kind (None = not combined). Study loop:
   `model.study_sectors` (model sub file "Parity sectors").
+
+## Forces (`maxwell_stress` xp-generic, `body_totals`)
+- One Maxwell-stress face scheme for magnetic (H, B; vacuum MU0: physics/magnetic/magnetoelastic) and electric
+  (E, D; vacuum EPS0) forces: callers pass `vacuum` explicitly (keyword, no default). The face rule keeps body totals
+  = the vacuum stress over the body's outer faces; a change must keep that. Field-free items (E = D = 0 inside an
+  ideal conductor / held electrode) have vacuum measure 0 and tie with vacuum (half the force): pass `measure`
+  (large inside the body) there.
+- Every force / torque total (Lorentz J x B, Maxwell-stress densities, any 2D or 3D layout) goes through
+  `body_totals`: totals about the model origin as 3-vectors (2D padded: planar (F_x, F_y, 0) / (0, 0, M_z) per unit
+  depth, axisymmetric (0, 0, ring_angle F_z) with the ring angle passed in, never 2 pi literal), `reached_planes` with
+  the body's touched faces, `unfold_totals`, then `moment_about` for another reference point (never before
+  unfolding: the image rule assumes the origin). Scalar names `<body>_<suffix>` of `force_suffixes(dims,
+  axisymmetric)` (`totals_scalars`).
 
 ## Cut geometry (`cut_cells`, host numpy)
 - Everything works on a membership test inside(x, y) -> bool of float64 host arrays (2D names wrap the

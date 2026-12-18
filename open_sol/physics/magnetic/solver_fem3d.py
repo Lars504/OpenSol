@@ -2,7 +2,7 @@
 by Lagrange P1 / P2 (fem.diffusion3d) with C = mu_dc per axis; the drive w = mu0 T + B_r / mu_dc enters as the gradient
 load int grad v . mu w (coil T as Nedelec-1 edge integrals, coils3d), symmetry (u = 0) / insulation faces, ideal-iron
 held elements, a uniform external field on the window faces' dofs, a corner anchor, a saturation loop on ln mu per
-element; energy, coil flux linkage and the coils' Lorentz force / torque (lorentz3d) by exact quadrature. State per
+element; energy, coil flux linkage and the coils' Lorentz force / torque (body_totals) by exact quadrature. State per
 element (D12), phi_m nodal."""
 import math
 from dataclasses import dataclass
@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.backend import to_host, write_host_into
+from ...core.body_totals import reached_planes, totals_scalars, unfold_totals
 from ...core.constants import DTYPE, FACES_3D, MU0
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.fv_diffusion import host_copies, write_host_copies
@@ -27,7 +28,7 @@ from .coils_general3d import coil_per_ampere, open_terminal
 from .fields import (MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PERMEABILITY_NAME,
                      MAGNETIC_3D_PROBE_COMPONENTS)
 from .materials import MAGNETIC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
-from .lorentz3d import reached_planes, rule_positions, totals_scalars, unfold_totals
+from .lorentz3d import rule_positions
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .renderer import MAGNETIC_3D_FIELD_INFOS
 from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, nonlinear_set, run_saturation_loop,
@@ -271,7 +272,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
 
     def lorentz_totals(self, coil: CoilRegionFEM3D) -> tuple:
         """(F, M) (3,) [N], [N m] of a coil at the last solve: int J x B dV and int r x (J x B) dV over its winding
-        (its own J, the total B, exact quadrature), unfolded over the model mirror planes it reaches (lorentz3d)."""
+        (its own J, the total B, exact quadrature), unfolded over the model mirror planes it reaches (body_totals)."""
         if self.system.n_solves == 0:
             raise RuntimeError(f"{self.type_label} '{self.name}': coil '{coil.name}' needs a solve first")
         force, moment = self._coil_forces[coil.name]

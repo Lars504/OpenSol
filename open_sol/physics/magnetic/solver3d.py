@@ -4,13 +4,14 @@ mu0 T + B_r / mu_dc enters as face terms (stranded coils by T-Omega: T along the
 0) / insulation (Neumann) faces, ideal-iron held regions, a uniform external field on the held outer ring and a corner
 anchor for all-Neumann models; saturating materials (J_s curve, B-H tables) by a fixed point on ln mu; energy and coil
 flux linkage from the face flows; the coils' Lorentz force density and force / torque totals from the cell-centre J
-and B (lorentz3d). Cartesian Domain3D only."""
+and B (core.body_totals). Cartesian Domain3D only."""
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
 from ...core.backend import to_host
+from ...core.body_totals import reached_planes, totals_scalars, unfold_totals
 from ...core.constants import DTYPE, FACES_3D, MU0
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.fv_diffusion import DiffusionPhysicsBase, DiffusionSystem, FieldSnapshots, ScalarBoundaryConfig
@@ -21,7 +22,6 @@ from ...core.monitors import FieldProbe
 from ...core.solver_base import quasi_static_step
 from .coils3d import coil_drive_per_ampere
 from .kept_preconditioner import KeptPreconditionerSolver, kept_preconditioner_solver
-from .lorentz3d import reached_planes, totals_scalars, unfold_totals
 from .fields import (MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PERMEABILITY_NAME,
                      MAGNETIC_3D_PROBE_COMPONENTS, MagneticFields3D)
 from .materials import MAGNETIC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
@@ -248,7 +248,7 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
     def lorentz_totals(self, coil: CoilRegion3D) -> tuple:
         """(F, M) (3,) [N], [N m] of a coil at the last solve: the cell sums of its own J = curl(I T) times the total
         cell-centre B (int J x B dV, int r x (J x B) dV, r the cell centre from the window corner = the model origin),
-        unfolded over the model mirror planes it reaches (lorentz3d); cached per solve. Two window arrays of J beside
+        unfolded over the model mirror planes it reaches (body_totals); cached per solve. Two window arrays of J beside
         one force component at a time."""
         system = self.system
         if system.n_solves == 0:

@@ -32,7 +32,7 @@ open_sol/
 ├── core/            # constants (import, never redefine), grids and graded meshes, Domain / Domain3D, MaterialGrid,
 │                    # PhysicsSolver ABC, backend (cpu / gpu) and kernel twins, GPU / host memory, memory and run-time
 │                    # estimates, DiffusionSystem and its adjoint, design-density regions (EM and diffusion), metric,
-│                    # mirror planes, cut cells, grid transfers, resonance finder
+│                    # mirror planes, cut cells, grid transfers, resonance finder, Maxwell stress and body force totals
 ├── materials/       # library Materials (one file each), REGISTRY, crystal tensors
 ├── physics/<pkg>/   # one package per physics family (solvers, renderers, definition*.py, selftests*.py): em (2D
 │                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential (electric_currents(_ac),
@@ -567,7 +567,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   terms (ports), vector elasticity on tetrahedra, complex scalar harmonic systems, mixed u-p, squeeze film, reduced
   sweeps, line elements, prestress, total-Lagrangian kernels (finite_strain), self-tests.
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
-  grid transfers, mirror planes, cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
+  grid transfers, mirror planes, forces (Maxwell stress, body totals), cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
   (host parking), resonance finder, run-time estimate, step graphs, damped iteration, iteration log, DiffusionSystem (`fv_diffusion`;
   heat, potential, magnetic), S-parameters (the shared format, port sweeps).
 - `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), iteration log
