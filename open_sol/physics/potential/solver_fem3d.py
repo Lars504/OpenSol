@@ -121,6 +121,22 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         mirror_factor(region) (its images under the model's mirror planes)."""
         return self._drawn_flux(region) * self.mirror_factor(region)
 
+    def _face_dofs(self, face) -> np.ndarray:
+        """Full-mesh dofs on the window faces of an outer face (periodic pairs)."""
+        return self.system.full.face_dofs(self.system.face_faces(face))
+
+    def _element_nodes(self) -> np.ndarray:
+        return self.domain.mesh.tets
+
+    def _entity_nodes(self, entities) -> np.ndarray:
+        """Corner nodes of mesh faces (interfaces)."""
+        return self.domain.mesh.faces[np.asarray(entities, dtype=np.int64)]
+
+    @staticmethod
+    def _region_outline(region):
+        """Interface mesh faces of a held region (None: none)."""
+        return region.surfaces
+
     def _held_points(self, region: FEMHeldRegion3D):
         """(n, 3) node coordinates of the held interface faces and elements of `region` (mirror_factor)."""
         mesh = self.domain.mesh

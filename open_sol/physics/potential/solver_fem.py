@@ -28,8 +28,11 @@ from .terminal_matrix import fem_terminal_matrix, kind_matrix
 class FEMPotentialMixin:
     """Potential physics over a FEMDiffusionPhysicsBase[3D] (FEMPotentialPhysics, FEMPotentialPhysics3D): kind, fields,
     steps, sources, held regions and their reactions, tied (floating / charge / current) electrodes; a subclass gives
-    _axes, _operator_arrays (after _init_potential), _held_dofs(region), _electrode_dofs(region) and assembles
-    through _assemble(tensor) (never system.assemble directly: the electrode checks and placement)."""
+    _axes, _operator_arrays (after _init_potential), _held_dofs(region), _electrode_dofs(region), the open-boundary
+    reads _face_dofs(face), _element_nodes(), _entity_nodes(entities), _region_outline(region) and assembles
+    through _assemble(tensor) (never system.assemble directly: the electrode / layer checks and placement); periodic
+    conditions (add_periodic_condition) and an infinite-element layer (set_infinite_elements: ground at infinity)
+    per open_boundaries.py."""
 
     name = 'currents'
     _probe_field = 'V'
@@ -49,6 +52,11 @@ class FEMPotentialMixin:
         self._electrodes = ElectrodeTies(lambda: f"{self.spec.label} '{self.name}'")   # non-voltage drives
         self._source_dirty = True
         self._tensor = None   # host (n_elements, d, d) coefficient of the last assembly
+        # open boundaries (open_boundaries.py): periodic conditions as (PeriodicCondition, destination, source) dof
+        # pairs, their faces, the nodes inside an infinite-element layer (set_infinite_elements)
+        self._periodic = []
+        self.periodic_faces = frozenset()
+        self._layer_nodes = np.zeros(0, dtype=np.int64)
 
     # --- PhysicsSolver contract ---------------------------------------------
     def prepare(self, domain) -> None:
@@ -211,6 +219,56 @@ class FEMPotentialMixin:
         """terminal_matrix of electric currents [S/m; (r, z) and 3D S]; ValueError for electrostatics."""
         return kind_matrix(self, 'currents')
 
+    # --- open boundaries (open_boundaries.py) --------------------------------
+    def set_face_bc(self, face, bc, keep_sequence=False) -> None:
+        """FEMDiffusionPhysicsBase[3D].set_face_bc; a face of a periodic condition takes no other condition."""
+        if face in self.periodic_faces:
+            raise ValueError(f"{self.spec.label} '{self.name}': {face} is a face of a periodic condition; no other "
+                             'face condition applies there')
+        super().set_face_bc(face, bc, keep_sequence=keep_sequence)
+
+    def add_periodic_condition(self, condition) -> None:
+        """Periodic / sector condition (model.definition_periodic.PeriodicCondition): every V dof on the source face's
+        window edge / faces ties to the dof at its image on the destination face, V_dst = sign V_src
+        (system.add_periodic_pairs; open_boundaries.periodic_face_pairs, unmatched points raise). The faces keep
+        insulation (no other face condition: set_face_bc raises); results stay those of the drawn window. At create
+        (apply_periodic_conditions), before the features; axisymmetric: a translation along z only; beside an
+        infinite-element layer its stretch must repeat across the cut (check_stretch_periodic)."""
+        from .open_boundaries import check_stretch_periodic, periodic_face_pairs
+        label = f"{self.spec.label} '{self.name}'"
+        faces = tuple(condition.faces)
+        if self.axisymmetric and (condition.symmetry.kind == 'rotation' or {'x_lo', 'x_hi'} & set(faces)):
+            raise ValueError(f'{label}: an axisymmetric model takes a periodic condition only as a translation along '
+                             f'z (y_lo -> y_hi); {condition.name!r} is a {condition.symmetry.kind} on '
+                             f"{', '.join(faces)}")
+        set_faces = [face for face in faces if face in self.bcs
+                     and not (self.bcs[face].kind == 'neumann' and not (self.bcs[face].value or 0.0))]
+        if set_faces:
+            raise ValueError(f"{label}: periodic condition {condition.name!r} sits on {', '.join(set_faces)}, which "
+                             'already carries a face condition')
+        points = self.system.full.dof_points()
+        window = tuple(float(value) for value in self.domain.mesh.window)
+        destination, source = periodic_face_pairs(condition, points, self._face_dofs, window, label)
+        check_stretch_periodic(self.infinite, points, [(condition, destination, source)], window, label)
+        self.system.add_periodic_pairs(destination, source, condition.sign)
+        self._periodic.append((condition, destination, source))
+        self.periodic_faces = self.periodic_faces | frozenset(faces)
+        self._source_dirty = True
+
+    def set_infinite_elements(self, mask, kind: str, center, axis: str = 'z', pole_distance: float = 0.0):
+        """FEMDiffusionPhysicsCommon.set_infinite_elements (ground at infinity: the outer surface and the elements
+        beyond it held at 0 V, a voltage reference), then the layer's inside nodes for check_layer_contents (at every
+        assembly: no held region, electrode or outline condition there) and the stretch against the periodic
+        conditions (check_stretch_periodic); returns the map."""
+        from .open_boundaries import check_stretch_periodic, layer_only
+        mapping = super().set_infinite_elements(mask, kind, center, axis=axis, pole_distance=pole_distance)
+        window = tuple(float(value) for value in self.domain.mesh.window)
+        check_stretch_periodic(mapping, self.system.full.dof_points(), self._periodic, window,
+                               f"{self.spec.label} '{self.name}'")
+        self._layer_nodes = layer_only(self._element_nodes(), mapping.layer, mapping.inner)
+        self.system.operator_dirty = True
+        return mapping
+
     def set_mirror_faces(self, faces) -> None:
         """Mirror planes of the model on the window edge (core.mirror.mirror_faces: EM mirror faces, symmetry feature
         faces; this physics' face there is the even, insulated mirror): held fluxes join their images (x 2 per touched
@@ -258,8 +316,13 @@ class FEMPotentialMixin:
         return self._electrodes.flux(self.system, region)
 
     def _before_assembly(self) -> None:
-        """With tied electrodes: ValueError unless a voltage reference exists (has_voltage_reference): without one the
-        potential level of the electrodes is undetermined (a singular operator)."""
+        """With an infinite-element layer: nothing held or set on an outline inside it (open_boundaries.
+        check_layer_contents). With tied electrodes: ValueError unless a voltage reference exists
+        (has_voltage_reference): without one the potential level of the electrodes is undetermined (a singular
+        operator)."""
+        if self.infinite is not None:
+            from .open_boundaries import check_layer_contents
+            check_layer_contents(self)
         if self._electrodes and not has_voltage_reference(self.system, self._outline_conditions()):
             names = ', '.join(region.name for region in self.drive_regions)
             raise ValueError(f"{self.spec.label} '{self.name}': the floating / charge / current-driven regions {names} "
@@ -372,6 +435,11 @@ class FEMPotentialMixin:
             measure = integrals['measure']
             density = np.where(measure > 0.0, integrals['dissipation'] / np.where(measure > 0.0, measure, 1.0), 0.0)
             fields['q_joule'][...] = xp.asarray(density, dtype=DTYPE)
+        if self.infinite is not None:   # stretched coordinates: no physical field in the layer and beyond it
+            off = xp.asarray(self.infinite.layer | self.infinite.outside)
+            for name in ('q_joule', *(f'{kind}_{axis}' for kind in ('E', 'flux') for axis in self._axes)):
+                if name in fields:
+                    fields[name][off] = 0.0
 
     def _rhs_changed(self):
         self._source_dirty = True
@@ -590,6 +658,22 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         empty = np.zeros(0, dtype=np.int64)
         return (np.unique(np.concatenate(parts)) if parts else empty,
                 np.unique(np.concatenate(surface)) if surface else empty)
+
+    def _face_dofs(self, face) -> np.ndarray:
+        """Full-mesh dofs on the window edge of an outer face (periodic pairs)."""
+        return self.system.full.edge_dofs(self.system.face_edges(face))
+
+    def _element_nodes(self) -> np.ndarray:
+        return self.domain.mesh.triangles
+
+    def _entity_nodes(self, entities) -> np.ndarray:
+        """Corner nodes of mesh edges (outlines)."""
+        return self.domain.mesh.edges[np.asarray(entities, dtype=np.int64)]
+
+    @staticmethod
+    def _region_outline(region):
+        """Outline mesh edges of a held region (None: none)."""
+        return region.edges
 
     def _held_points(self, region: FEMHeldRegion):
         """(n, 2) node coordinates of the held outline edges and elements of `region` (mirror_factor)."""

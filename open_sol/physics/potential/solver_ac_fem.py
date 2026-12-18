@@ -9,25 +9,27 @@ recycled GMRES after a material change). Terminal and ground currents are the re
 sum is zero to the solve precision: conservation_records); fields are per element (D12: element means), V nodal for
 display. External circuits (circuit drive) use the port protocol circuit_ports / circuit_solve. admittance_matrix: the
 terminals' complex Maxwell admittance matrix (grounds = reference) from unit columns on the kept factor
-(terminal_network)."""
+(terminal_network). Open boundaries (open_boundaries.py): periodic conditions tie dofs in the same classes as the
+electrodes (add_periodic_condition); an infinite-element layer (set_infinite_elements) stretches the admittivity onto
+the open exterior and holds its outer surface at 0 (ground at infinity)."""
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import DTYPE, EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.constants import DTYPE, EPS0, FACES, FACES_3D, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, quasi_static_step
-from ...fem.assembly import assemble_stiffness
+from ...fem.assembly import SplitCoefficient, assemble_stiffness, stiffness_degree
 from ...fem.assembly3d import assemble_lagrange_stiffness_3d, rule_values_3d
-from ...fem.diffusion import ReducedSplit
+from ...fem.diffusion import ReducedSplit, layer_outer_surface, window_face_edges
 from ...fem.dofs import lagrange_dofs
 from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.elements import element_geometry
 from ...fem.indicators import lagrange_at
-from ...fem.mesh3d import sliver_warnings
+from ...fem.mesh3d import sliver_warnings, window_faces
 from ...fem.periodic_constraints import PeriodicConstraints, electrode_pairs
 from ...fem.quadrature import triangle_rule
 from ...fem.renderer import FEMFieldRenderer
@@ -168,8 +170,9 @@ class _HostSystem:
     coupling block, the tie classes (PeriodicConstraints) and the MasterSlaveReduction of the free dofs onto their
     class roots, the solved matrix P^T K_ff P, the sorted free / held dofs and the held mask, seed (the held mask before
     propagation through the classes when a tied dof is held, else None: held values then propagate per solve), the
-    tied (current / floating / circuit) terminals with their reduced columns and the per-element admittivity
-    (n_elements, d) [S/m]."""
+    tied (current / floating / circuit) terminals with their reduced columns, the per-element admittivity
+    (n_elements, d) [S/m] and, with an infinite-element layer, its real stretched conductance / permittivity matrices
+    (layer elements only: the exterior's share of joule_loss and electric_energy), else None."""
     operator: object
     coupling: object
     constraints: object
@@ -182,6 +185,7 @@ class _HostSystem:
     floating: tuple
     columns: np.ndarray
     admittivity: np.ndarray
+    layer_terms: object = None
 
     @property
     def n_unknowns(self) -> int:
@@ -267,21 +271,30 @@ class PotentialACFEMPhysics(PhysicsSolver):
         self._operator_revision = 0
         self._n_harmonic_solves = 0
         self._totals = {}
+        # open boundaries: periodic conditions (PeriodicCondition, destination, source); the infinite-element map,
+        # its held dofs (outer surface and beyond: 0 V), the dofs inside it and the last current to infinity
+        self._periodic = []
+        self._infinite = None
+        self._infinite_dofs = np.zeros(0, dtype=np.int64)
+        self._layer_dofs = np.zeros(0, dtype=np.int64)
+        self._infinity_current = 0j
         n_elements = mesh.n_elements
         self._element_values = {name: np.zeros(n_elements) for name in self._field_names}
         self._state = {name: self.xp.zeros(n_elements, dtype=DTYPE) for name in self._field_names}
 
     def finalize(self) -> None:
         """Build the host system early (bad materials, oversized systems fail before the first solve). Errors: no
-        ground or voltage terminal (no reference potential), a circuit terminal no external circuit names."""
+        ground, voltage terminal, infinite-element layer or antiperiodic condition (no reference potential), a circuit
+        terminal no external circuit names."""
         unbound = [terminal.name for terminal in self.terminals
                    if terminal.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(terminal))]
         if unbound:
             raise ValueError(f"{self._label()}: terminal(s) {', '.join(unbound)} have drive 'circuit' but no "
                              'external_circuit feature names them')
-        if not self.grounds and not any(terminal.drive == 'voltage' for terminal in self.terminals):
-            raise ValueError(f'{self._label()} needs a ground or a voltage-driven terminal: without one the potential '
-                             'has no reference')
+        if (not self.grounds and not any(terminal.drive == 'voltage' for terminal in self.terminals)
+                and self._infinite is None and not any(condition.sign < 0.0 for condition, _, _ in self._periodic)):
+            raise ValueError(f'{self._label()} needs a ground, a voltage-driven terminal, infinite elements or an '
+                             'antiperiodic condition: without one the potential has no reference')
         self._build_host()
         if self.dimensions == 3:
             self.finalize_warnings = sliver_warnings(self.domain.mesh)
@@ -390,6 +403,8 @@ class PotentialACFEMPhysics(PhysicsSolver):
         if self._n_harmonic_solves == 0:
             return []
         currents = [terminal.current for terminal in self.terminals] + [ground.current for ground in self.grounds]
+        if self._infinite is not None:   # the current to infinity (the layer's held outer surface)
+            currents.append(self._infinity_current)
         check = 'terminal_current_sum'
         if len(currents) < 2:
             return [{'check': check, 'skipped': 'fewer than two terminals / grounds'}]
@@ -442,6 +457,105 @@ class PotentialACFEMPhysics(PhysicsSolver):
                                      np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
         self._constraints = None
         self._host_dirty = True
+
+    # --- open boundaries (open_boundaries.py) --------------------------------------
+    def _window_side(self, face) -> np.ndarray:
+        """Int64 window edges (2D) / faces (3D) of an outer face."""
+        mesh = self.domain.mesh
+        return window_faces(mesh, face) if self.dimensions == 3 else window_face_edges(mesh, face)
+
+    def add_periodic_condition(self, condition) -> None:
+        """Periodic / sector condition (model.definition_periodic.PeriodicCondition): every V dof on the source face's
+        window edge / faces ties to the dof at its image on the destination face, V_dst = sign V_src
+        (add_periodic_pairs: the same tie classes as the electrodes; open_boundaries.periodic_face_pairs, unmatched
+        points raise); results stay those of the drawn window. Axisymmetric: a translation along z only; beside an
+        infinite-element layer its stretch must repeat across the cut."""
+        from .open_boundaries import check_stretch_periodic, periodic_face_pairs
+        faces = tuple(condition.faces)
+        if self.axisymmetric and (condition.symmetry.kind == 'rotation' or {'x_lo', 'x_hi'} & set(faces)):
+            raise ValueError(f'{self._label()}: an axisymmetric model takes a periodic condition only as a translation '
+                             f'along z (y_lo -> y_hi); {condition.name!r} is a {condition.symmetry.kind} on '
+                             f"{', '.join(faces)}")
+        points = self.dofs.dof_points()
+        window = tuple(float(value) for value in self.domain.mesh.window)
+        destination, source = periodic_face_pairs(
+            condition, points, lambda face: self.boundary_dofs(self._window_side(face)), window, self._label())
+        check_stretch_periodic(self._infinite, points, [(condition, destination, source)], window, self._label())
+        self.add_periodic_pairs(destination, source, condition.sign)
+        self._periodic.append((condition, destination, source))
+
+    def set_infinite_elements(self, mask, kind: str, center, axis: str = 'z', pole_distance: float = 0.0):
+        """Infinite-element layer on the masked window elements (fem.infinite_elements.infinite_element_map: kind
+        'cartesian' / 'cylindrical' / 'spherical', centre [m] (2 or 3 values), axis (3D cylinders), pole_distance [m],
+        0 = the outer surface at infinity): the admittivity there is stretched onto the open exterior (det F F^-1 Y
+        F^-T, x r' / r axisymmetric; complex kept), its outer surface (fem.diffusion.layer_outer_surface: window sides
+        the layer does not stretch left out) and the elements beyond it are held at V = 0, ground at infinity (a
+        reference: no ground feature needed); grounds and terminals inside it or on its outer surface raise at the
+        host build. One per physics; returns the map."""
+        from ...fem.infinite_elements import infinite_element_map
+        from .open_boundaries import check_stretch_periodic, layer_only
+        if self._infinite is not None:
+            raise ValueError(f'{self._label()}: one infinite-element layer per physics (select every part of it in one '
+                             'feature)')
+        mesh = self.domain.mesh
+        layer = np.asarray(to_host(mask), dtype=bool).reshape(-1)
+        if layer.size != mesh.n_elements:
+            raise ValueError(f'{self._label()} infinite elements: mask has {layer.size} values, expected one per '
+                             f'element ({mesh.n_elements})')
+        element_nodes = mesh.tets if self.dimensions == 3 else mesh.triangles
+        mapping = infinite_element_map(mesh.points, element_nodes, self.window, layer & self.window, kind, center,
+                                       axis=axis, pole_distance=float(pole_distance), axisymmetric=self.axisymmetric,
+                                       label=f'{self._label()} infinite elements')
+        faces = FACES_3D if self.dimensions == 3 else FACES
+        outer = layer_outer_surface(mesh, mapping, [self._window_side(face) for face in faces
+                                                    if face not in mapping.layer_faces])
+        if not outer.size:
+            raise ValueError(f'{self._label()}: the infinite-element layer has no outer surface on the mesh (it must '
+                             'end on the window edge or on elements beyond it)')
+        held = [self.boundary_dofs(outer)]
+        if mapping.outside.any():
+            held.append(np.unique(self.dofs.element_dofs[mapping.outside]))
+        window = tuple(float(value) for value in mesh.window)
+        check_stretch_periodic(mapping, self.dofs.dof_points(), self._periodic, window, self._label())
+        self._infinite = mapping
+        self._infinite_dofs = np.unique(np.concatenate(held))
+        self._layer_dofs = layer_only(self.dofs.element_dofs, mapping.layer, mapping.inner)
+        self._host_dirty = True
+        return mapping
+
+    def _check_layer_boundaries(self) -> None:
+        """ValueError for a ground or terminal with dofs inside the layer or on its held outer surface."""
+        inside = np.union1d(self._layer_dofs, self._infinite_dofs)
+        for name, dofs in [(ground.name, ground.dofs) for ground in self.grounds] + [
+                (terminal.name, terminal.dofs) for terminal in self.terminals]:
+            if np.isin(dofs, inside).any():
+                raise ValueError(f"{self._label()}: '{name}' lies in the infinite-element layer or on its outer surface "
+                                 '(source-free open space, ground at infinity): keep grounds and terminals inside the '
+                                 'modelled region')
+
+    def _stretched(self, coefficient):
+        """SplitCoefficient of a per-element diagonal coefficient (n_elements, d) (real or complex) with the layer's
+        stretched tensors, and the 3D rule degree (2D: None, the split carries it)."""
+        mapping = self._infinite
+        d = self.dimensions
+        tensor = np.zeros((coefficient.shape[0], d, d), dtype=coefficient.dtype)
+        tensor[:, np.arange(d), np.arange(d)] = coefficient
+        function = mapping.stiffness_coefficient(tensor, self.axisymmetric)
+        if d == 3:
+            return SplitCoefficient(coefficient, function, mapping.layer), mapping.quadrature_degree(2 * self.order)
+        degree = mapping.quadrature_degree(stiffness_degree(self.dofs, self.axisymmetric))
+        return SplitCoefficient(coefficient, function, mapping.layer, degree=degree), None
+
+    def _stiffness(self, coefficient, elements_mask):
+        """Lagrange stiffness of a diagonal per-element coefficient over the masked elements (stretched in the
+        layer)."""
+        degree = None
+        if self._infinite is not None:
+            coefficient, degree = self._stretched(coefficient)
+        if self.dimensions == 3:
+            return assemble_lagrange_stiffness_3d(self.dofs, coefficient, elements=np.flatnonzero(elements_mask),
+                                                  degree=degree)
+        return assemble_stiffness(self.dofs, coefficient, axisymmetric=self.axisymmetric, elements=elements_mask)
 
     def set_terminal_value(self, terminal: ACTerminal, amplitude: float, phase: float = 0.0) -> None:
         """New voltage [V] or current [A] amplitude (phase [deg]) of a voltage / current terminal (swept feature
@@ -527,7 +641,7 @@ class PotentialACFEMPhysics(PhysicsSolver):
                  'totals': dict(self._totals),
                  'terminals': [(terminal.voltage, terminal.current, terminal.circuit_current)
                                for terminal in self.terminals],
-                 'grounds': [ground.current for ground in self.grounds]}
+                 'grounds': [ground.current for ground in self.grounds], 'infinity': self._infinity_current}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
         return state
@@ -540,6 +654,7 @@ class PotentialACFEMPhysics(PhysicsSolver):
             terminal.voltage, terminal.current, terminal.circuit_current = voltage, current, circuit_current
         for ground, current in zip(self.grounds, state['grounds']):
             ground.current = current
+        self._infinity_current = state['infinity']
         xp = self.xp
         for name in self._field_names:
             self._state[name][...] = xp.asarray(self._element_values[name], dtype=DTYPE)
@@ -620,16 +735,19 @@ class PotentialACFEMPhysics(PhysicsSolver):
         (MasterSlaveReduction, pattern-stable P^T K_ff P: one column per floating terminal and periodic class) and the
         free x held coupling of the rhs (ReducedSplit gathers while pattern and held set repeat)."""
         admittivity = self._admittivity()
-        if self.dimensions == 3:
-            operator = assemble_lagrange_stiffness_3d(self.dofs, admittivity, elements=self.elements)
-        else:
-            operator = assemble_stiffness(self.dofs, admittivity, axisymmetric=self.axisymmetric,
-                                          elements=self.window)
-        operator = operator.tocsr()
+        operator = self._stiffness(admittivity, self.window).tocsr()
+        layer_terms = None
+        if self._infinite is not None:   # the exterior's dissipation / stored energy: stretched real layer matrices
+            self._check_layer_boundaries()
+            layer = self._infinite.layer
+            layer_terms = (self._stiffness(np.ascontiguousarray(admittivity.real), layer).tocsr(),
+                           self._stiffness(self._permittivity, layer).tocsr())
         constraints = self._tie_constraints()
         floating = tuple(terminal for terminal in self.terminals if terminal.drive != 'voltage')
         held_dofs = [ground.dofs for ground in self.grounds] + [terminal.dofs for terminal in self.terminals
                                                                if terminal.drive == 'voltage']
+        if self._infinite is not None:
+            held_dofs.append(self._infinite_dofs)   # ground at infinity
         held, seed, free, fixed, roots = terminal_partition(self.dofs.element_dofs, self.elements, constraints,
                                                             held_dofs, floating, self._label())
         reduction = constraints.reduction(free)
@@ -644,7 +762,7 @@ class PotentialACFEMPhysics(PhysicsSolver):
         reduced, coupling = self._split.split(operator, free, fixed)
         matrix = reduction.reduce(reduced)
         self._host = _HostSystem(operator, coupling, constraints, reduction, matrix, free, fixed, held, seed, floating,
-                                 reduction.column_of(roots), admittivity)
+                                 reduction.column_of(roots), admittivity, layer_terms)
         self._operator_revision += 1
         self._host_dirty = False
         self._source_dirty = True
@@ -684,6 +802,8 @@ class PotentialACFEMPhysics(PhysicsSolver):
             terminal.current = complex(self.scale * reactions[terminal.dofs].sum())
         for ground in self.grounds:
             ground.current = complex(self.scale * reactions[ground.dofs].sum())
+        if self._infinite is not None:
+            self._infinity_current = complex(self.scale * reactions[self._infinite_dofs].sum())
         self._n_harmonic_solves += 1
 
     def _solved_host(self, what) -> _HostSystem:
@@ -743,8 +863,11 @@ class PotentialACFEMPhysics(PhysicsSolver):
 
     def _publish(self):
         """Element means of V, E, J = Y E, the densities q_joule = sigma |E|^2 / 2 and w_e = eps0 eps |E|^2 / 4 (0 Hz:
-        sigma E^2 and eps0 eps E^2 / 2) and their totals (x scale); float32 state copies."""
+        sigma E^2 and eps0 eps E^2 / 2) and their totals (x scale); float32 state copies. With an infinite-element
+        layer E, J, q_joule and w_e read 0 in it and beyond it, and its share of the totals is V^H K V of the stretched
+        layer matrices (the exterior's physical integrals)."""
         admittivity = self._host.admittivity
+        off = None if self._infinite is None else self._infinite.layer | self._infinite.outside
         mean_square = self._mean_square()
         values = {name: np.zeros(self.window.size) for name in self._field_names}
         joule = energy = 0.0
@@ -756,6 +879,9 @@ class PotentialACFEMPhysics(PhysicsSolver):
             local = admittivity[chunk]
             mean_potential = np.einsum('mq,mq->m', potential, weights) / volume
             mean_field = -np.einsum('mqc,mq->mc', gradient, weights) / volume[:, None]
+            if off is not None:   # stretched coordinates: no physical field there (the totals take the layer terms)
+                mean_field = np.where(off[chunk][:, None], 0.0, mean_field)
+                gradient = np.where(off[chunk][:, None, None], 0.0, gradient)
             mean_current = local * mean_field
             squared = np.abs(gradient) ** 2
             joule_density = mean_square * np.einsum('mqc,mc,mq->m', squared, local.real, weights)
@@ -774,6 +900,10 @@ class PotentialACFEMPhysics(PhysicsSolver):
             values['w_e'][chunk] = energy_density / volume
             joule += float(joule_density.sum())
             energy += float(energy_density.sum())
+        if self._host.layer_terms is not None:
+            conductance, permittivity = self._host.layer_terms
+            joule += mean_square * float(np.vdot(self.values, conductance @ self.values).real)
+            energy += 0.5 * mean_square * float(np.vdot(self.values, permittivity @ self.values).real)
         self._element_values = values
         self._totals = {'joule_loss': self.scale * joule, 'electric_energy': self.scale * energy}
         xp = self.xp

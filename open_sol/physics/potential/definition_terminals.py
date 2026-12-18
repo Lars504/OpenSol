@@ -9,7 +9,7 @@ from ...core.circuit_export import REFERENCE_PIN
 from ...core.constants import FACES_3D, FREE_MESH_KINDS, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, window_cell_count
 from ...model.definition_helpers import apply_matrix_marker, enabled_feature_entities, held_outline, mesh_kind_of
-from ...model.definition_periodic import periodic_faces
+from ...model.definition_periodic import enabled_periodic, periodic_faces
 from ...model.expressions import evaluate_scalar
 from ...model.geometry import bounding_box, expand_entities, z_extent
 from ...model.schema import FeatureType, Issue, Param, feature_path
@@ -436,7 +436,7 @@ def matrix_feature_type(kind, grids) -> FeatureType:
 # ---- estimates ----
 def terminal_memory_estimate(context, mesh, kind, *, solve_bytes, n_dofs=0, active=0, nnz=0) -> MemoryEstimate:
     """Memory of the drives and the matrix feature: element meshes (n_dofs full-mesh Lagrange dofs, active of them
-    in the system, nnz stored entries): the electrode ties (host) and the matrix columns' solve vectors (host,
+    in the system, nnz stored entries): the electrode and periodic_condition ties (host) and the matrix columns' solve vectors (host,
     transient); rectangular cells: the float32 unit-solve source of a biased linear electrolyte (drives) and the
     matrix columns' saved solve state (device, MATRIX_SOLVE_PHASE after the run); both: the n x n host matrices. The
     tensor waveform bases (one per drive unit) stay with the physics' fields item."""
@@ -448,11 +448,13 @@ def terminal_memory_estimate(context, mesh, kind, *, solve_bytes, n_dofs=0, acti
         host.append((f'terminal matrices ({columns} x {columns} float64: Maxwell, mutual, response)',
                      3 * FLOAT64_BYTES * columns * columns))
     if mesh.kind in FREE_MESH_KINDS:
-        if drives:
+        periodic = len(enabled_periodic(physics_spec))   # periodic_condition ties: the same classes (one reduction)
+        if drives or periodic:
             per_active = _TIE_FREE_BYTES + (_TIE_ACTIVE_2D_BYTES if mesh.kind == TRIANGLE_MESH else 0)
-            host.append((f'electrode ties ({drives} floating / {TARGET_PARAMS[kind]} electrodes: root maps, reduction, '
-                         'slot map)', _TIE_FULL_BYTES * int(n_dofs) + per_active * int(active)
-                         + _TIE_ENTRY_BYTES * int(nnz)))
+            tied = ', '.join(([f'{drives} floating / {TARGET_PARAMS[kind]} electrodes'] if drives else [])
+                             + ([f'{periodic} periodic conditions'] if periodic else []))
+            host.append((f'dof ties ({tied}: root maps, reduction, slot map)',
+                         _TIE_FULL_BYTES * int(n_dofs) + per_active * int(active) + _TIE_ENTRY_BYTES * int(nnz)))
         if columns:
             host.append(('terminal matrix column vectors (host, transient)',
                          terminal_matrix_transient_bytes(n_dofs, False, solve_bytes)))

@@ -538,8 +538,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   boundary edges / faces away from the inner region whose corners all pass `map.on_outer_surface`, minus the window
   edges / faces of the sides the layer does not stretch (`map.layer_faces`; a frame-corner face on a mirror plane
   has every corner on some outer face; the same rule as magnetic nedelec_common3d), so mirror planes crossing the
-  layer stay free; a radial layer ending on the mesh boundary inside the window is held too. 2D refuses (NotImplementedError) loss / capacity ON the layer (3D: any loss / capacity), a nodal
-  capacity or extra_operator, a P0 or point source in the layer and a moved layer node; outlines, held bodies and
+  layer stay free; a radial layer ending on the mesh boundary inside the window is held too (that surface rule is
+  `layer_outer_surface(mesh, map, unstretched_sides)`, shared with the complex AC potential solver). 2D refuses
+  (NotImplementedError) loss / capacity ON the layer (3D: any loss / capacity, a volume source or point source in
+  it), a nodal capacity or extra_operator, a P0 or point source in the layer and a moved layer node; outlines, held bodies and
   Neumann / Robin terms inside the layer are the caller's to refuse. Physics side:
   `FEMDiffusionPhysicsCommon.set_infinite_elements(mask, kind, centre, axis, pole_distance)` builds the map (3D
   magnetostatics overrides it with its own background-field layer), `infinite` / `infinite_faces` (the reached window

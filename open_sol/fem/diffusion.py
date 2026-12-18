@@ -315,21 +315,9 @@ class FEMDiffusionSystemCommon:
                              'feature)')
         if mapping.dimensions != dimensions or np.shape(mapping.layer) != (mesh.n_elements,):
             raise ValueError(f'{self.label()}: the infinite-element map is not one of this {dimensions}D mesh')
-        if dimensions == 2:
-            sides, nodes, entity_dofs = mesh.edge_elements, mesh.edges, self.full.edge_dofs
-        else:
-            sides, nodes, entity_dofs = mesh.face_elements, mesh.faces, self.full.face_dofs
-        # boundary edges / faces of the layer towards the outside, the PML ring / shell or no element (not the inner
-        # region); of those, the ones on the outer surface. Window edges / faces count only on the sides a cartesian
-        # layer stretches: one on a mirror plane (or another unstretched side) whose corners each touch some outer
-        # face (a frame corner) is no part of it (as magnetic nedelec_common3d's layer)
-        candidates = np.flatnonzero(one_sided(sides, mapping.layer | mapping.inner))
-        first, second = side_members(sides[candidates], mapping.layer)
-        candidates = candidates[first | second]
-        unstretched = [self._window_side(face) for face in self.face_conditions if face not in mapping.layer_faces]
-        if unstretched:
-            candidates = np.setdiff1d(candidates, np.concatenate(unstretched))
-        outer = candidates[mapping.on_outer_surface(mesh.points[nodes[candidates]]).all(axis=1)]
+        entity_dofs = self.full.edge_dofs if dimensions == 2 else self.full.face_dofs
+        outer = layer_outer_surface(mesh, mapping, [self._window_side(face) for face in self.face_conditions
+                                                    if face not in mapping.layer_faces])
         if not outer.size:
             raise ValueError(f'{self.label()}: the infinite-element layer has no outer surface on the mesh (it must '
                              'end on the window edge or on elements beyond it)')
@@ -995,6 +983,27 @@ def robin_anchoring(entities, condition) -> np.ndarray:
     """The entities of an assembled Robin condition that anchor (h > 0 there)."""
     h = np.asarray(condition.h)
     return entities if h.ndim == 0 else entities[h[entities] > 0.0]
+
+
+def layer_outer_surface(mesh, mapping, unstretched_sides) -> np.ndarray:
+    """Int64 mesh edges (2D) / faces (3D) on the outer surface of an infinite-element layer (mapping: its
+    InfiniteElementMap): boundary edges / faces of the layer towards the outside, the PML ring / shell or no element
+    (not the inner region) whose nodes all lie on the outer surface. Window edges / faces count only on the sides a
+    cartesian layer stretches: unstretched_sides (int64 window entities of the other outer faces) are left out, since
+    one on a mirror plane (or another unstretched side) whose corners each touch some outer face (a frame corner) is
+    no part of it (as magnetic nedelec_common3d's layer). Shared by FEMDiffusionSystemCommon.set_infinite_elements
+    and potential's AC solver."""
+    if mesh.points.shape[1] == 2:
+        sides, nodes = mesh.edge_elements, mesh.edges
+    else:
+        sides, nodes = mesh.face_elements, mesh.faces
+    candidates = np.flatnonzero(one_sided(sides, mapping.layer | mapping.inner))
+    first, second = side_members(sides[candidates], mapping.layer)
+    candidates = candidates[first | second]
+    unstretched = [np.asarray(side, dtype=np.int64) for side in unstretched_sides]
+    if unstretched:
+        candidates = np.setdiff1d(candidates, np.concatenate(unstretched))
+    return candidates[mapping.on_outer_surface(mesh.points[nodes[candidates]]).all(axis=1)]
 
 
 def window_face_edges(mesh, face) -> np.ndarray:

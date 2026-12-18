@@ -15,6 +15,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          geometry_param, is_axisymmetric, linear_solver_cudss, material_follows_state,
                                          validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
+from ...model.definition_infinite import has_infinite_elements
+from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS)
@@ -25,6 +27,7 @@ from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition import MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES
 from .forces import AC_FORCE_FEATURE
 from .definition_matrices import admittance_matrix_feature, admittance_memory_items, matrix_column_count
+from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
 from .fields_ac import (CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA, PROBE_COMPONENTS,
                         TERMINAL_DRIVES, TERMINAL_RESULT_KEYS, TERMINAL_RESULT_UNITS, element_field_names)
 
@@ -137,8 +140,11 @@ def _unknowns(mesh, settings_values) -> int:
     return int(mesh.n_nodes) + (int(mesh.n_edges) if element_order(settings_values) == 2 else 0)
 
 
-def _has_reference(physics_spec) -> bool:
-    """An enabled ground or voltage-driven terminal (the potential's reference)."""
+def _has_reference(vctx, physics_spec) -> bool:
+    """An enabled ground, voltage-driven terminal, infinite_elements (ground at infinity) or antiperiodic
+    periodic_condition (no constant mode): the potential's reference."""
+    if has_infinite_elements(physics_spec) or antiperiodic_cut(vctx, physics_spec):
+        return True
     for feature in physics_spec.features:
         if not feature.enabled:
             continue
@@ -149,8 +155,8 @@ def _has_reference(physics_spec) -> bool:
 
 
 def _validate_ac(vctx, physics_spec, settings_values):
-    """Mirror planes (error), axisymmetric on tetrahedra (error), a reference (ground or voltage terminal; error
-    without), boundary conflicts, scipy, a cusolver_qr node (error), the host direct size limits."""
+    """Mirror planes (error), axisymmetric on tetrahedra (error), a reference (ground, voltage terminal, infinite
+    elements or an antiperiodic cut; error without), boundary conflicts, scipy, a cusolver_qr node (error), the host direct size limits."""
     path = ('physics', physics_spec.name)
     issues = []
     if mirror_faces(vctx.spec, physics_spec.name):
@@ -159,9 +165,9 @@ def _validate_ac(vctx, physics_spec, settings_values):
     mesh = vctx.mesh
     if mesh is not None and mesh.kind == TETRAHEDRON_MESH and is_axisymmetric(settings_values):
         issues.append(Issue('error', path, "geometry 'axisymmetric' needs a 2D model; use 'planar' in 3D"))
-    if not _has_reference(physics_spec):
-        issues.append(Issue('error', path, 'no ground and no voltage-driven terminal: the potential has no reference; '
-                                           'add a ground feature'))
+    if not _has_reference(vctx, physics_spec):
+        issues.append(Issue('error', path, 'no ground, voltage-driven terminal, infinite elements or antiperiodic '
+                                           'condition: the potential has no reference; add a ground feature'))
     issues.extend(face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, path))
     if not scipy_available():
         issues.append(Issue('error', path, f'{CURRENTS_AC_TYPE_NAME} assembles on the host with scipy: pip install '
@@ -188,13 +194,15 @@ def _validate_ac(vctx, physics_spec, settings_values):
 
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
-    """PotentialACFEMPhysics with the build's 'linear' runtime; model mirror planes are refused."""
+    """PotentialACFEMPhysics with the build's 'linear' runtime and its periodic conditions (before the grounds /
+    terminals); model mirror planes are refused."""
     if mirror_faces(ctx.spec, physics_spec.name):
         raise ValueError(f"{CURRENTS_AC_TYPE_NAME} '{physics_spec.name}' does not unfold over model mirror planes")
     from .solver_ac_fem import PotentialACFEMPhysics   # lazy: the solver imports cupy
     solver = PotentialACFEMPhysics(ctx.domain, values['frequency'], discretization=values[DISCRETIZATION_SETTING],
                                    axisymmetric=is_axisymmetric(values), thickness=values['thickness'],
                                    host_solver=ctx.solvers(physics_spec.name)['linear'])
+    apply_periodic_conditions(ctx, physics_spec, solver)
     ctx.follow_parameters(physics_spec.settings, values, ('frequency',), solver.set_frequency, solver,
                           f"physics '{physics_spec.name}' frequency")
     return solver
@@ -209,7 +217,7 @@ def _memory_estimate(settings_values, mesh, context):
     n^(4/3); MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items, its refactor items keyed to this type's
     operator properties), V and its reactions, the element results and materials, one post-processing chunk, the
     admittance_matrix columns (definition_matrices.admittance_memory_items: host block, cuDSS block solve as its own
-    phase); device: the float32 element state (uncalibrated)."""
+    phase), the periodic_condition ties (the infinite_elements feature books its own items); device: the float32 element state (uncalibrated)."""
     from .solver_ac_fem import POST_CHUNK   # lazy: the solver imports cupy
     three_d = mesh.kind == TETRAHEDRON_MESH
     dofs = _unknowns(mesh, settings_values)
@@ -233,8 +241,12 @@ def _memory_estimate(settings_values, mesh, context):
     matrix_host, matrix_transient = admittance_memory_items(context, dofs, dofs,
                                                             matrix_column_count(context.physics_spec))
     cudss['transient_items'] = [*cudss['transient_items'], *matrix_transient]
+    periodic = len(enabled_periodic(context.physics_spec))
+    tie_items = ((f'periodic ties ({periodic} conditions: pair ids, root maps; host int64)',
+                  4 * INT64_BYTES * dofs),) if periodic else ()
     return MemoryEstimate.from_items(((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * elements),),
-                                     host_items=factor_items + built_items + (shown_item,) + matrix_host, **cudss)
+                                     host_items=factor_items + built_items + (shown_item,) + tie_items + matrix_host,
+                                     **cudss)
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -275,7 +287,7 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
     cells = 'tetrahedra' if mesh_kind == TETRAHEDRON_MESH else 'triangles'
     return (f'Finite elements on {cells} ({order}) for the complex electric potential, solved directly once per '
-            'frequency.', [])
+            'frequency.' + open_boundary_solve_text(physics_spec), [])
 
 
 # ---- texts ----
@@ -305,8 +317,9 @@ _PHYSICS_DESCRIPTION = (
     'without a feature are insulating (n . J = 0). Grounds hold V = 0; terminals are voltage-driven, current-driven '
     'or unconnected (floating) equipotentials or driven by an external circuit; admittance_matrix gives the '
     'terminals\' conductance / capacitance (and impedance) matrices and a SPICE subcircuit. Needs a ground or a '
-    'voltage terminal. Fields are element means; V is nodal in the display. One complex symmetric LDL^T per operator '
-    'through the linear solver (Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); '
+    'voltage terminal (or infinite_elements: open space grounded at infinity; or an antiperiodic periodic_condition); '
+    'periodic_condition ties periodic / antiperiodic / sector cuts. Fields are element means; V is nodal in the '
+    'display. One complex symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); '
     'a material change recycles the old factor by GMRES. Mirror planes are refused.')
 _PHYSICS_SUMMARY = ('Alternating currents in conductors and lossy dielectrics: impedances, admittances, Joule losses '
                     'and displacement currents in 2D and 3D.')
@@ -357,6 +370,8 @@ _FEATURES = (
     external_circuit_feature(('terminal',), _GRIDS, analyses=frequency_analyses),
     AC_FORCE_FEATURE,
     admittance_matrix_feature(_GRIDS),
+    infinite_elements_feature('ac'),   # open space, ground at infinity (open_boundaries.py)
+    periodic_feature('ac'),   # periodic / antiperiodic / sector ties (open_boundaries.py)
 )
 
 ELECTRIC_CURRENTS_AC = PhysicsType(
@@ -390,13 +405,15 @@ ELECTRIC_CURRENTS_AC = PhysicsType(
     backends=('gpu', 'cpu'),   # host-assembled complex system; the float32 element state on the Domain's xp
     grids=_GRIDS,
     mesh_method=_mesh_method,
+    mesh_periodic_axes=periodic_mesh_axes,   # periodic_condition: matched opposite window sides
 )
 
 
 def _selftest_cases():
     """The electric_currents_ac SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_ac import CURRENTS_AC_SELFTEST_CASES
-    return CURRENTS_AC_SELFTEST_CASES
+    from .selftests_open_boundaries import OPEN_BOUNDARY_AC_SELFTEST_CASES
+    return CURRENTS_AC_SELFTEST_CASES + OPEN_BOUNDARY_AC_SELFTEST_CASES
 
 
 def register(registry):
