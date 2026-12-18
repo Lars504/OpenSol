@@ -1,7 +1,9 @@
 """Interface layers on element meshes: thin resistive / dielectric films and contact resistances as a jump of a
 scalar Lagrange unknown across interior facets (edges on triangles, faces on tetrahedra). split_interface groups the
-elements around each interface entity into sides and gives every side but the first a copy dof; split_dof_map /
-split_dof_map_3d put the copies into a Lagrange map; interface_coupling_matrix assembles the jump term int h (u0 - u1)
+elements around each interface entity into sides and gives every side but the first a copy dof;
+split_nedelec_interface does the same for the Nedelec edge (and degree-2 face) dofs of interior tetrahedron faces (a
+jump of the tangential trace: magnetic thin sheets); split_dof_map / split_dof_map_3d put the copies into a Lagrange
+(3D also Nedelec) map; interface_coupling_matrix assembles the jump term int h (u0 - u1)
 (v0 - v1) dS (facet_trace_weights: its row sums, for layer fluxes and mean jumps; interface_trace_mass: its per-facet
 blocks, for film fluxes); interface_facets finds the facets between a member region and the rest; the edge trace
 helpers are shared with the magnetic thin layers. Host numpy, scipy inside functions."""
@@ -21,6 +23,12 @@ helpers are shared with the magnetic thin layers. Host numpy, scipy inside funct
 #   Elements outside the set never join two sides and keep the original entities (a PML ring reads one side). A
 #   physics passes the elements that carry its unknown (potential: conducting ones), so a film ending on an insulator
 #   is split up to its end.
+# - Nedelec (split_nedelec_interface, family 'nedelec'): the entities are the mesh edges of the interface faces, grouped
+#   as above (a rim edge where the faces end inside the set stays shared: the tangential trace is continuous there,
+#   conforming), plus for degree 2 the faces' own two dofs (always two sides: the higher element takes the copy).
+#   n_entities, origin and the copies count DOFS (fem.dofs3d Nedelec numbering, copies after it) and incidence_slots
+#   are element-local dof slots (degree 2: edge k -> 2 k, 2 k + 1, face f -> 12 + 2 f + s). A copy keeps its
+#   original's orientation (ascending nodes: no signs), so a side's traces are the element's own functions.
 # - Jump term: per facet K_f = int h phi_i phi_j dS over its two traces (side 0 / 1 = the edge_elements /
 #   face_elements columns), block [[K, -K], [-K, K]]: zero row sums (anchors nothing), symmetric (complex symmetric for
 #   complex h), a pattern fixed by the facets and the map whatever h (explicit zeros kept, also where a shared end dof
@@ -31,24 +39,25 @@ import numpy as np
 
 from .assembly import _to_csr, append_blocks
 from .dofs import _compress
-from .dofs3d import element_entities as _element_entities_3d, face_entities as _face_entities_3d
+from .dofs3d import _face_edges, element_entities as _element_entities_3d, face_entities as _face_entities_3d
 from .elements import edge_geometry
 from .quadrature import gauss_line
 
 
 @dataclass(frozen=True, eq=False)
 class InterfaceSplit:
-    """Copies of the Lagrange entities along interior interface facets (module header): incidence (element, local slot)
-    i uses copy incidence_copies[i], i.e. entity n_entities + incidence_copies[i]; origin[j] is the entity copy j
-    stands for."""
+    """Copies of the Lagrange entities (family 'nedelec': of the Nedelec dofs) along interior interface facets (module
+    header): incidence (element, local slot) i uses copy incidence_copies[i], i.e. entity n_entities +
+    incidence_copies[i]; origin[j] is the entity copy j stands for."""
     facets: np.ndarray               # int64 sorted interface facets (2D mesh edges, 3D mesh faces)
     elements: np.ndarray             # bool (n_elements,) the split set the sides were grouped on
-    order: int                       # Lagrange order 1 / 2
-    n_entities: int                  # entities of the unsplit numbering (n_points (+ n_edges for P2))
+    order: int                       # Lagrange order 1 / 2 (Nedelec degree 1 / 2)
+    n_entities: int                  # entities of the unsplit numbering (n_points (+ n_edges for P2); Nedelec dofs)
     incidence_elements: np.ndarray   # int64 (c,) mesh element of each incidence using a copy
     incidence_slots: np.ndarray      # int64 (c,) its local Lagrange slot (fem.elements / elements3d order)
     incidence_copies: np.ndarray     # int64 (c,) copy index j
     origin: np.ndarray               # int64 (n_copies,) the original entity of each copy
+    family: str = 'lagrange'         # 'nedelec': entities are the dofs of the unsplit map (module header)
 
     @property
     def n_copies(self) -> int:
@@ -103,15 +112,9 @@ def interface_facets(mesh, member, elements=None) -> np.ndarray:
 
 
 # ---- the split ----
-def split_interface(mesh, order, facets, elements=None, *, junctions=True, label='interface layer'):
-    """InterfaceSplit of the Lagrange P1 / P2 entities along interior `facets` (2D mesh edges, 3D mesh faces), sides
-    grouped on `elements` (bool per element; None = all; module header); None without facets. ValueError for a facet
-    without a set element on both sides (one-sided surfaces are Robin / impedance terms) and, with junctions=False, for
-    an entity with more than two sides."""
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
-    if order not in (1, 2):
-        raise ValueError(f'{label}: interface dofs split Lagrange P1 / P2 maps, got order {order!r}')
+def _checked_facets(mesh, facets, elements, label):
+    """(sorted unique facets, bool split set, facet_elements int64) of an interface, None without facets; ValueError
+    for a facet index out of range or a facet without a set element on both sides."""
     facets = np.unique(np.asarray(facets, dtype=np.int64))
     if not facets.size:
         return None
@@ -129,12 +132,27 @@ def split_interface(mesh, order, facets, elements=None, *, junctions=True, label
         raise ValueError(f'{label}: {count} interface facet(s) have no element of the split set on one side (an outer '
                          'face, or beside a region outside it): an interface layer joins two sides; a one-sided '
                          'surface takes a Robin / impedance condition')
-    n_entities = mesh.n_points + (mesh.n_edges if order == 2 else 0)
-    is_interface = np.zeros(n_entities, dtype=bool)
-    is_interface[_facet_entities(mesh, order, facets).ravel()] = True
+    return facets, member, facet_elements
+
+
+def _linking_facets(facet_elements, facets, member) -> np.ndarray:
+    """int64 facets that may join two incidences: no interface facet, both elements in the split set."""
+    is_facet = np.zeros(len(facet_elements), dtype=bool)
+    is_facet[facets] = True
+    linking = ~is_facet & (facet_elements >= 0).all(axis=1)
+    linking[linking] = member[facet_elements[linking]].all(axis=1)
+    return np.flatnonzero(linking)
+
+
+def _group_sides(n_entities, is_interface, member_ids, local, link_facets, link_entities, facet_elements, junctions,
+                 label, where) -> tuple:
+    """Sides of the interface entities on the split set (module header). local: (m, n_local) entities of the set
+    elements member_ids in local slot order; link_facets (k,) / link_entities (k, t): the linking facets holding an
+    interface entity and their entities; where(entity) -> a point (junction message). Returns (incidence_elements,
+    incidence_slots, incidence_copies, origin) of the incidences that use a copy (InterfaceSplit fields)."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
     # incidences: (set element, local slot) of every interface entity, keyed element x n_entities + entity
-    member_ids = np.flatnonzero(member).astype(np.int64)
-    local = _element_entities(mesh, order, member_ids)
     rows, slots = np.nonzero(is_interface[local])
     incidence_elements = member_ids[rows]
     incidence_entities = local[rows, slots]
@@ -148,17 +166,9 @@ def split_interface(mesh, order, facets, elements=None, *, junctions=True, label
             raise RuntimeError(f'{label}: an element of a linking facet misses an incidence (mesh tables disagree)')
         return position
 
-    # links: across set facets holding an interface entity that are no interface facet
-    is_facet = np.zeros(len(facet_elements), dtype=bool)
-    is_facet[facets] = True
-    linking = ~is_facet & (facet_elements >= 0).all(axis=1)
-    linking[linking] = member[facet_elements[linking]].all(axis=1)
-    candidates = np.flatnonzero(linking)
-    candidates = candidates[is_interface[_facet_entities(mesh, 1, candidates)].any(axis=1)]   # P2 edges: nodes too
-    entities = _facet_entities(mesh, order, candidates)
-    link_rows, link_columns = np.nonzero(is_interface[entities])
-    linked = entities[link_rows, link_columns]
-    sides = facet_elements[candidates[link_rows]]
+    link_rows, link_columns = np.nonzero(is_interface[link_entities])
+    linked = link_entities[link_rows, link_columns]
+    sides = facet_elements[link_facets[link_rows]]
     first, second = incidence(sides[:, 0] * n_entities + linked), incidence(sides[:, 1] * n_entities + linked)
     count = keys.size
     graph = coo_matrix((np.ones(first.size, dtype=np.int8), (first, second)), shape=(count, count))
@@ -178,19 +188,97 @@ def split_interface(mesh, order, facets, elements=None, *, junctions=True, label
         sides_per_entity = np.diff(np.append(entity_starts, n_groups))
         crowded = ordered_entities[entity_starts[sides_per_entity > 2]]
         if crowded.size:
-            entity = int(crowded[0])
-            where = (mesh.points[entity] if entity < mesh.n_points
-                     else mesh.points[mesh.edges[entity - mesh.n_points]].mean(axis=0))
-            raise ValueError(f'{label}: {int(sides_per_entity.max())} sides meet at {where.tolist()} (interfaces '
-                             'crossing or branching): doubled dofs hold two sides only')
+            raise ValueError(f'{label}: {int(sides_per_entity.max())} sides meet at '
+                             f'{np.asarray(where(int(crowded[0]))).tolist()} (interfaces crossing or branching): '
+                             'doubled dofs hold two sides only')
     copy_groups = group_order[~first_side]
     copy_index = np.full(n_groups, -1, dtype=np.int64)
     copy_index[copy_groups] = np.arange(copy_groups.size)
     incidence_copy = copy_index[labels]
     copied = incidence_copy >= 0
+    return (incidence_elements[copied], slots[copied].astype(np.int64), incidence_copy[copied],
+            group_entity[copy_groups])
+
+
+def split_interface(mesh, order, facets, elements=None, *, junctions=True, label='interface layer'):
+    """InterfaceSplit of the Lagrange P1 / P2 entities along interior `facets` (2D mesh edges, 3D mesh faces), sides
+    grouped on `elements` (bool per element; None = all; module header); None without facets. ValueError for a facet
+    without a set element on both sides (one-sided surfaces are Robin / impedance terms) and, with junctions=False, for
+    an entity with more than two sides."""
+    if order not in (1, 2):
+        raise ValueError(f'{label}: interface dofs split Lagrange P1 / P2 maps, got order {order!r}')
+    checked = _checked_facets(mesh, facets, elements, label)
+    if checked is None:
+        return None
+    facets, member, facet_elements = checked
+    n_entities = mesh.n_points + (mesh.n_edges if order == 2 else 0)
+    is_interface = np.zeros(n_entities, dtype=bool)
+    is_interface[_facet_entities(mesh, order, facets).ravel()] = True
+    member_ids = np.flatnonzero(member).astype(np.int64)
+    candidates = _linking_facets(facet_elements, facets, member)
+    candidates = candidates[is_interface[_facet_entities(mesh, 1, candidates)].any(axis=1)]   # P2 edges: nodes too
+
+    def where(entity):
+        return (mesh.points[entity] if entity < mesh.n_points
+                else mesh.points[mesh.edges[entity - mesh.n_points]].mean(axis=0))
+
+    elements_used, slots, copies, origin = _group_sides(
+        n_entities, is_interface, member_ids, _element_entities(mesh, order, member_ids), candidates,
+        _facet_entities(mesh, order, candidates), facet_elements, junctions, label, where)
     return InterfaceSplit(facets=facets, elements=member.copy(), order=int(order), n_entities=int(n_entities),
-                          incidence_elements=incidence_elements[copied], incidence_slots=slots[copied].astype(np.int64),
-                          incidence_copies=incidence_copy[copied], origin=group_entity[copy_groups])
+                          incidence_elements=elements_used, incidence_slots=slots, incidence_copies=copies,
+                          origin=origin)
+
+
+def split_nedelec_interface(mesh, order, faces, elements=None, *, junctions=False, label='interface layer'):
+    """InterfaceSplit (family 'nedelec') of the tetrahedron Nedelec degree 1 / 2 dofs (fem.dofs3d numbering) along
+    interior mesh `faces`, sides grouped on `elements` (bool per element; None = all) as split_interface groups the
+    Lagrange entities (module header): the edges of the faces (a degree-2 edge copy is both its dofs; rim edges where
+    the faces end inside the set stay shared), degree 2 also each face's own two dofs. None without faces; ValueError
+    for a face without a set element on both sides and, junctions=False (default: a two-port holds two sides), for an
+    edge with more than two sides."""
+    if order not in (1, 2):
+        raise ValueError(f'{label}: Nedelec dofs of degree 1 / 2 split, got degree {order!r}')
+    if not _three_d(mesh):
+        raise ValueError(f'{label}: split_nedelec_interface needs a tetrahedron mesh')
+    checked = _checked_facets(mesh, faces, elements, label)
+    if checked is None:
+        return None
+    faces, member, facet_elements = checked
+    n_edges = int(mesh.n_edges)
+    is_interface = np.zeros(n_edges, dtype=bool)
+    is_interface[_face_edges(mesh, faces).ravel()] = True
+    member_ids = np.flatnonzero(member).astype(np.int64)
+    candidates = _linking_facets(facet_elements, faces, member)
+    candidate_edges = _face_edges(mesh, candidates)
+    keep = is_interface[candidate_edges].any(axis=1)
+    candidates, candidate_edges = candidates[keep], candidate_edges[keep]
+
+    def where(edge):
+        return mesh.points[mesh.edges[edge]].mean(axis=0)
+
+    elements_used, slots, copies, origin = _group_sides(
+        n_edges, is_interface, member_ids, mesh.element_edges[member_ids].astype(np.int64), candidates,
+        candidate_edges, facet_elements, junctions, label, where)
+    if order == 1:
+        return InterfaceSplit(facets=faces, elements=member.copy(), order=1, n_entities=n_edges,
+                              incidence_elements=elements_used, incidence_slots=slots, incidence_copies=copies,
+                              origin=origin, family='nedelec')
+    pair = np.arange(2, dtype=np.int64)[None, :]
+    edge_copies = int(origin.size)
+    copy_elements = facet_elements[faces].max(axis=1)   # the higher element of each face takes its face-dof copies
+    local_faces = np.argmax(mesh.element_faces[copy_elements] == faces[:, None], axis=1).astype(np.int64)
+    face_rows = np.arange(faces.size, dtype=np.int64)[:, None]
+    return InterfaceSplit(
+        facets=faces, elements=member.copy(), order=2, n_entities=2 * (n_edges + int(mesh.n_faces)),
+        incidence_elements=np.concatenate([np.repeat(elements_used, 2), np.repeat(copy_elements, 2)]),
+        incidence_slots=np.concatenate([(2 * slots[:, None] + pair).ravel(), (12 + 2 * local_faces[:, None]
+                                                                             + pair).ravel()]),
+        incidence_copies=np.concatenate([(2 * copies[:, None] + pair).ravel(),
+                                         (2 * edge_copies + 2 * face_rows + pair).ravel()]),
+        origin=np.concatenate([(2 * origin[:, None] + pair).ravel(), (2 * n_edges + 2 * faces[:, None]
+                                                                       + pair).ravel()]),
+        family='nedelec')
 
 
 def split_dof_map(dofs, split):
@@ -209,21 +297,23 @@ def split_dof_map(dofs, split):
 
 
 def split_dof_map_3d(dofs, split):
-    """Full-mesh tetrahedron Lagrange DofMap3D with the copies of `split` (None: `dofs` itself): n_dofs = n_entities +
-    n_copies, copy_origin set (fem.dofs3d.DofMap3D)."""
+    """Full-mesh tetrahedron Lagrange (split_interface) or Nedelec (split_nedelec_interface) DofMap3D with the copies
+    of `split` (None: `dofs` itself): n_dofs = n_entities + n_copies, originals keep their numbers, copy_origin set
+    (fem.dofs3d.DofMap3D); the side-1 elements' element_dofs name the copies."""
     if split is None:
         return dofs
     _check_split(dofs, split)
     if dofs.n_dofs != split.n_entities:
-        raise ValueError('split_dof_map_3d: the map is not the full-mesh Lagrange map of the split')
+        raise ValueError('split_dof_map_3d: the map is not the full-mesh map of the split')
     element_dofs = dofs.element_dofs.copy()
     element_dofs[split.incidence_elements, split.incidence_slots] = split.n_entities + split.incidence_copies
     return replace(dofs, element_dofs=element_dofs, n_dofs=split.n_dofs, copy_origin=split.origin)
 
 
 def _check_split(dofs, split) -> None:
-    if dofs.family != 'lagrange' or dofs.order != split.order:
-        raise ValueError(f'interface split of order {split.order} on a {dofs.family} order {dofs.order} map')
+    if dofs.family != split.family or dofs.order != split.order:
+        raise ValueError(f'interface split of {split.family} order {split.order} on a {dofs.family} order '
+                         f'{dofs.order} map')
     if dofs.copy_origin is not None:
         raise ValueError('interface split: the map holds copies already (split the unsplit map)')
     if dofs.entity_count != split.n_entities:

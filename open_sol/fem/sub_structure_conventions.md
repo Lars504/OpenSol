@@ -557,9 +557,17 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 ## Interface layers (`interface_layers.py`; thin films, contact resistances)
 - Rules (sides, ends, junctions, copy numbering, the jump block): module header. Users: the diffusion systems'
   `add_interface_layer` (below; heat contact_layer, whose layer fluxes / mean jumps read `facet_trace_weights` on the
-  same map as the coupling), magnetic thin_layers `split_sheet_dofs` (junctions refused), and the place a
-  complex system (electric_currents_ac) would take it: split_interface + split_dof_map(_3d) of its full map +
+  same map as the coupling), magnetic thin_layers `split_sheet_dofs` (junctions refused), magnetic_fields_ac_3d
+  interior sheets (`split_nedelec_interface` + `split_dof_map_3d` of the Nedelec map, junctions refused), and the
+  place a complex system (electric_currents_ac) would take it: split_interface + split_dof_map(_3d) of its full map +
   interface_coupling_matrix (complex h) in its operator.
+- Nedelec splits (`InterfaceSplit.family` 'nedelec') count DOFS, not entities: `n_entities` = the unsplit n_dofs
+  (`DofMap3D.entity_count`), `origin` = original dofs, slots = element-local dof slots; a degree-2 edge copy is two
+  dofs, each sheet face's own two dofs always split. Only element-based reads see the sides: `face_dofs` returns every
+  side, `dof_points` puts copies at their entity, and `nedelec_faces3d.face_local_dofs` reads the FaceSet owner's
+  own side on a split map (entity numbering only without copies), so a two-sided face term builds one FaceSet per
+  side (owners `face_elements[:, 0] / [:, 1]`). Single-valued data on such a map (a continuous applied A0, T) needs
+  its copies filled from the originals (magnetic `_to_solve_map`); interface_coupling_matrix stays Lagrange-only.
 - Copies are numbered after every mesh entity (`DofMap` / `DofMap3D.copy_origin`): entity lookups (`edge_dofs`,
   `node_dofs`, `face_dofs`) return every side of a split entity, element lookups (`element_dofs`, 3D
   `face_local_dofs(faces, elements)`) the element's own side; `dof_points` / `entity_ids` put a copy at its entity;

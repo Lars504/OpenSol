@@ -861,11 +861,28 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - magnetostatics_3d tetrahedra: thin_layer = single-valued tangential stiffness mu_r d int grad_s u . grad_s v dA on
   interface faces (`sheet_stiffness_3d`, flat faces) through `FEMDiffusionSystem3D.extra_terms`; a coil T on the
   sheet's elements raises (the sheet's own T drive is not assembled). No 3D thin gap (needs a potential jump).
-- magnetic_fields_ac_3d: Robin face terms only (`SurfaceTerm3D`: impedance on outer faces / excluded conductor
+- magnetic_fields_ac_3d: Robin face terms (`SurfaceTerm3D`: impedance on outer faces / excluded conductor
   objects, one-sided sheets on outer faces; `assemble_tangential_mass`, faces made PMC numerics, mirror faces
   refused). Excluded conductors shrink `self.elements` at each build (so `_held_dofs` holds their own dofs); a coil
-  whose T is nonzero inside one raises (its load would need the surface term). No interior 3D sheet (doubled edge
-  dofs) yet.
+  whose T is nonzero inside one raises (its load would need the surface term).
+- magnetic_fields_ac_3d interior sheets (thin_layer on objects: `SurfaceTerm3D.interior`, faces between two window
+  elements; faces on the window boundary dropped as in 2D): the FIRST host build (`_split_sheets`, from
+  `_surface_layout`) replaces `self.dofs` by the Nedelec split map (fem sub file "Interface
+  layers"; grouped on the solved elements, junctions refused, rim edges shared) and re-derives every dof-sized array
+  held from the features (A, `coil.load`, the periodic constraints, `_infinite_dofs`, the conductor binding). Anything
+  new that keeps a dof-sized array or dof ids from before the first build must be re-derived there; a sheet added
+  after it raises, a periodic condition too. `edge_map` (T), `_prolongation` and the Lagrange maps stay unsplit: a
+  continuous field put onto the solve map goes through `_to_solve_map` (fills the copies). Everything element-based
+  (assembly, `rule_values_3d`, probes, publish, Lorentz force) reads each element's own side: displays and probes show
+  the element's side, never an averaged or side-0 value. The term is [[Y11, -Y12], [-Y12, Y11]] x the real
+  tangential face mass on the two owners' traces (one FaceSet per side, the mass from side 0: face data only); loss /
+  energy from its CSR (`surface_loss_and_energy`), heat half per side element (`_SurfaceHeat`). Refused at build
+  (`_interior_sheet`): beside an unsolved element, a coil winding or a nonzero T on the sheet edges (int T . curl W
+  would carry a sheet term), a solid conductor (E has its terminal part), the infinite layer; on a periodic cut
+  (`_split_sheets`). Validation (`_validate_thin_layer`) catches the same objects shared with those features.
+  Estimates: the split map is a physics item (`_interior_sheets`), the face blocks / CSR the feature's
+  (`sheet_faces_guess`: 6 cells^(2/3)), the split and first blocks a build-time item; the factor is priced without
+  the copies (a surface's worth of dofs).
 - magnetic_fields_transient triangles (`transient_surfaces.py`, `surface_impedance_fit.py`; wiring in
   `solver_transient_fem._bind_surfaces`): low-order sheets in time (K = (nu / d) [[1, -1], [-1, 1]] x M, D = sigma d
   [[1/3, 1/6], [1/6, 1/3]] x M on the side traces; one-sided: insulation K = nu / d M, D = sigma d / 3 M, symmetry
