@@ -35,9 +35,10 @@ from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, cor
 from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTOR_SCALARS_HELP, ja_initial_issues,
                                  library_curve_note, magnet_material_issues, superconductor_feature,
                                  superconductor_scalar_names)
-from .definition_periodic import is_periodic_study, periodic_issues, periodic_memory_items
-from .definition_transient_surfaces import (SURFACE_SCALARS_HELP, TRANSIENT_SURFACE_FEATURES, surface_issues,
-                                            surface_memory_items, surface_scalar_names, surface_time_items)
+from .definition_periodic import is_periodic_study, periodic_circuit_size, periodic_issues, periodic_memory_items
+from .definition_transient_surfaces import (SURFACE_SCALARS_HELP, TRANSIENT_SURFACE_FEATURES, _edge_counts,
+                                            surface_issues, surface_memory_items, surface_scalar_names,
+                                            surface_time_items)
 from .definition_magnetostatics import (USE_LIBRARY_CURVE, _BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES,
                                         _curve_material_issues,
                                         external_field_mirror_issues, mirror_plane_issues, validate_whole_window)
@@ -786,7 +787,10 @@ def _memory_estimate(settings_values, mesh, context):
                                                   + min(_CONDENSED_BLOCK_VALUES, 2 * amplitudes) * dofs))),)
     built_items += surface_memory_items(context, mesh)
     if is_periodic_study(context.spec):   # harmonic balance: one factor per kept order (periodic_fem.py)
-        built_items += periodic_memory_items(context, dofs, int(saturating * points), single_factor)
+        interior, one_sided, _, _ = _edge_counts(context, mesh)   # 2 x 2 trace blocks (4 x 4 on a two-sided sheet)
+        built_items += periodic_memory_items(context, dofs, int(saturating * points), single_factor,
+                                             ports=circuit_coils, circuit_size=periodic_circuit_size(context),
+                                             surface_entries=16.0 * interior + 4.0 * one_sided)
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
@@ -1230,9 +1234,12 @@ _SCALARS_HELP = (
     'count the images of the model mirror planes (x 2 per plane) and the copies of a periodic condition; planar for '
     'the thickness, axisymmetric whole rings; '
     + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window. In a periodic_steady_state study: eddy_loss the '
-    'period mean [W], eddy_energy and input_energy per period [J], magnetic_energy the period-mean stored energy, '
-    'energy_balance_error = input_energy - eddy_energy (harmonic truncation), hysteresis_energy and '
-    'numerical_dissipation 0; coil / conductor values at the shown sample. ' + SUPERCONDUCTOR_SCALARS_HELP + '; '
+    'period mean [W], eddy_energy and input_energy per period [J] (input_energy includes the power the external '
+    'circuit feeds the field through its coils), magnetic_energy the period-mean stored energy (surface terms '
+    'included), a thin layer / impedance boundary\'s <feature>_loss its period mean [W] (exact per harmonic) and '
+    'surface_loss_energy their loss per period [J], energy_balance_error = input_energy - eddy_energy - '
+    'surface_loss_energy (harmonic truncation), hysteresis_energy and numerical_dissipation 0; coil / conductor values '
+    'at the shown sample. ' + SUPERCONDUCTOR_SCALARS_HELP + '; '
     + SURFACE_SCALARS_HELP + '.')
 _BAND_DESCRIPTION = (
     'Rotating machine air gap (no selection; planar only, never beside a model mirror plane): the window elements '

@@ -44,8 +44,9 @@ on doubled trace dofs, the sheet eddy current sigma d dA/dt; the AC two-port's l
 normal-flux stiffness and the Leontovich boundary with kappa sqrt(s) fitted by a Foster RL ladder
 (surface_impedance_fit, branch states per boundary dof, eliminated per step: the operator depends on c0 / dt, so the
 keyed operator cache holds); laid out at the first build (_bind_surfaces: impedance conductors leave the FEM, the
-sheet edges split self.dofs), their loss in surface_loss_energy and the heat port, never beside periodic ties or in
-the periodic steady state.
+sheet edges split self.dofs), their loss in surface_loss_energy and the heat port, never beside periodic ties. The
+periodic steady state (periodic_fem.py) takes the same layout but their exact per-harmonic frequency-domain blocks
+(thin_layers admittances), not the low-order / fitted time-domain terms.
 
 Steps: without an external circuit each step(t, dt) is one step of the scheme (a Newton failure raises). With one,
 step(t, dt) runs sub-steps (_circuit_steps, core.time_stepping.StepController with max_step = time_step): each is an
@@ -846,10 +847,6 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         harmonic balance (periodic_fem.PeriodicSteadyState; options: its keyword arguments, PERIODIC_OPTIONS) from
         rest; -> its PeriodicOutcome (one label per stored sample of the period)."""
         from .periodic_fem import PeriodicSteadyState   # lazy: only the periodic study needs it
-        if self._layers:
-            raise ValueError(f"{self._label()}: thin layers, thin gaps and impedance boundaries ('"
-                             f"{', '.join(item.name for item in self._layers)}') are time-domain terms here: the "
-                             'periodic_steady_state study does not take them (use magnetic_fields_ac, or step in time)')
         self.reset_records()
         self._build_linear()
         self._periodic = PeriodicSteadyState(self, **options)
@@ -1051,7 +1048,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         """Of a thin layer, gap or impedance boundary at the latest step, x depth and the window mirror factor: loss
         [W] (the loss rate of the step; None for a gap), energy [J] (stored now), dissipated [J] (cumulative loss;
         None for a gap); an impedance boundary also fit_error (the max relative error of its admittance fit over its
-        band)."""
+        band). After a periodic steady-state solve: its period means (PeriodicSteadyState.layer_results)."""
+        if self._periodic is not None and self._periodic.results is not None:
+            return self._periodic.layer_results(layer)
         if self._surfaces is None or self.n_steps == 0:
             raise RuntimeError(f"{self._label()}: '{layer.name}' needs a time step first")
         loss, energy, dissipated = self._surfaces.feature_values(layer)
