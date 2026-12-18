@@ -58,7 +58,7 @@ open_sol/
 ├── circuit/         # classical coupled-mode circuits on plain numbers (Kerr resonators, networks with delay lines,
 │                    # NLS envelopes, Lugiato-Lefever microring combs, photonic S-parameter circuits:
 │                    # sparameter_network) fed by solved S / band / Kerr / Duffing / D_int tables; core only
-│                    # (core.circuit: netlists; core.sparameters: the shared S format)
+│                    # (core.circuit / circuit_netlist: electrical netlists; core.sparameters: the shared S format)
 ├── thin_film/       # transfer-matrix solver of planar multilayer stacks on plain numbers (coherent / incoherent
 │                    # layers, s / p, profiles, ellipsometry, group delay, library indices); core + materials only
 ├── rcwa/            # RCWA (Fourier modal method) of layered periodic stacks on plain numbers: diffraction orders,

@@ -558,10 +558,26 @@ A new accepted sync joins this list.
   mark_restart. min_step raises only for a proposal shrunk by rejections / Newton failures, not for a landing or
   BDF2-ratio-capped step.
 
-## External circuits (`circuit`)
-- numpy only: netlist parse (R L C K V I E F G H X), dense complex MNA (`ANALYSES`: stationary = DC values with L
-  shorted / C open / K ignored, harmonic, backward Euler), FieldCircuit. K elements live in `Netlist.couplings`, not
-  in `elements` (no result row); F / H name a branch element (V L X E H), resolved case-insensitively at parse time.
+## External circuits (`circuit`, `circuit_netlist`)
+- Parser and MNA are separate: `circuit_netlist` (numpy only, imports circuit_sources and circuit_devices) turns text
+  into a FLAT Netlist (subckt instances expanded, `.param` substituted, `.model` cards validated by `make_model` and
+  attached to each D / S / M / Q Element as `model`); `circuit` re-exports parse_netlist, Element, Netlist,
+  ELEMENT_KINDS, BRANCH_KINDS, GROUND_NAMES, NONLINEAR_KINDS so `core.circuit` imports keep working. Engines never
+  see .subckt / .param / .model text: everything they need is on the Element (new data goes there, not into a second
+  pass over the text). Element stays backward compatible: new fields are appended with defaults (positional order
+  name, kind, nodes, value, source, device, control, controller, model, model_name, ic).
+- Element kinds are stored, never re-derived from the name: a flattened name starts with the instance ('X1.R2', kind
+  'R'). Flattened names / internal nodes join with '.'; K / F / H references inside a subckt are prefixed at parse time
+  (written locally), at the top level they may name flattened elements ('X1.L1'). An X line is a subckt instance when
+  its last plain token names a .subckt (so a subckt shadows a field feature of the same name), else a field device.
+  Every .subckt is flattened once even when unused (errors in a dead subckt still raise).
+- S has two forms on one Element: voltage-controlled (`control` = node pair, `source` None) or time-controlled
+  (`source` = PULSE / PWM SourceSpec, on while value > SWITCH_ON_LEVEL, `control` ()); an engine branches on
+  `source is None`. A switch waveform that never crosses the level raises at parse.
+- The linear MNA here (dense complex: `ANALYSES` stationary = DC values with L shorted / C open / K ignored, harmonic,
+  backward Euler) refuses NONLINEAR_KINDS at FieldCircuit construction; IC= of C / L seeds only the transient state
+  (`_initial_state`, also on reset), never stationary / harmonic. K elements live in `Netlist.couplings`, not in
+  `elements` (no result row); F / H name a branch element (V L X E H), resolved case-insensitively at parse time.
   The field devices enter as V =
   Z I + V0 from a Schur complement on the field's own factor (one extra field solve per device, cached until
   `operator_changed`), never as bordered rows: the field factor and its recycling stay untouched. A physics owning a
@@ -580,7 +596,7 @@ A new accepted sync joins this list.
   capacitance / conductance per metre) are multiplied only by an explicit `per_length=True, length=` (a length without
   per_length raises): never infer per-length from units or mesh kind inside core. The text is for the core netlist
   parser: it writes `.subckt <name> <pins>` / `.ends <name>`, H elements naming 0 V V sense sources and K naming the
-  L of the same subckt, so the parser's `.subckt` flattening must resolve those references inside the instance. 'node'
+  L of the same subckt (circuit_netlist resolves those inside the instance). 'node'
   subckts end with the pin `ref` (connect to '0' for ground / infinity); ports named '0', 'gnd' or 'ref' raise.
 
 ## Circuit devices (`circuit_devices`, numpy only, no MNA)
