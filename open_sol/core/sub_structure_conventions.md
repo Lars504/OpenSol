@@ -565,7 +565,7 @@ A new accepted sync joins this list.
   mark_restart. min_step raises only for a proposal shrunk by rejections / Newton failures, not for a landing or
   BDF2-ratio-capped step.
 
-## External circuits (`circuit`, `circuit_netlist`, `circuit_mna`)
+## External circuits (`circuit`, `circuit_netlist`, `circuit_mna`, `circuit_transient`)
 - Parser and MNA are separate: `circuit_netlist` (numpy only, imports circuit_sources and circuit_devices) turns text
   into a FLAT Netlist (subckt instances expanded, `.param` substituted, `.model` cards validated by `make_model` and
   attached to each D / S / M / Q Element as `model`); `circuit` re-exports parse_netlist, Element, Netlist,
@@ -606,6 +606,19 @@ A new accepted sync joins this list.
   are filtered, so a charge error on a node held by a source costs nothing. (5) A singular matrix raises ValueError
   (structural: floating node, V / L loop at DC) even inside a stage; non-convergence returns converged False (the
   caller shrinks dt), operating_point raises after plain Newton, gmin stepping and source stepping.
+- `circuit_transient` (operating_point / ac_sweep / simulate_transient -> TransientResult; netlists without X, which
+  raise: they need a field) is the reference driver of that protocol with a StepController; a field-coupled stepper
+  follows the same order (propose -> stage(s) -> Newton failure / switch_event / judge -> commit, restart after
+  flips). Its traps: (1) dt handed to the system is `_step_to(system.time, t_new)`, so the stage time equals the
+  controller's landing time bit-exactly (an ideal edge is left-continuous: one ulp late reads the new level).
+  (2) Breakpoints are cached in windows and only the first is passed to propose: CircuitSystem.breakpoints over the
+  whole run costs O(corners) per call and raises beyond 1e6 carrier periods. (3) The first step from the initial
+  state is accepted unjudged and followed by a restart (absorbs 'rest' / 'ic' states the sources do not hold); any
+  later charge jump (ideal edge or switch directly across a C, ideal current edge into an L) cannot meet an error
+  tolerance and raises at min_step by design (hint: rise time / series R). (4) IC= with initial other than 'ic'
+  raises (never ignored). (5) Recorded device terminal currents are `Solution.device_currents` raveled in group order
+  + `rates[n_linear_charges:]`, aligned with the 'q(<device>.<terminal>)' entries of `element_charge_names`: a change
+  of the device-charge layout in circuit_mna must keep that alignment.
 - Source waveforms and SPICE numbers live in `circuit_sources` (SourceSpec, parse_source, parse_value; circuit
   re-exports them): it imports nothing of the package, so netlist / device / MNA modules import from it, never the
   reverse. SourceSpec checks itself on construction (not only in the parser). Ideal PULSE / PWM edges (tr / tf = 0)
