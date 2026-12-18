@@ -10,8 +10,9 @@ FORCE_SLOTS = ('body_force_x', 'body_force_y')
 
 
 class InductionHeatSource:
-    """CouplingTerm transform (q_eddy, magnetic_fields_ac, heat) -> q_eddy + q_magnetic [W/m^3] in a persistent
-    buffer (time averages of the last AC solve)."""
+    """CouplingTerm transform (q_eddy, magnetic_fields_ac, heat) -> q_eddy + q_magnetic + the thin-layer /
+    impedance-boundary loss density (magnetic.surface_loss_density(), triangles) [W/m^3] in a persistent buffer (time
+    averages of the last AC solve)."""
 
     def __init__(self):
         self.buffer = None
@@ -21,6 +22,9 @@ class InductionHeatSource:
         if self.buffer is None:
             self.buffer = xp.empty_like(q_eddy, dtype=DTYPE)
         xp.add(q_eddy, magnetic.fields.q_magnetic, out=self.buffer)
+        surface = magnetic.surface_loss_density()
+        if surface is not None:
+            xp.add(self.buffer, surface, out=self.buffer)
         return self.buffer
 
 

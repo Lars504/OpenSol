@@ -358,8 +358,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   solution_state data only (A, conductor voltages, circuit currents).
 - `magnetic_stress_fields()` -> ((B_x, B_y, B_z), (H_x, H_y, H_z)) complex64 PEAK phasors (exp(+j omega t)), element
   means of the latest solve, H = nu B with the solve's complex nu; raises before a solve.
-- Heat: magnetic_3d_heat_induction (`coupling/definitions_acdc.py`) sums the state fields q_eddy + q_magnetic
-  (`loss_couplings.StateLossHeatSource`); no self-test of its own yet.
+- Heat: magnetic_3d_heat_induction (`coupling/definitions_acdc.py`) sums the state fields q_eddy + q_magnetic and
+  `surface_loss_density()` (`loss_couplings.StateLossHeatSource(surface_losses=True)`); self-test
+  `magnetic_3d_heat_induction_impedance` (coupling/selftests_acdc_heat.py: impedance conductor object, loss vs closed
+  form, heat integral vs wall_loss).
 - ac_nonlinearity (rules: magnetic_fields_ac): small_signal replaces the bias elements' curl blocks of
   `nedelec_blocks_3d` by `fem.assembly3d.nedelec_curl_tangent_blocks_3d` of the real pairs (POST_CHUNK chunks) times
   the loss factor per streamed chunk of `assemble_nedelec_parts_3d`; affine elements only (bind raises on curved ones). Iron makes the
@@ -736,10 +738,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Impedance conductors (objects) leave the solve: zero stiffness / sigma_eddy, in `host.held`, dofs only they touch
   held at 0 (`_SurfaceLayout.inactive`); coils on them raise. Outer-face terms make the face natural (`_claim_faces`)
   and refuse insulation / external_field there at build.
-- Sheet / impedance losses are NOT in eddy_loss (scalars `<feature>_loss`, table result) and are not passed to heat
-  couplings; their energies are in energy. Display: nodal A / B show the window side at split nodes; the element A
-  centroid uses each element's own side; the error indicator reads the window-side values (refinement at a sheet
-  sees its jump).
+- Sheet / impedance losses are NOT in eddy_loss (scalars `<feature>_loss`, table result); their energies are in
+  energy. Heat: `surface_loss_density()` (both AC types; None on the tensor grid and without such a feature) is the
+  per-edge (per-face in 3D) loss (omega / 2) Im(a^H K_e a) of the term's own blocks (`thin_layers.SurfaceBlocks`, 3D
+  `tangential_mass_blocks` x Im Y) as a W/m^3 density in the elements beside it: interior sheet half per side,
+  outer face the element beside it, an impedance conductor object its own excluded element (its skin; the heat mesh
+  has it). Its integral (x ring, x window_mirror_factor) is the sum of the `<feature>_loss` scalars exactly; the
+  induction couplings add it to q_eddy + q_magnetic. No new state field (renderer / memory estimate unchanged): 2D
+  computes it per publish (cheap, kept in solution_state), 3D lazily per solve (`_surface_density_solve`). A new
+  lossy surface term must hand its blocks there too, or its heat is lost silently. Display: nodal A / B show the
+  window side at split nodes; the element A centroid uses each element's own side; the error indicator reads the
+  window-side values (refinement at a sheet sees its jump).
 - magnetostatics triangles: only thin_gap (`system_fem.set_surface_matrix`: a constant matrix added to K, R, W and
   the Newton tangent through pattern_sum; no doubled dofs in the static solver: a magnetic sheet is
   magnetic_fields_ac with sigma 0).
@@ -880,7 +889,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - `selftests_thin_layers.py` (registered by definition_ac, definition_magnetostatics, definition_ac3d and
   definition3d): thin features in air are exact in P2 / Nedelec 2 (linear A), so their closed-form tolerance is 1e-5;
   the thin-shell formula is compared with the exact Bessel shell at O(d / R), the C-core thin gap with a meshed gap
-  at the fringing size (5 %); the 3D magnetic shell needs gmsh (heavy, skipped without).
+  at the fringing size (5 %); the 3D magnetic shell needs gmsh (heavy, skipped without). Their heat transfer:
+  `magnet_induction_heating_surface_losses` (selftests_coupled: the same 1D layout with heat, imports its helpers).
 - `selftests_magnet_materials.py` (definition_magnetostatics, definition_transient, definition_transient3d): the
   magnet law against an independent scalar reference (no run); exact layouts so the magnets meet closed forms: a
   magnet layer under an applied tangential H between PMC sides (uniform H: demagnetisation and recoil, 2D and 3D), a

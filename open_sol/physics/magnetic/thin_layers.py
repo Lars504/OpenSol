@@ -341,12 +341,22 @@ def split_blocks(blocks, split) -> tuple:
 
 
 # ---- 2D surface matrices ----
-def layer_matrix(dofs, split, layer, omega, axisymmetric) -> object:
-    """CSR (n, n) complex of a ThinLayer on the (split) map: the two-port on interior edges (side traces of the split
-    element dofs), the backed one-sided term on outer edges; n = the split's n_dofs (the map's without a split)."""
+@dataclass(frozen=True, eq=False)
+class SurfaceBlocks:
+    """Edge blocks of one 2D surface term: local dofs (k, m) on the solve numbering, complex blocks (k, m, m) (their
+    sum is the term's matrix) and per edge the two mesh elements that take half of its loss each as heat (k, 2): the
+    window elements on both sides of an interior sheet edge, the element beside an outer face twice, the impedance
+    conductor's own (excluded) element on an object outline."""
+    local: np.ndarray
+    blocks: np.ndarray
+    heated: np.ndarray
+
+
+def layer_blocks(dofs, split, layer, omega, axisymmetric) -> list:
+    """SurfaceBlocks of a ThinLayer on the (split) map: the two-port on interior edges (side traces of the split
+    element dofs), the backed one-sided term on outer edges."""
     element_dofs = dofs.element_dofs if split is None else split.element_dofs
-    n_dofs = dofs.n_dofs if split is None else split.n_dofs
-    rows, columns, values = [], [], []
+    parts = []
     if layer.edges.size:
         own, mutual = layer_admittances(omega, layer.sigma, layer.mu_r, layer.thickness)
         mass = edge_trace_mass(dofs, layer.edges, axisymmetric)
@@ -354,15 +364,18 @@ def layer_matrix(dofs, split, layer, omega, axisymmetric) -> object:
         second = edge_local_dofs(dofs, element_dofs, layer.edges, edge_positions(dofs, layer.edges, 1))
         if (first == second).all(axis=1).any():
             raise ValueError(f"thin layer '{layer.name}': an interior edge kept one trace (its dofs were not split)")
-        both = np.concatenate([first, second], axis=1)
         block = np.block([[own * mass, -mutual * mass], [-mutual * mass, own * mass]])
-        append_blocks(rows, columns, values, both, block)
+        parts.append(SurfaceBlocks(np.concatenate([first, second], axis=1), block,
+                                   dofs.mesh.edge_elements[layer.edges].astype(np.int64)))
     if layer.outer_edges.size:
         backed = backed_admittance(omega, layer.sigma, layer.mu_r, layer.thickness, layer.backing)
-        local = edge_local_dofs(dofs, element_dofs, layer.outer_edges, _one_side_positions(dofs, layer.outer_edges))
-        append_blocks(rows, columns, values, local,
-                      backed * edge_trace_mass(dofs, layer.outer_edges, axisymmetric).astype(np.complex128))
-    return _csr(rows, columns, values, n_dofs)
+        positions = _one_side_positions(dofs, layer.outer_edges)
+        local = edge_local_dofs(dofs, element_dofs, layer.outer_edges, positions)
+        element = dofs.elements[positions].astype(np.int64)
+        parts.append(SurfaceBlocks(local, backed * edge_trace_mass(dofs, layer.outer_edges,
+                                                                    axisymmetric).astype(np.complex128),
+                                   np.stack([element, element], axis=1)))
+    return parts
 
 
 def gap_matrix(dofs, element_dofs, n_dofs, gap, axisymmetric, axis_tolerance) -> object:
@@ -375,9 +388,10 @@ def gap_matrix(dofs, element_dofs, n_dofs, gap, axisymmetric, axis_tolerance) ->
     return _csr(rows, columns, values, n_dofs)
 
 
-def impedance_matrix(dofs, element_dofs, n_dofs, boundary, omega, axisymmetric) -> object:
-    """CSR (n, n) complex nu_c gamma int phi_i phi_j ds of an ImpedanceBoundary on its edges, from the solved side (the
-    window element outside `excluded`)."""
+def impedance_blocks(dofs, element_dofs, boundary, omega, axisymmetric) -> list:
+    """SurfaceBlocks of nu_c gamma int phi_i phi_j ds of an ImpedanceBoundary on its edges, from the solved side (the
+    window element outside `excluded`); heated: the conductor element across an object outline (its skin), the
+    solved element beside an outer face (the conductor lies beyond the window)."""
     edges = boundary.edges
     first, second = edge_positions(dofs, edges, 0), edge_positions(dofs, edges, 1)
     if boundary.excluded is not None:
@@ -388,10 +402,35 @@ def impedance_matrix(dofs, element_dofs, n_dofs, boundary, omega, axisymmetric) 
     if (positions < 0).any():
         raise ValueError(f"impedance boundary '{boundary.name}': an edge has no solved window element beside it")
     local = edge_local_dofs(dofs, element_dofs, edges, positions)
+    solved = dofs.elements[positions].astype(np.int64)
+    heated = solved
+    if boundary.excluded is not None:
+        pairs = dofs.mesh.edge_elements[edges].astype(np.int64)
+        other = np.where(pairs[:, 0] == solved, pairs[:, 1], pairs[:, 0])
+        heated = np.where((other >= 0) & boundary.excluded[np.maximum(other, 0)], other, solved)
+    return [SurfaceBlocks(local, surface_admittance(omega, boundary.sigma, boundary.mu_r)
+                          * edge_trace_mass(dofs, edges, axisymmetric).astype(np.complex128),
+                          np.stack([heated, heated], axis=1))]
+
+
+def blocks_matrix(parts, n_dofs) -> object:
+    """CSR (n_dofs, n_dofs) complex: the sum of the SurfaceBlocks."""
     rows, columns, values = [], [], []
-    append_blocks(rows, columns, values, local, surface_admittance(omega, boundary.sigma, boundary.mu_r)
-                  * edge_trace_mass(dofs, edges, axisymmetric).astype(np.complex128))
+    for part in parts:
+        append_blocks(rows, columns, values, part.local, part.blocks)
     return _csr(rows, columns, values, n_dofs)
+
+
+def surface_heat(parts, potential, omega, n_elements) -> np.ndarray:
+    """(n_elements,) float64 time-averaged loss [W/m planar, W per radian axisymmetric] of SurfaceBlocks per mesh
+    element: per edge (omega / 2) Im(a^H K_e a) (the exact through-thickness loss of its traces, >= 0; the edges sum
+    to surface_loss_and_energy's loss), half to each of its two heated elements."""
+    power = np.zeros(int(n_elements))
+    for part in parts:
+        values = potential[part.local]
+        loss = 0.5 * float(omega) * np.einsum('ki,kij,kj->k', values.conj(), part.blocks, values).imag
+        power += np.bincount(part.heated.ravel(), weights=np.repeat(0.5 * loss, 2), minlength=power.size)
+    return power
 
 
 def extended_constraints(free, fixed, fixed_values, split, n_dofs, inactive=None) -> tuple:

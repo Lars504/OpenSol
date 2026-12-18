@@ -1,5 +1,6 @@
 """Transforms of the loss -> heat couplings of coupling/definitions_acdc.py: the period-averaged eddy + magnetic loss of
-magnetic_fields_ac_3d (state fields q_eddy + q_magnetic) and the window-averaged eddy + hysteresis loss of
+magnetic_fields_ac_3d (state fields q_eddy + q_magnetic, plus its impedance / thin-layer face loss put into the
+elements beside the faces: surface_loss_density) and the window-averaged eddy + hysteresis loss of
 magnetic_fields_transient (its take_loss_power port); per-element float32 buffers on the source's backend, kept between
 transfers (a slot that keeps the array by reference sees the next transfer's values)."""
 from ...core.backend import array_module_of
@@ -8,10 +9,12 @@ from ...core.constants import DTYPE
 
 class StateLossHeatSource:
     """CouplingTerm transform (field, magnetic, heat) -> field + the other named state fields of the source [W/m^3]
-    (e.g. q_eddy + q_magnetic of the last AC solve)."""
+    (e.g. q_eddy + q_magnetic of the last AC solve) + with surface_losses its surface_loss_density() (None: no
+    surface term)."""
 
-    def __init__(self, extra_fields):
+    def __init__(self, extra_fields, surface_losses=False):
         self.extra_fields = tuple(extra_fields)
+        self.surface_losses = bool(surface_losses)
         self.buffer = None
 
     def __call__(self, field, magnetic, heat):
@@ -22,6 +25,9 @@ class StateLossHeatSource:
         state = magnetic.state()
         for name in self.extra_fields:
             xp.add(self.buffer, state[name], out=self.buffer)
+        surface = magnetic.surface_loss_density() if self.surface_losses else None
+        if surface is not None:
+            xp.add(self.buffer, surface, out=self.buffer)
         return self.buffer
 
 

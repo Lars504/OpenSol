@@ -301,6 +301,10 @@ class MagneticACPhysics(MagneticPhysics):
             state[array_name] = getattr(materials, array_name)
         return state
 
+    def surface_loss_density(self):
+        """None: the tensor grid has no thin layers or impedance boundaries (MagneticACFEMPhysics's port)."""
+        return None
+
     def renderer(self):
         return MagneticACRenderer(self)
 
