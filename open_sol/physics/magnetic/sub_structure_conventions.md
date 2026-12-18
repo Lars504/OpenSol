@@ -216,6 +216,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   triangle self-test.
 
 ## Periodic / sector conditions (`periodic.py`; magnetostatics, magnetic_fields_ac, magnetic_fields_transient on triangles, magnetostatics_3d and magnetic_fields_ac_3d on tetrahedra)
+- `periodic.py` holds only the magnetic texts and rules (Nedelec degree, moving band, external field) as hooks of
+  the shared feature `model.definition_periodic` (condition, Params, shared validation, apply, mesh axes), which it
+  re-exports; a rule every type needs goes there (Param names / choices are model JSON for every type using it).
 - Feature 'periodic_condition': selection = the destination face, param source_face. Applied at create
   (`apply_periodic_conditions`) after set_mirror_faces and before coils / conductors (`MirrorTotals._register_periodic`
   refuses the other order). The solver ties the dofs (fem.periodic_constraints) and eliminates them, x = P y: no
@@ -686,6 +689,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   factorisation per frequency: setting blocked_impedance).
 
 ## Infinite elements (`infinite_elements.py` feature, `fem/infinite_elements.py` map)
+- `infinite_elements.py` holds the magnetic texts, the external-field centring rule (every layer kind centred on the
+  mirror planes beside external_field) and the memory items over the shared factory `model.definition_infinite`
+  (Params, apply, shared validation).
 - Covered: magnetostatics and magnetic_fields_ac on triangles (planar / axisymmetric, the shared
   `fem.magnetostatics.curl_quadrature` blocks) and magnetostatics_3d on tetrahedra (scalar potential,
   `FEMDiffusionSystem3D.stretch`). NOT magnetic_fields_transient (own one-point curl assembly), nor the Nedelec types

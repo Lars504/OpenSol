@@ -1,0 +1,312 @@
+"""Physics-neutral 'periodic_condition' feature of the element-mesh types (periodic and sector / rotational symmetry):
+its PeriodicCondition (source face, destination faces, sign, fem.periodic_constraints.SymmetryMap, copies of the window
+in the full model), the FeatureType factory with the type's texts and validation hooks, the shared validation, the
+create-time application (apply_periodic_conditions) and the mesh hook (periodic_mesh_axes: a translation asks the
+mesher for matching opposite sides). A solver takes the condition by add_periodic_condition(condition); a type's own
+module (physics/magnetic/periodic.py) supplies texts and rules. Imports like model.definition_helpers."""
+# Selection = the destination face(s), param source_face the source; u_dst = sign u_src for the type's potential u. A
+# translation maps a face onto the opposite one (shift = the window extent); a rotation by sector_angle (360 / angle
+# copies, an integer >= 2) counter-clockwise about +axis through the centre (default the window's lower corner) maps the
+# source face onto the destination face: 90 deg about the lower corner maps y_lo onto x_lo (a square window), 180 deg
+# about a face midpoint maps that face onto itself. The full model is the window repeated `copies` times.
+import math
+from dataclasses import dataclass
+from functools import partial
+
+import numpy as np
+
+from ..core.constants import FACES, FACES_3D, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..core.mirror import mirror_faces
+from ..fem.periodic_constraints import TRANSFORMS, SymmetryMap
+from .expressions import evaluate_scalar
+from .geometry import expand_entities
+from .schema import FeatureType, Issue, Param, feature_path, resolve_values
+
+PERIODIC_FEATURE = 'periodic_condition'
+PERIODICITIES = ('periodic', 'antiperiodic')
+_PERIODICITY_LABELS = {'periodic': 'Periodic (same field)', 'antiperiodic': 'Antiperiodic (reversed field)'}
+_OPPOSITE = {'x_lo': 'x_hi', 'x_hi': 'x_lo', 'y_lo': 'y_hi', 'y_hi': 'y_lo', 'z_lo': 'z_hi', 'z_hi': 'z_lo'}
+_ANGLE_RTOL = 1e-9      # 360 / sector_angle this close to an integer counts as that integer
+_BOX_RTOL = 1e-9        # x the longest window side: the source face's image must cover the destination face
+
+
+@dataclass(frozen=True)
+class PeriodicCondition:
+    """One periodic / sector condition: the feature name, source face, destination face(s), sign (+1 periodic, -1
+    antiperiodic), SymmetryMap source -> destination and copies (windows in the full model: the totals' factor)."""
+    name: str
+    source_face: str
+    destination_faces: tuple
+    sign: float
+    symmetry: SymmetryMap
+    copies: int
+
+    @property
+    def faces(self) -> tuple:
+        """Source and destination faces, once each."""
+        return tuple(dict.fromkeys((self.source_face, *self.destination_faces)))
+
+
+def periodic_condition(name, destination_faces, values, window) -> PeriodicCondition:
+    """PeriodicCondition of resolved feature values on the window (x0, y0, x1, y1) or (x0, y0, z0, x1, y1, z1) [m];
+    ValueError naming the problem (unknown or misplaced faces, a sector angle that does not divide 360, an odd sector
+    count with antiperiodicity, a source face whose image does not cover the destination face)."""
+    dimensions = len(window) // 2
+    faces = FACES_3D if dimensions == 3 else FACES
+    lo = np.asarray(window[:dimensions], dtype=np.float64)
+    hi = np.asarray(window[dimensions:], dtype=np.float64)
+    extent = hi - lo
+    source = values['source_face']
+    destination = tuple(sorted(set(destination_faces)))
+    bad = [face for face in (source, *destination) if face not in faces]
+    if bad or not destination:
+        raise ValueError(f"select one outer face ({', '.join(faces)}) as the destination and give the source face; got "
+                         f"source {source!r}, destination {', '.join(destination) or 'none'}")
+    if len(destination) != 1:
+        raise ValueError(f"select one destination face, got {', '.join(destination)}")
+    sign = 1.0 if values['periodicity'] == 'periodic' else -1.0
+    if values['transform'] == 'translation':
+        if destination[0] != _OPPOSITE[source]:
+            raise ValueError(f'a translation maps the source face {source} onto the opposite face {_OPPOSITE[source]}: '
+                             f'select that face, not {destination[0]}')
+        axis = 'xyz'.index(source[0])
+        shift = np.zeros(dimensions)
+        shift[axis] = extent[axis] if source.endswith('lo') else -extent[axis]
+        symmetry = SymmetryMap('translation', shift=tuple(float(value) for value in shift))
+        copies = int(values['cells'])
+        if copies < 1:
+            raise ValueError(f'cells must be >= 1, got {copies}')
+    else:
+        angle = float(values['sector_angle'])
+        if not 0.0 < angle <= 180.0:
+            raise ValueError(f'sector_angle must be in (0, 180] deg, got {angle:g}')
+        turns = 360.0 / angle
+        copies = int(round(turns))
+        if abs(turns - copies) > _ANGLE_RTOL * turns:
+            raise ValueError(f'sector_angle {angle:g} deg does not divide 360 deg: the sectors would not close the '
+                             'full turn')
+        if sign < 0.0 and copies % 2:
+            raise ValueError(f'an antiperiodic sector flips the field sign per sector, so the {copies} sectors of '
+                             f'{angle:g} deg would not return to the start after a full turn: use an even count')
+        rotation_axis = 'xyz'.index(values.get('axis') or 'z') if dimensions == 3 else 2
+        if dimensions == 3 and 'xyz'[rotation_axis] in (source[0], destination[0][0]):
+            raise ValueError(f"a rotation about {'xyz'[rotation_axis]} maps faces parallel to that axis; {source} / "
+                             f'{destination[0]} are normal to it')
+        centre = tuple(float(lo[index]) if values.get(f'centre_{letter}') is None
+                       else float(values[f'centre_{letter}']) for index, letter in enumerate('xyz'[:dimensions]))
+        symmetry = SymmetryMap('rotation', angle=math.radians(angle), centre=centre, axis=rotation_axis)
+    image = symmetry.points(_face_corners(source, lo, hi))
+    target = _face_corners(destination[0], lo, hi)
+    tolerance = _BOX_RTOL * float(extent.max())
+    if (np.abs(image.min(axis=0) - target.min(axis=0)).max() > tolerance
+            or np.abs(image.max(axis=0) - target.max(axis=0)).max() > tolerance):
+        raise ValueError(f'the {values["transform"]} does not map the source face {source} onto the destination face '
+                         f'{destination[0]} (image box {np.round(image.min(axis=0), 12).tolist()} .. '
+                         f'{np.round(image.max(axis=0), 12).tolist()}): a quarter turn about the lower corner needs '
+                         'a square window section, a half turn maps a face onto itself about its midpoint')
+    return PeriodicCondition(str(name), source, destination, sign, symmetry, copies)
+
+
+def _face_corners(face, lo, hi) -> np.ndarray:
+    """(2^(d-1), d) corners of an outer face of the box [lo, hi]."""
+    axis = 'xyz'.index(face[0])
+    ranges = [(lo[index], hi[index]) for index in range(lo.size)]
+    ranges[axis] = (lo[axis],) if face.endswith('lo') else (hi[axis],)
+    grids = np.meshgrid(*ranges, indexing='ij')
+    return np.stack([grid.ravel() for grid in grids], axis=1)
+
+
+def periodic_params(three_d, *, periodicity_help, periodicity_tip, cells_help, cells_tip,
+                    periodicities=PERIODICITIES) -> tuple:
+    """Params of the feature (2D: centre_x / _y; 3D: centre_x / _y / _z and axis); the periodicity and cells texts
+    name the type's potential and totals; periodicities: the allowed subset of PERIODICITIES (first = default)."""
+    periodicities = tuple(periodicities)
+    if (not periodicities or not set(periodicities) <= set(PERIODICITIES)
+            or len(set(periodicities)) != len(periodicities)):
+        raise ValueError(f"periodicities must be a non-empty subset of {', '.join(PERIODICITIES)} without repeats, "
+                         f'got {periodicities!r}')
+    rotation = (('transform', ('rotation',)),)
+    centres = tuple(
+        Param(f'centre_{letter}', 'float', None, label=f'Rotation centre {letter}', unit='m', optional=True,
+              visible_if=rotation, help=f'{letter} of a point on the rotation axis; empty: the window\'s lower corner.',
+              tip=f'{letter} of the point the sector turns about.\n\nEmpty: the lower corner of the domain.')
+        for letter in ('xyz' if three_d else 'xy'))
+    axis = (Param('axis', 'choice', 'z', label='Rotation axis', choices=('x', 'y', 'z'), visible_if=rotation,
+                  help='Rotation axis direction (counter-clockwise seen from its + end).',
+                  tip='Direction of the axis the sector turns about.'),) if three_d else ()
+    return (
+        Param('source_face', 'choice', 'x_lo', label='Source boundary', choices=FACES_3D if three_d else FACES,
+              help='Outer face whose potential the selected (destination) face repeats.',
+              tip='The face the field is copied from; the selected face receives the copy.'),
+        Param('periodicity', 'choice', periodicities[0], label='Periodicity', choices=periodicities,
+              choice_labels=tuple((choice, _PERIODICITY_LABELS[choice]) for choice in periodicities),
+              help=periodicity_help, tip=periodicity_tip),
+        Param('transform', 'choice', 'translation', label='Transformation', choices=TRANSFORMS,
+              choice_labels=(('translation', 'Translation (repeating cells)'),
+                             ('rotation', 'Rotation (sector of a full turn)')),
+              help='translation: the source face shifted by the window extent onto the opposite face; rotation: '
+                   'turned by sector_angle about the centre onto the destination face.',
+              tip='- Translation: the domain is one cell of a row of equal cells.\n- Rotation: the domain is one '
+                  'sector of a machine or ring.'),
+        Param('cells', 'int', 1, label='Cells in the full model', unit='1', min=1,
+              visible_if=(('transform', ('translation',)),), help=cells_help, tip=cells_tip),
+        Param('sector_angle', 'float', 90.0, label='Sector angle', unit='deg', min=0.0, min_exclusive=True, max=180.0,
+              visible_if=rotation,
+              help='Divides 360 (the totals count 360 / angle sectors; antiperiodic: an even count). 90 deg about the '
+                   'lower corner maps y_lo onto x_lo; 180 deg about a face midpoint maps that face onto itself.',
+              tip='Angle of the drawn sector; 360 divided by it must be a whole number.'),
+        *centres, *axis)
+
+
+def periodic_feature_type(three_d=False, *, summary, description, periodicity_help, periodicity_tip, cells_help,
+                          cells_tip, periodicities=PERIODICITIES, grids=None, condition_issues=None,
+                          feature_issue=None) -> FeatureType:
+    """The 'periodic_condition' FeatureType of a triangle (2D) or tetrahedron (3D) type (grids: its mesh kinds,
+    default the one of the dimension), applied at create (apply_periodic_conditions), so its own apply is None.
+    Texts: periodic_params. Hooks of the validation (after the shared rules on the condition, in this order):
+    condition_issues(vctx, physics_spec, condition, path) -> [Issue] (the type's rules on the PeriodicCondition);
+    feature_issue(vctx, physics_spec, feature, path) -> Issue | None per other enabled feature of the physics (a
+    feature the condition refuses; None: the shared face-clash rule checks it)."""
+    if grids is None:
+        grids = (TETRAHEDRON_MESH,) if three_d else (TRIANGLE_MESH,)
+    params = periodic_params(three_d, periodicity_help=periodicity_help, periodicity_tip=periodicity_tip,
+                             cells_help=cells_help, cells_tip=cells_tip, periodicities=periodicities)
+    return FeatureType(
+        PERIODIC_FEATURE, 'Periodic condition', 'boundary_condition', 'boundary', params=params,
+        allow_interior=False, max_entities=1, summary=summary, description=description,
+        validate=partial(_validate, condition_issues=condition_issues, feature_issue=feature_issue),
+        grids=tuple(grids))
+
+
+def enabled_periodic(physics_spec) -> list:
+    """The physics' enabled periodic_condition FeatureSpecs."""
+    return [feature for feature in physics_spec.features if feature.enabled and feature.type == PERIODIC_FEATURE]
+
+
+def _entities(spec, feature):
+    try:
+        return expand_entities(spec, feature.selection)
+    except (ValueError, KeyError, TypeError):   # bad selection: reported by the selection checks
+        return None
+
+
+def _spec_window(vctx):
+    """Window (lo..., hi...) [m] of the spec domain (origin 0), None when a size does not resolve."""
+    domain = vctx.spec.domain
+    sizes = [domain.size_x, domain.size_y] + ([] if domain.size_z is None else [domain.size_z])
+    try:
+        values = [float(evaluate_scalar(size, vctx.parameters)) for size in sizes]
+    except Exception:   # noqa: BLE001 - the domain checks report an unresolved size
+        return None
+    return (*([0.0] * len(values)), *values)
+
+
+def _validate(vctx, physics_spec, feature_spec, values, condition_issues=None, feature_issue=None):
+    """The condition itself (periodic_condition), axisymmetric rules, the type's hooks, its faces against other face
+    conditions, mirror planes and periodic features of the physics."""
+    path = feature_path(physics_spec, feature_spec)
+    entities = _entities(vctx.spec, feature_spec)
+    window = _spec_window(vctx)
+    if entities is None or window is None:
+        return []
+    try:
+        condition = periodic_condition(feature_spec.name, entities, values, window)
+    except ValueError as exc:
+        return [Issue('error', path, f'{PERIODIC_FEATURE}: {exc}')]
+    issues = []
+    faces = set(condition.faces)
+    settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
+    if settings.get('geometry') == 'axisymmetric' and (condition.symmetry.kind == 'rotation'
+                                                       or faces & {'x_lo', 'x_hi'}):
+        issues.append(Issue('error', path, 'an axisymmetric model takes a periodic condition only as a translation '
+                                           'along z (y_lo onto y_hi)'))
+    if condition_issues is not None:
+        issues.extend(condition_issues(vctx, physics_spec, condition, path))
+    physics_type = vctx.registry.physics_type(physics_spec.type)
+    for feature in physics_spec.features:
+        if not feature.enabled or feature is feature_spec:
+            continue
+        refused = None if feature_issue is None else feature_issue(vctx, physics_spec, feature, path)
+        if refused is not None:
+            issues.append(refused)
+            continue
+        try:
+            category = physics_type.feature_type(feature.type).category
+        except KeyError:
+            continue
+        if category != 'boundary_condition':
+            continue
+        other = (_entities(vctx.spec, feature) or []) if feature.type != PERIODIC_FEATURE else []
+        if feature.type == PERIODIC_FEATURE:
+            try:
+                other = list(periodic_condition(feature.name, _entities(vctx.spec, feature) or [],
+                                                resolve_values(physics_type.feature_type(PERIODIC_FEATURE).params,
+                                                               feature.params, vctx.parameters), window).faces)
+            except ValueError:
+                other = []
+            if other and condition.symmetry.kind == 'rotation':
+                issues.append(Issue('error', path, 'a rotational sector condition is the only periodic condition '
+                                                   f"of its physics; '{feature.name}' is another"))
+        clash = sorted(faces & set(other))
+        if clash:
+            issues.append(Issue('error', path, f"{', '.join(clash)} also carries '{feature.name}' ({feature.type}): a "
+                                               'periodic face takes no other face condition'))
+    planes = mirror_faces(vctx.spec)
+    clash = sorted(faces & set(planes))
+    if clash:
+        issues.append(Issue('error', path, f"{', '.join(clash)} is a model mirror plane (another physics' symmetry "
+                                           'face): a periodic cut cannot be one'))
+    elif planes and condition.symmetry.kind == 'rotation':
+        issues.append(Issue('error', path, f"a rotational sector cannot join the model mirror planes "
+                                           f"{', '.join(sorted(planes))} (the images would not tile the full turn)"))
+    return issues
+
+
+def periodic_faces(vctx, physics_spec) -> dict:
+    """{face: 'periodic' / 'antiperiodic'} of the enabled periodic features' faces (validation: a type's face rules);
+    faces that do not resolve are skipped."""
+    found = {}
+    window = _spec_window(vctx)
+    if window is None:
+        return found
+    physics_type = vctx.registry.physics_type(physics_spec.type)
+    for feature in enabled_periodic(physics_spec):
+        try:
+            values = resolve_values(physics_type.feature_type(PERIODIC_FEATURE).params, feature.params,
+                                    vctx.parameters)
+            condition = periodic_condition(feature.name, _entities(vctx.spec, feature) or [], values, window)
+        except (ValueError, KeyError, TypeError):
+            continue
+        for face in condition.faces:
+            found[face] = 'periodic' if condition.sign > 0.0 else 'antiperiodic'
+    return found
+
+
+def apply_periodic_conditions(ctx, physics_spec, solver) -> None:
+    """solver.add_periodic_condition for every enabled periodic feature of the physics (at create, after the mirror
+    faces and before anything that reads the copy factor or the ties); ValueError (naming the feature) on a bad
+    condition. Values resolve over the registered type's Params."""
+    features = enabled_periodic(physics_spec)
+    if not features:
+        return
+    window = tuple(float(value) for value in ctx.domain.mesh.window)
+    params = ctx.registry.physics_type(physics_spec.type).feature_type(PERIODIC_FEATURE).params
+    for feature in features:
+        try:
+            values = resolve_values(params, feature.params, ctx.parameters)
+            condition = periodic_condition(feature.name, expand_entities(ctx.spec, feature.selection), values, window)
+        except ValueError as exc:
+            raise ValueError(f"physics '{physics_spec.name}' {PERIODIC_FEATURE} '{feature.name}': {exc}") from exc
+        solver.add_periodic_condition(condition)
+
+
+def periodic_mesh_axes(settings_values, physics_spec) -> tuple:
+    """Axes ('x' / 'y' / 'z') of the enabled translational periodic features (PhysicsType.mesh_periodic_axes: the
+    mesher matches those opposite window sides); never raises."""
+    axes = set()
+    for feature in enabled_periodic(physics_spec):
+        params = feature.params if isinstance(feature.params, dict) else {}
+        source = params.get('source_face', 'x_lo')
+        if params.get('transform', 'translation') == 'translation' and source in _OPPOSITE:
+            axes.add(source[0])
+    return tuple(axis for axis in 'xyz' if axis in axes)

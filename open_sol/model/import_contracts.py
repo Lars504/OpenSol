@@ -199,16 +199,21 @@ CONTRACTS = (
              importers=('coupling.definitions', 'coupling.definitions_*', 'solvers.definition'),
              never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_below_runtime', 'model.definition_helpers / definition_resonance / '
-             'definition_diffusion_design / definition_quantum (imported by physics definitions) never import the '
-             'model runtime, and '
-             'open_sol.materials only inside functions',
+             'definition_diffusion_design / definition_quantum / definition_periodic / definition_infinite (imported '
+             'by physics definitions) never import the model runtime, and open_sol.materials only inside functions',
              importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_diffusion_design',
-                        'model.definition_quantum'),
+                        'model.definition_quantum', 'model.definition_periodic', 'model.definition_infinite'),
              never=PHYSICS_RUNTIME_LAYERS),
-    Contract('definition_helpers_lazy_materials', 'model.definition_helpers / definition_resonance import '
-             'open_sol.materials inside functions only (materials imports physics.em)', scope='module',
-             importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_quantum'),
+    Contract('definition_helpers_lazy_materials', 'model.definition_helpers / definition_resonance / '
+             'definition_periodic / definition_infinite import open_sol.materials inside functions only (materials '
+             'imports physics.em)', scope='module',
+             importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_quantum',
+                        'model.definition_periodic', 'model.definition_infinite'),
              never=tree('materials')),
+    Contract('shared_features_physics_neutral', 'model.definition_periodic / definition_infinite (the shared '
+             'periodic_condition and infinite_elements features) import no physics package: a type passes its texts '
+             'and rules as hooks', importers=('model.definition_periodic', 'model.definition_infinite'),
+             never=tree('physics')),
     Contract('quantum_pure', 'open_sol.quantum (the Gaussian quantum numerics) imports only itself and core: never '
              'physics, model, api, gui or io', importers=tree('quantum'), only=tree('quantum', 'core'),
              skip=SELFTEST_MODULES),
