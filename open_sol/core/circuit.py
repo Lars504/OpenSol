@@ -412,7 +412,8 @@ class FieldCircuit:
         RuntimeError with a pending step."""
         return {'system': self.system.snapshot(), 'history': list(self.history), 'steps': self._steps,
                 'port_points': list(self._port_points), 'port_rate': self._port_rate, 'last_kind': self.last_kind,
-                'solution': self._solution}
+                'solution': self._solution,
+                'last_values': self._last_values if self.last_kind == 'periodic' else None}
 
     def restore(self, snapshot) -> None:
         """Back to a snapshot() of this circuit (no pending step; the response cache and counters stay)."""
@@ -424,7 +425,7 @@ class FieldCircuit:
         self._port_pending = []
         self.last_kind = snapshot['last_kind']
         self._solution = snapshot['solution']
-        self._last_values = None
+        self._last_values = snapshot.get('last_values')   # kept for a periodic state (its solution is no one solve)
         self._step_iterations = self._step_solves = 0
 
     # --- events, breakpoints, local error -----------------------------------------
@@ -501,6 +502,38 @@ class FieldCircuit:
         """CircuitSystem.diagnostics plus the solves and cached port responses."""
         return dict(self.system.diagnostics(), coupled_solves=self.n_solves, cached_responses=len(self._responses))
 
+    def set_periodic(self, results, period, n_samples) -> None:
+        """Publish a periodic steady state found outside the circuit's own analyses (a field's harmonic balance that
+        closes the circuit rows itself, CircuitSystem.harmonic_operator): results = one CircuitSystem HarmonicResult per
+        kept harmonic order (omega = order x 2 pi / period, its x, the sources' phasors of that order; the dc real),
+        synthesised x(t) = Re sum_k X_k exp(j omega_k t) at n_samples + 1 times t_i = i period / n_samples, i = 0 ..
+        n_samples (first = last: a trapezoid over them integrates the period exactly) into `history` (series(),
+        circuit_probe; Newton iterations and coupled solves 0) and result_table() (last_kind 'periodic': the rows at
+        t = period, real, beside the period's series). Replaces the history (reset() first)."""
+        period, n_samples = float(period), int(n_samples)
+        if not (math.isfinite(period) and period > 0.0 and n_samples >= 1):
+            raise ValueError(f'{self.label}: set_periodic needs a period > 0 and n_samples >= 1, got {period}, '
+                             f'{n_samples}')
+        times = np.arange(n_samples + 1) * (period / n_samples)
+        times[-1] = period
+        elements = self.netlist.elements
+        n_nodes = len(self.netlist.nodes)
+        currents = np.zeros((times.size, len(elements)))
+        voltages = np.zeros((times.size, len(elements)))
+        nodes = np.zeros((times.size, n_nodes))
+        for result in results:
+            phases = np.exp(1j * float(result.omega) * times)[:, None]
+            values = self.system.element_values(result)
+            voltages += np.real(phases * np.array([complex(values[element.name][0]) for element in elements]))
+            currents += np.real(phases * np.array([complex(values[element.name][1]) for element in elements]))
+            nodes += np.real(phases * np.asarray(result.x)[None, :n_nodes])
+        self.history = [CircuitRecord(float(time), currents[i].copy(), nodes[i].copy(), 0, 0)
+                        for i, time in enumerate(times)]
+        self.last_kind = 'periodic'
+        self._solution = tuple(results)
+        self._last_values = {element.name: (complex(voltages[-1, k]), complex(currents[-1, k]))
+                             for k, element in enumerate(elements)}
+
     # --- results ------------------------------------------------------------------
     @property
     def last(self):
@@ -515,7 +548,8 @@ class FieldCircuit:
     def result_table(self) -> dict:
         """'table' result of the last solve: one row per element [element, kind, voltage re / im, current re / im]
         (transient: real values, plus the committed steps' 'times', per element 'current_<name>', per node
-        'voltage_<node>', 'newton_iterations' and 'coupled_solves' series)."""
+        'voltage_<node>', 'newton_iterations' and 'coupled_solves' series; periodic (set_periodic): the values at the
+        period's end and the 'times', current_ and voltage_ series of one period)."""
         last = self.last
         if last is None:
             raise RuntimeError(f'{self.label}: no circuit solve yet')
@@ -523,7 +557,7 @@ class FieldCircuit:
                 for element in self.netlist.elements]
         result = {'kind': 'table', 'columns': list(RESULT_COLUMNS), 'units': list(RESULT_UNITS), 'rows': rows,
                   'analysis': self.last_kind}
-        if self.last_kind == 'transient' and self.history:
+        if self.last_kind in ('transient', 'periodic') and self.history:
             history = self.history
             result['times'] = [record.time for record in history]
             currents = np.array([record.currents for record in history])
@@ -532,14 +566,16 @@ class FieldCircuit:
             voltages = np.array([record.node_voltages for record in history])
             for k, node in enumerate(self.netlist.nodes):
                 result[f'voltage_{node}'] = voltages[:, k].tolist()
-            result['newton_iterations'] = [record.newton_iterations for record in history]
-            result['coupled_solves'] = [record.solves for record in history]
+            if self.last_kind == 'transient':
+                result['newton_iterations'] = [record.newton_iterations for record in history]
+                result['coupled_solves'] = [record.solves for record in history]
         return result
 
     def series(self, quantity) -> tuple:
         """(times [s], values, CircuitQuantity) of a node voltage or element current (circuit_quantity text or a
         CircuitQuantity of this netlist) over the committed transient steps since reset (float64 arrays, empty
-        before the first step; the reset state is no sample)."""
+        before the first step; the reset state is no sample), or after set_periodic over one period (t = 0 .. period,
+        both ends)."""
         if not isinstance(quantity, CircuitQuantity):
             quantity = circuit_quantity(self.netlist, quantity, self.label)
         history = self.history

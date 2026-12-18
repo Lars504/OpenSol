@@ -262,10 +262,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Combinations refused at build (both orders; the features were written in parallel and share no dof numbering):
   periodic / sector beside infinite elements (2D system, 3D scalar potential, AC 3D; transient 3D allows it:
   `periodic_layers`, below) or beside thin layers / gaps /
-  impedance boundaries on triangles; a periodic_steady_state study beside periodic ties, demagnetizing magnets or
-  superconductors (validation and `periodic_fem._refuse`); the coil impedance matrix beside thin layers or periodic
-  ties (2D) / periodic ties (AC 3D); infinite elements beside thin layers / impedance boundaries (AC triangles);
-  external fields or moving conductors beside thin layers / impedance boundaries (transient 3D).
+  impedance boundaries on triangles; a periodic_steady_state study beside demagnetizing magnets or superconductors
+  (validation and `periodic_fem._refuse`; periodic ties are solved there); the coil impedance matrix beside thin
+  layers or periodic ties (2D) / periodic ties (AC 3D); infinite elements beside thin layers / impedance boundaries (AC
+  triangles); external fields or moving conductors beside thin layers / impedance boundaries (transient 3D).
   Lifting one means wiring the solve numbering of both (split sheet dofs, reduced exterior, P^T .. P) through every
   load, matrix and prolongation of the solver.
 - magnetic_fields_transient: the ties are `_periodic_ties`; `_periodic` is the harmonic-balance PeriodicSteadyState of
@@ -578,20 +578,41 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the current-driven conductors with the transient's `_with_border(matrix, j k omega0)`) are kept across Newton steps
   (refreshed after the first step and when a GMRES needed > REFRESH_ITERATIONS). Memory: one factor per kept order.
 - The nonlinearity is the transient solver's own `_constitutive` at each AFT sample (no copy of the B-H laws): a law
-  added there works here if single-valued. Jiles-Atherton, the moving band, external circuits / circuit coils and
-  expression waveforms are refused (solver and definition_periodic); ramps are ignored.
+  added there works here if single-valued. Jiles-Atherton, demagnetizing magnets, superconductors, the moving band,
+  nonlinear circuit elements (D / S / M / Q) and expression waveforms are refused (solver and definition_periodic);
+  ramps and circuit IC= are ignored.
+- Unknowns per order: [solve's field unknowns (`_n_unknowns`: the tie roots with periodic ties) | conductor border |
+  circuit MNA x]. Field rows go through P^T (`_restrict`), values back through P (`_prolong`); held dofs stay in A
+  (`_full`). Factors per order are `_reduced_block` (P^T K P) of K + S_k + j k omega0 M, bordered like the transient.
+- Surface terms (thin layer / gap / impedance) are NOT the transient's low-order / fitted blocks: per order the exact
+  thin_layers admittances at k omega0 (`_surface_blocks`; the impedance boundary is 0 at dc, the omega -> 0 limit),
+  so a periodic run matches magnetic_fields_ac per harmonic, not a time-dependent run with thick sheets.
+  `_surface_parts` rebuilds the kind of each `TransientSurfaces` term from the `_layers` order (`sheet_terms`:
+  interior then outer): a change of that layout must follow there. The dc order needs a held window dof, the pin,
+  antiperiodic ties or an insulation-backed outer sheet (sheets, gaps and impedance boundaries leave the constant
+  free at dc). Thin layers beside periodic ties stay refused by `_bind_surfaces` (not by the periodic study).
+- External circuit (linear only): rows (G + j omega_k C) x + S s_k - E V with `CircuitSystem.harmonic_operator`,
+  V_p = m (R I + depth j omega_k load . A) (full A: held part included); the field rows get - I_p load_p. Sources:
+  `harmonic_balance.source_spectrum` (SIN theta 0, PULSE ncycles 0, PWM; PWL refused; the AC token is ignored as in a
+  transient run), truncated at highest_order; their fundamentals join `base_frequency`. Preconditioner per order:
+  the Schur complement on the circuit rows (port responses F_k^-1 C, one solve per port and factor; the dc solves the
+  circuit first: no field term in a dc port voltage). GMRES and the line search weigh the circuit rows [V] by the
+  state's field / circuit scale ratio; convergence is hypot of both relative residuals. The circuit's series /
+  circuit_probe get one period synthesised at the AFT times (`FieldCircuit.set_periodic`, last_kind 'periodic').
 - Phasors: x(t) = X_0 + Re sum X_k e^{j k omega0 t} (peak, cosine), = the harmonic_analysis C_k (sine amplitude |X_k|,
   phase angle(j X_k)); a sine of phase phi is X = -j e^{j phi}. The Jacobian is only real-linear (A_k couples with
   conj A_m): GMRES runs on the real packing (dc: real part only).
 - Results go into the existing harmonic_analysis feature (`HarmonicRecorder.set_periodic`): its period must be a
   whole multiple of the steady state's (else ValueError); its order m = multiple x the order here.
 - `select_sample` republishes the element fields as `_finish_step` does: its q_eddy / J_z formulas are copies (keep
-  both in step). Scalars are period means (energy_balance_error = (input - eddy) x T measures truncation / aliasing).
+  both in step). Scalars are period means (energy_balance_error = (input - eddy - surface loss) x T measures
+  truncation / aliasing; input includes the circuit coils' I d(lambda)/dt, the surface terms' mean energy joins
+  magnetic_energy); `layer_results` returns the period means after a periodic solve.
 - After a periodic solve `step` raises until `reset_records` (its state is no time-step history).
 - Commensurate tones: f0 = the largest base with every tone a whole multiple (order <= 1000); incommensurate tones are
   refused (a multi-time harmonic balance is not implemented). harmonics 'auto' keeps odd orders only when every drive
   order is odd, nothing is dc and no linear remanence (the saturating laws are odd in B).
-- The dc order of an all-natural model with eddy currents is singular (A up to a constant): refused.
+- The dc order of an all-natural model with eddy currents is singular (A up to a constant): refused (`_check_dc`).
 
 ## magnetic_fields_transient_3d (MagneticTransientFEMPhysics3D, tetrahedra only)
 - On `nedelec_common3d.NedelecMagnetics3D` with the AC 3D solver (helpers, conductor binding, mirror planes and
@@ -921,7 +942,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   per scale and the fixed-pattern CSR (FEM + surface slots) is rebuilt per operator key. Bookkeeping per accepted
   step: work dA . force = stored change (magnetic_energy) + dt x loss (`surface_loss_energy`, a term of
   energy_balance_error) + the rest (numerical_dissipation). Branch states move on in `_accept` only (attempts and
-  discards leave them), and solution_state / restore carry them. Refused: periodic ties and periodic_steady_state, a
+  discards leave them), and solution_state / restore carry them. The periodic_steady_state study takes the same
+  layout with exact per-harmonic blocks instead (periodic_fem; definition_transient_surfaces' texts and time_step
+  warnings still describe only the time-dependent case). Refused: periodic ties, a
   sheet on the band nodes, conductors in the band / under coils / solid conductors / superconductors / core_loss /
   bh_loop points, one-sided terms on mirror planes, beside external_field, under magnetic_field or insulation.
   Defaults: band 10 Hz .. 100 kHz, DEFAULT_POLES 10 (poles over the band widened by POLE_EXTENSION 5); validation

@@ -630,6 +630,13 @@ A new accepted sync joins this list.
   V(a, b), I(element)) is the one series read, behind the `circuit_probe` feature's 'timeseries' result
   (physics/circuit_feature), which derived values and analytic curves read. Both come from `history` (one record per
   committed step, sub-steps included, no reset-state row): a new recorded quantity goes into CircuitRecord.
+- A caller that closes the circuit rows itself (the magnetic harmonic balance) takes `CircuitSystem.harmonic_operator
+  (omega)` -> (G + j omega C, S) of a linear switch-free netlist (residual N x + S s - E V on the port rows
+  `port_rows`; harmonic() solves N x = -S s with V = Z I + V0 there) and the source order `CircuitSystem.sources`;
+  `harmonic(..., sources=)` / `HarmonicResult.sources` carry phasors other than the AC values (element_values reads
+  them). It publishes with `FieldCircuit.set_periodic(results, period, n_samples)`: history = one synthesised period
+  (t = 0 .. period, both ends, iterations 0), last_kind 'periodic', `_last_values` at t = period (kept by snapshot:
+  a periodic state has no single solve to recompute them from).
 - The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).
   Every physics passes `analyses=` (core.circuit.ANALYSES it runs, or a callable of its resolved settings such as
   `frequency_analyses` of electric_currents_ac): a harmonic analysis refuses D / S / M / Q at validation, so a new
