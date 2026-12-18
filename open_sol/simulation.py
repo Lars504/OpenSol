@@ -109,11 +109,12 @@ class Simulation:
         """Paint library `material` (name, Material or None) + model-vocabulary `properties` (eps_r, k, sigma_dc, ...)
         on a full-grid cupy bool mask (domain.rect_mask / circle_mask) of `domain` (None: sim.domain; only its
         physics see it) with the builder's rules; later calls win cells. A bh_curve (the library 'B-H' table or a
-        `bh_curve=` rows argument) goes to add_bh_curve of every physics on the domain that has it; ValueError when a
-        present physics type reads it but no physics there takes it (a magnetic physics would solve at mu_dc: paint
-        dataclasses.replace(the Material, tables=None) for a linear one), when a curve-less material would repaint cells
-        of an earlier curve (curves are never removed: paint curve materials last), and for other table properties."""
-        from .materials import Material, effective_material_data
+        `bh_curve=` rows argument) goes to add_bh_curve of every physics on the domain that has it
+        (`use_library_curve=False` drops the library curve: a linear material at mu_dc); ValueError when a present
+        physics type reads it but no physics there takes it (a magnetic physics would solve at mu_dc: pass
+        use_library_curve=False for a linear one), when a curve-less material would repaint cells of an earlier curve
+        (curves are never removed: paint curve materials last), and for other table properties."""
+        from .materials import Material, effective_material_data, library_properties
         from .model.builder import merged_property_params, owned_property_writes
         from .model.schema import get_registry
         from .physics.em.definition_common import background_permittivity, make_pole
@@ -137,8 +138,8 @@ class Simulation:
             raise ValueError(f'unknown material properties {unknown}; valid: {", ".join(sorted(known_names))}')
         overrides = {name: value for name, value in properties.items() if value is not None}
         if isinstance(material, Material):
-            merged, poles = effective_material_data(
-                None, {**material.model_properties(), **overrides},
+            merged, poles = effective_material_data(   # the Material as library entry, its opt-outs applied
+                None, {**library_properties(material, overrides), **overrides},
                 material.dispersion_models() if dispersion is None else dispersion)
         else:
             merged, poles = effective_material_data(material, overrides, dispersion)
@@ -176,8 +177,8 @@ class Simulation:
         if curve_rows is not None and not curve_solvers:
             raise ValueError(f'material {getattr(material, "name", material)!r} has a {BH_CURVE_PROPERTY}, but no '
                              'physics on this domain takes a B-H curve (add_bh_curve): its magnetic physics would '
-                             'solve at mu_dc. Paint dataclasses.replace(open_sol.materials.get(name), tables=None) '
-                             'to make it linear')
+                             'solve at mu_dc. Pass use_library_curve=False to paint the library material linear (at '
+                             'mu_dc), or add a physics that takes the curve first')
         curve_masks = self._curve_masks.setdefault(id(domain), [])
         if curve_rows is None and any(bool(domain.xp.any(mask & earlier)) for earlier in curve_masks):
             raise ValueError('add_material: the mask overlaps cells of an earlier B-H curve material (curves are '

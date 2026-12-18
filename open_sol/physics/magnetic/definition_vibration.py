@@ -23,7 +23,8 @@ from ..mechanics.definition_common import DENSITY_PARAM, LOSS_PROPERTIES
 from ..mechanics.material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_magnetostatics import MAGNETOSTATICS_MATERIAL_PROPERTIES
-from .materials import BH_CURVE_PROPERTY, SATURATION_ARRAY
+from .definition_magnets import library_curve_note
+from .materials import BH_CURVE_PROPERTY, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY
 from .solver_vibration import (FIELD_INFOS, MAGNETOSTRICTION_ARRAYS, MATERIAL_SCHEMA, PROBE_QUANTITIES, TONES,
                                TYPE_NAME)
 
@@ -83,7 +84,7 @@ _LAMBDA_TIP = 'Typical: Terfenol-D about 1e-3, Galfenol 2e-4, nickel -3.3e-5, ir
 _MATERIAL_PROPERTIES = (
     YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, DENSITY_PARAM, LOSS_PROPERTIES[0],
     *(param for param in MAGNETOSTATICS_MATERIAL_PROPERTIES
-      if param.name in ('mu_dc', 'mu_dc_xx', 'mu_dc_yy', SATURATION_ARRAY)),
+      if param.name in ('mu_dc', 'mu_dc_xx', 'mu_dc_yy', SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)),
     *(param for param in MAGNETIC_AC_MATERIAL_PROPERTIES if param.name in ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy')),
     optional_material_param('magnetostriction', 'Saturation magnetostriction', '1', ('magnetostriction',),
                             help_text='lambda_s of an isotropic magnetostrictive material (magnetostrictive_vibration: '
@@ -358,7 +359,8 @@ def _validate(vctx, physics_spec, settings_values):
                 issues.append(Issue('warning', ('material', material.name),
                                     f"material '{material.name}' has a {BH_CURVE_PROPERTY}, which {TYPE_NAME} "
                                     f"'{physics_spec.name}' ignores: its magnetisation is the tanh law of "
-                                    f'{SATURATION_ARRAY} with mu_dc the initial permeability'))
+                                    f'{SATURATION_ARRAY} with mu_dc the initial permeability'
+                                    f'{library_curve_note(material, properties)}'))
     return issues
 
 

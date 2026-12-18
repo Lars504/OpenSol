@@ -177,10 +177,16 @@ def full_crystal_summary(expanded):
 
 
 def inherited_placeholders(material):
-    """{property: grey placeholder text} of what an empty property field falls back to: the library value, else the
-    value of the material's crystal entry (when it expands)."""
+    """{property: grey placeholder text} of what an empty property field falls back to: the library value (a table
+    as 'N-row table  (library)'; none for a table the material opts out of), else the value of the material's
+    crystal entry (when it expands)."""
     library_material = library_material_of(material.library)
-    library_values = library_material.model_properties() if library_material is not None else {}
+    properties = material.properties if isinstance(material.properties, dict) else {}
+    try:
+        library_values = (material_library.library_properties(library_material, properties)
+                          if library_material is not None else {})
+    except ValueError:   # a non-bool opt-out: reported by validation
+        library_values = library_material.model_properties()
     texts = {key: (f'{len(value)}-row table  (library)' if isinstance(value, list) else
                    f'{format_number(value)}  (library)') for key, value in library_values.items()}
     entry = material_library.crystal_entry(material.dispersion)
@@ -269,6 +275,19 @@ def property_placeholder(param, inherited) -> str:
     if inherited is None:
         return f'{value_text(param.default)}  (default)' if param.default is not None else ''
     return inherited
+
+
+def table_placeholder(param, inherited) -> str:
+    """Grey placeholder of a 'table' material property editor: its columns (one row per line), after the inherited
+    text ('N-row table  (library)') when an empty editor falls back to one."""
+    columns = ', '.join(f'{name} [{unit}]' if unit else name for name, unit in param.columns)
+    text = f'{columns}  (one row per line)'
+    return text if inherited is None else f'{inherited}; empty uses it. {text}'
+
+
+def bool_property_value(param, value):
+    """Value a 'bool' material property editor shows: the stored bool, else (unset) its default."""
+    return param.default if value is None else value
 
 
 def dispersion_state(material) -> tuple:

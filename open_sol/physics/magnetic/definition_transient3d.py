@@ -41,7 +41,7 @@ from .hysteresis import JA_PARAMETERS
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
                                  magnet_material_issues)
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_3D_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA,
-                        REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
+                        REMANENCE_3D_ARRAYS, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)
 from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
 from .waveforms import common_period
 
@@ -157,6 +157,7 @@ _MATERIAL_PROPERTIES = (
     *_REMANENCE_PROPERTIES,
     _named(MAGNETOSTATICS_3D_MATERIAL_PROPERTIES, SATURATION_ARRAY),
     _named(MAGNETOSTATICS_3D_MATERIAL_PROPERTIES, BH_CURVE_PROPERTY),
+    _named(MAGNETOSTATICS_3D_MATERIAL_PROPERTIES, USE_LIBRARY_CURVE_PROPERTY),
     *MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES,
     *_JA_PROPERTIES,
     *MAGNET_PARAMS,          # nonlinear magnets and the initial JA magnetisation (definition_magnets)

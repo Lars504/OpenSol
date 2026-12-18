@@ -31,7 +31,8 @@ from ..harmonic_direct import (FIELD_UPDATE_ITEM, HOST_BUILD_ITEM, REBUILD_ITEM,
 from .ac_nonlinear import AC_NONLINEARITIES, EFFECTIVE_CURVE, NO_NONLINEARITY, SMALL_SIGNAL, TABLE_POINTS
 from .circuit import CIRCUIT_DRIVE, COIL_RESULT_KEYS, CONDUCTORS, DRIVES, triangle_size_issue
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
-from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, _BH_CURVE, _BOTH_GRIDS, _FEATURES as _DC_FEATURES,
+from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CURVE, _BH_CURVE, _BOTH_GRIDS,
+                                        _FEATURES as _DC_FEATURES,
                                         _GEOMETRY_PARAM, _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES,
                                         _anisotropic_saturation, _apply_current_source, _curve_material_issues,
                                         validate_magnetic_common)
@@ -134,6 +135,7 @@ _DC_BY_NAME = {param.name: param for param in _DC_MATERIAL_PROPERTIES}
 _MATERIAL_PROPERTIES = (
     *_DC_MATERIAL_PROPERTIES[:3],   # mu_dc, mu_dc_xx, mu_dc_yy (the magnetostatics Param objects)
     _DC_BY_NAME[SATURATION_ARRAY], _BH_CURVE,   # read with ac_nonlinearity 'effective_curve' (the curve Params)
+    USE_LIBRARY_CURVE,
     _material_property('mu_dc_loss', 'Magnetic loss (imaginary permeability)', '1', _MU_LOSS_HELP,
                        'How much magnetic energy the material turns into heat per cycle; empty means none.\n\n'
                        'Typical soft ferrites 10 to 200, rising with frequency.'),

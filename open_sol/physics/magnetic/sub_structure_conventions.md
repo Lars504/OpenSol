@@ -144,6 +144,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   takes it, and refuses a curve-less material over earlier curve cells (curves are never removed).
 - Types that read mu_dc but not the curve say so in validation for any merged bh_curve: magnetic_fields_ac /
   _ac_3d with ac_nonlinearity 'none', magnetostrictive_vibration (tanh law of J_s). A new such type does the same.
+- `use_library_curve` (`definition_magnetostatics.USE_LIBRARY_CURVE`, a 'bool' merge directive: materials sub file
+  "Table opt-outs") is declared by every type that reads or warns about bh_curve (a new one adds it beside its curve
+  Param); merged properties never hold it, so code keeps testing only `properties.get(BH_CURVE_PROPERTY)`. Messages
+  about a library curve append `library_curve_note`, which names the opt-out.
 - Energy / inductance are secant values; `field_energy` (1/2 u^T K u) is the discrete identity W = I Lambda / 2, w_mag
   (centre B) integrates to it only approximately at interfaces.
 

@@ -433,10 +433,13 @@ class PhysicsType:
         _require_unique_names(self.material_properties, 'material property', owner)
         _check_params(self.settings, owner)
         _check_params(self.material_properties, owner)
-        for prop in self.material_properties:   # a 'table' property writes no array: create reads the regions
-            if (prop.kind == 'table') == bool(prop.expands_to):
+        # a 'table' property writes no array (create reads the regions), nor does a 'bool' merge directive (a library
+        # table opt-out of materials.TABLE_OPT_OUTS, read only by the library merge, never in merged properties; the
+        # model layer may not import materials here, so a new bool property must be such an opt-out)
+        for prop in self.material_properties:
+            if (prop.kind in ('table', 'bool')) == bool(prop.expands_to):
                 raise ValueError(f"{owner}: material property '{prop.name}' needs expands_to, except a 'table' "
-                                 'property, which has none')
+                                 "property or a 'bool' merge directive, which have none")
         if not (isinstance(self.state_fields, tuple) and isinstance(self.output_fields, tuple)):
             raise TypeError(f'{owner}: state_fields and output_fields must be tuples (consumers concatenate them)')
         for info in (*self.state_fields, *self.output_fields):

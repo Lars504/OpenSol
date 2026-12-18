@@ -1,5 +1,6 @@
-"""Material (library dataclass: EM poles, optical, thermal, mechanical, electrical, fluid property dicts, tables),
-NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x) curve, its axes, units and rules) and TABLE_KINDS.
+"""Material (library dataclass: EM poles, optical, thermal, mechanical, electrical, magnetic, fluid property dicts,
+tables), NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x) curve, its axes, units and rules) and
+TABLE_KINDS.
 
 NkTable: tabulated complex index for the nk_fit dispersion fit. MaterialTable: a tabulated curve with its source;
 TABLE_KINDS: the curves a Material may carry and the model property each feeds."""
@@ -48,6 +49,7 @@ class TableKind:
     extrapolation: str
     origin_first: bool        # True: an optional first row (0, 0), every other x and y > 0
     y_increasing: bool        # True: y strictly increasing too
+    opt_out_property: str     # bool model property: False drops the library table in the merge (a merge directive)
 
 
 # Table interpolations / extrapolations a TableKind may name (each is what its consumer implements; a new kind whose
@@ -60,8 +62,10 @@ TABLE_KINDS = {
     # anhysteretic B-H curve of a soft magnetic material: the model property bh_curve
     # (= physics.magnetic.materials.BH_CURVE_PROPERTY; not imported: materials stays free of physics.magnetic, whose
     # saturation.bh_curve applies the same rules again when a model uses the rows)
+    # use_library_curve (= physics.magnetic.materials.USE_LIBRARY_CURVE_PROPERTY, also a literal there) = False:
+    # the model drops the library curve (the material is linear at mu_dc, or takes another law)
     BH_TABLE: TableKind('bh_curve', ('H', 'A/m'), ('B', 'T'), 'linear', 'mu0_slope', origin_first=True,
-                        y_increasing=True),
+                        y_increasing=True, opt_out_property='use_library_curve'),
 }
 
 
@@ -138,9 +142,10 @@ class MaterialTable:
 @dataclass(frozen=True)
 class Material:
     """Library material: EM dispersion pole(s), static optical (EM) dict, thermal dict (`cp_` = specific heat),
-    mechanical dict (isotropic youngs_modulus / poisson_ratio), electrical dict (DC sigma_dc / eps_dc), fluid dict
-    (viscosity), tables ({TABLE_KINDS key: MaterialTable}, e.g. the 'B-H' curve) and the ASCII description
-    describe('materials') shows."""
+    mechanical dict (isotropic youngs_modulus / poisson_ratio), electrical dict (DC sigma_dc / eps_dc), magnetic dict
+    (mu_dc: the initial relative permeability; beside a 'B-H' table its first-row secant), fluid dict (viscosity),
+    tables ({TABLE_KINDS key: MaterialTable}, e.g. the 'B-H' curve) and the ASCII description describe('materials')
+    shows."""
 
     name: str
     em: Optional[object] = None
@@ -153,6 +158,7 @@ class Material:
     nk_table: Optional[NkTable] = None   # tabulated n, k for the 'nk_fit' dispersion model; None -> not offered
     fluid: Optional[dict] = None         # laminar_flow data (dynamic viscosity); density stays in thermal
     tables: Optional[dict] = None        # {TABLE_KINDS key: MaterialTable}; each feeds its kind's model property
+    magnetic: Optional[dict] = None      # static magnetic data (mu_dc) of the magnetic physics types
 
     def __post_init__(self):
         if self.tables is None:
@@ -177,13 +183,14 @@ class Material:
             properties['cp' if key == 'cp_' else key] = float(value)
         properties.update({key: float(value) for key, value in (self.mechanical or {}).items()})
         properties.update({key: float(value) for key, value in (self.electrical or {}).items()})
+        properties.update({key: float(value) for key, value in (self.magnetic or {}).items()})
         properties.update({key: float(value) for key, value in (self.fluid or {}).items()})
         return properties
 
     def model_properties(self) -> dict:
-        """Model-vocabulary property dict: optical + thermal + mechanical + electrical + fluid items as builtin floats
-        (`cp_` renamed `cp`), then each table as its kind's 'table' property (rows [[x, y], ...] of builtin floats,
-        fresh lists per call)."""
+        """Model-vocabulary property dict: optical + thermal + mechanical + electrical + magnetic + fluid items as
+        builtin floats (`cp_` renamed `cp`), then each table as its kind's 'table' property (rows [[x, y], ...] of
+        builtin floats, fresh lists per call)."""
         properties = self._scalar_properties()
         for kind, table in (self.tables or {}).items():
             properties[TABLE_KINDS[kind].model_property] = table.rows()

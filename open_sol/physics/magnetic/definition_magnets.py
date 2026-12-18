@@ -5,7 +5,7 @@ material rules and the feature. Imports no cupy."""
 from ...model.definition_helpers import evaluates_to
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from .magnet_law import KNEE_FRACTION, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION
-from .materials import BH_CURVE_PROPERTY, JA_INITIAL_3D_ARRAYS, SATURATION_ARRAY
+from .materials import BH_CURVE_PROPERTY, JA_INITIAL_3D_ARRAYS, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY
 from .superconductor import REGULARISATION, SUPERCONDUCTOR_FEATURE, SUPERCONDUCTOR_SCALAR_KEYS
 
 _TEMPERATURE_TEXT = (
@@ -58,13 +58,13 @@ JA_INITIAL_PARAMS = JA_INITIAL_3D_PARAMS[:2]
 
 def library_curve_note(material, properties) -> str:
     """Message suffix naming the source of a merged bh_curve the user did not set (the B-H table of the material's
-    library entry, which a model cannot unset), else ''."""
+    library entry) and its opt-out (use_library_curve = false), else ''."""
     user_set = material.properties if isinstance(material.properties, dict) else {}
     if (properties.get(BH_CURVE_PROPERTY) is None or user_set.get(BH_CURVE_PROPERTY) is not None
             or material.library in (None, '')):
         return ''
-    return (f" ({BH_CURVE_PROPERTY} = the B-H table of library material '{material.library}': to drop it choose no "
-            'library entry and set the properties yourself)')
+    return (f" ({BH_CURVE_PROPERTY} = the B-H table of library material '{material.library}': set "
+            f'{USE_LIBRARY_CURVE_PROPERTY} = false on the material to drop it)')
 
 
 def _positive(properties, name, parameters) -> bool:
