@@ -257,8 +257,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   needs no anchor when antiperiodic (the ties fix the constant), still one when periodic. Fixed values (insulation,
   held regions) propagate through the classes before the free set is formed; disagreeing ones raise.
 - Refused: an external field (a uniform field is no antiperiodic image and is held on the cut faces), the moving band
-  (its annulus couples the full turn), axisymmetric models except a z translation, a PML ring on a cut face, Nedelec
-  degree 2 (face dofs would map by 2 x 2 blocks).
+  beside a translation (it needs the one rotational sector condition: "Sector band" below), axisymmetric models
+  except a z translation, a PML ring on a cut face, Nedelec degree 2 (face dofs would map by 2 x 2 blocks).
 - Combinations refused at build (both orders; the features were written in parallel and share no dof numbering):
   periodic / sector beside infinite elements (2D system, 3D scalar potential, AC 3D; transient 3D allows it:
   `periodic_layers`, below) or beside thin layers / gaps /
@@ -517,6 +517,18 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `circuit_solve` / `_operator_solution`. CondensedBand remembers the last right-hand side by identity: never write
   into one it solved. The linear right-hand side (`_linear_load`) does not depend on the angle, so without a circuit
   `_solve_motion` iterates on the dense system alone and forms the field once, at the accepted angle.
+- Sector band (`_set_band_sector`, `MovingBand.set_sector`; the periodic condition is added BEFORE the band, the
+  other order raises): only the orders of the symmetry exist (n = k p_s periodic with the mean term, (2k - 1) p_s / 2
+  antiperiodic without it), so the amplitude layout per circle is Re, Im (, mean: `has_mean`): index through
+  `amplitude_count // 2`, never `2 N + 1` or `[-1]`. The sector start is half its angle before the direction of the
+  window centre (valid for every window the shared condition accepts: corner quarter, face-midpoint half). Each arc's
+  end-cut node is folded into its start-cut node with the tie sign (`sector_ends`, checked against `_periodic_ties` at
+  bind), so every tie class holds ONE circle dof: `_band_unknowns` maps circle dofs to the reduced unknowns with their
+  signs, which `_turned_operator` (NaN slots on reduced indices, values x the two signs) and `CondensedBand(columns,
+  signs)` use; never index `self._free` with reduced rows. The block, `energy_of` and `_band_energy` are per drawn
+  window (/ p_s, as every other energy before x window_mirror_factor); `torque_of` and `mechanical_work` (x
+  window_mirror_factor in `_finish_step`) are the whole machine's, so J, b and T_load of a dynamic rotor are whole
+  machine values. A periodic model's pinned class avoids the band circles (`_bind_held`).
 - Dynamic band (motion 'dynamic'): backward Euler J (w - w_n) / dt = T_em - T_load(t, w, theta) - b w, theta =
   theta_n + dt w, coupled by `_solve_motion`: a secant on r(theta) = theta_n + dt w(T_em(theta)) - theta, each iterate
   the torque of the field at that angle, first a fixed-point step from theta_n + dt w_n. Do not replace it by the plain fixed point: it
@@ -535,7 +547,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Estimates (`definition_transient`): memory counts the rule points (`_rule_points`), _POINT_VALUES /
   _ELEMENT_VALUES, live evaluations (_EVALUATION_*, _EVALUATIONS_ALIVE), _DOF_VECTORS, curve terms
   (_CURVE_POINT_VALUES), JA arrays (_JA_ARRAYS, _VECTOR_JA_ARRAYS), the harmonic windows (_HARMONIC_COMPLEX_COPIES x
-  (n_harmonics + 1) x elements), band copies and the condensed band (_CONDENSED_DENSE_COPIES, _CONDENSED_BLOCK_VALUES).
+  (n_harmonics + 1) x elements), band copies and the condensed band (_CONDENSED_DENSE_COPIES, _CONDENSED_BLOCK_VALUES;
+  a sector band: arc segments, annulus / p_s and no mean amplitude when antiperiodic, `_band_sector`).
   Run time: the constants _EVALUATION_*, _CURVE_*, _TANGENT_*, _CURVE_BLOCK_*, _JA_BLOCK_*, _SOLVE_*, _RESIDUAL_*,
   _OPERATOR_*, _TURNED_*, _GMRES_*, _STEP_*, _JA_*, _VECTOR_JA_FLOPS, _HARMONIC_*, _BAND_*, _CONDENSED_* count the
   passes and numpy calls of `_constitutive`, `_tangent_matrix`, `_solve_field` / `_residual_norm`, `_operator`, `_turned_operator`, `_finish_step`, the JA `evaluate`, the harmonic
@@ -993,7 +1006,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   checked against density x volume at round-off; the pendulum / synchronous rotor use a weak magnet (B_r 0.01 T in
   0.25 T) so the magnet's image torque stays ~1e-3 of the field torque, and compare against the measured stiffness
   where the P1 band traces (~1e-2) would dominate. `magnetic_transient_condensed_band` steps one physics on a
-  hand-built polar mesh twice (`_condense_bands` True / False).
+  hand-built polar mesh twice (`_condense_bands` True / False). `magnetic_transient_sector_band` (hand-built quarter
+  disc, cut nodes snapped onto x = 0 / y = 0) uses an ideal Halbach ring: free of field inside, so the closed gap form
+  needs only the iron reflection; its 6 steps cross into the condensed band, so both tied paths run.
 - `selftests_mirror3d.py` (registered by definition_ac3d and definition_transient3d) compares half against full
   models of the 3D A types: tolerance 2e-3, because builtin Kuhn-cube tetrahedra are not mirror-symmetric (the half
   mesh is not the full mesh cut in two). It reuses the busbar / coil builders of `selftests_ac_fem3d.py` and

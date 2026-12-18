@@ -190,7 +190,7 @@ def _entities(spec, feature):
         return None
 
 
-def _spec_window(vctx):
+def spec_window(vctx):
     """Window (lo..., hi...) [m] of the spec domain (origin 0), None when a size does not resolve."""
     domain = vctx.spec.domain
     sizes = [domain.size_x, domain.size_y] + ([] if domain.size_z is None else [domain.size_z])
@@ -206,7 +206,7 @@ def _validate(vctx, physics_spec, feature_spec, values, condition_issues=None, f
     conditions, mirror planes and periodic features of the physics."""
     path = feature_path(physics_spec, feature_spec)
     entities = _entities(vctx.spec, feature_spec)
-    window = _spec_window(vctx)
+    window = spec_window(vctx)
     if entities is None or window is None:
         return []
     try:
@@ -262,21 +262,29 @@ def _validate(vctx, physics_spec, feature_spec, values, condition_issues=None, f
     return issues
 
 
-def periodic_faces(vctx, physics_spec) -> dict:
-    """{face: 'periodic' / 'antiperiodic'} of the enabled periodic features' faces (validation: a type's face rules);
-    faces that do not resolve are skipped."""
-    found = {}
-    window = _spec_window(vctx)
+def validation_conditions(vctx, physics_spec) -> list:
+    """PeriodicCondition of every enabled periodic feature of the physics that resolves on the spec window
+    (validation: a type's rules on the conditions; the feature's own validation reports the others)."""
+    window = spec_window(vctx)
     if window is None:
-        return found
+        return []
     physics_type = vctx.registry.physics_type(physics_spec.type)
+    conditions = []
     for feature in enabled_periodic(physics_spec):
         try:
             values = resolve_values(physics_type.feature_type(PERIODIC_FEATURE).params, feature.params,
                                     vctx.parameters)
-            condition = periodic_condition(feature.name, _entities(vctx.spec, feature) or [], values, window)
+            conditions.append(periodic_condition(feature.name, _entities(vctx.spec, feature) or [], values, window))
         except (ValueError, KeyError, TypeError):
             continue
+    return conditions
+
+
+def periodic_faces(vctx, physics_spec) -> dict:
+    """{face: 'periodic' / 'antiperiodic'} of the enabled periodic features' faces (validation: a type's face rules);
+    faces that do not resolve are skipped."""
+    found = {}
+    for condition in validation_conditions(vctx, physics_spec):
         for face in condition.faces:
             found[face] = 'periodic' if condition.sign > 0.0 else 'antiperiodic'
     return found

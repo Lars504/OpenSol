@@ -24,12 +24,13 @@ per plane, a coil reaching one in series with its image, a solid conductor in pa
 currents J = -sigma dA/dt elsewhere (conductors joined at infinity: no electric potential).
 
 Rotating machines: one moving band (moving_band.MovingBand, planar without mirror planes), an air annulus left out of
-the FEM and coupled analytically between the rotor and the stator; torque from the band solution. Energy bookkeeping
-per accepted step (_finish_step): input = stored magnetic + rotor work + hysteresis + eddy + algorithmic dissipation,
-exact for either scheme (the BDF2 remainder and the work of the time-dependent held potential included). Harmonic
-analysis (transient_harmonics.HarmonicRecorder): running Fourier windows of one element field and the scalar series,
-the periodic steady state (steady_state_stop). Core losses (core_loss.TimeDomainCoreLoss): Steinmetz / iGSE / Bertotti
-over windows of the element B(t).
+the FEM and coupled analytically between the rotor and the stator; torque from the band solution. Beside a rotational
+sector condition the band is one sector of it (MovingBand.set_sector: the symmetry's harmonic orders, the arc traces,
+whole-machine torque, inertia and load). Energy bookkeeping per accepted step (_finish_step): input = stored magnetic
++ rotor work + hysteresis + eddy + algorithmic dissipation, exact for either scheme (the BDF2 remainder and the work
+of the time-dependent held potential included). Harmonic analysis (transient_harmonics.HarmonicRecorder): running
+Fourier windows of one element field and the scalar series, the periodic steady state (steady_state_stop). Core losses
+(core_loss.TimeDomainCoreLoss): Steinmetz / iGSE / Bertotti over windows of the element B(t).
 
 Nonlinear permanent magnets (magnet_law.MagnetLaw, curve index MAGNET where magnet_coercivity > 0): H(B) along the
 easy axis with the knee, the recoil permeability across, tangent and energy per rule point; the irreversible caps are
@@ -404,6 +405,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._periodic_edges = np.zeros(0, dtype=np.int64)
         self.periodic_faces, self.antiperiodic_faces = frozenset(), frozenset()   # MirrorTotals' copy factor
         self.sector_factor, self.sector_rotation = 1, False
+        self._sector_condition = None   # the rotational PeriodicCondition (a moving band turns in its sector)
         self.coils, self.boundaries, self.probes, self.bh_loops = [], [], [], []
         self.conductors = []
         self.external = None
@@ -908,8 +910,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         MATCH_TOLERANCE x the longest window side, unmatched points raise); the faces are natural and take no other
         face condition, held values propagate through the classes, the free dofs solve on their class roots (P^T K P
         with the border and circuit columns restricted). Totals count condition.copies (MirrorTotals). Before the
-        coils and conductors; refused beside the moving band (its annulus couples the full turn), an external field
-        and, axisymmetric, anything but a translation along z."""
+        coils and conductors and before a moving band (which becomes one sector of a rotation: add_moving_band), refused
+        beside an external field and, axisymmetric, anything but a translation along z."""
         from ...fem.mesh import FACE_BITS
         from ...fem.periodic_constraints import MATCH_TOLERANCE, PeriodicConstraints, lagrange_pairs
         faces = tuple(condition.faces)
@@ -918,8 +920,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             raise ValueError(f"{self._label()}: periodic condition {condition.name!r} needs faces of {_FACES}, got "
                              f"{', '.join(bad)}")
         if self.band is not None:
-            raise ValueError(f"{self._label()}: periodic condition {condition.name!r} beside the moving band "
-                             f"'{self.band.name}' (its analytic annulus couples the full turn): model the full machine")
+            raise ValueError(f"{self._label()}: periodic condition {condition.name!r} after the moving band "
+                             f"'{self.band.name}': add the sector condition first (the band takes its harmonic orders "
+                             'and arc from it)')
         if self.external is not None:
             raise ValueError(f"{self._label()}: periodic condition {condition.name!r} cannot join external_field "
                              f"'{self.external.name}' (it holds the cut faces; a uniform field is no periodic image)")
@@ -937,6 +940,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                              f"impedance boundaries {', '.join(item.name for item in self._layers)}: not supported "
                              '(the dof split and the periodic ties share no numbering)')
         self._register_periodic(condition)
+        if condition.symmetry.kind == 'rotation':
+            self._sector_condition = condition
         x0, y0, x1, y1 = (float(value) for value in mesh.window[:4])
         source = self.dofs.edge_dofs(self._face_edges[condition.source_face])
         destination = np.unique(np.concatenate([self.dofs.edge_dofs(self._face_edges[face])
@@ -1201,7 +1206,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         couple rotor (inside) and stator (outside) analytically; the rotor turns at speed_rpm from initial_angle
         [deg], or (motion='dynamic', inertia, damping, load, angle_tolerance, max_iterations: MovingBand) by its
         equation of motion from that speed and angle. One band per physics (several bands: refused), before the first
-        step; planar only, never beside a model mirror plane."""
+        step; planar only, never beside a model mirror plane. After a rotational periodic condition the band is one
+        sector of it (centre = the rotation centre, the annulus cut by the two periodic faces only; harmonics per
+        sector; torque, inertia, damping and load of the whole machine); a translation condition is refused."""
         if self.band is not None:
             raise ValueError(f"{self._label()}: one moving band per physics ('{self.band.name}' exists)")
         if self.n_steps:
@@ -1214,6 +1221,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                              f"{', '.join(sorted(self.mirror_faces))} (a turning rotor has no mirror image): model the "
                              'full machine')
         band = MovingBand(name, centre, r_inner, r_outer, speed_rpm, initial_angle, harmonics, **motion)
+        if self._periodic_pairs:
+            self._set_band_sector(band)
         radius, _ = band.polar(self.domain.host_centroids(clamp_to_physical=False))
         inside = self.window & (radius > band.r_inner) & (radius < band.r_outer)
         if not inside.any():
@@ -1224,6 +1233,33 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._surface_dirty = bool(self._layers)   # laid out again around the band (from the unsplit map)
         self._linear_dirty = True
         return band
+
+    def _set_band_sector(self, band) -> None:
+        """Make the band one sector of the rotational periodic condition: its centre must be the rotation centre and
+        the annulus may leave the window only across the two periodic faces (ValueError otherwise, also beside a
+        translation condition); the sector starts half its angle before the direction of the window centre."""
+        condition = self._sector_condition
+        label = f"{self._label()}: moving band '{band.name}'"
+        if condition is None or len(self._periodic_pairs) != 1:
+            raise ValueError(f'{label} beside a translational periodic condition: a turning rotor needs a rotational '
+                             'sector condition (transform rotation) as the only periodic condition, or the full '
+                             'machine')
+        x0, y0, x1, y1 = (float(value) for value in self.domain.mesh.window[:4])
+        size = max(x1 - x0, y1 - y0)
+        cx, cy = condition.symmetry.centre[:2]
+        if math.hypot(band.centre[0] - cx, band.centre[1] - cy) > 1e-9 * size:
+            raise ValueError(f'{label}: its centre ({band.centre[0]:g}, {band.centre[1]:g}) m must be the rotation '
+                             f"centre ({cx:g}, {cy:g}) m of the sector condition '{condition.name}'")
+        distances = {'x_lo': cx - x0, 'x_hi': x1 - cx, 'y_lo': cy - y0, 'y_hi': y1 - cy}
+        reached = [face for face, distance in distances.items()
+                   if face not in condition.faces and distance <= band.r_outer]
+        if reached:
+            raise ValueError(f"{label}: the annulus (outer radius {band.r_outer:g} m) reaches {', '.join(reached)}, "
+                             'which is no periodic face: only the two radial cuts of the sector may cut the band, with '
+                             'stator elements beyond its outer circle elsewhere')
+        width = condition.symmetry.angle
+        middle = math.atan2(0.5 * (y0 + y1) - cy, 0.5 * (x0 + x1) - cx)
+        band.set_sector(condition.copies, condition.sign, middle - 0.5 * width, width)
 
     def add_core_loss(self, name, mask, parameters) -> CoreLossRegion:
         """core_loss feature (core_loss.CoreLossParameters with a period) on the masked window elements: windows of
@@ -1827,7 +1863,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             self._check_periodic_edges()
             fixed = np.where(held, 0.0, np.nan)   # every held value is 0 here (no external field beside the ties)
             if pin and not self._periodic_ties.antiperiodic:   # A + const solves a periodic model: pin a whole class
-                fixed[np.flatnonzero(~held)[:1]] = 0.0
+                pinnable = ~held   # off the band circles (their dofs must stay free)
+                pinnable[self.dofs.element_dofs[self._band_elements].ravel()] = False
+                fixed[np.flatnonzero(pinnable)[:1]] = 0.0
             pin = False   # antiperiodic ties fix the constant themselves
             held = ~np.isnan(self._periodic_ties.propagate(fixed))
         free = np.flatnonzero(~held)
@@ -1966,6 +2004,14 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         inner, outer = shared[on_inner], shared[on_outer]
         band.bind(inner, points[inner], outer, points[outer], self.dofs.n_dofs,
                   self.domain.host_centroids(clamp_to_physical=False)[inside])
+        ties = self._periodic_ties
+        for start, end in band.sector_ends:   # each arc's end node is the tied image of its start node
+            position = np.searchsorted(ties.tied, [start, end])
+            found = (position < ties.tied.size) & (ties.tied[np.minimum(position, ties.tied.size - 1)] == [start, end])
+            if not (found.all() and ties.root_of[position[0]] == ties.root_of[position[1]]
+                    and ties.sign_of[position[0]] * ties.sign_of[position[1]] == band.sign):
+                raise ValueError(f'{label}: the circle nodes on the two radial cuts (dofs {start}, {end}) are not tied '
+                                 'by the sector condition with its sign: the band centre must be the rotation centre')
 
     def _drive_waveforms(self) -> list:
         """The waveforms of every prescribed drive (current coils, conductors, applied faces, the external field)."""
@@ -2159,7 +2205,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             fixed = self._free_block(operator + band.block_matrix(uncoupled), scale)
             self._factor.drop()
             self._fixed_factor.factorize(fixed, self._operator_revision)
-            self._condensed = CondensedBand(band, self._fixed_factor, self._free, fixed.shape[0])
+            columns, signs = self._band_unknowns()
+            self._condensed = CondensedBand(band, self._fixed_factor, columns, signs, fixed.shape[0])
             self._turning_operator = self._matrix_free = None
         if self._condensed is None:
             self._matrix_free = self._turned_operator(operator, scale, theta)
@@ -2167,6 +2214,29 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         else:
             self._condensed.turn(theta)
             self._condensed_angles += 1
+
+    def _band_unknowns(self) -> tuple:
+        """(column, sign) of the band's circle dofs (inner then outer) in the solve's unknowns: the free position, or
+        with periodic ties the class root's reduced column and the dof's sign (dof = sign x root); -1 for a dof pinned
+        at A = 0. RuntimeError when two circle dofs share an unknown (a sector arc's end node is folded into its start
+        node by the band, so each tie class holds one)."""
+        band = self.band
+        dofs = np.concatenate((band.inner_dofs, band.outer_dofs))
+        position = np.full(self.dofs.n_dofs, -1, dtype=np.int64)
+        position[self._free] = np.arange(self._free.size)
+        position = position[dofs]
+        free = position >= 0
+        column = np.full(dofs.size, -1, dtype=np.int64)
+        sign = np.ones(dofs.size)
+        if self._reduction is None:
+            column[free] = position[free]
+        else:
+            column[free] = self._reduction.column[position[free]]
+            sign[free] = self._reduction.sign[position[free]]
+        if np.unique(column[free]).size != int(free.sum()):
+            raise RuntimeError(f"{self._label()}: two circle dofs of moving band '{band.name}' share one unknown of "
+                               'the periodic ties')
+        return column, sign
 
     def _free_block(self, operator, scale):
         """CSR of the free dofs of a full-numbering operator, bordered by the current-driven conductors."""
@@ -2177,7 +2247,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
 
     def _turned_operator(self, operator, scale, theta):
         """Factor matrix of a linear model at rotor angle theta: the kept matrix with only its rotor-stator entries
-        (which no FEM element shares) overwritten; NaN marks them in the kept values (any other NaN raises)."""
+        (which no FEM element shares) overwritten; NaN marks them in the kept values (any other NaN raises). With
+        periodic ties an entry sits on the class roots' unknowns, x the two tie signs (one circle dof per class)."""
         from scipy.sparse import csr_matrix   # lazy, as _with_border
         band = self.band
         if self._turning_operator is None:
@@ -2186,11 +2257,20 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             kept.sort_indices()
             slots = np.flatnonzero(np.isnan(kept.data))
             rows = np.repeat(np.arange(kept.shape[0]), np.diff(kept.indptr))[slots]
-            entries = band.cross_entries(self._free[rows], self._free[kept.indices[slots]])
-            self._turning_operator = (kept, slots, entries)
-        kept, slots, entries = self._turning_operator
+            columns = kept.indices[slots]
+            dofs = np.concatenate((band.inner_dofs, band.outer_dofs))
+            unknown, sign = self._band_unknowns()   # the circle dof (and its tie sign) behind each unknown
+            dof_of = np.full(kept.shape[0], -1, dtype=np.int64)
+            sign_of = np.zeros(kept.shape[0])
+            dof_of[unknown[unknown >= 0]], sign_of[unknown[unknown >= 0]] = dofs[unknown >= 0], sign[unknown >= 0]
+            if (dof_of[rows] < 0).any() or (dof_of[columns] < 0).any():
+                raise RuntimeError(f"{self._label()}: a rotor-stator entry of moving band '{band.name}' sits on an "
+                                   'unknown without a circle dof')
+            entries = band.cross_entries(dof_of[rows], dof_of[columns])
+            self._turning_operator = (kept, slots, entries, sign_of[rows] * sign_of[columns])
+        kept, slots, entries, weights = self._turning_operator
         values = kept.data.copy()
-        values[slots] = band.cross_block(theta).ravel()[entries]
+        values[slots] = weights * band.cross_block(theta).ravel()[entries]
         matrix = csr_matrix((values, kept.indices, kept.indptr), shape=kept.shape, copy=False)
         matrix.has_canonical_format = True
         return matrix
@@ -2639,7 +2719,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if self.band is not None:
             band_energy = depth * self.band.energy_of(values, theta)
             frozen = depth * self.band.energy_of(start, theta)
-            self.band.mechanical_work += self._band_energy - frozen
+            self.band.mechanical_work += self.window_mirror_factor * (self._band_energy - frozen)   # whole machine
             stored_change += (band_energy - self._band_energy) / depth
             dissipation += self.band.energy_of(change, theta)
             self._band_energy = band_energy
