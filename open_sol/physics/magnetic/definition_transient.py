@@ -32,6 +32,8 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEAT
 from ..harmonic_direct import RECYCLED_ITEM, cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
+from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
+                                 machine_time_items)
 from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTOR_SCALARS_HELP, ja_initial_issues,
                                  library_curve_note, magnet_material_issues, superconductor_feature,
                                  superconductor_scalar_names)
@@ -1061,6 +1063,7 @@ def _time_estimate(settings_values, mesh, context):
                                  per_step=True))
     items += surface_time_items(context, mesh, evaluations, evaluations_kind)
     items += homogenization_time_items(context, mesh, points_per_element, evaluations, evaluations_kind)
+    items += machine_time_items(context.physics_spec)
     orders = _harmonic_orders(context)
     if orders:
         signals = _harmonic_signals(context)
@@ -1122,7 +1125,8 @@ def _scalar_outputs(settings_values, physics_spec):
     """hysteresis_energy, eddy_energy, eddy_loss, the energy bookkeeping, then <coil>_current / _voltage /
     _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled solid_conductor, <band>_torque / _angle
     / _speed / _mechanical_work / _mechanical_power (+ _kinetic_energy / _friction_energy / _load_energy of a dynamic
-    rotor) of an enabled moving band, <feature>_steady / _steady_time / _change of a harmonic_analysis, <feature>_loss per core_loss."""
+    rotor) of an enabled moving band, <feature>_steady / _steady_time / _change of a harmonic_analysis, <feature>_loss per core_loss, then the outputs of
+    each enabled machine_outputs (definition_machine.machine_scalar_names)."""
     names = ['hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
              'numerical_dissipation', 'energy_balance_error']
     for feature in physics_spec.features:
@@ -1138,7 +1142,8 @@ def _scalar_outputs(settings_values, physics_spec):
         elif feature.enabled and feature.type == 'harmonic_analysis':
             names.extend(f'{feature.name}_{key}' for key in ('steady', 'steady_time', 'change'))
     return tuple(names + core_loss_scalar_names(physics_spec) + superconductor_scalar_names(physics_spec)
-                 + surface_scalar_names(physics_spec) + homogenization_scalar_names(physics_spec))
+                 + surface_scalar_names(physics_spec) + homogenization_scalar_names(physics_spec)
+                 + machine_scalar_names(physics_spec))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1258,7 +1263,7 @@ _SCALARS_HELP = (
     '<band>_mechanical_work that x period [J], <band>_angle at the shown sample, energy_balance_error = input_energy '
     '- eddy_energy - surface_loss_energy - <band>_mechanical_work (harmonic truncation), hysteresis_energy and '
     'numerical_dissipation 0; coil / conductor values at the shown sample. ' + SUPERCONDUCTOR_SCALARS_HELP + '; '
-    + SURFACE_SCALARS_HELP + '; ' + HOMOGENIZATION_SCALARS_HELP + '.')
+    + SURFACE_SCALARS_HELP + '; ' + HOMOGENIZATION_SCALARS_HELP + '; ' + MACHINE_SCALARS_HELP + '.')
 _BAND_DESCRIPTION = (
     'Rotating machine air gap (no selection; planar only, never beside a model mirror plane): the window elements '
     'whose centroids lie between inner_radius and outer_radius about the centre form an air annulus (mu_dc 1, no '
@@ -1529,6 +1534,8 @@ _FEATURES = (
     superconductor_feature(_GRIDS),
     transient_laminated_core_feature(_GRIDS),
     periodic_feature_type(three_d=False),
+    machine_feature(_GRIDS, 'moving_band', True),
+    machine_series_feature(_GRIDS, True),
     *TRANSIENT_SURFACE_FEATURES,
 )
 

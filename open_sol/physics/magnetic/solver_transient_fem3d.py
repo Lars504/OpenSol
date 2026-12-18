@@ -468,6 +468,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._slide_matrix = None
         self._slide_bodies = ()      # Lorentz body indices inside the rotor (their totals turned to the lab)
         self._slide_reaction = None  # tie reaction on the surface dofs at the committed step (the trapezoid work)
+        self.step_recorders = []     # objects with record(solver) / clear(): machine_outputs.MachineOutputs
 
     def finalize(self) -> None:
         """Validate the drives against the circuit, build the operator data (bad inputs fail before the first step);
@@ -524,6 +525,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             probe.clear()
         for loop in self.bh_loops:
             loop.clear()
+        for recorder in self.step_recorders:
+            recorder.clear()
         self._mean_field[...] = 0.0
         self._last_force = None
         self.values = np.zeros(self.dofs.n_dofs)
@@ -1144,6 +1147,12 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             if name in names and np.any(self._host_material(name)[excluded] != 0.0):
                 raise ValueError(f'{self._label()}: an impedance-boundary conductor holds a remanence ({name}): it is '
                                  'left out of the solve')
+
+    def add_step_recorder(self, recorder):
+        """Call recorder.record(self) after every accepted (sub-)step (fields, terminals, the sliding interface and
+        energies of its end committed) and recorder.clear() on reset_records (machine_outputs.MachineOutputs)."""
+        self.step_recorders.append(recorder)
+        return recorder
 
     def add_probe_at(self, point, component='B_abs', name=None):
         """NedelecMagnetics3D.add_probe_at; name: the feature name its harmonic-analysis series carries."""
@@ -2527,6 +2536,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         magnet_jump = self._commit_magnets(values)   # before _publish: w_mag and energy take the new caps
         self._finish_step(values, attempt.state[self._n_unknowns:], attempt.history, attempt.scale, attempt.time,
                           attempt.dt, old_hysteresis, magnet_jump, attempt.surface)
+        for recorder in self.step_recorders:
+            recorder.record(self)
         return flipped
 
     def _discard(self, attempt) -> None:

@@ -48,6 +48,8 @@ from .definition_waveforms import parse_harmonics, waveform_from_values, wavefor
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
 from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_3D, has_infinite_elements
+from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
+                                 machine_time_items)
 from .definition_sliding3d import (SLIDING_FEATURE, SLIDING_FEATURE_TYPE, SLIDING_SCALAR_SUFFIXES,
                                   sliding_positions)
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
@@ -1102,6 +1104,7 @@ def _time_estimate(settings_values, mesh, context):
         not_estimated += ('external circuit sub-steps (breakpoints, switching events, retakes, adaptive steps: each '
                           'a landing step and a backward-Euler restart, a linear model refactorising per new c0 / dt) '
                           'and the port responses per factorisation',)
+    items += machine_time_items(context.physics_spec)
     return te.combine((te.TimeEstimate(tuple(items), not_estimated=not_estimated, dt_limit=time_step), linear))
 
 
@@ -1117,7 +1120,8 @@ def _scalar_outputs(settings_values, physics_spec):
     solid_conductor and <region>_power (+ _axis_torque for a rotation) per enabled moving_conductor, each with its
     Lorentz totals <feature>_force_x .. _torque_z (core.body_totals.FORCE_SUFFIXES); per enabled harmonic_analysis
     <feature>_steady, _steady_time, _change; per enabled sliding_interface <feature>_angle, _speed, _torque, _power;
-    per enabled thin_layer / impedance_boundary <feature>_loss, then surface_loss_energy."""
+    per enabled thin_layer / impedance_boundary <feature>_loss, then surface_loss_energy; then the outputs of each
+    enabled machine_outputs (definition_machine.machine_scalar_names)."""
     names = ['energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'mechanical_power', 'mechanical_energy',
              'input_energy', 'numerical_dissipation', 'energy_balance_error',
              *(f'lorentz_{suffix}' for suffix in FORCE_SUFFIXES)]
@@ -1139,7 +1143,7 @@ def _scalar_outputs(settings_values, physics_spec):
         else:
             continue
         names.extend(f'{feature.name}_{suffix}' for suffix in FORCE_SUFFIXES)
-    return tuple(names + surface_scalar_names(physics_spec))
+    return tuple(names + surface_scalar_names(physics_spec) + machine_scalar_names(physics_spec))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1258,7 +1262,7 @@ _SCALARS_HELP = (
     'harmonic_analysis <feature>_steady (1 when the periodic steady state is reached, else 0), <feature>_steady_time '
     '[s] and <feature>_change [1]; per enabled thin_layer / impedance_boundary <feature>_loss [W] (its loss rate at '
     'the latest step) and surface_loss_energy [J] (their cumulative loss, not in eddy_energy; their stored energy is '
-    'in energy).')
+    'in energy); ' + MACHINE_SCALARS_HELP + '.')
 _PHYSICS_DESCRIPTION = (
     '3D time-domain magnetics with eddy currents by the modified vector potential: curl(H(B)) + sigma_dc dA/dt = '
     'J_coil, E = -dA/dt (no electric scalar potential: conductors are joined at infinity; a conductor cut by the window '
@@ -1467,6 +1471,8 @@ _FEATURES = (
     INFINITE_ELEMENTS_TRANSIENT_3D,
     periodic_feature_type(three_d=True),
     SLIDING_FEATURE_TYPE,
+    machine_feature(_GRIDS, SLIDING_FEATURE, False),
+    machine_series_feature(_GRIDS, False),
     *SURFACE_FEATURES_3D,
 )
 
