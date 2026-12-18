@@ -29,7 +29,6 @@ from ...core.constants import MU0
 from ...fem.dofs3d import _face_edges
 from ...fem.interface_layers import InterfaceSplit
 from ...fem.periodic_constraints import SymmetryMap
-from .motion3d import RPM
 
 STEP_LOCK_TOLERANCE = 1e-6     # |theta / pitch - integer| below which a step end is a mesh position
 CURL_FREE_TOLERANCE = 1e-6     # relative residual of G psi = T on a side's edges (drive_off_side)

@@ -48,6 +48,8 @@ from .definition_waveforms import parse_harmonics, waveform_from_values, wavefor
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
 from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_3D, has_infinite_elements
+from .definition_sliding3d import (SLIDING_FEATURE, SLIDING_FEATURE_TYPE, SLIDING_SCALAR_SUFFIXES,
+                                  sliding_positions)
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
                                  magnet_material_issues)
 from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
@@ -918,9 +920,14 @@ def _memory_estimate(settings_values, mesh, context):
     ports, voltage_coils = _port_counts(context.physics_spec)
     operators = (OPERATOR_CACHE_SIZE if ports and not _saturates(context) and not linear_solver_cudss(context.solvers)
                  else 1)   # the solver's _caches_operators
+    sliding, positions, cache_positions = sliding_positions(context.physics_spec)
+    if sliding is not None:   # one operator per distinct rotor position (+ the backward-Euler first step)
+        operators = (positions + 1 if cache_positions and not _saturates(context)
+                     and not linear_solver_cudss(context.solvers) else 1)
     if operators > 1:   # the further cached factors and their constant (data, bordered matrix) pairs
-        factor_items += ((f'{operators - 1} further cached c0 / dt operators: factors and constant matrices (host '
-                          'float64, the adaptive ladder and landings)',
+        factor_items += ((f'{operators - 1} further cached operators: factors and constant matrices (host float64; '
+                          + ('one per distinct rotor position of the sliding interface, an upper figure for a sector)'
+                             if sliding is not None else 'the adaptive ladder and landings)'),
                           (operators - 1) * (sum(size for _, size in factor_items)
                                              + FLOAT64_CSR_ENTRY_BYTES * entries + FLOAT64_BYTES * entries)),)
     built_items = (('operator pattern and its float64 data arrays (host)',
@@ -945,6 +952,12 @@ def _memory_estimate(settings_values, mesh, context):
         built_items += (('periodic tie map: classes, P and the reduced operator with its slot map (host)',
                          _TIE_INDEX_ARRAYS * INT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * dofs
                          + (FLOAT64_CSR_ENTRY_BYTES + INT64_BYTES) * entries),)
+    if sliding is not None:   # per kept position: P (column, sign per dof) and the P^T K P slot map; the surface split
+        kept = positions if cache_positions else 1
+        built_items += (('sliding interface: the tie reduction per kept rotor position (P and its P^T K P slot map, '
+                         'host) and the surface copies (an upper figure)',
+                         kept * ((INT64_BYTES + FLOAT64_BYTES) * dofs + 3 * INT64_BYTES * entries)
+                         + _TIE_INDEX_ARRAYS * INT64_BYTES * dofs),)
     built_items += _surface_memory_items(context, mesh, order)
     if any(context.material_sets(name) for name in REMANENCE_3D_ARRAYS):
         built_items += (('magnet remanence nu B_r and its load (host float64)',
@@ -1015,12 +1028,18 @@ def _time_estimate(settings_values, mesh, context):
     bdf2 = settings_values.get('time_scheme') == 'bdf2'
     on_cudss = linear_solver_cudss(context.solvers)
     host = {} if on_cudss else {'backend': 'cpu'}
+    sliding, positions, cache_positions = sliding_positions(context.physics_spec)
+    factorizations = iterations if saturating else (2.0 if bdf2 else 1.0)
+    per_step = saturating
+    if sliding is not None and not saturating:   # one factor per rotor position: kept (a run's first pass) or per step
+        kept = cache_positions and not on_cudss
+        factorizations, per_step = (float(positions + 1), False) if kept else (1.0, True)
     linear = context.solver_work('linear', unknowns=unknowns, nnz=_ROW_ENTRIES[order] * unknowns, value_bytes=8,
                                  dimensions=3, solves=iterations * (1.0 + ports) if saturating else 1.0,
                                  solves_kind='guess' if saturating else 'exact', per_step=True,
-                                 factorizations=iterations if saturating else (2.0 if bdf2 else 1.0),
+                                 factorizations=factorizations,
                                  factorizations_kind='guess' if saturating else 'exact',
-                                 factorizations_per_step=saturating, **host)
+                                 factorizations_per_step=per_step, **host)
     time_step = float(settings_values['time_step'])
     matrix_bytes = FLOAT64_CSR_ENTRY_BYTES * _ROW_ENTRIES[order] * unknowns
     element_points = elements * points
@@ -1068,6 +1087,9 @@ def _time_estimate(settings_values, mesh, context):
     if _enabled(context.physics_spec, PERIODIC_FEATURE):
         not_estimated += ('periodic / sector reduction P^T K P (per operator build; per Newton tangent of a saturating '
                           'model) and the P^T / P vector maps per solve',)
+    if sliding is not None:
+        not_estimated += ('sliding interface: the tie pattern per new rotor position (a KD-tree match of the surface '
+                          'edges and P^T K P), the surface split and the coil drive-field gradients at the build',)
     if _enabled(context.physics_spec, 'solid_conductor'):
         not_estimated += ('solid-conductor terminal potentials (one more factorisation each, at the first step)',)
     if has_infinite_elements(context.physics_spec):
@@ -1094,8 +1116,8 @@ def _scalar_outputs(settings_values, physics_spec):
     <coil>_current / _voltage / _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled
     solid_conductor and <region>_power (+ _axis_torque for a rotation) per enabled moving_conductor, each with its
     Lorentz totals <feature>_force_x .. _torque_z (core.body_totals.FORCE_SUFFIXES); per enabled harmonic_analysis
-    <feature>_steady, _steady_time, _change; per enabled thin_layer / impedance_boundary <feature>_loss, then
-    surface_loss_energy."""
+    <feature>_steady, _steady_time, _change; per enabled sliding_interface <feature>_angle, _speed, _torque, _power;
+    per enabled thin_layer / impedance_boundary <feature>_loss, then surface_loss_energy."""
     names = ['energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'mechanical_power', 'mechanical_energy',
              'input_energy', 'numerical_dissipation', 'energy_balance_error',
              *(f'lorentz_{suffix}' for suffix in FORCE_SUFFIXES)]
@@ -1110,6 +1132,9 @@ def _scalar_outputs(settings_values, physics_spec):
                 names.append(f'{feature.name}_axis_torque')
         elif feature.enabled and feature.type == 'harmonic_analysis':
             names.extend(f'{feature.name}_{key}' for key in ('steady', 'steady_time', 'change'))
+            continue
+        elif feature.enabled and feature.type == SLIDING_FEATURE:
+            names.extend(f'{feature.name}_{key}' for key in SLIDING_SCALAR_SUFFIXES)
             continue
         else:
             continue
@@ -1221,8 +1246,10 @@ _SCALARS_HELP = (
     'Newton tolerance; with moving conductors also minus mechanical_energy, with thin layers / impedance boundaries '
     'minus surface_loss_energy); mechanical_power [W]: int v . (J x B) '
     'dV over the moving_conductor features at the latest step (the field\'s work rate on them), mechanical_energy [J]: '
-    'its cumulative dt sum; per moving_conductor <feature>_power [W] and, rotating, <feature>_axis_torque [N m]; per '
-    'enabled coil <coil>_current, _voltage, _flux_linkage; per solid_conductor '
+    'its cumulative dt sum (with a sliding_interface also the field\'s work on the rotor); per moving_conductor '
+    '<feature>_power [W] and, rotating, <feature>_axis_torque [N m]; per sliding_interface <feature>_angle [deg], '
+    '_speed [rpm], _torque [N m] (Maxwell stress about +axis) and _power [W]; per enabled coil <coil>_current, '
+    '_voltage, _flux_linkage; per solid_conductor '
     '<conductor>_current, _voltage (unfolded devices); energies, losses, powers and Lorentz totals are those of the '
     'unfolded model (x 2 per mirror plane; forces and torques by the mirror images); Lorentz totals at the latest step '
     'per coil and solid_conductor and of the whole window (prefix lorentz_): _force_x / _y / _z [N] = int J x B dV '
@@ -1259,8 +1286,10 @@ _PHYSICS_DESCRIPTION = (
     'One real symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu '
     'backend with nvmath-python, else host SuperLU; LU with moving conductors). Moving conductors (moving_conductor): '
     'prescribed rigid translation or rotation in the Eulerian form J = sigma (E + v x B), for conductors invariant '
-    'under their motion, below an element Peclet limit. Not here: saturating or hysteretic permanent magnets, moving '
-    'meshes (a sliding rotor interface; motion of non-invariant parts), a speed from the equation of motion.')
+    'under their motion, below an element Peclet limit. A rotor of any shape turns at a prescribed speed across a '
+    'sliding interface (sliding_interface: step-locked positions of a structured air-gap surface, linear elements; '
+    'rotor eddy currents in the rotor frame). Not here: saturating or hysteretic permanent magnets, a speed from the '
+    'equation of motion, a non-matching (mortar) sliding surface.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 3D with eddy currents, saturating iron, coils and solid '
                     'conductors driven by waveforms or circuits, on tetrahedron meshes.')
 
@@ -1437,6 +1466,7 @@ _FEATURES = (
     circuit_probe_feature(_GRIDS),
     INFINITE_ELEMENTS_TRANSIENT_3D,
     periodic_feature_type(three_d=True),
+    SLIDING_FEATURE_TYPE,
     *SURFACE_FEATURES_3D,
 )
 
@@ -1485,10 +1515,11 @@ def _selftest_cases():
     from .selftests_transient3d_hysteresis import TRANSIENT_3D_HYSTERESIS_CASES
     from .selftests_magnet_materials import TRANSIENT_3D_MAGNET_CASES
     from .selftests_transient3d_motion import TRANSIENT_3D_MOTION_CASES
+    from .selftests_transient3d_sliding import TRANSIENT_3D_SLIDING_CASES
     from .selftests_thin_layers import THIN_LAYER_TRANSIENT_3D_CASES
     return (*TRANSIENT_3D_SELFTEST_CASES, *MIRROR_TRANSIENT_3D_CASES, *TRANSIENT_3D_HYSTERESIS_CASES,
             *TRANSIENT_3D_MOTION_CASES, *TRANSIENT_3D_FIELD_CASES, *TRANSIENT_3D_MAGNET_CASES,
-            *THIN_LAYER_TRANSIENT_3D_CASES)
+            *THIN_LAYER_TRANSIENT_3D_CASES, *TRANSIENT_3D_SLIDING_CASES)
 
 
 def register(registry):

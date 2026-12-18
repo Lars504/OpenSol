@@ -109,10 +109,10 @@ def polar_prism_mesh(radii, n_angles, z_edges, centre=(0.0, 0.0), cells=None, st
     """fem.mesh3d.TetrahedronMesh of a structured polar grid about the z axis through centre (x, y) [m], extruded
     through increasing z_edges [m]: rings at increasing radii [m] (radii[0] == 0: a centre node with a fan of
     triangles), n_angles equal angular cells per full turn; cells None = the closed ring, else an open sector of that
-    many cells from start [deg]. Each annulus cell is split by the diagonal from its inner corner at angle k to its outer
-    corner at k + 1, every prism by split_prisms with keys from the arrows inner -> outer and k -> k + 1 (acyclic in
-    every triangle, so neighbouring prisms pick one diagonal per shared face): the tetrahedra conform and the mesh is
-    invariant under a turn by 360 / n_angles deg (a structured sliding cylinder at every ring radius,
+    many cells from start [deg]. Each annulus cell is split by the diagonal from its inner corner at angle k to its
+    outer corner at k + 1, every prism by split_prisms with keys from the arrows inner -> outer and k -> k + 1
+    (acyclic in every triangle, so neighbouring prisms pick one diagonal per shared face): the tetrahedra conform and
+    the mesh is invariant under a turn by 360 / n_angles deg (a structured sliding cylinder at every ring radius,
     physics/magnetic/sliding3d). Element 3 p + j belongs to prism p = layer x triangles + triangle (the fan first, then
     the annuli inside out, two triangles per cell); window as build_tetrahedron_mesh."""
     radii = np.asarray(radii, dtype=np.float64).ravel()
