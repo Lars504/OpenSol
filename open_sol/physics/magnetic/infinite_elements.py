@@ -9,7 +9,7 @@ from functools import partial
 
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate)
-from ...model.definition_infinite import (INFINITE_ELEMENTS_FEATURE, RADIAL_MIRROR_REASON, has_infinite_elements,
+from ...model.definition_infinite import (INFINITE_ELEMENTS_FEATURE, has_infinite_elements,
                                           infinite_elements_feature_type)
 from ...model.definition_periodic import PERIODIC_FEATURE
 from ...model.geometry import expand_entities
@@ -96,7 +96,7 @@ _NEDELEC_MAP = (
     'faces on its outer surface stay magnetic insulation. Totals: the energy includes the layer (the exterior field '
     "energy, from the layer's mapped curl matrix). Element fields: B in the layer is the pulled-back curl A = det F "
     "F^-1 B' (equal to the field at the inner surface, not the physical field deeper in), w_mag and H read 0 there; "
-    'probes placed in the layer read the pulled-back B. Not beside a periodic / sector condition; one per physics.')
+    'probes placed in the layer read the pulled-back B. One per physics.')
 _AC_3D_DESCRIPTION = (
     _NEDELEC_MAP + ' magnetic_fields_ac_3d: no mu_dc_loss, laminated core, core_loss, effective_curve / small_signal '
     'material, impedance boundary or thin layer on the layer either. With external_field the field is applied at '
@@ -105,10 +105,14 @@ _AC_3D_DESCRIPTION = (
     'the layer does not reach hold the total A0, natural faces of the modelled region keep their condition on the '
     'total field, natural faces of the layer (e.g. a symmetry plane through it) must be crossed normally by the field, '
     'and the centre lies on every mirror plane; the energy then counts the scattered field in the layer, and its B '
-    'display and probes there show the pulled-back reduced field.')
+    'display and probes there show the pulled-back reduced field. Not beside a periodic / sector condition.')
 _TRANSIENT_3D_DESCRIPTION = (
-    _NEDELEC_MAP + ' magnetic_fields_transient_3d: no external_field beside the layer (drive the field by coils '
-    'inside it).')
+    _NEDELEC_MAP + ' magnetic_fields_transient_3d: with external_field the field is applied at infinity as in '
+    'magnetic_fields_ac_3d (the total A in the modelled region, the reduced one in the layer, its waveform scaling the '
+    'lift; natural faces of the layer crossed normally, the centre on every mirror plane; the energy counts the '
+    'scattered field in the layer). Beside a periodic / sector condition the layer must be stretched alike on both '
+    'sides of each cut (a cartesian layer not stretching the cut faces, a radial one about the rotation axis; checked '
+    'at build).')
 _NEDELEC_SUMMARY = ('Turns the selected outer layer of the model into open space reaching to infinity, so the '
                     'magnetic field of coils and conductors can spread out freely and the drawn region can be kept '
                     'small.')
@@ -124,9 +128,10 @@ def _entities(spec, selection) -> set:
         return set()
 
 
-def _nedelec_issues(vctx, physics_spec, feature_spec, values, path, domain_features=(), external_field=True) -> list:
-    """Domain features sharing objects with the layer, a periodic / sector condition beside it, and (external_field
-    False) an external field beside it: errors."""
+def _nedelec_issues(vctx, physics_spec, feature_spec, values, path, domain_features=(), external_field=True,
+                    periodic=False) -> list:
+    """Domain features sharing objects with the layer, (periodic False) a periodic / sector condition beside it, and
+    (external_field False) an external field beside it: errors."""
     layer = _entities(vctx.spec, feature_spec.selection) - {'all'}
     issues = []
     for feature in physics_spec.features:
@@ -138,7 +143,7 @@ def _nedelec_issues(vctx, physics_spec, feature_spec, values, path, domain_featu
                 issues.append(Issue('error', path, f"{feature.type} '{feature.name}' shares {', '.join(shared)} with "
                                                    'the infinite-element layer, which must be source-free air: keep '
                                                    'it inside the layer'))
-        elif feature.type == PERIODIC_FEATURE:
+        elif feature.type == PERIODIC_FEATURE and not periodic:
             issues.append(Issue('error', path, f"{PERIODIC_FEATURE} '{feature.name}' beside infinite elements is not "
                                                'supported'))
         elif feature.type == 'external_field' and not external_field:
@@ -177,6 +182,7 @@ INFINITE_ELEMENTS_AC_3D = infinite_elements_feature_type(
     validate=partial(_nedelec_issues, domain_features=_AC_3D_DOMAIN_FEATURES),
     memory_estimate=_nedelec_memory)
 INFINITE_ELEMENTS_TRANSIENT_3D = infinite_elements_feature_type(
-    three_d=True, summary=_NEDELEC_SUMMARY, description=_TRANSIENT_3D_DESCRIPTION, mirror_reason=RADIAL_MIRROR_REASON,
-    validate=partial(_nedelec_issues, domain_features=_TRANSIENT_3D_DOMAIN_FEATURES, external_field=False),
+    three_d=True, summary=_NEDELEC_SUMMARY, description=_TRANSIENT_3D_DESCRIPTION, centre_note=_CENTRE_NOTE,
+    mirror_reason=_MIRROR_REASON, centred_on_mirrors=_external_field,
+    validate=partial(_nedelec_issues, domain_features=_TRANSIENT_3D_DOMAIN_FEATURES, periodic=True),
     memory_estimate=partial(_nedelec_memory, complex_values=False))

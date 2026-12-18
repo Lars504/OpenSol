@@ -4,7 +4,8 @@ switched onto a DC source through a resistor by an external circuit (the backwar
 identity and inductance of a static coil against magnetic_fields_ac_3d (cpu / gpu), the sine steady state of the slab
 against magnetic_fields_ac_3d, a saturating block in a uniform applied field against the J_s curve and a bh_curve, the
 Newton tangent of the curves by finite differences, and a solid conductor bar (resistance, voltage and current
-drives). Specs built fresh; registered by definition_transient3d."""
+drives), and the slab step with periodic side faces (the tie reduction and the cell count). Specs built fresh;
+registered by definition_transient3d."""
 import math
 
 import numpy as np
@@ -123,6 +124,41 @@ def _check_slab_step(results_by_name):
         checks.add_error(f'{order}_centre_B', error, probe_tolerance, samples=int(kept.sum()))
         checks.add_relative(f'{order}_eddy_loss', _derived(results, _EDDY_LOSS_VALUE),
                             _slab_eddy_loss(_SLAB_STEP * _SLAB_STEPS), loss_tolerance)
+    return checks.result(tau=_slab_tau())
+
+
+# ---- magnetic_transient_3d_periodic_slab ----
+_PERIODIC_CELLS = 3   # copies along x the totals count (y: one)
+
+
+def _periodic_slab_spec():
+    """The slab step with periodic x and y faces in place of PMC / insulation (the 1D solution is uniform in x and
+    y, so periodic in both), linear + backward Euler: the tied edge dofs and the cell count of the totals."""
+    features = [FeatureSpec('cell_x', 'periodic_condition', ['x_hi'],
+                            {'source_face': 'x_lo', 'periodicity': 'periodic', 'transform': 'translation',
+                             'cells': _PERIODIC_CELLS}),
+                FeatureSpec('cell_y', 'periodic_condition', ['y_hi'],
+                            {'source_face': 'y_lo', 'periodicity': 'periodic', 'transform': 'translation',
+                             'cells': 1}),
+                *_slab_features('constant', 0.0, 'B_x')[2:]]
+    return _spec('3D transient eddy currents: field step on a periodic copper slab (linear, backward_euler)',
+                 _SLAB_SIZE, features, _SLAB_CELL,
+                 [MaterialSpec('copper', properties={'sigma_dc': _SLAB_SIGMA}, selection=['slab'])], _slab_geometry(),
+                 {'time_step': _SLAB_STEP, 'time_scheme': 'backward_euler', 'discretization': 'linear'},
+                 _SLAB_STEP * _SLAB_STEPS, derived_values=[_scalar_value(_EDDY_LOSS_VALUE, 'eddy_loss')])
+
+
+def _check_periodic_slab(results_by_name):
+    """As _check_slab_step (linear tolerances), the eddy_loss x _PERIODIC_CELLS."""
+    checks = SubChecks()
+    results = results_by_name['periodic']
+    _, probe_tolerance, loss_tolerance = _SLAB_RUNS['linear']
+    times, values = _series(results, 'centre_B')
+    kept = times >= _SLAB_SKIP * _SLAB_STEP * (1.0 - 1e-9)
+    error = float(np.abs(values[kept] - _slab_centre_flux(times[kept])).max()) / (MU0 * _SLAB_FIELD)
+    checks.add_error('centre_B', error, probe_tolerance, samples=int(kept.sum()))
+    checks.add_relative('eddy_loss', _derived(results, _EDDY_LOSS_VALUE),
+                        _PERIODIC_CELLS * _slab_eddy_loss(_SLAB_STEP * _SLAB_STEPS), loss_tolerance)
     return checks.result(tau=_slab_tau())
 
 
@@ -397,6 +433,15 @@ TRANSIENT_3D_SELFTEST_CASES = (
                      'exp(-2 k^2 t / tau); quadratic + BDF2: 1e-2 / 1e-2, linear + backward Euler: 3e-2 / 5e-2 '
                      '(its damping error on the slowest mode).'),
         specs=lambda: {order: _slab_step_spec(order) for order in _SLAB_RUNS}, check=_check_slab_step),
+    SelfTestCase(
+        name='magnetic_transient_3d_periodic_slab',
+        label='Magnetic fields transient 3D: slab field step with periodic side faces',
+        description=('The linear backward-Euler run of magnetic_transient_3d_slab_step with periodic_condition '
+                     f'features in place of the side conditions: x_lo -> x_hi ({_PERIODIC_CELLS} cells) and y_lo -> '
+                     'y_hi (1 cell), edge dofs tied by the master-slave reduction. Centre B_x against the series '
+                     f'solution ({_SLAB_RUNS["linear"][1]:g}) and the eddy_loss against {_PERIODIC_CELLS} x the '
+                     f'series loss ({_SLAB_RUNS["linear"][2]:g}).'),
+        specs=lambda: {'periodic': _periodic_slab_spec()}, check=_check_periodic_slab),
     SelfTestCase(
         name='magnetic_transient_3d_rl_circuit',
         label='Magnetic fields transient 3D: coil switched onto a DC source through a resistor',

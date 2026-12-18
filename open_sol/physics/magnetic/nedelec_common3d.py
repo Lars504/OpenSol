@@ -45,6 +45,7 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
     material_schema = {}
     value_dtype = np.float64
     probe_components = ()
+    periodic_layers = False   # periodic / sector ties beside an infinite-element layer (its stretch repeating)
 
     def _prepare_space(self, domain, order) -> None:
         """Register the material arrays, build the dof maps (order: Nedelec degree), window elements and outer faces;
@@ -77,7 +78,9 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         # periodic / sector conditions (add_periodic_condition): dof pairs, PeriodicConstraints, the positions in
         # outer_faces of their faces; MirrorTotals' copy factor reset with them
         self._periodic_pairs = []
+        self._periodic_conditions = []   # (PeriodicCondition, destination edges, source edges): the layer's check
         self._periodic = None
+        self._reduction = None           # MasterSlaveReduction of the last build's free dofs (None without ties)
         self._periodic_positions = np.zeros(0, dtype=np.int64)
         self.periodic_faces, self.antiperiodic_faces = frozenset(), frozenset()
         self.sector_factor, self.sector_rotation = 1, False
@@ -93,7 +96,8 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         longest window side; a differently triangulated side raises). The faces become natural (perfect magnetic
         conductor numerics, no other face condition), held dofs propagate through the classes, the solve runs on the
         class roots (_periodic_split). Degree 2 raises (its face dofs map by 2 x 2 blocks, no +-1 tie); so do an
-        external field, a curved mesh and coils / conductors added before it."""
+        external field, a curved mesh and coils / conductors added before it. Beside an infinite-element layer
+        (periodic_layers types only) the layer's stretch must repeat across the cut (_check_layer_periodic)."""
         from ...fem.periodic_constraints import MATCH_TOLERANCE, PeriodicConstraints, nedelec_edge_pairs
         faces = tuple(condition.faces)
         bad = [face for face in faces if face not in FACES_3D]
@@ -110,7 +114,7 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         if getattr(self, 'conductors', None):
             raise ValueError(f'{self._label()}: add the periodic condition {condition.name!r} before the solid '
                              'conductors')
-        if self._infinite is not None:
+        if self._infinite is not None and not self.periodic_layers:
             raise ValueError(f'{self._label()}: a periodic / sector condition beside infinite elements is not '
                              'supported')
         self._register_periodic(condition)
@@ -123,6 +127,8 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
             mesh, source, destination, condition.symmetry, MATCH_TOLERANCE * max(x1 - x0, y1 - y0, z1 - z0),
             f'{self._label()} periodic condition {condition.name!r}')
         self._periodic_pairs.append((destination_ids, source_ids, float(condition.sign) * orientation))
+        self._periodic_conditions.append((condition, destination_ids, source_ids))
+        self._check_layer_periodic(self._infinite)
         self._periodic = PeriodicConstraints(self.dofs.n_dofs,
                                              *(np.concatenate(parts) for parts in zip(*self._periodic_pairs)),
                                              label=self._label)
@@ -131,6 +137,20 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         self._face_kind[positions] = FACE_KINDS.index('perfect_magnetic_conductor')
         self._periodic_positions = np.union1d(self._periodic_positions, positions)
         self._host_dirty = True
+
+    def _check_layer_periodic(self, mapping) -> None:
+        """ValueError unless the infinite-element layer `mapping` (None: nothing to check) is stretched alike on both
+        sides of every periodic cut (InfiniteElementMap.check_symmetry at the tied edges' midpoints; the ties are
+        Nedelec-1 edge dofs, dof = edge)."""
+        if mapping is None or not self._periodic_conditions:
+            return
+        mesh = self.domain.mesh
+        x0, y0, z0, x1, y1, z1 = (float(value) for value in mesh.window)
+        extent = max(x1 - x0, y1 - y0, z1 - z0)
+        for condition, destination, source in self._periodic_conditions:
+            mapping.check_symmetry(0.5 * mesh.points[mesh.edges[source]].sum(axis=1),
+                                   0.5 * mesh.points[mesh.edges[destination]].sum(axis=1), condition.symmetry,
+                                   extent, f'{self._label()} periodic condition {condition.name!r}')
 
     def _refuse_periodic_positions(self, positions) -> None:
         """ValueError when a face condition selects a face of a periodic / sector condition."""
@@ -151,6 +171,20 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         held = ~np.isnan(self._periodic.propagate(values))
         free = np.flatnonzero(~held)
         return np.flatnonzero(held), free, self._periodic.reduction(free)
+
+    def _restrict(self, vector, absolute=False):
+        """A free-set vector in the solve's unknowns: P^T r with periodic ties (absolute: the sum of the members' |r|
+        per class root, a magnitude bound), unchanged without."""
+        reduction = self._reduction
+        if reduction is None:
+            return vector
+        if absolute:
+            return np.bincount(reduction.column, np.abs(vector), minlength=reduction.n_reduced)
+        return reduction.restrict(vector)
+
+    def _prolong(self, reduced):
+        """Free-set values of the solve's unknowns (P y with periodic ties)."""
+        return reduced if self._reduction is None else self._reduction.prolong(reduced)
 
     def _label(self) -> str:
         return f"{self.type_label} '{self.name}'"
@@ -306,7 +340,7 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         and the elements beyond it (`outside`, window corners of a radial layer) leave the solve (their dofs held at
         0). Source-free lossless air only: the build refuses anything else (_check_infinite_layer). Returns the map."""
         from ...fem.infinite_elements import infinite_element_map
-        if self._periodic is not None:
+        if self._periodic is not None and not self.periodic_layers:
             raise ValueError(f'{self._label()}: infinite elements beside a periodic / sector condition are not '
                              'supported')
         if self._infinite is not None:
@@ -331,6 +365,7 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         if not outer.size:
             raise ValueError(f'{self._label()}: the infinite-element layer has no outer surface on the mesh (it must '
                              'end on the window edge or on elements beyond it)')
+        self._check_layer_periodic(mapping)
         self._infinite = mapping
         self._infinite_faces = outer.astype(np.int64)
         self._infinite_dofs = self.dofs.face_dofs(self._infinite_faces)

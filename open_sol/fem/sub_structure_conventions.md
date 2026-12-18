@@ -533,6 +533,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   det F) and the same for the mass term with `map.vector_mass_coefficient(sigma)` (det F F^-1 sigma F^-T, i.e.
   tensor_factor): the unknown in the layer is the covariant pullback F^T A' (header), so its B = det F F^-1 B'. The tensor keeps its dtype (complex AC admittivities). Stiffness only: loss / capacity on
   a stretched layer raise (a mass-type term would need det F x r' / r; `assemble_mass` refuses a SplitCoefficient).
+- Beside periodic / sector ties the stretch must commute with the symmetry, else tied dofs see different exteriors:
+  `InfiniteElementMap.check_symmetry(source, destination, symmetry, extent, label)` compares the mapped points of tied
+  pairs (pairs on / beyond the outer surface skipped). Used by magnetic transient 3D; potential's open boundaries
+  carry their own copy (`check_stretch_periodic`).
 - Diffusion systems (both dims): `FEMDiffusionSystemCommon.set_infinite_elements(map)` sets `stretch` (the assembly's
   SplitCoefficient hook), holds `outside` (add_held) and the outer surface (add_fixed_dofs) at u = 0: the layer's
   boundary edges / faces away from the inner region whose corners all pass `map.on_outer_surface`, minus the window

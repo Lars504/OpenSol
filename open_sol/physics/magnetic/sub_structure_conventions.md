@@ -232,7 +232,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (A_phi of an axial magnet shell has a 1 / r part, not in P2: needs a convergence tolerance), held regions in any
   triangle self-test.
 
-## Periodic / sector conditions (`periodic.py`; magnetostatics, magnetic_fields_ac, magnetic_fields_transient on triangles, magnetostatics_3d and magnetic_fields_ac_3d on tetrahedra)
+## Periodic / sector conditions (`periodic.py`; magnetostatics, magnetic_fields_ac, magnetic_fields_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d and magnetic_fields_transient_3d on tetrahedra)
 - `periodic.py` holds only the magnetic texts and rules (Nedelec degree, moving band, external field) as hooks of
   the shared feature `model.definition_periodic` (condition, Params, shared validation, apply, mesh axes), which it
   re-exports; a rule every type needs goes there (Param names / choices are model JSON for every type using it).
@@ -258,9 +258,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   held regions) propagate through the classes before the free set is formed; disagreeing ones raise.
 - Refused: an external field (a uniform field is no antiperiodic image and is held on the cut faces), the moving band
   (its annulus couples the full turn), axisymmetric models except a z translation, a PML ring on a cut face, Nedelec
-  degree 2 (face dofs would map by 2 x 2 blocks), magnetic_fields_transient_3d (NotImplementedError, not registered).
+  degree 2 (face dofs would map by 2 x 2 blocks).
 - Combinations refused at build (both orders; the features were written in parallel and share no dof numbering):
-  periodic / sector beside infinite elements (2D system, 3D scalar potential) or beside thin layers / gaps /
+  periodic / sector beside infinite elements (2D system, 3D scalar potential, AC 3D; transient 3D allows it:
+  `periodic_layers`, below) or beside thin layers / gaps /
   impedance boundaries on triangles; a periodic_steady_state study beside periodic ties, demagnetizing magnets or
   superconductors (validation and `periodic_fem._refuse`); the coil impedance matrix beside thin layers or periodic
   ties (2D) / periodic ties (AC 3D); infinite elements beside thin layers / impedance boundaries (AC triangles).
@@ -270,6 +271,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   a periodic_steady_state study (reset to None by `_reset`): never reuse either name for the other.
 - 3D Nedelec ties edge dofs with sign x orientation (an image edge running high -> low flips); the cut faces become
   natural (PMC) first. Transient energy bookkeeping stays exact: P^T R = 0 makes dA . R = 0.
+- magnetic_fields_transient_3d: the solve's unknowns are the class roots. Every free-set vector into the solve goes
+  through `_solve_vector` (P^T v[free]: loads, port / coil columns, conductor couplings, Newton residuals), every
+  operator through `_reduced` (P^T K P of the pattern's free block, before the border; cached c0 / dt operators hold
+  the reduced matrix, and a build drops them), states back through `_prolong`; sizes are `_n_unknowns`, never
+  `self._free.size`. A conductor on a cut is refused (before the conductors), external fields both orders.
+  `periodic_layers = True`: an infinite-element layer may sit beside the cut if its stretch commutes with the
+  symmetry (`InfiniteElementMap.check_symmetry` at the tied edges' midpoints, `_check_layer_periodic`, both add
+  orders: a cartesian layer not stretching the cut faces, a radial one about the rotation axis). A moving region
+  reaching a cut must satisfy v(T x) = R v(x) at its nodes (`_check_periodic_motion`, build). Lorentz force / torque
+  and motion power / axis torque stay per drawn window (only mirror planes unfold them: `reached_planes`).
 - Self-tests (`selftests_periodic_symmetry.py`): the full model's mesh is the sector mesh copied by the symmetry (nodes merged,
   copy 0 first, elements copy-major) with materials and currents copied by sign, so sector vs full agree to round-off
   (1e-9) or the Newton stop (1e-6). Material arrays are float32: copied remanence must be turned exactly (snapped
@@ -410,6 +421,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   Limits MAX_STEP_ATTEMPTS / MAX_EVENT_RETAKES (not hysteresis' MAX_SUBSTEPS). History rows (circuit records, B-H
   loops, harmonics, core-loss windows, the heat window) grow per sub-step; probes sample at the runner's step ends.
   adaptive_time_step without a circuit is a validation error and a finalize raise (no field error estimate).
+- Operator key and cache (as transient 3D, `operator_cache.py`): `_operator_key` = (scale_key(c0 / dt), theta) and
+  `_fem_operator` carries the scale KEY, so a landing dt ulps off its rung reuses the assembled K + s M. A linear model
+  without a moving band beside a circuit on a host back end (`_caches_operators`) keeps OPERATOR_CACHE_SIZE
+  (fem_operator, matrix_free, factor, revision) entries, the circuit's responses keyed alike (`_system_operator(...,
+  key)`); adaptive sub-steps are on the ladder (`StepController(ladder=True)`). Revisions come from the monotonic
+  `_revision_count`. `_build_linear` drops the cache and calls `operator_changed()` without a key. A linear solve sets
+  the operator BEFORE `_linear_load` (a kept entry brings its `_fem_operator`).
 - Geometry (`geometry` setting, AXISYMMETRIC_SPACE_SETTINGS): planar A_z x thickness, or axisymmetric A_phi per
   radian (depth 2 pi, r weights, x_lo is the axis: A_phi = 0 held, no natural feature there, validation error with a
   feature on x_lo). Curl at points: planar one point per element (exact for P1), axisymmetric the degree-4 rule
@@ -573,7 +591,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   elements. Constant data = curl (linear elements) + gauge + (c0 / dt) sigma. It is rebuilt only when c0 / dt changes.
   A model without saturation sets the matrix once per key. A saturating one adds the tangent blocks
   (`fem.assembly3d.nedelec_curl_tangent_blocks_3d`) every Newton iteration.
-- Operator key and cache: the key is c0 / dt rounded to SCALE_KEY_DIGITS (`_scale_key`): a landing dt (end - start)
+- Operator key and cache (`operator_cache.py`, shared with magnetic_fields_transient): the key is c0 / dt rounded to
+  SCALE_KEY_DIGITS (`scale_key`): a landing dt (end - start)
   is ulps off its rung, an exact float key refactorised every sub-step. A linear model beside a circuit on a host
   back end (`_caches_operators`; cuDSS keeps one factor on its plan) keeps OPERATOR_CACHE_SIZE (= the circuit's
   RESPONSE_CACHE_SIZE) operators with their own RecycledFactor in an LRU, the circuit's port responses keyed alike
@@ -782,8 +801,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   stay unmapped: saturating / hysteretic / magnet / small-signal elements in the layer are refused. AC external field:
   the lift g (A0 about the layer centre on the inner region's dofs) holds the insulation faces and enters the load
   int_inner curl W . H0 + (K + M)_layer g, the inner region's natural window faces corrected by +int W . (n x H0)
-  (`_background_load`); the layer's natural faces must be crossed normally. Transient: no external field beside the
-  layer (its held lift would have to move into the free inner dofs).
+  (`_background_load`); the layer's natural faces must be crossed normally. Transient 3D the same, per external
+  field (`_bind_external`: `inner`, `applied`, `background` per unit waveform; `_infinite_background`): the held rows
+  skip `_infinite_dofs`, `_prescribed_load` adds f(t) background, the layer reads `_layer_values()` = A - g with g =
+  `_layer_lift` (sum f_k inner_k at the COMMITTED time, saved / restored with the state, zero at rest), and the
+  bookkeeping's input adds f applied . dA - dg . K_layer (A - g)_{n+1} (the K_layer g part of the load is booked by
+  the layer's right-point work). Anything new reading the layer's A must take `_layer_values`.
 - The layer is source-free air (mu_dc = 1, no remanence / curve / coil / current / sigma / core_loss / held
   region): every solver refuses anything else at build, never silently. Elements beyond a radial layer's outer
   surface (window corners) are held at 0 (`InfiniteElementMap.outside`).

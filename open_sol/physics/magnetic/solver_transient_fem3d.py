@@ -38,15 +38,25 @@ magnets (magnet_law.MagnetLaw where magnet_coercivity > 0, curve index MAGNET; o
 after Newton: the stored-energy jump at the accepted B joins hysteresis_energy with its sign flipped). The initial
 Jiles-Atherton magnetisation ja_initial_m_x / _y / _z starts the JA rows at H = 0, B = mu0 M0. Infinite elements
 (NedelecMagnetics3D.set_infinite_elements): the layer's linear curl and gauge terms on the mapped exterior, its energy
-and right-point work from its mapped curl matrix (_layer_curl); source-free linear air, no external field."""
+and right-point work from its mapped curl matrix (_layer_curl); source-free linear air. An external field beside the
+layer is lifted as in AC 3D: the held potential A0 (about the layer centre) on the inner-region dofs, the layer reading
+x - g (_layer_values, g = _layer_lift at the committed time), the load int_inner curl W . H0 - the natural-face part +
+(K + M)_layer g (_infinite_background) and the boundary work of the lift in the bookkeeping. Periodic / sector
+conditions (NedelecMagnetics3D.add_periodic_condition, Nedelec degree 1): the solve's unknowns are the tie classes'
+roots (MasterSlaveReduction P: operators P^T K P through _reduced, free-set vectors P^T through _solve_vector,
+states P y through _prolong; _n_unknowns the reduced count), cached operators included; a layer must stretch alike
+across the cut (InfiniteElementMap.check_symmetry), a moving region on a cut must move alike on both sides
+(_check_periodic_motion), no external field. Energies, losses and coils count every copy
+(MirrorTotals.sector_factor); the Lorentz force / torque and a moving region's power / axis torque stay those of the
+drawn window (mirror planes only unfold them)."""
 import math
-from collections import OrderedDict, namedtuple
+from collections import namedtuple
 from dataclasses import dataclass, replace
 
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.circuit import RESPONSE_CACHE_SIZE, TIME_MATCH, CircuitNotConverged
+from ...core.circuit import TIME_MATCH, CircuitNotConverged
 from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
 from ...core.body_totals import reached_planes, totals_scalars, unfold_totals
 from ...core.constants import DTYPE, FACES_3D, MU0
@@ -75,6 +85,7 @@ from .lorentz3d import rule_positions
 from .materials import (CONDUCTIVITY_3D_ARRAYS, JA_INITIAL_3D_ARRAYS, MAGNETIC_TRANSIENT_3D_SCHEMA,
                         PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
 from .motion3d import element_peclet, moving_conductor, refuse_mirror_misfit, refuse_variant_region, velocity_blocks
+from .operator_cache import OPERATOR_CACHE_SIZE, OperatorCache, scale_key
 from .nedelec_common3d import AXES, CONDUCTIVITY_NAMES, ORDERS, PERMEABILITY_NAMES, POST_CHUNK, NedelecMagnetics3D
 from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
@@ -96,6 +107,7 @@ ENERGY_NAMES = ('energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'mech
                 'input_energy', 'numerical_dissipation')
 RESIDUAL_DECREASE = 1e-4    # sufficient decrease of the residual-norm line search (hysteretic models)
 FIELD_ROUNDING = 1e-12      # round-off of a JA field H = B / mu0 - M relative to B / mu0 (the Newton residual floor)
+PERIODIC_MOTION_RTOL = 1e-9  # |v(T x) - R v(x)| / max |v| of a moving region on a periodic cut (_check_periodic_motion)
 HARMONIC_FIELDS = ('B_x', 'B_y', 'B_z', 'H_x', 'H_y', 'H_z', 'J_x', 'J_y', 'J_z')   # harmonic_analysis field choices
 HARMONIC_FIELD_NAMES = ('harmonic_dc', 'harmonic_amplitude', 'harmonic_phase')       # its renderer fields
 _SIGNAL_UNITS = {'current': 'A', 'voltage': 'V', 'flux_linkage': 'Wb', 'power': 'W', 'axis_torque': 'N m'}
@@ -104,20 +116,10 @@ EPSILON = float(np.finfo(np.float64).eps)
 # stalled at ~2 on quadratic elements and passed at ~0.5 on linear ones), the warning suggests the gauge of TARGET, a
 # Newton failure names the gauge above HINT
 GAUGE_ROUNDING_WARNING, GAUGE_ROUNDING_TARGET, GAUGE_ROUNDING_HINT = 1.0, 1e-2, 1e-2
-# c0 / dt operator keys carry SCALE_KEY_DIGITS significant digits: a landing dt (end - start) differs from its
-# ladder rung by ulps, which must not refactorise
-SCALE_KEY_DIGITS = 13
-OPERATOR_CACHE_SIZE = RESPONSE_CACHE_SIZE   # c0 / dt operators (constant matrix + factor) a linear model beside a
-                                           # circuit keeps on a host back end (LRU, as the circuit's responses)
 # One solved step of _attempt for _accept / _discard: the unknowns (free dofs, conductor rows), Newton iterations,
 # history w_n A_n + w_previous A_n-1, c0 / dt, the step's end time and dt, the committed port currents before it
 _Attempt3D = namedtuple('_Attempt3D', 'state iterations history scale time dt currents')
 _CachedOperator = namedtuple('_CachedOperator', 'constant factor revision')   # (data, bordered matrix), its factor
-
-
-def _scale_key(scale) -> float:
-    """c0 / dt rounded to SCALE_KEY_DIGITS significant digits: the operator / port-response cache key."""
-    return float(f'{float(scale):.{SCALE_KEY_DIGITS - 1}e}')
 
 
 def constitutive_points(flux, curve_index, permeability, polarization, curves) -> tuple:
@@ -218,13 +220,19 @@ class FieldFaces3D:
 class ExternalField3D:
     """Uniform applied flux density B(t) = field x waveform [T]: the build's lift A0 = field x (r - c) / 2 on the
     insulation-face dofs (n_dofs,), its coupling (K_linear + M_alpha - C) A0 (stiffness) and M_sigma A0 (mass) per unit
-    waveform; None before a build."""
+    waveform; None before a build. Beside an infinite-element layer (A0 about the layer centre): inner = A0 on the
+    inner region's dofs (the layer reads A - inner: the reduced field), background = the load int_inner curl W . H0 (+
+    the inner natural faces' n x H0) + (K + M_alpha)_layer inner, applied = background - K_layer inner (its work enters
+    input_energy); None without a layer."""
     name: str
     field: np.ndarray
     waveform: Waveform
     lift: np.ndarray = None
     stiffness: np.ndarray = None
     mass: np.ndarray = None
+    inner: np.ndarray = None
+    background: np.ndarray = None
+    applied: np.ndarray = None
 
 
 @dataclass(eq=False)
@@ -335,6 +343,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
     material_schema = dict(MAGNETIC_TRANSIENT_3D_SCHEMA)
     value_dtype = np.float64
     probe_components = TRANSIENT_3D_PROBE_COMPONENTS
+    periodic_layers = True   # periodic ties beside an infinite-element layer (its stretch repeating across the cut)
 
     def __init__(self, domain, time_step: float, discretization: str = 'quadratic', time_scheme: str = 'bdf2',
                  gauge_regularization: float = DEFAULT_GAUGE, nonlinear_tolerance: float = 1e-8,
@@ -368,7 +377,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._owns_host_solver = host_solver is None
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
         self._factor = RecycledFactor(self.host_solver, real=True)
-        self._operator_cache = OrderedDict()   # c0 / dt -> _CachedOperator (linear model beside a circuit, host)
+        self._operator_cache = OperatorCache(OPERATOR_CACHE_SIZE)   # c0 / dt -> _CachedOperator (linear model beside a
+                                                                   # circuit, host)
         self._revision_count = 0   # operator revisions ever issued (never reset: a kept factor's revision stays unique)
         self.circuit = None
         self.finalize_warnings = []
@@ -432,6 +442,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._controller = None      # StepController of the sub-steps beside a circuit (None: made at the next step)
         self._numpy_points = 0       # rule points the numpy post-processing did (transient_points3d.step_kernels)
         self._layer_curl = None      # infinite-element layer: its mapped curl matrix (CSR) of the last build
+        self._layer_gauge = None     # its mapped gauge mass (CSR) beside external fields (their background load)
+        self._layer_lift = None      # external fields beside the layer: sum_k f_k(t) inner_k at the committed time
+                                     # (n_dofs,; the layer shows A - it), None without
 
     def finalize(self) -> None:
         """Validate the drives against the circuit, build the operator data (bad inputs fail before the first step);
@@ -501,6 +514,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             self._state[name][...] = 0.0
         self._lorentz[...] = 0.0
         self._lorentz_totals = {}
+        if self._layer_lift is not None:
+            self._layer_lift = np.zeros(self.dofs.n_dofs)
         if self._hysteresis is not None:
             self._hysteresis.reset()
             self._magnetize_hysteresis()
@@ -829,6 +844,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         'perfect_magnetic_conductor' or 'magnetic_field' (n x H = n x field f(t), field the H amplitude [A/m] (3,), f
         the waveform: a waveforms.Waveform, or 'sine' / 'constant' with frequency [Hz] and phase [deg])."""
         positions = self._face_positions(faces, kind)
+        self._refuse_periodic_positions(positions)
         self._face_kind[positions] = ('insulation', 'perfect_magnetic_conductor', 'magnetic_field').index(kind)
         self._face_group[positions] = -1
         if kind == 'magnetic_field':
@@ -840,10 +856,15 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._host_dirty = True
 
     def add_periodic_condition(self, condition) -> None:
-        """Not yet: the Newton state, port loads and line searches of this solver run on the free dofs directly (the
-        NedelecMagnetics3D pairing and _periodic_split are ready for it); raises."""
-        raise NotImplementedError(f'{self._label()}: periodic / sector conditions are not supported by '
-                                  f'{self.type_label} yet (magnetic_fields_ac_3d and the 2D types have them)')
+        """NedelecMagnetics3D.add_periodic_condition (Nedelec degree 1, before coils and conductors; beside an
+        infinite-element layer its stretch must repeat across the cut): the step operator, loads, ports and Newton
+        state run on the class roots (x_free = P y). Refused beside external fields (a uniform field is no periodic
+        image of itself); a moving conductor reaching a cut is checked at the build (_check_periodic_motion)."""
+        if self.external_fields:
+            raise ValueError(f"{self._label()}: periodic condition {condition.name!r} cannot join the external fields "
+                             f"{', '.join(item.name for item in self.external_fields)} (they hold the cut faces; a "
+                             'uniform field is no periodic image of itself)')
+        super().add_periodic_condition(condition)
 
     def add_coil(self, name, mask, axis, turns, amplitude=1.0, waveform='constant', frequency=0.0, phase=0.0,
                  fill_factor=1.0, drive='current', path=None) -> TransientCoil3D:
@@ -864,8 +885,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                               self.domain.locate, path)   # path: coils_general3d.CoilPath or None
         coil = TransientCoil3D(name, AXES.index(axis), int(turns), float(fill_factor), winding, per_ampere,
                                self._curl_load(per_ampere), drive, float(amplitude), waveform,
-                               mirror_factor=self._coil_mirror_factor(name, self._touched_mirror_faces(winding),
-                                                                      closed_winding=True),
+                               mirror_factor=self._coil_mirror_factor(
+                                   name, self._coil_touched_faces(winding, per_ampere), closed_winding=True),
                                terminal=open_terminal(self.domain.mesh, per_ampere, path))
         self.coils.append(coil)
         self._host_dirty = True   # the winding loses its eddy currents
@@ -918,6 +939,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         field = np.asarray(field, dtype=np.float64).reshape(3)
         if not np.isfinite(field).all():
             raise ValueError(f'{self._label()}: the external field must be finite, got {field}')
+        if self._periodic is not None:
+            raise ValueError(f"{self._label()}: external field '{name}' beside a periodic / sector condition (it holds "
+                             'the cut faces; a uniform field is no periodic image of itself)')
         if any(item.name == name for item in self.external_fields):
             raise ValueError(f"{self._label()}: duplicate external field name '{name}'")
         external = ExternalField3D(name, field, as_waveform(waveform, frequency, phase))
@@ -996,6 +1020,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                  'hysteresis': None if self._hysteresis is None else self._hysteresis.state,
                  'magnet_caps': None if self._magnet is None else self._magnet.cap.copy(),
                  'mean_field': self._mean_field.copy(), 'harmonics': self._harmonic_state(),
+                 'layer_lift': None if self._layer_lift is None else self._layer_lift.copy(),
                  'circuit': None if self.circuit is None else self.circuit.snapshot()}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
@@ -1022,6 +1047,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             region.power = power
         self._mean_field = state['mean_field'].copy()
         self._last_force = None
+        layer_lift = state.get('layer_lift')
+        self._layer_lift = None if layer_lift is None else layer_lift.copy()
         self._restore_harmonics(state['harmonics'])
         circuit = state.get('circuit')
         if (circuit is None) != (self.circuit is None):
@@ -1055,15 +1082,16 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         (column load[free], border rows 0, the external fields' held part of load . A in the offset; m its
         mirror_factor); conductor V = voltage_factor s q (column
         1 / current_factor on its border row: the drawn share of the unfolded current). s and history are the step's
-        stage (BDF2 too: history = w_n A_n + w_previous A_n-1). Columns are 0 on circuit_solve's voltage-coil rows."""
+        stage (BDF2 too: history = w_n A_n + w_previous A_n-1). Columns are 0 on circuit_solve's voltage-coil rows;
+        with periodic ties the free part is on the class roots (P^T load[free])."""
         scale, dt, history = self._step_context
-        n_free = self._free.size
+        n_free = self._n_unknowns
         size = n_free + len(self._bordered) + len(self._voltage_coils)
         ports = []
         for coil in self.coils:
             if coil.drive == 'circuit':
                 column = np.zeros(size)
-                column[:n_free] = coil.load[self._free]
+                column[:n_free] = self._solve_vector(coil.load)
                 factor = coil.mirror_factor
                 offset = -factor * float(coil.load @ history) / dt
                 if self._step_lift is not None:   # the held part of s load . A
@@ -1091,8 +1119,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         raw = np.real(to_host(self._factor.solve(self._matrix, rhs[:size], self._operator_revision)))
         responses, impedance = self._voltage_system()
         scale = self._step_context[0]
-        n_free = self._free.size
-        projection = np.array([float(coil.load[self._free] @ raw[:n_free]) for coil in self._voltage_coils])
+        n_free = self._n_unknowns
+        projection = np.array([float(self._solve_vector(coil.load) @ raw[:n_free]) for coil in self._voltage_coils])
         currents = np.linalg.solve(impedance, rhs[size:] - scale * projection)
         return np.concatenate((raw + responses @ currents, currents))
 
@@ -1304,16 +1332,18 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         linear_reluctivity = np.where((curve_index != -2)[:, None], 0.0, reluctivity)
         if self._infinite is not None:
             self._check_infinite_transient(permeability, sigma, curve_index)
-        fixed = self._held_dofs()
-        free_mask = np.ones(dofs.n_dofs, dtype=bool)
-        free_mask[fixed] = False
-        free = np.flatnonzero(free_mask)
+        # every held value is 0 but the external fields' lift (refused beside periodic ties): a class holding a held
+        # member is held whole, the free dofs solve on their class roots (x_free = P y)
+        _, free, self._reduction = self._periodic_split(self._held_dofs())
+        free_mask = np.zeros(dofs.n_dofs, dtype=bool)
+        free_mask[free] = True
+        self._free = free
         bordered = [conductor for conductor in self.conductors if conductor.drive in ('current', 'circuit')]
         n_rows = 0 if self.circuit is None else self.circuit.n_rows
-        self.host_solver.hint_unknowns(free.size + len(bordered) + n_rows)
-        if (self.host_solver.back_end not in CUDSS_BACK_ENDS
-                and free.size + len(bordered) + n_rows > SPLU_VECTOR_3D_LIMIT_UNKNOWNS):
-            raise ValueError(f'{self._label()}: {free.size + len(bordered) + n_rows:,} unknowns exceed the '
+        n_unknowns = self._n_unknowns + len(bordered) + n_rows
+        self.host_solver.hint_unknowns(n_unknowns)
+        if self.host_solver.back_end not in CUDSS_BACK_ENDS and n_unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
+            raise ValueError(f'{self._label()}: {n_unknowns:,} unknowns exceed the '
                              f'{SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host direct solver: coarsen the mesh '
                              'away from the conductors, use linear elements or shrink the domain')
         groups = [dofs.element_dofs[nonlinear[start:start + NONLINEAR_CHUNK]]
@@ -1334,10 +1364,13 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             pattern.add_elements(sigma_data, dofs.element_dofs[chunk], sigma_blocks)
         self._pattern = pattern
         self._curl_data, self._gauge_data, self._sigma_data = curl_data, gauge_data, sigma_data
-        self._layer_curl = None if self._infinite is None else self._layer_matrices(linear_reluctivity)[0]
+        self._layer_curl = self._layer_gauge = None
+        if self._infinite is not None:   # the gauge mass too beside external fields (their background load)
+            self._layer_curl, self._layer_gauge = self._layer_matrices(
+                linear_reluctivity, alpha if self.external_fields else None)
         self._sigma_matrix = pattern.full(sigma_data)
         self._gauge_matrix = pattern.full(gauge_data)   # the bookkeeping's gauge work dA . M_alpha A
-        self._free, self._free_mask = free, free_mask
+        self._free_mask = free_mask
         self._nonlinear = nonlinear
         self._nonlinear_curve = curve_index[nonlinear]
         self._linear_elements = curve_index == -2   # (n,) bool: H = nu B (w_mag and the stored energy exact)
@@ -1387,8 +1420,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
 
     def _check_infinite_transient(self, permeability, sigma, curve_index) -> None:
         """NedelecMagnetics3D._check_infinite_layer, then: no saturating, hysteretic or magnet law (the Newton tangent
-        blocks are not mapped), remanence or moving conductor in the layer or beyond it, and no external field (its
-        lift holds the insulation faces; the reduced-field split of the layer is not implemented here)."""
+        blocks are not mapped), remanence or moving conductor in the layer or beyond it; beside external fields the
+        layer centre (the origin of their A0) on every odd mirror plane and every field crossing the layer's natural
+        window faces normally (n x H0 = 0: the layer's natural condition holds the reduced field), as
+        magnetic_fields_ac_3d."""
         mapping = self._infinite
         label = self._label()
         self._check_infinite_layer(permeability, sigma)
@@ -1405,11 +1440,28 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             if (region.mask & beyond).any():
                 raise ValueError(f"{label}: moving conductor '{region.name}' reaches the infinite-element layer: keep "
                                  'it inside')
-        if self.external_fields:
-            raise ValueError(f'{label}: an external field beside infinite elements is not supported in '
-                             f'{self.type_label} (its lift holds the insulation faces at A0, which grows without '
-                             'bound in the layer): drive the field by coils inside the layer, or use '
-                             'magnetic_fields_ac_3d / magnetostatics_3d')
+        if not self.external_fields:
+            return
+        x0, y0, z0, x1, y1, z1 = (float(value) for value in self.domain.mesh.window)
+        bounds = ((x0, x1), (y0, y1), (z0, z1))
+        tolerance = 1e-9 * self._diagonal
+        for face, sign in sorted(self.mirror_faces.items()):
+            axis = AXES.index(face[0])
+            plane = bounds[axis][0 if face.endswith('lo') else 1]
+            if sign < 0 and abs(float(mapping.center[axis]) - plane) > tolerance:
+                raise ValueError(f'{label}: the external fields beside infinite elements take A0 = B x (r - c) / 2 '
+                                 f'about the layer centre c, which must lie on the antisymmetry plane {face} (n x A0 = '
+                                 f'0 there): put the layer centre on it')
+        natural = (self._face_kind != 0) & (mapping.layer & self.window)[self._outer_face_owners()]
+        for external in self.external_fields:
+            for face in FACES_3D:
+                tangential = np.delete(external.field, AXES.index(face[0]))
+                positions = np.searchsorted(self.outer_faces, self._side_faces[face])
+                if np.any(tangential != 0.0) and natural[positions].any():
+                    raise ValueError(f"{label}: external field '{external.name}' runs along the natural (perfect "
+                                     f'magnetic conductor) face {face} of the infinite-element layer, whose natural '
+                                     'condition holds the reduced field there: make the field normal to that face or '
+                                     'make it magnetic insulation')
 
     def _bind_remanence(self, curve_index) -> None:
         """self._remanent = nu B_r (n, 3) and the load int nu B_r . curl W of the elements with a remanence (None
@@ -1449,25 +1501,82 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
     def _bind_external(self) -> None:
         """Lift and couplings of the external fields (ExternalField3D), the held insulation-face rows and their rows
         of K_linear + M_alpha - C and M_sigma (the boundary work); none without external fields. ValueError without an
-        insulation face (nothing would hold the field)."""
+        insulation face (nothing would hold the field). Beside an infinite-element layer (as magnetic_fields_ac_3d):
+        A0 about the layer centre, A the total potential in the inner region and the reduced one (total - A0) on the
+        layer's own dofs, the held rows (insulation faces but the layer's outer surface) at inner = A0 on the inner
+        region's dofs, and the background load of _infinite_background."""
         self._lift_rows = self._lift_stiffness = self._lift_sigma = None
         if not self.external_fields:
+            self._layer_lift = None
             return
         rows = np.unique(self.dofs.face_dofs(self.outer_faces[self._face_kind == 0]))
-        if rows.size == 0:
+        mapping = self._infinite
+        if mapping is not None:   # the outer surface stays at the far field (the reduced field 0)
+            rows = np.setdiff1d(rows, self._infinite_dofs)
+        if rows.size == 0 and mapping is None:
             raise ValueError(f'{self._label()}: an external field needs magnetic_insulation faces (they hold A0); '
                              'every outer face is a perfect magnetic conductor or an applied-field face')
         data = self._curl_data + self._gauge_data
         if self._velocity_data is not None:
             data = data - self._velocity_data
         stiffness = self._pattern.full(data)
+        inner_dofs = None if mapping is None else self.dofs.element_dofs_of(mapping.inner & self.window)
         for external in self.external_fields:
+            potential = self._applied_potential_dofs(external.field, centre=None if mapping is None else mapping.center)
             lift = np.zeros(self.dofs.n_dofs)
-            lift[rows] = self._applied_potential_dofs(external.field)[rows]
+            if mapping is not None:
+                inner = np.zeros(self.dofs.n_dofs)
+                inner[inner_dofs] = potential[inner_dofs]
+                external.inner = inner
+                external.applied, external.background = self._infinite_background(external.field, inner)
+                potential = inner   # the held rows: the total A0 inside, the reduced 0 on the layer's own dofs
+            else:
+                external.inner = external.applied = external.background = None
+            lift[rows] = potential[rows]
             external.lift, external.stiffness, external.mass = lift, stiffness @ lift, self._sigma_matrix @ lift
         self._lift_rows = rows
         self._lift_stiffness = stiffness[rows]
         self._lift_sigma = self._sigma_matrix[rows]
+        if mapping is None:
+            self._layer_lift = None
+        elif self._layer_lift is None or self._layer_lift.size != self.dofs.n_dofs:
+            self._layer_lift = self._inner_lift(self.time) if self.n_steps else np.zeros(self.dofs.n_dofs)
+
+    def _infinite_background(self, field, inner) -> tuple:
+        """(applied, background) (n_dofs,) per unit waveform of an external field B0 = field [T] beside the
+        infinite-element layer (magnetic_fields_ac_3d._background_load): applied = int_inner curl W . H0 dV (H0 = B0 /
+        mu0; the natural window faces of the inner region corrected by +int W . (n x H0) dS, so their condition holds
+        the total field) + M_alpha,layer inner, background = applied + K_layer inner (the load: the reduced layer field
+        couples to the total one through the layer's matrices; the K part is booked by the layer's right-point work,
+        so only `applied` enters input_energy)."""
+        mapping = self._infinite
+        mesh = self.domain.mesh
+        applied_field = np.asarray(field, dtype=np.float64) / MU0
+        edge_values = (mesh.points[mesh.edges[:, 1]] - mesh.points[mesh.edges[:, 0]]) @ applied_field
+        load = self._curl_load(edge_values, np.flatnonzero(mapping.inner & self.window))   # Nedelec-1 H0 . dl
+        rows = np.flatnonzero((self._face_kind != 0) & mapping.inner[self._outer_face_owners()])
+        if rows.size:
+            load -= self._field_face_load(rows, applied_field)
+        if self._layer_gauge is not None:
+            load += self._layer_gauge @ inner
+        return load, load + self._layer_curl @ inner
+
+    def _inner_lift(self, time):
+        """(n_dofs,) sum_k f_k(t) inner_k of the external fields beside the infinite-element layer, None without."""
+        if self._infinite is None or not self.external_fields:
+            return None
+        lift = np.zeros(self.dofs.n_dofs)
+        for external in self.external_fields:
+            if external.inner is not None:
+                lift += external.waveform(time) * external.inner
+        return lift
+
+    def _layer_values(self, values=None, lift=None) -> np.ndarray:
+        """A as the infinite-element layer's elements read it (values: default self.values; lift: default the
+        committed _layer_lift): values - lift, the reduced potential beside external fields; values itself without."""
+        values = self.values if values is None else values
+        lift = self._layer_lift if lift is None else lift
+        return values if lift is None else values - lift
 
     def _lift(self, time):
         """(n_dofs,) sum_k f_k(t) A0_k of the external fields at `time`, None without."""
@@ -1628,6 +1737,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             touched = self._body_touched(region.name)
             if mirror:
                 refuse_mirror_misfit(region, touched & set(mirror), self._label())
+            self._check_periodic_motion(region, elements, touched)
             if region.check_invariance:
                 refuse_variant_region(self.domain, region, elements, self.outer_faces, touched, sigma_eddy[elements],
                                       permeability[elements[curve_index[elements] < 0]], self._label())
@@ -1641,14 +1751,39 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._velocity_data = data
         self._velocity_matrix = self._pattern.full(data)
 
+    def _check_periodic_motion(self, region, elements, touched) -> None:
+        """ValueError when moving region `region` (window elements `elements`, on window sides `touched`) reaches a
+        face of a periodic / sector condition and its velocity field does not repeat across the cut: the image across
+        the cut moves too (it is the same conductor), so v(T x) = R v(x) must hold at its nodes x (T the condition's
+        map, R its rotation). A translation passes a translation cut, and a rotation cut only along its axis; a
+        rotation passes a sector about the same axis only."""
+        if not self._periodic_conditions:
+            return
+        points = self.domain.mesh.points[np.unique(self.domain.mesh.tets[elements])]
+        velocity = region.velocity_at(points)
+        scale = float(np.linalg.norm(velocity, axis=1).max()) if points.size else 0.0
+        if scale == 0.0:
+            return
+        for condition, _, _ in self._periodic_conditions:
+            if not touched & set(condition.faces):
+                continue
+            symmetry = condition.symmetry
+            misfit = np.linalg.norm(region.velocity_at(symmetry.points(points)) - symmetry.vectors(velocity), axis=1)
+            if misfit.max() > PERIODIC_MOTION_RTOL * scale:
+                raise ValueError(f"{self._label()}: moving conductor '{region.name}' reaches a face of periodic "
+                                 f'condition {condition.name!r} but its {region.motion} is not repeated by the cut '
+                                 f'(|v(T x) - R v(x)| up to {misfit.max():.3g} m/s of {scale:.3g} m/s): a translation '
+                                 'needs a translation cut (or a velocity along the sector axis), a rotation a sector '
+                                 'about its own axis')
+
     # --- operator -------------------------------------------------------------------
     def _bordered_matrix(self, reduced, scale):
         """The reduced operator bordered by one row / column per current- or circuit-driven conductor (unknown q = V /
-        s, s = c0 / dt): column s c[free], diagonal s G_c (symmetric)."""
+        s, s = c0 / dt): column s c[free] (P^T with periodic ties), diagonal s G_c (symmetric)."""
         if not self._bordered:
             return reduced
         import scipy.sparse   # lazy (module rule)
-        columns = scipy.sparse.csr_matrix(np.stack([scale * conductor.coupling[self._free]
+        columns = scipy.sparse.csr_matrix(np.stack([scale * self._solve_vector(conductor.coupling)
                                                     for conductor in self._bordered], axis=1))
         diagonal = scipy.sparse.diags([scale * conductor.conductance for conductor in self._bordered])
         return scipy.sparse.bmat([[reduced, columns], [columns.T, diagonal]], format='csr')
@@ -1658,15 +1793,15 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         + border), rebuilt when s = c0 / dt changes. A linear model beside a circuit on a host back end
         (_caches_operators) keeps the last OPERATOR_CACHE_SIZE operators with their factors (LRU keyed by s, the
         circuit's port responses keyed alike): a recurring dt (the adaptive ladder time_step / 2^k, the fixed step
-        after a landing) reuses its factorisation. The key is s rounded (_scale_key): ulp jitter of a landing dt
-        reuses the operator built at the first s of the key."""
-        key = _scale_key(scale)
+        after a landing) reuses its factorisation. The key is s rounded (operator_cache.scale_key): ulp jitter of a
+        landing dt reuses the operator built at the first s of the key. The matrix is on the solve's unknowns (P^T K P
+        beside periodic ties: _reduced), so a kept operator carries its reduction (a build drops the cache)."""
+        key = scale_key(scale)
         if self._operator_key == key:
             return self._constant
         caching = self._caches_operators()
         entry = self._operator_cache.get(key) if caching else None
         if entry is not None:
-            self._operator_cache.move_to_end(key)
             self._constant, self._factor, self._operator_key = entry.constant, entry.factor, key
             self._matrix, self._operator_revision, self._voltage_responses = entry.constant[1], entry.revision, None
             self.circuit.operator_changed(key)
@@ -1674,15 +1809,14 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         data = self._curl_data + self._gauge_data + scale * self._sigma_data
         if self._velocity_data is not None:
             data -= self._velocity_data
-        self._constant = (data, self._bordered_matrix(self._pattern.reduced(data), scale))
+        self._constant = (data, self._bordered_matrix(self._reduced(data), scale))
         self._operator_key = key
         if self._nonlinear.size == 0:
             if caching:
-                if len(self._operator_cache) >= OPERATOR_CACHE_SIZE:
-                    self._operator_cache.popitem(last=False)[1].factor.drop()
+                self._operator_cache.make_room()
                 self._factor = self._new_factor()
                 self._set_matrix(self._constant[1], key=key)
-                self._operator_cache[key] = _CachedOperator(self._constant, self._factor, self._operator_revision)
+                self._operator_cache.put(key, _CachedOperator(self._constant, self._factor, self._operator_revision))
             else:
                 self._set_matrix(self._constant[1])
         return self._constant
@@ -1700,10 +1834,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
     def _drop_operator_cache(self) -> None:
         """Forget the cached operators (a build: materials, mesh, motion) and release their factors but the
         current one (it refactorises at its next solve: a new revision)."""
-        for entry in self._operator_cache.values():
-            if entry.factor is not self._factor:
-                entry.factor.drop()
-        self._operator_cache.clear()
+        self._operator_cache.clear(keep=self._factor)
 
     def _set_matrix(self, matrix, key=None) -> None:
         """The factor's matrix: a new operator revision; the circuit's port responses follow (key: the cache key of
@@ -1784,9 +1915,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         return peak
 
     def _curl_mass(self, elements, free) -> tuple:
-        """(max, 2-norm) over the free dofs of sum_elements int |curl W_i| dV: x |B| / mu0 the size of the force terms
-        int (B / mu0) . curl W_i and int M . curl W_i whose cancellation gives a JA or magnet element's internal
-        force."""
+        """(max, 2-norm) over the solve's rows (the free dofs, or their periodic class roots: the members' sum) of
+        sum_elements int |curl W_i| dV: x |B| / mu0 the size of the force terms int (B / mu0) . curl W_i and int M .
+        curl W_i whose cancellation gives a JA or magnet element's internal force."""
         degree = 2 * self.order
         _, _, reference_curls = rule_basis(self.order, degree)
         zeros = np.zeros(self.dofs.n_dofs)
@@ -1797,7 +1928,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             curls = piola_curls_3d(reference_curls, tetrahedron_geometry(self.domain.mesh, chunk))
             scatter_add(mass, self.dofs.element_dofs[chunk],
                         np.einsum('mqn,mq->mn', np.sqrt(np.einsum('mqnc,mqnc->mqn', curls, curls)), weights))
-        mass = mass[free]
+        mass = self._restrict(mass[free], absolute=True)
         return float(mass.max(initial=0.0)), float(np.linalg.norm(mass))
 
     def _tangent_operator(self, constant_data, tangents, scale):
@@ -1807,12 +1938,29 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         for group, start in enumerate(range(0, self._nonlinear.size, NONLINEAR_CHUNK)):
             chunk = self._nonlinear[start:start + NONLINEAR_CHUNK]
             self._pattern.add(data, group, nedelec_curl_tangent_blocks_3d(self.dofs, tangents[group], chunk, degree))
-        return self._bordered_matrix(self._pattern.reduced(data), scale)
+        return self._bordered_matrix(self._reduced(data), scale)
+
+    @property
+    def _n_unknowns(self) -> int:
+        """Field unknowns of the solve: the free dofs, or their periodic class roots."""
+        return self._free.size if self._reduction is None else self._reduction.n_reduced
+
+    def _solve_vector(self, vector) -> np.ndarray:
+        """A full-numbering (n_dofs,) vector (a load, a port column) on the solve's field unknowns: its free rows,
+        summed onto the class roots with the tie signs (P^T) beside periodic ties."""
+        return self._restrict(vector[self._free])
+
+    def _reduced(self, data):
+        """Host CSR of the solve's field unknowns of pattern data: the free block (FixedPatternCsr.reduced), P^T K P
+        on the class roots beside periodic ties (the reduction keeps its slot map on the fixed pattern)."""
+        matrix = self._pattern.reduced(data)
+        return matrix if self._reduction is None else self._reduction.reduce(matrix)
 
     # --- time step ------------------------------------------------------------------
     def _prescribed_load(self, time) -> np.ndarray:
-        """(n_dofs,) current-driven coil, applied-field, voltage-driven conductor (-V c) and remanence loads at
-        `time` (the remanence load is constitutive: the bookkeeping books it with H = nu (B - B_r), not as input)."""
+        """(n_dofs,) current-driven coil, applied-field, voltage-driven conductor (-V c), remanence loads and the
+        external fields' background load beside an infinite-element layer at `time` (the remanence load is
+        constitutive: the bookkeeping books it with H = nu (B - B_r), not as input)."""
         load = np.zeros(self.dofs.n_dofs) if self._remanence_load is None else self._remanence_load.copy()
         for coil in self.coils:
             if coil.drive == 'current':
@@ -1823,16 +1971,19 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         for conductor in self.conductors:
             if conductor.drive == 'voltage':
                 load -= conductor.prescribed(time) * conductor.coupling
+        for external in self.external_fields:
+            if external.background is not None:
+                load += external.waveform(time) * external.background
         return load
 
     def _port_load(self) -> np.ndarray:
         """The unknown-space load of the last solve's port currents (voltage / circuit coils, circuit conductors):
         frozen in the line search."""
-        n_free = self._free.size
+        n_free = self._n_unknowns
         load = np.zeros(n_free + len(self._bordered))
         for coil in self.coils:
             if coil.drive != 'current':
-                load[:n_free] += float(np.real(coil.circuit_current)) * coil.load[self._free]
+                load[:n_free] += float(np.real(coil.circuit_current)) * self._solve_vector(coil.load)
         for position, conductor in enumerate(self._bordered):
             if conductor.drive == 'circuit':
                 load[n_free + position] += float(np.real(conductor.circuit_current)) / conductor.current_factor
@@ -1878,10 +2029,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         voltage-driven coils on the current operator (cached per operator revision; s fixed per revision)."""
         if self._voltage_responses is None or self._voltage_responses[0] != self._operator_revision:
             scale = self._step_context[0]
-            n_free = self._free.size
+            n_free = self._n_unknowns
             columns = np.zeros((n_free + len(self._bordered), len(self._voltage_coils)))
             for position, coil in enumerate(self._voltage_coils):
-                columns[:n_free, position] = coil.load[self._free]
+                columns[:n_free, position] = self._solve_vector(coil.load)
             responses = np.stack([np.real(to_host(self._factor.solve(self._matrix, columns[:, position],
                                                                      self._operator_revision)))
                                   for position in range(columns.shape[1])], axis=1)
@@ -1922,7 +2073,6 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                             - (0.0 if lift is None else scale * float(coil.load @ lift))
                                             for coil in self._voltage_coils])
         self._last_force = None
-        free = self._free
         load = self._prescribed_load(time) + (self._sigma_matrix @ history) / dt
         if lift is not None:   # the held external-field lift moves to the right-hand side
             load -= self._lift_coupling(time, scale)
@@ -1930,9 +2080,11 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                            + float(conductor.coupling @ history) / dt
                            - (0.0 if lift is None else scale * float(conductor.coupling @ lift))
                            for conductor in self._bordered])
-        rhs = np.concatenate((load[free], border))
+        rhs = np.concatenate((self._solve_vector(load), border))
         constant_data, constant = self._constant_operator(scale)
-        state = np.concatenate((self.values[free], [conductor.voltage / scale for conductor in self._bordered]))
+        free_values = self.values[self._free]   # the start value: on the class roots with periodic ties
+        state = np.concatenate((free_values if self._reduction is None else self._reduction.masters(free_values),
+                                [conductor.voltage / scale for conductor in self._bordered]))
         if self._nonlinear.size == 0:
             state = self._solve_system(rhs)
             iterations = 1
@@ -1952,7 +2104,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._newton_iterations += attempt.iterations
         values = self._full(attempt.state)
         magnet_jump = self._commit_magnets(values)   # before _publish: w_mag and energy take the new caps
-        self._finish_step(values, attempt.state[self._free.size:], attempt.history, attempt.scale, attempt.time,
+        self._finish_step(values, attempt.state[self._n_unknowns:], attempt.history, attempt.scale, attempt.time,
                           attempt.dt, old_hysteresis, magnet_jump)
         return flipped
 
@@ -1974,9 +2126,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             item.circuit_current = current
 
     def _full(self, state, lift=True) -> np.ndarray:
-        """Full dof vector of the free unknowns, with the step's external-field lift on the held rows (lift)."""
+        """Full dof vector of the solve's unknowns (prolongated through the periodic ties), with the step's
+        external-field lift on the held rows (lift)."""
         values = np.zeros(self.dofs.n_dofs)
-        values[self._free] = state[:self._free.size]
+        values[self._free] = self._prolong(state[:self._n_unknowns])
         if lift and self._step_lift is not None:
             values[self._lift_rows] = self._step_lift[self._lift_rows]
         return values
@@ -1994,7 +2147,6 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         itself: its gradient part is fixed only by the
         tiny gauge mass, so every solve moves it by ~ cond x eps |A| (1e-3 at gauge 1e-9) without changing B; the
         nonlinearity sees only B on the saturating elements, the rest is linear (the residual)."""
-        free = self._free
         n_border = len(self._bordered)
         log = active_log()
         stream = IterationStream(f'{self.name}/newton', self.name, 'solving one time step of the nonlinear B-H '
@@ -2009,7 +2161,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                                                        first_pass=iterations == 0)
             if iterations:
                 change = step_flux / max(flux_peak, 1e-300)
-            internal = np.concatenate((force[free], np.zeros(n_border)))
+            internal = np.concatenate((self._solve_vector(force), np.zeros(n_border)))
             loads = rhs + port_load
             residual = internal + constant @ state - loads
             norm_scale = max(float(np.abs(loads).max(initial=0.0)), float(np.abs(internal).max(initial=0.0)), 1e-300)
@@ -2073,14 +2225,14 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         ||R(x)|| + floor (R the step residual at the frozen loads, floor the rounding level), down to MIN_STEP;
         RuntimeError when even that does not decrease the residual. The trapezoid JA energy is consistent with H(B)
         only to the sub-increment size, so the Armijo search on Phi would stall: the residual norm is the merit."""
-        free = self._free
         border = np.zeros(len(self._bordered))
         start = float(np.linalg.norm(residual))
         step = 1.0
         while True:
             trial_state = state + step * direction
             force, _, _, _ = self._nonlinear_terms(self._full(trial_state))
-            trial = float(np.linalg.norm(np.concatenate((force[free], border)) + constant @ trial_state - loads))
+            trial = float(np.linalg.norm(np.concatenate((self._solve_vector(force), border)) + constant @ trial_state
+                                         - loads))
             if trial <= (1.0 - RESIDUAL_DECREASE * step) * start + floor or step <= MIN_STEP:
                 break
             step *= 0.5
@@ -2112,10 +2264,13 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self.values, self._rate = values, rate
         self.time = time
         self.n_steps += 1
-        right_work, hysteresis_work = self._publish(dt, old_hysteresis)
-        self._bookkeeping(change, rate, time, dt, right_work, hysteresis_work - magnet_jump)
+        previous_lift = self._layer_lift   # external fields beside the layer: the reduced field moves with the lift
+        if previous_lift is not None:
+            self._layer_lift = self._inner_lift(time)
+        right_work, hysteresis_work = self._publish(dt, old_hysteresis, previous_lift)
+        self._bookkeeping(change, rate, time, dt, right_work, hysteresis_work - magnet_jump, previous_lift)
 
-    def _bookkeeping(self, change, rate, time, dt, right_work, hysteresis_work) -> None:
+    def _bookkeeping(self, change, rate, time, dt, right_work, hysteresis_work, previous_lift=None) -> None:
         """Energy bookkeeping of the step just published. Dotting the step equation with dA = A_n+1 - A_n: input =
         sum_coils I dlambda + sum_faces f(t) load . dA + sum_conductors V I dt equals the right-point work int H_n+1 .
         dB dV (right_work) + dA . M_alpha A_n+1 + eddy_loss dt + (dA - dt rate) . (M_sigma rate + sum V c) (the BDF2
@@ -2126,7 +2281,11 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         (dt rate . (M_sigma rate - C A_n+1) = dt (ohmic loss + int v . (J x B) dV) on the rule points: their eddy and
         mechanical_energy shares) and C's share of the BDF2 remainder. External fields move the held dofs: their
         boundary work dA_held . R_held (R the residual rows of the step equation there: the reaction) joins the
-        input."""
+        input. Beside an infinite-element layer they also load the free rows (background = applied + K_layer g, g the
+        inner lift): the reaction takes the background off, the input gains applied . dA - dg . K_layer (A - g)_n+1
+        (previous_lift: g of the step's start), which with the layer's right-point work d(A - g) . K_layer (A - g)_n+1
+        (_publish) is the step equation's K_layer (A - g) . dA, so the balance still closes to the Newton
+        residual."""
         supplied = 0.0
         if self._lift_rows is not None:
             rows = self._lift_rows
@@ -2142,7 +2301,14 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                     reaction -= boundary.factor(time) * boundary.load[rows]
             for conductor in self.conductors:
                 reaction += conductor.voltage * conductor.coupling[rows]
+            for external in self.external_fields:
+                if external.background is not None:
+                    reaction -= external.waveform(time) * external.background[rows]
             supplied += float(change[rows] @ reaction)
+        if previous_lift is not None:   # the background's own work (applied) and the moving reduction of the layer
+            for external in self.external_fields:
+                supplied += external.waveform(time) * float(external.applied @ change)
+            supplied -= float((self._layer_lift - previous_lift) @ (self._layer_curl @ self._layer_values()))
         for coil in self.coils:
             supplied += coil.current * float(coil.load @ change)
         for boundary in self.boundaries:
@@ -2161,14 +2327,15 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         energies['hysteresis_energy'] += hysteresis_work
         energies['numerical_dissipation'] += right_work - stored_change - hysteresis_work + remainder
 
-    def _publish(self, dt, old_hysteresis=None) -> tuple:
+    def _publish(self, dt, old_hysteresis=None, previous_lift=None) -> tuple:
         """Element means of B, H, J (coils + sigma E), q_eddy, w_mag (single-valued materials), w_hyst (cumulative,
         hysteretic elements) and the Lorentz density J x B (rule-point products); energy (single-valued materials),
         eddy_loss and eddy_energy; the moving regions' mechanical power int v . (J x B) dV (and mechanical_power /
         _energy); the loss window (ohmic + hysteretic work); float32 state copies. An infinite-element layer shows the
-        pulled-back B = curl A, H and w_mag 0 there; its stored energy and right-point work come from its mapped curl
-        matrix (_layer_curl). Returns the step's (right-point work int H_n+1 . (B_n+1 - B_n) dV, hysteretic trapezoid work) for _bookkeeping (old_hysteresis:
-        the JA state before the step)."""
+        pulled-back B = curl A (of the reduced A - g beside external fields, _layer_values; previous_lift: g at the
+        step's start), H and w_mag 0 there; its stored energy and right-point work come from its mapped curl matrix
+        (_layer_curl). Returns the step's (right-point work int H_n+1 . (B_n+1 - B_n) dV, hysteretic trapezoid work)
+        for _bookkeeping (old_hysteresis: the JA state before the step)."""
         count = self.window.size
         values = {name: np.zeros(count) for name in TRANSIENT_3D_FIELD_NAMES}
         values['w_hyst'] = self._element_values['w_hyst'].copy()
@@ -2189,6 +2356,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         hysteresis = self._hysteresis
         work_density = np.zeros(count)   # hysteretic trapezoid work density [J/m^3] of this step
         mean_field = np.zeros((count, 3))
+        reduced = self._layer_values()   # the layer's A: self.values itself without external fields
         for start in range(0, self.elements.size, POST_CHUNK):
             chunk = self.elements[start:start + POST_CHUNK]
             point_shape = (chunk.size, rule.weights.size)
@@ -2199,6 +2367,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                         reference_vectors, reference_curls, self.values, self._previous, self._rate,
                         self._conductor_of[chunk], voltages, self._conductor_gradients, self._reluctivity[chunk], flux,
                         change, field, density, electric, positions, weights)
+            if reduced is not self.values:   # the reduced field in the layer (its terms come from _layer_curl below)
+                in_layer = np.flatnonzero(self._infinite.layer[chunk])
+                if in_layer.size:
+                    flux[in_layer] = rule_values_3d(self.dofs, reduced, chunk[in_layer], 2 * self.order)[1]
             if self._remanent is not None:   # H = nu (B - B_r), w = nu |B|^2 / 2 - nu B_r . B
                 density -= np.einsum('mqc,mc->mq', flux, self._remanent[chunk])
                 field -= self._remanent[chunk][:, None, :]
@@ -2268,10 +2440,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             values['q_eddy'][chunk] = element_loss / volume
             energy += float(element_energy.sum())
             eddy += float(element_loss.sum())
-        if self._layer_curl is not None:   # 1/2 A K_layer A and int H . dB = (A_n+1 - A_n) . K_layer A_n+1 (linear air)
-            layer_force = self._layer_curl @ self.values
-            energy += 0.5 * float(self.values @ layer_force)
-            right_work += float((self.values - self._previous) @ layer_force)
+        if self._layer_curl is not None:   # 1/2 A K_layer A and int H . dB = (A_n+1 - A_n) . K_layer A_n+1 (linear air;
+            layer_force = self._layer_curl @ reduced   # A the reduced potential beside external fields)
+            energy += 0.5 * float(reduced @ layer_force)
+            right_work += float((reduced - self._layer_values(self._previous, previous_lift)) @ layer_force)
         values['w_hyst'] += work_density
         self._element_values = values
         self._mean_field = mean_field
@@ -2297,8 +2469,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         return right_work, hysteresis_work
 
     def _record_probes(self, time) -> list:
-        """B components / |B| or |J| (coil density + sigma E, E with v x B on a moving conductor) at the probe points,
-        one sample per call; returns the float64 values (the harmonic analysis)."""
+        """B components / |B| or |J| (coil density + sigma E, E with v x B on a moving conductor) at the probe points
+        (in an infinite-element layer the pulled-back B of the layer's A, _layer_values), one sample per call; returns
+        the float64 values (the harmonic analysis)."""
         values = []
         for probe, element, reference in self.probes:
             value = self._probe_value(probe.field_component, element, reference)
@@ -2325,8 +2498,10 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             current = self._coil_current_density[element] + self._sigma_eddy[element] * electric \
                 if self._built else self._coil_current_density[element]
             value = float(np.sqrt(np.sum(current ** 2)))
-        else:
-            _, flux = evaluate_nedelec_3d(self.dofs, self.values, np.array([element]), reference[None, :])
+        else:   # in an infinite-element layer the pulled-back B of the reduced field beside external fields
+            source = (self._layer_values() if self._infinite is not None and self._infinite.layer[element]
+                      else self.values)
+            _, flux = evaluate_nedelec_3d(self.dofs, source, np.array([element]), reference[None, :])
             value = (float(np.sqrt(np.sum(flux[0] ** 2))) if component == 'B_abs'
                      else float(flux[0][AXES.index(component[-1])]))
         return value

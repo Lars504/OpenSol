@@ -669,8 +669,11 @@ def _memory_estimate(settings_values, mesh, context):
     scaled; cuDSS: harmonic_direct.cudss_ldlt_items), the rule-point and element arrays (1 point per element planar,
     6 axisymmetric), the live constitutive evaluations, A and its history, loads and Newton vectors, the element
     results, the saturating points' curve terms, the Jiles-Atherton state where a material sets ja_ms (all elements
-    counted), the harmonic windows, the external circuit's cached port responses (core.circuit.response_cache_bytes,
-    one operator); device: the float32 element state (uncalibrated)."""
+    counted), the harmonic windows, the external circuit's cached port responses (core.circuit.response_cache_bytes);
+    a linear model without a moving band beside a circuit on a host back end keeps OPERATOR_CACHE_SIZE c0 / dt
+    operators (factor, free block and assembled matrix; responses per operator; the solver's _caches_operators, an
+    upper figure: a fixed dt without landings fills one); device: the float32 element state (uncalibrated)."""
+    from .operator_cache import OPERATOR_CACHE_SIZE   # (no cupy; lazy like the 3D estimate)
     dofs = _unknowns(mesh)
     elements = int(mesh.n_elements)
     points = elements * _rule_points()[is_axisymmetric(settings_values)]
@@ -696,10 +699,20 @@ def _memory_estimate(settings_values, mesh, context):
     if any(context.material_sets(name) for name in REMANENCE_ARRAYS):
         built_items += (('remanent flux density B_r (host float64)', 2 * FLOAT64_BYTES * elements),)
     circuit_coils = _circuit_coils(context)
-    if circuit_coils:   # core.circuit.FieldCircuit: one cached response per port (complex factor solves, key-less)
-        built_items += (('external-circuit port responses (host complex128)',
-                         int(response_cache_bytes(dofs, circuit_coils, COMPLEX128_BYTES))),)
     saturating = _saturating_fraction(context, mesh)
+    nonlinear = bool(saturating or context.material_sets('ja_ms') or context.material_sets(MAGNET_PARAMS[0].name)
+                     or _enabled(context, 'superconductor'))
+    operators = (OPERATOR_CACHE_SIZE if circuit_coils and not nonlinear and not _enabled(context, 'moving_band')
+                 and not linear_solver_cudss(context.solvers) else 1)   # the solver's _caches_operators
+    if circuit_coils:   # core.circuit.FieldCircuit: one cached response per port and kept operator (complex solves)
+        built_items += (('external-circuit port responses (host complex128)',
+                         int(response_cache_bytes(dofs, circuit_coils, COMPLEX128_BYTES, entries=operators))),)
+    single_factor = factor_items   # one operator's factor (the harmonic balance's per order)
+    if operators > 1:   # the further kept factors with their free block and assembled K + s M
+        factor_items += ((f'{operators - 1} further cached c0 / dt operators: factors and matrices (host, the '
+                          'adaptive ladder and landings)',
+                          (operators - 1) * (sum(size for _, size in factor_items)
+                                             + 2 * COMPLEX128_CSR_ENTRY_BYTES * entries)),)
     if saturating:
         built_items += (('saturating curve terms (host float64)',
                          int(_EVALUATIONS_ALIVE * _CURVE_POINT_VALUES * FLOAT64_BYTES * saturating * points)),)
@@ -735,7 +748,7 @@ def _memory_estimate(settings_values, mesh, context):
                                                   + amplitudes * (inner + outer)
                                                   + min(_CONDENSED_BLOCK_VALUES, 2 * amplitudes) * dofs))),)
     if is_periodic_study(context.spec):   # harmonic balance: one factor per kept order (periodic_fem.py)
-        built_items += periodic_memory_items(context, dofs, int(saturating * points), factor_items)
+        built_items += periodic_memory_items(context, dofs, int(saturating * points), single_factor)
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
