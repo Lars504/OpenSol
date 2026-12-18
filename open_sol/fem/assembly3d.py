@@ -35,13 +35,13 @@ import functools
 import hashlib
 import math
 import weakref
-from dataclasses import dataclass
 
 import numpy as np
 
 from .assembly import (PATTERN_MAX_SLOT_BYTES, PATTERN_REUSE_CALLS, DirichletSystem,   # noqa: F401
-                       _tensor_blocks, _to_csr, append_blocks, blocks_csr, eliminate_dirichlet,
-                       restrict)   # DirichletSystem, eliminate_dirichlet, restrict, PATTERN_REUSE_CALLS re-exported
+                       SplitCoefficient, _tensor_blocks, _to_csr, append_blocks, blocks_csr, eliminate_dirichlet,
+                       restrict)   # DirichletSystem, eliminate_dirichlet, restrict, PATTERN_REUSE_CALLS,
+#                                    SplitCoefficient (one class for 2D and 3D) re-exported
 from .elements3d import (lagrange_basis_3d, nedelec_basis_3d, piola_vectors_3d,
                          tetrahedron_geometry)
 from .fixed_pattern import scatter_add
@@ -551,17 +551,6 @@ def _rule_degree(default, degree) -> int:
     return min(max(int(default if degree is None else degree), 1), TETRAHEDRON_MAX_DEGREE)
 
 
-@dataclass(frozen=True, eq=False)
-class SplitCoefficient:
-    """Coefficient equal to `constant` (a number / per-element form of the module header, never a callable) except on
-    the `varying` elements (bool (n_elements,)), where the callable `function` gives it at the rule points (a PML
-    shell): the Lagrange stiffness / mass integrate the constant part by affine reference matrices and only the varying
-    elements by quadrature."""
-    constant: object
-    function: object
-    varying: np.ndarray
-
-
 @functools.lru_cache(maxsize=None)
 def _reference_products(order, degree, kind) -> np.ndarray:
     """Read-only reference integrals at tetrahedron_rule(degree): 'mass' (n n,) sum_q w phi_i phi_j; 'stiffness' (9,
@@ -615,6 +604,9 @@ def _coefficient_parts(coefficient, elements, affine, quadrature) -> list:
     if isinstance(coefficient, SplitCoefficient):
         if callable(coefficient.constant):
             raise ValueError('SplitCoefficient.constant must be a number or per-element values, not a callable')
+        if coefficient.degree is not None:
+            raise ValueError('SplitCoefficient.degree is 2D only: the 3D Lagrange assemblers take one rule degree per '
+                             'call (pass degree=)')
         varying = np.asarray(coefficient.varying, dtype=bool)[elements]
         return [(~varying, affine(coefficient.constant)), (varying, quadrature(coefficient.function))]
     if callable(coefficient):
