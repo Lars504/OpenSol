@@ -165,6 +165,8 @@ def _check_index_formulas(results):
     # 3. every library entry: finite properties, permittivities >= 1
     for name, material in REGISTRY.items():
         for key, value in material.model_properties().items():
+            if isinstance(value, list):   # a table property: MaterialTable checked it at import
+                continue
             if not math.isfinite(value):
                 violations.append(f'{name}: {key} = {value} is not finite')
             elif key in ('eps_r', 'eps_xx', 'eps_yy', 'eps_zz') and value < 1.0:

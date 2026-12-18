@@ -26,7 +26,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CG_DIFFUSI
 from ...model.geometry import expand_entities
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
-from .definition_magnets import MAGNET_PARAMS, magnet_material_issues, magnet_refusal_issues
+from .definition_magnets import MAGNET_PARAMS, library_curve_note, magnet_material_issues, magnet_refusal_issues
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_PROPERTY_ARRAYS, MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY)
 from .infinite_elements import INFINITE_ELEMENTS_2D
@@ -140,12 +140,15 @@ _BH_CURVE_HELP = (
     "(settings nonlinear_*; first iterate the first segment's slope); tensor mesh: energy and inductances are secant "
     'values; triangle mesh: Newton with the segment slope as tangent, exact energy. Not with saturation_polarization '
     'or a remanence in the same material (validation error). A constant table per '
-    'material (entries may be parameter expressions; no x, y or field dependence).')
+    'material (entries may be parameter expressions; no x, y or field dependence). A library material with a B-H '
+    'table fills it when left unset (a set value replaces the library curve; a library curve cannot be switched off '
+    'per model: pick no library entry to model the material linearly).')
 _BH_CURVE = Param(BH_CURVE_PROPERTY, 'table', None, label='B-H curve', min=0.0, optional=True, increasing=True,
                   columns=(('H', 'A/m'), ('B', 'T')), help=_BH_CURVE_HELP,
                   tip='Measured magnetisation curve of a soft magnetic material: one pair of field strength H and flux '
                       'density B per line, both increasing.\n\nThe curve starts at zero; above the last pair the '
-                      'material is treated as fully saturated. Replaces the static relative permeability.')
+                      'material is treated as fully saturated. Replaces the static relative permeability.\n\n'
+                      'Empty: the library curve, if the library material has one.')
 _MATERIAL_PROPERTIES = (
     _material_property('mu_dc', 'Static relative permeability', '1', _MU_DC_HELP, _MU_DC_TIP, positive=True),
     _material_property('mu_dc_xx', 'Static relative permeability along x', '1',
@@ -502,7 +505,8 @@ def _bh_curve_rows(raw_rows, parameters):
 def _curve_material_issues(material, properties, parameters, remanence_names, permeability_names):
     """One selected material's B-H curve issues (2D and 3D): a saturation (saturation_polarization or bh_curve) with
     a remanence of remanence_names, both saturations, a bh_curve the curve rules reject (errors); one of
-    permeability_names beside a bh_curve (warning: ignored)."""
+    permeability_names the user set beside a bh_curve (warning: ignored; a library entry's own mu_dc beside its B-H
+    table is the initial permeability of the linear types, so it is not reported)."""
     path = ('material', material.name)
     issues = []
     saturates = evaluates_to(properties.get(SATURATION_ARRAY), parameters, lambda value: value > 0.0)
@@ -512,13 +516,16 @@ def _curve_material_issues(material, properties, parameters, remanence_names, pe
                                         for name in remanence_names):
         issues.append(Issue('error', path, f"material '{material.name}' sets "
                                            f"{BH_CURVE_PROPERTY if tabulated else SATURATION_ARRAY} and a "
-                                           'remanence: a saturating permanent magnet is not modelled (remove one)'))
+                                           'remanence: a saturating permanent magnet is not modelled (remove one)'
+                                           f'{library_curve_note(material, properties)}'))
     if not tabulated:
         return issues
     if saturates:
         issues.append(Issue('error', path, f"material '{material.name}' sets both {SATURATION_ARRAY} and "
-                                           f'{BH_CURVE_PROPERTY}: give one B-H curve (remove one)'))
-    set_names = [name for name in permeability_names if properties.get(name) is not None]
+                                           f'{BH_CURVE_PROPERTY}: give one B-H curve (remove one)'
+                                           f'{library_curve_note(material, properties)}'))
+    user_set = material.properties if isinstance(material.properties, dict) else {}
+    set_names = [name for name in permeability_names if user_set.get(name) is not None]
     if set_names:
         issues.append(Issue('warning', path, f"material '{material.name}': {', '.join(set_names)} "
                                              f'{"is" if len(set_names) == 1 else "are"} ignored in its '

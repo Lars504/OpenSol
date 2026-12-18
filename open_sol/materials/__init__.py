@@ -1,10 +1,11 @@
-"""Material library: REGISTRY of the library Materials, get, effective_material_data (library merge, 'crystal' entry,
-'nk_fit' pole expansion), fitted_library_poles and INDEX_FORMULAS (the formulas behind library optical values)."""
+"""Material library: REGISTRY of the library Materials, get, effective_material_data (library merge incl. tables,
+'crystal' entry, 'nk_fit' pole expansion), fitted_library_poles and INDEX_FORMULAS (the formulas behind library
+optical values)."""
 import functools
 
 import numpy as np
 
-from ._base import Material, NkTable
+from ._base import BH_TABLE, TABLE_KINDS, Material, MaterialTable, NkTable
 from .gold import GOLD
 from .silver import SILVER
 from .aluminum import ALUMINUM
@@ -78,7 +79,8 @@ def get(name: str) -> Material:
 
 
 def effective_material_data(library, properties, dispersion):
-    """Merged (properties, dispersion): library model_properties(), then the properties of a 'crystal' entry
+    """Merged (properties, dispersion): library model_properties() (its tables as 'table' properties, e.g. a 'B-H'
+    table as bh_curve rows), then the properties of a 'crystal' entry
     (crystal_tensors.crystal_properties: sagittal or full by its plane; removed from the poles), then the non-None
     `properties`; dispersion None -> library poles;
     library None / '' = none; an 'nk_fit' entry is expanded (_expand_nk_fit). ValueError: unknown library, wrong
@@ -168,7 +170,7 @@ def fitted_library_poles(name, n_lorentz, wavelength_start, wavelength_stop):
 
 
 __all__ = [
-    'Material', 'NkTable', 'fitted_library_poles',
+    'Material', 'NkTable', 'MaterialTable', 'TABLE_KINDS', 'BH_TABLE', 'fitted_library_poles',
     'GOLD', 'SILVER', 'ALUMINUM', 'SILICON', 'SILICA', 'SILICON_NITRIDE', 'LITHIUM_NIOBATE_Z_CUT',
     'LITHIUM_NIOBATE_X_CUT', 'AIR', 'WATER', 'HEAVY_WATER', 'WATER_532NM', 'GST_225_AMORPHOUS', 'GST_225_CRYSTALLINE',
     'CE_YIG', 'N_BK7', 'CALCIUM_FLUORIDE', 'BARIUM_FLUORIDE', 'MAGNESIUM_FLUORIDE_Z_CUT', 'SAPPHIRE_Z_CUT',

@@ -181,7 +181,8 @@ def inherited_placeholders(material):
     value of the material's crystal entry (when it expands)."""
     library_material = library_material_of(material.library)
     library_values = library_material.model_properties() if library_material is not None else {}
-    texts = {key: f'{format_number(value)}  (library)' for key, value in library_values.items()}
+    texts = {key: (f'{len(value)}-row table  (library)' if isinstance(value, list) else
+                   f'{format_number(value)}  (library)') for key, value in library_values.items()}
     entry = material_library.crystal_entry(material.dispersion)
     if entry is not None:
         try:
