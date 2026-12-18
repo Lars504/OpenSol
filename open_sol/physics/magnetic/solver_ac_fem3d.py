@@ -34,7 +34,7 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_source, check_settings,
                            effective_curves, effective_iteration, loss_factor, run_effective_loop)
 from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
-from .coils_general3d import coil_per_ampere
+from .coils_general3d import coil_per_ampere, open_terminal
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .homogenization import LAMINATION_NORMALS_3D, LaminationRegion, laminated_reluctivities_3d
@@ -74,7 +74,8 @@ class ACCoil3D:
     fill factor, host bool winding elements, the Nedelec-1 dofs of T per ampere (n_edges,), its load int T . curl W_i
     per ampere on the solve's Nedelec map (n_dofs,), the DC resistance [Ohm] of the drawn winding, drive 'current'
     (prescribed) or 'circuit' (an external circuit sets the current: circuit_current holds the last solved value) and
-    mirror_factor (2 per model mirror plane its winding reaches: its image joins it in series)."""
+    mirror_factor (2 per model mirror plane its winding reaches: its image joins it in series); terminal: a
+    'window_face' computed path's (side, faces where n x T is free; coils_general3d.open_terminal), else None."""
     name: str
     axis_index: int
     turns: int
@@ -87,6 +88,7 @@ class ACCoil3D:
     drive: str = 'current'
     circuit_current: complex = 0j
     mirror_factor: float = 1.0
+    terminal: tuple | None = None
 
     @property
     def solved_current(self) -> complex:
@@ -488,7 +490,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         coil = ACCoil3D(name, AXES.index(axis), int(turns), value, float(fill_factor), winding, per_ampere,
                         self._curl_load(per_ampere), math.nan, drive,
                         mirror_factor=self._coil_mirror_factor(name, self._coil_touched_faces(winding, per_ampere),
-                                                               closed_winding=True))
+                                                               closed_winding=True),
+                        terminal=open_terminal(self.domain.mesh, per_ampere, path))
         self.coils.append(coil)
         self._host_dirty = True   # the winding loses its eddy currents
         self._source_dirty = True
@@ -976,6 +979,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     def _build_host(self):
         """Complex operator K(nu) + M(alpha + j omega sigma_eddy) on the window elements, its elimination bordered by
         the current / circuit conductor rows, the conductor potentials and the coil resistances."""
+        self._check_coil_terminals()
         if self._surface_terms:   # impedance conductors leave the solve: no element blocks, their own dofs held
             self.elements, self._surface_matrices = self._surface_layout()
         nu, factors = self._reluctivities()

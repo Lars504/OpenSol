@@ -309,6 +309,20 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
                         if np.isin(nodes, mesh.faces[self._side_faces[face]]).any()}
         return touched
 
+    def _check_coil_terminals(self) -> None:
+        """ValueError unless every face where a 'window_face' coil's T is free and nonzero (coil.terminal) is
+        insulation (n x A = 0): elsewhere its load int T . curl W would miss a boundary term."""
+        for coil in self.coils:
+            if coil.terminal is None:
+                continue
+            side, faces = coil.terminal
+            kinds = self._face_kind[np.searchsorted(self.outer_faces, faces)]
+            if (kinds != 0).any():
+                found = ', '.join(sorted({FACE_KINDS[kind] for kind in kinds[kinds != 0].tolist()}))
+                raise ValueError(f"{self._label()}: coil '{coil.name}' has its terminals on the window side {side}, "
+                                 f'which must be magnetic insulation (n x A = 0) where the coil field T reaches it, '
+                                 f'but has {found} there: set magnetic_insulation / antisymmetry on {side}')
+
     def _check_mirror_face_kinds(self) -> None:
         """ValueError unless every outer face on a model mirror plane carries the face kind of the plane's sign: odd
         (-1) insulation (n x A = 0), even (+1) perfect magnetic conductor (n x H = 0); an applied tangential H is no

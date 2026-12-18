@@ -751,8 +751,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Its T lives on a support S (winding bounding box + SUPPORT_MARGIN element sizes) with T = 0 on S's boundary edges:
   n x T = 0 there, so the loads (int T . curl W, int grad v . mu T) carry no boundary term. In 'window_face' mode the
   terminal side's edges stay free: that side MUST be an insulation / antisymmetry face (A solvers: tangential A held, a
-  PMC side would add a boundary term silently; magnetostatics_3d: the Neumann insulation face, not 'symmetry'). Not
-  checked at run time yet.
+  PMC side would add a boundary term silently; magnetostatics_3d: the Neumann insulation face, not 'symmetry', and no
+  external-field hold there). Checked at every build: add_coil stores `coil.terminal` = (side, faces where T is free
+  and nonzero; `open_terminal`) and `_check_coil_terminals` (NedelecMagnetics3D: face kinds of those faces, in
+  `_build_host` / `_build`; magnetostatics_3d: bcs[side] in `_assemble`) raises; a new 3D solver must do the same.
 - Cost: one KKT (RT0 / P0 + one constraint row) SuperLU on the winding and one SPD normal-equation SuperLU (C^T C on
   the cotree edges) on S, both host, both outside the memory estimate (coil_memory_3d prices the axis ramp only). A
   winding whose bounding box spans most of the model makes S the whole window: fine to ~1e5 elements, heavy beyond.

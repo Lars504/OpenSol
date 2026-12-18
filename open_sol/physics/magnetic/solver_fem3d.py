@@ -23,7 +23,7 @@ from ...fem.mesh3d import sliver_warnings
 from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d, evaluate_nedelec_3d
-from .coils_general3d import coil_per_ampere
+from .coils_general3d import coil_per_ampere, open_terminal
 from .fields import (MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PERMEABILITY_NAME,
                      MAGNETIC_3D_PROBE_COMPONENTS)
 from .materials import MAGNETIC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
@@ -48,7 +48,8 @@ _ELEMENT_FIELDS = ('B_x', 'B_y', 'B_z', 'B_abs', 'H_x', 'H_y', 'H_z', 'w_mag')
 class CoilRegionFEM3D:
     """Stranded coil on tetrahedra: axis index, turns, current [A] (> 0 counter-clockwise seen from +axis), axial
     length h [m], the host float64 Nedelec-1 dofs of T per ampere (n_edges,) [1], mirror_factor (2 per model mirror
-    plane its winding reaches: its image joins it in series) and the window sides its winding touches."""
+    plane its winding reaches: its image joins it in series), the window sides its winding touches and terminal: a
+    'window_face' computed path's (side, faces where n x T is free; coils_general3d.open_terminal), else None."""
     name: str
     axis_index: int
     turns: int
@@ -57,6 +58,7 @@ class CoilRegionFEM3D:
     per_ampere: np.ndarray
     mirror_factor: float = 1.0
     touched: frozenset = frozenset()
+    terminal: tuple | None = None
 
 
 class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
@@ -441,7 +443,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             touched |= {face for face in self.periodic_faces
                         if np.isin(nodes, self.domain.mesh.faces[self.system.face_faces(face)]).any()}
         coil = CoilRegionFEM3D(name, _AXES.index(axis), int(turns), float(current), axial_length, per_ampere,
-                               self._coil_mirror_factor(name, touched, closed_winding=True), frozenset(touched))
+                               self._coil_mirror_factor(name, touched, closed_winding=True), frozenset(touched),
+                               open_terminal(self.domain.mesh, per_ampere, path))
         self.coils.append(coil)
         self._write_current_density()
         self._source_dirty = True
@@ -471,6 +474,24 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self.system.extra_terms[f'thin layer {name}'] = matrix
         self.system.operator_dirty = True
         self._source_dirty = True
+
+    def _check_coil_terminals(self) -> None:
+        """ValueError unless the side of every 'window_face' coil (coil.terminal) is magnetic insulation (natural phi_m:
+        a symmetry face would force the tangential H, T's part included, to 0) and the external field holds no phi_m
+        dof where its T is free (after _update_constraints)."""
+        for coil in self.coils:
+            if coil.terminal is None:
+                continue
+            side, faces = coil.terminal
+            if self.bcs[side].kind != 'neumann':
+                raise ValueError(f"{self.type_label} '{self.name}': coil '{coil.name}' has its terminals on the window "
+                                 f"side {side}, which must be magnetic insulation (the coil field T crosses it), but "
+                                 f"has a {self.bcs[side].kind} (symmetry) condition: set magnetic_insulation on {side}")
+            held = self._external[0] if self._external is not None else ()
+            if len(held) and np.isin(self.system.full.face_dofs(faces), held).any():
+                raise ValueError(f"{self.type_label} '{self.name}': coil '{coil.name}' has its terminals on the window "
+                                 f'side {side}, where the external field holds phi_m (the side must stay natural '
+                                 'insulation): make that side a model mirror plane, or drop the external field')
 
     def _check_sheet_drives(self) -> None:
         """A coil T on an element beside a thin sheet raises (the sheet's own w drive is not assembled)."""
@@ -662,6 +683,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         saturation iterations) skips the anchor / external-field update and the mu_dc read."""
         if full:
             self._update_constraints()
+            self._check_coil_terminals()
             self._read_permeability()
             if self._infinite is not None:
                 self._check_infinite_layer()
