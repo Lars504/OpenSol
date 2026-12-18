@@ -88,7 +88,7 @@ def periodic_condition(name, destination_faces, values, window) -> PeriodicCondi
             raise ValueError(f'an antiperiodic sector flips the field sign per sector, so the {copies} sectors of '
                              f'{angle:g} deg would not return to the start after a full turn: use an even count')
         rotation_axis = 'xyz'.index(values.get('axis') or 'z') if dimensions == 3 else 2
-        if dimensions == 3 and 'xyz'[rotation_axis] in (source[0], destination[0]):
+        if dimensions == 3 and 'xyz'[rotation_axis] in (source[0], destination[0][0]):
             raise ValueError(f"a rotation about {'xyz'[rotation_axis]} maps faces parallel to that axis; {source} / "
                              f'{destination[0]} are normal to it')
         centre = tuple(float(lo[index]) if values.get(f'centre_{letter}') is None

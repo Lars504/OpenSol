@@ -39,7 +39,7 @@ _STEPS_PER_PERIOD = 400        # BDF2 reference
 # slowest; saturation and the axisymmetric rod are faster), so the analysed last period starts after >= 10 ms (e^-10 of
 # the start-up); the extra 0.05 period closes the window ending at the whole periods
 _PERIODS = {'saturating': 3.05, 'two_tone': 2.05}   # 5 ms / 10 ms periods
-_HIGHEST = {'linear': 3, 'saturating': 15, 'two_tone': 15}
+_HIGHEST = {'linear': 3, 'saturating': 15, 'two_tone': 31}   # the saturating cases: to about 3 kHz
 _HARMONICS = {'linear': 'auto', 'saturating': 'auto', 'two_tone': 'all'}
 _TABLE_ORDERS = {'linear': 3, 'saturating': 7, 'two_tone': 8}   # n_harmonics of the harmonic_analysis
 _NEWTON = 1e-10                # newton_tolerance of the harmonic balance, nonlinear_tolerance of the transient
@@ -48,13 +48,13 @@ _NEWTON = 1e-10                # newton_tolerance of the harmonic balance, nonli
 _AC_TOLERANCE = 1e-7
 _ZERO_ORDER_TOLERANCE = 1e-12  # order 3 of the linear harmonic balance / the fundamental (an exact zero block)
 # BDF2 at 400 steps per period shifts order k by ~(k w dt)^2 / 6 of itself (order 5: 1e-3, order 7: 2e-3, the higher
-# orders are a few % of the fundamental); the harmonic balance truncates at order 15 with 64 samples (aliasing below
-# 1e-4); the window integral of the transient's piecewise-linear samples adds (w dt)^2 / 12. Errors of each order's
+# orders are a few % of the fundamental); the harmonic balance truncates at 3 kHz (order 15 of 200 Hz with 64 samples,
+# order 31 of 100 Hz with 128); the window integral of the transient's piecewise-linear samples adds (w dt)^2 / 12. Errors of each order's
 # complex amplitude relative to the fundamental (two-tone: the largest tone)
 _TRANSIENT_TOLERANCE = 3e-3
 _LOSS_TOLERANCE = 3e-3         # mean loss: the harmonic balance's eddy_loss against (1/2) Re(V_1 conj(I_1)) (BDF2)
 _BALANCE_TOLERANCE = 1e-3      # harmonic balance: |input - eddy| per period / eddy_energy (aliasing of the stored
-                               # energy's rate in the 64-sample mean, the Newton residual)
+                               # energy's rate in the sampled mean, the Newton residual)
 _EDDY_VALUE, _BALANCE_VALUE, _EDDY_ENERGY_VALUE = 'P_eddy', 'E_balance', 'E_eddy'
 _VOLTAGE_RE, _VOLTAGE_IM = 'V_re', 'V_im'
 

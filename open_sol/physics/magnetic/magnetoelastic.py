@@ -12,8 +12,8 @@ Rules:
   volumes plus the hoop term f_r += 1/2 H . B / r (T_phiphi = -1/2 H . B).
 - B and H come from the model.solver_hooks.MagneticStressSolver hook when the solver has it (2 in-plane / (r, z)
   components: magnetic_fields_ac on both meshes, magnetic_fields_transient; 3: magnetic_fields_ac_3d,
-  magnetic_fields_transient_3d), else from the solver's `fields` B_x .. / H_x .. (magnetostatics, magnetostatics_3d on
-  every mesh); else TypeError. H is the solver's own constitutive H of that state (saturation curves, Jiles-Atherton,
+  magnetic_fields_transient_3d, magnetostatics_3d on tetrahedra), else from the solver's `fields` B_x .. / H_x ..
+  (magnetostatics on both meshes, magnetostatics_3d on the tensor grid); else TypeError. H is the solver's own constitutive H of that state (saturation curves, Jiles-Atherton,
   remanence, effective_curve nu_eff, the small-signal tensor, mu_dc_loss), never rebuilt from mu_dc here.
 - Magnetostriction: isotropic quadratic law eps = 3/2 lambda_s / Ms^2 (M M - |M|^2 / 3 I), M = B / mu0 - H, |M|
   clamped to Ms = J_s / mu0 (time-harmonic: M M -> 1/2 Re(M M*), the static part of the 2 omega strain). Written as

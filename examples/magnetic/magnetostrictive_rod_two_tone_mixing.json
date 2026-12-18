@@ -1,0 +1,98 @@
+{
+  "title": "Magnetostrictive rod mixing two drive tones into its resonance (two-tone mixing)",
+  "description": "Two alternating fields far from resonance mix in a magnetostrictive rod; the rod rings when their difference frequency hits its length resonance. The two tones are checked against exact rod theory.\n\n### Model\n- The rod of `magnetostrictive_rod_resonance`: 20 mm long, held at the bottom, free at the top, strained only along its length, with a bias field across it (`B_bias` = 0.5 T).\n- Magnetostriction is nonlinear: the strain grows roughly with the square of the magnetisation. Two drives at f1 and f2 therefore also give motion at f1 + f2, f2 - f1, 2 f1, 2 f2 and a static shift.\n- `tone_low` drives at `f_1` = 40 kHz, `tone_high` at `f_2` = `f_1` + `f_diff`, 1 kA/m each. Both lie between the first (24.5 kHz) and second (73.5 kHz) resonance.\n- `mixing` (two_tone_mixing) reads the motion of the free end at each of these frequencies.\n- Stationary study of `magnetostrictive_vibration`, quadratic triangles, cpu. Parameter sweep of the difference frequency `f_diff` over 23.5-25.5 kHz.\n\n### Analytic\nOnly the two tones have a reference, the driven rod at constant H:\n- u = -g H tan(k L) / (N E k), with k = 2 pi f sqrt(rho / E) and E = E_H + j eta C. `g_bias`, `N_bias`, `E_H` and `C_rod` are explained in `magnetostrictive_rod_resonance`.\n\nThe mixing products carry no reference. Their source follows the strain and flux density of both tones, which vary along the rod, so there is no simple formula to compare with. Judge them by where they peak.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `u_tone_low` | tip amplitude at `f_1` | tolerance 5e-3 |\n| `u_tone_high` | tip amplitude at `f_2` | tolerance 5e-3 |\n| `u_difference` | tip amplitude at f2 - f1 | no reference |\n| `u_sum` | tip amplitude at f1 + f2 | no reference |\n| `u_static_shift` | extra static tip displacement | no reference |\n\n### Sweep tab\n- `u_difference` versus `f_diff` peaks at the first resonance, `f_resonance_exact` = 24.48 kHz, although neither tone is near it.\n- `u_sum` stays smooth: f1 + f2 is far from any resonance.\n- `u_tone_low` is constant and `u_tone_high` changes slowly, both on the dashed theory.\n\n### Curves & tables tab\n`mixing`: one row per product with its frequency and the real and imaginary parts of displacement and flux density, for the last sweep value.\n\n### Field tab\nThe static bias state, `bias_B_x` and `bias_u_y`.\n\n### Notes\n- The products are second order: doubling one drive doubles `u_difference` and `u_sum`, doubling both makes them four times larger.\n- Only the nonlinearity of the material is included, not that of large deformation.",
+  "version": 2,
+  "parameters": [
+    {"name": "L_rod", "expression": "20*mm", "description": "length of the rod [m]"},
+    {"name": "h_mesh", "expression": "0.5*mm", "description": "triangle size [m]"},
+    {"name": "W_rod", "expression": "2*h_mesh", "description": "width of the rod [m]; no effect on the results"},
+    {"name": "E_rod", "expression": "30e9", "description": "Young's modulus [Pa]"},
+    {"name": "nu_rod", "expression": 0.25, "description": "Poisson's ratio"},
+    {"name": "rho_rod", "expression": 9250.0, "description": "density [kg/m^3]"},
+    {"name": "eta_rod", "expression": 0.01, "description": "mechanical loss factor"},
+    {"name": "mu_initial", "expression": 10.0, "description": "relative permeability at small fields"},
+    {"name": "J_s", "expression": 1.0, "description": "saturation polarisation [T]"},
+    {"name": "lambda_s", "expression": 0.0015, "description": "strain along the magnetisation at saturation"},
+    {"name": "B_bias", "expression": 0.5, "description": "static flux density across the rod [T]"},
+    {"name": "H_low", "expression": 1000.0, "description": "field amplitude of the lower tone [A/m]"},
+    {"name": "H_high", "expression": 1000.0, "description": "field amplitude of the higher tone [A/m]"},
+    {"name": "f_diff", "expression": "24.5*kHz", "description": "difference of the two drive frequencies [Hz]; swept 23.5-25.5 kHz"},
+    {"name": "f_1", "expression": "40*kHz", "description": "frequency of the lower tone [Hz]"},
+    {"name": "f_2", "expression": "f_1 + f_diff", "description": "frequency of the higher tone [Hz]"},
+    {"name": "C_rod", "expression": "E_rod*(1 - nu_rod)/((1 + nu_rod)*(1 - 2*nu_rod))", "description": "stiffness for strain along the rod only, at constant B [Pa]"},
+    {"name": "G_rod", "expression": "E_rod/(2*(1 + nu_rod))", "description": "shear modulus [Pa]"},
+    {"name": "a_curve", "expression": "(mu_initial - 1)/(mu_initial*J_s)", "description": "initial slope of the magnetisation curve [1/T]"},
+    {"name": "m_bias", "expression": "tanh(a_curve*B_bias)", "description": "static magnetisation over its saturation value"},
+    {"name": "m_slope", "expression": "a_curve*(1 - m_bias**2)", "description": "change of m_bias with flux density [1/T]"},
+    {"name": "m_curvature", "expression": "-2*a_curve*m_bias*m_slope", "description": "change of m_slope with flux density [1/T^2]"},
+    {"name": "eps_bias", "expression": "-G_rod*lambda_s*m_bias**2/C_rod", "description": "analytic static strain along the rod"},
+    {"name": "S_bias", "expression": "-3*G_rod*lambda_s*m_bias**2 - G_rod*eps_bias", "description": "static stress acting on the magnetisation [Pa]"},
+    {"name": "H_bias", "expression": "B_bias/mu0_const - J_s/mu0_const*m_bias - 2*lambda_s*m_bias*m_slope*S_bias", "description": "static field that gives B_bias [A/m]"},
+    {"name": "g_bias", "expression": "2*G_rod*lambda_s*m_bias*m_slope", "description": "stress along the rod per flux density [Pa/T]"},
+    {"name": "N_bias", "expression": "1/mu0_const - J_s/mu0_const*m_slope - 2*lambda_s*(m_slope**2 + m_bias*m_curvature)*S_bias + 12*G_rod*(lambda_s*m_bias*m_slope)**2", "description": "field per flux density at fixed strain [A/(m T)]"},
+    {"name": "E_H", "expression": "C_rod - g_bias**2/N_bias", "description": "stiffness along the rod at constant H [Pa]"},
+    {"name": "f_resonance_exact", "expression": "re(sqrt((E_H + 1j*eta_rod*C_rod)/rho_rod))/(4*L_rod)", "description": "analytic first resonance, where the difference tone should peak [Hz]"}
+  ],
+  "domain": {"size_x": "W_rod", "size_y": "L_rod"},
+  "geometry": [
+    {"name": "tip", "kind": "point", "params": {"x": "W_rod/2", "y": "L_rod"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "terfenol_like", "library": null,
+     "properties": {"youngs_modulus": "E_rod", "poisson_ratio": "nu_rod", "rho": "rho_rod",
+                    "mechanical_loss_factor": "eta_rod", "mu_dc": "mu_initial", "saturation_polarization": "J_s",
+                    "magnetostriction": "lambda_s"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "rod",
+      "type": "magnetostrictive_vibration",
+      "settings": {"geometry": "planar", "discretization": "quadratic"},
+      "features": [
+        {"name": "sides", "type": "roller", "selection": ["x_lo", "x_hi"], "params": {}, "enabled": true},
+        {"name": "base", "type": "roller", "selection": ["y_lo"], "params": {}, "enabled": true},
+        {"name": "bias", "type": "magnetic_field", "selection": ["y_lo", "y_hi"], "params": {"H_x_bias": "H_bias"},
+         "enabled": true},
+        {"name": "tone_low", "type": "magnetic_field", "selection": ["y_lo", "y_hi"],
+         "params": {"H_x": "H_low", "tone": "tone_1"}, "enabled": true},
+        {"name": "tone_high", "type": "magnetic_field", "selection": ["y_lo", "y_hi"],
+         "params": {"H_x": "H_high", "tone": "tone_2"}, "enabled": true},
+        {"name": "mixing", "type": "two_tone_mixing", "selection": ["tip"],
+         "params": {"frequency_1": "f_1", "frequency_2": "f_2"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["rod.bias_B_x", "rod.bias_u_y"],
+            "sweep": {"parameter": "f_diff", "spacing": "linear", "lower": "23.5*kHz", "upper": "25.5*kHz",
+                      "count": 21}},
+  "derived_values": [
+    {"name": "u_tone_low", "expression": "hypot(u_y_re, u_y_im)", "selection": [], "operation": "at",
+     "source": "rod.mixing", "at": 0,
+     "reference": "abs(g_bias*H_low*tan(2*pi*f_1*sqrt(rho_rod/(E_H + 1j*eta_rod*C_rod))*L_rod)/(N_bias*(E_H + 1j*eta_rod*C_rod)*2*pi*f_1*sqrt(rho_rod/(E_H + 1j*eta_rod*C_rod))))",
+     "tolerance": 0.005},
+    {"name": "u_tone_high", "expression": "hypot(u_y_re, u_y_im)", "selection": [], "operation": "at",
+     "source": "rod.mixing", "at": 1,
+     "reference": "abs(g_bias*H_high*tan(2*pi*f_2*sqrt(rho_rod/(E_H + 1j*eta_rod*C_rod))*L_rod)/(N_bias*(E_H + 1j*eta_rod*C_rod)*2*pi*f_2*sqrt(rho_rod/(E_H + 1j*eta_rod*C_rod))))",
+     "tolerance": 0.005},
+    {"name": "u_difference", "expression": "hypot(u_y_re, u_y_im)", "selection": [], "operation": "at",
+     "source": "rod.mixing", "at": 3},
+    {"name": "u_sum", "expression": "hypot(u_y_re, u_y_im)", "selection": [], "operation": "at",
+     "source": "rod.mixing", "at": 2},
+    {"name": "u_static_shift", "expression": "u_y_re", "selection": [], "operation": "at", "source": "rod.mixing",
+     "at": 6}
+  ],
+  "analytic_curves": [
+    {"name": "tone_high_vs_difference", "target": "sweep", "series": "u_tone_high",
+     "expression": "abs(g_bias*H_high*tan(2*pi*f_2*sqrt(rho_rod/(E_H + 1j*eta_rod*C_rod))*L_rod)/(N_bias*(E_H + 1j*eta_rod*C_rod)*2*pi*f_2*sqrt(rho_rod/(E_H + 1j*eta_rod*C_rod))))",
+     "tolerance": 0.005}
+  ]
+}

@@ -34,7 +34,7 @@ NORMALIZATIONS = ('power', 'power_wave')
 NOMINAL_REFERENCE = 50.0          # ohm: the Touchstone reference written for 'power' data (no circuit meaning)
 SPARAMETER_FORMAT_VERSION = 1
 FREQUENCY_MATCH_RTOL = 1e-12      # two frequency grids are one grid when they agree to this
-_PORT_LINE = re.compile(r'^port (\d+): (.*?) \| mode (\d+) \| plane (.*)$')
+_PORT_LINE = re.compile(r'^port (\d+): (.*?) \| mode (\d+) \| plane ?(.*)$')   # an empty plane: read stripped
 _NORMALIZATION_LINE = re.compile(r'^normalization: (\w+)')
 
 

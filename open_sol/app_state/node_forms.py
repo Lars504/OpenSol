@@ -253,6 +253,22 @@ def param_label_of(params, name):
 
 
 # ---- edits ----
+_GRID_LABELS_3D = (('cartesian', 'Rectangular (x, y, z)'), ('polar', 'Cylindrical (r, angle, z)'),
+                   ('spherical', 'Spherical (r, polar angle)'))
+_GRID_TIP_3D = ('How the 3D domain is divided into cells.\n\n'
+                '- Rectangular: boxes along x, y and z.\n'
+                "- Cylindrical: rings and spokes about the z axis, stacked along z. 'Width' becomes the radial depth "
+                "and 'Height' the angle in radians.")
+
+
+def domain_params(spec) -> tuple:
+    """DOMAIN_PARAMS as the Domain size form shows them for this model: a 3D model's Grid choice names z."""
+    if spec.domain.size_z is None:
+        return DOMAIN_PARAMS
+    return tuple(replace(param, choice_labels=_GRID_LABELS_3D, tip=_GRID_TIP_3D)
+                 if param.name == 'coordinates' else param for param in DOMAIN_PARAMS)
+
+
 def domain_values(spec):
     """{DOMAIN_PARAMS name: stored value} of the model's domain."""
     return {param.name: getattr(spec.domain, param.name) for param in DOMAIN_PARAMS}

@@ -9,7 +9,7 @@ from ..app_state.canvas_edit import delete_target
 from ..app_state.mesh_texts import MESH_KIND_LABELS  # noqa: F401 (re-exported: mesh_form)
 from ..app_state.tree import (RENAME_OP, issues_by_node, node_actions, run_node_action, select_geometry_range,
                               set_estimation, tooltip_paragraphs, tree_mesh_estimates, tree_nodes, worst_issue_level)
-from ..app_state.tree import (RESULT_SETTING_ADDERS, RESULT_SETTINGS_TIPS,  # noqa: F401 (re-exported)
+from ..app_state.tree import (PHYSICS_GROUP_TIP, RESULT_SETTING_ADDERS, RESULT_SETTINGS_TIPS,  # noqa: F401 (re-exported)
                               coupling_candidates, solver_candidates)
 from .forms import rich_tooltip
 from .helpers import mesh_swatch_icon, run_user_operation

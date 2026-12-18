@@ -570,8 +570,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   direction's soft slope overshoots a reversal and the points of a degree 2 element end up on both sides. Newton
   globalises by the residual norm (`_residual_step`): the trapezoid JA energy matches H(B) only to the sub-increment
   size, so Armijo on Phi stalls. Its residual test and line-search floor add the round-off of H = B / mu0 - M
-  (FIELD_ROUNDING x max |B| / mu0 x int |curl W_i| over the JA elements, `_curl_mass`): where the applied field passes
-  0 the loads and internal force vanish while B stays remanent, so a purely relative test cannot pass. Refused: ja_ms beside J_s or a bh_curve, JA parameters changed after the first step
+  (FIELD_ROUNDING x max |B| / mu0 x int |curl W_i| over the JA and nonlinear magnet elements, `_remanent_curl_mass`):
+  where the applied field passes 0 the loads and internal force vanish while B stays remanent, so a purely relative
+  test cannot pass. The Armijo slack adds ENERGY_ROUNDING x |B|^2 / mu0 x magnet volume for the same reason. A new law
+  with a remanence joins both. Refused: ja_ms beside J_s or a bh_curve, JA parameters changed after the first step
   (materials_changed), a changed JA element set during a run. The gauge takes the initial JA permeability 1 +
   chi_an(0) / (1 - alpha chi_an(0)). Setting `hysteresis_model`: 'component' (default, independent along x, y, z,
   diagonal tangent) or 'vector' (`vector_hysteresis.VectorJilesAtherton`, the vector inverse model of Leite et al. 2004
@@ -706,7 +708,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `element_measure` / `blocks` (AC `_measure`, `_kept_curl`, Newton `_tangent_pattern`) must refresh in
   `_infinite_changed`.
 - Self-tests `selftests_infinite.py`: cylinder / sphere in B0 against closed forms (1e-2 B0, 3D 3e-2) and the bifilar
-  energy (5e-3), each with a truncated-window run that must be >= 2x worse.
+  energy (5e-3), each with a truncated-window run that must be >= 2x worse. A spherical layer needs >= 3 P2 elements
+  across it: with two the mapped dipole is ~10 % too stiff (3D sphere: B inside +3 % of B0).
 
 ## Thin layers, thin gaps, impedance boundaries (`thin_layers.py`)
 - Formulas and conventions: module header (two-port nu gamma [[coth, -csch], [-csch, coth]](gamma d) on the side
@@ -717,6 +720,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   end node). Every assembly / load / post-process of the solve must use the split `_blocks` and the split numbering
   (n_dofs = window dofs + copies, copies after them; `_potential` has that size, `values` = full_values of the first
   n_original only, i.e. the window side). A new pass over `system.blocks` with `_potential` is wrong beside a sheet.
+  A closed sheet (a tube) links its inside to the outside only through its layer matrix: any connectivity / anchor
+  check takes the operator with `_surface_matrices` added, never the curl matrix alone.
   Copies follow their originals into the constraints (`extended_constraints`); sheets may not touch held regions or
   impedance conductors (one side held only), gaps may not lie on a sheet.
 - Impedance conductors (objects) leave the solve: zero stiffness / sigma_eddy, in `host.held`, dofs only they touch
@@ -797,6 +802,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   B = mu0 M0 (directions sign(M0) / M0 / |M0|), re-applied by `reset_records`, refused to change during a run; the 2D
   transient seeds `_last_B / _last_H` of those elements from the state, A still starts at 0 (the first step's
   numerical_dissipation holds the start-up). 3D remanence beside ja_ms stays refused: this is the magnetised route.
+  An M0 far above the anhysteretic curve can have alpha dM/dHe > 1: H(B) folds back there and any reverse field makes
+  B jump to the other branch in one step (the model, not a solver fault).
 - Superconductor (feature, 2D transient only): A formulation, J = J(E) at E = -dA/dt of the BDF rate replaces sigma E
   (`_Evaluation.current_force`, added in `_base_residual`, `_residual_norm` and the external-field reaction; the
   tangent c0 / dt int J' phi phi on a degree-4 rule). The step context (`SuperconductorTerms.set_step`) is set in
@@ -867,8 +874,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   magnet law against an independent scalar reference (no run); exact layouts so the magnets meet closed forms: a
   magnet layer under an applied tangential H between PMC sides (uniform H: demagnetisation and recoil, 2D and 3D), a
   transversely magnetised cylinder (uniform interior field: the load line B = -mu0 N H, N from the far box, 1e-2), H = 0
-  with all faces PMC (B = B_r(T)), and the Bean slab for the superconductor (heavy, 10 %: the power law with n = 30 is
-  not Bean's critical state).
+  with all faces PMC (B = B_r(T)), and the superconducting slab (heavy) against a 1D H-formulation solution of
+  the same power law: never Bean's closed form, flux creep at n = 30 puts the loss well above it.
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).
 - `selftests_periodic.py` (definition_transient): a 1D-cut iron slab under a coil strip. x_hi is natural: a symmetry
   plane only beside magnetic_fields_ac (no perfect magnetic conductor there; the same image factors in both models),

@@ -34,7 +34,8 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
   scalars print differently). OASIS and STEP / IGES are not written (no 3D booleans).
 - Fab imports (`fab_import.read_layout` -> a model.fab_layout Layout, metres): each reader returns per layer one
   region (`_region`: exact booleans, so overlaps and holes are resolved at read time) and appends a note for anything
-  it skips; what it cannot read correctly (aperture macros, several GDS top cells without `cell`, a DXF / STL / SVG
+  it skips; what it cannot read correctly (aperture macros, several GDS top cells without `cell` (top cells in `GDS_META_CELLS`, e.g. KLayout's `$$$CONTEXT_INFO$$$`, or
+  drawing no shapes are skipped first; a note names only the skipped non-metadata cells), a DXF / STL / SVG
   without a length unit where one is required, ...) raises ValueError. Region rules differ per format and are the
   writers' conventions read back: GDS union per layer / datatype, DXF even-odd per layer (holes as inner
   polylines), SVG per element fill-rule (`boolean(nonzero=...)`) and y flipped, Gerber polarity in file order.

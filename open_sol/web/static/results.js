@@ -168,6 +168,9 @@
     .res-viewer-bar { padding: 2px 6px 4px; }
     .res-viewer { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; border-top: 1px solid var(--rule);
                   background: var(--panel); }
+    .res-viewer-sweep { display: flex; gap: 8px; align-items: center; padding: 4px 6px; margin-top: auto; }
+    .res-viewer-sweep input { flex: 1 1 auto; min-width: 0; }
+    .res-viewer-sweep .num { min-width: 10em; color: var(--ink-2); }
     .res-dialog label { display: block; margin: 3px 0; }
     .res-buttons { justify-content: flex-end; margin-top: 8px; }
   ` }));
@@ -646,8 +649,9 @@
     // an edit reload keeps the last export / error message; failed results replace the report, in red
     if (first || newResults) setMessage(v.message, v.message_error);
     fillField(newResults);
-    fillViewerFields();
+    fillViewerFields(newResults);
     if (newResults) viewerResultsChanged(v);
+    refreshViewer();
     fillLists();
     fillStudyTabs(v);
     fillProfileChoices(v);
@@ -716,7 +720,7 @@
         ...label('Physics', F.physics), ...label('Field', F.component), F.planeLabel, F.planeRow,
         el('span'), el('span', { class: 'res-row' }, el('label', {}, F.followBox, ' Follow live updates'),
           el('button', { text: 'Show', title: 'Show the selected field of the current results on the Model tab',
-                         onclick: () => { showCanvas(); showState(); } })),
+                         onclick: () => { showCanvas(); showChosen(); } })),
         ...label('Colormap', F.cmap), el('span'), el('label', {}, F.symmetricBox, ' Symmetric limits about 0'),
         el('span'), el('span', { class: 'res-row' }, el('label', {}, F.unfold, ' Unfold mirror planes'),
           el('label', {}, F.mesh, ' Show mesh')),
@@ -740,6 +744,7 @@
   const currentPlane = () => (R.views && R.views.planes && F.axis.value && F.position.value !== ''
     ? `${F.axis.value}:${F.position.value}` : null);
   const keptIndex = () => (F.keptSel.value === '' ? null : Number(F.keptSel.value));
+  const keptItems = () => R.views.kept_values.map((k) => [k.index === null ? '' : String(k.index), k.label]);
 
   function fillField(newResults) {
     const v = R.views;
@@ -757,12 +762,13 @@
       fillSelect(F.axis, planes.axes.map((a) => [a.axis, a.text]), F.axis.value || 'z');
       fillPositions(true);
     }
-    fillSelect(F.keptSel, v.kept_values.map((k) => [k.index === null ? '' : String(k.index), k.label]), F.keptSel.value);
+    fillSelect(F.keptSel, keptItems(), newResults ? '' : F.keptSel.value);   // new results: their current state
     F.keptLabel.hidden = F.keptSel.hidden = v.kept_values.length < 2;
     // only when the snapshots it addresses changed: a reload after an edit keeps the slider, the replay and its frames
     if (newResults || sliderKey() !== F.sliderKey) setupSlider();
     if (selection()) sendLiveField(selection());
-    if (v.available && !v.busy && selection() && (!F.shown || (newResults && (F.shown.kind === 'state' || F.shown.kind === 'live')))) {
+    if (v.available && !v.busy && selection() && (!F.shown || (newResults && (F.shown.kind === 'state'
+        || F.shown.kind === 'live' || (F.shown.query.kept ?? null) !== null)))) {   // a sweep value of the earlier run
       showState(true);
     }
   }
@@ -818,7 +824,7 @@
     showCanvas();
     sendLiveField(s);
     snapshotLabel();
-    showState();
+    showChosen();
   }
 
   // the worker's live field follows the chosen field, also when a views load refills the lists (gui _fill_field_list
@@ -927,6 +933,9 @@
     readField(fieldQuery({}), 'state');
   }
 
+  // the chosen field at the chosen sweep value (its kept snapshot), else the session state
+  function showChosen() { return keptIndex() === null ? showState() : fetchSnapshot(); }
+
   function reshow() {   // unfold toggled: the same view again
     if (!F.shown) return;
     if (F.shown.kind === 'frame') { F.frames = null; showFrame(Number(F.slider.value)); fetchSnapshot(); return; }
@@ -992,20 +1001,41 @@
   }
   const rateLabel = () => snapshotLabel();
 
-  function onKeptValue() {   // the chosen sweep value's kept snapshots (or the session's), then show the slider's one
+  function onKeptValue() {   // the chosen sweep value's kept snapshots (or the session's), shown on the canvas
     setupSlider();
-    fetchSnapshot();
+    showCanvas();
+    showChosen();
   }
+
+  // the canvas sweep slider in the field view: the Sweep value choice follows it (matched by value: the document's
+  // sweep may have been edited since the run); a value that cannot be shown puts the slider back
+  OS.on('results_sweep_requested', async ({ parameter, value }) => {
+    if (!R.views || !F.keptSel) { OS.emit('results_sweep_refused'); return; }
+    const entry = R.views.kept_values.find((k) => k.parameter === parameter && k.value === value);
+    if (!entry) {
+      OS.notice(`The results hold no fields at ${parameter} = ${value}: run the sweep with the fields of every value kept.`, true);
+      OS.emit('results_sweep_refused');
+      return;
+    }
+    const before = F.keptSel.value, wanted = String(entry.index);
+    F.keptSel.value = wanted;
+    setupSlider();
+    const shown = await fetchSnapshot();
+    if (shown || F.keptSel.value !== wanted) return;   // shown, or a newer choice is on its way
+    F.keptSel.value = before;
+    setupSlider();
+    OS.emit('results_sweep_refused');
+  });
 
   let snapshotTimer = null;
   function scheduleSnapshot() { clearTimeout(snapshotTimer); snapshotTimer = setTimeout(fetchSnapshot, 150); }
 
-  function fetchSnapshot() {
+  async function fetchSnapshot() {   // the shown field, null when not read
     const info = snapshotInfo();
-    if (!info || !info.count || !selection()) return;
+    if (!info || !info.count || !selection()) return null;
     pauseFollow();
     F.dft = null;
-    readField(fieldQuery({ snapshot: F.slider.value, kept: keptIndex() }), 'snapshot');
+    return readField(fieldQuery({ snapshot: F.slider.value, kept: keptIndex() }), 'snapshot');
   }
 
   /* ---- replay ---- */
@@ -1182,21 +1212,39 @@
      in red on the Viewer's line. A new run marks the page stale; a finished study writes the Viewer's field and
      lands on it (VW.land: set by 'study_finished', used by the reload that follows); New / Open clears it.
      VW.body: the export_html request of the shown page (null: none), VW.version busts the browser cache of a page
-     rewritten under the same id. */
-  const VW = { frame: null, note: null, field: null, write: null, page: null, model: null, switch: null, modes: {},
-               mode: 'model', wanted: 'model', body: null, stale: false, loading: 0, version: 0, land: false };
+     rewritten under the same id. The sweep slider under the page: VW.stops, one per sweep value with kept fields
+     (viewerStops); VW.kept: the chosen stop's export_html `kept` (null: the session).
+     A missing or stale page is written by itself when it is looked at (refreshViewer). VW.writing: a write is in
+     flight; VW.held: the last one was refused, cancelled or too large to write unasked, so it waits for the Show /
+     Update button, which is on screen only when the page is missing, stale or held (syncViewerButton). */
+  const VIEWER_SWEEP_DELAY_MS = 200;   // slider moves settle before the value's page is written
+  const VW = { frame: null, note: null, field: null, sweepRow: null, slider: null, sweepName: null, sweepText: null,
+               stops: [], kept: null, sweepTimer: 0, write: null, page: null, model: null, switch: null, modes: {},
+               mode: 'model', wanted: 'model', body: null, stale: false, writing: false, held: false,
+               loading: 0, version: 0, land: false };
 
   function mountViewer(root) {
     VW.note = el('span', { class: 'res-note' });
     // the Viewer's own field choice (every physics' fields): choosing one shows its page
     VW.field = el('select', { title: 'Field whose page the Viewer shows', disabled: true,
                               onchange: () => showViewerChoice() });
-    VW.write = el('button', { type: 'button', text: 'Show', onclick: () => showViewerChoice() });
+    // a sweep that kept its fields: the value whose page the Viewer shows
+    VW.sweepName = el('span', { style: 'white-space: nowrap' });
+    VW.slider = el('input', { type: 'range', min: '0', step: '1', title: 'Sweep value whose results the Viewer shows',
+                              oninput: () => {
+                                setViewerKept(VW.stops[Number(VW.slider.value)].kept);
+                                clearTimeout(VW.sweepTimer);
+                                VW.sweepTimer = setTimeout(showViewerChoice, VIEWER_SWEEP_DELAY_MS);
+                              } });
+    VW.sweepText = el('span', { class: 'num' });
+    VW.sweepRow = el('div', { class: 'res-viewer-sweep', hidden: true }, VW.sweepName, VW.slider, VW.sweepText);
+    VW.write = el('button', { type: 'button', text: 'Show', hidden: true, onclick: () => showViewerChoice() });
     VW.frame = el('iframe', { class: 'res-viewer', title: 'Field viewer', allowfullscreen: true, hidden: true });
     VW.frame.addEventListener('load', () => sendViewerTheme());
     VW.page = el('div', { class: 'res-viewer-page' },
-                 el('div', { class: 'res-row res-viewer-bar' }, el('span', { text: 'Field' }), VW.field, VW.write, VW.note),
-                 VW.frame);
+                 el('div', { class: 'res-row res-viewer-bar' }, el('span', { text: 'Field' }), VW.field, VW.write,
+                    VW.note),
+                 VW.frame, VW.sweepRow);
     // the preview sets its own element's display: it mounts inside a wrapper that the mode switch hides
     const preview = el('div', { class: 'res-viewer-model' });
     VW.model = el('div', { class: 'res-viewer-model' }, preview);
@@ -1234,13 +1282,30 @@
     VW.model.hidden = mode !== 'model';
     for (const [name, button] of Object.entries(VW.modes)) button.setAttribute('aria-pressed', String(name === mode));
   }
-  OS.on('model_dimensions', () => setViewerMode(VW.wanted));
+  OS.on('model_dimensions', () => { setViewerMode(VW.wanted); refreshViewer(); });
 
   function viewerModeChosen(mode) {   // the switch: the result page written when there is none, a stale one again
     setViewerMode(mode);
-    if (mode !== 'page' || !R.views || !R.views.finished || R.views.busy) return;
-    if (!VW.body) { if (viewerChoice()) showViewerChoice(); }
-    else if (VW.stale) writeViewer(VW.body);
+    refreshViewer();
+  }
+
+  const viewerCanWrite = () => !!R.views && R.views.available && R.views.finished && !R.views.busy && !VW.writing;
+  const viewerOutdated = () => !VW.body || VW.stale;
+
+  // the result page on screen (panel raised, its view chosen, results loaded) but missing or stale: written now
+  function refreshViewer() {
+    if (!VW.page) return;
+    syncViewerButton();
+    if (VW.mode !== 'page' || !VW.page.offsetParent || OS.preview3d.dimensions() === null) return;   // null: not known yet
+    if (!viewerCanWrite() || !viewerOutdated() || VW.held) return;
+    // a stale page as it was asked for (its mode groups), unless another field was chosen since
+    const body = VW.body && VW.body.field === VW.field.value ? VW.body : viewerChoice();
+    if (body) writeViewer(body, true);
+  }
+
+  function syncViewerButton() {   // Show (no page yet) / Update (an old one), only when there is something to write
+    VW.write.hidden = !(viewerCanWrite() && (viewerOutdated() || VW.held));
+    VW.write.textContent = VW.frame.hidden ? 'Show' : 'Update';
   }
 
   OS.showViewer = (mode) => {   // the View menu's 3D preview ('model'), any panel: the Viewer to the front in `mode`
@@ -1253,9 +1318,38 @@
     VW.note.classList.toggle('res-error', !!bad);
   }
 
+  // the sweep slider's stops, in sweep order: the session's own value reads the session (every field, not only the
+  // stored ones); a session of no kept value (a cancelled last value) is a stop of its own at the end
+  function viewerStops() {
+    const values = R.views.kept_values.filter((k) => k.index !== null);
+    if (!values.length) return [];
+    const stops = values.map((k) => ({ index: k.index, kept: k.session ? null : k.index, parameter: k.parameter,
+                                       text: `${k.label} (${k.index + 1})` }));
+    if (!values.some((k) => k.session)) {
+      stops.push({ index: null, kept: null, parameter: values[0].parameter,
+                   text: R.views.kept_values.find((k) => k.index === null).label });
+    }
+    return stops;
+  }
+
+  function setViewerKept(kept) {   // the slider and its text to sweep value `kept` (an index; null: the session)
+    if (!VW.stops.length) { VW.kept = null; return; }
+    const at = VW.stops.findIndex((stop) => stop.kept === kept || (kept !== null && stop.index === kept));
+    if (at < 0) throw new Error(`results.js: the Viewer has no sweep value ${kept}`);
+    VW.kept = VW.stops[at].kept;
+    VW.slider.value = String(at);
+    VW.sweepText.textContent = VW.stops[at].text;
+  }
+
   // every physics' fields of the views, grouped by physics; the choice kept, else the Field tab's shown field
-  function fillViewerFields() {
+  function fillViewerFields(newResults) {
     if (!VW.field || !R.views) return;
+    if (newResults) clearTimeout(VW.sweepTimer);   // a move over the earlier run's values
+    VW.stops = viewerStops();
+    VW.sweepRow.hidden = VW.stops.length < 2;
+    VW.slider.max = String(Math.max(0, VW.stops.length - 1));
+    VW.sweepName.textContent = VW.stops.length ? `Sweep ${VW.stops[0].parameter}:` : '';
+    setViewerKept(!newResults && VW.stops.some((stop) => stop.kept === VW.kept) ? VW.kept : null);
     const v = R.views, before = VW.field.value, key = (f) => `${f.physics}.${f.name}`;
     VW.field.replaceChildren(...v.physics.map((p) => el('optgroup', { label: p.text },
       ...v.fields.filter((f) => f.physics === p.name).map((f) => el('option', { value: key(f), text: f.text })))));
@@ -1268,12 +1362,13 @@
     const field = VW.field && VW.field.value;
     if (!field) return viewerBody();
     const body = { field };
+    if (VW.kept !== null) body.kept = VW.kept;
     const shown = viewerBody();
     if (shown && shown.field === field && shown.dft) body.dft = shown.dft;
     return body;
   }
 
-  function showViewerChoice() {   // the Viewer's field list and Show button
+  function showViewerChoice() {   // the Viewer's field list, sweep slider and Show / Update button
     const body = viewerChoice();
     if (!body) { viewerNote(R.texts.viewer_empty, true); return; }
     setViewerMode('page');
@@ -1285,6 +1380,8 @@
     if (!s) return null;
     const body = { field: `${s.physics}.${s.component}` };
     if (F.shown && F.shown.kind === 'dft' && F.dft) body.dft = F.dft;
+    const kept = F.shown ? F.shown.query.kept ?? null : null;   // the shown field's sweep value
+    if (kept !== null) body.kept = kept;
     return body;
   }
 
@@ -1292,22 +1389,39 @@
   function showInViewer() {
     const body = viewerBody();
     if (!body) { setMessage('Nothing to show in the viewer: show a field first.', true); return; }
-    OS.showViewer('page');
     if (VW.field && [...VW.field.options].some((o) => o.value === body.field)) VW.field.value = body.field;
-    writeViewer(body);
+    if (VW.slider) { clearTimeout(VW.sweepTimer); setViewerKept(body.kept ?? null); }
+    writeViewer(body);         // before the panel is raised: that would write a missing page itself
+    OS.showViewer('page');
   }
 
-  // auto (a finished study): a mode animation past the size cap is not asked about, the note says to press Show
+  // auto (not asked for by the user): a mode animation past the size cap is not asked about, the note says what to press
   async function writeViewer(body, auto = false) {
     const token = ++VW.loading;
+    VW.writing = true;
+    syncViewerButton();
     viewerNote(R.texts.viewer_writing);
-    const failedNote = (text) => { if (token === VW.loading) viewerNote(text, true); };
+    const written = (held) => { VW.writing = false; VW.held = held; syncViewerButton(); };
+    const failedNote = (text) => {
+      if (token !== VW.loading) return;
+      viewerNote(text, true);
+      // a sweep value that was refused: the slider back to the page still shown
+      const samePage = !!VW.body && !VW.stale && VW.body.field === body.field;
+      if (samePage) setViewerKept(VW.body.kept ?? null);
+      written(!samePage);
+    };
     let reply;
     try { reply = await OS.post('/api/results/export_html', body); }
     catch (e) { failedNote(`Viewer page not written: ${e.message}`); return; }
     if (token !== VW.loading) return;
     if (!reply.available) { failedNote(reply.message); return; }
-    if (reply.too_large && auto) { VW.body = body; VW.stale = true; viewerNote(R.texts.viewer_large); return; }
+    if (reply.too_large && auto) {
+      VW.body = body;
+      VW.stale = true;
+      viewerNote(R.texts.viewer_large);
+      written(true);
+      return;
+    }
     if (reply.too_large) {   // a mode animation past the size cap: the mode page ask
       const boxes = reply.groups.map((g) => el('input', { type: 'checkbox', checked: g.checked }));
       const total = el('p');
@@ -1319,6 +1433,7 @@
       if (token !== VW.loading) return;
       if (!ok) {   // the page already shown keeps its line
         viewerNote(VW.body ? (VW.stale ? R.texts.viewer_stale : VW.note.dataset.shown || '') : R.texts.viewer_empty);
+        written(true);
         return;
       }
       writeViewer({ ...body, fields: reply.groups.filter((g, i) => boxes[i].checked).map((g) => g.group) });
@@ -1331,26 +1446,34 @@
     VW.note.dataset.shown = `${reply.what} (page written to ${reply.path})`;
     viewerNote(VW.note.dataset.shown);
     setViewerMode('page');
+    written(false);
   }
 
   function viewerResultsChanged(v) {   // a run / build event: the page is the earlier run's; a finished study lands
     const done = v.available && v.finished && !v.busy;
+    ++VW.loading;          // a write in flight is the earlier results'
+    VW.writing = false;
+    VW.held = false;
     if (VW.land && done) {   // the Viewer's field (the Field tab's shown one unless chosen in the Viewer)
       VW.land = false;
       const body = viewerChoice() || VW.body;
-      if (body) { OS.showViewer('page'); writeViewer(body, true); return; }
+      if (body) { writeViewer(body, true); OS.showViewer('page'); return; }
     }
-    if (!VW.body) return;
-    VW.stale = true;
-    viewerNote(R.texts.viewer_stale);
-    // the result page on screen: the new results' page at once
-    if (done && VW.mode === 'page' && VW.page && VW.page.offsetParent) writeViewer(VW.body);
+    if (VW.body) {
+      VW.body = { ...VW.body };
+      delete VW.body.kept;   // a sweep value of the earlier run: the new results' page shows their current state
+      VW.stale = true;
+    }
+    if (VW.note) viewerNote(VW.body ? R.texts.viewer_stale : R.texts.viewer_empty);
   }
 
   function clearViewer() {   // New / Open: the page was the old model's; the Viewer shows the 3D model
     ++VW.loading;
+    clearTimeout(VW.sweepTimer);
     VW.body = null;
     VW.stale = false;
+    VW.writing = false;
+    VW.held = false;
     VW.land = false;
     setViewerMode('model');
     if (!VW.frame) return;
@@ -1765,6 +1888,7 @@
   // the Viewer: right of the Model tab (order 0), which is the View column's first tab and the one a page opens on
   OS.registerPanel('viewer', {
     title: 'Viewer', area: 'right', order: 5, mount: mountViewer,
+    shown: () => refreshViewer(),   // a page missing or gone stale while another tab was in front
     update(state) { if (OS.preview3d) OS.preview3d.update(state); },   // the 3D model follows edits and the selection
   });
 

@@ -46,6 +46,9 @@ PROGRESS_STAGES = {
     'Noise spectra': 'Thermal noise',
     'Parameter estimation': STUDY,
     'Stationary solve': 'Stationary solve',
+    'Static bias solve': 'Stationary solve',   # a stationary study with a small-signal physics: bias, then the rest
+    'Small-signal solve': 'Stationary solve',
+    'Periodic steady-state solve': 'Periodic steady-state solve',
     'Time stepping': 'Time loop',
     'Optimization': 'Optimization loop',
 }

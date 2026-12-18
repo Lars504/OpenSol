@@ -485,7 +485,7 @@
 
   /* buttons: plain (commit `value`), 'file' (server file dialog, commits the path), 'selection' (commits the ticked
      row ids of grid `grid`), 'show_results' (shows the Results panel; nothing is committed), 'show_panel' (shows panel
-     `panel`, e.g. 'flow') */
+     `panel`, e.g. 'flow'), 'node_menu' (opens the tree context menu of node `path` under the button) */
   function buttonEditor(field) {
     const reason = field.reason || '';
     const button = h('button', { type: 'button', text: field.text || field.label,
@@ -499,7 +499,7 @@
       S.buttonHold = true;
       setButtonsDisabled(true);
       try {
-        if (await pressButton(currentField(field.key) || field)) await nextFetch();
+        if (await pressButton(currentField(field.key) || field, button)) await nextFetch();
       } finally {
         S.buttonHold = false;
         setButtonsDisabled(false);
@@ -519,8 +519,13 @@
   }
 
   // -> true when a commit was accepted (the form changes), false when nothing was committed or it was refused
-  async function pressButton(field) {
+  async function pressButton(field, button) {
     const OS = os();
+    if (field.action === 'node_menu') {
+      const box = button.getBoundingClientRect();
+      await OS.nodeMenu(box.left, box.bottom, field.path);
+      return false;
+    }
     if (field.action === 'show_results') { OS.showPanel('results'); return false; }
     if (field.action === 'show_panel') { OS.showPanel(field.panel); return false; }
     if (field.action === 'file') {

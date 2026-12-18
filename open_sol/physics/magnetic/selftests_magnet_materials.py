@@ -3,7 +3,7 @@ superconductor (superconductor.py): the law itself against an independent scalar
 cylinder in magnetostatics on its 2D load line, irreversible demagnetisation by a reverse pulse in
 magnetic_fields_transient (2D) and magnetic_fields_transient_3d against the recoil-line construction, B_r(T) of a
 temperature expression at two temperatures, a pre-magnetised Jiles-Atherton layer in 3D against the scalar model
-started from the same state, and the AC loss of a superconducting slab against Bean's critical state. Registered by
+started from the same state, and the AC loss of a superconducting slab against a 1D power-law solution. Registered by
 definition_magnetostatics, definition_transient and definition_transient3d (the case tuples below)."""
 import math
 
@@ -310,9 +310,14 @@ def _check_temperature(results_by_name):
 
 # ---- magnetic_transient_3d_premagnetized_hysteresis ----
 _PM_JA = {'ja_ms': 1.6e6, 'ja_a': 1100.0, 'ja_k': 400.0, 'ja_c': 0.2, 'ja_alpha': 1.6e-3}
-_PM_INITIAL = 1.0e6               # A/m initial M_x (B = mu0 M0 = 1.26 T at H = 0)
-_PM_FIELD, _PM_FREQUENCY, _PM_STEPS = -3e3, 50.0, 20   # A/m amplitude (a reverse half wave first), Hz, steps / period
+# A/m initial M_x (B = mu0 M0 = 1.13 T at H = 0); from ~9.2e5 up alpha dM/dHe > 1 there: H(B) folds back, and any
+# reverse field makes B jump
+_PM_INITIAL = 9.0e5
+# A/m amplitude, Hz, steps / period. The forward half wave first: the first step (927 A/m) is past the coercive field
+# (~ja_k), so a reverse one would already switch the layer
+_PM_FIELD, _PM_FREQUENCY, _PM_STEPS = 3e3, 50.0, 20
 _PM_TOLERANCE = 1e-5              # float32 probe against the scalar model solved to 1e-13 T
+_PM_START_TOLERANCE = 0.1         # first step against mu0 M0: reversible rise ~7 %, a demagnetised start ~19 % low
 
 
 def _premagnetized_spec():
@@ -372,7 +377,7 @@ def _check_premagnetized(results_by_name):
     checks.add_error('flux_history', max(abs(float(b) - e) for b, e in zip(values, expected)) / scale, _PM_TOLERANCE,
                      steps=int(times.size))
     remanent = MU0 * float32_value(_PM_INITIAL)
-    checks.add('starts_magnetized', abs(float(values[0]) - remanent) < 0.1 * remanent, float(values[0]))
+    checks.add_relative('starts_magnetized', float(values[0]), remanent, _PM_START_TOLERANCE)
     return checks.result(initial_flux=remanent)
 
 
@@ -384,9 +389,11 @@ _SC_PENETRATION = _SC_CRITICAL * _SC_HALF                # H_p = J_c a [A/m]
 _SC_AMPLITUDE = 0.5 * _SC_PENETRATION                    # H_m [A/m]
 _SC_FREQUENCY, _SC_STEPS, _SC_PERIODS = 1.0, 200, 2      # Hz, steps per period, periods (the second is measured)
 _SC_THICKNESS = 1.0                                      # m
-# Bean's slab loss per cycle and volume (H_m <= H_p): (2 / 3) mu0 H_m^3 / H_p. The power law (n 30, E ~ 2 E_c at the
-# surface: J ~ 1.02 J_c) and the backward-Euler steps move it by a few %
-_SC_TOLERANCE = 0.1
+_SC_CRITICAL_FIELD = 1e-4                                # V/m, E_c
+# Reference: the same power law solved in 1D for H. Bean's (2 / 3) mu0 H_m^3 / H_p is only reported: at n 30 the stored
+# current creeps below J_c while E << E_c, so the flux goes deeper and the loss (~1 / J^2) is well above Bean's
+_SC_REFERENCE_CELLS, _SC_REFERENCE_SAMPLES = 200, 4000   # cells over the half thickness, loss samples over a period
+_SC_TOLERANCE = 0.05             # 20 um triangles and backward-Euler steps against the fine 1D solution
 _SC_BALANCE_TOLERANCE = 1e-6     # |energy_balance_error| / eddy_energy
 
 
@@ -397,7 +404,8 @@ def _bean_spec():
                             {'H_x': _SC_AMPLITUDE, 'waveform': 'sine', 'frequency': _SC_FREQUENCY}),
                 FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
                 FeatureSpec('tape', 'superconductor', ['all'], {'critical_current_density': _SC_CRITICAL,
-                                                                'power_index': _SC_INDEX, 'critical_field': 1e-4})]
+                                                                'power_index': _SC_INDEX,
+                                                                'critical_field': _SC_CRITICAL_FIELD})]
     step = 1.0 / (_SC_FREQUENCY * _SC_STEPS)
     return _spec_2d('Superconducting slab in an AC field (E-J power law)', (_SC_WIDTH, 2.0 * _SC_HALF), features,
                     _SC_ELEMENT, [], [], {'time_step': step, 'thickness': _SC_THICKNESS, 'nonlinear_tolerance': 1e-8,
@@ -407,13 +415,45 @@ def _bean_spec():
                                     _scalar_2d('balance_error', 'energy_balance_error')])
 
 
+def _power_law_slab_loss():
+    """Loss of the last period per volume [J/m^3] of the slab by an independent 1D solution in H: mu0 dH/dt = dE/dx,
+    J = dH/dx, E = E_c (J / J_c)^n on the half thickness (H(0) the drive, E = 0 at the centre), adaptive LSODA."""
+    import numpy as np
+    from scipy.integrate import solve_ivp
+    width = _SC_HALF / _SC_REFERENCE_CELLS
+    omega = 2.0 * math.pi * _SC_FREQUENCY
+
+    def current_and_field(time, inner):   # J, E at the cell centres; inner: H / H_m at the cell edges past the surface
+        levels = np.concatenate(([math.sin(omega * time)], inner))
+        ratio = np.diff(levels) * (_SC_AMPLITUDE / (width * _SC_CRITICAL))
+        return _SC_CRITICAL * ratio, _SC_CRITICAL_FIELD * np.sign(ratio) * np.abs(ratio) ** _SC_INDEX
+
+    def rate(time, inner):
+        electric = current_and_field(time, inner)[1]
+        return np.diff(np.append(electric, -electric[-1])) / (MU0 * width * _SC_AMPLITUDE)   # E odd about the centre
+
+    period = 1.0 / _SC_FREQUENCY
+    end = _SC_PERIODS * period
+    times = np.linspace(end - period, end, _SC_REFERENCE_SAMPLES + 1)
+    solution = solve_ivp(rate, (0.0, end), np.zeros(_SC_REFERENCE_CELLS), method='LSODA', t_eval=times, lband=1,
+                         uband=1, rtol=1e-7, atol=1e-9, max_step=period / _SC_STEPS)
+    if not solution.success:
+        raise RuntimeError(f'the 1D power-law slab reference failed: {solution.message}')
+    power = np.empty(times.size)
+    for index, time in enumerate(times):
+        current, electric = current_and_field(time, solution.y[:, index])
+        power[index] = float(current @ electric) / _SC_REFERENCE_CELLS   # mean J E over the half thickness
+    return float(np.sum(0.5 * (power[1:] + power[:-1]) * np.diff(times)))
+
+
 def _check_bean(results_by_name):
-    """The last period's tape_cycle_loss / volume against (2 / 3) mu0 H_m^3 / H_p; the energy balance."""
+    """The last period's tape_cycle_loss / volume against the 1D power-law solution (Bean's value reported); the
+    energy balance."""
     derived = results_by_name['run'].summary()['derived']
     volume = _SC_WIDTH * 2.0 * _SC_HALF * _SC_THICKNESS
     bean = 2.0 / 3.0 * MU0 * _SC_AMPLITUDE ** 3 / _SC_PENETRATION
     checks = SubChecks()
-    checks.add_relative('cycle_loss', float(derived['Q_cycle']) / volume, bean, _SC_TOLERANCE)
+    checks.add_relative('cycle_loss', float(derived['Q_cycle']) / volume, _power_law_slab_loss(), _SC_TOLERANCE)
     checks.add_error('energy_balance', abs(float(derived['balance_error'])) / abs(float(derived['E_eddy'])),
                      _SC_BALANCE_TOLERANCE)
     return checks.result(bean_loss_J_m3=bean)
@@ -471,15 +511,17 @@ TRANSIENT_MAGNET_CASES = (
         check=_check_temperature),
     SelfTestCase(
         name='magnetic_transient_superconductor_bean',
-        label='Magnetic fields transient: AC loss of a superconducting slab (power law against Bean)',
+        label='Magnetic fields transient: AC loss of a superconducting slab (E-J power law)',
         description=(f'magnetic_fields_transient: a slab {2 * _SC_HALF * 1e3:g} mm thick (y) and '
                      f'{_SC_WIDTH * 1e3:g} mm wide on {_SC_ELEMENT * 1e6:g} um triangles, superconductor feature '
                      f'(J_c {_SC_CRITICAL:g} A/m^2, n {_SC_INDEX:g}, E_c 1e-4 V/m), H_x = {_SC_AMPLITUDE:g} sin(2 pi '
                      f'{_SC_FREQUENCY:g} t) A/m (half the penetration field J_c a) on both faces, perfect magnetic '
                      f'conductor on the x faces, {_SC_PERIODS} periods of {_SC_STEPS} backward-Euler steps. The second '
-                     "period's tape_cycle_loss per volume against Bean's (2 / 3) mu0 H_m^3 / H_p (tolerance "
-                     f'{_SC_TOLERANCE:g}: the power law and the steps), |energy_balance_error| / eddy_energy <= '
-                     f'{_SC_BALANCE_TOLERANCE:g}.'),
+                     "period's tape_cycle_loss per volume against an independent 1D solution of the same power law in H "
+                     f'({_SC_REFERENCE_CELLS} cells, adaptive steps; tolerance {_SC_TOLERANCE:g}: the triangles and the '
+                     'steps), |energy_balance_error| / eddy_energy <= '
+                     f"{_SC_BALANCE_TOLERANCE:g}. Bean's (2 / 3) mu0 H_m^3 / H_p is reported, not compared: flux creep "
+                     'at this n raises the loss above it.'),
         specs=lambda: {'run': _bean_spec()}, check=_check_bean, heavy=True),
 )
 
@@ -501,6 +543,7 @@ TRANSIENT_3D_MAGNET_CASES = (
                      f'Jiles-Atherton layer ({_PM_JA}) started from ja_initial_m_x = {_PM_INITIAL:g} A/m (B = mu0 M0 '
                      f'at H = 0) in H_x = {_PM_FIELD:g} sin(2 pi {_PM_FREQUENCY:g} t) A/m, one period of {_PM_STEPS} '
                      'steps: the centre B_x per step against the scalar inverse JA model started from the same '
-                     f'state (tolerance {_PM_TOLERANCE:g}), the first step near the remanent mu0 M0.'),
+                     f'state (tolerance {_PM_TOLERANCE:g}), the first step near the remanent mu0 M0 (tolerance '
+                     f'{_PM_START_TOLERANCE:g}).'),
         specs=lambda: {'run': _premagnetized_spec()}, check=_check_premagnetized),
 )

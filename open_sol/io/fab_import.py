@@ -48,7 +48,8 @@ def read_layout(paths, unit=None, cell=None, tolerance=None) -> tuple:
     """(Layout, sources {layer: file}) of the files at paths (one path or a list): plane layers (loops) and solid
     layers (triangles; Layout.solid only when every layer is one); layers of the same name in several files are
     merged. unit [m] = one file unit of DXF / SVG / STL files (overrides the file's own unit; required when the file
-    names none); cell = the GDS top cell (default: the one cell no other references); tolerance [m] = chord error of
+    names none); cell = the GDS top cell (default: the one cell no other references that draws shapes, KLayout's
+    $$$CONTEXT_INFO$$$ skipped); tolerance [m] = chord error of
     sampled curves (default: the GDS database unit, 1 um for Gerber, 1e-3 file units for DXF / SVG). ValueError for a
     file a reader cannot read correctly."""
     paths = [paths] if isinstance(paths, (str, Path)) else list(paths)
@@ -162,6 +163,7 @@ _GDS_TYPES = {0x00: 'HEADER', 0x01: 'BGNLIB', 0x02: 'LIBNAME', 0x03: 'UNITS', 0x
               0x13: 'COLROW', 0x15: 'NODE', 0x16: 'TEXTTYPE', 0x1A: 'STRANS', 0x1B: 'MAG', 0x1C: 'ANGLE',
               0x21: 'PATHTYPE', 0x2A: 'NODETYPE', 0x2D: 'BOX', 0x2E: 'BOXTYPE', 0x30: 'BGNEXTN', 0x31: 'ENDEXTN'}
 _GDS_ELEMENTS = ('BOUNDARY', 'PATH', 'SREF', 'AREF', 'TEXT', 'NODE', 'BOX')
+GDS_META_CELLS = ('$$$CONTEXT_INFO$$$',)   # KLayout's PCell / library bookkeeping cell: skipped silently as a top
 
 
 def _gds_real8(payload) -> float:
@@ -233,10 +235,17 @@ def _read_gds(path, cell, tolerance, notes) -> list:
                   if element['kind'] in ('SREF', 'AREF')}
     if cell is None:
         tops = [name for name in order if name not in referenced]
-        if len(tops) != 1:
+        drawing = {}
+        layout_tops = [name for name in tops
+                       if name not in GDS_META_CELLS and _gds_draws_shapes(name, structures, drawing, set())]
+        if len(layout_tops) != 1:
             raise ValueError(f"the GDS file has {len(tops)} top cells ({', '.join(tops) or 'a reference cycle'}): "
                              f'{CELL_HINT}')
-        cell = tops[0]
+        cell = layout_tops[0]
+        empty_tops = [name for name in tops if name != cell and name not in GDS_META_CELLS]   # metadata: silent
+        if empty_tops:
+            notes.append(f"GDS top cell '{cell}' imported; skipped the top cells that draw no shapes: "
+                         f"{', '.join(empty_tops)}")
     elif cell not in structures:
         raise ValueError(f"no GDS cell '{cell}'; cells: {', '.join(order)}")
     tolerance = database_unit if tolerance is None else tolerance
@@ -248,6 +257,23 @@ def _read_gds(path, cell, tolerance, notes) -> list:
         region = _region([[ring] for ring in rings])
         result.append((f'{layer}/{datatype}', [ring * database_unit for ring in region]))
     return result
+
+
+def _gds_draws_shapes(name, structures, memo, active) -> bool:
+    """True when the cell, or a cell it places, holds a BOUNDARY / PATH / BOX (memo: {cell: answer}; cycles and
+    missing cells count as drawing nothing here: _gds_cell refuses them when imported)."""
+    if name in memo:
+        return memo[name]
+    if name in active or name not in structures:
+        return False
+    active.add(name)
+    answer = any(element['kind'] in ('BOUNDARY', 'PATH', 'BOX')
+                 or (element['kind'] in ('SREF', 'AREF')
+                     and _gds_draws_shapes(element['sname'], structures, memo, active))
+                 for element in structures[name])
+    active.discard(name)
+    memo[name] = answer
+    return answer
 
 
 def _gds_magnifications(top, structures) -> dict:

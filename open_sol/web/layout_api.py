@@ -27,8 +27,11 @@ fields, texts and answer checks from app_state.layout_export / layout_import.
                            during the import), 'replace' the File > New / Open replacement (ModelDocument.set_spec,
                            untitled; the page asks about unsaved changes first); the files Read layers read are
                            not read again while unchanged (layout_import.read_files). Refusals as the export's."""
+import os
+
 from ..app_state import layout_import
 from ..app_state.layout_export import dialog_info, export_arguments, export_report
+from .app_settings import DIRECTORIES
 
 
 def register(app):
@@ -66,8 +69,9 @@ def _post_export(app, req):
 def _get_import_info(app, _req):
     with app.doc_lock:
         spec = app.document.spec.copy()
-        model_path = app.document.path
-    folder = app.app_settings.start_directory('import', model_path)[0]
+    # the folder this process last imported from, else the working folder the server started in (not the model's)
+    remembered = app.app_settings.get(DIRECTORIES).get('import', '')
+    folder = remembered if remembered and os.path.isdir(remembered) else os.getcwd()
     return layout_import.dialog_info(spec, folder)
 
 

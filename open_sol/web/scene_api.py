@@ -89,7 +89,8 @@ from ..app_state.canvas_scene import (ABSORBING_FILL_RGBA, CUT_LINE_COLOR, GRID_
                                       FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HOVER_COLOR, channel_glyph_type,
                                       enabled_features, field_cells, face_texts, glyph_color, glyph_geometry,
                                       glyph_symbol, highlight_request, material_color)
-from ..app_state.canvas_sweep import (BUILD_MESH_TIP, MODEL_VALUES_TIP, SLIDER_TIP, model_values_enabled,
+from ..app_state.canvas_sweep import (BUILD_MESH_TIP, MODEL_VALUES_TIP, RESULTS_SLIDER_TIP, SLIDER_TIP,
+                                      model_values_enabled,
                                       shown_sweep_value, slider_rows, sweep_axes, sweep_status, valid_choice,
                                       value_estimates)
 from ..app_state.document import mesh_of_node
@@ -365,6 +366,7 @@ class _Shown:
     adapted: object = None        # the results' mesh refinement level estimate of the shown mesh (None: the model's)
     level_text: str = ''          # 'mesh refinement level k' of `adapted`
     generation: int = 0           # app.document_generation (canvas.js drops its view choices on a new document)
+    results_value: tuple | None = None   # field view: (parameter, value) of the shown sweep results
 
 
 def _shown(app, view) -> _Shown:
@@ -425,7 +427,8 @@ def _shown(app, view) -> _Shown:
     model, spec = cached
     return _Shown(model, view, spec, registry, node, wanted_view, field_key, has_field, field, cells,
                   style.colormap, axes, choice, parameters, status, drawing, element_status, running, field_drawing,
-                  adapted, level_text if adapted is not None else '', generation)
+                  adapted, level_text if adapted is not None else '', generation,
+                  results_value if field is not None else None)
 
 
 # ---- JSON ----
@@ -587,12 +590,19 @@ def _sweep_json(shown):
     """Sweep slider rows, Model values and Build mesh state, the size / memory line (None without a sweep)."""
     if not shown.axes:
         return None
-    rows = slider_rows(shown.axes, shown.choice, shown.parameters, shown.running)
+    results_value = shown.results_value
+    rows = slider_rows(shown.axes, shown.choice, shown.parameters, shown.running, results_value)
+    values_of = dict(shown.axes)
+    swept = None if results_value is None else results_value[0]   # its slider picks the shown results' sweep value
     status = shown.sweep_status
     return {'running': None if shown.running is None else list(shown.running),
             'rows': [{'parameter': row.parameter, 'count': row.count, 'index': row.index, 'text': row.text,
-                      'enabled': row.enabled, 'tip': SLIDER_TIP.format(parameter=row.parameter)} for row in rows],
-            'choice': shown.choice, 'model_values': model_values_enabled(shown.choice, shown.running),
+                      'enabled': row.enabled, 'values': list(values_of[row.parameter]),
+                      'results': row.parameter == swept,
+                      'tip': (RESULTS_SLIDER_TIP if row.parameter == swept else SLIDER_TIP).format(
+                          parameter=row.parameter)} for row in rows],
+            'choice': shown.choice,
+            'model_values': results_value is None and model_values_enabled(shown.choice, shown.running),
             'model_values_tip': MODEL_VALUES_TIP, 'build_mesh_tip': BUILD_MESH_TIP,
             'status': None if status is None else {'text': status.text, 'over': status.over,
                                                    'build_mesh': status.build_mesh,

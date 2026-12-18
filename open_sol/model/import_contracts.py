@@ -177,8 +177,9 @@ CONTRACTS = (
     Contract('model_analytic', 'model.analytic imports only model.expressions at module level (GUI-thread safe)',
              importers=('model.analytic',), scope='module', only=('model.expressions',)),
     Contract('model_result_views', 'model.result_views (the result-view data both GUIs share) imports only '
-             'model.analytic and model.expressions at module level (GUI-thread safe, no session)',
-             importers=('model.result_views',), scope='module', only=('model.analytic', 'model.expressions')),
+             'model.analytic, model.expressions and core.solver_base (ResultNotSolved; standard library only) at module '
+             'level (GUI-thread safe, no session)', importers=('model.result_views',), scope='module',
+             only=('model.analytic', 'model.expressions', 'core.solver_base')),
     Contract('builder_session_no_study', 'model.study imports the builder: builder / session (and the field_access '
              'modules, model.estimates) never import model.study',
              importers=('model.builder', 'model.session', 'model.field_access*', 'model.estimates'),

@@ -311,7 +311,8 @@ def _check_growth(add):
     growing = analytic > 0.2
     _close(add, 'mi_growth_rates', measured[growing], analytic[growing], _GROWTH, scale=1.0,
            note='-1 + sqrt(rho^2 - k_mu^2), k_mu = zeta + d2 mu^2 / 2 - 2 rho')
-    fastest = int(modes[np.argmax(measured)])
+    # the fastest of the growing lines: the others are driven by four-wave mixing of these, not at their own rate
+    fastest = int(modes[growing][np.argmax(measured[growing])])
     add('mi_fastest_sideband', fastest == int(modes[np.argmax(analytic)]) == 11, value=fastest)
 
 

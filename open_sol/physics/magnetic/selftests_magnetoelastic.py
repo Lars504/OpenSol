@@ -71,9 +71,9 @@ def _tangential_pressure(applied, permeability):
     return 0.5 * MU0 * field ** 2 * (float(float32_value(permeability)) - 1.0)
 
 
-def _curve_magnetisation():
-    """M / Ms of the J_s iron at _SATURATING_B: (B - mu0 H(B)) / J_s."""
-    return (_SATURATING_B - MU0 * _curve_field(_SATURATING_B)) / _IRON_SATURATION
+def _relative_magnetisation(kind, flux_density):
+    """m = M / Ms of the saturating iron or the magnet at B along the field: (B - mu0 H(B)) / J_s of the coupling."""
+    return (flux_density - MU0 * _iron_field(kind, flux_density)) / _POLARIZATION
 
 
 # ---- spec helpers ----
@@ -308,9 +308,10 @@ def _check_fem(run_table):
 _LAMBDA, _POLARIZATION = 1e-3, 1.0         # lambda_s, J_s [T] of the coupling
 _STRICTION_MU = 101.0                      # M = B / mu0 (1 - 1 / 101) = 0.5 / mu0 at B = 0.505 T: m = 0.5
 _STRICTION_B = 0.505                       # T
-# run: (magnetic type, iron kind, axisymmetric, applied B, m^2 (time-harmonic: the average 1/2 |m|^2))
+# run: (magnetic type, iron kind, axisymmetric, applied B, m^2 (time-harmonic: the average 1/2 |m|^2; None: from the
+# material's own law, _relative_magnetisation))
 _STRICTION_RUNS = {
-    'magnetostatics_planar': (_MAGNETOSTATICS, 'magnet_x', False, _MAGNET[1] / 2, 0.25),   # H = 0: M = B_r / 2 / mu0
+    'magnetostatics_planar': (_MAGNETOSTATICS, 'magnet_x', False, _MAGNET[1] / 2, None),   # H < 0: m = 0.976
     'magnetostatics_axisymmetric': (_MAGNETOSTATICS, f'linear_{_STRICTION_MU:g}', True, _STRICTION_B, 0.25),
     'ac_planar': (_AC, f'linear_{_STRICTION_MU:g}', False, _STRICTION_B, 0.125),
     'transient_planar': (_TRANSIENT, 'saturating', False, _SATURATING_B, None),           # m of the J_s curve
@@ -351,8 +352,8 @@ def _check_striction(results_by_name):
     """Mean strain_ii = lambda_s m^2 along the field and -lambda_s m^2 / 2 across, relative to lambda_s m^2."""
     checks = SubChecks()
     for run, results in results_by_name.items():
-        type_name, _, axisymmetric, _, squared = _STRICTION_RUNS[run]
-        squared = _curve_magnetisation() ** 2 if squared is None else squared
+        type_name, kind, axisymmetric, applied, squared = _STRICTION_RUNS[run]
+        squared = _relative_magnetisation(kind, applied) ** 2 if squared is None else squared
         dims = 3 if type_name in (_MAGNETOSTATICS_3D, _AC_3D, _TRANSIENT_3D) else 2
         axis = 'y' if axisymmetric else 'x'
         along = _LAMBDA * squared
@@ -451,8 +452,9 @@ MAGNETOELASTIC_CASES = (
         description=('magnetic_solid_magnetostriction (lambda_s = 1e-3, J_s = 1 T) from ' + _run_list(_STRICTION_RUNS)
                      + ': the whole window magnetised uniformly along x (axisymmetric z) on rollers at the lo faces '
                      '(2D planar plane stress). Mean strain lambda_s m^2 along the field, -lambda_s m^2 / 2 across: '
-                     'm = 0.5 (magnet at H = 0, mu 101 at 0.505 T, magnetostatics_3d at H = 0.005 T / mu0), the '
-                     'time-harmonic average m^2 = 0.125, the transient J_s iron m = (1.5 T - mu0 H(1.5 T)) / J_s. '
+                     'm = 0.5 (mu 101 at 0.505 T, magnetostatics_3d at H = 0.005 T / mu0), the time-harmonic average '
+                     'm^2 = 0.125, the magnet (B_r 1 T, mu 1.05) at 0.5 T and the transient J_s iron at 1.5 T '
+                     'm = (B - mu0 H(B)) / J_s of their own law. '
                      f'Tolerance {_TOLERANCE:g} of lambda_s m^2 ({_TOLERANCE_3D_A:g} for the 3D A formulations).'),
         specs=_striction_specs, check=_check_striction),
     SelfTestCase(

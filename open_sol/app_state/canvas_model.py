@@ -46,6 +46,8 @@ MIN_FRAME_FRACTION = 0.5          # fitted view frame: each side at least this f
 INFO_BOX_MAX_FRACTION = 0.3       # text box below the plot: its text's height (placed at a fit / resize, so text
 #                                   never moves the plot in between) up to this fraction of the area, scrolled beyond
 SCALE_BAR_TOLERANCE = 0.05         # scale bar: a vertical bar too where the y scale differs from x by more than this
+OUTSIDE_DOMAIN_TEXT = ('Geometry larger than the simulated region: only the part inside is simulated (Select domain '
+                       'on the canvas picks the region).')
 
 
 def node_view(node_path):
@@ -368,6 +370,8 @@ def evaluate(inputs, mode='geometry', view='xy', layer=None, cuts=None, field_da
     model.shapes = resolve_geometry(spec, parameters, errors=geometry_errors)
     model.problems.extend(f'Geometry {name!r}: {message}' for name, message in geometry_errors.items())
     model.consumed = consumed_objects(spec) | {name for name in model.shapes if is_array_copy(name)}
+    if not window_map.mapped and _reaches_outside(model):
+        model.problems.append(OUTSIDE_DOMAIN_TEXT)
     mesh, mesh_error = inputs.mesh_result
     if mesh_error:
         model.problems.append(f"Mesh '{model.mesh_name}': {mesh_error}" if several_meshes(spec)
@@ -397,6 +401,18 @@ def evaluate(inputs, mode='geometry', view='xy', layer=None, cuts=None, field_da
     except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
         model.problems.append(f'Material preview: {error_message(exc)}')
     return model
+
+
+def _reaches_outside(model) -> bool:
+    """True when a top-level domain object reaches beyond the Cartesian x-y window (0..size_x, 0..size_y)."""
+    tolerance = 1e-9 * max(model.size_x, model.size_y)
+    for name, shape in model.shapes.items():
+        if name in model.consumed or GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
+            continue
+        x0, y0, x1, y1 = bounding_box(name, model.shapes)
+        if x0 < -tolerance or y0 < -tolerance or x1 > model.size_x + tolerance or y1 > model.size_y + tolerance:
+            return True
+    return False
 
 
 def _evaluate_layers(model, spec, parameters, mode, view, layer, field_data):

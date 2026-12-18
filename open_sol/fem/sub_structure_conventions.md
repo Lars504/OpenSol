@@ -498,7 +498,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   1 at the inner surface. The Jacobian is singular ON the outer surface: never evaluate it at nodes there (rule
   points only; `rational_depth` raises at s >= P), and layer elements get `quadrature_degree` (+2, capped).
 - Radial kinds need the inner surface to be a circle / sphere about the centre (checked to 1e-6 relative on the inner
-  nodes): a faceted mesh is fine as long as its vertices lie on the surface (curved / gmsh outlines).
+  nodes): a faceted mesh is fine as long as its vertices lie on the surface (curved / gmsh outlines). A 3D layer
+  element may then have all four corners on the inner sphere (a notch between facets): the map is the identity in it.
 - Consumers: `magnetostatics.curl_quadrature` (2D curl blocks: Piola B' = F B / det F), `diffusion3d` stiffness via
   `SplitCoefficient` (det F F^-1 C F^-T). Stiffness only: loss / capacity on a stretched layer raise.
 

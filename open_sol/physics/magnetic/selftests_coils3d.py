@@ -94,7 +94,10 @@ _RINGS = {'a': (3, 6), 'b': (9, 12)}                # cells along x of the two s
 _RING_OUTER, _RING_INNER = ((2, 2), (8, 8)), ((4, 4), (6, 6))   # cells in y, z
 _RING_TURNS = 20
 _RING_FREQUENCY = 1e3                               # Hz (no conductor: the AC field is the static one)
-_PATH_TOLERANCE = 2e-2      # axis ramp vs computed uniform path: the J distributions differ in the corners
+# axis ramp vs computed uniform path: two definitions of the current in the ring corners, not a mesh error. The ramp's
+# distance ratio pulls the mid-winding contour in there (s = 0.41 at the corner's centre), a uniform |J| turns it square
+# (0.5): about 2 % of the enclosed area on this ring, more with the few elements of a corner.
+_PATH_TOLERANCE = 5e-2
 _MATRIX_TOLERANCE = 1e-8    # symmetry and coil-result identity (one factor, double solves)
 _AC_TOLERANCE = 2e-2        # Nedelec A vs reduced scalar potential on equal cells (+ gauge term ~1e-4)
 
@@ -197,7 +200,7 @@ COILS_3D_SELFTEST_CASES = (
                      f'{_RING_CELL * 1e3:g} mm, P2, cpu, every face insulation. magnetostatics_3d with the axis ramp '
                      "(coils3d) and with the computed path ('cut' at the ring's z centre, crossing at +y, 'uniform'), "
                      'ring a at 1 A, b at 0 A, plus the inductance_matrix feature: L_aa and M_ab agree between the two '
-                     f'paths to {_PATH_TOLERANCE:g} relative (the J distributions differ only in the corners); per run '
+                     f'paths to {_PATH_TOLERANCE:g} relative (the two J distributions differ in the corners); per run '
                      f'the matrix is symmetric and L_aa = coil a\'s inductance to {_MATRIX_TOLERANCE:g}. '
                      f'magnetic_fields_ac_3d at {_RING_FREQUENCY:g} Hz on the computed rings with impedance_matrix: '
                      f'Im Z / omega against the static matrix to {_AC_TOLERANCE:g} (Nedelec A vs scalar potential '

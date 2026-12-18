@@ -47,9 +47,10 @@ ANALYTIC_CURVES_NODE = ('analytic_curves',)
 DERIVED_CURVES_NODE = ('derived_curves',)
 RESULT_GROUP_NODES = (DERIVED_VALUES_NODE, ANALYTIC_CURVES_NODE, DERIVED_CURVES_NODE)
 MESHES_NODE = ('meshes',)        # the Meshes group; one ('mesh', name) child per ModelSpec.meshes entry
+PHYSICS_NODE = ('physics_list',)  # the Physics group (always shown); one ('physics', name) child per ModelSpec.physics
 # StudySpec.estimation under Study: exists (node_exists) only while the study has one; edits are section 'study'
 ESTIMATION_NODE = ('estimation',)
-_ROOT_NODES =frozenset({('model',), ('parameters',), ('geometry',), ('selections',), ('materials',),
+_ROOT_NODES =frozenset({('model',), ('parameters',), ('geometry',), ('selections',), ('materials',), PHYSICS_NODE,
                          ('couplings',), MESHES_NODE, ('solvers',), ('study',), ('results',), COMPUTED_RESULTS_NODE,
                          *RESULT_GROUP_NODES})
 # named node kind -> (ModelSpec list attribute, ModelSpec lookup method); features live in their physics
@@ -62,7 +63,7 @@ _NAMED_NODES = {'parameter': ('parameters', 'parameter'), 'geometry': ('geometry
 _TREE_NODE_KINDS = frozenset({'geometry', 'selection', 'material', 'physics', 'feature', 'coupling', 'mesh',
                               'solver', 'derived', 'curve', 'derived_curve'})
 _PARENT_NODES = {'parameter': ('parameters',), 'geometry': ('geometry',), 'selection': ('selections',),
-                 'material': ('materials',), 'physics': ('model',), 'coupling': ('couplings',),
+                 'material': ('materials',), 'physics': PHYSICS_NODE, 'coupling': ('couplings',),
                  'mesh': MESHES_NODE, 'solver': ('solvers',),
                  'derived': DERIVED_VALUES_NODE, 'curve': ANALYTIC_CURVES_NODE, 'derived_curve': DERIVED_CURVES_NODE,
                  'derived_plot': DERIVED_CURVES_NODE}

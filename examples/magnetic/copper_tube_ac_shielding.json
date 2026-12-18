@@ -1,0 +1,71 @@
+{
+  "title": "Copper tube shielding an alternating field (magnetic fields AC, thin layer, analytic)",
+  "description": "Currents induced in a thin copper tube keep an alternating field out, better at higher frequency, against the exact solution of the tube.\n\n### Model\n- Planar `magnetic_fields_ac` on quadratic triangles: the cross-section of a long copper tube (radius `R_tube` = 10 mm, wall `d_wall` = 0.1 mm) across a uniform horizontal field of amplitude `B0` = 1 mT.\n- `tube` (thin_layer): the wall is a line, not a meshed region. The field across its thickness is solved by formula, so a wall 100 times thinner than the radius costs no small triangles, even where the current crowds to its outer face (the skin effect).\n- `applied` (external_field): the field held on the window edges, 12 radii from the centre.\n- Parameter sweep of the frequency `f` over 200 Hz - 2 MHz, cpu. The wall is thinner than the skin depth up to about 440 kHz.\n\n### Analytic\nThe references solve a wall of real thickness between the radii r1 and r2 with modified Bessel functions I_n, K_n. With gamma = (1 + j) / delta, the skin depth delta, z1 = gamma r1, z2 = gamma r2 and Q = K_2(z1) I_0(z2) - I_2(z1) K_0(z2):\n- Field inside, uniform: `B_in / B0 = 2 / (z1^2 Q)`.\n- Outside, the tube adds a dipole field of strength `M B0 r2^2`, with `M = 2 (K_2(z1) I_1(z2) + I_2(z1) K_1(z2)) / (z2 Q) - 1`. M goes from 0 (tube invisible) to -1 (field kept out).\n- Heat in the wall per metre: `-2 pi f pi r2^2 B0^2 Im(M) / mu0`.\n- Thin-wall rule of thumb, good while the wall is thinner than the skin depth: `B_in / B0 = 1 / sqrt(1 + (f / f_c)^2)` with `f_c = 1 / (pi mu0 sigma d R)`, here 4.4 kHz.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `shielding` | field at the centre over `B0` | tolerance 3 % |\n| `shielding_off_centre` | the same at 0.6 radii from the centre: the field inside is uniform | tolerance 3 % |\n| `wall_loss` | heat in the wall per metre of tube [W/m] | tolerance 3 % |\n\nThe wall drawn as a line at its mid radius is about 1 % off, the ratio of wall to radius. The window edges add up to about 0.7 %.\n\n### Sweep tab\nUse logarithmic axes.\n- `shielding` versus `f` with the exact curve and the rule of thumb `thin_wall_rule` (not checked): above 440 kHz the skin effect makes the shield much better than the rule says.\n- `wall_loss` versus `f`: it grows as f^2, levels off above `f_c`, then rises slowly once the skin effect sets in.\n\n### Line profile tab\nLast sweep value, 2 MHz: `B_beside`, the field squeezed to almost twice `B0` beside the tube, decaying to `B0`.\n\n### Field tab\n`B_abs`: dark inside the tube, bright above and below it.\n\n### Notes\nSet `conductivity` to 3.8e7 for aluminium, or raise `relative_permeability` for a steel foil (the references hold for 1 only).",
+  "version": 2,
+  "parameters": [
+    {"name": "f", "expression": "4*kHz", "description": "frequency of the field [Hz]; swept 200 Hz - 2 MHz"},
+    {"name": "B0", "expression": 0.001, "description": "amplitude of the applied field [T]"},
+    {"name": "R_tube", "expression": "10*mm", "description": "mid radius of the tube wall [m]"},
+    {"name": "d_wall", "expression": "0.1*mm", "description": "wall thickness [m]"},
+    {"name": "sigma_cu", "expression": 5.8e7, "description": "electrical conductivity of the copper [S/m]"},
+    {"name": "half_window", "expression": "12*R_tube", "description": "half the window side, the position of the tube's centre [m]"},
+    {"name": "r1", "expression": "R_tube - d_wall/2", "description": "inner radius of the wall in the exact solution [m]"},
+    {"name": "r2", "expression": "R_tube + d_wall/2", "description": "outer radius of the wall in the exact solution [m]"},
+    {"name": "delta", "expression": "1/sqrt(pi*f*mu0_const*sigma_cu)", "description": "skin depth in the copper [m]"},
+    {"name": "f_c", "expression": "1/(pi*mu0_const*sigma_cu*d_wall*R_tube)", "description": "frequency where a thin wall starts to shield [Hz]"},
+    {"name": "S_exact", "expression": "abs(2/(((1 + 1j)*r1/delta)**2*(besselk(2, (1 + 1j)*r1/delta)*besseli(0, (1 + 1j)*r2/delta) - besseli(2, (1 + 1j)*r1/delta)*besselk(0, (1 + 1j)*r2/delta))))", "description": "exact field inside the tube over B0"},
+    {"name": "M_re", "expression": "re(2*(besselk(2, (1 + 1j)*r1/delta)*besseli(1, (1 + 1j)*r2/delta) + besseli(2, (1 + 1j)*r1/delta)*besselk(1, (1 + 1j)*r2/delta))/((1 + 1j)*r2/delta*(besselk(2, (1 + 1j)*r1/delta)*besseli(0, (1 + 1j)*r2/delta) - besseli(2, (1 + 1j)*r1/delta)*besselk(0, (1 + 1j)*r2/delta)))) - 1", "description": "exact dipole strength of the tube, in phase with the field"},
+    {"name": "M_im", "expression": "im(2*(besselk(2, (1 + 1j)*r1/delta)*besseli(1, (1 + 1j)*r2/delta) + besseli(2, (1 + 1j)*r1/delta)*besselk(1, (1 + 1j)*r2/delta))/((1 + 1j)*r2/delta*(besselk(2, (1 + 1j)*r1/delta)*besseli(0, (1 + 1j)*r2/delta) - besseli(2, (1 + 1j)*r1/delta)*besselk(0, (1 + 1j)*r2/delta))))", "description": "exact dipole strength of the tube, a quarter period out of phase"},
+    {"name": "P_exact", "expression": "-2*pi*f*pi*r2**2*B0**2*M_im/mu0_const", "description": "exact heat in the wall per metre of tube [W/m]"},
+    {"name": "h_tube", "expression": "0.08*R_tube", "description": "triangle size in and at the tube [m]"},
+    {"name": "h_far", "expression": "R_tube", "description": "largest triangle size, towards the window edges [m]"}
+  ],
+  "domain": {"size_x": "2*half_window", "size_y": "2*half_window"},
+  "geometry": [
+    {"name": "tube", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "R_tube"}},
+    {"name": "point_centre", "kind": "point", "params": {"x": "half_window", "y": "half_window"}},
+    {"name": "point_off_centre", "kind": "point", "params": {"x": "half_window", "y": "half_window + 0.6*R_tube"}}
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_ac",
+      "settings": {"geometry": "planar", "frequency": "f", "discretization": "quadratic"},
+      "features": [
+        {"name": "applied", "type": "external_field", "selection": ["all"], "params": {"B_x": "B0", "B_y": 0.0},
+         "enabled": true},
+        {"name": "tube", "type": "thin_layer", "selection": ["tube"],
+         "params": {"thickness": "d_wall", "conductivity": "sigma_cu", "relative_permeability": 1.0}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "h_far", "max_ratio": 1.2,
+              "refinements": [{"object": "tube", "dx": "h_tube"}]}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.B_abs", "magnetic.A_abs"],
+            "sweep": {"parameter": "f", "values": [200, 1000, 4000, 20000, 100000, 500000, 2000000]}},
+  "derived_values": [
+    {"name": "shielding", "expression": "magnetic_B_abs/B0", "selection": [], "operation": "at",
+     "point": "point_centre", "reference": "S_exact", "tolerance": 0.03},
+    {"name": "shielding_off_centre", "expression": "magnetic_B_abs/B0", "selection": [], "operation": "at",
+     "point": "point_off_centre", "reference": "S_exact", "tolerance": 0.03},
+    {"name": "wall_loss", "expression": "magnetic_tube_loss", "selection": [], "operation": "expression",
+     "reference": "P_exact", "tolerance": 0.03}
+  ],
+  "analytic_curves": [
+    {"name": "shielding_exact", "target": "sweep", "series": "shielding", "expression": "S_exact", "tolerance": 0.03},
+    {"name": "thin_wall_rule", "target": "sweep", "series": "shielding", "expression": "1/sqrt(1 + (f/f_c)**2)"},
+    {"name": "wall_loss_exact", "target": "sweep", "series": "wall_loss", "expression": "P_exact", "tolerance": 0.03},
+    {"name": "B_beside", "target": "line",
+     "expression": "B0*sqrt((1 - M_re*(r2/(y - half_window))**2)**2 + (M_im*(r2/(y - half_window))**2)**2)",
+     "tolerance": 0.03,
+     "line": ["half_window", "half_window + 1.2*R_tube", "half_window", "half_window + 5*R_tube"],
+     "field": "magnetic.B_abs"}
+  ]
+}

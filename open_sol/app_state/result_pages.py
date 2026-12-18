@@ -23,7 +23,8 @@ RESULTS_VIEWER_EMPTY = ('A finished run shows its field here, to turn, zoom, col
                         'the Field list (or press Show in viewer on the Results Field tab).')
 RESULTS_VIEWER_STALE = ('This page shows an earlier run: the new results are shown here when the run has finished.')
 RESULTS_VIEWER_WRITING = 'Writing the viewer page…'
-RESULTS_VIEWER_LARGE = 'The mode animation of this field is large: press Show to choose the mode groups to include.'
+RESULTS_VIEWER_LARGE = ('The mode animation of this field is large: press Show / Update to choose the mode groups to '
+                        'include.')
 
 
 def file_stem(text, default='plot'):

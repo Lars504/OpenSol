@@ -13,12 +13,9 @@ import math
 import numpy as np
 
 from ...core.constants import MU0
-from ...fem.periodic_constraints import SymmetryMap
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import FeatureSpec
-from .mirror_totals import MirrorTotals
-from .periodic import PERIODIC_FEATURE, periodic_condition
 
 _MM = 1e-3
 _LINEAR_TOLERANCE = 1e-9       # sector vs full of a linear model: two direct solves of one discrete problem
@@ -30,7 +27,9 @@ _SATURATING_TOLERANCE = 1e-6   # sector vs full of the saturating machine: each 
 _Q_SIDE = 40 * _MM
 _Q_CELLS = 20                                   # square cells per side (2 mm: the radii below lie on cell edges)
 _RADII = (8 * _MM, 12 * _MM, 14 * _MM, 20 * _MM, 28 * _MM)   # rotor, magnet ring, bore, slot bottom, stator yoke
-_SLOTS = {'a': (20.0, 35.0, 1.0), 'b': (55.0, 70.0, -1.0)}   # coil sides: (angles [deg], current sign) per pole
+# coil sides: (angles [deg], current sign) per pole; equal signs, as +/- about the pole axis (45 deg) gives no torque
+_SLOTS = {'a': (20.0, 35.0, 1.0), 'b': (55.0, 70.0, 1.0)}
+_LEAST_TORQUE = 1e-2                            # |torque| / energy (full machine, per m) the machine must exceed
 _REMANENCE = 1.1                                # T, radial (out of the rotor) on the pole of the sector
 _MAGNET_MU, _ROTOR_MU, _STATOR_MU = 1.05, 1000.0, 2000.0
 _STATOR_POLARIZATION = 1.5                      # T: the teeth saturate (magnetostatics)
@@ -85,6 +84,7 @@ def _triangle_mesh(points, triangles):
 
 
 def _rotations(angle, copies, centre):
+    from ...fem.periodic_constraints import SymmetryMap
     symmetry = SymmetryMap('rotation', angle=math.radians(angle), centre=centre)
     return [None] + [symmetry.power(index) for index in range(1, copies)]
 
@@ -245,6 +245,7 @@ def _machine(centroids, variant):
 def _quarter_models(variant, build):
     """(sector physics, full physics, sector mesh, full mesh, maps, signs, coil names) of the machine pole: 90 deg
     antiperiodic about the window's lower corner vs four copies with alternating signs."""
+    from .periodic import periodic_condition
     points, triangles = _grid(0.0, 0.0, _Q_SIDE, _Q_SIDE, _Q_CELLS, _Q_CELLS)
     sector_mesh = _triangle_mesh(points, triangles)
     maps = _rotations(90.0, 4, (0.0, 0.0))
@@ -273,6 +274,7 @@ def _check_static_quarter(_):
     torque, coil linkage per copy; refusals on the sector: a coil on the antiperiodic cut, an external field, a mesh
     whose cut faces are sampled differently."""
     from ...fem.domain import TriangleDomain
+    from .periodic import periodic_condition
     from .solver_fem import MagneticFEMPhysics
     sector, full, sector_mesh, full_mesh, maps, signs, coils = _quarter_models('static', _static)
     checks = SubChecks()
@@ -290,7 +292,7 @@ def _check_static_quarter(_):
     checks.add_relative('energy', sector.field_energy(), full.field_energy(), tolerance)
     torque = sector.window_mirror_factor * _gap_torque(sector_mesh, sector_flux, _RADII[1], _RADII[2])
     checks.add_relative('torque', torque, _gap_torque(full_mesh, full_flux, _RADII[1], _RADII[2]), tolerance)
-    checks.add('torque_nonzero', abs(torque) > 0.0, torque)
+    checks.add('torque_nonzero', abs(torque) > _LEAST_TORQUE * full.field_energy(), torque)
     linkages = {}
     for name in coils:
         linkage = sector.coil_results(next(coil for coil in sector.coils if coil.name == name))['flux_linkage']
@@ -371,6 +373,7 @@ def _check_half_turn(_):
     """180 deg periodic about the y_lo midpoint (y_lo onto itself) with a coil crossing the cut (its copy joins it:
     factor 2) vs the full model (both halves, the coil drawn whole with twice the turns): B per element, element A,
     energy, coil linkage."""
+    from .periodic import periodic_condition
     width, height = _HALF_SIZE
     points, triangles = _grid(0.0, 0.0, width, height, *_HALF_CELLS)
     sector_mesh = _triangle_mesh(points, triangles)
@@ -408,6 +411,8 @@ def _check_half_turn(_):
 def _check_translation(_):
     """One antiperiodic cell (x_lo onto x_hi, cells 2) vs two periodic cells (cells 1), the second with the magnet
     and coil currents reversed: B, element A, energy, coil linkages per copy."""
+    from ...fem.periodic_constraints import SymmetryMap
+    from .periodic import periodic_condition
     width, height = _CELL_SIZE
     points, triangles = _grid(0.0, 0.0, width, height, *_CELL_CELLS)
     sector_mesh = _triangle_mesh(points, triangles)
@@ -459,6 +464,8 @@ def _check_quarter_3d(_):
     faces, vs four rotated copies with alternating signs: B per element, energy."""
     from ...fem.domain3d import TetrahedronDomain
     from ...fem.mesh3d import build_tetrahedron_mesh, structured_box_mesh
+    from ...fem.periodic_constraints import SymmetryMap
+    from .periodic import periodic_condition
     from .solver_fem3d import MagneticFEMPhysics3D
     side_edges = np.linspace(0.0, _BOX_SIDE, _BOX_CELLS[0] + 1)
     sector_mesh = structured_box_mesh(side_edges, side_edges, np.linspace(0.0, _BOX_HEIGHT, _BOX_CELLS[1] + 1))
@@ -502,23 +509,23 @@ def _check_quarter_3d(_):
     return checks.result(energy=full.field_energy(), elements=[sector_mesh.n_elements, full_mesh.n_elements])
 
 
-class _RulesStub(MirrorTotals):
-    """A MirrorTotals user without fields: the copy factors and refusals alone."""
-
-    type_label = 'periodic rules'
-    name = 'stub'
-
-    def __init__(self, mirror_faces=None):
-        self.coils = []
-        if mirror_faces:
-            self.set_mirror_faces(mirror_faces)
-
-
 def _check_rules(_):
     """PeriodicCondition of feature values (copies, sign, map) and its refusals; MirrorTotals copy factors (window and
     coils) and refusals (coil on an antiperiodic cut, closed winding on a cut, conditions after coils, mirror planes
     after conditions, a rotation beside a mirror plane or another condition, a shared face)."""
+    from .mirror_totals import MirrorTotals
+    from .periodic import periodic_condition
     square, wide = (0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 2.0, 1.0)
+
+    class _RulesStub(MirrorTotals):
+        """A MirrorTotals user without fields: the copy factors and refusals alone."""
+        type_label = 'periodic rules'
+        name = 'stub'
+
+        def __init__(self, mirror_faces=None):
+            self.coils = []
+            if mirror_faces:
+                self.set_mirror_faces(mirror_faces)
 
     def values(**changes):
         return {'source_face': 'y_lo', 'periodicity': 'antiperiodic', 'transform': 'rotation', 'sector_angle': 90.0,
@@ -581,6 +588,7 @@ def _check_rules(_):
 def _pipeline_specs():
     """'run': the 1 x 0.1 mm current sheet between insulation x faces, periodic y (cells _PIPELINE_CELLS) on a mesh
     the feature asks for (matching y sides), P2."""
+    from .periodic import PERIODIC_FEATURE
     from .selftests import _BAND, _CURRENT_DENSITY, _RUN, _band_rectangle, _energy_value
     from .selftests_fem import _fem_model
     cells = FeatureSpec('cells', PERIODIC_FEATURE, ['y_hi'], {'source_face': 'y_lo', 'periodicity': 'periodic',
@@ -615,7 +623,8 @@ PERIODIC_SYMMETRY_SELFTEST_CASES = (
             f'CPU, scripted: one pole of a 4-pole machine in a 40 mm square quarter ({_Q_CELLS} x {_Q_CELLS} cells, '
             'P2): rotor iron, a '
             f'radially magnetised ring ({_REMANENCE:g} T), air gap, a stator (mu {_STATOR_MU:g}, J_s '
-            f'{_STATOR_POLARIZATION:g} T: Newton) with two coil sides off the cuts; periodic_condition 90 deg '
+            f'{_STATOR_POLARIZATION:g} T: Newton) with two coil sides of one current direction off the cuts (torque '
+            f'above {_LEAST_TORQUE:g} of the energy); periodic_condition 90 deg '
             'antiperiodic about the window corner vs four rotated copies with alternating signs. B per element '
             '(rotated, signed), the air-gap B, element A dofs, energy (x 4), the Arkkio air-gap torque (x 4) and each '
             f"copy's coil linkage within {_SATURATING_TOLERANCE:g} (each Newton run stops at {_NEWTON_TOLERANCE:g}); "

@@ -585,7 +585,8 @@ templates, describe. Current state, no changelog.
   it (materials change per wavelength).
 - Coupled wavelength scan (`StudyType.coupled_points`, frequency_domain only): `_run_coupled_wavelengths` is chosen when
   a runner coupling or DMU reads a harmonic / pulsed physics; validate turns the reader errors into one info only when
-  every physics lists the background study (else the errors name the physics that cannot join: em_modes, FDTD).
+  every physics lists the background study or runs on one of its `PhysicsType.coupled_wavelength_grids` (em_fdfd_3d on
+  tetrahedra, which has no stationary study); else the errors name the physics that cannot join (em_modes, FDTD).
   Nothing is reset between wavelengths (list order = scan direction); a harmonic solver needs a settable `omega`
   property (FDFD, BOR, EME).
 - Derived series (`_SnapshotRecorder(series_axis=)`: time_dependent, frequency_domain): summary `derived_series` lives

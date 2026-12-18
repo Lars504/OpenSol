@@ -1,0 +1,82 @@
+{
+  "title": "AC loss of a superconducting slab against field amplitude (magnetic fields transient, power-law superconductor)",
+  "description": "Current fronts enter a superconducting slab in an AC field. The loss per cycle follows Bean's formula, the limit of an ideal superconductor, to 10-20 %.\n\n### Model\n- A slab 2 mm thick (along y), endless in the other directions, in a field along its surface. Planar `magnetic_fields_transient` on triangles; the window is a strip two triangles wide, as nothing changes along x.\n- `slab` (superconductor): the electric field rises steeply with the current density, `E = E_c (J / J_c)^n`, with `J_c` = 1e8 A/m^2, `E_c` = 1e-4 V/m and `power_index` n = 30. An ideal superconductor has an endless n.\n- `drive`: H_x = `H_m` sin(2 pi `frequency` t) on both faces, 1 Hz. The perfect magnetic conductors on the left and right keep the field along x.\n- `H_p` = `J_c` x `half_thickness` = 100 kA/m is the penetration field: the surface field at which the two current fronts meet in the middle (Bean).\n- One and a half periods of 80 time steps each. The first half period magnetises the slab, the loss is taken over the full period after it.\n- Parameter sweep of `amplitude_ratio` = `H_m` / `H_p` over 0.5-3, cpu.\n\n### Analytic\nBean's critical-state model: wherever current flows, its density is `J_c`. It is an approximation here, the limit of a large power index. Loss per cycle and volume:\n- Partial penetration, `H_m` < `H_p`: `2 mu0 H_m^3 / (3 H_p)`.\n- Full penetration, `H_m` > `H_p`: `2 mu0 H_p (H_m - 2 H_p / 3)`.\n\nWhy a finite n differs:\n- Partial penetration: currents left by earlier parts of the cycle creep below `J_c`, so the flux goes deeper and the loss lies above Bean's, the more the smaller the amplitude.\n- Full penetration: a fast field change drives the current density above `J_c`, by 11 % at the surface at `amplitude_ratio` = 3, which raises the loss too.\n\nPower law itself, fully penetrated: the electric field grows linearly from the middle, `E = mu0 (dH/dt) u half_thickness`, with u the distance from the middle over `half_thickness`. At the end of the run, where the falling applied field passes through zero, this gives `J = J_surface u^(1/n)` and the field profile `B_x = mu0 J_surface half_thickness n / (n + 1) (1 - u^(1 + 1/n))`.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `Q_cycle` | loss per cycle and volume over the last period [J/m^3] | against Bean: about 15-20 % above in partial penetration, 10 % in full penetration (tolerance 25 %) |\n| `loss_factor` | `Q_cycle` / (2 mu0 `H_m`^2), the loss relative to the field energy | as `Q_cycle` |\n| `balance_error` | error of the energy balance over the loss energy | no reference: close to 0 |\n\n### Sweep tab\n- `Q_cycle`, best on log axes: it grows with the cube of the amplitude up to `H_p`, then only in proportion to it.\n- `loss_factor`: largest near `amplitude_ratio` = 4/3, where Bean gives 0.375.\n\n### Line profile tab\nLast sweep value, `amplitude_ratio` = 3:\n- `B_profile`: B_x across the slab at the end of the run against the power-law solution (tolerance 3 %).\n- `J_profile`: the current density there, opposite in the two halves (no tolerance: it jumps in the middle).\n- `first_front`: B_x at 1/40 of the first period, when the current has entered about half way, against Bean (no tolerance: the power law rounds the front).\n\n### Field tab\n`J_z` with the Snapshot slider: the currents enter from both faces, and after each turn of the field a new layer of opposite current pushes in. For fronts that stop before the middle, lower `amplitude_ratio` and switch off the sweep.\n\n### Probes tab\n`B_middle`: zero while the slab shields its middle; at large amplitude a distorted wave that lags the applied field.\n\n### Notes\n- A larger `power_index` brings the loss closer to Bean and needs smaller time steps. A frequency 10 times higher raises the current density by about 8 %.\n- `h_mesh` must resolve the penetration depth, about `amplitude_ratio` x `half_thickness`.\n- Keep `n_periods` at 1.5: the formula of `B_profile` is for the falling field at the end of the run.\n- The Kim field of `slab` makes the critical current density fall with the field; neither formula above holds then.",
+  "version": 2,
+  "parameters": [
+    {"name": "J_c", "expression": 1e8, "description": "critical current density [A/m^2]"},
+    {"name": "power_index", "expression": 30, "description": "exponent n of the power law; a large n approaches Bean's model"},
+    {"name": "E_c", "expression": 1e-4, "description": "electric field at the critical current density [V/m]"},
+    {"name": "half_thickness", "expression": "1*mm", "description": "half the slab thickness [m]"},
+    {"name": "frequency", "expression": 1.0, "description": "frequency of the applied field [Hz]"},
+    {"name": "amplitude_ratio", "expression": 3.0, "description": "field amplitude over the penetration field; swept 0.5-3"},
+    {"name": "H_p", "expression": "J_c*half_thickness", "description": "penetration field of Bean's model [A/m]"},
+    {"name": "H_m", "expression": "amplitude_ratio*H_p", "description": "amplitude of the applied field [A/m]"},
+    {"name": "n_periods", "expression": 1.5, "description": "simulated periods; the loss is taken over the last whole one"},
+    {"name": "steps_per_period", "expression": 80, "description": "time steps per period; a multiple of 40, the snapshots per period"},
+    {"name": "h_mesh", "expression": "40*um", "description": "triangle size [m]"},
+    {"name": "width", "expression": "2*h_mesh", "description": "width of the modelled strip [m]; no effect on the results"},
+    {"name": "depth", "expression": 1.0, "description": "length out of the drawing plane [m]; no effect on the results"},
+    {"name": "Q_bean", "expression": "where(amplitude_ratio <= 1, 2/3*mu0_const*H_p**2*amplitude_ratio**3, 2*mu0_const*H_p**2*(amplitude_ratio - 2/3))", "description": "Bean's loss per cycle and volume [J/m^3]; limit of a large power index"},
+    {"name": "E_surface", "expression": "mu0_const*2*pi*frequency*H_m*half_thickness", "description": "electric field at the faces at the end of the run, fully penetrated [V/m]"},
+    {"name": "J_surface", "expression": "J_c*(E_surface/E_c)**(1/power_index)", "description": "current density of the power law at E_surface [A/m^2]"}
+  ],
+  "domain": {"size_x": "width", "size_y": "2*half_thickness"},
+  "geometry": [
+    {"name": "middle", "kind": "point", "params": {"x": "0.3*width", "y": "half_thickness + 0.3*h_mesh"}}
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient",
+      "settings": {"geometry": "planar", "time_step": "1/(steps_per_period*frequency)", "thickness": "depth",
+                   "nonlinear_tolerance": 1e-8, "nonlinear_max_iterations": 200},
+      "features": [
+        {"name": "drive", "type": "magnetic_field", "selection": ["y_lo", "y_hi"],
+         "params": {"H_x": "H_m", "waveform": "sine", "frequency": "frequency"}, "enabled": true},
+        {"name": "sides", "type": "perfect_magnetic_conductor", "selection": ["x_lo", "x_hi"], "params": {},
+         "enabled": true},
+        {"name": "slab", "type": "superconductor", "selection": ["all"],
+         "params": {"critical_current_density": "J_c", "power_index": "power_index", "critical_field": "E_c",
+                    "kim_field": 0.0}, "enabled": true},
+        {"name": "B_middle", "type": "probe", "selection": ["middle"], "params": {"component": "B_x"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent",
+            "settings": {"duration": "n_periods/frequency", "output_interval": "1/(40*frequency)"},
+            "stored_fields": ["magnetic.J_z", "magnetic.B_x"],
+            "sweep": {"parameter": "amplitude_ratio", "values": [0.5, 0.8, "4/3", 2.0, 3.0]}},
+  "derived_values": [
+    {"name": "Q_cycle", "expression": "magnetic_slab_cycle_loss/(width*2*half_thickness*depth)", "selection": [],
+     "operation": "expression", "reference": "Q_bean", "tolerance": 0.25},
+    {"name": "loss_factor", "expression": "Q_cycle/(2*mu0_const*H_m**2)", "selection": [], "operation": "expression",
+     "reference": "Q_bean/(2*mu0_const*H_m**2)", "tolerance": 0.25},
+    {"name": "balance_error", "expression": "magnetic_energy_balance_error/magnetic_eddy_energy", "selection": [],
+     "operation": "expression"}
+  ],
+  "analytic_curves": [
+    {"name": "bean_loss", "target": "sweep", "series": "Q_cycle", "expression": "Q_bean", "tolerance": 0.25},
+    {"name": "bean_loss_factor", "target": "sweep", "series": "loss_factor",
+     "expression": "Q_bean/(2*mu0_const*H_m**2)", "tolerance": 0.25},
+    {"name": "B_profile", "target": "line",
+     "expression": "mu0_const*J_surface*half_thickness*power_index/(power_index + 1)*(1 - (abs(y - half_thickness)/half_thickness)**(1 + 1/power_index))",
+     "tolerance": 0.03, "line": ["0.3*width", "h_mesh/2", "0.3*width", "2*half_thickness - h_mesh/2"],
+     "field": "magnetic.B_x"},
+    {"name": "J_profile", "target": "line",
+     "expression": "sign(y - half_thickness)*J_surface*(abs(y - half_thickness)/half_thickness)**(1/power_index)",
+     "line": ["0.3*width", "h_mesh/2", "0.3*width", "2*half_thickness - h_mesh/2"], "field": "magnetic.J_z"},
+    {"name": "first_front", "target": "line",
+     "expression": "mu0_const*max(0, H_m*sin(pi/20) - J_c*min(y, 2*half_thickness - y))",
+     "line": ["0.3*width", "h_mesh/2", "0.3*width", "2*half_thickness - h_mesh/2"], "field": "magnetic.B_x",
+     "snapshot": 1}
+  ]
+}

@@ -112,10 +112,9 @@ def _study_issues(vctx, path, feature_type):
 
 def _element_order(context) -> int:
     """Nedelec degree of the physics (2 when its settings do not resolve: the larger figure)."""
-    from ...model.meshing import physics_settings
     try:
-        settings = physics_settings(context.registry.physics_type(context.physics_spec.type), context.physics_spec,
-                                    context.parameters)
+        settings = resolve_values(context.registry.physics_type(context.physics_spec.type).settings,
+                                  context.physics_spec.settings or {}, context.parameters)
     except (ValueError, KeyError, TypeError):   # reported by the physics' validate
         return 2
     return element_order(settings)

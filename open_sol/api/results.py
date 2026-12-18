@@ -24,7 +24,7 @@ from ..model.interface_sampling import interface_line_profile, line_curve_field_
 from ..model.scene_3d import build_scene, object_cut_targets
 from ..model.schema import get_registry
 from ..model.session import VOLUME_MAX_BYTES, analysis_data, display_data
-from ..model.study import LogEvent, release_session
+from ..model.study import LogEvent, release_session, sweep_value_spec
 from ..model.study_sectors import ordered_sector_specs
 from ..viz.common import line_profile
 from ..viz.result_plots import (VECTOR_STYLES, far_field_wavelengths, save_field_figure, save_line_profile_figure,
@@ -64,6 +64,15 @@ def _stored_cut_index(snapshot, plane):
         raise ValueError(f"this snapshot stores no cut normal to {plane[0]!r} (study stored_cuts: "
                          f"{stored_text or 'none'}; the default cut is plane=None)")
     return min(on_axis, key=lambda index: abs(planes[index][1] - float(plane[1])))
+
+
+@dataclass(frozen=True, eq=False)
+class _SnapshotRecord:
+    """A snapshot's FieldData in the place of a saved FieldRecord (sweep_value_results)."""
+    data: object
+
+    def field_data(self):
+        return self.data
 
 
 @dataclass
@@ -330,6 +339,27 @@ class Results(ResultsPages):
             raise IndexError(f'snapshot {snapshot} out of range for the {len(snapshots)} kept snapshots of sweep value '
                              f'{index}')
         return self._snapshot_entry_field(snapshots[snapshot], name, physics, plane)
+
+    def sweep_value_results(self, index) -> 'Results':
+        """CPU-only Results of sweep value index from its kept snapshots (SweepSpec.keep_fields): its stored fields and
+        snapshots with the model at that value; no feature results."""
+        kept = self._data.sweep_snapshots
+        if not kept:
+            raise KeyError('no kept sweep snapshots: run the sweep with keep_fields true')
+        if not 0 <= index < len(kept):
+            raise IndexError(f'sweep value index {index} out of range for {len(kept)} sweep values')
+        snapshots = kept[index]
+        if not snapshots:
+            raise ValueError(f'sweep value index {index} kept no snapshots (it failed, or none were stored)')
+        if self.spec is None:
+            raise ValueError('a sweep value needs the model spec of the run (missing from this run directory)')
+        sweep = self._sweep_summary()
+        state = next((snapshot for snapshot in reversed(snapshots) if snapshot.live), snapshots[-1])
+        value_spec = sweep_value_spec(self.spec, sweep['parameter'], sweep['values'][index])
+        data = ResultsData(summary={}, fields={key: _SnapshotRecord(field_data)
+                                               for key, field_data in state.fields.items()},
+                           snapshots=list(snapshots), spec=value_spec)
+        return Results(self.status, value_spec, None, None, None, [], data=data)
 
     def sweep_figure(self, quantity, path, series=None, title='') -> str:
         """PNG of a sweep: quantity 'physics.feature' = that result per swept value, one curve each

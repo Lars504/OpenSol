@@ -1,0 +1,73 @@
+{
+  "title": "Halbach array from one pole pitch (magnetostatics, antiperiodic condition, analytic)",
+  "description": "One magnet pole stands in for a whole Halbach array: strong field above, none below, against the exact solution for a smoothly turning magnetisation.\n\n### Model\n- A Halbach array is a row of magnets whose magnetisation direction turns steadily along the row. The turning sends nearly all the flux out of one side (wigglers, linear motors, fridge magnets).\n- Planar `magnetostatics` on quadratic triangles. The window is one pole pitch wide (20 mm): the field reverses from one pole to the next, so the next 20 mm hold the same field with the opposite sign.\n- `pole` (periodic_condition, antiperiodic) ties the right edge `x_hi` to minus the left edge `x_lo`. The mesher gives both edges the same points. `n_poles` = 8 poles count in the energy.\n- `magnet`: remanence `B_r` = 1.2 T of constant size, direction (sin phi, -cos phi) with phi = pi x / `pole_pitch` + `phase0`, relative permeability 1.\n- `phase0` = 30 degrees puts the window edges at no special place of the pattern, so neither magnetic insulation nor a symmetry face could replace the periodic condition. The results do not depend on it.\n- Magnetic insulation at the bottom and top. The field is zero below the magnet and has decayed by exp(-2 pi) at the top, two pole pitches above it.\n- Parameter sweep of the magnet thickness `d_mag` over 2-20 mm, cpu.\n\n### Analytic\nWith k = pi / `pole_pitch`, magnet thickness d and the height s above its top face:\n- Above: |B| = B_r (1 - exp(-k d)) exp(-k s), the same at every x; B_y = -|B| cos phi.\n- Below: exactly zero. The fields of the magnet's faces and of its interior cancel.\n- Inside, at the height y above the bottom face: B_x = B_r exp(-k y) sin phi, B_y = -B_r (1 - exp(-k y)) cos phi.\n- Energy of B, per pole and metre of depth: `B_r^2 pole_pitch d / (4 mu0)`.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `B_gap` | flux density 5 mm above the magnet | tolerance 1 % |\n| `B_y_gap` | its vertical component there (checks the direction) | tolerance 1 % |\n| `B_leak` | flux density 5 mm below the magnet over `B_gap` | no reference: 0 in the exact solution, a small mesh error here |\n| `energy_all_poles` | energy of B of all `n_poles` poles | tolerance 1 % |\n\n### Sweep tab\n`B_gap` versus `d_mag` with the dashed formula: a magnet thicker than about half a pole pitch gains little more field.\n\n### Line profile tab\nLast sweep value, `d_mag` = 20 mm: `B_above`, the exponential decay of |B| upwards from 1 mm above the magnet, and `B_y_along`, the cosine of B_y along the pole 5 mm above it.\n\n### Field tab\n`B_abs`: bright above the magnet, dark below. `A` takes opposite values on the left and right edges.\n\n### Notes\nReal arrays use blocks with a few fixed directions per period, which lowers the field and adds harmonics. Replace `remanence_x` and `remanence_y` by one material per block to model them.",
+  "version": 2,
+  "parameters": [
+    {"name": "B_r", "expression": 1.2, "description": "remanent flux density of the magnet [T]"},
+    {"name": "pole_pitch", "expression": "20*mm", "description": "length of one pole, half a magnetisation turn [m]"},
+    {"name": "d_mag", "expression": "10*mm", "description": "magnet thickness [m]; swept 2-20 mm"},
+    {"name": "phase0", "expression": "30*pi/180", "description": "pattern angle at the left edge [rad]; no effect on the results"},
+    {"name": "n_poles", "expression": 8, "description": "poles of the whole array counted in the energy"},
+    {"name": "y_bottom", "expression": "10*mm", "description": "height of the magnet's bottom face, the air below it [m]"},
+    {"name": "y_top", "expression": "y_bottom + d_mag", "description": "height of the magnet's top face [m]"},
+    {"name": "gap", "expression": "5*mm", "description": "distance of the two field points from the magnet faces [m]"},
+    {"name": "x_point", "expression": "0.1*pole_pitch", "description": "position of the field points along the array [m]"},
+    {"name": "k_array", "expression": "pi/pole_pitch", "description": "wavenumber of the magnetisation pattern [rad/m]"},
+    {"name": "B_face", "expression": "B_r*(1 - exp(-k_array*d_mag))", "description": "analytic flux density at the top face [T]"},
+    {"name": "B_gap_exact", "expression": "B_face*exp(-k_array*gap)", "description": "analytic flux density at the upper field point [T]"},
+    {"name": "h_mesh", "expression": "1*mm", "description": "triangle size [m]"}
+  ],
+  "domain": {"size_x": "pole_pitch", "size_y": "y_top + 2*pole_pitch"},
+  "geometry": [
+    {"name": "magnet", "kind": "rectangle", "params": {"x0": 0.0, "y0": "y_bottom", "x1": "pole_pitch", "y1": "y_top"}},
+    {"name": "point_above", "kind": "point", "params": {"x": "x_point", "y": "y_top + gap"}},
+    {"name": "point_below", "kind": "point", "params": {"x": "x_point", "y": "y_bottom - gap"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "halbach", "library": null,
+     "properties": {"mu_dc": 1.0, "remanence_x": "B_r*sin(k_array*x + phase0)",
+                    "remanence_y": "-B_r*cos(k_array*x + phase0)"},
+     "dispersion": null, "selection": ["magnet"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetostatics",
+      "settings": {"geometry": "planar", "discretization": "quadratic"},
+      "features": [
+        {"name": "pole", "type": "periodic_condition", "selection": ["x_hi"],
+         "params": {"source_face": "x_lo", "periodicity": "antiperiodic", "transform": "translation",
+                    "cells": "n_poles"}, "enabled": true},
+        {"name": "ends", "type": "magnetic_insulation", "selection": ["y_lo", "y_hi"], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["magnetic.B_abs", "magnetic.B_x", "magnetic.B_y", "magnetic.A"],
+            "sweep": {"parameter": "d_mag", "values": [0.002, 0.005, 0.01, 0.015, 0.02]}},
+  "derived_values": [
+    {"name": "B_gap", "expression": "magnetic_B_abs", "selection": [], "operation": "at", "point": "point_above",
+     "reference": "B_gap_exact", "tolerance": 0.01},
+    {"name": "B_y_gap", "expression": "magnetic_B_y", "selection": [], "operation": "at", "point": "point_above",
+     "reference": "-B_gap_exact*cos(k_array*x_point + phase0)", "tolerance": 0.01},
+    {"name": "B_leak", "expression": "magnetic_B_abs/B_gap_exact", "selection": [], "operation": "at",
+     "point": "point_below"},
+    {"name": "energy_all_poles", "expression": "magnetic_energy", "selection": [], "operation": "expression",
+     "reference": "n_poles*B_r**2*pole_pitch*d_mag/(4*mu0_const)", "tolerance": 0.01}
+  ],
+  "analytic_curves": [
+    {"name": "B_gap_vs_thickness", "target": "sweep", "series": "B_gap", "expression": "B_gap_exact",
+     "tolerance": 0.01},
+    {"name": "B_above", "target": "line", "expression": "B_face*exp(-k_array*(y - y_top))", "tolerance": 0.02,
+     "line": ["pole_pitch/2", "y_top + 1*mm", "pole_pitch/2", "y_top + 30*mm"], "field": "magnetic.B_abs"},
+    {"name": "B_y_along", "target": "line", "expression": "-B_gap_exact*cos(k_array*x + phase0)", "tolerance": 0.02,
+     "line": ["1*mm", "y_top + gap", "pole_pitch - 1*mm", "y_top + gap"], "field": "magnetic.B_y"}
+  ]
+}

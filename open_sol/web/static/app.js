@@ -882,7 +882,9 @@ async function exportLayout() {
                  err,
                  el('footer', {}, el('span', { class: 'grow' }), el('button', { text: 'Cancel', onclick: closeModal }),
                     exportButton)];
-  const show = () => { openModal(nodes, null); file.focus(); };
+  // open once only: it stays in the modal stack under the file picker (a second copy would outlive closeModal)
+  let dialog = null;
+  const show = () => { if (!dialog || !dialog.open) dialog = openModal(nodes, null); file.focus(); };
   show();
   update();
 }
@@ -891,7 +893,8 @@ async function exportLayout() {
    text and rule is app_state.layout_import's (GET /api/layout/import_info): a file field shows while a chosen file
    ends in one of its suffixes, a target field for its targets (solid ones only while a solid layer is imported), the
    height columns when the target model is 3D or new. Read layers (POST /api/layout/import_layers) lists the files'
-   layers; changing the files or the GDS cell drops the list until it is read again. Replacing the model asks about
+   layers; changing the files, the unit or the GDS cell drops the list and reads it again by itself (the cell after a
+   pause in typing; only the newest read is shown). Replacing the model asks about
    unsaved changes first (confirmDiscard, as File > New / Open); a refusal stays in the dialog's red line, the
    imported layers and notes go to Messages. ---- */
 async function importLayout() {
@@ -899,7 +902,9 @@ async function importLayout() {
   let info;
   try { info = await getJSON('/api/layout/import_info'); }
   catch (e) { showError('Import layout failed', e.message, e.traceback); return; }
-  let files = [], layers = null, layerInputs = [], readStatus = '', readToken = 0, busy = false;
+  // busy: an import runs; reading: reads in flight (an outdated one finishes unseen while the newest runs)
+  let files = [], layers = null, layerInputs = [], readStatus = '', readToken = 0, busy = false, reading = 0, readTimer = null;
+  const CELL_READ_DELAY_MS = 600;   // the pause in typing the GDS cell before it is read
   const suffixOf = (path) => { const match = /\.[^.]*$/.exec(baseName(path)); return match ? match[0].toLowerCase() : ''; };
   const fileList = el('div', { class: 'files', title: info.files_tip });
   const status = el('div', { class: 'full hint' }), err = el('div', { class: 'err', hidden: true });
@@ -913,10 +918,11 @@ async function importLayout() {
     if (f.kind === 'choice') {
       input = el('select', { title: f.tip }, f.choices.map(([key, label]) => el('option', { value: key, text: label })));
       input.value = f.value;
+      input.addEventListener('change', () => { stale(); autoRead(0); });   // another unit gives other shapes
     } else if (f.kind === 'text') {
       input = el('input', { type: 'text', title: f.tip });
       input.value = f.value;
-      input.addEventListener('input', () => stale());   // another cell holds other layers
+      input.addEventListener('input', () => { stale(); autoRead(CELL_READ_DELAY_MS); });   // another cell holds other layers
     } else throw new Error(`Import layout: unknown field kind '${f.kind}' of '${f.key}'`);
     fileInputs[f.key] = input;
     fileRows.push([f, fieldRow(f, input)]);
@@ -956,7 +962,7 @@ async function importLayout() {
     }
     status.textContent = !files.length ? info.no_files : layers === null ? info.stale : readStatus;
     readButton.disabled = busy || !files.length;
-    importButton.disabled = busy || layers === null;
+    importButton.disabled = busy || reading > 0 || layers === null;
   };
   const drawLayers = () => {
     layerInputs = [];
@@ -987,10 +993,15 @@ async function importLayout() {
   };
   // the files or the GDS cell changed: the layers read no longer belong to the answers
   const stale = () => { readToken++; layers = null; readStatus = ''; drawLayers(); update(); };
+  // read the layers by itself after delayMs (a later call restarts the wait); no files: nothing to read
+  const autoRead = (delayMs) => {
+    clearTimeout(readTimer);
+    readTimer = files.length ? setTimeout(read, delayMs) : null;
+  };
   const drawFiles = () => {
     fileList.replaceChildren(...files.map((path) => el('div', { class: 'entry' },
       el('span', { class: 'grow', text: path, title: path }),
-      el('button', { text: info.remove_file, onclick: () => { files = files.filter((p) => p !== path); drawFiles(); stale(); } }))));
+      el('button', { text: info.remove_file, onclick: () => { files = files.filter((p) => p !== path); drawFiles(); stale(); autoRead(0); } }))));
   };
   const addFiles = el('button', { text: info.add_files, title: info.files_tip, onclick: async () => {
     const picked = await fileDialog({ mode: 'open_many', title: info.title, kind: 'import', filter: info.suffixes,
@@ -1000,6 +1011,7 @@ async function importLayout() {
     for (const path of picked) if (!files.includes(path)) files.push(path);
     drawFiles();
     stale();
+    autoRead(0);
   } });
 
   const readAnswers = () => {
@@ -1016,17 +1028,22 @@ async function importLayout() {
     return body;
   };
   const read = async () => {
+    clearTimeout(readTimer);
+    readTimer = null;
     if (busy || !files.length) return;
     const mine = ++readToken;
-    busy = true;
+    reading++;
     err.hidden = true;
     readButton.textContent = 'Reading…';
     update();
     let reply;
     try { reply = await postRefusable('/api/layout/import_layers', readAnswers()); }
-    catch (e) { closeModal(); showError('Import layout failed', e.message, e.traceback); return; }
-    finally { busy = false; readButton.textContent = info.read_label; update(); }
-    if (mine !== readToken) return;   // the files changed while reading: read again
+    catch (e) {
+      if (mine !== readToken) return;   // an outdated read's failure: the newest read decides
+      closeModal(); showError('Import layout failed', e.message, e.traceback); return;
+    }
+    finally { reading--; if (!reading) readButton.textContent = info.read_label; update(); }
+    if (mine !== readToken) return;   // the answers changed while reading: the newer read shows its layers
     if (!reply.ok) { err.textContent = reply.error; err.hidden = false; return; }
     for (const [level, text] of reply.value.lines) logLine(level, text);
     layers = reply.value.layers;
@@ -1071,7 +1088,10 @@ async function importLayout() {
                  err,
                  el('footer', {}, el('span', { class: 'grow' }), el('button', { text: 'Cancel', onclick: closeModal }),
                     importButton)];
-  const show = () => openModal(nodes, null);
+  // the dialog stays in the modal stack under the file picker / unsaved-changes question: open it once only, or a
+  // success's closeModal would uncover a second copy of it
+  let dialog = null;
+  const show = () => { if (!dialog || !dialog.open) dialog = openModal(nodes, null); };
   show();
   drawFiles();
   update();
@@ -1227,7 +1247,27 @@ async function examplesMenu() {
     if (node.kind === 'example') return item(node.title, () => openExample(node.file), { tip: node.summary || node.status_tip });
     return item(node.label, null, { tip: node.tooltip });   // placeholder
   });
-  return convert(tree.children);
+  const listed = [];   // every example once, with the menus it sits in
+  const collect = (nodes, trail) => {
+    for (const node of nodes || []) {
+      if (node.kind === 'menu') collect(node.children, [...trail, node.label]);
+      else if (node.kind === 'example') {
+        listed.push({ title: node.title.toLowerCase(), text: [node.title, node.file, ...trail].join(' ').toLowerCase(),
+                      entry: item(node.title, () => openExample(node.file),
+                                  { tip: node.summary || node.status_tip, key: trail.slice(0, 2).join(' › ') }) });
+      }
+    }
+  };
+  collect(tree.children, []);
+  // every typed word is in the title, file name or menu names; examples with all of them in the title first
+  const find = (query) => {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = listed.filter(({ text }) => words.every((word) => text.includes(word)));
+    const inTitle = ({ title }) => words.every((word) => title.includes(word));
+    const found = [...hits.filter(inTitle), ...hits.filter((hit) => !inTitle(hit))].map(({ entry }) => entry);
+    return found.length ? found : [item('(no matching examples)', null)];
+  };
+  return [{ search: find, label: 'Search examples…' }, ...convert(tree.children)];
 }
 
 async function helpMenu() {
@@ -1385,7 +1425,7 @@ async function treeClick(e, path) {
 /* tree glyph per node kind (the first part of its path: app_state.tree); kinds not listed get none */
 const TREE_ICONS = {
   model: 't-model', parameters: 't-parameters', geometry: 't-geometry', selections: 't-selection',
-  selection: 't-selection', materials: 't-material', material: 't-material', physics: 't-physics',
+  selection: 't-selection', materials: 't-material', material: 't-material', physics_list: 't-physics', physics: 't-physics',
   feature: 't-feature', couplings: 't-coupling', coupling: 't-coupling', meshes: 't-mesh', mesh: 't-mesh',
   solvers: 't-solver', solver: 't-solver', study: 't-study', results: 't-results', computed_results: 't-results',
   derived_values: 't-derived', derived: 't-derived', analytic_curves: 't-curve', curve: 't-curve',
@@ -1581,7 +1621,8 @@ function closeMenu() {
 }
 
 /* a menu of `entries` at client (x, y): node menus, the menubar menus, a tab's menu. Entries as the node menus' (an
-   entry may carry run: a function of the page instead of op, and key: its shortcut text) */
+   entry may carry run: a function of the page instead of op, and key: its shortcut text). A first entry {search, label}
+   is a search box: while it holds text, the entries search(text) returns replace the menu's own */
 function openMenu(entries, x, y) {
   entries = visibleEntries(entries);
   if (!entries.length) return;             // no menu (as an empty QMenu is not shown)
@@ -1593,7 +1634,9 @@ function openMenu(entries, x, y) {
   menuEl.addEventListener('keydown', menuKey);
   document.body.append(menuEl);
   const layer = menuLayer(entries, x, y, 0);
-  if (keyboardInput) focusMenuEntry(layer, 0, 1);   // opened by a key: the keys walk it (QMenu)
+  const search = menuSearch(layer);
+  if (search) search.focus();   // typing searches at once
+  else if (keyboardInput) focusMenuEntry(layer, 0, 1);   // opened by a key: the keys walk it (QMenu)
 }
 
 /* ---- menu keys (QMenu / QMenuBar): Up / Down / Home / End walk the enabled entries, Right / Enter open a submenu,
@@ -1615,6 +1658,7 @@ function restoreMenuFocus() {   // after a menu closed by a key
   if (target) target.focus({ preventScroll: true });
 }
 const menuButtons = (layer) => [...layer.querySelectorAll(':scope > button')].filter((b) => !b.classList.contains('off'));
+const menuSearch = (layer) => layer.querySelector(':scope > .search > input');
 function focusMenuEntry(layer, from, step) {   // the enabled entry from index `from` on, in direction `step`
   const buttons = menuButtons(layer);
   if (!buttons.length) { layer.tabIndex = -1; layer.focus(); return; }
@@ -1628,9 +1672,18 @@ function menuKey(e) {
   const buttons = menuButtons(layer);
   const at = buttons.indexOf(button);
   const act = (fn) => { e.preventDefault(); e.stopPropagation(); fn(); };
+  const search = menuSearch(layer);
+  if (search && e.target === search) {   // the box edits its text; Enter opens the first match, Up / Down walk on
+    if (e.isComposing) return;
+    if (e.key === 'Enter') return act(() => { if (search.value.trim() && buttons.length) buttons[0].click(); });
+    if (e.key === 'Home' || e.key === 'End') return;
+    if (search.value && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
+  }
   switch (e.key) {
     case 'ArrowDown': return act(() => focusMenuEntry(layer, at + 1, 1));
-    case 'ArrowUp': return act(() => focusMenuEntry(layer, at < 0 ? -1 : at - 1, -1));
+    case 'ArrowUp':
+      if (search && at === 0) return act(() => search.focus());   // back to the search box
+      return act(() => focusMenuEntry(layer, at < 0 ? -1 : at - 1, -1));
     case 'Home': return act(() => focusMenuEntry(layer, 0, 1));
     case 'End': return act(() => focusMenuEntry(layer, -1, -1));
     case 'ArrowRight':
@@ -1683,6 +1736,44 @@ function closeLayersFrom(depth) {
 function menuLayer(entries, x, y, depth, leftEdge) {
   closeLayersFrom(depth);
   const layer = el('div', { class: 'menu', dataset: { depth: String(depth) } });
+  let searchBox = null;
+  if (entries.length && entries[0].search) {
+    const { search, label } = entries[0];
+    entries = entries.slice(1);
+    const input = el('input', { type: 'text', placeholder: label, 'aria-label': label, autocomplete: 'off', spellcheck: 'false' });
+    searchBox = el('div', { class: 'search' }, input);
+    searchBox.addEventListener('pointerenter', () => closeLayersFrom(depth + 1));
+    input.addEventListener('input', () => {
+      closeLayersFrom(depth + 1);
+      while (layer.lastChild !== searchBox) layer.lastChild.remove();   // the box is never detached: it keeps the focus
+      fillMenuLayer(layer, input.value.trim() ? search(input.value) : entries, depth);
+      layer.scrollTop = 0;
+      place();
+    });
+    layer.append(searchBox);
+  }
+  fillMenuLayer(layer, entries, depth);
+  menuEl.append(layer);
+  const place = () => {
+    layer.style.left = '0px';   // measured unsqueezed
+    const r = layer.getBoundingClientRect();
+    let left = x;
+    if (left + r.width > innerWidth - 4) left = leftEdge !== undefined ? leftEdge - r.width : innerWidth - r.width - 4;
+    layer.style.left = `${Math.max(4, left)}px`;
+    if (searchBox) {   // the box stays put while the matches change: a long list scrolls below it
+      layer.style.top = `${y}px`;
+      layer.style.maxHeight = `${innerHeight - y - 4}px`;
+      return;
+    }
+    const height = layer.getBoundingClientRect().height;   // after left: a layer squeezed by the window wraps its labels
+    layer.style.top = `${Math.max(4, Math.min(y, innerHeight - height - 4))}px`;
+  };
+  place();
+  return layer;
+}
+
+/* the entries of a menu layer appended to it as buttons / rules */
+function fillMenuLayer(layer, entries, depth) {
   for (const entry of visibleEntries(entries)) {
     if (entry.separator) { layer.append(el('hr')); continue; }
     const sub = Array.isArray(entry.children) && entry.children.length > 0;
@@ -1714,14 +1805,6 @@ function menuLayer(entries, x, y, depth, leftEdge) {
     }
     layer.append(btn);
   }
-  menuEl.append(layer);
-  const r = layer.getBoundingClientRect();
-  let left = x;
-  if (left + r.width > innerWidth - 4) left = leftEdge !== undefined ? leftEdge - r.width : innerWidth - r.width - 4;
-  layer.style.left = `${Math.max(4, left)}px`;
-  const height = layer.getBoundingClientRect().height;   // after left: a layer squeezed by the window wraps its labels
-  layer.style.top = `${Math.max(4, Math.min(y, innerHeight - height - 4))}px`;
-  return layer;
 }
 
 async function runMenuEntry(entry) {

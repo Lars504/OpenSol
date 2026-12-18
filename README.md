@@ -81,7 +81,7 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
        print(results.result('em.through')['series']['fraction_positive'])   # xy result: series by name
    ```
 
-3. A Simulation script (EM only, no model file; see `examples/em/thin_film.py`):
+3. A Simulation script (EM only, no model file):
 
    ```python
    from open_sol import Simulation
@@ -103,7 +103,7 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
 | Build, check and run models without Python state; agents | CLI `python -m open_sol describe / check / run / show / selftest` |
 | The same from Python, results as arrays | `open_sol.api`: `template`, `load` / `save`, `check`, `run` -> `Results` (parameter sweeps: `examples/multiphysics/tfln_ring_thermo_optic.py`) |
 | Custom loops over a built model (solver steps the studies do not offer) | `open_sol.build(spec)` -> Session (`physics`, `runner.couplings`, `field`, `derived_values`) |
-| EM scripts without a model file, direct solver access | `open_sol.Simulation` (see `examples/em/*.py`) |
+| EM scripts without a model file, direct solver access | `open_sol.Simulation` (quickstart 3) |
 | Interactive editing and plots | `python -m open_sol.web` (browser; `python -m open_sol.gui`: the Qt GUI being retired) |
 
 Never run `api.run` and the GUI's worker in one process: both use the GPU on their own thread.

@@ -7,7 +7,7 @@ forms_results the others. Texts, rules and edits come from app_state (node_forms
 material_form, result_settings), shared with the Qt forms."""
 from functools import partial
 
-from ..app_state.document import ESTIMATION_NODE
+from ..app_state.document import ESTIMATION_NODE, PHYSICS_NODE
 from ..app_state.estimation import (CURVE_SIGMA, CURVES_TIP, DATA_FILE_SUFFIXES, DATA_TIP, EDIT_ESTIMATION_TIP,
                                     ESTIMATION_FORM_INTRO, ESTIMATION_INTRO, ESTIMATION_METHOD_LABELS, ESTIMATION_TIP,
                                     INITIAL, LOAD_DATA_TIP, LOWER, MAX_ESTIMATION_RUNS, NO_CURVE_SOURCE_HINT,
@@ -22,14 +22,14 @@ from ..app_state.form_text import (SELECTION_KIND_LABELS, parse_stored_cuts, sto
                                    value_text)
 from ..app_state.markdown_html import markdown_html
 from ..app_state.mesh_texts import mesh_color
-from ..app_state.node_forms import (COUPLING_EVERY_TIP, COUPLING_ROLE_TIPS, COUPLINGS_INTRO, DOMAIN_PARAMS,
-                                    ENABLED_TIP, MAX_EVERY, MODEL_DESCRIPTION_PLACEHOLDER, MODEL_DESCRIPTION_TIP,
+from ..app_state.node_forms import (COUPLING_EVERY_TIP, COUPLING_ROLE_TIPS, COUPLINGS_INTRO, ENABLED_TIP, MAX_EVERY, MODEL_DESCRIPTION_PLACEHOLDER, MODEL_DESCRIPTION_TIP,
                                     MODEL_TITLE_TIP, NEW_MESH_ENTRY, NEW_MESH_TIP, NO_SOLVER_TO_CHOOSE,
                                     PARAMETER_COLUMN_TIPS, PARAMETER_COLUMNS, PARAMETERS_HINT, PHYSICS_EVERY_TIP,
                                     PHYSICS_MESH_TIP, SELECTION_KIND_TIP, SELECTION_SIDE_LABELS, SELECTION_SIDE_TIP,
                                     SELECTIONS_INTRO, SOLVE_FLOW_TIP, SOLVER_COMBO_TIP, SOLVER_DEFAULT_PARAMS,
                                     SOLVER_ROLE_TIP, SOLVER_USED_BY_TIP, SOLVERS_INTRO, assigned_solver,
-                                    axis_params, coupling_params, couplings_empty_hint, domain_edit, domain_values,
+                                    axis_params, coupling_params, couplings_empty_hint, domain_edit, domain_params,
+                                    domain_values,
                                     expression_help_text, feature_params, geometry_object_hint, model_counts,
                                     parameter_edit, parameter_value_text, physics_mesh_entries, physics_mesh_value,
                                     physics_studies_text, remove_parameters_edit, selection_hint,
@@ -46,7 +46,7 @@ from ..app_state.study_form import (ADAPTATION_MAX_LEVELS, ADAPTATION_METHOD_LAB
                                     stored_cuts_shown, stored_field_entries, study_type_edit, sweep_attribute_edit,
                                     sweep_form_values, sweep_off_hint, sweep_preview, sweep_row_enabled,
                                     sweep_toggle)
-from ..app_state.tree import coupling_candidates, solver_candidates
+from ..app_state.tree import PHYSICS_GROUP_TIP, coupling_candidates, solver_candidates
 from ..core.constants import TENSOR_MESH
 from ..model.estimation import ESTIMATION_METHODS, curve_source_problem
 from ..model.expressions import error_message
@@ -219,9 +219,9 @@ def _build_parameters(form):
 
 def _build_geometry(form):
     if len(form.path) == 1:
-        form.param_fields(form.section('Domain size', 'Add geometry objects by drawing them on the canvas, or '
-                                                      'right-click Geometry in the model tree.'),
-                          DOMAIN_PARAMS, domain_values(form.spec), form.ctx, 'domain.',
+        form.param_fields(form.section('Domain size', 'Or drag Select domain (draw tools) around the part to '
+                                                      'simulate.'),
+                          domain_params(form.spec), domain_values(form.spec), form.ctx, 'domain.',
                           lambda key: lambda value: form.mutate(*domain_edit(key, value)))
         return
     spec = form.spec
@@ -372,6 +372,23 @@ def _build_feature(form):
                                  allow_outer_faces=feature_type.allow_outer_faces,
                                  allow_interior=feature_type.allow_interior, object_kinds=feature_type.object_kinds),
                  form.set_key('selection'))
+
+
+def _build_physics_root(form):
+    """Physics group form: what physics are, then the physics present or how to add the first one."""
+    form.summary = PHYSICS_GROUP_TIP
+    fields = form.section()
+    form.button(fields, 'add', 'Add physics…', lambda _value: True, tip='Choose the physics type to add',
+                action='node_menu', path=list(PHYSICS_NODE))
+    if not form.spec.physics:
+        form.note(fields, 'empty', 'No physics yet: the model cannot be computed until one is added.')
+        return
+    for physics in form.spec.physics:
+        try:
+            type_label = form.registry.physics_type(physics.type).label
+        except KeyError:
+            type_label = f'unknown type {physics.type!r}'
+        form.note(fields, f'physics.{physics.name}', f'{physics.name}: {type_label}')
 
 
 def _build_coupling(form):
@@ -765,7 +782,7 @@ def _load_data(form, index):
 
 _BUILDERS = {'model': _build_model, 'parameters': _build_parameters, 'geometry': _build_geometry,
              'selections': _build_selection, 'selection': _build_selection,
-             'physics': _build_physics, 'feature': _build_feature,
+             'physics_list': _build_physics_root, 'physics': _build_physics, 'feature': _build_feature,
              'couplings': _build_coupling, 'coupling': _build_coupling,
              'solvers': _build_solver, 'solver': _build_solver, 'study': _build_study,
              'estimation': _build_estimation,

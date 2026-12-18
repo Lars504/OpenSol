@@ -12,7 +12,7 @@ from ..model.schema import (FEATURE_CATEGORIES, ISSUE_LEVELS, MESH_KINDS, PHYSIC
                             solver_backend, with_default_precision)
 from ..solvers.roles import BACKENDS
 from .document import (ANALYTIC_CURVES_NODE, COMPUTED_RESULTS_NODE, DERIVED_CURVES_NODE, DERIVED_VALUES_NODE,
-                       ESTIMATION_NODE, MESHES_NODE, derived_plot_names, issue_node_path, parent_node, sibling_names,
+                       ESTIMATION_NODE, MESHES_NODE, PHYSICS_NODE, derived_plot_names, issue_node_path, parent_node, sibling_names,
                        solver_fits, solver_users)
 from .estimation import (ESTIMATION_TIP, estimation_blocker, estimation_overview_text, estimation_toggle,
                          estimation_tree_label)
@@ -53,7 +53,10 @@ RESULT_SETTING_ADDERS = {'derived_value': ('Add derived value', 'add_derived_val
 _MESHES_TIP = ('The meshes of the model: each physics runs on one of them (its Mesh setting). One mesh is enough for '
                'most models; a second one lets a slowly varying physics such as heat use coarser cells than a wave '
                'physics. Fields and heat sources are carried between meshes automatically.')
-_ONE_MESH_TIP = 'The model needs at least one mesh.'
+# Physics group tooltip and form intro (both GUIs)
+PHYSICS_GROUP_TIP = ('The equations solved, e.g. electromagnetic waves or heat: right-click Physics and choose Add '
+                     'physics. Each physics holds its sources, boundaries and monitors as features (right-click it).')
+_ONE_MESH_TIP ='The model needs at least one mesh.'
 NOT_AVAILABLE_LABEL = 'Not available in this model'
 # run_node_action ops: ModelDocument methods (args = their keyword arguments) ...
 _DOCUMENT_OPS = frozenset({'add_parameter', 'add_geometry', 'combine_geometry', 'delete_geometry', 'add_selection',
@@ -191,13 +194,14 @@ def tree_nodes(spec, registry, results_available=False, mesh_estimates=None) -> 
         label = f'{material.name} ({material.library})' if material.library else material.name
         nodes.append(TreeNode(('material', material.name), ('materials',), label))
 
+    nodes.append(TreeNode(PHYSICS_NODE, root, f'Physics ({len(spec.physics)})', description=PHYSICS_GROUP_TIP))
     for physics in spec.physics:
         physics_type = _type_or_none(registry.physics_type, physics.type)
         type_label = physics_type.label if physics_type is not None else f'unknown type {physics.type!r}'
         physics_path = ('physics', physics.name)
         mesh_name = physics_mesh_name(spec, physics)
         mesh_text = f"Mesh: '{mesh_name}'" if mesh_name else f'Mesh: unknown ({physics.mesh!r})'
-        nodes.append(TreeNode(physics_path, root,
+        nodes.append(TreeNode(physics_path, PHYSICS_NODE,
                               f'{physics.name} ({type_label})' + (f' [{mesh_name or physics.mesh}]' if multi_mesh
                                                                    else ''),
                               description='\n\n'.join(text for text in (gui_text(physics_type), mesh_text) if text),
@@ -385,6 +389,8 @@ def node_actions(document, path) -> list:
         entries.append(_selection_menu())
     elif head in ('materials', 'material'):
         entries.append(_material_menu())
+    elif path == PHYSICS_NODE:
+        entries.append(_physics_menu(spec, registry))
     elif head == 'physics':
         entries += [*_feature_menu(spec, registry, path[1]), _physics_mesh_menu(spec, path[1]),
                     _physics_menu(spec, registry)]

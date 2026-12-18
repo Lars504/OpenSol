@@ -10,7 +10,8 @@ Routes (registered by scene_api; each takes scene_api's view query, so it acts o
   POST /api/scene/shape_point  {tool, points, values {field: m | deg}, cursor [x, y] | null} -> {point [x, y] [m]}
                                (a typed point: canvas_draw_shapes.typed_point)
   POST /api/scene/shape_draw   {tool, points, exact, via, options, px, py, free} -> {ok, names} | {ok: false, error}
-                               (one undoable edit; refused when the model moved on)
+                               (one undoable edit; refused when the model moved on; Select domain reframes the
+                               region instead, names [], its note broadcast as a notice)
 GET /api/scene/tools (scene_edit) carries the shape tools through `with_shape_tools`."""
 import math
 
@@ -174,8 +175,10 @@ def _post_draw(app, req):
         if model.revision != app.document.revision:
             return {'ok': False, 'error': _STALE}
         try:
-            names = add_drawing(app.document, model, tool, shape.objects)
+            names, note = add_drawing(app.document, model, tool, shape.objects)
         except ValueError as exc:
             app.broadcast('notice', {'text': str(exc)})
             return {'ok': False, 'error': str(exc)}
+    if note:   # Select domain: what moved
+        app.broadcast('notice', {'text': note})
     return {'ok': True, 'names': names}

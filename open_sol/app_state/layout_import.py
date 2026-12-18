@@ -11,7 +11,7 @@ import threading
 from ..io.fab_import import (CELL_HINT, GDS_SUFFIXES, IMPORT_SUFFIXES, STL_SUFFIXES, UNIT_HINT, UNITLESS_SUFFIXES,
                              import_format, read_layout)
 from ..model.expressions import error_message, evaluate_parameters, evaluate_scalar
-from ..model.layout_import import OFFSET_HINT, SLICES_HINT, layer_material_name
+from ..model.layout_import import OFFSET_HINT, OUTSIDE_NOTE, SLICES_HINT, layer_material_name
 from ..model.spec import ModelSpec
 from .layout_export import FILE_UNITS
 
@@ -33,7 +33,8 @@ NO_FILES_TEXT = 'Add the files to import.'
 ADD_FILES = 'Add files…'
 REMOVE_FILE = 'Remove'
 READ_LABEL = 'Read layers'
-READ_TIP = 'Read the chosen files and list their layers. Read again after changing the files or the GDS cell.'
+READ_TIP = ('Read the chosen files and list their layers. Done by itself when the files, unit or GDS cell change; '
+            'read again after editing a file on disk.')
 STALE_TEXT = 'Read the layers of the chosen files first.'
 FILES_CHANGED_TEXT = ('The files hold other layers than the ones read: read the layers again, then choose what to '
                       'import.')
@@ -44,7 +45,8 @@ UNIT_TIP = ('The length one number in the DXF, SVG and STL files stands for. As 
 STL_UNIT_TEXT = f'STL files carry no length unit: choose one under {UNIT_LABEL!r}.'
 CELL_LABEL = 'GDS top cell'
 CELL_TIP = ('The cell of the GDS file to import, with every cell it places. Leave it empty when the file has one top '
-            'cell (a cell no other cell places).')
+            'cell (a cell no other cell places) that draws shapes: tool metadata cells such as KLayout\'s '
+            '$$$CONTEXT_INFO$$$ are skipped.')
 TARGET_LABEL = 'Import'
 TARGET_LABELS = {'add': 'Add to the current model', 'replace': 'Replace the current model with a new one'}
 if tuple(TARGET_LABELS) != TARGETS:
@@ -383,7 +385,8 @@ def import_report(result, target) -> dict:
         count = record['objects']
         lines.append(['info', f"Layer '{record['layer']}' imported from {record['file']}: {count} "
                               f"object{'' if count == 1 else 's'} painted by material '{record['material']}'"])
-    lines += [['warning', f'Import layout: {dialog_text(note)}'] for note in result['notes']]
+    lines += [['warning', f'Import layout: {dialog_text(note)}'] for note in result['notes']
+              if note != OUTSIDE_NOTE]   # the canvas notes geometry outside the simulated region
     count = len(result['layers'])
     layers = f"{count} layer{'' if count == 1 else 's'}"
     status = (f'Imported {layers} into the model (Edit > Undo takes them out again)' if target == 'add'

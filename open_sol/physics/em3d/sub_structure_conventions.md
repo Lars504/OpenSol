@@ -525,7 +525,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   `definition_beam3d`): conventions in the module header. They reuse the mode source's one-sided TFSF plane
   (`mode_ports3d.plane_coefficients` / `plane_pair_launch`, kernel `_mode_port_pair_3d`; a change there changes both)
   but only over the physical window (`origin` / `extents`): the beam must fit (rim level warns / refuses), nothing is
-  injected into the CPML. The profile is evaluated once before the first step at f0 in the medium on the axis crossing
+  injected into the CPML. On a lo mirror side they start at the ghost cell: the samples ON the plane (normal E, the
+  beam maximum) are its edge row; in power sums every ghost has zero width (`_power_widths`), as `PlaneFlux3D` counts. The profile is evaluated once before the first step at f0 in the medium on the axis crossing
   (isotropic, lossless; PEC / anisotropy raise), scaled to `power` by the discrete flux of the injected planes (mean
   of the two E layers x cos(omega dt / 2), x 2 per transverse mirror face), so a Yee beam holds 1 / (cos(k dz / 2)
   cos(omega dt / 2)) of the continuum |E|^2 per W. Periodic axes are refused (not Bloch); a mirror needs the axis in

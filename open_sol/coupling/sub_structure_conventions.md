@@ -96,8 +96,9 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
 - Magneto-elastic (`definitions_magnetoelastic.py`, transforms and rules in the `physics/magnetic/magnetoelastic.py`
   header): magnetic_solid_maxwell_force / _3d ('sum' body_force_*, mesh_transfer 'value'; the total force, so a
   Lorentz coupling of the same pair is a validation error) read B / H from the `MagneticStressSolver` hook first (2 or
-  3 components; magnetic_fields_ac on both meshes, magnetic_fields_transient, the 3D AC / transient types), else the
-  source's `fields` B_x / H_x (magnetostatics, magnetostatics_3d), else TypeError; H is always the solver's own
+  3 components; magnetic_fields_ac on both meshes, magnetic_fields_transient, the 3D AC / transient types,
+  magnetostatics_3d on tetrahedra), else the source's `fields` B_x / H_x (magnetostatics on both meshes,
+  magnetostatics_3d on the tensor grid), else TypeError; H is always the solver's own
   constitutive H, never rebuilt from mu_dc here; the face scheme is conservative (body totals = the vacuum stress over its outer
   faces), a change to the face rule must keep that. magnetic_solid_magnetostriction and
   solid_magnetic_stress_permeability are same-mesh material writers (coupling protocol objects writing MaterialGrid

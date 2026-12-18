@@ -1,13 +1,20 @@
 {
-  "title": "Plasmonic gold nanoparticle (H_z polarisation)",
-  "description": "A plane-wave pulse excites the plasmon of a Drude gold cylinder: scattered and absorbed power from flux boxes, near-field maps on and off resonance.\n\n### Model\n- Gold cylinder, radius 50 nm (library material `gold`: free-electron Drude dispersion), at the centre of a 1.2 um vacuum square; uniform 2.5 nm cells, absorbing layers (CPML, 20 cells) on all sides.\n- em_fdtd_hz: H_z polarisation, E in the plane. With E_z along the axis a cylinder has no plasmon resonance.\n- `plane_wave` total-field / scattered-field (TFSF) source on `tfsf_box` (0.35-0.85 um; the incident wave exists only inside it): gaussian pulse at 480 nm, bandwidth 0.6.\n- Flux boxes of four `flux_monitor` lines each, 55 wavelengths over 380-650 nm: `scattered_*` just outside the TFSF box (outward flux of the scattered field) and `absorbed_*` around the particle inside it (inward flux of the total field = absorbed power).\n- `near_field` single-frequency (DFT) monitor over a box reaching two particle radii from the centre, at `lambda_lspr` and 620 nm.\n- Time-dependent study, 150 fs, output every 5 fs.\n\n### Reference\nNo closed-form reference. The quasi-static dipole resonance is at omega_p / sqrt(eps_inf + 1), `lambda_lspr` ~453 nm for the library Drude gold (no interband terms, so not the ~530 nm of real gold spheres); retardation red-shifts the measured peak.\n\n### Spectra tab\nThe `scattered_*` and `absorbed_*` monitors give power in a.u., not divided by the incident spectrum: the particle run alone. The script `plasmonic_gold.py` adds an empty-domain reference pass that turns them into Q_sca / Q_abs / Q_ext.\n\n### DFT tab\n`near_field`: |E|^2 maps on resonance (`lambda_lspr`) and off it (620 nm).\n\n### Field tab\nThe Snapshot slider shows the pulse.",
+  "title": "Plasmonic gold cylinder: scattering and absorption (H_z FDTD, analytic)",
+  "description": "A light pulse shakes the free electrons of a thin gold wire (a plasmon). Scattered and absorbed power vs wavelength, against the exact Mie series.\n\n### Model\n- Gold cylinder, radius 50 nm (library material `gold`: free-electron Drude dispersion), at the centre of a 1.2 um vacuum square; uniform 2.5 nm cells, absorbing layers (CPML, 20 cells) on all sides.\n- em_fdtd_hz: H_z polarisation, E in the plane. With E_z along the axis a cylinder has no plasmon resonance.\n- `plane_wave` total-field / scattered-field (TFSF) source on `tfsf_box` (0.35-0.85 um; the incident wave exists only inside it): gaussian pulse at 480 nm, bandwidth 0.6.\n- Flux boxes of four `flux_monitor` lines each, 55 wavelengths over 380-650 nm: `scattered_*` just outside the TFSF box (outward flux of the scattered field) and `absorbed_*` around the particle inside it (inward flux of the total field = absorbed power).\n- `near_field` single-frequency (DFT) monitor over a box reaching two particle radii from the centre, at `lambda_lspr` and 620 nm.\n- Time-dependent study, 150 fs, output every 5 fs.\n\n### Analytic\nAn efficiency Q is the scattered or absorbed power over the power that falls on the cylinder's cross-section (`P_geometric`). The Mie series writes the scattered wave as a sum of cylinder waves with amplitudes `a_n`:\n- `Q_sca = (2 / u) (|a_0|^2 + 2 |a_1|^2 + 2 |a_2|^2 + ...)`, with u = 2 pi r / lambda the size parameter.\n- `Q_abs = (2 / u) Re(a_0 + 2 a_1 + 2 a_2 + ...) - Q_sca`.\n- `a_n = 1 / (1 + j W_n)`, where `W_n` follows from the Bessel functions inside and outside the metal. n = 1 is the dipole, n = 2 the quadrupole. The curves stop at n = 2; the next order adds about 1 % to the absorption at its peak.\n- Permittivity of the library gold: `eps = e_inf - (lambda / lam_p)^2 / (1 + j g_lam lambda)`. It leaves out the absorption that gives real gold its colour, so the peak is not at the ~530 nm of real gold spheres.\n- A much thinner wire resonates at `lambda_lspr`, ~453 nm, where Re eps = -1. At this radius the dipole peak lies at a longer wavelength.\n\n### Derived curves tab\n`Q_sca` and `Q_abs` with the dashed series. Expect about 10-15 % away from the resonance. Near it the error is larger, because the square cells only approximate the round surface. `conformal_boundaries` weights the electron current of each cell by its share of the drawn circle and `subpixel_smoothing` averages eps_inf; without them the surface is a staircase of 2.5 nm steps, which shifts and broadens the peaks (error about 30 % of the curve height). The tolerance, 25 % of the height of the curve, is an estimate.\n\n### Derived values tab\n`lambda_peak_sca`, `lambda_peak_abs`: wavelengths of the two peaks. `Q_sca_peak`, `Q_abs_peak`: their heights. No reference: compare with the dashed curves.\n\n### DFT tab\n`near_field`: |E|^2 maps on resonance (`lambda_lspr`) and off it (620 nm).\n\n### Field tab\nThe Snapshot slider shows the pulse.\n\n### Notes\n- `e_inf`, `lam_p` and `g_lam` only feed the dashed curves. Another metal in `gold` needs its own values there.\n- The flux lines have fixed positions made for `r_particle` = 50 nm: keep the cylinder inside the `absorbed_*` box (0.5-0.7 um).",
   "version": 1,
   "parameters": [
     {"name": "lambda0", "expression": "480*nm", "description": "centre wavelength of the TFSF pulse [m]"},
     {"name": "L", "expression": "1.2*um", "description": "side length of the square domain [m]"},
     {"name": "r_particle", "expression": "50*nm", "description": "radius of the gold cylinder [m]"},
     {"name": "lambda_lspr", "expression": "2*pi*c_const/sqrt(1.37e16**2/(9.84 + 1) - 1.02e14**2)",
-     "description": "quasi-static plasmon resonance of the library Drude gold in vacuum (Re eps = -1) [m]; red-shifted by retardation"}
+     "description": "quasi-static plasmon resonance of the library Drude gold in vacuum (Re eps = -1) [m]; red-shifted by retardation"},
+    {"name": "E_amplitude", "expression": 1.0, "description": "peak electric field of the incident wave [V/m]"},
+    {"name": "P_geometric", "expression": "E_amplitude**2/(2*mu0_const*c_const)*2*r_particle",
+     "description": "power of the incident wave falling on the cylinder's cross-section [W/m]"},
+    {"name": "e_inf", "expression": 9.84, "description": "library gold: permittivity of the bound electrons"},
+    {"name": "lam_p", "expression": "2*pi*c_const/1.37e16", "description": "library gold: wavelength of the plasma frequency [m]"},
+    {"name": "g_lam", "expression": "1.02e14/(2*pi*c_const)", "description": "library gold: damping rate over 2 pi c [1/m]"},
+    {"name": "circ", "expression": "2*pi*r_particle", "description": "circumference of the cylinder [m]; over the wavelength: size parameter"}
   ],
   "domain": {"size_x": "L", "size_y": "L"},
   "geometry": [
@@ -45,7 +52,7 @@
       "settings": {"pml_cells": 20},
       "features": [
         {"name": "plane_wave", "type": "plane_wave_tfsf", "selection": ["tfsf_box"],
-         "params": {"waveform": "gaussian", "wavelength": "lambda0", "bandwidth": 0.6, "amplitude": 1.0},
+         "params": {"waveform": "gaussian", "wavelength": "lambda0", "bandwidth": 0.6, "amplitude": "E_amplitude"},
          "enabled": true},
         {"name": "scattered_left", "type": "flux_monitor", "selection": ["scattered_left_line"],
          "params": {"wavelength_start": 3.8e-07, "wavelength_stop": 6.5e-07, "n_wavelengths": 55}, "enabled": true},
@@ -73,7 +80,29 @@
   "couplings": [],
   "mesh": {"mode": "uniform", "dx": "2.5*nm", "max_ratio": 1.15, "wavelength_min": null,
            "points_per_wavelength": 20.0, "refinements": []},
+  "solver_defaults": {"subpixel_smoothing": true, "conformal_boundaries": true},
   "study": {"type": "time_dependent", "settings": {"duration": "150*fs", "output_interval": "5*fs"},
             "stored_fields": [], "sweep": null},
-  "derived_values": []
+  "derived_values": [
+    {"name": "lambda_peak_sca", "expression": "Q_sca", "selection": [], "operation": "argmax", "source": "Q_sca"},
+    {"name": "lambda_peak_abs", "expression": "Q_abs", "selection": [], "operation": "argmax", "source": "Q_abs"},
+    {"name": "Q_sca_peak", "expression": "Q_sca", "selection": [], "operation": "max", "source": "Q_sca"},
+    {"name": "Q_abs_peak", "expression": "Q_abs", "selection": [], "operation": "max", "source": "Q_abs"}
+  ],
+  "derived_curves": [
+    {"name": "Q_sca",
+     "inputs": {"P_right": "em.scattered_right:power_per_cw", "P_left": "em.scattered_left:power_per_cw",
+                "P_top": "em.scattered_top:power_per_cw", "P_bottom": "em.scattered_bottom:power_per_cw"},
+     "expression": "(P_right - P_left + P_top - P_bottom)/P_geometric", "plot": "efficiencies",
+     "label": "Q_sca (scattering)", "unit": "1", "log_x": false, "log_y": false,
+     "reference": "2*x/circ*(1/abs(1+1j*(bessely(0,circ/x)/besselj(0,circ/x)+2*x/(pi*circ)/(besselj(0,circ/x)*(besselj(0,circ/x)*besselj(1,sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))*circ/x)/besselj(0,sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))*circ/x)/sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))-besselj(1,circ/x)))))**2+2/abs(1+1j*(bessely(1,circ/x)/besselj(1,circ/x)+2*x/(pi*circ)/(besselj(1,circ/x)*(besselj(0,circ/x)-besselj(1,circ/x)*(x/circ+(besselj(0,sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))*circ/x)/besselj(1,sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))*circ/x)-x/circ/sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x)))/sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x)))))))**2+2/abs(1+1j*(bessely(2,circ/x)/besselj(2,circ/x)+2*x/(pi*circ)/(besselj(2,circ/x)*(besselj(1,circ/x)-besselj(2,circ/x)*(2*x/circ+(besselj(1,sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))*circ/x)/besselj(2,sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))*circ/x)-2*x/circ/sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x)))/sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x)))))))**2)",
+     "tolerance": 0.25},
+    {"name": "Q_abs",
+     "inputs": {"P_right": "em.absorbed_right:power_per_cw", "P_left": "em.absorbed_left:power_per_cw",
+                "P_top": "em.absorbed_top:power_per_cw", "P_bottom": "em.absorbed_bottom:power_per_cw"},
+     "expression": "(P_left - P_right + P_bottom - P_top)/P_geometric", "plot": "efficiencies",
+     "label": "Q_abs (absorption)", "unit": "1", "log_x": false, "log_y": false,
+     "reference": "x/(2*circ)*(5-abs(1-2/(1+1j*(bessely(0,circ/x)/besselj(0,circ/x)+2*x/(pi*circ)/(besselj(0,circ/x)*(besselj(0,circ/x)*besselj(1,sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))*circ/x)/besselj(0,sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))*circ/x)/sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))-besselj(1,circ/x))))))**2-2*abs(1-2/(1+1j*(bessely(1,circ/x)/besselj(1,circ/x)+2*x/(pi*circ)/(besselj(1,circ/x)*(besselj(0,circ/x)-besselj(1,circ/x)*(x/circ+(besselj(0,sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))*circ/x)/besselj(1,sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))*circ/x)-x/circ/sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x)))/sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))))))))**2-2*abs(1-2/(1+1j*(bessely(2,circ/x)/besselj(2,circ/x)+2*x/(pi*circ)/(besselj(2,circ/x)*(besselj(1,circ/x)-besselj(2,circ/x)*(2*x/circ+(besselj(1,sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))*circ/x)/besselj(2,sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))*circ/x)-2*x/circ/sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x)))/sqrt(e_inf-(x/lam_p)**2/(1+1j*g_lam*x))))))))**2)",
+     "tolerance": 0.25}
+  ]
 }

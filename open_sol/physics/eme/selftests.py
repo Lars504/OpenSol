@@ -279,6 +279,11 @@ def lossy_film_details(results, indices, lengths, polarization, model_tolerance,
 _SPARAMETERS_FEATURE = 'network'   # the sparameters feature of the lossy film runs
 
 
+def _lossy_film_spec(polarization):
+    """The lossy thin-film stack with every feature _check_lossy_film reads (eme_lossy_film_absorption, eme_cpu_gpu)."""
+    return _film_model_spec(polarization, lossy=True, features=(FeatureSpec(_SPARAMETERS_FEATURE, 'sparameters'),))
+
+
 def _sparameter_error(results) -> float:
     """Deviation of the sparameters feature (power-normalised, ports lo:1 / hi:1 only: the other port modes are
     evanescent) from the run's own transmission_1 and |S11|^2, inf for a wrong layout or a missing Touchstone file."""
@@ -728,8 +733,7 @@ EME_SELFTEST_CASES = (
                     f'transmission_1 and |S11|^2 of the extras after power normalisation (within {_MODEL_TOLERANCE:g}) '
                     'and its network.s2p Touchstone text. error = the largest item in its own tolerance units, '
                     'tolerance 1.',
-        specs=lambda: {polarization: _film_model_spec(polarization, lossy=True, features=(
-            FeatureSpec(_SPARAMETERS_FEATURE, 'sparameters'),)) for polarization in ('ez', 'hz')},
+        specs=lambda: {polarization: _lossy_film_spec(polarization) for polarization in ('ez', 'hz')},
         check=_check_lossy_film),
     SelfTestCase(
         name='eme_periodic_bragg_stack',

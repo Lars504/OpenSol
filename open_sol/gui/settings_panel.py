@@ -51,7 +51,7 @@ from .forms import (ERROR_COLOR, SELECTION_KIND_LABELS, CheckList, CommitLineEdi
 from .document import ESTIMATION_NODE, MESHES_NODE, issue_node_path
 from .estimation_form import EstimationFormMixin
 from .helpers import (coupling_mesh_text, mesh_color, mesh_swatch_html, several_meshes)
-from .model_tree import coupling_candidates, solver_candidates
+from .model_tree import PHYSICS_GROUP_TIP, coupling_candidates, solver_candidates
 from .solve_flow_view import show_solve_flow
 from .material_form import MaterialFormMixin
 from .mesh_form import MeshFormMixin
@@ -381,7 +381,8 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
             'model': self._build_model, 'parameters': self._build_parameters, 'geometry': self._build_geometry,
             'selections': self._build_selections_root, 'selection': self._build_selection,
             'materials': self._build_materials_root, 'material': self._build_material,
-            'physics': self._build_physics, 'feature': self._build_feature,
+            'physics_list': self._build_physics_root, 'physics': self._build_physics,
+            'feature': self._build_feature,
             'couplings': self._build_couplings_root, 'coupling': self._build_coupling,
             'meshes': self._build_meshes_root, 'mesh': self._build_mesh,
             'solvers': self._build_solvers_root, 'solver': self._build_solver,
@@ -483,6 +484,13 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
         hint = geometry_object_hint(spec, geometry_object)
         if hint:
             layout.addWidget(hint_label(hint))
+
+    def _build_physics_root(self, path, layout):
+        layout.addWidget(hint_label(PHYSICS_GROUP_TIP))
+        names = ', '.join(physics.name for physics in self._document.spec.physics)
+        layout.addWidget(hint_label(f'In this model: {names}.' if names else
+                                    'No physics yet: the model cannot be computed until one is added.'))
+        return False
 
     def _build_selections_root(self, path, layout):
         layout.addWidget(hint_label(SELECTIONS_INTRO))

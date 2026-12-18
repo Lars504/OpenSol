@@ -1536,8 +1536,12 @@ _RESULTS_NOTES = (
         'through the structure as export_html; closed / loaded: the saved mid-height z cut plus the stored cuts of '
         'a last snapshot at the same time).',
         "Results.export_html(path, what=None, physics=None, title=None, geometry=True, planes=None, figure=None, "
-        'fields=None, max_bytes=None) -> the written .html path: a self-contained web page (no network, WebGL2; '
-        'PNG and video export), live, closed or loaded alike; other result kinds raise ValueError.',
+        'fields=None, max_bytes=None, sweep_index=None) -> the written .html path: a self-contained web page (no '
+        'network, WebGL2; PNG and video export), live, closed or loaded alike; other result kinds raise ValueError. '
+        "sweep_index (stored fields of a keep_fields sweep): that value's kept snapshots and geometry instead of the "
+        "last value's.",
+        'Results.sweep_value_results(index) -> CPU-only Results of one value of a keep_fields sweep: its stored '
+        'fields and snapshots, the model at that value (no feature results).',
         "  - what = a field ('physics.component' or a unique component; physics narrows it): every stored snapshot holding "
         "it is a frame (time snapshots play, labelled ones get a slider; a '<base>_re' / '_im' pair is animated "
         'over one period, Re / Im[A exp(j wt)]), else the current / saved state. 2D: a map (2D Cartesian flow / '
@@ -1657,7 +1661,8 @@ _RESULTS_NOTES = (
         'save_arrays=True) -> directory: writes the run directory run(out_dir=) would of a live session its caller '
         'built and ran (the GUI worker); the session stays open; log_entries = [(clock text, level, message)].',
         'export_session_html(path, what, spec, session, build_summary, study_summary, log_entries, model_file=None, '
-        'physics=None, geometry=True, planes=None, figure=None, fields=None, max_bytes=None) -> the written path: '
+        'physics=None, geometry=True, planes=None, figure=None, fields=None, max_bytes=None, sweep_index=None) -> '
+        'the written path: '
         'Results.export_html of such a '
         'live session '
         '(the GUI View in browser buttons, canvas and Results Field tab: planes = the shown 3D cut); the session '

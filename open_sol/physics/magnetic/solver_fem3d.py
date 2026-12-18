@@ -261,6 +261,12 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         density = np.cross(current, flux)
         return tuple(xp.asarray(density[:, axis], dtype=DTYPE) for axis in range(3))
 
+    def magnetic_stress_fields(self) -> tuple:
+        """((B_x, B_y, B_z) [T], (H_x, H_y, H_z) [A/m]) float32 element means (n_elements,) of the last solve on the
+        backend, H = (B - B_r) / (mu0 mu) with the assembled mu (the MagneticStressSolver hook); 0 before a solve."""
+        xp = self.xp
+        return tuple(tuple(xp.asarray(self._values[f'{name}_{axis}'], dtype=DTYPE) for axis in _AXES) for name in 'BH')
+
     def lorentz_totals(self, coil: CoilRegionFEM3D) -> tuple:
         """(F, M) (3,) [N], [N m] of a coil at the last solve: int J x B dV and int r x (J x B) dV over its winding
         (its own J, the total B, exact quadrature), unfolded over the model mirror planes it reaches (lorentz3d)."""

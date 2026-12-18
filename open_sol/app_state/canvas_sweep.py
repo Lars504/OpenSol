@@ -14,6 +14,8 @@ from .results_field import nearest_index  # noqa: F401 (canvas modules import it
 SWEEP_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)   # a sweep value spec / estimate that fails
 SLIDER_TIP = ('Show the geometry, materials and mesh with {parameter} at one of its sweep values (Model values: back '
               'to the model). Only the view changes: the model, its validation and Compute keep the model value.')
+RESULTS_SLIDER_TIP = ('Show the results with {parameter} at one of its sweep values (as Sweep value on the Results Field '
+                      'tab). Needs a sweep that keeps the fields of every value.')
 BUILD_MESH_TIP = ('Mesh the shown mesh at the chosen sweep values (the model values until a slider is moved) and show '
                   'it in the mesh view. Its real element count then sets the memory estimate of this value.')
 MODEL_VALUES_TIP = 'Show the model again with its own parameter values.'
@@ -77,15 +79,19 @@ class SliderRow:
     enabled: bool
 
 
-def slider_rows(axes, choice, parameters, running=None):
+def slider_rows(axes, choice, parameters, running=None, results_value=None):
     """SliderRows of the sweep sliders (at the model value: the nearest sweep value's position); a running sweep moves
-    its parameter's slider and disables them all. parameters: the document's evaluated parameters."""
+    its parameter's slider and disables them all. parameters: the document's evaluated parameters; results_value:
+    (parameter, value) of the results the field view shows (its slider stands there), None in the other views."""
     rows = []
     for parameter, values in axes:
         index = choice.get(parameter)
         if running is not None and running[0] == parameter:
             index = nearest_index(values, running[1])
             text = f'running value {index + 1} of {len(values)}: {running[1]:.6g}'
+        elif running is None and results_value is not None and results_value[0] == parameter:
+            index = nearest_index(values, results_value[1])
+            text = f'results at {results_value[1]:.6g}'
         elif index is None:
             model_value = parameters.get(parameter)
             numeric = isinstance(model_value, (int, float))

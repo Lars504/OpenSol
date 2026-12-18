@@ -26,7 +26,8 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   `add_feature`, `duplicate_node`, `add_mesh`, `add_solver`, `keep_adapted_meshes` (their docstrings).
 - Node paths are tuples: `('model',)`, section roots, `(kind, name)` items, `('feature', physics, name)` features.
   Group nodes (`RESULT_GROUP_NODES`, ('derived_plot', plot), `COMPUTED_RESULTS_NODE` = the tree's 'Results',
-  `MESHES_NODE`, `ESTIMATION_NODE`) are not spec items: no rename / delete / move (renaming a derived_plot sets the
+  `MESHES_NODE`, `PHYSICS_NODE` = 'Physics (n)', always shown and the parent of every physics, `ESTIMATION_NODE`)
+  are not spec items: no rename / delete / move (renaming a derived_plot sets the
   plot of its curves). Issues are placed on nodes only through `issue_node_path`; mutate fns look nodes up by name.
 - Canvas view rule (both GUIs): the view follows the tree selection only, `canvas_model.selection_view` (NODE_VIEWS:
   Geometry, Meshes / mesh, Results); a canvas pick selects with `on_canvas=True` (`selected_on_canvas`, cleared by
@@ -138,6 +139,11 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   Heights apply in a 3D model ('add') or always for a new model ('replace': any height or a solid layer makes it 3D,
   then every flat layer needs both); expressions use the model's parameters only for 'add' (a new model has none).
   `import_edit` copies every ModelSpec dataclass field, so a new spec field needs nothing here.
+- Geometry outside the simulated region (a layout larger than the window) is one canvas problem line
+  (`canvas_model.OUTSIDE_DOMAIN_TEXT`), never per-object Messages: validate skips the outside warning for material
+  selections (features still warn), the import report drops `model.layout_import.OUTSIDE_NOTE`. Select domain (draw
+  tool `canvas_draw_shapes.DOMAIN_TOOL`) is no shape: `add_drawing` hands its box to `canvas_transform.select_domain`
+  (geometry moved so the box corner is (0, 0), domain resized; physics positions are not moved, the note says so).
 - `markdown_html` is the browser's Markdown renderer (the Qt one is QTextDocument's): escape first, links only for
   http(s) / mailto, a lone '~' stays a tilde.
 - Solve flow teaching (`math_markup`, `flow_diagrams*`, `flow_story`; content rules: model sub file "Solve flow

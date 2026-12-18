@@ -58,8 +58,8 @@ from .builder import CHECK_MESHING_STAGE
 from .definition_helpers import MODAL_NONLINEARITY_FEATURES, PHYSICS_DRIVE_FEATURES
 from .schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
                      MESH_PARAMS, MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY,
-                     OPTOMECHANICAL_STUDIES, QUANTUM_NOISE_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY,
-                     TIME_DEPENDENT_STUDY, known_physics,
+                     OPTOMECHANICAL_STUDIES, PERIODIC_STEADY_STATE_STUDY, QUANTUM_NOISE_STUDY, STATIONARY_STUDY,
+                     THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, known_physics,
                      resolved_solvers, solver_backend, solver_grid)
 from .time_estimate import BUILD_OWNER_PREFIX, estimation_runs, study_counts
 
@@ -1933,6 +1933,14 @@ def _study_steps(spec, study_type, counts, run_time, registry):
              'smallest positive load factors at which the loaded structure buckles: the eigenvalue solver prepares '
              'the system once, then iterates until the load factors converge; one snapshot per buckling mode '
              "('buckling mode k: ...'), mode 1 stays loaded.", [], _SOLVED_JOBS)]
+    if name == PERIODIC_STEADY_STATE_STUDY:
+        return background + [
+            ('Periodic steady-state solve', 'all harmonics of one period at once',
+             'The repeating state under periodic drives is found directly, without stepping through the start-up: the '
+             'unknowns are the harmonics of the field (harmonic balance), the material laws are evaluated at time '
+             'samples of one period, and Newton iterations repeat until the harmonic equations balance. One snapshot '
+             "per stored sample of the period ('sample k: t = ...'); the end of the period stays loaded.", [],
+             _SOLVED_JOBS)]
     if name == FREQUENCY_RESPONSE_STUDY:
         points = values.get('harmonic_points')
         drives = [_PHYSICS_DRIVES] if _has_physics_drives(spec) else []

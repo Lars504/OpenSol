@@ -506,13 +506,14 @@ def save_session_run(directory, spec, session, build_summary, study_summary, log
 
 
 def export_session_html(path, what, spec, session, build_summary, study_summary, log_entries, model_file=None,
-                        physics=None, geometry=True, planes=None, figure=None, fields=None, max_bytes=None) -> str:
+                        physics=None, geometry=True, planes=None, figure=None, fields=None, max_bytes=None,
+                        sweep_index=None) -> str:
     """Write the web page of Results.export_html(path, what, physics, geometry=, planes=, figure=, fields=,
-    max_bytes=) for a live session its caller built and ran (the GUI worker, on its thread); the session stays open.
+    max_bytes=, sweep_index=) for a live session its caller built and ran (the GUI worker, on its thread); the session stays open.
     Other arguments as save_session_run; returns the written path."""
     with _session_results(spec, session, build_summary, study_summary, log_entries, model_file, False) as results:
         return results.export_html(path, what, physics=physics, geometry=geometry, planes=planes, figure=figure,
-                                   fields=fields, max_bytes=max_bytes)
+                                   fields=fields, max_bytes=max_bytes, sweep_index=sweep_index)
 
 
 def session_run_data(spec, session, build_summary, study_summary, log_entries, model_file=None):

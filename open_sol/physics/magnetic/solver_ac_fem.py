@@ -981,6 +981,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         issue = None if on_cudss else triangle_size_issue(free.size + n_rows, self.order, self.host_solver.back_end)
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'{self._label()}: {issue[1]}')
+        self._surface_matrices = self._surface_terms(surface)
         kept = self._kept_curl   # (nu_xx, nu_yy, nu_xy, free, curl): a sigma-only change (sigma(T)) reuses it
         if (kept is not None and np.array_equal(kept[0], nu_xx) and np.array_equal(kept[1], nu_yy)
                 and (kept[2] is None) == (nu_xy is None) and (nu_xy is None or np.array_equal(kept[2], nu_xy))
@@ -1000,11 +1001,14 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                 tangents.append(tangent)
             curl = assemble_curl_tangent(blocks, tangents, n_dofs).tocsr()
             if not self._axisymmetric:   # the A / r term anchors every axisymmetric region
-                system.check_anchors(system.reduce_free(curl.real[free][:, free].tocsr()))
+                # with the surface terms: a closed thin layer (a tube) is the only link of its inside to the outside
+                stiffness = curl
+                if self._surface_matrices:
+                    stiffness = pattern_sum([curl, *self._surface_matrices.values()])
+                system.check_anchors(system.reduce_free(stiffness.real[free][:, free].tocsr()))
             self._kept_curl = (np.array(nu_xx), np.array(nu_yy), None if nu_xy is None else np.array(nu_xy),
                                np.array(free), curl)
         operator = (curl + 1j * self.omega * block_mass(blocks, sigma_eddy, n_dofs)).tocsr()
-        self._surface_matrices = self._surface_terms(surface)
         if self._surface_matrices:   # pattern_sum: every stored entry kept (the factor plan sees one pattern)
             operator = pattern_sum([operator, *self._surface_matrices.values()])
         rows = operator[free]

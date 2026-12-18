@@ -24,7 +24,7 @@ _SET_SECTIONS = {'parameter': 'parameters', 'geometry': 'geometry', 'selection':
                  'derived_curve': 'results', 'study': 'study', 'estimation': 'study'}
 _MODEL_TEXT_KEYS = ('title', 'description')   # ('model',) edits of these are section 'model', the rest 'all'
 _GROUP_KINDS = {'parameters': 'parameters', 'geometry': 'group', 'selections': 'group', 'materials': 'group',
-                'couplings': 'group', 'meshes': 'group', 'solvers': 'group', 'results': 'group',
+                'physics_list': 'group', 'couplings': 'group', 'meshes': 'group', 'solvers': 'group', 'results': 'group',
                 'derived_values': 'group', 'analytic_curves': 'group', 'derived_curves': 'group'}
 
 

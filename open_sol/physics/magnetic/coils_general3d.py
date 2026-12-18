@@ -33,6 +33,7 @@ CUT_SIDES = ('auto', '+x', '-x', '+y', '-y', '+z', '-z')
 WINDOW_SIDES = ('x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi')
 SUPPORT_MARGIN = 2.0        # support S beyond the winding's bounding box, in winding element sizes (6 V)^(1/3)
 RESIDUAL_TOLERANCE = 1e-9   # max |C T - q| / max |q| accepted for T
+PATCH_TIE_RTOL = 1e-9       # x the extent of all patches: two patches this close along cut_side are a tie
 _AXES = 'xyz'
 # local edges (elements3d.LOCAL_EDGES order) of face k (opposite local node k; nodes ascending a < b < c): ab, ac, bc
 _FACE_EDGES = np.array([[3, 4, 5], [1, 2, 5], [0, 2, 4], [0, 1, 3]])
@@ -163,9 +164,9 @@ def _pick_component(labels, count, centres, side, label, what):
     axis = _AXES.index(side[1])
     means = np.array([centres[labels == k, axis].mean() for k in range(count)])
     order = np.argsort(means)
-    pick = order[-1] if side[0] == '+' else order[0]
-    if count > 1 and abs(means[order[-1]] - means[order[-2] if side[0] == '+' else order[1]]) <= 0.0:
-        raise ValueError(f'{label}: two {what} patches lie at the same {side[1]}: cut_side cannot tell them apart')
+    pick, neighbour = (order[-1], order[-2:][0]) if side[0] == '+' else (order[0], order[:2][-1])
+    if count > 1 and abs(means[pick] - means[neighbour]) <= PATCH_TIE_RTOL * np.ptp(centres, axis=0).max():
+        raise ValueError(f'{label}: two patches on {what} lie at the same {side[1]}: cut_side cannot tell them apart')
     return int(pick)
 
 

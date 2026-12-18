@@ -1,0 +1,94 @@
+{
+  "title": "Permanent magnet demagnetised by a reverse field, then recoiling (magnetic fields transient, analytic)",
+  "description": "A reverse field pushes a magnet past the knee of its B-H curve. It recoils to a lower remanence, checked against the closed-form magnet law.\n\n### Model\n- Planar `magnetic_fields_transient` on a magnet that fills the window. The left and right faces are perfect magnetic conductors, like the iron poles of a magnet tester, so H is uniform and equal to the applied field.\n- `magnet`: remanence `B_r` = 1.2 T along x (the flux density left without a field), recoil permeability `mu_rec` = 1.05, intrinsic coercivity `H_ci` = 500 kA/m (the reverse field that cancels the magnetisation), knee width `H_width` = 50 kA/m. These are values of a hot neodymium magnet.\n- `drive`: three triangular pulses of reverse field, each `t_ramp` up and `t_ramp` down. The first and the third reach `H_mild` = 300 kA/m, the second `H_reverse`.\n- The magnet remembers the strongest reverse field it has seen. Time steps carry this memory through the three pulses; a parameter sweep cannot, as each sweep value starts with a fresh magnet.\n- Parameter sweep of `H_reverse` over 300-475 kA/m, cpu. Nothing conducts, so each time step is a static solve and the pulse length has no effect.\n\n### Analytic\nWith the field H along the magnet (negative here) and the strongest reverse field so far H_max:\n- Fresh magnet: `B = mu0 mu_rec H + J_knee tanh((H + H_knee) / H_width)`. `J_knee` and `H_knee` follow from the remanence at H = 0 and zero magnetisation at H = -`H_ci`.\n- After a reverse field H_max: `B = mu0 mu_rec H + J_knee tanh((H_knee - H_max) / H_width)`, a straight recoil line.\n- Energy lost for good: the area between the fresh curve and the recoil line, from -H_max to 0.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `B_mild_before` | flux density at the peak of the first pulse | tolerance 0.01 % |\n| `remanence_after_mild` | flux density after the first pulse: 0.06 % below `B_r` | tolerance 0.01 % |\n| `B_worst` | flux density at the peak of the second pulse | tolerance 0.01 % |\n| `remanence_left` | flux density after the second pulse | tolerance 0.01 % |\n| `B_mild_after` | flux density at the peak of the third pulse: the same field as the first, less flux | tolerance 0.01 % |\n| `loss_density` | energy lost for good per volume [J/m^3] | tolerance 0.01 % |\n\n### Sweep tab\n`remanence_left` versus `H_reverse` with the dashed formula: almost nothing is lost up to 350 kA/m, about half the magnet at 475 kA/m.\n\n### Probes tab\nLast sweep value. `H_magnet`: the three pulses. `B_magnet`: the flux density returns to 1.2 T after the first pulse but only to about 0.58 T after the second. The third pulse runs down and up the new recoil line.\n\n### Curves & tables tab\n`loop`: B against H. The dashed curves are the fresh magnet curve and the recoil line after the second pulse. They have no tolerance, as the loop follows each of them for a part of the cycle only.\n\n### Notes\n- Magnetisation is never restored in this law: a strong forward field does not remagnetise the magnet.\n- Keep `H_mild` at or below `H_reverse`.\n- To see the effect of temperature, lower `H_ci` (neodymium loses about 0.5 % per kelvin).",
+  "version": 2,
+  "parameters": [
+    {"name": "B_r", "expression": 1.2, "description": "remanence of the fresh magnet [T]"},
+    {"name": "mu_rec", "expression": 1.05, "description": "relative permeability along the recoil line"},
+    {"name": "H_ci", "expression": 5e5, "description": "intrinsic coercivity: reverse field of zero magnetisation [A/m]"},
+    {"name": "H_width", "expression": 5e4, "description": "width of the knee of the magnet curve [A/m]"},
+    {"name": "H_mild", "expression": 3e5, "description": "peak reverse field of the first and the third pulse [A/m]"},
+    {"name": "H_reverse", "expression": 4.75e5, "description": "peak reverse field of the second pulse [A/m]; swept 300-475 kA/m"},
+    {"name": "t_ramp", "expression": "1*ms", "description": "rise time and fall time of each pulse [s]; no effect on the results"},
+    {"name": "side", "expression": "10*mm", "description": "side length of the square magnet [m]"},
+    {"name": "depth", "expression": "10*mm", "description": "magnet length out of the drawing plane [m]"},
+    {"name": "h_mesh", "expression": "2.5*mm", "description": "triangle size [m]; the field is uniform"},
+    {"name": "c_ratio", "expression": "mu0_const*(mu_rec - 1)*H_ci/B_r", "description": "reversible polarisation at the coercivity over the remanence"},
+    {"name": "knee_shift", "expression": "2*c_ratio*tanh(H_ci/H_width)/(1 - c_ratio + sqrt((1 - c_ratio)**2 + 4*c_ratio*tanh(H_ci/H_width)**2))", "description": "analytic tanh((H_knee - H_ci)/H_width)"},
+    {"name": "H_knee", "expression": "H_ci + 0.5*H_width*log((1 + knee_shift)/(1 - knee_shift))", "description": "analytic field of the knee centre [A/m]"},
+    {"name": "J_knee", "expression": "B_r/tanh(H_knee/H_width)", "description": "analytic amplitude of the knee term [T]"},
+    {"name": "B_left_mild", "expression": "J_knee*tanh((H_knee - H_mild)/H_width)", "description": "analytic remanence after the first pulse [T]"},
+    {"name": "B_left", "expression": "J_knee*tanh((H_knee - H_reverse)/H_width)", "description": "analytic remanence after the second pulse [T]"},
+    {"name": "loss_exact", "expression": "J_knee*H_width*log(cosh(H_knee/H_width)/cosh((H_knee - H_reverse)/H_width)) - B_left*H_reverse", "description": "analytic energy lost for good per volume [J/m^3]"}
+  ],
+  "domain": {"size_x": "side", "size_y": "side"},
+  "geometry": [
+    {"name": "centre", "kind": "point", "params": {"x": "0.53*side", "y": "0.52*side"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "magnet", "library": null,
+     "properties": {"mu_dc": "mu_rec", "remanence_x": "B_r", "magnet_coercivity": "H_ci",
+                    "magnet_knee_width": "H_width"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient",
+      "settings": {"geometry": "planar", "time_step": "t_ramp/10", "thickness": "depth",
+                   "nonlinear_tolerance": 1e-11, "nonlinear_max_iterations": 100},
+      "features": [
+        {"name": "drive", "type": "magnetic_field", "selection": ["y_lo", "y_hi"],
+         "params": {"H_x": "-H_reverse", "waveform": "expression",
+                    "waveform_expression": "H_mild/H_reverse*(max(0, 1 - abs(t - t_ramp)/t_ramp) + max(0, 1 - abs(t - 5*t_ramp)/t_ramp)) + max(0, 1 - abs(t - 3*t_ramp)/t_ramp)"},
+         "enabled": true},
+        {"name": "poles", "type": "perfect_magnetic_conductor", "selection": ["x_lo", "x_hi"], "params": {},
+         "enabled": true},
+        {"name": "H_magnet", "type": "probe", "selection": ["centre"], "params": {"component": "H_x"},
+         "enabled": true},
+        {"name": "B_magnet", "type": "probe", "selection": ["centre"], "params": {"component": "B_x"},
+         "enabled": true},
+        {"name": "loop", "type": "bh_loop", "selection": ["centre"], "params": {"axis": "x"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "6*t_ramp", "output_interval": "t_ramp"},
+            "stored_fields": ["magnetic.B_x", "magnetic.H_x"],
+            "sweep": {"parameter": "H_reverse", "values": [3e5, 3.5e5, 4e5, 4.25e5, 4.5e5, 4.75e5]}},
+  "derived_values": [
+    {"name": "B_mild_before", "expression": "values", "selection": [], "operation": "at", "source": "magnetic.B_magnet",
+     "at": "t_ramp", "reference": "B_left_mild - mu0_const*mu_rec*H_mild", "tolerance": 1e-4},
+    {"name": "remanence_after_mild", "expression": "values", "selection": [], "operation": "at",
+     "source": "magnetic.B_magnet", "at": "2*t_ramp", "reference": "B_left_mild", "tolerance": 1e-4},
+    {"name": "B_worst", "expression": "values", "selection": [], "operation": "at", "source": "magnetic.B_magnet",
+     "at": "3*t_ramp", "reference": "B_left - mu0_const*mu_rec*H_reverse", "tolerance": 1e-4},
+    {"name": "remanence_left", "expression": "values", "selection": [], "operation": "at",
+     "source": "magnetic.B_magnet", "at": "4*t_ramp", "reference": "B_left", "tolerance": 1e-4},
+    {"name": "B_mild_after", "expression": "values", "selection": [], "operation": "at", "source": "magnetic.B_magnet",
+     "at": "5*t_ramp", "reference": "B_left - mu0_const*mu_rec*H_mild", "tolerance": 1e-4},
+    {"name": "loss_density", "expression": "magnetic_hysteresis_energy/(side**2*depth)", "selection": [],
+     "operation": "expression", "reference": "loss_exact", "tolerance": 1e-4}
+  ],
+  "analytic_curves": [
+    {"name": "remanence_vs_reverse_field", "target": "sweep", "series": "remanence_left", "expression": "B_left",
+     "tolerance": 1e-4},
+    {"name": "loss_vs_reverse_field", "target": "sweep", "series": "loss_density", "expression": "loss_exact",
+     "tolerance": 1e-4},
+    {"name": "applied_pulses", "target": "magnetic.H_magnet",
+     "expression": "-H_mild*(max(0, 1 - abs(t - t_ramp)/t_ramp) + max(0, 1 - abs(t - 5*t_ramp)/t_ramp)) - H_reverse*max(0, 1 - abs(t - 3*t_ramp)/t_ramp)",
+     "tolerance": 1e-4},
+    {"name": "flux_history", "target": "magnetic.B_magnet",
+     "expression": "-mu0_const*mu_rec*(H_mild*(max(0, 1 - abs(t - t_ramp)/t_ramp) + max(0, 1 - abs(t - 5*t_ramp)/t_ramp)) + H_reverse*max(0, 1 - abs(t - 3*t_ramp)/t_ramp)) + J_knee*tanh((H_knee - max(H_mild*min(1, t/t_ramp), H_reverse*min(1, max(0, t/t_ramp - 2))))/H_width)",
+     "tolerance": 1e-4},
+    {"name": "fresh_magnet_curve", "target": "magnetic.loop", "series": "B_x",
+     "expression": "mu0_const*mu_rec*x + J_knee*tanh((x + H_knee)/H_width)"},
+    {"name": "recoil_line", "target": "magnetic.loop", "series": "B_x", "expression": "mu0_const*mu_rec*x + B_left"}
+  ]
+}

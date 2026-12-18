@@ -77,16 +77,25 @@ there and in `static/` together.
   page inside the app, no new browser tab, no `window.open`). Two views: 'Result page' (an iframe) and '3D model'
   (canvas.js's 3D preview, `OS.preview3d.mount / update / dimensions`; it has no tab of its own; View > 3D preview
   is `OS.showViewer('model')`). The switch shows for a 3D model only (`model_dimensions` event); else the page alone.
-  The page has its own Field list (every physics' fields, grouped; a choice or its Show button writes that page);
+  The page has its own Field list (every physics' fields, grouped; a choice writes that page). A missing or stale page
+  is written when it is looked at (`refreshViewer`: panel raised, view switched, results loaded); the Show / Update
+  button appears only for what is left (`VW.held`: refused, cancelled, or a mode page too large to write unasked).
   Show in viewer (Field tab; the canvas button emits the local event `viewer_requested`) sets the list to the Field
   tab's shown field. One writer, `writeViewer`: posts export_html (the Field tab's DFT monitor when it shows that
   field, the mode-page size ask) and loads `/page/<id>?v=<n>` into the iframe (`v` busts the cache of a page
   rewritten under the same id; one write in flight, the latest wins); a refusal shows in red on the Viewer's own line.
   A finished study (`study_finished` sets `VW.land`, the reload it starts acts) raises the Viewer and writes the
-  list's field without the size ask (a too-large mode page only says so). A new run marks the page stale (rewritten
-  at once when it is on screen and the run has finished); New / Open clears it and shows the 3D model. The app theme reaches the page
+  list's field without the size ask (a too-large mode page only says so). A new run marks the page stale and drops a write in flight; New / Open clears it and shows the 3D model. The app theme reaches the page
   by `postMessage({open_sol_theme})` on load and on every `theme` event (viz sub file "HTML pages"). Texts:
   `result_pages.RESULTS_VIEWER_*` (Qt keeps `VIEW_IN_BROWSER_TIP`).
+- Sweep values (`kept`, an index into the run's sweep; null = the session, i.e. the last value): the Field tab has
+  a Sweep value list, the Viewer a slider under its page (`viewerStops`: the value the session holds, `kept_values[].session`,
+  reads the session); both hidden without kept fields, back to the session on new results. Field reads of
+  a chosen value go through `showChosen`, never `showState` alone (it would show the last value under another label).
+  The Viewer's page of a value is `export_html(sweep_index=)`: stored fields only, no DFT maps; a mode page holds every
+  value already. In the canvas field view the sweep slider (`rows[].results`) is that same choice: canvas.js emits
+  `results_sweep_requested` {parameter, value}, matched by value (the document's sweep may differ from the run's);
+  `results_sweep_refused` puts the slider back. The other views' sliders stay canvas.js' own `choices.sweep`.
 - `results_views.ResultsState` is the server-side ResultsPanel: event hooks (hook thread) keep the live series,
   progress, kept values and the last `_LIVE_FRAMES_KEPT` live frames; fetched results are cached per (build, study)
   object identity and dropped on a new `document_generation` (`sync()`). Read its fields under `state.lock`.
@@ -567,7 +576,8 @@ there and in `static/` together.
   its opener) lives there, never a private dropdown in a plugin.
 - Menus (app.js `MENUS`) are built when opened from server lists (templates, `/api/recent`, `/api/examples`,
   `/api/windows`, canvas tools): never cache a list across openings. Menu entries are the node menus' shape plus
-  `run` (a page function) and `key` (shortcut text).
+  `run` (a page function) and `key` (shortcut text). A first entry `{search, label}` is a search box (Examples):
+  `search(text)` returns the entries shown instead of the menu's own while it holds text.
 - Shortcuts follow the Qt actions except keys the browser keeps: New Alt+N, New window Alt+Shift+N, Duplicate
   Alt+Shift+D, Quit Alt+Q (Ctrl+N / Ctrl+Shift+N / Ctrl+Q / Ctrl+W cannot be intercepted). Alt combinations are
   matched on `e.code` (Alt+letter types other characters on some layouts), Ctrl / Cmd ones on the typed letter `e.key`

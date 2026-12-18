@@ -1323,7 +1323,8 @@ def _run_stationary(session, values, emit, control, service):
             't_end': runner.t, 'fixed_point': outcome['fixed_point']}
 
 
-_BIAS_STAGES = ('Static bias solve', 'Small-signal solve')
+_STATIC_BIAS_STAGE = 'Static bias solve'
+_SMALL_SIGNAL_STAGE = 'Small-signal solve'
 
 
 def _solve_biased_stationary(session, biased, values, emit, control, service, live):
@@ -1352,16 +1353,16 @@ def _solve_biased_stationary(session, biased, values, emit, control, service, li
                          'separate studies, or drop the coupling)')
     first_names = [name for name in names if name in first]
     rest = [name for name in names if name not in first]
-    stages = _StageProgress(emit, _BIAS_STAGES)
-    bias_outcome = solve_stationary(session, first_names, values, stages.stage_emit(_BIAS_STAGES[0]), control, service,
-                                    live=live, label='Static bias solve')
+    stages = _StageProgress(emit, [_STATIC_BIAS_STAGE, _SMALL_SIGNAL_STAGE])
+    bias_outcome = solve_stationary(session, first_names, values, stages.stage_emit(_STATIC_BIAS_STAGE), control,
+                                    service, live=live, label=_STATIC_BIAS_STAGE)
     if bias_outcome['status'] != 'completed':
         return bias_outcome
     for name in biased:
         for level, text in runner.physics[name].bind_bias(runner.physics):
             emit(LogEvent(level, f"physics '{name}': {text}"))
-    outcome = solve_stationary(session, rest, values, stages.stage_emit(_BIAS_STAGES[1]), control, service, live=live,
-                               inputs=first_names)
+    outcome = solve_stationary(session, rest, values, stages.stage_emit(_SMALL_SIGNAL_STAGE), control, service,
+                               live=live, inputs=first_names)
     return {**outcome, 'iterations': bias_outcome['iterations'] + outcome['iterations'],
             'fixed_point': outcome['fixed_point'] or bias_outcome['fixed_point']}
 

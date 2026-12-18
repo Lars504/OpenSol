@@ -17,7 +17,8 @@ worker through app.worker_call; every rule is app_state's (results_field / resul
   POST /api/results/view {view, ...}        a curve view (results_views.VIEWS)
   POST /api/results/compare_file {path, tags}
   POST /api/results/export_{field,volume,figure,curves,result,derived} {..., path}
-  POST /api/results/export_html {field | what, dft?, fields?}; GET /page/<id>   the Viewer tab's page (its iframe)
+  POST /api/results/export_html {field | what, dft?, kept?, fields?}; GET /page/<id>   the Viewer tab's page (its
+                                            iframe; kept: the sweep value index whose kept fields it shows)
   POST /api/results/export_profile {request, path}   Raw profile of a Line profile view request
   POST /api/results/keep_adapted_mesh {}              Convergence: the last level's meshes become model meshes
   POST /api/results/use_fitted {}                     Estimation: the parameters set to the fitted values
@@ -264,6 +265,11 @@ class _ResultsRoutes:
                                                                  study.get('snapshot_labels') or [],
                                                                  study.get('live_snapshot')),
             kept_values=[{'label': label, 'index': index,
+                          'parameter': None if index is None else study['sweep']['parameter'],
+                          'value': None if index is None else float(study['sweep']['values'][index]),
+                          # the session holds this very value (not after a failed or cancelled last value)
+                          'session': index is None or (index == study['sweep_index']
+                                                       and bool(study['snapshot_times'])),
                           'snapshots': None if index is None else _snapshots_json(
                               *kept_snapshot_list(kept_snapshots(study, index)))}
                          for label, index in kept_sweep_values(study)],
@@ -752,7 +758,7 @@ class _ResultsRoutes:
                           body.get('view') or {})
         return {'available': True, 'message': f'Figure written to {path}', 'path': path}
 
-    # ---- POST /api/results/export_html {what | field, dft?, physics?, fields?} ----
+    # ---- POST /api/results/export_html {what | field, dft?, kept?, physics?, fields?} ----
     def _export_html(self, app, req):
         """Write the Results Viewer tab's page (api.export_session_html on the worker, as the Qt
         MainWindow._view_in_browser) and serve it at /page/<id> (the tab's iframe); a mode page past
@@ -776,6 +782,18 @@ class _ResultsRoutes:
         if not what:
             raise ValueError("export_html needs what='physics.component' | 'physics.feature' or field=")
         mode_keys = set(mode_shape_keys(build.feature_results))
+        kept = body.get('kept')
+        if what in mode_keys:
+            kept = None   # a mode page holds every sweep value already
+        if kept is not None:
+            if what != field_key:
+                raise _Refused('DFT maps are kept for the last sweep value only: choose the current results.')
+            if not kept_snapshots(study, int(kept)):
+                raise _Refused('That sweep value has no kept fields: choose another one.')
+            kept = int(kept)
+            problem = stored_snapshot_problem(study, *split_key(field_key), 'all', True)
+            if problem:
+                raise _Refused(problem)
         fields = body.get('fields')
         size_cap = MODE_PAGE_ASK_BYTES if what in mode_keys and fields is None else None
         with app.doc_lock:
@@ -790,7 +808,7 @@ class _ResultsRoutes:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             try:
                 return export_session_html(path, what, spec, session, build, study, log_entries, model_file,
-                                           physics=physics, fields=fields, max_bytes=size_cap)
+                                           physics=physics, fields=fields, max_bytes=size_cap, sweep_index=kept)
             except ModePageTooLarge as too_large:   # nothing written: the browser chooses the groups
                 return {str(name): int(size) for name, size in too_large.sizes.items()}
         written = app.worker_call(export)
@@ -805,7 +823,9 @@ class _ResultsRoutes:
             if page_id is None:
                 page_id = str(len(self._pages) + 1)
                 self._page_ids[written], self._pages[page_id] = page_id, written
-        return {'available': True, 'too_large': False, 'what': what, 'path': written, 'page_id': page_id,
+        label = '' if kept is None else next(text for text, index in kept_sweep_values(study) if index == kept)
+        return {'available': True, 'too_large': False, 'what': f'{what}, {label}' if label else what,
+                'path': written, 'page_id': page_id,
                 'url': f'{PAGE_PREFIX}{page_id}'}
 
 

@@ -379,6 +379,10 @@ class PhysicsType:
     wavelength_sweep_methods: tuple = ('direct',)
     # MESH_KINDS on which the non-direct sweep methods run (em_fdfd_ez / _hz: tensor; em_fdfd_3d: tetrahedra)
     wavelength_sweep_grids: tuple = (TENSOR_MESH,)
+    # MESH_KINDS on which a type without the stationary study still joins the coupled wavelength scan of
+    # frequency_domain (StudyType.coupled_points): its solver has a settable omega and step() solves the driven problem
+    # there (em_fdfd_3d: tetrahedra); a type that supports stationary needs no entry
+    coupled_wavelength_grids: tuple = ()
     # eigenfrequency search values the type's solver serves ('targets' / 'band': solver_hooks MultiShiftEigenSolver);
     # the study's validate refuses the others
     eigen_searches: tuple = ('nearest',)
@@ -387,6 +391,10 @@ class PhysicsType:
         owner = f"PhysicsType '{self.name}'"
         if not (isinstance(self.grids, tuple) and self.grids and set(self.grids) <= set(MESH_KINDS)):
             raise ValueError(f"{owner}: grids must be a non-empty tuple of {', '.join(MESH_KINDS)}, got {self.grids!r}")
+        if not (isinstance(self.coupled_wavelength_grids, tuple)
+                and set(self.coupled_wavelength_grids) <= set(self.grids)):
+            raise ValueError(f'{owner}: coupled_wavelength_grids must be a tuple of its grids {self.grids!r}, got '
+                             f'{self.coupled_wavelength_grids!r}')
         field_names = {info.name for info in (*self.state_fields, *self.output_fields)
                        if isinstance(info, FieldInfo)}
         if not (isinstance(self.indicator_fields, tuple) and set(self.indicator_fields) <= field_names):

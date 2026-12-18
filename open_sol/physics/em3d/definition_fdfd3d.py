@@ -1464,6 +1464,7 @@ EM_FDFD_3D = PhysicsType(
     # sweep_method 'reduced': FEMResonancePhysics3D start_reduced_wavelengths (all columns of a wavelength at once)
     wavelength_sweep_methods=('direct', 'reduced'),
     wavelength_sweep_grids=(TETRAHEDRON_MESH,),
+    coupled_wavelength_grids=(TETRAHEDRON_MESH,),   # FEMResonancePhysics3D: settable omega, step() = the driven solve
     default_study={'type': EIGENFREQUENCY_STUDY, 'settings': {'n_resonances': 6}},
     uses_dispersion=True,
     grids=_GRIDS,

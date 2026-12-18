@@ -6,7 +6,7 @@ import numpy as np
 
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import max_relative_error
-from .selftests import _PHYSICS, _check_lossy_film, _eme_step_spec, _film_model_spec, _on_backend
+from .selftests import _PHYSICS, _check_lossy_film, _eme_step_spec, _lossy_film_spec, _on_backend
 from .selftests3d import _check_lossy_film_3d, _check_pec_model_3d, _pec_step_spec
 from .selftests3d import _film_model_spec as _film_model_spec_3d
 
@@ -19,7 +19,7 @@ _FIELD_TOLERANCE = 1e-6     # float32 output fields: an ulp flip is ~6e-8 of the
 
 
 def _backend_runs():
-    runs = {run: _on_backend(_film_model_spec(polarization, lossy=True), 'cpu')
+    runs = {run: _on_backend(_lossy_film_spec(polarization), 'cpu')
             for polarization, run in _LOSSY_2D_RUNS.items()}
     runs[_LOSSY_3D_RUN] = _on_backend(_film_model_spec_3d(), 'cpu')
     runs.update({run: _on_backend(_eme_step_spec('cpml'), backend) for backend, run in _STEP_RUNS.items()})
@@ -84,7 +84,7 @@ EME_BACKEND_SELFTEST_CASES = (
         description=('em_eme and em_eme_3d on solver_defaults.backend cpu (numpy fields, q_abs and masks; the line / '
                      'cross-section solves and cascades are host code on both backends). On the cpu: the lossy-film '
                      'runs of eme_lossy_film_absorption (ez, hz) and eme_3d_lossy_film_model against their checks '
-                     '(transfer matrices, section lengths, scalars, 1 - R - T), and the em_eme_3d PEC step (the '
+                     '(transfer matrices, section lengths, scalars, 1 - R - T, 2D sparameters feature), and the em_eme_3d PEC step (the '
                      'pec_cells variant of eme_3d_field_reduces_to_slab, lossless, 2 PEC cell columns at each x end '
                      'drawn with pec_domain, 40 modes) against the CPU 3D cascade of the same cross-sections (|S| of '
                      'the port block and input-face n_eff within 1e-7). On both '

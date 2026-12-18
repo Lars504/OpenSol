@@ -11,6 +11,7 @@ import numpy as np
 from ..model.expressions import error_message
 from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS, is_array_copy
 from .canvas_edit import EDIT_ERRORS, layer_params, snap_segment, to_si
+from .canvas_transform import select_domain
 
 ARC_STEP_DEGREES = 5.0        # sampled arcs (arc segments, sectors, slots at an angle): at most this per polygon edge
 SPLINE_SAMPLES = 12           # smooth closed curve: polygon edges per span between two control points
@@ -83,6 +84,7 @@ _STAGE_RULES = {DELTA: ('width', 'height'), HALF_DELTA: ('width', 'height'), POL
                 SEMI_AXES: ('semi_a', 'semi_b'), ARC_END: ('end_angle',), NORMAL: ('offset',)}
 
 DRAG, CLICKS, OPEN = 'drag', 'clicks', 'open'   # input kinds: two points (drag or two clicks), n clicks, any number
+DOMAIN_TOOL = 'select_domain'   # the box tool that reframes the simulated region (canvas_transform.select_domain)
 
 
 @dataclass(frozen=True)
@@ -193,9 +195,15 @@ SHAPE_TOOLS = {tool.name: tool for tool in (
               'Click the corners of a horizontal zero-thickness sheet; double click or Enter closes it. Edges must '
               'not cross.', OPEN, 3, ((POLAR, ('length', 'angle')),), options=('plane_z',), dimensions=(3,),
               makes=('sheet',)),
+    # the simulated region (adds nothing: add_drawing reframes the model)
+    ShapeTool(DOMAIN_TOOL, 'Select domain', 'domain',
+              'Drag a box around the part to simulate. The box becomes the simulated region: every object moves so '
+              'its lower-left corner is (0, 0), and the region takes its width and height (one undoable edit). '
+              'Objects outside stay in the model but are not simulated.', DRAG, 2, ((DELTA, ('width', 'height')),)),
 )}
 GROUP_LABELS = {'rectangle': 'Rectangles and slots', 'circle': 'Circles, rings and sectors', 'ellipse': 'Ellipses',
-                'polygon': 'Polygons and curves', 'line': 'Lines', 'point': 'Points', 'solid': 'Solids and sheets'}
+                'polygon': 'Polygons and curves', 'line': 'Lines', 'point': 'Points', 'solid': 'Solids and sheets',
+                'domain': 'Simulated region'}
 LEFT_OUT = ('Open curves other than straight lines (arcs, splines): the model has line segments only.',
             'Arcs stored as arcs: arc edges, sectors and slots at an angle become polygons.',
             'Fillets / chamfers of existing corners and trimming: editing tools (cad-edit-tools).',
@@ -209,8 +217,10 @@ def tools_for(dimensions) -> list:
 
 def tool_tip(tool) -> str:
     """Tooltip of a shape tool: label, how to draw, the precision keys."""
-    kinds = ', '.join(dict.fromkeys(GEOMETRY_KINDS[kind].label.lower() for kind in tool.makes))
     keys = _TYPE_HINT if tool.input != CLICKS or tool.points > 1 else 'Tab types the position.'
+    if not tool.makes:
+        return f'{tool.label}: {tool.tip}\n\n{keys} {_SNAP_HINT}'
+    kinds = ', '.join(dict.fromkeys(GEOMETRY_KINDS[kind].label.lower() for kind in tool.makes))
     return f'{tool.label}: {tool.tip}\n\nAdds: {kinds}. {keys} {_SNAP_HINT}'
 
 
@@ -896,7 +906,22 @@ def _sheet(model, params, options, preview, values):
     return Drawing([('sheet', {'normal': 'z', 'position': position, **params})], preview, values=values)
 
 
+def _build_domain_window(model, pts, via, options, free, closing):
+    """The box of Select domain: Drawing objects [('domain', {x0, y0, x1, y1})] (no geometry kind: add_drawing hands
+    it to canvas_transform.select_domain)."""
+    if len(pts.raw) < 2:
+        return _invalid([], '')
+    (x0, y0, x1, y1), preview, values = _box_drawing(pts)
+    if x0 == x1 or y0 == y1:
+        return _invalid(preview, 'The region has zero width or height.', values)
+    if model.domain_map is not None:
+        return _invalid(preview, 'A polar or spherical domain is not a box: set its sizes in the Geometry settings.',
+                        values)
+    return Drawing([('domain', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})], preview, values=values)
+
+
 _BUILDERS = {
+    DOMAIN_TOOL: _build_domain_window,
     'rectangle': _rectangle_like('rectangle'), 'rectangle_centre': _rectangle_like('rectangle_centre'),
     'rotated_rectangle': _build_rotated_rectangle, 'rounded_rectangle': _rectangle_like('rounded_rectangle'),
     'slot': _build_slot, 'circle': _circle_like('circle'), 'circle_diameter': _circle_like('circle_diameter'),
@@ -980,13 +1005,17 @@ def typed_point(tool_name, points, values, cursor):
 
 
 # ---- adding ----
-def add_drawing(document, model, tool_name, objects) -> list:
+def add_drawing(document, model, tool_name, objects) -> tuple:
     """Add a Drawing's objects in the shown layer (canvas_edit.layer_params for 2D kinds) as one undoable edit;
-    returns their names. Raises ValueError with the canvas message ('<tool label>: ...')."""
+    returns (their names, note ''). Select domain adds nothing: it reframes the region (canvas_transform.select_domain)
+    and returns ([], its note). Raises ValueError with the canvas message ('<tool label>: ...')."""
     tool = SHAPE_TOOLS[tool_name]
+    if tool.name == DOMAIN_TOOL:
+        (_, box), = objects
+        return [], select_domain(document, model, box['x0'], box['y0'], box['x1'], box['y1'])
     placed = [(kind, params if kind not in PRISM_KINDS + ('point', 'line') else layer_params(model, kind, params))
               for kind, params in objects]
     try:
-        return document.add_geometry_objects(placed, label=f'Draw {tool.label.lower()}')
+        return document.add_geometry_objects(placed, label=f'Draw {tool.label.lower()}'), ''
     except EDIT_ERRORS as exc:
         raise ValueError(f'{tool.label}: {error_message(exc)}') from None

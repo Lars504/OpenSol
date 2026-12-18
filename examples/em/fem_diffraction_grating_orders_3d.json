@@ -1,0 +1,97 @@
+{
+  "title": "Periodic ports on tetrahedra: glass transmission grating, power and angle of each order (3D frequency domain, analytic angles)",
+  "description": "How a lossless glass grating splits s and p light between its diffraction orders, checked by the grating equation and the energy balance.\n\n### Model\n- One period (0.8 um along x) of a glass (index 1.45) surface with rectangular ridges: half the period wide, 1.6 um deep, light coming from the vacuum above. The ridges are uniform along y, so the cell is only two elements wide there.\n- em_fdfd_3d frequency_domain study on a builtin `tetrahedra` mesh: quadratic edge elements, cube cells of 66.7 nm cut into tetrahedra.\n- The x and y faces are periodic, with the phase step of the slanted incident wave (Bloch condition), so one period stands for an endless grating.\n- `top` (`z_hi`, vacuum) and `bottom` (`z_lo`, glass) are `periodic_port` features (bc pmc under the port, which replaces it). Each one absorbs the outgoing plane waves of the grating, the diffraction orders, and measures their power; `top` also sends in the light, 1 W each in s (electric field along the ridges) and p (electric field across them).\n- The incidence angle `theta_in` (41.5 degrees) is the Littrow angle at `lambda0` = 1060 nm: the reflected order -1 travels straight back along the incident beam, and the transmitted orders 0 and -1 leave at mirrored angles.\n- Wavelengths: 7 from 940 to 1180 nm at the fixed angle.\n\n### Analytic\nGrating equation, exact for every order m (n = 1 above, `n_glass` below; angles from the surface normal):\n- `n sin(theta_m) = |sin(theta_in) + m wavelength / period|`\n- Only m = 0 and m = -1 travel, above and below, between `lambda_cut_short` (845 nm: order -2 appears in the glass) and `lambda_cut_long` (1330 nm: order -1 disappears above). At such a cut-off an order grazes the surface and the efficiencies have kinks (Rayleigh anomalies); the wavelengths keep clear of both.\n- Nothing absorbs, so the powers of the four orders add up to the incident power.\n\nThe efficiencies themselves (the share of the power in each order) have no closed form; they come from the solve alone.\n\n### Spectra tab\n- `em.bottom`, series `theta_xn1_y0` and `theta_x0_y0` (angles of the transmitted orders -1 and 0) and `em.top`, series `theta_xn1_y0` (reflected order -1), against the dashed grating equation: expected agreement below 1e-6.\n- Both ports, series `eff_s_xn1_y0`, `eff_s_x0_y0`, `eff_p_xn1_y0`, `eff_p_x0_y0`: power share of each order. The name reads polarisation, then order: `xn1` is -1 along x.\n- The same names ending in `_s` or `_p` split an order by its outgoing polarisation. The plane of incidence lies across the ridges, so s stays s and p stays p up to the mesh error.\n\n### Derived curves tab\n`order_sum_s` and `order_sum_p`: sum of the four order efficiencies, against 1 (expected agreement below 1e-6).\n\n### Derived values tab\nAt `lambda0` = 1060 nm, except the losses (largest over all wavelengths):\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `theta_t_m1` | angle of the transmitted order -1 in degrees vs `theta_t_m1_ref` | below 1e-6 |\n| `theta_t_0` | angle of the transmitted order 0 in degrees vs `theta_t_0_ref` | below 1e-6 |\n| `loss_s_max`, `loss_p_max` | power missing from the four orders vs 0 | below 1e-6 |\n| `eff_t_m1_s`, `eff_t_m1_p` | power share of the transmitted order -1, s and p | no reference |\n| `eff_t_0_s`, `eff_t_0_p` | power share of the transmitted order 0, s and p | no reference |\n\nA rough picture of what to expect: two waves run down the ridges at different speeds and interfere at the bottom. The depth is chosen so that s light arrives almost fully in order -1 at `lambda0`; for p light the speeds differ only half as much, so it divides more evenly between the orders. This estimate ignores reflections and is not a reference.\n\n### Field tab\n`em.ey_re` and `em.e_abs` for s light on the y cut (the x-z plane across the ridges), one snapshot per wavelength.\n\n### Notes\n- Size: ~3.6e4 unknowns (4896 tetrahedra), one factorisation per wavelength for all four port excitations.\n- Runs on the cpu backend with the Automatic direct solver (host SuperLU; needs scipy).\n- The energy balance and the angles hold on any mesh, so they do not test the efficiencies: check those by refining, e.g. `h_el` = period/16 with `gap` = 6*h_el (more unknowns and time).\n- Keep the ridge edges on element faces: `period`/4, `gap` and `depth` whole multiples of `h_el`.\n- `gap` keeps the ports away from the ridges, so the fields bound to the surface have decayed there.",
+  "version": 2,
+  "parameters": [
+    {"name": "period", "expression": "0.8*um", "description": "grating period, along x [m]"},
+    {"name": "depth", "expression": "1.6*um", "description": "height of the glass ridges, along z [m]"},
+    {"name": "n_glass", "expression": 1.45, "description": "refractive index of the ridges and the substrate (fused silica)"},
+    {"name": "lambda0", "expression": "1060*nm", "description": "vacuum wavelength of the derived values and of the Littrow angle [m]"},
+    {"name": "theta_in", "expression": "asin(lambda0/(2*period))*180/pi", "description": "incidence angle from the surface normal, in vacuum [deg]; derived: Littrow angle at lambda0"},
+    {"name": "h_el", "expression": "period/12", "description": "element size of the uniform mesh of cube cells cut into tetrahedra (12 x 2 x 34 cells) [m]"},
+    {"name": "gap", "expression": "5*h_el", "description": "distance from the ridges to the port above and to the port below [m]"},
+    {"name": "width_y", "expression": "2*h_el", "description": "cell size along the ridges; nothing varies in this direction [m]"},
+    {"name": "lambda_cut_short", "expression": "period*(n_glass + sin(theta_in*pi/180))/2", "description": "wavelength below which order -2 travels in the glass [m]"},
+    {"name": "lambda_cut_long", "expression": "period*(1 + sin(theta_in*pi/180))", "description": "wavelength above which the reflected order -1 disappears [m]"},
+    {"name": "theta_t_m1_ref", "expression": "asin(abs(sin(theta_in*pi/180) - lambda0/period)/n_glass)*180/pi", "description": "analytic angle of the transmitted order -1 at lambda0, in the glass [deg]"},
+    {"name": "theta_t_0_ref", "expression": "asin(sin(theta_in*pi/180)/n_glass)*180/pi", "description": "analytic angle of the transmitted order 0, in the glass (Snell's law) [deg]"}
+  ],
+  "domain": {"size_x": "period", "size_y": "width_y", "size_z": "2*gap + depth"},
+  "geometry": [
+    {"name": "substrate", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "period", "y1": "width_y",
+                                                    "z1": "gap"}},
+    {"name": "ridge", "kind": "box", "params": {"x0": "period/4", "y0": 0.0, "z0": "gap", "x1": "3*period/4",
+                                                "y1": "width_y", "z1": "gap + depth"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "glass", "library": null, "properties": {"eps_r": "n_glass**2"}, "dispersion": null,
+     "selection": ["substrate", "ridge"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_3d",
+      "settings": {"bc_x_lo": "periodic", "bc_x_hi": "periodic", "bc_y_lo": "periodic", "bc_y_hi": "periodic",
+                   "bc_z_lo": "pmc", "bc_z_hi": "pmc", "wavelength": "lambda0", "discretization": "quadratic"},
+      "features": [
+        {"name": "top", "type": "periodic_port", "selection": [],
+         "params": {"face": "z_hi", "role": "incident", "theta": "theta_in", "phi": 0.0, "polarization": "s_and_p",
+                    "evanescent_orders": 1}, "enabled": true},
+        {"name": "bottom", "type": "periodic_port", "selection": [],
+         "params": {"face": "z_lo", "role": "receiving", "evanescent_orders": 1}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"kind": "tetrahedra", "mode": "uniform", "dx": "h_el", "mesher": "builtin"},
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu", "subpixel_smoothing": false, "conformal_boundaries": false},
+  "study": {"type": "frequency_domain",
+            "settings": {"wavelengths": ["lambda0 - 120*nm", "lambda0 - 80*nm", "lambda0 - 40*nm", "lambda0",
+                                         "lambda0 + 40*nm", "lambda0 + 80*nm", "lambda0 + 120*nm"]},
+            "stored_fields": ["em.e_abs", "em.ey_re"],
+            "stored_cuts": [["y", "width_y/4"]],
+            "sweep": null},
+  "derived_values": [
+    {"name": "theta_t_m1", "expression": "theta_xn1_y0", "selection": [], "operation": "at", "source": "em.bottom",
+     "at": "lambda0", "reference": "theta_t_m1_ref", "tolerance": 1e-06},
+    {"name": "theta_t_0", "expression": "theta_x0_y0", "selection": [], "operation": "at", "source": "em.bottom",
+     "at": "lambda0", "reference": "theta_t_0_ref", "tolerance": 1e-06},
+    {"name": "loss_s_max", "expression": "abs(loss_s)", "selection": [], "operation": "max", "source": "em.top",
+     "reference": 0.0, "tolerance": 1e-06},
+    {"name": "loss_p_max", "expression": "abs(loss_p)", "selection": [], "operation": "max", "source": "em.top",
+     "reference": 0.0, "tolerance": 1e-06},
+    {"name": "eff_t_m1_s", "expression": "eff_s_xn1_y0", "selection": [], "operation": "at", "source": "em.bottom",
+     "at": "lambda0"},
+    {"name": "eff_t_m1_p", "expression": "eff_p_xn1_y0", "selection": [], "operation": "at", "source": "em.bottom",
+     "at": "lambda0"},
+    {"name": "eff_t_0_s", "expression": "eff_s_x0_y0", "selection": [], "operation": "at", "source": "em.bottom",
+     "at": "lambda0"},
+    {"name": "eff_t_0_p", "expression": "eff_p_x0_y0", "selection": [], "operation": "at", "source": "em.bottom",
+     "at": "lambda0"}
+  ],
+  "analytic_curves": [
+    {"name": "angle_transmitted_m1", "target": "em.bottom", "series": "theta_xn1_y0",
+     "expression": "asin(abs(sin(theta_in*pi/180) - wavelength/period)/n_glass)*180/pi", "tolerance": 1e-06},
+    {"name": "angle_transmitted_0", "target": "em.bottom", "series": "theta_x0_y0",
+     "expression": "asin(sin(theta_in*pi/180)/n_glass)*180/pi", "tolerance": 1e-06},
+    {"name": "angle_reflected_m1", "target": "em.top", "series": "theta_xn1_y0",
+     "expression": "asin(abs(sin(theta_in*pi/180) - wavelength/period))*180/pi", "tolerance": 1e-06}
+  ],
+  "derived_curves": [
+    {"name": "order_sum_s",
+     "inputs": {"r_0": "em.top:eff_s_x0_y0", "r_m1": "em.top:eff_s_xn1_y0", "t_0": "em.bottom:eff_s_x0_y0",
+                "t_m1": "em.bottom:eff_s_xn1_y0"},
+     "expression": "r_0 + r_m1 + t_0 + t_m1", "plot": "order_sum", "label": "s: sum of the four orders", "unit": "1",
+     "log_x": false, "log_y": false, "reference": 1.0, "tolerance": 1e-06},
+    {"name": "order_sum_p",
+     "inputs": {"r_0": "em.top:eff_p_x0_y0", "r_m1": "em.top:eff_p_xn1_y0", "t_0": "em.bottom:eff_p_x0_y0",
+                "t_m1": "em.bottom:eff_p_xn1_y0"},
+     "expression": "r_0 + r_m1 + t_0 + t_m1", "plot": "order_sum", "label": "p: sum of the four orders", "unit": "1",
+     "log_x": false, "log_y": false, "reference": 1.0, "tolerance": 1e-06}
+  ]
+}

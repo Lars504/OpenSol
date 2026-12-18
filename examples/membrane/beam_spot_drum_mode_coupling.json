@@ -1,0 +1,76 @@
+{
+  "title": "Laser spot reading a membrane's drum mode (beam-spot coupling, eigenfrequency, analytic)",
+  "description": "How strongly a laser spot couples to the vibration of a silicon nitride membrane inside an optical cavity, against the spot size and the exact drum mode.\n\n### Model\n- `membrane` eigenfrequency study on quadratic triangles: a film of `size_a` x `size_b` = 1 x 0.7 mm, 50 nm thick, stretched at 1 GPa and held at all four edges by `frame`.\n- `spot` (beam_spot_coupling): a Gaussian beam of radius `waist` on the centre of the film, which sits between the two mirrors of a cavity (membrane in the middle). A moving film changes the cavity's light frequency.\n- The light reads the film's motion averaged over the spot. Each vibration mode then acts like one mass on a spring.\n- Sweep of `waist` over 25-200 um, cpu.\n\n### Analytic\nThe lowest mode of a stretched rectangle is `sin(pi x / a) sin(pi y / b)`:\n- Frequency: `f = sqrt(T / rho_s) / 2 sqrt(1 / a^2 + 1 / b^2)`, with T the tension and rho_s the mass per area.\n- Spot average of the motion over its peak: `O = exp(-(pi^2 w^2 / 8) (1 / a^2 + 1 / b^2))`, w the spot radius.\n- Effective mass, the mass the light sees: `m_eff = (rho_s a b / 4) / O^2`. A tiny spot sees a quarter of the film's mass, a wider one more.\n- Zero-point motion, the quantum jitter left at absolute zero: `x_zpf = sqrt(hbar / (4 pi f m_eff))`.\n- Coupling g0, the shift of the light frequency by that jitter: `g0 = (2 r / L) (c / lambda) x_zpf`, with r the amplitude reflectivity of the film and L the cavity length.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `f_drum` | frequency of the lowest mode [Hz] | tolerance 1e-4 |\n| `overlap` | spot average of the motion over its peak | tolerance 1e-3 |\n| `m_eff` | effective mass [kg] | tolerance 2e-3 |\n| `x_zpf` | zero-point motion [m] | tolerance 2e-3 |\n| `g0_drum` | coupling g0 [Hz] | tolerance 2e-3 |\n\n### Sweep tab\n`m_eff` and `g0_drum` versus `waist` with the dashed formulas: widening the spot raises the mass and weakens the coupling.\n\n### Curves & tables tab\n`spot`: one row per vibration mode. The second and third modes have a line at rest through the centre, so a centred spot reads almost nothing of them (huge effective mass, g0 close to 0).\n\n### Field tab\n`w_re`: the mode shapes, one per resonance.\n\n### Notes\n- Move the beam with `spot_x` and `spot_y` of `spot` to read the second and third modes.\n- The formula for O assumes that the whole beam hits the film; keep `waist` below about 200 um here (at 250 um the beam's edge already costs 0.1 %).\n- Keep `waist` at least twice the triangle size `h_mesh`.",
+  "version": 2,
+  "parameters": [
+    {"name": "size_a", "expression": "1*mm", "description": "length of the membrane along x [m]"},
+    {"name": "size_b", "expression": "0.7*mm", "description": "length of the membrane along y [m]"},
+    {"name": "thickness", "expression": "50*nm", "description": "thickness of the film [m]"},
+    {"name": "film_stress", "expression": 1e9, "description": "built-in tensile stress [Pa]"},
+    {"name": "film_density", "expression": 3100.0, "description": "density of silicon nitride [kg/m^3]"},
+    {"name": "n_silicon_nitride", "expression": 2.0, "description": "refractive index of the film"},
+    {"name": "waist", "expression": "100*um", "description": "radius of the laser spot (1/e^2 of the peak intensity) [m]; swept 25-200 um"},
+    {"name": "cavity_length", "expression": "1*cm", "description": "distance between the cavity mirrors [m]"},
+    {"name": "lambda_light", "expression": "1064*nm", "description": "vacuum wavelength of the laser [m]"},
+    {"name": "h_mesh", "expression": "size_a/80", "description": "triangle size [m]"},
+    {"name": "film_tension", "expression": "film_stress*thickness", "description": "pulling force per width [N/m]"},
+    {"name": "mass_per_area", "expression": "film_density*thickness", "description": "mass per area [kg/m^2]"},
+    {"name": "f_exact", "expression": "sqrt(film_tension/mass_per_area)/2*sqrt(1/size_a**2 + 1/size_b**2)", "description": "analytic frequency of the lowest mode [Hz]"},
+    {"name": "overlap_exact", "expression": "exp(-(pi*waist)**2/8*(1/size_a**2 + 1/size_b**2))", "description": "analytic spot average of the lowest mode over its peak"},
+    {"name": "m_exact", "expression": "mass_per_area*size_a*size_b/4/overlap_exact**2", "description": "analytic effective mass [kg]"},
+    {"name": "x_zpf_exact", "expression": "sqrt(hbar_const/(4*pi*f_exact*m_exact))", "description": "analytic zero-point motion [m]"},
+    {"name": "film_phase", "expression": "2*pi*n_silicon_nitride*thickness/lambda_light", "description": "phase of the light across the film [rad]"},
+    {"name": "r_film", "expression": "(n_silicon_nitride**2 - 1)*sin(film_phase)/hypot((n_silicon_nitride**2 + 1)*sin(film_phase), 2*n_silicon_nitride*cos(film_phase))", "description": "analytic amplitude reflectivity of the film"},
+    {"name": "g0_exact", "expression": "2*r_film*c_const/(lambda_light*cavity_length)*x_zpf_exact", "description": "analytic coupling g0 [Hz]"}
+  ],
+  "domain": {"size_x": "size_a", "size_y": "size_b"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "silicon_nitride", "library": null,
+     "properties": {"tension": "film_tension", "areal_density": "mass_per_area"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "film",
+      "type": "membrane",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "frame", "type": "clamped", "selection": ["x_lo", "x_hi", "y_lo", "y_hi"], "params": {},
+         "enabled": true},
+        {"name": "spot", "type": "beam_spot_coupling", "selection": [],
+         "params": {"waist": "waist", "cavity_length": "cavity_length", "wavelength": "lambda_light",
+                    "membrane_index": "n_silicon_nitride", "membrane_thickness": "thickness"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "eigenfrequency", "settings": {"n_resonances": 4}, "stored_fields": [],
+            "sweep": {"parameter": "waist",
+                      "values": ["25*um", "50*um", "100*um", "150*um", "200*um"]}},
+  "derived_values": [
+    {"name": "f_drum", "expression": "frequency", "selection": [], "operation": "at", "source": "film.spot", "at": 0,
+     "reference": "f_exact", "tolerance": 0.0001},
+    {"name": "overlap", "expression": "spot_overlap", "selection": [], "operation": "at", "source": "film.spot",
+     "at": 0, "reference": "overlap_exact", "tolerance": 0.001},
+    {"name": "m_eff", "expression": "effective_mass", "selection": [], "operation": "at", "source": "film.spot",
+     "at": 0, "reference": "m_exact", "tolerance": 0.002},
+    {"name": "x_zpf", "expression": "zero_point_motion", "selection": [], "operation": "at", "source": "film.spot",
+     "at": 0, "reference": "x_zpf_exact", "tolerance": 0.002},
+    {"name": "g0_drum", "expression": "g0", "selection": [], "operation": "at", "source": "film.spot", "at": 0,
+     "reference": "g0_exact", "tolerance": 0.002}
+  ],
+  "analytic_curves": [
+    {"name": "overlap_vs_waist", "target": "sweep", "series": "overlap", "expression": "overlap_exact",
+     "tolerance": 0.001},
+    {"name": "m_eff_vs_waist", "target": "sweep", "series": "m_eff", "expression": "m_exact", "tolerance": 0.002},
+    {"name": "g0_vs_waist", "target": "sweep", "series": "g0_drum", "expression": "g0_exact", "tolerance": 0.002}
+  ]
+}

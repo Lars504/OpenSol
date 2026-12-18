@@ -37,7 +37,9 @@ _C22 = _YOUNGS * (1.0 - _POISSON) / ((1.0 + _POISSON) * (1.0 - 2.0 * _POISSON)) 
 _F1_NOMINAL = math.sqrt(_C22 / _RHO) / (4.0 * _LENGTH)                       # ~40 kHz, the uncoupled first mode
 _DRIVEN_FACTORS = (0.3, 0.7, 1.3)      # x _F1_NOMINAL (between modes 1 and 2 at 1.3)
 _DRIVEN_TOLERANCE = 2e-3       # relative complex u(L): P2 dispersion and the 2D triangulation of a 1D state
-_EIGEN_TOLERANCE = 1e-3        # relative frequency of modes 1 and 2
+# relative frequency of modes 1 and 2 (P2 dispersion ~1e-8): well below the Delta-E shift, which is only ~1e-4 in
+# frequency (the tanh curve saturates before g^2 / N gets large)
+_EIGEN_TOLERANCE = 1e-6
 _SWEEP_BIAS = (1e3, 3e3, 8e3)  # A/m: H bias values of the Delta-E sweep
 _MIX_FACTOR = 1e-3             # quasi-static mixing tones: f1 = this x _F1_NOMINAL, f2 = 1.25 f1
 _MIX_AMPLITUDES = (20.0, 30.0)  # A/m of tones 1 and 2
@@ -46,7 +48,7 @@ _MIX_TOLERANCE = 2e-3          # relative: O((f / f_res)^2) dynamics, O(delta^2)
 _NEWTON_TOLERANCE = 1e-13      # bias solves of the mixing runs (their second differences need it)
 _SWAP_FACTORS = (0.45, 0.6)    # x _F1_NOMINAL: the dynamic tones of the swap runs (tone 2 at 30 deg)
 _SWAP_PHASE = 30.0             # deg
-_SWAP_TOLERANCE = 1e-9         # relative to each table's peak: the same products assembled in the other order
+_SWAP_TOLERANCE = 1e-9         # relative to each product's |u| / |B|: the same products assembled in the other order
 
 
 # ---- specs ----
@@ -310,13 +312,15 @@ def _check_swap(results_by_name):
     forward = _table(results_by_name['forward'].result(_PHYSICS, 'mix'))
     swapped = _table(results_by_name['swapped'].result(_PHYSICS, 'mix'))
     errors, tolerances = {}, {}
-    for quantity in ('u_x', 'u_y', 'B_x', 'B_y'):
-        scale = max(abs(_phasor(row, quantity)) for row in forward.values())
+    for vector in ('u', 'B'):
+        components = (f'{vector}_x', f'{vector}_y')
         for product, other in _SWAPPED.items():
-            item = f'{product} {quantity}'
-            errors[item] = (abs(_phasor(forward[product], quantity) - _phasor(swapped[other], quantity)) / scale
-                            if scale > 0.0 else 0.0)
-            tolerances[item] = _SWAP_TOLERANCE
+            # |u| or |B| of the product: the 1D state has u_x = B_y = 0, so those columns hold only round-off
+            scale = math.hypot(*(abs(_phasor(forward[product], quantity)) for quantity in components))
+            for quantity in components:
+                item = f'{product} {quantity}'
+                errors[item] = abs(_phasor(forward[product], quantity) - _phasor(swapped[other], quantity)) / scale
+                tolerances[item] = _SWAP_TOLERANCE
     for product, other in _SWAPPED.items():
         errors[f'{product} frequency'] = relative_error(float(forward[product]['frequency']),
                                                         float(swapped[other]['frequency']))
@@ -366,6 +370,6 @@ VIBRATION_CASES = (
                     f'{_SWAP_FACTORS[1]:g} x the first resonance, the second at {_SWAP_PHASE:g} deg; the same model '
                     'with the tones swapped (frequency, amplitude and phase): tone_k and harmonic_k exchange, sum, '
                     'difference and dc stay, for the u_x, u_y, B_x, B_y phasors at the tip (relative '
-                    f'{_SWAP_TOLERANCE:g} of the table peak) and the product frequencies.',
+                    f"{_SWAP_TOLERANCE:g} of each product's |u| or |B|) and the product frequencies.",
         specs=_swap_specs, check=_check_swap),
 )

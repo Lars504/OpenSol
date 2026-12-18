@@ -40,7 +40,10 @@ _ENERGY_TOLERANCE = 5e-3           # relative W per m with infinite elements
 
 # 3D sphere (gmsh tetrahedra)
 _ELEMENT_3D = (0.3 * _RADIUS, 0.25 * _RADIUS)   # m, maximum element size, inside the sphere
-_FIELD_TOLERANCE_3D = 3e-2         # |B_abs - B_exact| / B0: faceted sphere, coarse P2 shell
+# Inside the inner sphere of the layer / in the layer: the mapped dipole potential bends sharply near the outer
+# surface, so two P2 elements across the layer make the exterior ~10 % too stiff (B inside +3 % of B0).
+_LAYER_ELEMENT_3D = (0.18 * _RADIUS, 0.2 * _RADIUS)   # m
+_FIELD_TOLERANCE_3D = 3e-2         # |B_abs - B_exact| / B0: faceted sphere, three P2 elements across the shell
 
 _CYLINDER_K = (_PERMEABILITY - 1.0) / (_PERMEABILITY + 1.0)   # 2D: exterior A = B0 (r + K a^2 / r) sin(theta)
 _SPHERE_K = (_PERMEABILITY - 1.0) / (_PERMEABILITY + 2.0)     # 3D: exterior dipole moment K a^3 B0
@@ -223,7 +226,10 @@ def _sphere_3d_runs():
         features = [FeatureSpec('applied', 'external_field', ['all'], {'B_x': 0.0, 'B_y': 0.0, 'B_z': _FIELD}),
                     *(FeatureSpec(f'probe_{name}', 'probe', [f'p_{name}'], {'component': 'B_abs'})
                       for name in _PROBES_3D)]
+        refinements = [RefinementSpec('sphere', _ELEMENT_3D[1])]
         if run == 'spherical':
+            refinements = [RefinementSpec('layer_hole', _LAYER_ELEMENT_3D[0]),
+                           RefinementSpec('layer_outer', _LAYER_ELEMENT_3D[1])]
             geometry += [GeometrySpec('layer_outer', 'sphere', {**centre, 'r': _LAYER[1]}),
                          GeometrySpec('layer_hole', 'sphere', {**centre, 'r': _LAYER[0]}),
                          GeometrySpec('layer', 'difference', {'base': 'layer_outer', 'subtract': ['layer_hole']})]
@@ -238,7 +244,7 @@ def _sphere_3d_runs():
             physics=[PhysicsSpec(_MAGNETIC, MAGNETOSTATICS_3D_TYPE_NAME, settings={'discretization': 'quadratic'},
                                  features=features)],
             meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_ELEMENT_3D[0],
-                             max_ratio=1.3, mesher='gmsh', refinements=[RefinementSpec('sphere', _ELEMENT_3D[1])])],
+                             max_ratio=1.3, mesher='gmsh', refinements=refinements)],
             solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY))
     return runs
 
@@ -383,10 +389,11 @@ INFINITE_3D_CASES = (
         label='Magnetostatics 3D on tetrahedra: infinite elements, permeable sphere (gmsh)',
         description=(f'Heavy, needs gmsh (else skipped and noted): {_LAYOUT} along z, spherical shell layer '
                      '(difference of two spheres), P2 on gmsh tetrahedra '
-                     f'({_ELEMENT_3D[0] / _RADIUS:g} a maximum, {_ELEMENT_3D[1] / _RADIUS:g} a in the sphere, growth '
-                     '1.3): B_abs probes at the centre, at z = a / 2, and at r = '
+                     f'({_ELEMENT_3D[0] / _RADIUS:g} a maximum; {_LAYER_ELEMENT_3D[0] / _RADIUS:g} a inside the layer, '
+                     f'{_LAYER_ELEMENT_3D[1] / _RADIUS:g} a in it; without the layer {_ELEMENT_3D[1] / _RADIUS:g} a in '
+                     'the sphere; growth 1.3): B_abs probes at the centre, at z = a / 2, and at r = '
                      f'{_PROBE_RADIUS / _RADIUS:g} a on the axis and the equator against B_in = 3 mu / (mu + 2) B0 and '
-                     f'the exterior dipole; |B_abs - B_exact| / B0 <= {_FIELD_TOLERANCE_3D:g} (faceted sphere, two to '
+                     f'the exterior dipole; |B_abs - B_exact| / B0 <= {_FIELD_TOLERANCE_3D:g} (faceted sphere, '
                      f'three P2 elements across the layer). {_COMPARISON}'),
         specs=_sphere_3d_runs, check=_check_sphere_3d, heavy=True),
 )

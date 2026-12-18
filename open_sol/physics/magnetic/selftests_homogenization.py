@@ -248,7 +248,10 @@ def _check_litz(results_by_name):
 _MATRIX_BOX = 6e-3                     # m
 _MATRIX_FREQUENCY = 1e4                # Hz
 _MATRIX_DRIVES = {'c1': (1.0, 0.0), 'c2': (0.5, 30.0), 'bar': (0.2, -45.0)}   # A, deg
-_MATRIX_TOLERANCE = 1e-9               # superposition of one linear operator, one factor
+_MATRIX_TOLERANCE = 1e-9               # reciprocity: one linear operator, one factor
+# superposition: the model run's stranded drive (J_applied per element) is stored in float32, so a current phasor with
+# an inexact part (c2 at 30 deg) is off by up to 6e-8 of itself against the matrix's float64 unit currents
+_SUPERPOSITION_TOLERANCE = 1e-7
 _MATRIX_ELEMENT = 0.25e-3              # m, triangles and tensor cells: the identities hold on any mesh
 
 
@@ -277,8 +280,8 @@ def _matrix_specs():
 
 
 def _check_matrix(results_by_name):
-    """Per mesh: Z symmetric (reciprocity) and each device's reported voltage = sum_j Z_ij I_j of the reported
-    currents (superposition), relative _MATRIX_TOLERANCE."""
+    """Per mesh: Z symmetric (reciprocity, _MATRIX_TOLERANCE) and each device's reported voltage = sum_j Z_ij I_j of
+    the reported currents (_SUPERPOSITION_TOLERANCE), relative."""
     errors = {}
     omega = 2.0 * math.pi * _MATRIX_FREQUENCY
     for run, results in results_by_name.items():
@@ -292,7 +295,8 @@ def _check_matrix(results_by_name):
         currents = np.array([complex(rows[name]['current_re'], rows[name]['current_im']) for name in names])
         voltages = np.array([complex(rows[name]['voltage_re'], rows[name]['voltage_im']) for name in names])
         errors[f'{run}_superposition'] = float(np.abs(impedance @ currents - voltages).max() / np.abs(voltages).max())
-    return scaled_worst_result(errors, dict.fromkeys(errors, _MATRIX_TOLERANCE))
+    return scaled_worst_result(errors, {name: _MATRIX_TOLERANCE if name.endswith('symmetry')
+                                        else _SUPERPOSITION_TOLERANCE for name in errors})
 
 
 HOMOGENIZATION_SELFTEST_CASES = (
@@ -341,8 +345,9 @@ HOMOGENIZATION_SELFTEST_CASES = (
                      'square: a stranded coil (10 turns), a litz coil (20 turns x 5 strands of 0.1 mm) and a '
                      'current-driven solid copper bar, all driven at once (currents and phases differ), with the '
                      f'impedance_matrix feature, on P2 triangles and tensor cells of {_MATRIX_ELEMENT * 1e3:g} mm. Z '
-                     'symmetric and each reported '
-                     f'device voltage = sum_j Z_ij I_j of the reported currents, relative {_MATRIX_TOLERANCE:g}. '
+                     f'symmetric, relative {_MATRIX_TOLERANCE:g}, and each reported device voltage = sum_j Z_ij I_j of '
+                     f'the reported currents, relative {_SUPERPOSITION_TOLERANCE:g} (float32 storage of the stranded '
+                     'drive). '
                      'error = the largest error over its tolerance; tolerance 1.'),
         specs=_matrix_specs, check=_check_matrix),
 )

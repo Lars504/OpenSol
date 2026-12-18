@@ -20,7 +20,7 @@ from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_N
                           compile_expression, error_message, evaluate_parameters, evaluate_scalar, is_identifier,
                           is_reserved_name, referenced_names)
 from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, holds_azimuthal_order,
-                                 is_axisymmetric, ring_angle_conflict)
+                                 is_axisymmetric, mesh_kind_of, ring_angle_conflict)
 from .interface_sampling import interface_selection, partner_component
 from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, SHEET_KIND, array_overlap, boundary_entities,
                        bounding_box, box_window, composite_inputs, is_array_copy,
@@ -476,15 +476,16 @@ class _Validator:
             elif selection.side != '':
                 self.error(path, "side applies to 'interface' selections only; clear it")
 
-    def _check_selection(self, path, selection, kind, *entity_rules):
+    def _check_selection(self, path, selection, kind, *entity_rules, outside_quiet=False):
         """'selection: ...' errors at path for an entity list (_entity_problems; entity_rules: object_kinds,
         allow_outer_faces, allow_interior), then the empty-object warnings of its domain / boundary objects; returns
-        (problems, expanded entity list or None)."""
+        (problems, expanded entity list or None). outside_quiet: objects wholly outside the domain are not warned about
+        (materials: a layout larger than the simulated region; the canvas notes it once)."""
         problems, expanded = self._entity_problems(selection, kind, *entity_rules)
         for problem in problems:
             self.error(path, f'selection: {problem}')
         if expanded and not problems and kind in ('domain', 'boundary'):
-            self._check_object_cells(path, expanded)
+            self._check_object_cells(path, expanded, outside_quiet)
         return problems, expanded
 
     def _entity_problems(self, entities, kind, object_kinds=(), allow_outer_faces=True, allow_interior=True):
@@ -597,7 +598,7 @@ class _Validator:
                     self.error(path, f"property '{key}': {message}")
             if present_reads is not None:
                 self._check_unread_properties(path, properties, property_params, *present_reads)
-            problems, expanded = self._check_selection(path, material.selection, 'domain')
+            problems, expanded = self._check_selection(path, material.selection, 'domain', outside_quiet=True)
             if expanded == [] and not problems:
                 self.warning(path, 'not assigned to any domain; it has no effect')
             expanded_selections.append(None if problems else expanded)
@@ -777,20 +778,33 @@ class _Validator:
         mesh = self.vctx.mesh
         return mesh if mesh is not None and mesh.kind == TENSOR_MESH else None
 
-    def _check_object_cells(self, path, entities):
-        """Warn at path for each selected domain object that contains no window cell centre of the mesh estimate."""
+    def _check_object_cells(self, path, entities, outside_quiet=False):
+        """Warn at path for each selected domain object that contains no window cell centre of the mesh estimate
+        (outside_quiet: not for an object wholly outside a Cartesian window)."""
         if self._coverage_mesh() is None:
             return
         for name in entities:
             shape = self.vctx.shapes.get(name)
             if shape is None or GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
                 continue   # 'all', outer faces, failed objects: reported elsewhere or always non-empty
+            if outside_quiet and self._outside_window(name):
+                continue
             key = (self.vctx.mesh_name, name)
             if key not in self.empty_object_messages:
                 message, _ = self._call(path, 'the empty-object check', self._empty_object_message, name)
                 self.empty_object_messages[key] = message
             if self.empty_object_messages[key] is not None:
                 self.warning(path, self.empty_object_messages[key])
+
+    def _outside_window(self, name) -> bool:
+        """True when domain object name lies wholly outside the Cartesian window of the mesh estimate (its bounding box
+        misses it; polar / spherical windows: False)."""
+        mesh = self.vctx.mesh
+        if mesh.domain_map is not None:
+            return False
+        size_x, size_y = float(mesh.window_edges('x')[-1]), float(mesh.window_edges('y')[-1])
+        x0, y0, x1, y1 = bounding_box(name, self.vctx.shapes)
+        return x1 < 0.0 or y1 < 0.0 or x0 > size_x or y0 > size_y
 
     def _empty_object_message(self, name):
         """Warning text when domain object name lies outside the domain or contains no window cell centre (float64
@@ -2003,7 +2017,8 @@ class _Validator:
         """A study with background physics: >= 1 physics supporting the study itself (harmonic / mode physics); nothing
         may read such a physics (enabled couplings, material properties), except with StudyType.solution_feedback a
         coupling writing a background physics (info: the run alternates background and study solves) and with
-        StudyType.coupled_points any reader when every physics supports the background study (info: coupled points).
+        StudyType.coupled_points any reader when every physics supports the background study or joins it on its mesh
+        kind (PhysicsType.coupled_wavelength_grids; info: coupled points).
         With StudySpec.solved_physics only the listed physics count as solved by the study."""
         if not self.physics_entries or len(self.physics_entries) != len(self.spec.physics):
             return   # no physics, or an unknown type: reported at ('study',) / the physics
@@ -2018,7 +2033,8 @@ class _Validator:
         alternative = f'; {study_type.feedback_alternative}' if study_type.feedback_alternative else ''
         # coupled points: physics that cannot join the stationary fixed point of every physics at each point
         unsteady = [physics.name for physics, physics_type, _ in self.physics_entries
-                    if study_type.background_study not in physics_type.supported_studies]
+                    if study_type.background_study not in physics_type.supported_studies
+                    and mesh_kind_of(self.vctx, physics) not in physics_type.coupled_wavelength_grids]
         coupled_problem = (f': a coupled {study_type.label} run solves every point as a {study_type.background_study} '
                            f"fixed point of every physics, which {', '.join(unsteady)} cannot join"
                            if study_type.coupled_points and unsteady else '')

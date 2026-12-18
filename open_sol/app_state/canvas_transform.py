@@ -1055,6 +1055,45 @@ def _delete(edit):
     return {'note': label}
 
 
+SELECT_DOMAIN_LABEL = 'Select domain'
+
+
+def select_domain(document, model, x0, y0, x1, y1) -> str:
+    """One undoable edit making the box (x0, y0)-(x1, y1) [m] the simulated region: every geometry object moves by
+    (-x0, -y0) (expressions fold the offset, heights stay) and the domain takes the box's width / height. Returns the
+    note; TransformRefused on a polar / spherical domain or an object that cannot move."""
+    spec = document.spec
+    if model.domain_map is not None:
+        raise TransformRefused(f'{SELECT_DOMAIN_LABEL}: a polar or spherical domain is not a box: set its sizes in '
+                               f'the Geometry settings')
+    x0, x1 = sorted((float(x0), float(x1)))
+    y0, y1 = sorted((float(y0), float(y1)))
+    if not (x1 > x0 and y1 > y0):
+        raise TransformRefused(f'{SELECT_DOMAIN_LABEL}: the region has zero width or height')
+    parameters = document.parameters()
+    writer = _Writer(parameters, _GRAIN * max(x1 - x0, y1 - y0))
+    tops = top_objects(spec, [obj.name for obj in spec.geometry])
+    shift = translation(-x0, -y0)
+
+    def apply(spec):
+        touched, visited = [], set()
+        for name in tops:
+            _transform_object(spec, name, shift, writer, touched, visited)
+        _check_objects(spec, touched, parameters)
+        spec.domain.size_x = writer.clean(x1 - x0)
+        spec.domain.size_y = writer.clean(y1 - y0)
+    try:
+        document.mutate('all', apply, label=SELECT_DOMAIN_LABEL)
+    except EDIT_ERRORS as exc:
+        raise TransformRefused(f'{SELECT_DOMAIN_LABEL}: {error_message(exc)}') from None
+    edit = _Edit(document, model, {}, None, None, {}, [], writer, parameters)
+    note = (f'Simulated region {_length_text(edit, x1 - x0)} × {_length_text(edit, y1 - y0)}; the geometry moved by '
+            f'({_length_text(edit, -x0)}, {_length_text(edit, -y0)}) so the region starts at (0, 0).')
+    if spec.physics:
+        note += ' Positions typed in physics settings (sources, ports, probes) did not move: check them.'
+    return note
+
+
 # ---- the operations the GUIs offer ----
 @dataclass(frozen=True)
 class EditField:

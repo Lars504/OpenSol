@@ -38,14 +38,16 @@ mirror-parity and truncation rules, and BeamSource3D, the one-sided TFSF plane t
 # d = centre c, H at d = edges[h + 1]. Corrections (D = the dual spacing at the interface, w = width of cell c):
 #   H_u -= db sigma E_v / D,  H_v += db sigma E_u / D   (from the incident E at t, the E time)
 #   E_u += cb sigma H_v / w,  E_v -= cb sigma H_u / w   (from the incident H at t + dt / 2)
-# Only the physical window's transverse cells are injected (nothing in the CPML): the beam must have decayed at the
-# window rim (rim level = largest tangential |E| on the rim over its peak on the plane; RIM_WARN_LEVEL warns,
+# Only the physical window's transverse cells are injected (nothing in the CPML), and the ghost cell of a lo mirror
+# face: its edge samples lie on the mirror plane (the engine's mirror rows overwrite the rest of it; the samples on a
+# hi mirror plane belong to the last window cell). The beam must have decayed at the window rim (rim level = largest tangential |E| on the rim over its peak on the plane; RIM_WARN_LEVEL warns,
 # RIM_ERROR_LEVEL refuses; rims on mirror faces do not count). The plane medium (eps, mu of the cell where the beam
 # axis crosses layer c) must be isotropic and lossless (losses warn) and uniform over the beam (warns otherwise).
 #
 # Power: the flux a PlaneFlux3D at the interface would read from the incident field, i.e. the mean of the E of the two
 # layers around the H plane times H, times cos(omega dt / 2) (the E / H half-step, as the mode source's flux factor),
-# summed over the window (x 2 per transverse mirror face: the unfolded power). The source scales its unit field so
+# summed over the window (ghost cells at zero width, so samples on a mirror plane count their half dual cell; x 2 per
+# transverse mirror face: the unfolded power). The source scales its unit field so
 # that this is `power` at f0: a flux plane downstream in the lossless plane medium reads it (power_per_cw) up to the
 # launch error. Profiles are evaluated at f0 only: the other frequencies of a gaussian pulse carry the f0 profile (the
 # waist and focus drift with the wavelength by O(bandwidth)).
@@ -326,8 +328,10 @@ class BeamSource3D:
         self.h_layer = self.cell - 1 if self.sign > 0 else self.cell   # the interface H layer (scattered side)
         window = physics.domain.physical_window()
         u, v = port_axes(self.normal_axis)
-        self.origin = (window[u].start, window[v].start)
-        self.extents = (window[u].stop - window[u].start, window[v].stop - window[v].start)
+        # window cells, from the ghost cell on a lo mirror side (its edge samples lie on the mirror plane)
+        self.origin = tuple(window[axis].start - int(side in self.mirrors) for axis, side in ((u, 'u_lo'),
+                                                                                              (v, 'v_lo')))
+        self.extents = (window[u].stop - self.origin[0], window[v].stop - self.origin[1])
         self._omega = 2.0 * math.pi * float(temporal.f0)
         self.profile = None
         self.medium = None          # (index, impedance [Ohm]) of the last evaluation
@@ -379,6 +383,19 @@ class BeamSource3D:
             cell[axis] = min(max(index, first), first + count - 1)
         return cell
 
+    def _power_widths(self, widths):
+        """Cell widths [m] along u and v for the power sum: the grid's, the ghost cells of mirror sides at 0."""
+        window = self.physics.domain.physical_window()
+        result = []
+        for axis, side in zip(port_axes(self.normal_axis), 'uv'):
+            values = np.array(widths[axis], dtype=np.float64)
+            if f'{side}_lo' in self.mirrors:
+                values[window[axis].start - 1] = 0.0
+            if f'{side}_hi' in self.mirrors:
+                values[window[axis].stop] = 0.0
+            result.append(values)
+        return result
+
     def _evaluate(self, engine):
         """Unit beam planes at the Yee positions (module header), power normalisation, rim and medium checks, then the
         four device incident planes (re / im)."""
@@ -429,9 +446,10 @@ class BeamSource3D:
         upstream_v, _ = plane(centre_u, face_v, upstream_height, (v, u))
         _, h_v = plane(face_u, centre_v, h_height, (u, v))
         _, h_u = plane(centre_u, face_v, h_height, (v, u))
-        dual_u = 0.5 * (widths[u][cells_u] + widths[u][np.minimum(cells_u + 1, widths[u].size - 1)])
-        dual_v = 0.5 * (widths[v][cells_v] + widths[v][np.minimum(cells_v + 1, widths[v].size - 1)])
-        area_u, area_v = np.outer(dual_u, widths[v][cells_v]), np.outer(widths[u][cells_u], dual_v)
+        width_u, width_v = self._power_widths(widths)
+        dual_u = 0.5 * (width_u[cells_u] + width_u[np.minimum(cells_u + 1, width_u.size - 1)])
+        dual_v = 0.5 * (width_v[cells_v] + width_v[np.minimum(cells_v + 1, width_v.size - 1)])
+        area_u, area_v = np.outer(dual_u, width_v[cells_v]), np.outer(width_u[cells_u], dual_v)
         mean_u, mean_v = 0.5 * (e_u + upstream_u), 0.5 * (e_v + upstream_v)
         flux = 0.5 * float(np.sum(np.real(mean_u * np.conj(h_v)) * area_u) - np.sum(np.real(mean_v * np.conj(h_u))
                                                                                   * area_v))

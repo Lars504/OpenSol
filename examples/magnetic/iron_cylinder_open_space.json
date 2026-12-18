@@ -1,0 +1,79 @@
+{
+  "title": "Iron cylinder in a uniform field, open space around it (magnetostatics, infinite elements, analytic)",
+  "description": "An iron rod pulls in a uniform magnetic field; a stretched outer layer stands in for endless space, checked against the exact solution.\n\n### Model\n- Planar `magnetostatics` on quadratic triangles: the cross-section of a long iron rod (`cylinder`, radius `a_cyl` = 5 mm, relative permeability `mu_r`) across a uniform horizontal field `B0` = 10 mT.\n- The rod disturbs the field over a distance of many radii, yet the window reaches only 3.5 radii from its centre.\n- `open_space` (infinite_elements) makes that possible: in the ring `layer`, 2.5 to 3.3 radii from the centre, the coordinates are stretched so that the outer edge of the ring lies infinitely far away.\n- `applied` (external_field): the field far away from the rod.\n- Parameter sweep of `mu_r` over 2-1000, cpu.\n\n### Analytic\nWith K = (mu_r - 1) / (mu_r + 1), the distance r from the centre and the angle theta from the field direction:\n- Inside, uniform and along x: B = (1 + K) B0 = 2 mu_r / (mu_r + 1) B0.\n- Outside: B_x = B0 (1 + K (a / r)^2 cos 2 theta), B_y = B0 K (a / r)^2 sin 2 theta.\n- However good the iron, the field inside never passes 2 B0: the shape sets the limit, not the material.\n\n### Derived values tab\nThe three outer points lie 1.5 radii from the centre.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `B_core` | field at the centre of the rod | tolerance 1 % |\n| `B_front` | field in front of the rod, on the axis along the field | tolerance 1 % |\n| `B_side` | field beside the rod, weakened because the iron draws it in | tolerance 2 % |\n| `B_turned` | vertical field at 45 degrees, zero without the rod | tolerance 2 % |\n\n### Sweep tab\n`B_core` versus `mu_r` with the dashed formula, and the limit 2 B0 as `B_core_limit` (not checked). Use a logarithmic `mu_r` axis.\n\n### Line profile tab\nLast sweep value, `mu_r` = 1000: `B_x_front`, the extra field in front of the rod falling as 1 / r^2, and `B_x_side`, the weakened field beside it recovering.\n\n### Field tab\n`B_abs` and `A`. Inside the ring the plot shows the stretched coordinates, not the physical field.\n\n### Notes\nDisable `open_space` to see what it does: the applied field is then held on the window edge, too close to the rod, and `B_core` comes out several percent low.",
+  "version": 2,
+  "parameters": [
+    {"name": "B0", "expression": 0.01, "description": "uniform field far from the rod [T]"},
+    {"name": "mu_r", "expression": 1000, "description": "relative permeability of the rod; swept 2-1000"},
+    {"name": "a_cyl", "expression": "5*mm", "description": "radius of the rod [m]"},
+    {"name": "r_in", "expression": "2.5*a_cyl", "description": "inner radius of the stretched ring [m]"},
+    {"name": "r_out", "expression": "3.3*a_cyl", "description": "outer radius of the stretched ring, infinitely far away in the model [m]"},
+    {"name": "half_window", "expression": "3.5*a_cyl", "description": "half the window side, the position of the rod's centre [m]"},
+    {"name": "r_point", "expression": "1.5*a_cyl", "description": "distance of the three outer field points from the centre [m]"},
+    {"name": "K_cyl", "expression": "(mu_r - 1)/(mu_r + 1)", "description": "strength of the rod's response, 0 (air) to 1 (ideal iron)"},
+    {"name": "rho_point", "expression": "(a_cyl/r_point)**2", "description": "decay (a / r)^2 of the rod's field at the outer points"},
+    {"name": "h_mesh", "expression": "0.1*a_cyl", "description": "triangle size [m]"}
+  ],
+  "domain": {"size_x": "2*half_window", "size_y": "2*half_window"},
+  "geometry": [
+    {"name": "cylinder", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "a_cyl"}},
+    {"name": "layer_outer", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "r_out"}},
+    {"name": "layer_hole", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "r_in"}},
+    {"name": "layer", "kind": "difference", "params": {"base": "layer_outer", "subtract": ["layer_hole"]}},
+    {"name": "point_core", "kind": "point", "params": {"x": "half_window", "y": "half_window"}},
+    {"name": "point_front", "kind": "point", "params": {"x": "half_window + r_point", "y": "half_window"}},
+    {"name": "point_side", "kind": "point", "params": {"x": "half_window", "y": "half_window + r_point"}},
+    {"name": "point_diagonal", "kind": "point",
+     "params": {"x": "half_window + r_point*sqrt(0.5)", "y": "half_window + r_point*sqrt(0.5)"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"mu_dc": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "iron", "library": null, "properties": {"mu_dc": "mu_r"}, "dispersion": null, "selection": ["cylinder"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetostatics",
+      "settings": {"geometry": "planar", "discretization": "quadratic"},
+      "features": [
+        {"name": "applied", "type": "external_field", "selection": ["all"], "params": {"B_x": "B0", "B_y": 0.0},
+         "enabled": true},
+        {"name": "open_space", "type": "infinite_elements", "selection": ["layer"],
+         "params": {"geometry_type": "cylindrical", "center_x": "half_window", "center_y": "half_window",
+                    "pole_distance": 0.0}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {},
+            "stored_fields": ["magnetic.B_abs", "magnetic.B_x", "magnetic.B_y", "magnetic.A"],
+            "sweep": {"parameter": "mu_r", "values": [2, 5, 10, 30, 100, 1000]}},
+  "derived_values": [
+    {"name": "B_core", "expression": "magnetic_B_x", "selection": [], "operation": "at", "point": "point_core",
+     "reference": "B0*(1 + K_cyl)", "tolerance": 0.01},
+    {"name": "B_front", "expression": "magnetic_B_x", "selection": [], "operation": "at", "point": "point_front",
+     "reference": "B0*(1 + K_cyl*rho_point)", "tolerance": 0.01},
+    {"name": "B_side", "expression": "magnetic_B_x", "selection": [], "operation": "at", "point": "point_side",
+     "reference": "B0*(1 - K_cyl*rho_point)", "tolerance": 0.02},
+    {"name": "B_turned", "expression": "magnetic_B_y", "selection": [], "operation": "at", "point": "point_diagonal",
+     "reference": "B0*K_cyl*rho_point", "tolerance": 0.02}
+  ],
+  "analytic_curves": [
+    {"name": "B_core_vs_mu", "target": "sweep", "series": "B_core", "expression": "B0*(1 + K_cyl)", "tolerance": 0.01},
+    {"name": "B_core_limit", "target": "sweep", "series": "B_core", "expression": "2*B0"},
+    {"name": "B_x_front", "target": "line", "expression": "B0*(1 + K_cyl*(a_cyl/(x - half_window))**2)",
+     "tolerance": 0.02,
+     "line": ["half_window + 1.2*a_cyl", "half_window", "half_window + 2.2*a_cyl", "half_window"],
+     "field": "magnetic.B_x"},
+    {"name": "B_x_side", "target": "line", "expression": "B0*(1 - K_cyl*(a_cyl/(y - half_window))**2)",
+     "tolerance": 0.02,
+     "line": ["half_window", "half_window + 1.2*a_cyl", "half_window", "half_window + 2.2*a_cyl"],
+     "field": "magnetic.B_x"}
+  ]
+}

@@ -360,11 +360,14 @@ def _depths(mapping, nodes_points) -> np.ndarray:
 
 
 def _check_layer_depths(mapping, points, element_nodes, tolerance, label) -> None:
-    """Every layer element reaches into the layer (some corner deeper than the tolerance) and stays short of the
-    poles; every outside element lies beyond the layer's outer surface (each corner at least the thickness deep)."""
+    """Every layer element reaches into the layer (some corner deeper than the tolerance; on a pure radial layer also
+    one with every corner on the inner surface: it fills a notch between the facets, where the map is the identity);
+    every outside element lies beyond the layer's outer surface (each corner at least the thickness deep)."""
     corners = points[element_nodes]
     depth = _depths(mapping, corners)                      # (n_elements, d + 1)
     shallow = mapping.layer & ~(depth.max(axis=1) > tolerance)
+    if len(mapping.radial_axes) == mapping.dimensions:
+        shallow &= depth.min(axis=1) < -max(tolerance, _SURFACE_SPREAD * mapping.radius)
     if shallow.any():
         raise ValueError(f'{label}: {int(shallow.sum())} layer element(s) lie inside the inner surface of the layer '
                          '(the layer selection overlaps the modelled region, or the centre is wrong)')

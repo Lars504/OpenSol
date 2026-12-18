@@ -246,11 +246,11 @@ def _nearest_held_cuts(snapshot, key, planes):
 
 class ResultsPages:
     """export_html and its page builders, a base of Results: they read the run through its methods and attributes
-    (spec, session, is_live, field, result, field_names, _field_matches, _field_lookup_error, _stored_snapshots,
-    _scene_planes, _state_spec, _built_parameters, _data)."""
+    (spec, session, is_live, field, result, field_names, sweep_value_results, _sweep_summary, _field_matches,
+    _field_lookup_error, _stored_snapshots, _scene_planes, _state_spec, _built_parameters, _data)."""
 
     def export_html(self, path, what=None, physics=None, title=None, geometry=True, planes=None, figure=None,
-                    fields=None, max_bytes=None) -> str:
+                    fields=None, max_bytes=None, sweep_index=None) -> str:
         """Write a self-contained web page (no network: hand-written WebGL2, data embedded) to turn, zoom and colour
         in a browser; returns the written path (.html added when missing). what: a field ('physics.component' or a
         component unique among field_names(), narrowed by physics) -> viz.field_viewer: every stored snapshot holding
@@ -289,8 +289,19 @@ class ResultsPages:
         the whole structure, with a Mirror button to show the simulated part alone. Large data is thinned (grid
         stride, evenly kept frames; the page subtitle says so). figure: {setting: value} the page's Plot settings
         panel opens with (viz.page_common.figure_settings: font sizes, colour and axis limits, colour bar and label
-        places, PNG size; a mode_shapes page takes viz.mode_player.MODE_FIGURE_KEYS of them). Other result
-        kinds (curves, tables) raise ValueError: they are figures (figure())."""
+        places, PNG size; a mode_shapes page takes viz.mode_player.MODE_FIGURE_KEYS of them). sweep_index (field
+        pages): the kept snapshots and geometry of that sweep value instead of the last one's (sweep_value_results).
+        Other result kinds (curves, tables) raise ValueError: they are figures (figure())."""
+        if sweep_index is not None:
+            if what is None or (what in self._result_kinds() and not self._field_matches(what, physics)):
+                raise ValueError(f'sweep_index= shows a stored field of one sweep value, not {what!r}')
+            if fields is not None or max_bytes is not None:
+                raise ValueError('fields= / max_bytes= choose the kept groups of a mode_shapes page, not of a field')
+            sweep = self._sweep_summary()
+            value_results = self.sweep_value_results(sweep_index)
+            value_title = f"{self._page_title(title)} ({sweep['parameter']} = {float(sweep['values'][sweep_index]):.6g})"
+            return value_results.export_html(path, what, physics=physics, title=value_title, geometry=geometry,
+                                             planes=planes, figure=figure)
         kinds = self._result_kinds()
         if what is None:
             keys = [key for key, kind in kinds.items() if kind == 'mode_shapes']

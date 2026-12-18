@@ -1718,11 +1718,19 @@
           `<input type="range" min="0" max="${row.count - 1}" step="1" style="flex:1 1 auto">` +
           '<span class="num" style="min-width:16em;color:var(--ink-2)"></span>';
         const slider = line.querySelector('input');
-        slider.title = row.tip;
         slider.addEventListener('input', () => {
-          choices.sweep[row.parameter] = Number(slider.value);
+          const index = Number(slider.value);
+          const shown = scene && scene.sweep && scene.sweep.rows.find((entry) => entry.parameter === row.parameter);
           clearTimeout(sweepTimer);
-          sweepTimer = setTimeout(loadScene, SWEEP_DELAY_MS);
+          if (shown && shown.results) {   // the field view shows results: the Results panel picks their sweep value
+            sweepTimer = setTimeout(() => {
+              sweepTimer = 0;
+              OS.emit('results_sweep_requested', { parameter: row.parameter, value: shown.values[index] });
+            }, SWEEP_DELAY_MS);
+            return;
+          }
+          choices.sweep[row.parameter] = index;
+          sweepTimer = setTimeout(() => { sweepTimer = 0; loadScene(); }, SWEEP_DELAY_MS);
         });
         line.dataset.parameter = row.parameter;
         ui.sweepRows.append(line);
@@ -1731,7 +1739,9 @@
     for (const row of rows) {
       const line = ui.sweepRows.querySelector(`[data-parameter="${CSS.escape(row.parameter)}"]`);
       const slider = line.querySelector('input');
-      if (document.activeElement !== slider) slider.value = String(row.index);
+      // a results slider stands at the shown results also while focused (a refused value moves back), not mid-drag
+      if (document.activeElement !== slider || (row.results && !sweepTimer)) slider.value = String(row.index);
+      slider.title = row.tip;
       slider.disabled = !row.enabled;
       line.querySelector('span.num').textContent = row.text;
     }
@@ -2744,6 +2754,8 @@
     OS.on('issues', () => { if (el) scheduleReload(); });   // element counts / budgets move the estimates
     // a running sweep's value (scene_api: sweep_step hook; cleared when the study ends)
     for (const type of ['scene_sweep', 'study_finished', 'study_failed']) OS.on(type, () => { if (el) scheduleReload(); });
+    // the Results panel could not show the sweep value the slider asked for: the slider back to the shown one
+    OS.on('results_sweep_refused', () => { if (el) scheduleReload(); });
     OS.on('profile_line_set', setProfileLine);
     // Study > Show geometry / mesh / results (app.js) and the Results panel's field choices (results.js): the Model
     // panel in front and the view's tree node selected (the view follows the tree: selectView)
