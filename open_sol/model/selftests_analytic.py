@@ -4,7 +4,8 @@ plus derived values of operation 'expression' over earlier ones (a 1D heat slab 
 intermediates and complex Bessel functions of model.expressions (expressions_complex), and the closed-form checks of
 the quantum package (quantum_*, run from quantum.selftests), of the circuit package (circuit_*, run from
 circuit.selftests and circuit.selftests_lle; sparameter_format and circuit_sparameter_network from
-circuit.selftests_sparameter_network) and of the thin-film solver (thin_film_*, run from thin_film.selftests)."""
+circuit.selftests_sparameter_network), of the thin-film solver (thin_film_*, run from thin_film.selftests) and of
+the electrical circuit engine of core (mna_*, run from core.selftests_circuit)."""
 import copy
 import math
 
@@ -315,6 +316,17 @@ def _circuit_check(name, module='selftests'):
         import importlib
         checks = SubChecks()
         getattr(importlib.import_module(f'..circuit.{module}', __package__), name)(checks.add)
+        return checks.result()
+    check.__name__ = f'_{name}'
+    return check
+
+
+def _core_circuit_check(name):
+    """Case check running core.selftests_circuit.<name> (the electrical circuit engine; core imports no model)."""
+    def check(results_by_name):
+        from ..core import selftests_circuit
+        checks = SubChecks()
+        getattr(selftests_circuit, name)(checks.add)
         return checks.result()
     check.__name__ = f'_{name}'
     return check
@@ -834,5 +846,107 @@ ANALYTIC_SELFTEST_CASES = (
                     'lossless loop on resonance, bad values). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_circuit_check('check_sparameter_circuits', 'selftests_sparameter_network'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='mna_device_jacobians',
+        label='Electrical circuits: device Jacobians and Newton limiting',
+        description='CPU checks of core.circuit_devices (no model run): conductance and capacitance of a diode '
+                    '(forward beyond FC VJ, small forward, reverse, breakdown), n / p MOSFETs (level 1 with body '
+                    'effect, overlap / bulk capacitances and body diode: cutoff, linear, saturation and the two '
+                    'drain-source swapped regions) and npn / pnp BJTs (forward, reverse, saturation; VAF, IKF, TF, TR) '
+                    'against central differences of current and charge (h = 1 uV, entrywise 1e-5 of |J_ij| + 1e-6 '
+                    'max |J|), currents and Jacobian rows / columns summing to zero (1e-9); pnjlim\'s logarithmic '
+                    'step and a small step left untouched; the limiting round trip of diode (also the reflected '
+                    'breakdown limiting), nmos and npn: limited, equal to the evaluation at the limited junctions '
+                    'linearised back (1e-10), different from the unlimited value, bit-identical to it at convergence. '
+                    'Tolerances uncalibrated. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_circuit_device_jacobians'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='mna_netlist',
+        label='Electrical circuits: .subckt flattening, .param substitution, .model refusals',
+        description='CPU checks of core.circuit_netlist (no model run): two instances of a diode .subckt (a '
+                    'parameter override, a default, a global .param inside) flatten to X1.R1 ... with internal nodes '
+                    'X1.mid and the operating point of the hand-written flat netlist (1e-9); .param numbers, chains '
+                    'and {name} / bare names inside PULSE / PWM; refusals of unknown / out-of-bounds model '
+                    'parameters, an unknown model type, a missing / wrong-device / duplicate model, .model inside a '
+                    '.subckt, an unknown parameter, an undeclared override, a pin-count mismatch and an unknown card. '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_circuit_netlist'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='mna_export_round_trip',
+        label='Electrical circuits: lumped .subckt export read back by an AC sweep',
+        description='CPU checks of core.circuit_export.lumped_subckt through parse_netlist and ac_sweep (no model '
+                    'run): a 2-winding \'pair\' (R with mutual resistance -> H on 0 V sense sources, L -> L + K) '
+                    'driven by 1 A AC per port gives Z = R + j omega L, a 3-terminal \'node\' Maxwell C and G '
+                    '(branch C / R) driven by 1 V per terminal gives Y = G + j omega C, at 50 Hz and 5 kHz (1e-9: '
+                    '%.12g numbers). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_circuit_export'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='mna_source_breakpoints',
+        label='Electrical circuits: PULSE / PWM values, period means, breakpoints and their landing',
+        description='CPU checks of core.circuit_sources and circuit_transient (no model run): PULSE values on every '
+                    'segment and the corners of two cycles; the carrier-period mean of PWM = vlo + d (vhi - vlo) with '
+                    'finite edges for a fixed duty and for sinusoidally sampled duties (exact trapezoid over the '
+                    'corners, 1e-12); ideal PWM edges as one left-continuous corner each; simulate_transient of an '
+                    'ideal-edge PULSE and a PWM into RC loads recording a step time on every corner (1e-12 of '
+                    't_end) and the jump one step after its corner. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_circuit_sources'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='mna_linear_transients',
+        label='Electrical circuits: RC / RL steps and the order of the time schemes',
+        description='CPU checks of core.circuit_transient.simulate_transient (no model run): an RC step (tau = 1 ms) '
+                    'with fixed steps tau / 10 and tau / 20 over 2 tau: the final error falls 1.6-2.4x for backward '
+                    'Euler and 3-5x for BDF2 and TR-BDF2; adaptive BDF2 (tolerance 1e-4) RC and RL steps within 2e-3 '
+                    'of 1 - exp(-t / tau) and tau read from the 1 - 1/e crossing (5e-3). Tolerances uncalibrated. '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_circuit_linear_transients'),
+        max_wall_time=20.0),
+    SelfTestCase(
+        name='mna_nonlinear_dc',
+        label='Electrical circuits: diode Lambert W, MOSFET square law, BJT forward activity',
+        description='CPU checks of core.circuit_transient.operating_point (no model run): diode + R against the '
+                    'Lambert-W solution I = n VT W(x) / R - IS (Halley iterations; 1e-4), an nmos (bulk at the '
+                    'source, GAMMA 0) in saturation beta / 2 (VGS - VT)^2 (1 + lambda VDS) at three biases, in the '
+                    'linear region and cut off, a pmos in saturation, and an npn with IC = IS exp(VBE / VT) (1 + VCB / '
+                    'VAF) (Gummel-Poon\'s Early factor: VCB, not VCE) and IB = IC0 / BF at three biases (1e-6 + '
+                    'gmin 1e-11 A). Tolerances uncalibrated. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_circuit_nonlinear_dc'),
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='mna_switching_transients',
+        label='Electrical circuits: half-wave rectifier and ideal-switch buck converter',
+        description='CPU checks of core.circuit_transient.simulate_transient (no model run, a few thousand steps): '
+                    'a 10 V / 1 kHz half-wave rectifier with 10 uF || 1 kohm over 5 periods (last-period peak Vp - '
+                    '0.5..1.0 V, ripple within 30 % of I / (f C)); a 12 V buck converter (time-controlled PWM switch '
+                    'RON 10 mohm at D = 0.5 and 100 kHz, freewheeling diode, 100 uH, 10 uF, 2 ohm) started from IC= '
+                    'near its averaged steady state, over 20 periods: mean output over the last 5 periods within 2 % '
+                    'of D Vin - (1 - D) Vd - D RON I (Vd of the diode at the load current), mean inductor current '
+                    'within 2 % of Vout / R, inductor ripple within 10 % of (Vin - RON I - Vout) D T / L. Tolerances '
+                    'uncalibrated. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_circuit_switching_transients'),
+        max_wall_time=60.0),
+    SelfTestCase(
+        name='mna_field_port',
+        label='Electrical circuits: FieldCircuit with a one-port fake field',
+        description='CPU checks of core.circuit.FieldCircuit (no model run) with a one-unknown field x = R (rhs + '
+                    'I) seen as V = Z I + V0 (Z = 50 ohm, V0 = 0.2 V) in an R C L circuit: the stationary port current '
+                    '(1 - V0) / (R1 + Z); 20 default backward-Euler steps and 20 BDF2 steps through '
+                    'stage_coefficients equal to the same circuit with a resistor and a 0.2 V source in place of the '
+                    'port (1e-9), the returned field solution equal to the port voltage, the port current to the '
+                    'resistor current, one history row per step and the column response solved once. error = number '
+                    'of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_core_circuit_check('check_circuit_field_port'),
         max_wall_time=10.0),
 )
