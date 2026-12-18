@@ -54,7 +54,7 @@ from ...fem.sampling3d import evaluate_nedelec_3d
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor
-from .coils_general3d import coil_per_ampere
+from .coils_general3d import coil_per_ampere, open_terminal
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
 from .harmonic_analysis import PeriodicSteadyState, RunningHarmonics
@@ -147,7 +147,8 @@ class TransientCoil3D:
     waveform), 'voltage' (amplitude [V] x waveform at the terminals) or 'circuit' (an external circuit); R_dc [Ohm];
     current / voltage / flux_linkage of the latest step (circuit_current: the last solved port current), all of the
     DRAWN winding; mirror_factor: 2 per model mirror plane the winding reaches (its images in series: a voltage drive
-    belongs to the unfolded coil, terminal_voltage / _flux_linkage / _resistance unfold the drawn values)."""
+    belongs to the unfolded coil, terminal_voltage / _flux_linkage / _resistance unfold the drawn values); terminal:
+    a 'window_face' computed path's (side, faces where n x T is free; coils_general3d.open_terminal), else None."""
     name: str
     axis_index: int
     turns: int
@@ -164,6 +165,7 @@ class TransientCoil3D:
     voltage: float = 0.0
     flux_linkage: float = 0.0
     mirror_factor: float = 1.0
+    terminal: tuple | None = None
 
     def prescribed(self, time) -> float:
         """The drive at `time` on the drawn winding (a voltage drive: the unfolded value / mirror_factor)."""
@@ -719,7 +721,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         coil = TransientCoil3D(name, AXES.index(axis), int(turns), float(fill_factor), winding, per_ampere,
                                self._curl_load(per_ampere), drive, float(amplitude), waveform,
                                mirror_factor=self._coil_mirror_factor(name, self._touched_mirror_faces(winding),
-                                                                      closed_winding=True))
+                                                                      closed_winding=True),
+                               terminal=open_terminal(self.domain.mesh, per_ampere, path))
         self.coils.append(coil)
         self._host_dirty = True   # the winding loses its eddy currents
         return coil
@@ -1102,6 +1105,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         """Operator data on the window elements: linear curl (non-saturating elements), gauge and eddy masses summed
         once into a FixedPatternCsr (one slot-map group per NONLINEAR_CHUNK saturating elements), the face loads per
         unit waveform, coil resistances and the solid conductors' potentials."""
+        self._check_coil_terminals()
         mesh = self.domain.mesh
         dofs = self.dofs
         permeability = self._permeabilities()
