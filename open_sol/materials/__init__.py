@@ -49,6 +49,7 @@ from .copper import COPPER
 from .bismuth_telluride import BISMUTH_TELLURIDE_N, BISMUTH_TELLURIDE_P
 from .constantan import CONSTANTAN
 from .silicon_doped import SILICON_N_DOPED, SILICON_P_DOPED
+from .pzt_ferroelectric import PZT_FERROELECTRIC
 from .aluminum_1350 import ALUMINUM_1350
 from .brass import BRASS
 from .stainless_steel_304 import STAINLESS_STEEL_304
@@ -70,7 +71,9 @@ REGISTRY = {
                         # thermoelectric materials (seebeck)
                         BISMUTH_TELLURIDE_N, BISMUTH_TELLURIDE_P, CONSTANTAN,
                         # piezoresistive materials (pi_11 / pi_12 / pi_44)
-                        SILICON_P_DOPED, SILICON_N_DOPED)
+                        SILICON_P_DOPED, SILICON_N_DOPED,
+                        # ferroelectric hysteresis (ferro_*: electric_currents_transient)
+                        PZT_FERROELECTRIC)
 }
 
 # library material -> (wavelength [m] of its optical dict, {optical property: IndexFormula it was evaluated from});

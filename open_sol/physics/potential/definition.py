@@ -51,6 +51,7 @@ from .solver_fem import FEMHeldRegion, FEMPotentialPhysics
 from .solver_fem3d import FEMHeldRegion3D, FEMPotentialPhysics3D
 from .forces import ELECTROSTATIC_FORCE_FEATURE
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
+from .definition_ferroelectric import ferroelectric_refusal
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names)
 from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
@@ -932,6 +933,7 @@ def _make_validate(kind):
                                          faces=[face for face in mirror_faces(vctx.spec) if face not in own_mirrors]))
         issues.extend(held_object_conflicts(vctx, physics_spec, held_features, frozenset({flux_feature}), path))
         issues.extend(_material_issues(vctx, physics_spec, kind, path))
+        issues.extend(ferroelectric_refusal(vctx, physics_spec, names.type_name))   # electric_currents_transient only
         if KINDS[kind].with_ions:
             issues.extend(_nonlinear_precision_issues(vctx, physics_spec, settings_values, path))
             issues.extend(_driven_issues(vctx, physics_spec, path))

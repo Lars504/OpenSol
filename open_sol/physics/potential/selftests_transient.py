@@ -7,8 +7,10 @@ sigma2 d1)) with the first- and second-order convergence of the two schemes; an 
 current terminal (dV/dt = I / C, exact in both schemes) on quadratic triangles (BDF2, a probe; also on the gpu
 backend) and on Kuhn tetrahedra (backward Euler: its numerical dissipation in closed form); a dispersive dielectric
 (Debye relaxation, a Debye and a Lorentz pole, Drude carriers) charged by a current against its lumped network stepped
-by the same scheme (exact: uniform field), on linear and quadratic triangles and on Kuhn tetrahedra with adaptive BDF2.
-Specs built fresh; registered by definition_transient."""
+by the same scheme (exact: uniform field), on linear and quadratic triangles and on Kuhn tetrahedra with adaptive BDF2;
+a ferroelectric capacitor (electric Jiles-Atherton hysteresis) driven by a sine voltage against the scalar model replayed
+on the run's own steps (exact: uniform field), its loop (remanence, coercive field) and energy balance. Specs built
+fresh; registered by definition_transient."""
 import math
 
 from ...core.constants import EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -22,7 +24,7 @@ _PHYSICS = 'currents'
 _EXACT = 1e-8          # the element solution equals the lumped recursion: float64 solves and sums only
 _PROBE_EXACT = 1e-6    # float32 probe samples
 _TOTALS = ('joule_loss', 'dielectric_loss', 'electric_energy', 'kinetic_energy',
-           'numerical_dissipation')   # scalars read back as derived values
+           'numerical_dissipation', 'hysteresis_energy')   # scalars read back as derived values
 
 
 def _spec(title, size, features, mesh, materials, geometry, settings, duration, backend='cpu'):
@@ -416,6 +418,156 @@ def _check_disp(results_by_name):
     return checks.result()
 
 
+# ---- currents_transient_ferroelectric ----
+_FERRO_LENGTH = 1e-3                                # m between the terminal (x_lo) and the ground (x_hi)
+_FERRO_MATERIAL = {'eps_dc': 50.0, 'ferro_ps': 0.3, 'ferro_a': 1e6, 'ferro_k': 1e6, 'ferro_c': 0.1,
+                   'ferro_alpha': 1e5}               # insulator (sigma_dc 0): eps_dc the background permittivity
+_FERRO_NAMES = ('ferro_ps', 'ferro_a', 'ferro_k', 'ferro_c', 'ferro_alpha')   # = fields_transient.FERRO_PARAMETERS
+_FERRO_VOLTAGE, _FERRO_FREQUENCY = 3e3, 1e3         # V amplitude (3 MV/m = 3 ferro_k), Hz
+_FERRO_STEPS, _FERRO_PERIODS = 40, 1.25             # steps per period, duration in periods (virgin curve + one loop)
+_FERRO_EXACT = 1e-7                                 # the FEM run equals the replay up to the Newton tolerance (1e-12)
+_FERRO_RUNS = {   # run -> (mesh kind, cross-section (y[, z]) [m], scheme, discretization, probes)
+    'triangles_backward_euler': (TRIANGLE_MESH, (0.5e-3,), 'backward_euler', 'linear', True),
+    'triangles_bdf2_quadratic': (TRIANGLE_MESH, (0.5e-3,), 'bdf2', 'quadratic', True),
+    'tetrahedra_backward_euler': (TETRAHEDRON_MESH, (0.5e-3, 0.5e-3), 'backward_euler', 'linear', False),
+}
+
+
+def _ferro_waveform():
+    return f'SIN(0 1 {_FERRO_FREQUENCY:.17g})'
+
+
+def _ferro_spec(run):
+    kind, section, scheme, order, probes = _FERRO_RUNS[run]
+    mesh = (MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_CAP_CELL, mesher='builtin')
+            if kind == TETRAHEDRON_MESH
+            else MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CAP_CELL))
+    geometry = []
+    features = [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'voltage', 'voltage': _FERRO_VOLTAGE,
+                                                            'waveform': _ferro_waveform()}),
+                FeatureSpec('ground', 'ground', ['x_hi'])]
+    if probes:
+        geometry.append(GeometrySpec('middle', 'point', {'x': 0.5 * _FERRO_LENGTH, 'y': 0.5 * section[0]}))
+        features += [FeatureSpec('probe_P', 'probe', ['middle'], {'component': 'P_x'}),
+                     FeatureSpec('probe_E', 'probe', ['middle'], {'component': 'E_x'})]
+    return _spec(f'Transient currents: ferroelectric capacitor driven by a sine voltage ({run})',
+                 (_FERRO_LENGTH, *section), features, mesh,
+                 [MaterialSpec('ferroelectric', properties=dict(_FERRO_MATERIAL), selection=['all'])], geometry,
+                 {'time_step': 1.0 / (_FERRO_FREQUENCY * _FERRO_STEPS), 'time_scheme': scheme, 'discretization': order,
+                  'thickness': _CAP_THICKNESS, 'nonlinear_tolerance': 1e-12}, _FERRO_PERIODS / _FERRO_FREQUENCY)
+
+
+def _ferro_replay(times, scheme, area):
+    """Per time (E, P, terminal current, cumulative polarisation work) of the uniform slab: the scalar electric
+    Jiles-Atherton model (ferroelectric.ElectricJilesAtherton, one point, float32 material values) stepped from the
+    virgin state through E_n = V(t_n) / L on the run's own times (the same evaluation as the solver's: exact), the
+    current area x the scheme rate of D = eps0 eps_dc E + P (backward Euler, BDF2 from the third step:
+    core.time_stepping.bdf_coefficients), the work volume x trapezoid (E_n-1 + E_n) / 2 (P_n - P_n-1)."""
+    import numpy as np   # lazy: selftests import no numerics at module level
+    from ...core.circuit_sources import parse_source
+    from ...core.time_stepping import bdf_coefficients
+    from .ferroelectric import ElectricJilesAtherton
+    model = ElectricJilesAtherton(*([float32_value(_FERRO_MATERIAL[name])] for name in _FERRO_NAMES), components=2)
+    source = parse_source(_ferro_waveform().split(), 'sine')
+    permittivity = EPS0 * float32_value(_FERRO_MATERIAL['eps_dc'])
+    volume = area * _FERRO_LENGTH
+    state = model.virgin()
+    rows = [(0.0, 0.0, 0.0, 0.0)]
+    flux = [0.0]   # D per time
+    for n in range(1, len(times)):
+        field = _FERRO_VOLTAGE * source.at(times[n]) / _FERRO_LENGTH
+        _, _, trial = model.evaluate(state, np.array([[field, 0.0]]))
+        polarisation = float(trial.P[0, 0])
+        flux.append(permittivity * field + polarisation)
+        dt = times[n] - times[n - 1]
+        previous = times[n - 1] - times[n - 2] if scheme == 'bdf2' and n >= 3 else None
+        c0, weight, weight_previous = bdf_coefficients(dt, previous, scheme)
+        history = weight * flux[-2] + (weight_previous * flux[-3] if weight_previous else 0.0)
+        old_field, old_polarisation = rows[-1][0], rows[-1][1]
+        work = rows[-1][3] + volume * 0.5 * (old_field + field) * (polarisation - old_polarisation)
+        rows.append((field, polarisation, area * (c0 * flux[-1] - history) / dt, work))
+        state = trial
+    return rows
+
+
+def _probe_series(results, feature):
+    data = results.result(_PHYSICS, feature)
+    return [float(time) for time in data['t']], [float(value) for value in data['values']]
+
+
+def _crossings(fields, polarisations):
+    """(remanence, coercive field) of the first descending branch after the largest field: P where E falls through
+    0, -E where P falls through 0 (a magnitude; linear interpolation between the samples); None where not crossed."""
+    start = max(range(len(fields)), key=lambda index: fields[index])
+    remanence = coercive = None
+    for index in range(start, len(fields) - 1):
+        (e1, e2), (p1, p2) = fields[index:index + 2], polarisations[index:index + 2]
+        if remanence is None and e1 > 0.0 >= e2:
+            remanence = p1 + (p2 - p1) * e1 / (e1 - e2)
+        if coercive is None and p1 > 0.0 >= p2:
+            coercive = -(e1 + (e2 - e1) * p1 / (p1 - p2))
+    return remanence, coercive
+
+
+def _check_ferro(results_by_name):
+    """Per run against _ferro_replay on the run's own times (exact: the field is uniform, so every material point
+    carries the scalar model): the terminal current series (of its largest value), hysteresis_energy and
+    numerical_dissipation at the end (input sum dt V I - stored eps0 eps_dc E^2 / 2 x volume - the work; of the
+    input), the current balance, electric_energy; with probes the P_x / E_x samples (float32, of ferro_ps / the field
+    amplitude) and the remanence / coercive field of the descending branch against the replay's (relative 1e-5); the
+    loop itself: 0 < remanence < ferro_ps, 0 < coercive field < the amplitude, hysteresis_energy > 0; backward Euler
+    numerical_dissipation >= 0."""
+    checks = SubChecks()
+    ps = float32_value(_FERRO_MATERIAL['ferro_ps'])
+    amplitude = _FERRO_VOLTAGE / _FERRO_LENGTH
+    for run, results in results_by_name.items():
+        kind, section, scheme, _, probes = _FERRO_RUNS[run]
+        area = section[0] * (_CAP_THICKNESS if kind == TRIANGLE_MESH else section[1])
+        times, table = _table(results, 'drive')
+        replay = _ferro_replay(times, scheme, area)
+        scale = max(abs(row[2]) for row in replay)
+        checks.add_error(f'{run}_current', max(abs(a - row[2]) for a, row in zip(table['current'], replay)) / scale,
+                         _FERRO_EXACT, steps=len(times) - 1)
+        _, ground = _table(results, 'ground')
+        checks.add_error(f'{run}_current_balance', max(abs(a + b) for a, b in zip(table['current'], ground['current']))
+                         / scale, _FERRO_EXACT)
+        work = replay[-1][3]
+        checks.add_relative(f'{run}_hysteresis_energy', _derived(results, 'hysteresis_energy'), work, _FERRO_EXACT)
+        checks.add(f'{run}_hysteresis_energy_positive', work > 0.0, value=work)
+        volume = area * _FERRO_LENGTH
+        stored = 0.5 * EPS0 * float32_value(_FERRO_MATERIAL['eps_dc']) * replay[-1][0] ** 2 * volume
+        checks.add_relative(f'{run}_electric_energy', _derived(results, 'electric_energy'), stored, _FERRO_EXACT)
+        supplied = sum((times[n] - times[n - 1]) * table['voltage'][n] * replay[n][2] for n in range(1, len(times)))
+        numerical = supplied - stored - work
+        measured = _derived(results, 'numerical_dissipation')
+        checks.add_error(f'{run}_numerical_dissipation', abs(measured - numerical) / abs(supplied), _FERRO_EXACT,
+                         expected=numerical, input_energy=supplied)
+        if scheme == 'backward_euler':
+            checks.add(f'{run}_numerical_dissipation_nonnegative', measured >= -_FERRO_EXACT * abs(supplied),
+                       value=measured)
+        if not probes:
+            continue
+        step = times[1] - times[0]
+        series = {}
+        for feature, column, reference in (('probe_P', 1, ps), ('probe_E', 0, amplitude)):
+            sample_times, values = _probe_series(results, feature)
+            matched = [(value, replay[index][column]) for time, value in zip(sample_times, values)
+                       for index in [min(range(len(times)), key=lambda n: abs(times[n] - time))]
+                       if abs(times[index] - time) <= 1e-6 * step]
+            checks.add_error(f'{run}_{feature}', max(abs(a - b) for a, b in matched) / reference, _PROBE_EXACT,
+                             samples=len(matched))
+            series[feature] = [value for value, _ in matched]
+        measured_loop = _crossings(series['probe_E'], series['probe_P'])
+        replay_loop = _crossings([row[0] for row in replay], [row[1] for row in replay])
+        for name, value, expected, bound in (('remanence', measured_loop[0], replay_loop[0], ps),
+                                             ('coercive_field', measured_loop[1], replay_loop[1], amplitude)):
+            ok = value is not None and expected is not None
+            checks.add(f'{run}_{name}_in_range', ok and 0.0 < value < bound, value=value, bounds=[0.0, bound])
+            if ok:
+                checks.add_relative(f'{run}_{name}', value, expected, 1e-5)
+    return checks.result(amplitude=amplitude)
+
+
 CURRENTS_TRANSIENT_SELFTEST_CASES = (
     SelfTestCase(
         name='currents_transient_maxwell_wagner',
@@ -470,4 +622,22 @@ CURRENTS_TRANSIENT_SELFTEST_CASES = (
             'the ground current, joule_loss, dielectric_loss, electric_energy (field + polarisation), '
             f'kinetic_energy and numerical_dissipation; tolerance {_EXACT:g}.'),
         specs=lambda: {run: _disp_spec(run) for run in _DISP_RUNS}, check=_check_disp),
+    SelfTestCase(
+        name='currents_transient_ferroelectric',
+        label='Electric currents in time: ferroelectric capacitor hysteresis loop (electric Jiles-Atherton)',
+        description=(
+            f'electric_currents_transient: a {_FERRO_LENGTH * 1e3:g} mm insulating slab of one ferroelectric material '
+            f'{_FERRO_MATERIAL} between a voltage terminal (x_lo) driven by {_FERRO_VOLTAGE:g} V x '
+            f'{_ferro_waveform()} and a ground (x_hi), from rest (unpoled), {_FERRO_STEPS} steps per period for '
+            f'{_FERRO_PERIODS:g} periods (the virgin curve and one loop), nonlinear_tolerance 1e-12: linear planar '
+            f'triangles (thickness {_CAP_THICKNESS:g} m) with backward Euler and P_x / E_x probes, quadratic triangles '
+            'with BDF2 and the probes, linear Kuhn tetrahedra with backward Euler. Every run against the scalar '
+            'electric Jiles-Atherton model replayed on E_n = V(t_n) / L at the run\'s own times (exact: the field is '
+            'uniform, so every material point carries the same model; tolerance '
+            f'{_FERRO_EXACT:g}): the terminal current (area x the scheme rate of eps0 eps_dc E + P), the ground '
+            'current, electric_energy, hysteresis_energy (the trapezoid polarisation work) and numerical_dissipation '
+            '(input - stored - hysteresis work; >= 0 for backward Euler); with probes the P_x and E_x samples '
+            f'({_PROBE_EXACT:g}, float32) and the remanent polarisation and coercive field of the descending branch '
+            'against the replay\'s (1e-5) and inside (0, ferro_ps) / (0, amplitude).'),
+        specs=lambda: {run: _ferro_spec(run) for run in _FERRO_RUNS}, check=_check_ferro),
 )

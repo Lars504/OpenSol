@@ -4,8 +4,9 @@ tetrahedra; grounds, voltage / current / floating / circuit terminals with SPICE
 probes, an external circuit, contact layers, infinite elements and periodic conditions (open_boundaries.py); settings,
 validation, estimates, scalars, the terminal series tables) and its selftest loader; registered by definition.register.
 Material Params and arrays are electric_currents_ac's (sigma_dc / eps_dc per axis: one set of MaterialGrid arrays for
-both types; its dielectric dispersion too, stepped as auxiliary pole ODEs: dispersion_transient.py). The create
-builds PotentialTransientFEMPhysics (solver_transient_fem.py). Imports no cupy at module level."""
+both types; its dielectric dispersion too, stepped as auxiliary pole ODEs: dispersion_transient.py) plus this type's
+own ferroelectric hysteresis Params (definition_ferroelectric.py; the model: ferroelectric.py). The create builds
+PotentialTransientFEMPhysics (solver_transient_fem.py). Imports no cupy at module level."""
 import math
 from dataclasses import replace
 
@@ -35,6 +36,8 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEAT
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, TRANSIENT_FILM_UNITS
 from .definition_ac import ELECTRIC_CURRENTS_AC, apply_pole_tables, dispersion_issues, dispersion_items
+from .definition_ferroelectric import (FERRO_MATERIAL_PROPERTIES, SUBSTEP_PASSES, ferroelectric_element_count,
+                                       ferroelectric_issues)
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names,
                                         enabled_contact_layers)
@@ -42,9 +45,9 @@ from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shel
                                 enabled_current_shells, with_shell_build_time)
 from .shells import SHELL_SCALAR_KEYS, SHELL_SCALAR_UNITS
 from .fields_ac import DISPERSION_ARRAYS, OPTIONAL_DISPERSION_SCHEMA
-from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, INITIAL_STATES,
-                               TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
-                               TRANSIENT_TERMINAL_UNITS, TRANSIENT_TOTALS, transient_field_names)
+from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, INITIAL_STATES, OPTIONAL_FERRO_SCHEMA, TRANSIENT_PROBE_COMPONENTS,
+                               TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS, TRANSIENT_TERMINAL_UNITS,
+                               TRANSIENT_TOTALS, transient_field_names)
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
 
 CURRENTS_TRANSIENT_TYPE_NAME = 'electric_currents_transient'   # = selftests_transient.CURRENTS_TRANSIENT_TYPE_NAME
@@ -61,6 +64,10 @@ CURRENTS_TRANSIENT_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisio
                                             auto_back_ends={TRIANGLE_MESH: 'cudss', TETRAHEDRON_MESH: 'cudss'})
 _OPERATOR_PROPERTY_NAMES = ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz', 'eps_dc', 'eps_dc_xx',
                             'eps_dc_yy', 'eps_dc_zz', *DISPERSION_ARRAYS)
+# ferroelectric Newton work per step of the estimates (solver_transient_fem: NEWTON_ITERATIONS_GUESS factorisations and
+# solves; model evaluations = iterations + 1 start + line-search halvings) and model sub-increments per evaluation
+_FERRO_EVALUATIONS_PER_ITERATION = 1.5
+_FERRO_SUBSTEPS_GUESS = 100
 _CONDUCTIVITY_NAMES = _OPERATOR_PROPERTY_NAMES[:4]
 
 
@@ -128,8 +135,21 @@ _THICKNESS_PARAM = Param(
     help='2D planar runs: terminal currents, joule_loss and the energies are those of a slab this thick (the '
          'per-metre values x thickness). Ignored when axisymmetric (whole rings) and in 3D.',
     tip='Depth of the drawn cross-section along z; terminal currents are those of this thickness.')
+_NONLINEAR_PARAMS = (
+    Param('nonlinear_tolerance', 'float', 1e-6, label='Newton tolerance', unit='1', min=0.0, min_exclusive=True,
+          max=1e-2,
+          help='Ferroelectric materials only (ferro_ps > 0): relative change of the potential of a full Newton step '
+               'that ends a time step (with an external circuit its port currents must settle too). A step that does '
+               'not lower the residual norm enough is halved (line search); a step that does not converge in '
+               'nonlinear_max_iterations is retaken shorter. Without ferroelectrics every step is one linear solve.',
+          tip='Accuracy of each step with ferroelectric materials; keep the default.'),
+    Param('nonlinear_max_iterations', 'int', 50, label='Newton iteration limit', unit='1', min=1,
+          help='Ferroelectric materials only: Newton iterations per step (each one factorisation and solve) after which '
+               'the step is retaken shorter.',
+          tip='Most Newton iterations per step before the step is retried shorter.'),
+)
 _SETTINGS = (_GEOMETRY_PARAM, _TIME_STEP_PARAM, _TIME_SCHEME_PARAM, *_step_params(), _INITIAL_PARAM, _THICKNESS_PARAM,
-             DISCRETIZATION_PARAM)
+             DISCRETIZATION_PARAM, *_NONLINEAR_PARAMS)
 
 
 # ---- feature callbacks ----
@@ -214,7 +234,8 @@ def _apply_probe(ctx, solver, feature_spec, values, selection):
     return solver.add_probe_at(point, values['component'])
 
 
-_PROBE_UNITS = {'V': 'V', 'E_abs': 'V/m', 'J_abs': 'A/m^2', 'J_cond_abs': 'A/m^2', 'J_disp_abs': 'A/m^2'}
+_PROBE_UNITS = {'V': 'V', 'E_abs': 'V/m', 'J_abs': 'A/m^2', 'J_cond_abs': 'A/m^2', 'J_disp_abs': 'A/m^2', 'E_x': 'V/m',
+                'E_y': 'V/m', 'E_z': 'V/m', 'P_abs': 'C/m^2', 'P_x': 'C/m^2', 'P_y': 'C/m^2', 'P_z': 'C/m^2'}
 
 
 def _probe_result(session, solver, probe, feature_spec, options):
@@ -261,9 +282,11 @@ def _validate_transient(vctx, physics_spec, settings_values):
     circuit or without any conducting material (errors), boundary conflicts, scipy, a cusolver_qr node (error), the
     host direct size limits, the materials' dielectric dispersion (definition_ac.dispersion_issues with time_domain:
     eps_dc_loss and Cole-Cole / Havriliak-Negami relaxations are errors, element- / state-varying relaxation_tau /
-    drude_tau warnings)."""
+    drude_tau warnings), the ferroelectric parameters (definition_ferroelectric.ferroelectric_issues) and E_z / P_z
+    probes in 2D (errors)."""
     path = ('physics', physics_spec.name)
     issues = list(dispersion_issues(vctx, time_domain=True))
+    issues.extend(ferroelectric_issues(vctx))
     if mirror_faces(vctx.spec, physics_spec.name):
         issues.append(Issue('error', path, f'{CURRENTS_TRANSIENT_TYPE_NAME} does not unfold over model mirror planes '
                                            '(a symmetry face of another physics): draw the whole model'))
@@ -286,6 +309,11 @@ def _validate_transient(vctx, physics_spec, settings_values):
                                                'sigma_dc (0 everywhere: the potential is undetermined); use '
                                                "'rest' or give the materials a conductivity"))
     issues.extend(face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, path))
+    if not vctx.spec.is_3d:
+        for feature in _enabled(physics_spec, 'probe'):
+            if str(_params(feature).get('component', 'V')).endswith('_z'):
+                issues.append(Issue('error', feature_path(physics_spec, feature), 'E_z / P_z exist in 3D runs only '
+                                    '(2D fields are x and y; axisymmetric: r and z)'))
     if not scipy_available():
         issues.append(Issue('error', path, f'{CURRENTS_TRANSIENT_TYPE_NAME} assembles on the host with scipy: pip '
                                            'install scipy'))
@@ -347,7 +375,9 @@ def _create(ctx, physics_spec, values):
         ctx.domain, values['time_step'], discretization=values[DISCRETIZATION_SETTING],
         axisymmetric=is_axisymmetric(values), thickness=values['thickness'], time_scheme=values['time_scheme'],
         adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING], time_tolerance=values[TIME_TOLERANCE_SETTING],
-        initial=values['initial'], host_solver=ctx.solvers(physics_spec.name)['linear'])
+        initial=values['initial'], host_solver=ctx.solvers(physics_spec.name)['linear'],
+        nonlinear_tolerance=values['nonlinear_tolerance'],
+        nonlinear_max_iterations=values['nonlinear_max_iterations'])
     apply_periodic_conditions(ctx, physics_spec, solver)
     apply_contact_layers(ctx, physics_spec, solver, 'transient')
     apply_pole_tables(ctx, solver)
@@ -455,8 +485,10 @@ def _memory_estimate(settings_values, mesh, context):
     """Host: transient_memory_items (G, C, their reductions and one summed operator per kept factor, the assembly's
     element blocks, dof vectors and the potential history, element results, one post-processing chunk, the circuit's
     port responses, the terminal series over the study, the periodic ties, the heat coupling's loss window, the
-    dielectric dispersion's pole terms (_pole_counts) and its evaluation per build (definition_ac.dispersion_items);
-    the infinite_elements feature books its own items), kept_factor_count real LDL^T factors (SuperLU heuristic:
+    dielectric dispersion's pole terms (_pole_counts) and its evaluation per build (definition_ac.dispersion_items),
+    the ferroelectric term over the hysteretic elements (definition_ferroelectric.ferroelectric_element_count; its
+    Newton tangent is the one kept factor then); the infinite_elements feature books its own items), kept_factor_count
+    real LDL^T factors (SuperLU heuristic:
     2D FEM fill, 3D n^(4/3), float64; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items per factor);
     device: the float32 element state."""
     from .solver_transient_fem import kept_factor_count, transient_memory_items   # lazy: the solver imports cupy
@@ -471,7 +503,8 @@ def _memory_estimate(settings_values, mesh, context):
     scheme = settings_values['time_scheme']
     adaptive = bool(settings_values[ADAPTIVE_TIME_STEP_SETTING])
     corners = _has_circuit(physics_spec) or bool(_sources(physics_spec))
-    factors = kept_factor_count(scheme, adaptive, corners, settings_values['initial'])
+    ferro_elements = ferroelectric_element_count(context.spec, mesh)
+    factors = kept_factor_count(scheme, adaptive, corners, settings_values['initial'], hysteresis=ferro_elements > 0)
     duration = _study_duration(context.spec, context.registry, context.parameters)
     records = 0 if duration is None else (int(math.ceil(duration / float(settings_values['time_step']))) + 1
                                           + _breakpoint_count(physics_spec, duration))
@@ -485,7 +518,7 @@ def _memory_estimate(settings_values, mesh, context):
                                    periodic=bool(enabled_periodic(physics_spec)),
                                    loss_window=_heat_coupled(context.spec, physics_spec),
                                    pole_dofs=poles['dofs'], pole_entries=poles['entries'],
-                                   pole_term_rows=poles['rows'])
+                                   pole_term_rows=poles['rows'], ferro_elements=ferro_elements)
     complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
     superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
     kept = f' x {factors} kept step lengths' if factors > 1 else ''
@@ -517,12 +550,16 @@ _POLE_NUMPY_CALLS = (40, 12)
 def _time_estimate(settings_values, mesh, context):
     """Per time step one field solve on a kept factor ('linear' role), the right-hand side, reactions, totals and the
     element fields (and, read by currents_transient_heat_joule, the loss window's grad phi pass), the dielectric
-    dispersion's pole update and its element fields / loss window passes per term element (_pole_counts); once per run
+    dispersion's pole update and its element fields / loss window passes per term element (_pole_counts), with
+    ferroelectric materials the Newton per step (a guess of NEWTON_ITERATIONS_GUESS iterations, each a tangent
+    assembly, a factorisation and a solve, and ~1.5 model evaluations of _FERRO_SUBSTEPS_GUESS sub-increments per
+    material point and axis) instead of the one solve on a kept factor; once per run
     the factorisations of the distinct step lengths (transient_solve_counts: the time_step operators, two per waveform /
     circuit corner, the stationary start) and the extra solves of the corner landings, the stationary start and the
     circuit port columns. An operator following a state (sigma_dc of heat_T) rebuilds and refactorises once per step
     (a guess). Adaptive sub-steps and the circuit's own network solves are not priced."""
-    from .solver_transient_fem import transient_solve_counts   # lazy: the solver imports cupy
+    from .ferroelectric import QUADRATIC_ROWS   # lazy: the model imports core.kernels
+    from .solver_transient_fem import NEWTON_ITERATIONS_GUESS, transient_solve_counts   # lazy: imports cupy
     three_d = mesh.kind == TETRAHEDRON_MESH
     dimensions = 3 if three_d else 2
     order = element_order(settings_values)
@@ -564,12 +601,28 @@ def _time_estimate(settings_values, mesh, context):
                                              * term_points),
                                numpy_calls(_POLE_NUMPY_CALLS[0] + _POLE_NUMPY_CALLS[1] * poles['terms'])),
                               per_step=True),)
+    ferro_elements = ferroelectric_element_count(context.spec, mesh)
+    newton = float(NEWTON_ITERATIONS_GUESS) if ferro_elements else 0.0
+    if ferro_elements:   # _ferro_solve per step: tangent blocks / assembly / reduction, model sub-increments
+        local = (4 if order == 1 else 10) if three_d else (3 if order == 1 else 6)
+        rows = ferro_elements * (QUADRATIC_ROWS[dimensions] if order == 2 else 1)
+        substeps = (newton + 1.0) * _FERRO_EVALUATIONS_PER_ITERATION * _FERRO_SUBSTEPS_GUESS
+        items += (te.TimeItem('ferroelectric Newton: tangent assembly and model evaluations', 'step', 1.0, 'guess',
+                              (te.HostStream(newton * (3 * csr_entry_bytes * entries + FLOAT64_BYTES * local * local
+                                                       * ferro_elements * 4)
+                                             + SUBSTEP_PASSES * FLOAT64_BYTES * rows * dimensions * substeps),
+                               numpy_calls(int(newton * 60))), per_step=True),)
     host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
     system = dict(unknowns=unknowns, nnz=entries, value_bytes=FLOAT64_BYTES, dimensions=dimensions, **host)
-    linear = context.solver_work('linear', solves=1.0, solves_kind='guess' if adaptive else 'exact', per_step=True,
-                                 factorizations=1.0 if rebuilds else float(counts['factorizations']),
-                                 factorizations_kind='guess' if rebuilds or adaptive else 'exact',
-                                 factorizations_per_step=rebuilds, **system)
+    if ferro_elements:   # every Newton iteration factorises its tangent and solves once
+        linear = context.solver_work('linear', solves=newton, solves_kind='guess', per_step=True,
+                                     factorizations=newton, factorizations_kind='guess', factorizations_per_step=True,
+                                     **system)
+    else:
+        linear = context.solver_work('linear', solves=1.0, solves_kind='guess' if adaptive else 'exact', per_step=True,
+                                     factorizations=1.0 if rebuilds else float(counts['factorizations']),
+                                     factorizations_kind='guess' if rebuilds or adaptive else 'exact',
+                                     factorizations_per_step=rebuilds, **system)
     parts = [te.TimeEstimate(items, dt_limit=float(settings_values['time_step'])), linear]
     if counts['solves']:
         parts.append(context.solver_work('linear', solves=float(counts['solves']), per_step=False,
@@ -632,8 +685,9 @@ _SOURCE_DESCRIPTION = (
     'appears there and leaves through the grounds and terminals). Its share on terminal / ground nodes is taken out of '
     "their currents, so terminals + grounds + sources sum to zero. Result 'table': its whole-device current [A] at the "
     'latest step.')
-_PROBE_DESCRIPTION = ('V (point value), |E|, |J|, |J_cond| or |J_disp| (element means; J = J_cond + J_disp, J_disp = '
-                      'eps0 eps dE/dt of the time scheme) at the point at the end of every study step.')
+_PROBE_DESCRIPTION = ('V (point value), |E|, |J|, |J_cond|, |J_disp|, E per axis or the ferroelectric polarisation P '
+                      '(|P|, per axis) (element means; J = J_cond + J_disp, J_disp = eps0 eps dE/dt of the time scheme '
+                      '+ dP/dt) at the point at the end of every study step.')
 _SCALARS_HELP = (
     'joule_loss [W]: int sigma_dc |E|^2 at the latest step (with drude_tau the carriers\' sigma_dc |J_drude / '
     'sigma_dc|^2); dielectric_loss [W]: the relaxation / pole losses of the dielectric dispersion (0 without); '
@@ -641,7 +695,10 @@ _SCALARS_HELP = (
     'polarisations); kinetic_energy [J]: the Drude carriers\' tau |J|^2 / (2 sigma_dc) (0 without); '
     'dissipated_energy [J]: int (joule_loss + dielectric_loss) dt; input_energy [J]: int (sum of terminal V I + '
     'source power) dt; numerical_dissipation [J]: input - dissipated - change of electric + kinetic energy (the time '
-    'scheme\'s own loss, >= 0 for backward Euler); per enabled terminal <terminal>_'
+    'scheme\'s own loss, >= 0 for backward Euler; with ferroelectrics also minus hysteresis_energy); '
+    'hysteresis_energy [J]: the polarisation work int int E . dP dV of ferroelectric materials since the start '
+    '(trapezoid per step; after whole cycles the hysteresis loss, the loop area x volume; 0 without); per enabled '
+    'terminal <terminal>_'
     + ', <terminal>_'.join(TRANSIENT_TERMINAL_KEYS) + ' [V, A]; per ground <ground>_current [A].'
     ' Whole device: 2D planar x thickness, axisymmetric whole rings. Currents are into the '
     'domain.')
@@ -660,8 +717,12 @@ _PHYSICS_DESCRIPTION = (
     'sector cuts. Mirror planes are refused. Same material properties as electric_currents_ac, its dielectric '
     'dispersion included (Debye relaxation_* with alpha 0 / beta 1, debye_poles, lorentz_poles, drude_tau: auxiliary '
     'polarisation / carrier ODEs stepped with the same scheme, eps_dc the static permittivity; eps_dc_loss and '
-    'Cole-Cole / Havriliak-Negami relaxations are refused). Heat: currents_transient_heat_joule (Joule + dielectric '
-    'loss).')
+    'Cole-Cole / Havriliak-Negami relaxations are refused). Ferroelectric hysteresis (ferro_ps, ferro_a, ferro_k, '
+    'ferro_c, ferro_alpha: an electric Jiles-Atherton model per axis, D = eps0 eps_dc E + P(E, history); with sigma_dc '
+    '0 the quasi-static charging of a ferroelectric capacitor): each step a Newton iteration (settings '
+    'nonlinear_tolerance / nonlinear_max_iterations, one factorisation per iteration), P as a field and at probes, the '
+    'loop work as hysteresis_energy. Heat: currents_transient_heat_joule (Joule + dielectric loss + the polarisation '
+    'work).')
 _PHYSICS_SUMMARY = ('Switching and relaxation transients of currents in conductors and lossy dielectrics: terminal '
                     'currents and voltages in time, with external circuits, in 2D and 3D.')
 
@@ -713,8 +774,18 @@ _FEATURES = (
                               choice_labels=(('V', 'Potential'), ('E_abs', 'Electric field magnitude'),
                                              ('J_abs', 'Total current density magnitude'),
                                              ('J_cond_abs', 'Conduction current density magnitude'),
-                                             ('J_disp_abs', 'Displacement current density magnitude')),
-                              help='Evaluated at the point.', tip='Quantity recorded at the point.'),),
+                                             ('J_disp_abs', 'Displacement current density magnitude'),
+                                             ('E_x', 'Electric field x'), ('E_y', 'Electric field y'),
+                                             ('E_z', 'Electric field z (3D)'),
+                                             ('P_abs', 'Ferroelectric polarisation magnitude'),
+                                             ('P_x', 'Ferroelectric polarisation x'),
+                                             ('P_y', 'Ferroelectric polarisation y'),
+                                             ('P_z', 'Ferroelectric polarisation z (3D)')),
+                              help='Evaluated at the point (element means except V). E_z / P_z: 3D runs only '
+                                   '(axisymmetric: x = r, y = z). P is the ferroelectric polarisation (0 outside '
+                                   'materials with ferro_ps): P_x at E_x = 0 is the remanent polarisation, E_x at P_x '
+                                   '= 0 the coercive field.',
+                              tip='Quantity recorded at the point.'),),
                 result_kind='timeseries',
                 summary='Records the potential, field or current density at a point in time.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
@@ -740,10 +811,12 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
     summary=_PHYSICS_SUMMARY,
     settings=_SETTINGS,
     features=_FEATURES,
-    # the same sigma_dc / eps_dc and dielectric dispersion Params and arrays (dispersion stepped as pole ODEs)
-    material_properties=ELECTRIC_CURRENTS_AC.material_properties,
+    # the same sigma_dc / eps_dc and dielectric dispersion Params and arrays (dispersion stepped as pole ODEs), plus
+    # the ferroelectric hysteresis set (this type only)
+    material_properties=(*ELECTRIC_CURRENTS_AC.material_properties, *FERRO_MATERIAL_PROPERTIES),
     material_schema=dict(ELECTRIC_CURRENTS_AC.material_schema),
-    optional_material_schema=dict(OPTIONAL_DISPERSION_SCHEMA),   # dispersion arrays, when a material sets one
+    # dispersion / ferroelectric arrays, when a material sets one
+    optional_material_schema={**OPTIONAL_DISPERSION_SCHEMA, **OPTIONAL_FERRO_SCHEMA},
     state_fields=tuple(CURRENTS_TRANSIENT_FIELD_INFOS.values()),
     output_fields=tuple({**CURRENTS_TRANSIENT_FIELD_INFOS, **CURRENTS_TRANSIENT_3D_FIELD_INFOS}.values()),
     supported_studies=(TIME_DEPENDENT_STUDY,),
