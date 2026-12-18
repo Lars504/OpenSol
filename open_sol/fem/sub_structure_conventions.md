@@ -62,7 +62,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Coefficient forms: `assembly` / `assembly3d` headers. A constant tensor goes per element
   (`np.broadcast_to(K, (n_elements, 2, 2))`): a bare (2, 2) array reads as per-element values. `SplitCoefficient` is
   one class (assembly; assembly3d re-exports it): its `degree` (rule of the varying elements) is honoured by the 2D
-  `assemble_stiffness` only, the 3D assemblers refuse it.
+  `assemble_stiffness` and the 3D `nedelec_blocks_3d` (so every Nedelec assembler built on it), the 3D Lagrange
+  assemblers refuse it (one `degree=` per call). Nedelec coefficients may be full symmetric (n_elements, 3, 3) /
+  callables' (m, q, 3, 3): checked symmetric (an asymmetric one raises: the folded pair products assume C = C^T);
+  `coefficient_at` without `full=` (fem.envelope3d) refuses full tensors and SplitCoefficients.
 - Element blocks are batched matmuls (`_tensor_blocks`, elasticity `_material_blocks` / `_basis_product_blocks`):
   coefficient tensors and shared rules broadcast, never materialised per (element, point); basis values alone via
   `elements.lagrange_values`. Element-constant coefficients on straight elements take the affine reference form.
@@ -518,7 +521,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   (det F F^-1 C F^-T, x r' / r on (r, z): the assembly's weights hold r, the mapped measure r'): 3D
   `assemble_lagrange_stiffness_3d` (one `degree=` per call), 2D `assemble_stiffness` (the layer at
   `SplitCoefficient.degree` = `map.quadrature_degree(stiffness_degree(dofs, axisymmetric))`, the rest at the default
-  rule / reference matrices). The tensor keeps its dtype (complex AC admittivities). Stiffness only: loss / capacity on
+  rule / reference matrices); 3D Nedelec through `assembly3d.nedelec_blocks_3d` with
+  `SplitCoefficient(nu, map.curl_coefficient(nu), map.layer, degree=map.quadrature_degree(2 * order))` (F^T nu F /
+  det F) and the same for the mass term with `map.vector_mass_coefficient(sigma)` (det F F^-1 sigma F^-T, i.e.
+  tensor_factor): the unknown in the layer is the covariant pullback F^T A' (header), so its B = det F F^-1 B'. The tensor keeps its dtype (complex AC admittivities). Stiffness only: loss / capacity on
   a stretched layer raise (a mass-type term would need det F x r' / r; `assemble_mass` refuses a SplitCoefficient).
 - Diffusion systems (both dims): `FEMDiffusionSystemCommon.set_infinite_elements(map)` sets `stretch` (the assembly's
   SplitCoefficient hook), holds `outside` (add_held) and the outer surface (add_fixed_dofs) at u = 0: the layer's
