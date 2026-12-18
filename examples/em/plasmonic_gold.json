@@ -1,6 +1,6 @@
 {
   "title": "Plasmonic gold cylinder: scattering and absorption (H_z FDTD, analytic)",
-  "description": "A light pulse shakes the free electrons of a thin gold wire (a plasmon). Scattered and absorbed power vs wavelength, against the exact Mie series.\n\n### Model\n- Gold cylinder, radius 50 nm (library material `gold`: free-electron Drude dispersion), at the centre of a 1.2 um vacuum square; uniform 2.5 nm cells, absorbing layers (CPML, 20 cells) on all sides.\n- em_fdtd_hz: H_z polarisation, E in the plane. With E_z along the axis a cylinder has no plasmon resonance.\n- `plane_wave` total-field / scattered-field (TFSF) source on `tfsf_box` (0.35-0.85 um; the incident wave exists only inside it): gaussian pulse at 480 nm, bandwidth 0.6.\n- Flux boxes of four `flux_monitor` lines each, 55 wavelengths over 380-650 nm: `scattered_*` just outside the TFSF box (outward flux of the scattered field) and `absorbed_*` around the particle inside it (inward flux of the total field = absorbed power).\n- `near_field` single-frequency (DFT) monitor over a box reaching two particle radii from the centre, at `lambda_lspr` and 620 nm.\n- Time-dependent study, 150 fs, output every 5 fs.\n\n### Analytic\nAn efficiency Q is the scattered or absorbed power over the power that falls on the cylinder's cross-section (`P_geometric`). The Mie series writes the scattered wave as a sum of cylinder waves with amplitudes `a_n`:\n- `Q_sca = (2 / u) (|a_0|^2 + 2 |a_1|^2 + 2 |a_2|^2 + ...)`, with u = 2 pi r / lambda the size parameter.\n- `Q_abs = (2 / u) Re(a_0 + 2 a_1 + 2 a_2 + ...) - Q_sca`.\n- `a_n = 1 / (1 + j W_n)`, where `W_n` follows from the Bessel functions inside and outside the metal. n = 1 is the dipole, n = 2 the quadrupole. The curves stop at n = 2; the next order adds about 1 % to the absorption at its peak.\n- Permittivity of the library gold: `eps = e_inf - (lambda / lam_p)^2 / (1 + j g_lam lambda)`. It leaves out the absorption that gives real gold its colour, so the peak is not at the ~530 nm of real gold spheres.\n- A much thinner wire resonates at `lambda_lspr`, ~453 nm, where Re eps = -1. At this radius the dipole peak lies at a longer wavelength.\n\n### Derived curves tab\n`Q_sca` and `Q_abs` with the dashed series. Expect about 10-15 % away from the resonance. Near it the error is larger, because the square cells only approximate the round surface. `conformal_boundaries` weights the electron current of each cell by its share of the drawn circle and `subpixel_smoothing` averages eps_inf; without them the surface is a staircase of 2.5 nm steps, which shifts and broadens the peaks (error about 30 % of the curve height). The tolerance, 25 % of the height of the curve, is an estimate.\n\n### Derived values tab\n`lambda_peak_sca`, `lambda_peak_abs`: wavelengths of the two peaks. `Q_sca_peak`, `Q_abs_peak`: their heights. No reference: compare with the dashed curves.\n\n### DFT tab\n`near_field`: |E|^2 maps on resonance (`lambda_lspr`) and off it (620 nm).\n\n### Field tab\nThe Snapshot slider shows the pulse.\n\n### Notes\n- `e_inf`, `lam_p` and `g_lam` only feed the dashed curves. Another metal in `gold` needs its own values there.\n- The flux lines have fixed positions made for `r_particle` = 50 nm: keep the cylinder inside the `absorbed_*` box (0.5-0.7 um).",
+  "description": "A light pulse shakes the free electrons of a thin gold wire (a plasmon). Scattered and absorbed power vs wavelength, against the exact Mie series.\n\n### Model\n- Gold cylinder, radius 50 nm (library material `gold`: free-electron Drude dispersion), at the centre of a 1.2 um vacuum square; uniform 1.25 nm cells (`dx_cell`), absorbing layers (CPML, 40 cells) on all sides.\n- em_fdtd_hz: H_z polarisation, E in the plane. With E_z along the axis a cylinder has no plasmon resonance.\n- `plane_wave` total-field / scattered-field (TFSF) source on `tfsf_box` (0.35-0.85 um; the incident wave exists only inside it): gaussian pulse at 480 nm, bandwidth 0.6.\n- Flux boxes of four `flux_monitor` lines each, 55 wavelengths over 380-650 nm: `scattered_*` just outside the TFSF box (outward flux of the scattered field) and `absorbed_*` around the particle inside it (inward flux of the total field = absorbed power).\n- `near_field` single-frequency (DFT) monitor over a box reaching two particle radii from the centre, at `lambda_lspr` and 620 nm.\n- Time-dependent study, 150 fs, output every 5 fs.\n\n### Analytic\nAn efficiency Q is the scattered or absorbed power over the power that falls on the cylinder's cross-section (`P_geometric`). The Mie series writes the scattered wave as a sum of cylinder waves with amplitudes `a_n`:\n- `Q_sca = (2 / u) (|a_0|^2 + 2 |a_1|^2 + 2 |a_2|^2 + ...)`, with u = 2 pi r / lambda the size parameter.\n- `Q_abs = (2 / u) Re(a_0 + 2 a_1 + 2 a_2 + ...) - Q_sca`.\n- `a_n = 1 / (1 + j W_n)`, where `W_n` follows from the Bessel functions inside and outside the metal. n = 1 is the dipole, n = 2 the quadrupole. The curves stop at n = 2; the next order adds about 1 % to the absorption at its peak.\n- Permittivity of the library gold: `eps = e_inf - (lambda / lam_p)^2 / (1 + j g_lam lambda)`. It leaves out the absorption that gives real gold its colour, so the peak is not at the ~530 nm of real gold spheres.\n- A much thinner wire resonates at `lambda_lspr`, ~453 nm, where Re eps = -1. At this radius the dipole peak lies at a longer wavelength.\n\n### Derived curves tab\n`Q_sca` and `Q_abs` with the dashed series. Expect about 10-15 % away from the resonance. Near it the error is larger, because the square cells turn the round surface into steps, which shift and broaden the peaks. With 2.5 nm cells the largest error was 27 % (`Q_sca`) and 36 % (`Q_abs`) of the height of the curve, hence `dx_cell` = 1.25 nm. The tolerance is 25 %.\n\n### Derived values tab\n`lambda_peak_sca`, `lambda_peak_abs`: wavelengths of the two peaks. `Q_sca_peak`, `Q_abs_peak`: their heights. No reference: compare with the dashed curves.\n\n### DFT tab\n`near_field`: |E|^2 maps on resonance (`lambda_lspr`) and off it (620 nm).\n\n### Field tab\nThe Snapshot slider shows the pulse.\n\n### Notes\n- Leave `subpixel_smoothing` and `conformal_boundaries` off here. Together they average the metal's permittivity in two different ways, which leaves a thin surface layer with a permittivity near zero that absorbs light: `Q_abs` came out twice too large at 380 nm, with a false second peak at 470 nm.\n- `e_inf`, `lam_p` and `g_lam` only feed the dashed curves. Another metal in `gold` needs its own values there.\n- The flux lines have fixed positions made for `r_particle` = 50 nm: keep the cylinder inside the `absorbed_*` box (0.5-0.7 um).",
   "version": 1,
   "parameters": [
     {"name": "lambda0", "expression": "480*nm", "description": "centre wavelength of the TFSF pulse [m]"},
@@ -8,6 +8,7 @@
     {"name": "r_particle", "expression": "50*nm", "description": "radius of the gold cylinder [m]"},
     {"name": "lambda_lspr", "expression": "2*pi*c_const/sqrt(1.37e16**2/(9.84 + 1) - 1.02e14**2)",
      "description": "quasi-static plasmon resonance of the library Drude gold in vacuum (Re eps = -1) [m]; red-shifted by retardation"},
+    {"name": "dx_cell", "expression": "1.25*nm", "description": "cell size [m]; the flux lines follow it and stay on cell centres"},
     {"name": "E_amplitude", "expression": 1.0, "description": "peak electric field of the incident wave [V/m]"},
     {"name": "P_geometric", "expression": "E_amplitude**2/(2*mu0_const*c_const)*2*r_particle",
      "description": "power of the incident wave falling on the cylinder's cross-section [W/m]"},
@@ -25,21 +26,21 @@
      "params": {"x0": "L/2 - 2*r_particle", "y0": "L/2 - 2*r_particle",
                 "x1": "L/2 + 2*r_particle", "y1": "L/2 + 2*r_particle"}},
     {"name": "scattered_left_line", "kind": "line",
-     "params": {"x0": "0.29875*um", "y0": "0.30125*um", "x1": "0.29875*um", "y1": "0.89875*um"}},
+     "params": {"x0": "0.3*um - dx_cell/2", "y0": "0.3*um + dx_cell/2", "x1": "0.3*um - dx_cell/2", "y1": "0.9*um - dx_cell/2"}},
     {"name": "scattered_right_line", "kind": "line",
-     "params": {"x0": "0.89875*um", "y0": "0.30125*um", "x1": "0.89875*um", "y1": "0.89875*um"}},
+     "params": {"x0": "0.9*um - dx_cell/2", "y0": "0.3*um + dx_cell/2", "x1": "0.9*um - dx_cell/2", "y1": "0.9*um - dx_cell/2"}},
     {"name": "scattered_bottom_line", "kind": "line",
-     "params": {"x0": "0.30125*um", "y0": "0.29875*um", "x1": "0.89875*um", "y1": "0.29875*um"}},
+     "params": {"x0": "0.3*um + dx_cell/2", "y0": "0.3*um - dx_cell/2", "x1": "0.9*um - dx_cell/2", "y1": "0.3*um - dx_cell/2"}},
     {"name": "scattered_top_line", "kind": "line",
-     "params": {"x0": "0.30125*um", "y0": "0.89875*um", "x1": "0.89875*um", "y1": "0.89875*um"}},
+     "params": {"x0": "0.3*um + dx_cell/2", "y0": "0.9*um - dx_cell/2", "x1": "0.9*um - dx_cell/2", "y1": "0.9*um - dx_cell/2"}},
     {"name": "absorbed_left_line", "kind": "line",
-     "params": {"x0": "0.49875*um", "y0": "0.50125*um", "x1": "0.49875*um", "y1": "0.69875*um"}},
+     "params": {"x0": "0.5*um - dx_cell/2", "y0": "0.5*um + dx_cell/2", "x1": "0.5*um - dx_cell/2", "y1": "0.7*um - dx_cell/2"}},
     {"name": "absorbed_right_line", "kind": "line",
-     "params": {"x0": "0.69875*um", "y0": "0.50125*um", "x1": "0.69875*um", "y1": "0.69875*um"}},
+     "params": {"x0": "0.7*um - dx_cell/2", "y0": "0.5*um + dx_cell/2", "x1": "0.7*um - dx_cell/2", "y1": "0.7*um - dx_cell/2"}},
     {"name": "absorbed_bottom_line", "kind": "line",
-     "params": {"x0": "0.50125*um", "y0": "0.49875*um", "x1": "0.69875*um", "y1": "0.49875*um"}},
+     "params": {"x0": "0.5*um + dx_cell/2", "y0": "0.5*um - dx_cell/2", "x1": "0.7*um - dx_cell/2", "y1": "0.5*um - dx_cell/2"}},
     {"name": "absorbed_top_line", "kind": "line",
-     "params": {"x0": "0.50125*um", "y0": "0.69875*um", "x1": "0.69875*um", "y1": "0.69875*um"}}
+     "params": {"x0": "0.5*um + dx_cell/2", "y0": "0.7*um - dx_cell/2", "x1": "0.7*um - dx_cell/2", "y1": "0.7*um - dx_cell/2"}}
   ],
   "selections": [],
   "materials": [
@@ -49,7 +50,7 @@
     {
       "name": "em",
       "type": "em_fdtd_hz",
-      "settings": {"pml_cells": 20},
+      "settings": {"pml_cells": 40},
       "features": [
         {"name": "plane_wave", "type": "plane_wave_tfsf", "selection": ["tfsf_box"],
          "params": {"waveform": "gaussian", "wavelength": "lambda0", "bandwidth": 0.6, "amplitude": "E_amplitude"},
@@ -78,9 +79,8 @@
     }
   ],
   "couplings": [],
-  "mesh": {"mode": "uniform", "dx": "2.5*nm", "max_ratio": 1.15, "wavelength_min": null,
+  "mesh": {"mode": "uniform", "dx": "dx_cell", "max_ratio": 1.15, "wavelength_min": null,
            "points_per_wavelength": 20.0, "refinements": []},
-  "solver_defaults": {"subpixel_smoothing": true, "conformal_boundaries": true},
   "study": {"type": "time_dependent", "settings": {"duration": "150*fs", "output_interval": "5*fs"},
             "stored_fields": [], "sweep": null},
   "derived_values": [
