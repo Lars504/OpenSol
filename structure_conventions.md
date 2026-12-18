@@ -38,8 +38,9 @@ open_sol/
 ├── physics/<pkg>/   # one package per physics family (solvers, renderers, definition*.py, selftests*.py): em (2D
 │                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential
 │                    # (electric_currents(_ac / _transient), electrostatics), mechanics, membrane, semiconductor,
-│                    # acoustics, fluid, magnetic,
-│                    # pde (coefficient_form_pde: equations written as coefficient expressions), ale (moving_mesh)
+│                    # acoustics, fluid, magnetic, particles (charged_particle_tracing in the static fields of
+│                    # other physics), pde (coefficient_form_pde: equations written as coefficient expressions), ale
+│                    # (moving_mesh)
 ├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid, line_block,
 │                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
 │                    # host_direct, explicit_kernels, reduced_basis of wavelength sweeps, nedelec_krylov: p-multigrid
@@ -303,7 +304,9 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   (optomechanics: the study hands `runner.physics[...]` to the coupling's evaluate; frequency_response:
   `solver_hooks.PhysicsDriveSolver`, the physics it reads a `DriveOpticsSolver`; magnetic AC small signal:
   `BiasedSolver.bind_bias` after the stationary study solved its `MagneticBiasSource` group first), never in its apply:
-  build order is not solve order. Such a read is no coupling (coupling sub file "Not a coupling").
+  build order is not solve order. Such a read is no coupling (coupling sub file "Not a coupling"). The one exception,
+  charged_particle_tracing, reads its sources lazily on every read and re-traces when their fields' digest changed
+  (particles sub file "Sources"), never in its apply either.
 - A type solving on several mesh kinds (one solver class per kind) keeps the rules every kind follows as module
   functions of its tensor `solver.py` that the element solvers call, never a copy (potential / heat sub files).
 - Source slot writers: every CouplingType declares `writes(vctx, spec)` (schema comment); validate allows one
@@ -636,6 +639,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - `open_sol/physics/magnetic/`: layout and registration, shared rules (snapshots, saturation loops, memory),
   MagneticPhysics (2D tensor), magnetostatics_3d (tensor, tetrahedra), triangle meshes, magnetic_fields_ac(_3d),
   magnetic_fields_transient (Jiles-Atherton, moving band), self-tests.
+- `open_sol/physics/particles/`: layout (engine / provider / physics), static sources read by digest (no study hook),
+  free space and walls (no thin walls), weights and space charge, estimates.
 - `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents, the tetrahedron box method), self-tests.
 - `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries, tabulated
   curves (B-H tables).

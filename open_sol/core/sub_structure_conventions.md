@@ -232,8 +232,10 @@ A new accepted sync joins this list.
   on a rotational sector cut joins its copies by `sector_totals` (after `unfold_totals`, before `moment_about`).
 
 ## Field lines (`field_lines`, host numpy)
-- One tracer for every field-line user (breakdown integrals now, particle tracing later): `trace_field_lines` over a
-  FieldSampler (`dimensions` + `sampler(points) -> (field, valid)`, module header). Samplers hold host arrays: a gpu
+- One tracer for every field-line user (breakdown integrals): `trace_field_lines` over a FieldSampler (`dimensions` +
+  `sampler(points) -> (field, valid)`, module header). The charged-particle pusher (physics/particles/tracer.py) is a
+  separate engine (Lorentz force, not field lines) sharing the Dormand-Prince pair (`DORMAND_PRINCE_A` / `_ERROR`:
+  change both users together) and the element samplers. Samplers hold host arrays: a gpu
   caller copies the field down once per evaluation, never per stage. Tensor windows: `GridSampler` (cell-centre
   components, stop cells left out of the interpolation: held electrodes carry E = 0); element meshes:
   `fem.field_samplers.LagrangeGradientSampler` (core never imports fem). A new sampler keeps `valid` False outside

@@ -1,0 +1,42 @@
+# open_sol/physics/particles — conventions & gotchas
+
+Sub file of the root `structure_conventions.md` (read that first). Frames, the ParticleFields contract, the Boris /
+adaptive rules and wall handling are in the tracer.py header; source reads in the solver.py header; settings and
+feature texts in definition.py.
+
+## Layout
+- `tracer.py`: the engine on plain host numpy (no model, no domain): `trace_particles` over any ParticleFields
+  object. `solver.py`: `MeshParticleFields` (the triangle / tetrahedron provider over `fem.field_samplers`),
+  `ChargedParticlePhysics`, the release / wall runtimes. `definition.py`: the `charged_particle_tracing` type.
+  `selftests.py`: one case, three runs (planar, axisymmetric, tetrahedra) plus a gpu variant of the planar run.
+- The package sorts before `potential` / `magnetic`: source type names are literals in definition.py, never imports.
+
+## Sources
+- Static only: electrostatics / electric_currents (E = -grad V of `nodal_field()`, `kind` in
+  `solver.ELECTRIC_SOURCE_KINDS`), magnetostatics on triangles (B = curl of `fem_field('A')`) and magnetostatics_3d on
+  tetrahedra (B = the element means of `lagrange_field('B_x' / '_y' / '_z')`: first order where B varies; a pointwise
+  B would need a public hook on the magnetic side). AC / transient types are refused by validate
+  (`definition.DYNAMIC_SOURCE_TYPES`): a new static source type joins the allowed tuples and `ChargedParticlePhysics._sources`.
+- No study hook: every read (step, fields, scalars, results) digests the source fields and re-traces on a change
+  (`_ensure`), so the trace never depends on the runner order. step() traces only once every source has
+  `n_solves > 0`; results raise before that, fields / scalars stay empty. A source must live on the same domain
+  object (same mesh), same geometry (planar / axisymmetric), azimuthal order 0, no moving mesh (checked at the trace).
+- The infinite-element layers of the sources (their `infinite_elements` features, read at create) and the PML ring
+  are not free space; periodic sides are plain walls (validate warns); mirror planes are refused (particles would
+  need a mirrored field, not a reflection).
+
+## Walls and records
+- Free space is per element (`ChargedParticlePhysics.free`); a wall is any face between a free element and a
+  non-free one or the mesh boundary. A face between two free elements is never a wall, so a `particle_wall` on an
+  interior line does nothing (no thin walls, no counting planes). Wall index 0 = window / unclaimed (setting
+  `wall_interaction`); face claims (particle_wall) beat element claims (particle_obstacle).
+- Wall identification at a crossing uses the straight element's barycentric coordinates (`MeshParticleFields.wall`):
+  on curved P2 boundaries the normal is the chord's; fine for counting and specular / diffuse reflection at mesh
+  resolution.
+- Weights: a release's `current` is shared equally by its particles with the sign of the charge; wall currents and the
+  `space_charge` field sum these weights (charge flow x dwell time / element volume: planar per metre of depth,
+  axisymmetric whole rings, `ring_angle`). The fields do not see the space charge (no self-consistent iteration).
+
+## Estimates
+- Memory and time are counted from the code per particle and per integrator round (definition.py constants); the
+  rounds of an automatic step are a guess (`rounds_guess`), counted by the tracer's `iterations` counter.
