@@ -1027,12 +1027,13 @@ def _face_basis_derivatives(order, bary) -> np.ndarray:
     return np.stack([by_bary[..., 1] - by_bary[..., 0], by_bary[..., 2] - by_bary[..., 0]], axis=-1)
 
 
-def assemble_face_stiffness_3d(dofs, faces, coefficient=1.0, degree=None):
-    """CSR (n_dofs, n_dofs) of int_faces h grad_t phi_i . grad_t phi_j dA, grad_t the surface gradient of the trace on
-    each (affine) face (a wall's tangential Laplacian: the thermoviscous boundary layer); face coefficient forms of the
-    module header; rule degree default 2 (order - 1) (exact for a face-constant h). The metric per face: with e1, e2
-    the edges from the first face node, grad_t u . grad_t v = [u_s, u_t] G^-1 [v_s, v_t]^T, G = [[e1.e1, e1.e2],
-    [e1.e2, e2.e2]]."""
+def face_stiffness_blocks_3d(dofs, faces, coefficient=1.0, degree=None) -> tuple:
+    """(face-local dofs (k, n) of the first element of each face (DofMap3D.face_local_dofs), blocks (k, n, n) of int_face
+    h grad_t phi_i . grad_t phi_j dA in the face-local order) of mesh faces, grad_t the surface gradient of the trace on
+    each (affine) face; face coefficient forms of the module header (complex allowed); rule degree default 2 (order -
+    1) (exact for a face-constant h). The metric per face: with e1, e2 the edges from the first face node, grad_t u .
+    grad_t v = [u_s, u_t] G^-1 [v_s, v_t]^T, G = [[e1.e1, e1.e2], [e1.e2, e2.e2]]. ValueError for a degenerate
+    face."""
     mesh = dofs.mesh
     faces = np.ascontiguousarray(faces, dtype=np.int64).reshape(-1)
     rule_degree = max(2 * (dofs.order - 1), 1) if degree is None else degree
@@ -1046,10 +1047,16 @@ def assemble_face_stiffness_3d(dofs, faces, coefficient=1.0, degree=None):
     g22 = np.einsum('kc,kc->k', second, second)
     determinant = g11 * g22 - g12 * g12
     if not (determinant > 0.0).all():
-        raise ValueError(f'assemble_face_stiffness_3d: {int(np.sum(~(determinant > 0.0)))} degenerate faces')
+        raise ValueError(f'face surface-gradient stiffness: {int(np.sum(~(determinant > 0.0)))} degenerate faces')
     inverse = np.stack([np.stack([g22, -g12], axis=-1), np.stack([-g12, g11], axis=-1)], axis=-2)
     inverse = inverse / determinant[:, None, None]                         # (k, 2, 2)
-    blocks = np.einsum('kq,qia,kab,qjb->kij', weights, derivatives, inverse, derivatives)
+    return local, np.einsum('kq,qia,kab,qjb->kij', weights, derivatives, inverse, derivatives)
+
+
+def assemble_face_stiffness_3d(dofs, faces, coefficient=1.0, degree=None):
+    """CSR (n_dofs, n_dofs) of int_faces h grad_t phi_i . grad_t phi_j dA (a wall's tangential Laplacian: the
+    thermoviscous boundary layer): face_stiffness_blocks_3d scattered on the faces' first-element traces."""
+    local, blocks = face_stiffness_blocks_3d(dofs, faces, coefficient, degree)
     rows, columns, stored = [], [], []
     append_blocks(rows, columns, stored, local, blocks)
     return _to_csr(rows, columns, stored, (dofs.n_dofs, dofs.n_dofs))

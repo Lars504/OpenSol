@@ -157,6 +157,16 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         first, second = side_members(self.mesh.face_elements[faces], self.active)
         return faces[first | second]
 
+    def _dirichlet_dofs(self, faces) -> np.ndarray:
+        """Sorted int64 dofs a Dirichlet condition on mesh faces holds: those of its faces with an active element
+        beside them, plus the shell trace dofs on its other faces (a terminal on an insulator under a shell)."""
+        full = self.full
+        held = full.face_dofs(self._active_faces(faces)) if len(faces) else np.zeros(0, dtype=np.int64)
+        if not self.shells or not len(faces):
+            return held
+        others = full.face_dofs(faces)
+        return np.union1d(held, others[np.isin(others, self._shell_dofs())])
+
     # ---- assembly ----
     def row_sum_masses(self, density, elements) -> np.ndarray:
         return assemble_lagrange_load_3d(self.full, np.asarray(density, dtype=np.float64),
@@ -223,6 +233,10 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             elements = np.flatnonzero(active)
             terms.append(self.extra_operator(elements, full.element_dofs[elements], full.n_dofs, tensor))
         terms.extend(self._interface_terms(kept, full, active, active, False))   # zero row sums: no anchor
+        shells = self._shell_terms(kept, full, active, False)   # zero row sums: no anchor
+        if shells:   # a shell over unsolved elements (an insulator's face): its trace dofs join the active dofs
+            terms.extend(shells)
+            active_dofs[self._shell_dofs()] = True
         kept.drop_unused()
         terms.extend(self.extra_terms.values())   # owner terms (magnetic thin sheets): no anchors
         fixed_value, _ = self._fixed_values()
@@ -251,9 +265,8 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         full, active_dofs = self.full, self._active_dofs
         constraints = []   # (sequence, dof indices, value)
         for faces, condition, sequence in self._all_face_conditions():
-            faces = self._active_faces(faces) if len(faces) else faces
             if len(faces) and condition.kind == 'dirichlet':
-                constraints.append((sequence, full.face_dofs(faces), condition.value))
+                constraints.append((sequence, self._dirichlet_dofs(faces), condition.value))
         for mask, value, sequence in self.held:
             ids = full.element_dofs_of(mask)
             constraints.append((sequence, ids[active_dofs[ids]], value))
@@ -354,17 +367,18 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         faces = self.face_faces(face)
         if condition.kind != 'dirichlet' or not len(faces):
             return self.inward_flux(faces, condition)
-        face_dofs = self.full.face_dofs(self._active_faces(faces))
+        face_dofs = self._dirichlet_dofs(faces)
         return self.reaction(face_dofs[self._dof_owner[face_dofs] == sequence])
 
     def inward_flux(self, faces, condition) -> float:
         """Flux entering the domain through mesh faces under `condition` (dirichlet: the reaction of their dofs)."""
-        faces = self._active_faces(np.asarray(faces, dtype=np.int64)) if len(faces) else faces
+        faces = np.asarray(faces, dtype=np.int64)
+        if condition.kind == 'dirichlet':
+            return self.reaction(self._dirichlet_dofs(faces)) if len(faces) else 0.0
+        faces = self._active_faces(faces) if len(faces) else faces
         if not len(faces):
             return 0.0
         full = self.full
-        if condition.kind == 'dirichlet':
-            return self.reaction(full.face_dofs(faces))
         if condition.kind == 'neumann':
             return condition.value * float(assemble_face_load_3d(full, faces, 1.0).sum())
         drive = assemble_face_load_3d(full, faces, condition.h * condition.external).sum()

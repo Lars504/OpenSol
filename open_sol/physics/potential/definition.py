@@ -50,6 +50,8 @@ from .forces import ELECTROSTATIC_FORCE_FEATURE
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names)
+from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
+                                with_shell_build_time)
 from .definition_terminals import (DRIVE_PARAM, anchors, apply_drive_region, design_refusal, drive_features, drive_of,
                                    drive_param, drive_solve_text, held_voltage, matrix_feature_type, target_param,
                                    terminal_memory_estimate, terminal_time_estimate, with_drive_validation)
@@ -711,8 +713,8 @@ def _make_held_result(kind):
 def _make_scalar_outputs(kind):
     """scalar_outputs: <prefix><feature> per enabled voltage / terminal (+ voltage_<feature> with a non-voltage
     drive), ionic_strength_ / debye_length_<feature> per enabled electrolyte (PotentialPhysics.scalars) and the film
-    scalars per enabled contact_layer (definition_contact_layers); invalid, repeated or field-named results are skipped
-    (validation reports bad feature names at the feature)."""
+    / shell scalars per enabled contact_layer (definition_contact_layers) and current_shell (definition_shells);
+    invalid, repeated or field-named results are skipped (validation reports bad feature names at the feature)."""
     prefixes_by_type = {feature_type: (HELD_SCALAR_PREFIXES[kind],) for feature_type in _ANCHOR_FEATURES}
     prefixes_by_type[_ELECTROLYTE_FEATURE] = tuple(ELECTROLYTE_SCALAR_PREFIXES)
     field_names = frozenset(_KIND_NAMES[kind].renderer_class.field_infos)
@@ -729,7 +731,7 @@ def _make_scalar_outputs(kind):
                 name = f'{prefix}{feature.name}'
                 if name not in names and name not in field_names:
                     names.append(name)
-        for name in contact_layer_scalar_names(physics_spec, kind):
+        for name in (*contact_layer_scalar_names(physics_spec, kind), *current_shell_scalar_names(physics_spec, kind)):
             if name not in names and name not in field_names:
                 names.append(name)
         return tuple(names)
@@ -1505,6 +1507,7 @@ def _potential_physics_type(kind):
         infinite_elements_feature(kind),   # open space around the model (open_boundaries.py; element meshes)
         periodic_feature(kind),   # periodic / antiperiodic / sector ties (open_boundaries.py; element meshes)
         contact_layer_feature(kind),   # thin films / contact resistances (definition_contact_layers; element meshes)
+        current_shell_feature(kind),   # thin conducting / dielectric shells (definition_shells; element meshes)
     )
     if spec.with_ions:
         features += (FeatureType(
@@ -1556,9 +1559,10 @@ def _potential_physics_type(kind):
         validate=_make_validate(kind),
         memory_estimate=_make_memory_estimate(kind),
         time_estimate=with_breakdown_time(_make_time_estimate(kind)),
-        build_time_estimate=contact_layer_build_time,   # the film split and matrices (definition_contact_layers)
+        # the film split and matrices (definition_contact_layers), the shell matrices (definition_shells)
+        build_time_estimate=with_shell_build_time(contact_layer_build_time),
         scalar_outputs=with_force_scalars(with_breakdown_scalars(_make_scalar_outputs(kind))),
-        scalar_outputs_help=_SCALAR_OUTPUTS_HELP[kind] + FILM_SCALARS_HELP[kind] + (
+        scalar_outputs_help=_SCALAR_OUTPUTS_HELP[kind] + FILM_SCALARS_HELP[kind] + SHELL_SCALARS_HELP[kind] + (
             force_scalars_help(None) + BREAKDOWN_SCALARS_HELP if spec.with_ions else ''),
     )
 
@@ -1580,12 +1584,14 @@ def _selftest_cases():
     from .selftests_forces import FORCE_SELFTEST_CASES
     from .selftests_mirror import MIRROR_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_SELFTEST_CASES
+    from .selftests_shells import CURRENT_SHELL_SELFTEST_CASES
     from .selftests_terminal_network import TERMINAL_NETWORK_SELFTEST_CASES
     from .selftests_terminals import TERMINAL_SELFTEST_CASES
     return (SELFTEST_CASES + AZIMUTHAL_SELFTEST_CASES + COORDINATE_SELFTEST_CASES + FEM_SELFTEST_CASES
             + FEM_3D_SELFTEST_CASES + ELECTROLYTE_SELFTEST_CASES + MIRROR_SELFTEST_CASES
             + TERMINAL_NETWORK_SELFTEST_CASES + TERMINAL_SELFTEST_CASES + FORCE_SELFTEST_CASES
-            + BREAKDOWN_SELFTEST_CASES + OPEN_BOUNDARY_SELFTEST_CASES + CONTACT_LAYER_SELFTEST_CASES)
+            + BREAKDOWN_SELFTEST_CASES + OPEN_BOUNDARY_SELFTEST_CASES + CONTACT_LAYER_SELFTEST_CASES
+            + CURRENT_SHELL_SELFTEST_CASES)
 
 
 def register(registry):

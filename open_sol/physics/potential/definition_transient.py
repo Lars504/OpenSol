@@ -38,6 +38,9 @@ from .definition_ac import ELECTRIC_CURRENTS_AC, apply_pole_tables, dispersion_i
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names,
                                         enabled_contact_layers)
+from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
+                                enabled_current_shells, with_shell_build_time)
+from .shells import SHELL_SCALAR_KEYS, SHELL_SCALAR_UNITS
 from .fields_ac import DISPERSION_ARRAYS, OPTIONAL_DISPERSION_SCHEMA
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, INITIAL_STATES,
                                TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
@@ -166,6 +169,11 @@ def _ground_result(session, solver, ground, feature_spec, options):
 def _contact_layer_result(session, solver, layer, feature_spec, options):
     """The film's series: [time, current, loss, energy] per accepted sub-step."""
     return _series_table(solver, layer.name, TRANSIENT_FILM_SCALAR_KEYS, TRANSIENT_FILM_UNITS)
+
+
+def _current_shell_result(session, solver, shell, feature_spec, options):
+    """The shell's series: [time, loss, energy] per accepted sub-step."""
+    return _series_table(solver, shell.name, SHELL_SCALAR_KEYS, SHELL_SCALAR_UNITS)
 
 
 def _apply_terminal(ctx, solver, feature_spec, values, selection):
@@ -473,6 +481,7 @@ def _memory_estimate(settings_values, mesh, context):
                                    n_records=records, n_terminals=_terminal_count(physics_spec, 'terminal'),
                                    n_grounds=_terminal_count(physics_spec, 'ground'),
                                    n_films=len(enabled_contact_layers(physics_spec)),
+                                   n_shells=len(enabled_current_shells(physics_spec)),
                                    periodic=bool(enabled_periodic(physics_spec)),
                                    loss_window=_heat_coupled(context.spec, physics_spec),
                                    pole_dofs=poles['dofs'], pole_entries=poles['entries'],
@@ -577,7 +586,7 @@ def _time_estimate(settings_values, mesh, context):
 
 def _scalar_outputs(settings_values, physics_spec):
     """TRANSIENT_TOTALS, <terminal>_<TRANSIENT_TERMINAL_KEYS> per enabled terminal, <ground>_current per ground,
-    <layer>_<key> per enabled contact_layer."""
+    <layer>_<key> per enabled contact_layer, <shell>_<key> per enabled current_shell."""
     names = list(TRANSIENT_TOTALS)
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'terminal':
@@ -585,6 +594,7 @@ def _scalar_outputs(settings_values, physics_spec):
         elif feature.enabled and feature.type == 'ground':
             names.append(f'{feature.name}_current')
     names.extend(contact_layer_scalar_names(physics_spec, 'transient'))
+    names.extend(current_shell_scalar_names(physics_spec, 'transient'))
     return tuple(names)
 
 
@@ -712,6 +722,7 @@ _FEATURES = (
     external_circuit_feature(('terminal',), _GRIDS, analyses=('transient',)),
     circuit_probe_feature(_GRIDS),
     contact_layer_feature('transient', result=_contact_layer_result),   # films (definition_contact_layers)
+    current_shell_feature('transient', result=_current_shell_result),   # shells (definition_shells)
     infinite_elements_feature('transient'),   # open space, ground at infinity (open_boundaries.py)
     periodic_feature('transient'),   # periodic / antiperiodic / sector ties (open_boundaries.py)
 )
@@ -743,9 +754,10 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
     validate=_validate_transient,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    build_time_estimate=contact_layer_build_time,   # the film split and matrices (definition_contact_layers)
+    # the film split and matrices (definition_contact_layers), the shell matrices (definition_shells)
+    build_time_estimate=with_shell_build_time(contact_layer_build_time),
     scalar_outputs=_scalar_outputs,
-    scalar_outputs_help=_SCALARS_HELP + FILM_SCALARS_HELP['transient'],
+    scalar_outputs_help=_SCALARS_HELP + FILM_SCALARS_HELP['transient'] + SHELL_SCALARS_HELP['transient'],
     solver_roles={'linear': CURRENTS_TRANSIENT_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled real system; the float32 element state on the Domain's xp
     grids=_GRIDS,

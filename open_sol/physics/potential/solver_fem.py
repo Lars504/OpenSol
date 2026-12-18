@@ -22,12 +22,13 @@ from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, c
                              film_flux, film_jump, film_quadratic, film_trace_terms, make_contact_layer)
 from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS, species_concentration
+from .shells import DCShellMixin
 from .solver import (DRIVE_VOLTAGE_PREFIX, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT, RENDERERS, IonicMedium,
                      _face_held_by, electrolyte_scalars, faces_touch_mirror, held_face_bc, ionic_medium)
 from .terminal_matrix import fem_terminal_matrix, kind_matrix
 
 
-class FEMPotentialMixin:
+class FEMPotentialMixin(DCShellMixin):
     """Potential physics over a FEMDiffusionPhysicsBase[3D] (FEMPotentialPhysics, FEMPotentialPhysics3D): kind, fields,
     steps, sources, held regions and their reactions, tied (floating / charge / current) electrodes; a subclass gives
     _axes, _operator_arrays (after _init_potential), _held_dofs(region), _electrode_dofs(region), the open-boundary
@@ -35,7 +36,7 @@ class FEMPotentialMixin:
     through _assemble(tensor) (never system.assemble directly: the electrode / layer checks and placement); periodic
     conditions (add_periodic_condition) and an infinite-element layer (set_infinite_elements: ground at infinity)
     per open_boundaries.py; contact layers (add_contact_layer: fem interface layers, contact_layers.py) and their
-    _film_map()."""
+    _film_map(); current shells (add_current_shell: fem.diffusion add_shell, shells.DCShellMixin)."""
 
     name = 'currents'
     _probe_field = 'V'
@@ -63,6 +64,7 @@ class FEMPotentialMixin:
         # contact layers (add_contact_layer; contact_layers.py) and the elements their sides are grouped on
         self.contact_layers = []
         self._contact_solved = None
+        self.current_shells = []   # add_current_shell (shells.py)
 
     # --- PhysicsSolver contract ---------------------------------------------
     def prepare(self, domain) -> None:
@@ -375,11 +377,13 @@ class FEMPotentialMixin:
 
     def _held_scalars(self) -> dict:
         """current_<feature> or charge_<feature> [flux_unit] of every kept region, voltage_<feature> [V] of every
-        non-voltage drive (DRIVE_VOLTAGE_PREFIX), the contact layers' film scalars (_film_scalars)."""
+        non-voltage drive (DRIVE_VOLTAGE_PREFIX), the contact layers' film scalars (_film_scalars), the current
+        shells' loss / energy (_shell_scalars)."""
         prefix = HELD_SCALAR_PREFIXES[self.kind]
         scalars = {f'{prefix}{region.name}': self.held_flux(region) for region in self.held_regions}
         scalars.update({f'{DRIVE_VOLTAGE_PREFIX}{region.name}': self.voltage(region) for region in self.drive_regions})
         scalars.update(self._film_scalars())
+        scalars.update(self._shell_scalars())
         return scalars
 
     def _ring_scale(self) -> float:
@@ -505,7 +509,8 @@ class FEMPotentialMixin:
 
     def _publish_fields(self, integrals, gradient):
         """V at the centroids, E = -grad V and flux = c E (element means), q_joule = the element dissipation density
-        (its integral = the stiffness energy, so V I balances exactly)."""
+        (its integral = the stiffness energy, so V I balances exactly; + the current shells' loss in the elements beside
+        them: shells.DCShellMixin._shell_heat)."""
         xp = self.xp
         fields = self.fields
         electric = -gradient
@@ -517,6 +522,9 @@ class FEMPotentialMixin:
         if 'q_joule' in fields:
             measure = integrals['measure']
             density = np.where(measure > 0.0, integrals['dissipation'] / np.where(measure > 0.0, measure, 1.0), 0.0)
+            shell_heat = self._shell_heat(measure)
+            if shell_heat is not None:
+                density = density + shell_heat
             fields['q_joule'][...] = xp.asarray(density, dtype=DTYPE)
         if self.infinite is not None:   # stretched coordinates: no physical field in the layer and beyond it
             off = xp.asarray(self.infinite.layer | self.infinite.outside)

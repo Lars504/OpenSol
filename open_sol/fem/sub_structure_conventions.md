@@ -578,6 +578,22 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   Dirichlet edges / faces hold every side; held regions (2D) their own side (`_held_dofs`, also `region_dofs`
   reactions), every side when their elements are unsolved; full ids taken before the split name the first side.
 
+## Shells (`surface_stiffness.py`; thin conducting shells, tangential conduction along facets)
+- Trace rule (module header): per facet the solved elements' trace; none solved -> a carrier (first allowed element
+  beside it); two solved sides on doubled dofs (an interface layer on the same facet) -> the linear-profile film
+  blocks [[K/3, K/6], [K/6, K/3]] (not a refusal). 3D face blocks are `assembly3d.face_stiffness_blocks_3d` (the same
+  kernel as `assemble_face_stiffness_3d`).
+- Diffusion systems (`add_shell(facets, h)`, any time, re-assembled; one kept term per shell keyed on map, solved set,
+  facets, h and a version): 2D compresses the map to the active elements, so carriers (elements a shell reads with
+  no conduction of their own) join the map; their dofs no solved element or shell uses (`_orphans`) are held at their
+  current values with sequence 0 (every condition wins; a periodically tied one stays free), and they read value /
+  gradient 0 in `element_integrals` (measure kept). Edge conditions on a carrier's edges now act (they would be
+  skipped without the shell). 3D adds the shells' trace dofs to the active dofs and `_dirichlet_dofs` makes a
+  Dirichlet face hold the shell dofs on its faces that have no active element beside them (reactions too).
+  `shell_parts(handle)` reads the last assembly's map (the one of `values` after a solve), not checked for dirtiness.
+- Not in an infinite-element layer (NotImplementedError at assembly); complex h refused on the real systems.
+- Naming: diffusion3d's `_shell` / `_extend_into_shell` are the PML shell (dofs outside the window), unrelated.
+
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh
   parts skip without gmsh. Shared helpers: selftests_mesh_sizes3d (.geo field trees, refusal text, ring specs; grep its

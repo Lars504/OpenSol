@@ -17,8 +17,10 @@ periodic conditions tie dofs in the same classes as the electrodes (add_periodic
 layer (set_infinite_elements) stretches the admittivity onto the open exterior and holds its outer surface at 0
 (ground at infinity). Contact layers (add_contact_layer,
 contact_layers.ContactLayerHost): thin films / contact resistances as a jump of V with the admittance G + j omega C per
-area, on dofs doubled along them at create. Dispersion inputs (pole tables, ElementDispersion of the arrays):
-DispersionHost, shared with the transient solver (which steps them as poles: dispersion_transient)."""
+area, on dofs doubled along them at create. Current shells (add_current_shell, shells.ShellHost): thin conducting /
+dielectric shells as the tangential term (G_s + j omega C_s) grad_t V . grad_t v on facets. Dispersion inputs (pole
+tables, ElementDispersion of the arrays): DispersionHost, shared with the transient solver (which steps them as poles:
+dispersion_transient)."""
 import math
 from dataclasses import dataclass
 
@@ -47,6 +49,7 @@ from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNO
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..magnetic.circuit import RecycledFactor
 from .contact_layers import AC_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic
+from .shells import ShellHost
 from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS,
                         CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS, NODAL_FIELDS, PERMITTIVITY_ARRAYS, PROBE_COMPONENTS,
                         RELAXATION_ARRAYS, TERMINAL_DRIVES, TERMINAL_RESULT_KEYS, element_field_names)
@@ -374,7 +377,7 @@ class _HostSystem:
         return self.reduction.n_reduced
 
 
-class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, DispersionHost, PhysicsSolver):
+class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, DispersionHost, PhysicsSolver):
     """-div(Y grad V) = 0, Y = sigma + j omega eps0 eps, at one frequency on a fem.domain.TriangleDomain (planar per
     `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (window elements; dofs no window element
     touches are held at 0): host complex factor of the reduced system, GMRES on the old factor after an operator
@@ -445,6 +448,7 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, DispersionHost, 
         self.probes = []             # (FieldProbe, element, reference)
         self.values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
         self._init_contact_layers()  # films split self.dofs at create (contact_layers.ContactLayerHost)
+        self._init_shells()          # current shells (shells.ShellHost): tangential terms, no renumbering
         self._periodic_pairs = []    # (destination, source, sign) full-numbering ties (add_periodic_pairs)
         self._constraints = None     # PeriodicConstraints of the electrode ties + periodic pairs, None: rebuild
         self._split = ReducedSplit()   # free x free / free x held slot maps kept across re-assemblies
@@ -560,6 +564,7 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, DispersionHost, 
         for layer in self.contact_layers:
             result = self.contact_layer_results(layer)
             values.update({f'{layer.name}_{key}': result[key] for key in AC_FILM_SCALAR_KEYS})
+        values.update(self._shell_scalars(self.values, self._mean_square()))   # <shell>_loss [W], _energy [J]
         return values
 
     def contact_layer_results(self, layer) -> dict:
@@ -873,6 +878,9 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, DispersionHost, 
             if self.omega == 0.0:
                 self._refuse_insulating_films('at 0 Hz (DC conduction)')
             operator = pattern_sum([operator, films[0], films[1] * (1j * self.omega)])
+        shells = self._shell_matrices()
+        if shells is not None:   # current shells: (G_s + j omega C_s) on the tangential gradient
+            operator = pattern_sum([operator, shells[0], shells[1] * (1j * self.omega)])
         layer_terms = None
         if self._infinite is not None:   # the exterior's dissipation / stored energy: stretched real layer matrices
             self._check_layer_boundaries()
@@ -1007,7 +1015,8 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, DispersionHost, 
         (omega eps0 (-Im eps) |E|^2 / 2, part of joule_loss) and electric_energy (x scale); float32 state copies.
         With an infinite-element layer E, J, q_joule and w_e read 0 in it and beyond it, and its share of the totals
         is V^H K V of the stretched layer matrices (the exterior's physical integrals); the contact layers add V^H K V
-        of their jump terms."""
+        of their jump terms, the current shells V^H K V of theirs (their loss also into q_joule of the elements beside
+        them: shells.ShellHost._shell_heat)."""
         admittivity = self._host.admittivity
         off = self._layer_elements()
         mean_square = self._mean_square()
@@ -1055,6 +1064,13 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, DispersionHost, 
         if films is not None:   # the contact layers' loss and stored energy (V^H K V = the jump's quadratic form)
             joule += mean_square * float(np.vdot(self.values, films[0] @ self.values).real)
             energy += 0.5 * mean_square * float(np.vdot(self.values, films[1] @ self.values).real)
+        shells = self._shell_matrices()
+        if shells is not None:   # the current shells' loss (also in q_joule beside them) and stored energy
+            joule += mean_square * float(np.vdot(self.values, shells[0] @ self.values).real)
+            energy += 0.5 * mean_square * float(np.vdot(self.values, shells[1] @ self.values).real)
+            shell_heat = self._shell_heat(self.values, mean_square)
+            if shell_heat is not None:
+                values['q_joule'] += shell_heat
         self._element_values = values
         self._totals = {'joule_loss': self.scale * joule, 'dielectric_loss': self.scale * dielectric,
                         'electric_energy': self.scale * energy}
