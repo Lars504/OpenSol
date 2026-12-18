@@ -581,31 +581,44 @@ A new accepted sync joins this list.
 - S has two forms on one Element: voltage-controlled (`control` = node pair, `source` None) or time-controlled
   (`source` = PULSE / PWM SourceSpec, on while value > SWITCH_ON_LEVEL, `control` ()); an engine branches on
   `source is None`. A switch waveform that never crosses the level raises at parse.
-- The linear MNA here (dense complex: `ANALYSES` stationary = DC values with L shorted / C open / K ignored, harmonic,
-  backward Euler) refuses NONLINEAR_KINDS at FieldCircuit construction; IC= of C / L seeds only the transient state
-  (`_initial_state`, also on reset), never stationary / harmonic. K elements live in `Netlist.couplings`, not in
-  `elements` (no result row); F / H name a branch element (V L X E H), resolved case-insensitively at parse time.
-  The field devices enter as V =
-  Z I + V0 from a Schur complement on the field's own factor (one extra field solve per device, cached until
-  `operator_changed`), never as bordered rows: the field factor and its recycling stay untouched. A physics owning a
-  circuit must call `operator_changed()` after every rebuild of its matrix (else stale responses) and implement
-  `circuit_ports(host)` / `circuit_solve(rhs)`; device targets are matched by `.name` = the feature name.
+- FieldCircuit (`circuit`) is a thin coupling on `circuit_mna.CircuitSystem` (its `system`): stationary = operating
+  point (DC values, L shorted / C open / K ignored, D / S / M / Q by Newton + continuation), harmonic = AC phasors of a
+  LINEAR netlist (D / S / M / Q raise in solve_harmonic: no operating point to linearise at), transient = stage solves.
+  IC= of C / L seeds only the transient state (SPICE UIC, `CircuitSystem.reset`), never stationary / harmonic. K
+  elements live in `Netlist.couplings`, not in `elements` (no result row); F / H name a branch element (V L X E H),
+  resolved case-insensitively at parse time. The field devices enter as V = Z I + V0 from a Schur complement on the
+  field's own factor (one extra field solve per device and operator), never as bordered rows: the field factor and its
+  recycling stay untouched. A physics owning a circuit must call `operator_changed()` after every rebuild of its matrix
+  (else stale responses) and implement `circuit_ports(host)` / `circuit_solve(rhs)` (results may be cupy: read through
+  `backend.to_host`); device targets are matched by `.name` = the feature name. `operator_changed(key)` with a hashable
+  key that fully identifies the operator (dt ladder: (c0 / dt, angle)) keeps up to RESPONSE_CACHE_SIZE (4) operators'
+  responses (estimates: `response_cache_bytes(unknowns, ports, value_bytes, entries)`); without a key every entry is
+  forgotten (one live entry, the old behaviour); a material / geometry rebuild must use the key-less form.
+- FieldCircuit transient contract: `solve_transient(..., coefficients=None)` is backward Euler with c = 1 / dt to the
+  caller's `time` from the committed state (a restart each step: the old companion model's equations, rounding may
+  differ); upgraded callers pass `stage_coefficients(scheme, dt, dt_previous, stage, start=t)` and `time` = its stage
+  time. The step must start at the committed circuit time (RuntimeError otherwise; before the first commit the reset
+  state moves to the field's start): commit() every accepted step, discard() a rejected one, reset() after restoring a
+  field state (the circuit state is not in the field's solution_state). A non-converged stage raises
+  CircuitNotConverged (shrink dt). Default callers ignore events and breakpoints: a voltage-controlled switch then
+  flips at commit() (one-step lag) and PWM / PULSE corners fall on step ends only by chance. Port flux linkages for
+  the LTE: `port_flux_error` needs the reset state's projections (`set_port_start(column . x_start)`) and weighs with
+  voltage_scale / c per port by default; `step_error` = max(error_norm, port_flux_error).
 - The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).
 - `circuit_mna.CircuitSystem` is the charge / flux-form engine (dense float64, module header: unknown order, stage
-  protocol, events) that FieldCircuit and the standalone analyses are to sit on; FieldCircuit above still runs its own
-  linear MNA until it is rewritten on it. Rules for callers: (1) Q is never stored, only the ELEMENT charges y (Q =
-  P y): histories, rates (dy/dt of the stage scheme), element currents of C and device charges and the local error
-  all live in y, so a new charge-carrying element adds y entries, never a separate history. (2) Every solve is
-  pending until commit(); a field Newton loop calls stage() again with new (Z, V0) and the pending stage is replaced
-  (warm start from it), a rejected / retaken step is discard() and leaves no trace. dt_previous None on
-  stage_coefficients means restart (backward Euler, LTE history cut): pass the StepController's `previous_step`
-  as is. (3) Switch states are frozen per step (time-controlled: waveform at the step middle, crossings are
-  breakpoints); a voltage-controlled crossing is reported by switch_event() and handled by the caller (end: commit
-  flips; inside: discard + land on event.time; start: discard + flip_switches), never flipped inside Newton.
-  (4) error_norm maps the y error through the last Jacobian (dx = J^-1 c P err) onto V / A tolerances: stiff rows
-  are filtered, so a charge error on a node held by a source costs nothing. (5) A singular matrix raises ValueError
-  (structural: floating node, V / L loop at DC) even inside a stage; non-convergence returns converged False (the
-  caller shrinks dt), operating_point raises after plain Newton, gmin stepping and source stepping.
+  protocol, events) under FieldCircuit and the standalone analyses. Rules for callers: (1) Q is never stored, only the
+  ELEMENT charges y (Q = P y): histories, rates (dy/dt of the stage scheme), element currents of C and device charges
+  and the local error all live in y, so a new charge-carrying element adds y entries, never a separate history. (2)
+  Every solve is pending until commit(); a field Newton loop calls stage() again with new (Z, V0) and the pending stage
+  is replaced (warm start from it), a rejected / retaken step is discard() and leaves no trace. dt_previous None on
+  stage_coefficients means restart (backward Euler, LTE history cut): pass the StepController's `previous_step` as is.
+  (3) Switch states are frozen per step (time-controlled: waveform at the step middle, crossings are breakpoints); a
+  voltage-controlled crossing is reported by switch_event() and handled by the caller (end: commit flips; inside:
+  discard + land on event.time; start: discard + flip_switches), never flipped inside Newton. (4) error_norm maps the y
+  error through the last Jacobian (dx = J^-1 c P err) onto V / A tolerances: stiff rows are filtered, so a charge error
+  on a node held by a source costs nothing. (5) A singular matrix raises ValueError (structural: floating node, V / L
+  loop at DC) even inside a stage; non-convergence returns converged False (the caller shrinks dt), operating_point
+  raises after plain Newton, gmin stepping and source stepping.
 - Source waveforms and SPICE numbers live in `circuit_sources` (SourceSpec, parse_source, parse_value; circuit
   re-exports them): it imports nothing of the package, so netlist / device / MNA modules import from it, never the
   reverse. SourceSpec checks itself on construction (not only in the parser). Ideal PULSE / PWM edges (tr / tf = 0)
