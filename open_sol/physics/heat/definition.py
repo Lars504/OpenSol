@@ -8,7 +8,7 @@ from ...core.constants import FREE_MESH_KINDS, N_A, TENSOR_MESH, TETRAHEDRON_MES
 from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, RoomSized,
                                      combine, diffusion_full_operator_bytes, diffusion_system_estimate, host_lu_bytes,
                                      solver_item, window_cell_count)
-from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
+from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces, touch_factor
 from ...core.renderer import FieldInfo
 from ...core.solve_method import HeldObject
 from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, PythonCalls, Sync, TimeEstimate,
@@ -19,6 +19,8 @@ from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teachi
                               diffusion_teaching, fem_diffusion_estimate, fem_solve_host_ops, fem_time_system,
                               painted_fraction, pcg_linear_solver)
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
+from ...fem.mesh3d import PLANE_TOLERANCE
+from ...fem.mesher import MERGE_TOLERANCE
 from ...model.definition_helpers import (
     AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATION_PARAM,
     antiperiodic_wrap, axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of, cg_solver_issues,
@@ -31,6 +33,7 @@ from ...model.definition_helpers import (
     validate_points_inside,
 )
 from ...model.definition_diffusion_design import diffusion_design_features, diffusion_optimization_iterations
+from ...model.expressions import is_identifier
 from ...model.geometry import expand_entities
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path, resolve_values)
@@ -69,6 +72,8 @@ _FACE_FEATURES = _BOUNDARY_FEATURES | {'radiation'}   # act on outer faces (radi
 _S2S_FEATURE = 'surface_to_surface_radiation'
 _RADIATING_FEATURES = frozenset({'radiation', _S2S_FEATURE})   # T^4 losses: re-linearised per solve
 _SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES['heat']: its outer faces are model mirror planes
+CONTACT_LAYER_FEATURE = 'contact_layer'   # thin film / contact resistance (triangles, tetrahedra; not in heat_fluid)
+_CONTACT_SCALARS = ('heat_flow', 'temperature_jump')   # <feature>_<suffix> scalar outputs (ContactLayer)
 _IN_PLANE_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')   # mirror planes of the noise cross-section (x 2 each)
 # transient solves per step with a phase_change (time estimate): ~2 while the front crosses cells, 3 quadratic ones from
 # ~0.1 dT to below PHASE_TOLERANCE dT and the one whose step shows the convergence
@@ -536,6 +541,90 @@ def _apply_particle_noise(ctx, solver, feature_spec, values, selection):
 
 def _thermorefractive_noise_result(session, solver, monitor, feature_spec, options):
     return thermal_noise_result(monitor)
+
+
+def _contact_conductance(specify, thickness, k_film, contact_resistance):
+    """h [W/(m^2 K)] of a contact_layer: k_film / thickness ('film') or 1 / R_c ('contact_resistance')."""
+    return k_film / thickness if specify == 'film' else 1.0 / contact_resistance
+
+
+class ContactLayer:
+    """Runtime object of a contact_layer feature (solver_hooks.ScalarFeature): <feature>_heat_flow and
+    <feature>_temperature_jump of the solver's layer `handle`, the flow x core.mirror.touch_factor of the mirror planes
+    the layer's facets reach (decided at the first read, once the solver registered the kept facets)."""
+
+    def __init__(self, name, handle, planes):
+        self.name = name
+        self.handle = handle
+        self.planes = tuple(planes)   # model mirror faces
+        self._factor = None
+
+    def _mirror_factor(self, solver) -> float:
+        """2 per mirror plane a node of the layer's facets lies on (MERGE_TOLERANCE / PLANE_TOLERANCE x the longest
+        window side)."""
+        import numpy as np
+        if not self.planes:
+            return 1.0
+        mesh = solver.domain.mesh
+        facets = solver.contact_layer_facets(self.handle)
+        three_d = mesh.points.shape[1] == 3
+        nodes = np.unique((mesh.faces if three_d else mesh.edges)[facets])
+        points = mesh.points[nodes]
+        dimensions = points.shape[1]
+        low, high = np.asarray(mesh.window[:dimensions]), np.asarray(mesh.window[dimensions:])
+        tolerance = (PLANE_TOLERANCE if three_d else MERGE_TOLERANCE) * float(np.max(high - low))
+        touched = set()
+        for face in self.planes:
+            axis = 'xyz'.index(face[0])
+            if axis >= dimensions:
+                continue
+            plane = low[axis] if face.endswith('lo') else high[axis]
+            if bool((np.abs(points[:, axis] - plane) <= tolerance).any()):
+                touched.add(face)
+        return touch_factor(self.planes, touched)
+
+    def feature_scalars(self, solver) -> dict:
+        """{<feature>_heat_flow, <feature>_temperature_jump}; {} before the first solve or for a feature name that is
+        no identifier (scalar_outputs declares none)."""
+        if not solver.n_solves or not is_identifier(self.name):
+            return {}
+        if self._factor is None:
+            self._factor = self._mirror_factor(solver)
+        flow, jump = solver.contact_layer_totals(self.handle)
+        return {f'{self.name}_heat_flow': flow * self._factor, f'{self.name}_temperature_jump': jump}
+
+
+def _apply_contact_layer(ctx, solver, feature_spec, values, selection):
+    """FEMHeatMixin.add_contact_layer on the outline edges (triangles) / interface faces (tetrahedra) of the selected
+    objects, each facet oriented out of the first selected object holding exactly one of its two elements; h follows
+    a reused sweep build. Returns its ContactLayer (the feature scalars)."""
+    import numpy as np
+    if ctx.domain.grid_kind not in FREE_MESH_KINDS:   # FeatureType.grids: validation refuses tensor meshes
+        raise ValueError(f"contact_layer '{feature_spec.name}' runs on triangle / tetrahedron meshes only")
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
+        facets = ctx.boundary_edges(selection.objects)
+        pairs = ctx.domain.mesh.edge_elements[facets].astype(np.int64)
+    else:
+        facets = ctx.boundary_faces(selection.objects)
+        pairs = ctx.domain.mesh.face_elements[facets].astype(np.int64)
+    inside = np.full(len(facets), -1, dtype=np.int64)
+    for name in selection.objects:
+        member = np.asarray(to_host(ctx.domain_mask([name])), dtype=bool).reshape(-1)
+        first, second = (np.where(pairs[:, side] >= 0, member[np.maximum(pairs[:, side], 0)], False)
+                         for side in (0, 1))
+        decided = (inside < 0) & (first != second)
+        inside[decided] = np.where(first, pairs[:, 0], pairs[:, 1])[decided]
+    inside = np.where(inside < 0, pairs[:, 0], inside)   # dropped at finalize (one side only) or both in one object
+    names = ('thickness', 'k_film', 'R_c')
+    specify = values['specify']
+    handle = solver.add_contact_layer(facets, _contact_conductance(specify, *(values[name] for name in names)),
+                                      inside=inside)
+
+    def set_conductance(*followed):
+        solver.set_contact_coefficient(handle, _contact_conductance(specify, *followed))
+    ctx.follow_parameters(feature_spec.params, values, names, set_conductance, solver,
+                          f"feature '{feature_spec.name}'")
+    return ContactLayer(feature_spec.name, handle, mirror_faces(ctx.spec))
 
 
 # ---- validation helpers (CPU only) ----
@@ -1069,6 +1158,25 @@ def _surface_to_surface_memory(values, n_selected_cells, mesh):
         ('surface-to-surface view factors and radiosity (host)', 3 * patches * patches * FLOAT64_BYTES),))
 
 
+def _contact_facets(n_selected_cells, mesh) -> tuple:
+    """(facets guessed as the surface of a compact selection (_s2s_patches), dofs per facet trace at P2 (the default
+    discretization: 3 on an edge, 6 on a face))."""
+    return _s2s_patches(n_selected_cells, mesh), 6 if mesh.kind == TETRAHEDRON_MESH else 3
+
+
+def _contact_layer_memory(values, n_selected_cells, mesh):
+    """Host: the kept jump term (k facet blocks of (2n)^2 float64 + int32 entries, again in the summed operator), the
+    dof copies (about n per facet: value, copy tables, split incidences) and the cached result traces (two int64 dof
+    and two float64 weight rows of n per facet)."""
+    if mesh.kind not in FREE_MESH_KINDS:   # refused on tensor meshes (FeatureType.grids): nothing allocated
+        return MemoryEstimate()
+    facets, trace = _contact_facets(n_selected_cells, mesh)
+    return MemoryEstimate.from_items(host_items=(
+        ('contact layer jump term (host CSR, kept and summed)', 2 * facets * (2 * trace) ** 2 * (FLOAT64_BYTES + 4)),
+        ('contact layer dof copies and split tables (host)', facets * trace * 8 * FLOAT64_BYTES),
+        ('contact layer result traces (host)', 4 * facets * trace * FLOAT64_BYTES)))
+
+
 def _on_3d_mesh(mesh) -> bool:
     return mesh.kind == TETRAHEDRON_MESH or int(getattr(mesh, 'nz', 1)) > 1
 
@@ -1082,17 +1190,32 @@ def _s2s_patches(n_selected_cells, mesh) -> int:
 
 def _build_time_estimate(settings_values, mesh, context, shapes):
     """The surface-to-surface enclosure built at finalize (view factors, obstruction rays, radiosity solve:
-    surface_radiation.enclosure_build_ops) on the patches of every such feature together."""
+    surface_radiation.enclosure_build_ops) on the patches of every such feature together; the contact layers' dof
+    split at finalize (fem.interface_layers: per layer a split of the union and a rebuilt full map, host passes over
+    the element entity table) and their jump-term assembly."""
+    items = []
+    layers = [feature for feature in context.physics_spec.features
+              if feature.enabled and feature.type == CONTACT_LAYER_FEATURE]
+    if layers and mesh.kind in FREE_MESH_KINDS:
+        local = 10 if mesh.kind == TETRAHEDRON_MESH else 6   # P2 element dofs
+        facets = sum(_contact_facets(context.selection_cells(feature.selection, shapes), mesh)[0]
+                     for feature in layers)
+        trace = _contact_facets(0, mesh)[1]
+        table_bytes = 4 * int(mesh.n_elements) * local * FLOAT64_BYTES   # sort / group / renumber passes
+        items.append(TimeItem('contact layers: dof split and jump term', 'setup', 1.0, 'guess', (
+            HostStream(len(layers) * table_bytes + facets * (2 * trace) ** 2 * 3 * FLOAT64_BYTES),
+            PythonCalls(40 * len(layers)))))
     features = [feature for feature in context.physics_spec.features
                 if feature.enabled and feature.type == _S2S_FEATURE]
     if not features:
-        return TimeEstimate()
+        return TimeEstimate(tuple(items))
     patches = sum(_s2s_patches(context.selection_cells(feature.selection, shapes), mesh) for feature in features)
     values = resolve_values(HEAT_PHYSICS.feature_type(_S2S_FEATURE).params, features[0].params, context.parameters)
     dimensions = 3 if _on_3d_mesh(mesh) else 2
     ops = enclosure_build_ops(min(patches, S2S_MAX_PATCHES), dimensions, values['side'], values['shadowing'],
                               primitives_per_patch=2 if dimensions == 3 and mesh.kind == TENSOR_MESH else 1)
-    return TimeEstimate((TimeItem('surface-to-surface view factors and radiosity', 'enclosure', 1.0, 'guess', ops),))
+    return TimeEstimate(tuple(items) + (TimeItem('surface-to-surface view factors and radiosity', 'enclosure', 1.0,
+                                                 'guess', ops),))
 
 
 def _triangle_issues(vctx, settings_values, path):
@@ -2111,6 +2234,60 @@ _FEATURES = (
                             'its x_hi cylinder, a polar / spherical domain (a 1D slab mirrors), an EM physics whose '
                             'mirror bc is not symmetric / antisymmetric there, parity_sectors.',
                 validate=_validate_symmetry, grids=_FEM_GRIDS),
+    FeatureType(CONTACT_LAYER_FEATURE, 'Contact layer (thin film or contact resistance)', 'boundary_condition',
+                'boundary', allow_outer_faces=False,
+                params=(Param('specify', 'choice', 'contact_resistance', label='Specify by',
+                              choices=('film', 'contact_resistance'),
+                              choice_labels=(('film', 'Thin film (thickness and conductivity)'),
+                                             ('contact_resistance', 'Contact resistance')),
+                              help='film: a layer of thickness d and conductivity k_film, h = k_film / d; '
+                                   'contact_resistance: R_c per area, h = 1 / R_c. The layer is not meshed: it stores '
+                                   'no heat, so keep d well below the parts it separates.',
+                              tip='Whether you know the layer as a thin film (its thickness and conductivity) or '
+                                  'directly as a thermal contact resistance.'),
+                        Param('thickness', 'float', 1e-5, label='Film thickness', unit='m', min=0.0,
+                              min_exclusive=True, follows_parameters=True, visible_if=(('specify', ('film',)),),
+                              help='d of the film (not drawn: the parts on both sides touch in the geometry). Follows '
+                                   'reuse_build.',
+                              tip='Thickness of the thin layer between the parts. The layer is not drawn: the two '
+                                  'parts touch in the geometry.'),
+                        Param('k_film', 'float', 1.0, label='Film thermal conductivity', unit=_CONDUCTIVITY_UNIT,
+                              min=0.0, min_exclusive=True, follows_parameters=True,
+                              visible_if=(('specify', ('film',)),),
+                              help='Constant k of the film material (a temperature-dependent film is not modelled: '
+                                   'use a constant at the expected temperature, or draw and mesh the layer with a '
+                                   'k(T) material). Thermal grease ~1-5, epoxy ~0.2, solder ~50. Follows '
+                                   'reuse_build.',
+                              tip='Thermal conductivity of the film material, a constant.\n\nThermal grease about 1 '
+                                  'to 5, epoxy about 0.2, solder about 50.'),
+                        Param('R_c', 'float', 1e-4, label='Contact resistance', unit='m^2 K/W', min=0.0,
+                              min_exclusive=True, follows_parameters=True,
+                              visible_if=(('specify', ('contact_resistance',)),),
+                              help='Thermal contact resistance per area (temperature jump / heat flux): bare metal '
+                                   'joints 1e-5 to 1e-3 (pressure, roughness), thermal grease or pads 1e-6 to 1e-5. '
+                                   'Constant. Follows reuse_build.',
+                              tip='Temperature drop across the joint per unit heat flux through it.\n\nBare metal '
+                                  'joints about 1e-5 to 1e-3, thermal grease or pads about 1e-6 to 1e-5.')),
+                summary='A thin resistive layer or imperfect contact between two touching parts: the temperature '
+                        'jumps across the selected object boundaries, in proportion to the heat crossing them.',
+                description='Thermal contact resistance / thin film on the boundaries of the selected objects where '
+                            'they touch another conducting part (triangles: outline edges, tetrahedra: interface '
+                            'faces): T jumps across them and the flux h (T_in - T_out) crosses, h = k_film / d or 1 / '
+                            'R_c (fem.interface_layers: the dofs are doubled along the layer, discretization order '
+                            'unchanged, exact for a 1D layered strip). No heat is stored in the layer. Outline pieces '
+                            'on the domain edge or beside a k = 0 material carry no layer (no heat crosses there: '
+                            'pieces chosen at build, from the conductivities at T0); a layer ending inside a '
+                            'conducting region stays continuous at its end nodes. Constant h (follows reuse_build; no '
+                            'T dependence). Not combined with convection, radiation (surface-to-ambient or '
+                            'surface-to-surface) or heat_flux on the same outline (run error: they would act on one '
+                            'side), nor with a point heat source on a layer node or periodic ties through it; '
+                            'temperature on the same outline holds both sides. Two contact_layer features may not '
+                            'share a boundary (e.g. the common edge of two selected objects; within one feature it is '
+                            'oriented out of the first listed object). Anchors nothing. Scalar outputs '
+                            '<feature>_heat_flow and <feature>_temperature_jump (scalar_outputs). Tensor meshes: not '
+                            'supported (draw and mesh the layer instead).',
+                apply=_apply_contact_layer, grids=(TRIANGLE_MESH, TETRAHEDRON_MESH),
+                memory_estimate=_contact_layer_memory),
     FeatureType('heat_source', 'Heat source', 'domain_condition', 'domain',
                 params=(Param('Q', 'float', 1e12, label='Power density', unit='W/m^3', field_dependent=True,
                               time_dependent=True, follows_parameters=True,
@@ -2243,6 +2420,13 @@ _FEATURES = (
                                if feature.type in _RADIATING_FEATURES else None),
 )
 
+def _scalar_outputs(settings_values, physics_spec):
+    """<feature>_heat_flow / <feature>_temperature_jump of every enabled contact_layer with an identifier name."""
+    return tuple(f'{feature.name}_{suffix}' for feature in physics_spec.features
+                 if feature.enabled and feature.type == CONTACT_LAYER_FEATURE and is_identifier(feature.name)
+                 for suffix in _CONTACT_SCALARS)
+
+
 HEAT_PHYSICS = PhysicsType(
     name=PHYSICS_TYPE_NAME,
     label='Heat Transfer in Solids',
@@ -2298,6 +2482,11 @@ HEAT_PHYSICS = PhysicsType(
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
     build_time_estimate=_build_time_estimate,
+    scalar_outputs=_scalar_outputs,
+    scalar_outputs_help=('Per enabled contact_layer: <feature>_heat_flow, the heat crossing the layer out of the '
+                         'selected objects (W; planar 2D W/m of depth; axisymmetric the whole ring in W; with mirror '
+                         'planes the unfolded layer), and <feature>_temperature_jump, the area-weighted mean T_in - '
+                         'T_out across it (K). Triangle / tetrahedron meshes only.'),
 )
 
 

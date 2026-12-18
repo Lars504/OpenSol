@@ -597,8 +597,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   (impedance walls, resistive sheets, lumped ports, Touchstone), periodic (Floquet) ports and diffraction orders,
   beam envelope and undepleted harmonic generation on tetrahedra, inverse design on tetrahedra (design refresh,
   adjoint), em_fdtd_3d on tetrahedra (decision), sources / monitors / definition.
-- `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading, heat_fluid),
-  thermal noise (and its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
+- `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading, heat_fluid, contact
+  layers), thermal noise (and its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
 - `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes), terminal networks, DC terminal matrices,
   forces, breakdown integral (field lines, start points, stops), open boundaries (infinite elements, periodic
   conditions), element meshes, self-tests and open items (+ the
