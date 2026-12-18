@@ -248,6 +248,34 @@ class FEMDiffusionSystemCommon:
             return position.astype(np.int64)
         return self.reduction.column[position]
 
+    def fixed_ids(self) -> np.ndarray:
+        """Ascending full-mesh ids of the fixed dofs of the last assembly (Dirichlet, held, fixed or propagated through
+        a tie class)."""
+        if self._fixed is None:
+            raise RuntimeError(f'{self.label()}: assemble first')
+        return self._full_ids(self._fixed)
+
+    def class_reaction(self, column) -> float:
+        """Signed sum of (A u - b)_i of the last solve over the free dofs of one reduced column (a tie class: an
+        electrode with its periodic images, s_i = +-1 relative to the class root; without ties the one free dof at
+        that position): its net balance, ~0 at a solve (the linear solver's tolerance). With a load b_m on member m
+        (sign s_m), s_m x this + b_m is the flux the class sends into the domain [c u per m; per radian on (r, z)]. Row
+        gathers of the class only (no full product)."""
+        if self._load is None:
+            raise RuntimeError(f'{self.label()}: solve first')
+        column = int(column)
+        if self.reduction is None:
+            picked, signs = np.array([column], dtype=np.int64), np.ones(1)
+        else:
+            picked = np.flatnonzero(self.reduction.column == column)
+            signs = self.reduction.sign[picked]
+        if not picked.size or picked.max() >= self._free.size:
+            raise ValueError(f'{self.label()}: class_reaction: no free dof in reduced column {column}')
+        members = self._free[picked]
+        rows = self._matrix[members]
+        weights = np.repeat(signs, np.diff(rows.indptr)) * rows.data
+        return float(weights @ self.values[self._full_ids(rows.indices)] - signs @ self._load[members])
+
     def reduced_residual(self, values) -> np.ndarray:
         """Residual (reduced A) u_free + lift - load_free of the last solve's system at full-numbering `values` (the
         free part read; the fixed values are those of the lift), in free_ids order."""

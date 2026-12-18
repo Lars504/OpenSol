@@ -376,8 +376,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   active map (`PeriodicConstraints.restricted`, kept per map: a member of no active element drops out, the class
   stays tied through it); 3D works on the full numbering, where a class whose ROOT is inactive raises in `reduction`.
   `reduced_index(full ids)` gives the factorised row of a free dof (its class root's): where an electrode's charge
-  load and potential sit. `free_ids` / `reduced_residual` / `set_free_values` stay in the unreduced free numbering
-  (`reduced_residual` does not fit a reduction).
+  load and potential sit. `free_ids` / `fixed_ids` / `reduced_residual` / `set_free_values` stay in the unreduced
+  free numbering (`reduced_residual` does not fit a reduction); `class_reaction(column)` is the signed residual of one
+  tie class (row gathers only: a tied electrode's flux = its load + s_m x that).
 
 ## Periodic constraints (`periodic_constraints.py`)
 - Master-slave elimination with one +-1 per row of P: `reduce` = P^T K P by a bincount scatter whose slot map is kept
