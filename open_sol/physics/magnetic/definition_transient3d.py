@@ -317,7 +317,7 @@ def _apply_moving_conductor(ctx, solver, feature_spec, values, selection):
                                        tuple(values[f'velocity_{axis}'] for axis in 'xyz'),
                                        tuple(values[f'axis_{axis}'] for axis in 'xyz'),
                                        tuple(values[f'centre_{axis}'] for axis in 'xyz'), values['speed'],
-                                       values['max_peclet'])
+                                       values['max_peclet'], bool(values['check_invariance']))
 
 
 MOVING_RESULT_COLUMNS = ('power', *FORCE_SUFFIXES, 'axis_torque', 'peclet')
@@ -919,7 +919,13 @@ _MOVING_DESCRIPTION = (
     '(rotation, right-handed about +axis). Valid only where the conductor is invariant under its own motion: a body '
     'of revolution spinning about its own axis (a disc, a drum), a bar or plate translating along a direction in which '
     'it and its conductivity do not change inside the window (an induction brake, a conveyor plate, a linear motor '
-    'secondary); the mesh-fixed material is not checked for that. No upwinding: the element Peclet number mu sigma '
+    'secondary). The build checks this coarsely (check_invariance, on by default): the region\'s boundary faces moved '
+    'by test rotations about the axis (0.7 and 1.1 rad, both ways) or shifts along v (0.21 and 0.5 of its length '
+    'along v, both ways) must land within about one element of the region or leave the window through a side the '
+    'region reaches (it runs on beyond it); a rotating region\'s per-axis sigma_dc and mu_dc must be isotropic across '
+    'the axis. A misfit below about one element, and the spatial distribution of sigma / mu inside the region, are '
+    'not checked. Turn the check off only for a snapshot of a non-invariant body at low magnetic Reynolds number. '
+    'No upwinding: the element Peclet number mu sigma '
     '|v| h / 2 (h the longest edge, mu the initial permeability) must stay <= max_peclet (default 1; Galerkin '
     'oscillates beyond), else the build refuses. Not on a coil, solid conductor, Jiles-Atherton material or another '
     'moving conductor; every element needs sigma_dc > 0. The operator becomes nonsymmetric (an LU factor, a residual '
@@ -1110,7 +1116,14 @@ _FEATURES = (
                               min_exclusive=True,
                               help='The build refuses an element with mu sigma |v| h / 2 above it (no upwinding: '
                                    'Galerkin oscillates beyond 1). Raise it only knowingly.',
-                              tip='Mesh-fineness limit for the motion term; refine the mesh rather than raising it.')),
+                              tip='Mesh-fineness limit for the motion term; refine the mesh rather than raising it.'),
+                        Param('check_invariance', 'bool', True, label='Check invariance',
+                              help='The build refuses a region visibly not invariant under its motion (its boundary '
+                                   'moved by test rotations / shifts must stay within about one element of it, a '
+                                   "rotating region's sigma_dc / mu_dc must be isotropic across the axis). Off only "
+                                   'for a snapshot of a non-invariant body (e.g. a square bar spinning) at low '
+                                   'magnetic Reynolds number: the result is that of the drawn instant.',
+                              tip='Refuse conductors that change shape as they move; turn off only knowingly.')),
                 summary='Moves a conductor (a spinning disc, a sliding plate) through the field and reports the drag '
                         'force, torque and power at every step.',
                 description=_MOVING_DESCRIPTION, apply=_apply_moving_conductor, result=_moving_result,

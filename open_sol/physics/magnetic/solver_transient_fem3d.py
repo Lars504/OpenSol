@@ -64,7 +64,7 @@ from .magnet_law import (MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MA
 from .lorentz3d import reached_planes, rule_positions, totals_scalars, unfold_totals
 from .materials import (CONDUCTIVITY_3D_ARRAYS, JA_INITIAL_3D_ARRAYS, MAGNETIC_TRANSIENT_3D_SCHEMA,
                         PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
-from .motion3d import element_peclet, moving_conductor, refuse_mirror_misfit, velocity_blocks
+from .motion3d import element_peclet, moving_conductor, refuse_mirror_misfit, refuse_variant_region, velocity_blocks
 from .nedelec_common3d import AXES, CONDUCTIVITY_NAMES, ORDERS, PERMEABILITY_NAMES, POST_CHUNK, NedelecMagnetics3D
 from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
@@ -750,15 +750,16 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         return conductor
 
     def add_moving_conductor(self, name, mask, motion='translation', velocity=(0.0, 0.0, 0.0), axis=(0.0, 0.0, 1.0),
-                             centre=(0.0, 0.0, 0.0), speed=0.0, max_peclet=1.0):
+                             centre=(0.0, 0.0, 0.0), speed=0.0, max_peclet=1.0, check_invariance=True):
         """Prescribed rigid motion of the conductor on the masked window elements (motion3d, Eulerian: the mesh stays,
         J = sigma (E + v x B) there): 'translation' at velocity (3,) [m/s] or 'rotation' about the unit axis through
-        centre [m] at speed [rpm] (right-handed about +axis). The region must be invariant under its motion (not
-        checked); refused at the build: a coil winding, solid conductor, Jiles-Atherton element or another moving
-        region in it, an element without sigma_dc, an element Peclet number above max_peclet."""
+        centre [m] at speed [rpm] (right-handed about +axis). Refused at the build: a coil winding, solid conductor,
+        Jiles-Atherton element or another moving region in it, an element without sigma_dc, an element Peclet number
+        above max_peclet, a region visibly not invariant under its motion (motion3d.refuse_variant_region; skipped
+        with check_invariance False: a low-Rm snapshot of a non-invariant body)."""
         self._refuse_duplicate(name)
         region = moving_conductor(name, np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window, motion,
-                                  velocity, axis, centre, speed, max_peclet, self._label())
+                                  velocity, axis, centre, speed, max_peclet, self._label(), check_invariance)
         if not region.mask.any():
             raise ValueError(f"{self._label()}: moving conductor '{name}' selects no window element")
         self.moving.append(region)
@@ -1200,7 +1201,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                 self._bind_conductor(index, conductor, sigma_eddy, winding, gradient_matrix, lagrange)
         self._conductor_gradients = np.array([conductor.gradient for conductor in self.conductors],
                                              dtype=np.float64).reshape(len(self.conductors), dofs.n_dofs)
-        self._bind_motion(sigma_eddy, winding, curve_index, initial)
+        self._bind_motion(sigma_eddy, winding, curve_index, initial, permeability)
         self._bind_remanence(curve_index)
         self._bind_external()
         self._operator_key = None
@@ -1390,11 +1391,12 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         steady._seen, steady._held, steady.reached, steady.time = steady_state
         self._harmonic_values = {name: array.copy() for name, array in values.items()}
 
-    def _bind_motion(self, sigma_eddy, winding, curve_index, initial) -> None:
-        """Elements, refusals (overlaps, an element without sigma_dc, the Peclet limit, a mirror-plane misfit) and the
-        motion term C (motion3d.velocity_blocks, on the post-processing rule) of the moving regions: pattern data
-        self._velocity_data and the full self._velocity_matrix (the bookkeeping), None without; the factor turns LU
-        with motion (C is nonsymmetric). initial: (n,) the initial relative permeability (the Peclet number's)."""
+    def _bind_motion(self, sigma_eddy, winding, curve_index, initial, permeability) -> None:
+        """Elements, refusals (overlaps, an element without sigma_dc, the Peclet limit, a mirror-plane misfit, a region
+        not invariant under its motion) and the motion term C (motion3d.velocity_blocks, on the post-processing rule)
+        of the moving regions: pattern data self._velocity_data and the full self._velocity_matrix (the bookkeeping),
+        None without; the factor turns LU with motion (C is nonsymmetric). initial: (n,) the initial relative
+        permeability (the Peclet number's); permeability: (n, 3) the per-axis mu_dc."""
         self._moving_of = np.full(self.window.size, -1, dtype=np.int64)
         self._velocity_data = self._velocity_matrix = None
         self._factor.symmetric = not self.moving
@@ -1421,8 +1423,12 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                  f'sigma |v| h / 2 reaches {region.peclet:.3g} > max_peclet {region.max_peclet:g} '
                                  '(the Galerkin motion term has no upwinding and oscillates there): refine the mesh in '
                                  'the region, lower the speed, or raise max_peclet knowingly')
+            touched = self._body_touched(region.name)
             if mirror:
-                refuse_mirror_misfit(region, self._body_touched(region.name) & set(mirror), self._label())
+                refuse_mirror_misfit(region, touched & set(mirror), self._label())
+            if region.check_invariance:
+                refuse_variant_region(self.domain, region, elements, self.outer_faces, touched, sigma_eddy[elements],
+                                      permeability[elements[curve_index[elements] < 0]], self._label())
             region.elements = elements
             self._moving_of[elements] = index
             self._body_of[elements] = len(self.coils) + len(self.conductors) + index

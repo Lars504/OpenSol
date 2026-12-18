@@ -2,7 +2,8 @@
 along z (ends on the insulation faces z_lo / z_hi, the electrodes joined at infinity) spinning about its own axis in a
 uniform transverse field B0 x (H_x applied on y_lo / y_hi, perfect magnetic conductor on x_lo / x_hi). At low magnetic
 Reynolds number v x B = -omega B0 (x - x_c) z drives J_z = -sigma omega B0 (x - x_c) (no net current, divergence-free,
-the first-order reaction field adds no torque by the bar's x / y symmetry), so the drag torque about the axis is T =
+the first-order reaction field adds no torque by the bar's x / y symmetry; the square bar is not invariant under
+the rotation, so this is the drawn instant's answer: check_invariance off), so the drag torque about the axis is T =
 -sigma omega B0^2 L w_y w_x^3 / 12, the mechanical power int v . (J x B) dV = omega T and the ohmic loss -omega T once
 the field step has diffused in. Linear elements with backward Euler and quadratic with BDF2; the energy bookkeeping
 (with the mechanical term) closes. Registered by definition_transient3d."""
@@ -46,7 +47,8 @@ def _spin_spec(order):
                              'phase': 0.0}),
                 FeatureSpec('rotor', 'moving_conductor', ['bar'],
                             {'motion': 'rotation', 'axis_x': 0.0, 'axis_y': 0.0, 'axis_z': 1.0, 'centre_x': centre_x,
-                             'centre_y': centre_y, 'centre_z': 0.0, 'speed': _SPIN_RPM, 'max_peclet': 1.0})]
+                             'centre_y': centre_y, 'centre_z': 0.0, 'speed': _SPIN_RPM, 'max_peclet': 1.0,
+                             'check_invariance': False})]
     return _spec(f'3D transient motion: square bar spinning in a transverse field ({order})', _SPIN_SIZE, features,
                  _SPIN_CELL, [MaterialSpec('aluminium', properties={'sigma_dc': _SPIN_SIGMA}, selection=['bar'])],
                  [_box('bar', (x0, y0, 0.0), (x1, y1, _SPIN_SIZE[2]))],

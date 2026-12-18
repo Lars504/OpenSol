@@ -631,10 +631,19 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Moving conductors (`motion3d`, feature moving_conductor): Eulerian only, J = sigma (E + v x B) with a prescribed
   rigid translation or rotation; the operator gains -C, C_ij = int sigma (v x curl W_j) . W_i (nonsymmetric:
   `RecycledFactor(symmetric=False)`, LU; Newton uses the residual search). The conductor must be invariant under its
-  motion, which is NOT checked: a finite plate translating across the window or a non-round rotor gives a wrong
-  answer without an error. Build refusals: overlap with a coil, solid conductor, JA element or another moving region;
-  an element without sigma_dc; element Peclet mu sigma |v| h / 2 above max_peclet (no upwinding); a mirror plane the
-  motion does not map onto itself (translation needs v parallel to it, rotation an axis normal to it). Outputs
+  motion: `refuse_variant_region` checks it coarsely (feature param check_invariance, default on). It moves the
+  centroids of the region's interface faces (window-side faces excluded) by fixed test motions (`INVARIANCE_ANGLES`
+  about the axis, `INVARIANCE_SHIFTS` x the region's length along v, both signs: a region leaving the window on one
+  side is caught by the inverse motion) and needs each image in a window element with a region node (one element
+  layer of tolerance: a facetted cylinder passes, so does any misfit below about one element, e.g. a square bar on a
+  coarse mesh) or out of the window only through a side the region reaches (beyond the face size); a rotating
+  region's per-axis sigma_dc / mu_dc (linear and J_s elements) must be alpha I + beta a a^T. Not checked: the spatial
+  distribution of sigma / mu inside the region. A test angle near a multiple of 2 pi / k lets a k-fold rotor pass:
+  keep one angle off every such multiple for small k when changing them. check_invariance off is for a low-Rm
+  snapshot of a non-invariant body (the square-bar self-test and example: the drawn instant's answer). Build
+  refusals: overlap with a coil, solid conductor, JA element or another moving region; an element without sigma_dc;
+  element Peclet mu sigma |v| h / 2 above max_peclet (no upwinding); a mirror plane the motion does not map onto
+  itself (translation needs v parallel to it, rotation an axis normal to it); a region not invariant (above). Outputs
   `<region>_power` = int v . (J x B) dV, `<region>_axis_torque`, mechanical_power / mechanical_energy (in the
   balance). Not done: a moving mesh (the 3D moving band: a non-matching sliding interface on tetrahedra, mortar or
   Nitsche, and the meshers give no sliding / periodic interface), a speed from the equation of motion (C scales with
