@@ -828,7 +828,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   definition_ac3d; it also runs the transient type). A spherical layer needs >= 3 P2 elements
   across it: with two the mapped dipole is ~10 % too stiff (3D sphere: B inside +3 % of B0).
 
-## Thin layers, thin gaps, impedance boundaries (`thin_layers.py`)
+## Thin layers, thin gaps, impedance boundaries (`thin_layers.py`; transient: `transient_surfaces.py`)
 - Formulas and conventions: module header (two-port nu gamma [[coth, -csch], [-csch, coth]](gamma d) on the side
   traces, backed one-sided coth / tanh, gap d nu int B_n^2, Leontovich nu_c gamma; loss (omega / 2) Im(a^H K a),
   energy Re / 4). The drawn material under a sheet or gap line is never reduced by d.
@@ -866,6 +866,26 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   refused). Excluded conductors shrink `self.elements` at each build (so `_held_dofs` holds their own dofs); a coil
   whose T is nonzero inside one raises (its load would need the surface term). No interior 3D sheet (doubled edge
   dofs) yet.
+- magnetic_fields_transient triangles (`transient_surfaces.py`, `surface_impedance_fit.py`; wiring in
+  `solver_transient_fem._bind_surfaces`): low-order sheets in time (K = (nu / d) [[1, -1], [-1, 1]] x M, D = sigma d
+  [[1/3, 1/6], [1/6, 1/3]] x M on the side traces; one-sided: insulation K = nu / d M, D = sigma d / 3 M, symmetry
+  D = sigma d M) = the AC two-port's first order in (gamma d)^2 with j omega -> c0 / dt. Impedance: sqrt(s) fitted by a
+  passive Foster ladder (NNLS, every coefficient >= 0) with normalised branch states zeta = z / kappa per boundary
+  node. The first `_build_linear` replaces `self.dofs` by the split map of `_base_dofs` (copies last, originals kept)
+  and resets A: anything holding a dof-sized array from before the build, or a layout change after the first step
+  (RuntimeError), is wrong. `fem_field` / probes show the original side at split nodes (`values[:n_base]`). Field-
+  boundary loads are recomputed on the split map from window-side edge traces. The surface history load is folded
+  into the step's `load` (residual, linear load and the held-row work see it); `supplied` reads `boundary.load`
+  only, so the history never counts as input. The surface operator depends on c0 / dt: `SurfaceTerm.blocks` caches
+  per scale and the fixed-pattern CSR (FEM + surface slots) is rebuilt per operator key. Bookkeeping per accepted
+  step: work dA . force = stored change (magnetic_energy) + dt x loss (`surface_loss_energy`, a term of
+  energy_balance_error) + the rest (numerical_dissipation). Branch states move on in `_accept` only (attempts and
+  discards leave them), and solution_state / restore carry them. Refused: periodic ties and periodic_steady_state, a
+  sheet on the band nodes, conductors in the band / under coils / solid conductors / superconductors / core_loss /
+  bh_loop points, one-sided terms on mirror planes, beside external_field, under magnetic_field or insulation.
+  Defaults: band 10 Hz .. 100 kHz, DEFAULT_POLES 10 (poles over the band widened by POLE_EXTENSION 5); validation
+  warns above FIT_TOLERANCE 1 %, when the band misses 1 / (2 pi time_step) or 1 / (2 pi duration), and for a sheet
+  thicker than delta / 2 at omega = 1 / time_step.
 
 ## Coils of any shape, coil matrices, homogenized windings and cores
 - Computed coil path (`coils_general3d.py`, 3D coil Param `path` 'computed' from `coil_path_params()`, tetrahedra
@@ -1000,11 +1020,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   its neighbour cells (B = H = 0 in the ring); FEM ones use the mean force density over an iron layer touching the far
   face (its outer face carries the iron stress, so the mean is -p / thickness, ring weights cancel). magnetostatics_3d
   holds H = B / mu0 (scalar potential), so a normal B through iron is not uniform there: use a tangential field.
-- `selftests_thin_layers.py` (registered by definition_ac, definition_magnetostatics, definition_ac3d and
-  definition3d): thin features in air are exact in P2 / Nedelec 2 (linear A), so their closed-form tolerance is 1e-5;
-  the thin-shell formula is compared with the exact Bessel shell at O(d / R), the C-core thin gap with a meshed gap
+- `selftests_thin_layers.py` (registered by definition_ac, definition_magnetostatics, definition_ac3d,
+  definition_transient and definition3d): thin features in air are exact in P2 / Nedelec 2 (linear A), so their
+  closed-form tolerance is 1e-5; the thin-shell formula is compared with the exact Bessel shell at O(d / R), the C-core thin gap with a meshed gap
   at the fringing size (5 %); the 3D magnetic shell needs gmsh (heavy, skipped without). Their heat transfer:
   `magnet_induction_heating_surface_losses` (selftests_coupled: the same 1D layout with heat, imports its helpers).
+  The transient cases compare the FEM with a replay of the same discrete recursion (2-node sheet; the fit's scalar
+  `replay_step_response`), so their 1e-5 is exact; the continuous references (tau, 2 sqrt(t / pi)) are loose.
 - `selftests_magnet_materials.py` (definition_magnetostatics, definition_transient, definition_transient3d): the
   magnet law against an independent scalar reference (no run); exact layouts so the magnets meet closed forms: a
   magnet layer under an applied tangential H between PMC sides (uniform H: demagnetisation and recoil, 2D and 3D), a

@@ -36,6 +36,8 @@ from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTO
                                  library_curve_note, magnet_material_issues, superconductor_feature,
                                  superconductor_scalar_names)
 from .definition_periodic import is_periodic_study, periodic_issues, periodic_memory_items
+from .definition_transient_surfaces import (SURFACE_SCALARS_HELP, TRANSIENT_SURFACE_FEATURES, surface_issues,
+                                            surface_memory_items, surface_scalar_names, surface_time_items)
 from .definition_magnetostatics import (USE_LIBRARY_CURVE, _BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES,
                                         _curve_material_issues,
                                         external_field_mirror_issues, mirror_plane_issues, validate_whole_window)
@@ -552,6 +554,7 @@ def _validate_transient(vctx, physics_spec, settings_values):
                                     f'{feature.type} feature sets a natural condition: remove it from the face (only '
                                     'model mirror planes keep their own condition)'))
     issues.extend(_material_issues(vctx, physics_spec))
+    issues.extend(surface_issues(vctx, physics_spec, settings_values, _FACE_FEATURES | {'external_field'}, mirrors))
     if is_periodic_study(vctx.spec):
         issues.extend(periodic_issues(vctx, physics_spec, enabled))
     if not scipy_available():
@@ -747,6 +750,7 @@ def _memory_estimate(settings_values, mesh, context):
                              int(FLOAT64_BYTES * (_CONDENSED_DENSE_COPIES * amplitudes ** 2
                                                   + amplitudes * (inner + outer)
                                                   + min(_CONDENSED_BLOCK_VALUES, 2 * amplitudes) * dofs))),)
+    built_items += surface_memory_items(context, mesh)
     if is_periodic_study(context.spec):   # harmonic balance: one factor per kept order (periodic_fem.py)
         built_items += periodic_memory_items(context, dofs, int(saturating * points), single_factor)
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
@@ -987,6 +991,7 @@ def _time_estimate(settings_values, mesh, context):
             ja_ops = jiles_atherton_ops(1.0, hysteretic_elements, 2, increments)
         items.append(te.TimeItem('Jiles-Atherton evaluation', 'evaluation', evaluations, 'guess', ja_ops,
                                  per_step=True))
+    items += surface_time_items(context, mesh, evaluations, evaluations_kind)
     orders = _harmonic_orders(context)
     if orders:
         signals = _harmonic_signals(context)
@@ -1062,7 +1067,8 @@ def _scalar_outputs(settings_values, physics_spec):
                 names.extend(f'{feature.name}_{key}' for key in ('kinetic_energy', 'friction_energy', 'load_energy'))
         elif feature.enabled and feature.type == 'harmonic_analysis':
             names.extend(f'{feature.name}_{key}' for key in ('steady', 'steady_time', 'change'))
-    return tuple(names + core_loss_scalar_names(physics_spec) + superconductor_scalar_names(physics_spec))
+    return tuple(names + core_loss_scalar_names(physics_spec) + superconductor_scalar_names(physics_spec)
+                 + surface_scalar_names(physics_spec))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1174,7 +1180,8 @@ _SCALARS_HELP = (
     + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window. In a periodic_steady_state study: eddy_loss the '
     'period mean [W], eddy_energy and input_energy per period [J], magnetic_energy the period-mean stored energy, '
     'energy_balance_error = input_energy - eddy_energy (harmonic truncation), hysteresis_energy and '
-    'numerical_dissipation 0; coil / conductor values at the shown sample. ' + SUPERCONDUCTOR_SCALARS_HELP + '.')
+    'numerical_dissipation 0; coil / conductor values at the shown sample. ' + SUPERCONDUCTOR_SCALARS_HELP + '; '
+    + SURFACE_SCALARS_HELP + '.')
 _BAND_DESCRIPTION = (
     'Rotating machine air gap (no selection; planar only, never beside a model mirror plane): the window elements '
     'whose centroids lie between inner_radius and outer_radius about the centre form an air annulus (mu_dc 1, no '
@@ -1215,7 +1222,9 @@ _PHYSICS_DESCRIPTION = (
     'air-gap annulus) turns the rotor at a prescribed speed or by its equation of motion and gives torque, angle and '
     'speed. Energy bookkeeping scalars check electrical input = stored + mechanical output + losses per step. Iron '
     'loss: feature core_loss (Steinmetz / iGSE / Bertotti over windows of the element B(t), field q_core). Periodic '
-    'steady state and harmonics: feature harmonic_analysis. Outer faces default to magnetic insulation.')
+    'steady state and harmonics: feature harmonic_analysis. Unmeshed thin regions: thin_layer (a conducting / '
+    'magnetic sheet, low-order in time), thin_gap and impedance_boundary (a good conductor by its fitted surface '
+    'admittance). Outer faces default to magnetic insulation.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 2D, flat or around an axis, with eddy currents, saturation, '
                     'magnetic hysteresis, permanent magnets and rotating machines: B-H loops, losses, torque, coils '
                     'driven by waveforms or circuits, harmonics and the periodic steady state.')
@@ -1419,6 +1428,7 @@ _FEATURES = (
                                          'thickness (axisymmetric the whole ring), with the mirror images'),
     superconductor_feature(_GRIDS),
     periodic_feature_type(three_d=False),
+    *TRANSIENT_SURFACE_FEATURES,
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_TRANSIENT_FIELD_INFOS.values())
@@ -1466,8 +1476,9 @@ def _selftest_cases():
     from .selftests_magnet_materials import TRANSIENT_MAGNET_CASES
     from .selftests_transient_motion import TRANSIENT_MOTION_SELFTEST_CASES
     from .selftests_periodic import PERIODIC_SELFTEST_CASES
+    from .selftests_thin_layers import THIN_LAYER_TRANSIENT_CASES
     return (TRANSIENT_SELFTEST_CASES + TRANSIENT_MOTION_SELFTEST_CASES + PERIODIC_SELFTEST_CASES
-            + TRANSIENT_MAGNET_CASES)
+            + TRANSIENT_MAGNET_CASES + THIN_LAYER_TRANSIENT_CASES)
 
 
 def register(registry):

@@ -22,7 +22,8 @@ def is_periodic_study(spec) -> bool:
 def periodic_issues(vctx, physics_spec, enabled) -> list:
     """Errors of features the harmonic balance refuses: a moving band, an external circuit (or a coil with drive
     'circuit'), an expression waveform, Jiles-Atherton hysteresis (a material setting ja_ms), a superconductor
-    feature, a demagnetizing magnet (magnet_coercivity), a periodic / sector condition."""
+    feature, a demagnetizing magnet (magnet_coercivity), a periodic / sector condition, thin layers, thin gaps and
+    impedance boundaries (time-domain surface terms)."""
     issues = []
     for feature in enabled:
         path = feature_path(physics_spec, feature)
@@ -37,6 +38,10 @@ def periodic_issues(vctx, physics_spec, enabled) -> list:
         elif feature.type == PERIODIC_FEATURE:
             issues.append(Issue('error', path, 'a periodic / sector condition in a periodic steady-state study is not '
                                                'supported: run a time-dependent study'))
+        elif feature.type in ('thin_layer', 'impedance_boundary', 'thin_gap'):
+            issues.append(Issue('error', path, f'a {feature.type} in a periodic steady-state study is not supported '
+                                               '(its time-domain surface terms have no harmonic-balance form here): '
+                                               'run a time-dependent study, or magnetic_fields_ac for a sine drive'))
         elif feature.type == SUPERCONDUCTOR_FEATURE:
             issues.append(Issue('error', path, 'a superconductor (E-J power law) in a periodic steady-state study is '
                                                'not supported: harmonic balance treats only the B-H law as nonlinear; '

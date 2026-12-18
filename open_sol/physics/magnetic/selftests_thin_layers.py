@@ -1,10 +1,12 @@
-"""Self-tests of the thin-region features (thin_layers.py): magnetic_fields_ac on triangles (a thin conducting sheet
-against its closed-form 1D two-port and a resolved slab, the shielding of a thin cylindrical shell against the thin-
-shell formula and the exact Bessel shell over d / delta, the Leontovich impedance boundary against the closed form,
-|H_t|^2 / (2 sigma delta) and a resolved conductor), magnetostatics on triangles (thin_gap against a meshed gap in a
-linear C-core), magnetic_fields_ac_3d (impedance and one-sided sheet on an outer face against the 1D phasor solution)
-and magnetostatics_3d (thin magnetic spherical shell on gmsh tetrahedra, heavy). cpu backend. Registered by
-definition_ac, definition_magnetostatics, definition_ac3d and definition3d."""
+"""Self-tests of the thin-region features (thin_layers.py, transient_surfaces.py): magnetic_fields_ac on triangles (a
+thin conducting sheet against its closed-form 1D two-port and a resolved slab, the shielding of a thin cylindrical
+shell against the thin-shell formula and the exact Bessel shell over d / delta, the Leontovich impedance boundary
+against the closed form, |H_t|^2 / (2 sigma delta) and a resolved conductor), magnetostatics on triangles (thin_gap
+against a meshed gap in a linear C-core), magnetic_fields_ac_3d (impedance and one-sided sheet on an outer face against
+the 1D phasor solution), magnetostatics_3d (thin magnetic spherical shell on gmsh tetrahedra, heavy) and
+magnetic_fields_transient (a sheet and a fitted impedance half-space under a field step against their replayed
+recursions, tau = mu0 sigma d L and 2 sqrt(t / pi)). cpu backend. Registered by definition_ac,
+definition_magnetostatics, definition_ac3d, definition3d and definition_transient."""
 import cmath
 import math
 
@@ -12,7 +14,7 @@ import numpy as np
 
 from ...core.constants import MU0, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import last_value, scaled_worst_result
+from ...model.selftest_helpers import SubChecks, last_value, scaled_worst_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import (_LENGTH, _MAGNETIC, _Y_MIRROR_FACTOR, MAGNETOSTATICS_TYPE_NAME, _band_rectangle,
@@ -471,6 +473,173 @@ def _check_sphere_shell(results_by_name):
                                measured=measured, expected_thin=expected, thick_shell=thick)
 
 
+# ---- magnetic_fields_transient: thin sheet and impedance boundary under a field step (backward Euler and BDF2) ----
+_STEP_FIELD = 1e3              # A/m, applied H_y on x_hi switched on at t = 0+ (waveform 'constant')
+_STEP_HEIGHT = 0.5e-3          # m, y extent (perfect magnetic conductor y faces: a 1D cut along x, no mirror images)
+_STEP_ELEMENT = 0.25e-3        # m, uniform triangles: no conductor meshed, A linear in the air (exact in P1)
+_STEP_SCHEMES = ('backward_euler', 'bdf2')
+_STEP_PROBE_TOLERANCE = 1e-5   # FEM against the replayed recursion: float32 probe samples, float64 solves
+_STEP_BALANCE_TOLERANCE = 1e-8   # |energy_balance_error| / input_energy: one linear solve per step (round-off)
+_SHEET_GAP = 1e-3              # m: insulation on x_lo, the air gap L, the sheet at x = L, air to x_hi = 2 L
+_STEP_SHEET_THICKNESS = 5e-6   # m, copper: tau = mu0 sigma d L = 0.364 us; delta at 1 / dt is 21 um > 2 d
+_SHEET_DT, _SHEET_STEPS = 2e-8, 60   # s (tau / dt ~ 18), steps (~3.3 tau)
+_SHEET_GAP_PROBE = 0.375e-3    # m, in gap elements away from the doubled sheet nodes (A = a1 x / L)
+# the 2-node recursion against B0 (1 - exp(-t / tau)): the scheme's error (backward Euler ~ dt / (2 e tau) ~ 1 % of
+# B0, BDF2 ~ 1e-3) and the sheet's own reluctance (d / L = 5e-3)
+_SHEET_TAU_TOLERANCE = 2e-2
+_SHEET_LOSS_TOLERANCE = 1e-6   # sheet_loss and surface_loss_energy against the replay's rate^T D rate (float64)
+_IMPEDANCE_LENGTH = 1e-3       # m: impedance_boundary on x_lo (the conductor beyond the window), air to x_hi
+_IMPEDANCE_DT, _IMPEDANCE_STEPS = 1e-6, 200   # s, steps: 1 / (2 pi dt) = 159 kHz, 1 / (2 pi duration) = 796 Hz
+_IMPEDANCE_BAND = (100.0, 1e6)   # Hz, the fit band (DEFAULT_POLES branches over 4 decades)
+_IMPEDANCE_PROBE = 0.125e-3    # m: A = a_lo - mu0 H0 x in the air
+_IMPEDANCE_FROM_STEP = 20      # samples from t = 20 dt on against the half space (scheme error ~ 1 / (8 n))
+_IMPEDANCE_EXACT_TOLERANCE = 3e-2   # FEM against -2 (H0 / kappa) sqrt(t / pi): the fit (~1 %) and the scheme
+_IMPEDANCE_FIT_TOLERANCE = 2e-2     # the fit's continuous step response against 2 sqrt(t / pi) at the same times
+
+
+def _step_spec(title, length, features, geometry, dt, steps, scheme, derived_values):
+    """Time-dependent magnetic_fields_transient on the length x _STEP_HEIGHT window: H_y = _STEP_FIELD stepped on at
+    x_hi, perfect magnetic conductor y faces, fixed dt (duration = steps dt: exactly `steps` ticks)."""
+    from .selftests_transient import _spec as _transient_spec
+    common = [FeatureSpec('applied', 'magnetic_field', ['x_hi'], {'H_x': 0.0, 'H_y': _STEP_FIELD,
+                                                                   'waveform': 'constant'}),
+              FeatureSpec('walls', 'perfect_magnetic_conductor', ['y_lo', 'y_hi'])]
+    values = [_scalar_value('E_balance', f'{_MAGNETIC}_energy_balance_error'),
+              _scalar_value('E_input', f'{_MAGNETIC}_input_energy'), *derived_values]
+    return _transient_spec(f'{title} ({scheme})', (length, _STEP_HEIGHT), [*common, *features], _STEP_ELEMENT, [],
+                           geometry, {'time_step': dt, 'time_scheme': scheme}, steps * dt, derived_values=values)
+
+
+def _probe_series(results, feature, dt, count):
+    """(step numbers n >= 1, float64 values) of a probe series sampled at t = n dt."""
+    result = results.result(_MAGNETIC, feature)
+    steps = np.rint(np.asarray(result['t'], dtype=np.float64) / dt).astype(np.int64)
+    values = np.asarray(result['values'], dtype=np.float64)
+    keep = (steps >= 1) & (steps <= count)
+    if not keep.any():
+        raise ValueError(f"probe '{feature}' recorded no sample between dt and {count} dt")
+    return steps[keep], values[keep]
+
+
+def _step_balance(checks, scheme, results):
+    derived = results.summary()['derived']
+    supplied = float(derived['E_input'])
+    checks.add_error(f'{scheme}_energy_balance', abs(float(derived['E_balance'])) / abs(supplied),
+                     _STEP_BALANCE_TOLERANCE, input_energy=supplied)
+
+
+def _sheet_step_specs():
+    """Per scheme: insulation x_lo, a copper thin_layer on the x = L edge of the object [L, 2 L] (its window-edge
+    parts dropped), the field step on x_hi; A_z probe in the gap; sheet_loss and surface_loss_energy."""
+    point = GeometrySpec('gap_point', 'point', {'x': _SHEET_GAP_PROBE, 'y': 0.5 * _STEP_HEIGHT})
+    features = [FeatureSpec('ground', 'magnetic_insulation', ['x_lo']),
+                FeatureSpec('sheet', 'thin_layer', ['right'], {'thickness': _STEP_SHEET_THICKNESS,
+                                                               'conductivity': _COPPER,
+                                                               'relative_permeability': 1.0}),
+                FeatureSpec('gap', 'probe', ['gap_point'], {'component': 'A_z'})]
+    geometry = [GeometrySpec('right', 'rectangle', {'x0': _SHEET_GAP, 'y0': 0.0, 'x1': 2.0 * _SHEET_GAP,
+                                                    'y1': _STEP_HEIGHT}), point]
+    values = [_scalar_value('P_sheet', f'{_MAGNETIC}_sheet_loss'),
+              _scalar_value('E_surface', f'{_MAGNETIC}_surface_loss_energy')]
+    return {scheme: _step_spec('Self-test: thin conducting sheet under a field step (magnetic_fields_transient)',
+                               2.0 * _SHEET_GAP, features, geometry, _SHEET_DT, _SHEET_STEPS, scheme, values)
+            for scheme in _STEP_SCHEMES}
+
+
+def _sheet_step_replay(scheme):
+    """(a1 at t = dt .. n dt, the loss rate rate^T D rate per step) of the 2-node recursion of the sheet's sides per
+    unit height (the air condensed: g = nu0 / L from the gap side; the right air passes H0 on: load -H0):
+    [[g + nu / d, -nu / d], [-nu / d, nu / d]] a + sigma d [[1/3, 1/6], [1/6, 1/3]] dA/dt = (0, -H0), dA/dt ~ c a -
+    history / dt of core.time_stepping.bdf_coefficients (BDF2: a backward-Euler first step)."""
+    from ...core.time_stepping import bdf_coefficients
+    reluctance = _NU0 / _STEP_SHEET_THICKNESS
+    stiffness = np.array([[_NU0 / _SHEET_GAP + reluctance, -reluctance], [-reluctance, reluctance]])
+    damping = _COPPER * _STEP_SHEET_THICKNESS * np.array([[1.0 / 3.0, 1.0 / 6.0], [1.0 / 6.0, 1.0 / 3.0]])
+    load = np.array([0.0, -_STEP_FIELD])
+    states, dt_previous = [np.zeros(2)], None
+    gap_side, losses = np.empty(_SHEET_STEPS), np.empty(_SHEET_STEPS)
+    for step in range(_SHEET_STEPS):
+        c0, weight, weight_previous = bdf_coefficients(_SHEET_DT, dt_previous, scheme)
+        history = weight * states[-1] + (weight_previous * states[-2] if weight_previous else 0.0)
+        scale = c0 / _SHEET_DT
+        values = np.linalg.solve(stiffness + scale * damping, load + damping @ history / _SHEET_DT)
+        rate = scale * values - history / _SHEET_DT
+        gap_side[step], losses[step] = values[0], float(rate @ damping @ rate)
+        states.append(values)
+        dt_previous = _SHEET_DT
+    return gap_side, losses
+
+
+def _check_sheet_step(results_by_name):
+    """Per scheme: the gap probe against the replayed 2-node recursion (exact), the gap B_y = -a1 / L against B0 (1 -
+    exp(-t / tau)), the sheet loss rate and cumulative loss against the replay, the energy balance."""
+    checks = SubChecks()
+    tau = MU0 * _COPPER * _STEP_SHEET_THICKNESS * _SHEET_GAP
+    saturation = MU0 * _STEP_FIELD
+    for scheme, results in results_by_name.items():
+        gap_side, losses = _sheet_step_replay(scheme)
+        steps, measured = _probe_series(results, 'gap', _SHEET_DT, _SHEET_STEPS)
+        expected = gap_side[steps - 1] * (_SHEET_GAP_PROBE / _SHEET_GAP)
+        checks.add_error(f'{scheme}_replay', _max_relative(measured, expected), _STEP_PROBE_TOLERANCE)
+        field = -measured / _SHEET_GAP_PROBE
+        analytic = saturation * (1.0 - np.exp(-steps * _SHEET_DT / tau))
+        checks.add_error(f'{scheme}_tau', float(np.max(np.abs(field - analytic))) / saturation, _SHEET_TAU_TOLERANCE,
+                         tau=tau)
+        loss = _STEP_HEIGHT * losses   # per depth (1 m), the sheet's height
+        checks.add_error(f'{scheme}_sheet_loss', _relative(_derived_value(results, 'P_sheet'), loss[-1]),
+                         _SHEET_LOSS_TOLERANCE)
+        checks.add_error(f'{scheme}_surface_loss_energy',
+                         _relative(_derived_value(results, 'E_surface'), _SHEET_DT * float(loss.sum())),
+                         _SHEET_LOSS_TOLERANCE)
+        _step_balance(checks, scheme, results)
+    return checks.result(tau=tau)
+
+
+def _impedance_step_specs():
+    """Per scheme: impedance_boundary (copper, the fit band _IMPEDANCE_BAND, default branches) on x_lo, the field
+    step on x_hi; A_z probe near x_lo."""
+    point = GeometrySpec('wall_point', 'point', {'x': _IMPEDANCE_PROBE, 'y': 0.5 * _STEP_HEIGHT})
+    features = [FeatureSpec('wall', 'impedance_boundary', ['x_lo'],
+                            {'conductivity': _COPPER, 'relative_permeability': 1.0, 'f_min': _IMPEDANCE_BAND[0],
+                             'f_max': _IMPEDANCE_BAND[1]}),
+                FeatureSpec('near_wall', 'probe', ['wall_point'], {'component': 'A_z'})]
+    return {scheme: _step_spec('Self-test: impedance half-space under a field step (magnetic_fields_transient)',
+                               _IMPEDANCE_LENGTH, features, [point], _IMPEDANCE_DT, _IMPEDANCE_STEPS, scheme,
+                               [_scalar_value('P_wall', f'{_MAGNETIC}_wall_loss')])
+            for scheme in _STEP_SCHEMES}
+
+
+def _check_impedance_step(results_by_name):
+    """The fit's max relative error over its band (closed-form check against sqrt(j omega)) and its continuous step
+    response against the half space's 2 sqrt(t / pi); per scheme the wall potential a_lo (probe + mu0 H0 x) against
+    surface_impedance_fit.replay_step_response (the FEM recursion, exact) and against -2 (H0 / kappa) sqrt(t / pi)
+    (from t = 20 dt), a non-negative wall loss, the energy balance."""
+    from .surface_impedance_fit import (DEFAULT_POLES, FIT_TOLERANCE, admittance_scale, fit_sqrt_admittance,
+                                        fitted_step_response, half_space_step_response, replay_step_response)
+    checks = SubChecks()
+    fit = fit_sqrt_admittance(*_IMPEDANCE_BAND, DEFAULT_POLES)
+    kappa = admittance_scale(_COPPER, 1.0)
+    checks.add_error('fit_error', fit.max_relative_error, FIT_TOLERANCE, branches=fit.n_branches)
+    times = _IMPEDANCE_DT * np.arange(_IMPEDANCE_FROM_STEP, _IMPEDANCE_STEPS + 1)
+    exact = half_space_step_response(times)
+    checks.add_error('fit_step_response', _max_relative(fitted_step_response(fit, times), exact),
+                     _IMPEDANCE_FIT_TOLERANCE)
+    offset = MU0 * _STEP_FIELD * _IMPEDANCE_PROBE
+    for scheme, results in results_by_name.items():
+        replay = replay_step_response(fit, kappa, _STEP_FIELD, _IMPEDANCE_DT, _IMPEDANCE_STEPS, scheme)
+        steps, measured = _probe_series(results, 'near_wall', _IMPEDANCE_DT, _IMPEDANCE_STEPS)
+        checks.add_error(f'{scheme}_replay', _max_relative(measured, replay[steps - 1] - offset),
+                         _STEP_PROBE_TOLERANCE)
+        late = steps >= _IMPEDANCE_FROM_STEP
+        wall = measured[late] + offset
+        half_space = -(_STEP_FIELD / kappa) * half_space_step_response(steps[late] * _IMPEDANCE_DT)
+        checks.add_error(f'{scheme}_half_space', _max_relative(wall, half_space), _IMPEDANCE_EXACT_TOLERANCE)
+        wall_loss = _derived_value(results, 'P_wall')
+        checks.add(f'{scheme}_wall_loss', math.isfinite(wall_loss) and wall_loss >= 0.0, wall_loss)
+        _step_balance(checks, scheme, results)
+    return checks.result(kappa=kappa, fit_error=fit.max_relative_error)
+
+
 # ---- cases ----
 THIN_LAYER_AC_CASES = (
     SelfTestCase(
@@ -555,4 +724,35 @@ THIN_LAYER_3D_CASES = (
                      f'(1 + 2 mu_r d / (3 R)), relative {_SPHERE_TOLERANCE:g} (faceted sphere, far boundary); the '
                      'thick-shell value reported (O(d / R) apart).'),
         specs=_sphere_shell_runs, check=_check_sphere_shell, heavy=True),
+)
+
+THIN_LAYER_TRANSIENT_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_thin_sheet_step',
+        label='Transient magnetics: thin conducting sheet under a field step',
+        description=(f'Planar 1D cut ({2.0 * _SHEET_GAP * 1e3:g} x {_STEP_HEIGHT * 1e3:g} mm, perfect magnetic '
+                     f'conductor y faces, triangles of {_STEP_ELEMENT * 1e3:g} mm), backward Euler and BDF2: '
+                     f'insulation on x_lo, a copper thin_layer (d = {_STEP_SHEET_THICKNESS * 1e6:g} um) at x = L = '
+                     f'{_SHEET_GAP * 1e3:g} mm, H_y = {_STEP_FIELD:g} A/m stepped on at x_hi; {_SHEET_STEPS} steps '
+                     f'of {_SHEET_DT * 1e9:g} ns. The gap field relaxes with tau = mu0 sigma d L: the gap A_z probe '
+                     'against the replayed 2-node recursion of the sheet sides (the low-order sheet: tangential '
+                     'reluctance nu / d, eddy current sigma d [[1/3, 1/6], [1/6, 1/3]] dA/dt) relative '
+                     f'{_STEP_PROBE_TOLERANCE:g}, the gap B_y against mu0 H0 (1 - exp(-t / tau)) within '
+                     f'{_SHEET_TAU_TOLERANCE:g} mu0 H0, sheet_loss and surface_loss_energy against the replay '
+                     f'{_SHEET_LOSS_TOLERANCE:g}, |energy_balance_error| / input_energy {_STEP_BALANCE_TOLERANCE:g}.'),
+        specs=_sheet_step_specs, check=_check_sheet_step),
+    SelfTestCase(
+        name='magnetic_transient_impedance_step',
+        label='Transient magnetics: impedance half-space under a field step',
+        description=(f'Planar 1D cut ({_IMPEDANCE_LENGTH * 1e3:g} x {_STEP_HEIGHT * 1e3:g} mm, perfect magnetic '
+                     'conductor y faces), backward Euler and BDF2: a copper impedance_boundary on x_lo (fit over '
+                     f'{_IMPEDANCE_BAND[0]:g} .. {_IMPEDANCE_BAND[1]:g} Hz, default branches), H_y = {_STEP_FIELD:g} '
+                     f'A/m stepped on at x_hi; {_IMPEDANCE_STEPS} steps of {_IMPEDANCE_DT * 1e6:g} us. The fit '
+                     'against sqrt(j omega) (max relative error over the band below the 1 % warning level) and its '
+                     'continuous step response against the half space 2 sqrt(t / pi) relative '
+                     f'{_IMPEDANCE_FIT_TOLERANCE:g}; the wall A_z against the fit\'s replayed scalar recursion '
+                     f'relative {_STEP_PROBE_TOLERANCE:g} and against -2 H0 sqrt(mu0 t / (sigma pi)) from t = '
+                     f'{_IMPEDANCE_FROM_STEP} dt relative {_IMPEDANCE_EXACT_TOLERANCE:g}; wall_loss >= 0; '
+                     f'|energy_balance_error| / input_energy {_STEP_BALANCE_TOLERANCE:g}.'),
+        specs=_impedance_step_specs, check=_check_impedance_step),
 )
