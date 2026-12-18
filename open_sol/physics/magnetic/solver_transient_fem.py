@@ -48,6 +48,14 @@ sheet edges split self.dofs), their loss in surface_loss_energy and the heat por
 periodic steady state (periodic_fem.py) takes the same layout but their exact per-harmonic frequency-domain blocks
 (thin_layers admittances), not the low-order / fitted time-domain terms.
 
+Laminated cores (add_lamination) and litz windings (add_coil winding 'litz'), transient_homogenization.py: their
+elements take curve index DISPERSIVE (B-linear, the model stays linear): per rule point an affine law H = nu(c) B -
+offset of the step (c = c0 / dt: the operator blocks depend on c alone, the keyed cache holds; the offset from the
+branch-state history is a load), branch states committed on accept (DispersiveRegion), their loss in
+homogenized_loss_energy, q_eddy and the heat port; a litz coil's skin RL ladder (SkinLadder) in its voltage and its
+external-circuit port. No sheet / bundle eddy current of their own (sigma_eddy 0 in laminated elements); the periodic
+steady state refuses them.
+
 Steps: without an external circuit each step(t, dt) is one step of the scheme (a Newton failure raises). With one,
 step(t, dt) runs sub-steps (_circuit_steps, core.time_stepping.StepController with max_step = time_step): each is an
 _attempt (field Newton with the circuit closed by its stage coefficients; no committed state changes) that is
@@ -85,6 +93,8 @@ from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor, stranded_resistance
 from .core_loss import CoreLossRegion, CoreLossSet, TimeDomainCoreLoss
+from .foster_series import FIT_TOLERANCE, check_band
+from .homogenization import WINDINGS, litz_conductivity, litz_winding
 from .hysteresis import JA_PARAMETERS, JilesAtherton
 from .magnet_law import (MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION, magnet_law_from_arrays,
                          magnetize_ja)
@@ -99,6 +109,10 @@ from .superconductor import SUPERCONDUCTOR_RULE_DEGREE, SuperconductorRegion, Su
 from .surface_impedance_fit import DEFAULT_POLES, admittance_scale, fit_sqrt_admittance
 from .thin_layers import LAYER_BACKINGS, ThinGap, ThinLayer, interface_edges, window_edge_sides
 from .transient_harmonics import HARMONIC_FIELDS, HarmonicRecorder
+from .transient_homogenization import (DEFAULT_LAMINATION_MODES, DEFAULT_LITZ_F_MAX, DEFAULT_LITZ_F_MIN,
+                                       DEFAULT_PROXIMITY_POLES, MAX_LAMINATION_MODES, DispersiveRegion, LaminatedCore,
+                                       SkinLadder, lamination_components, lamination_series, proximity_series,
+                                       skin_series)
 from .transient_surfaces import FittedImpedanceBoundary, TransientSurfaces, gap_term, impedance_term, sheet_terms
 from .waveforms import WAVEFORM_KINDS, as_waveform, common_period, waveform_value
 
@@ -118,6 +132,7 @@ AXISYMMETRIC_DEGREE = 4         # Dunavant rule of the axisymmetric curl (B ~ A 
 TURNED_ANGLE_SOLVES = 20
 LINEAR, SATURATION_CURVE, HYSTERETIC = -2, -1, -3   # curve index of an element (k >= 0: bh_curve table k)
 MAGNET = -4                     # curve index of a nonlinear magnet (magnet_law.MagnetLaw)
+DISPERSIVE = -5                 # curve index of a laminated core / litz winding element (transient_homogenization)
 # circuit sub-steps (_circuit_steps): step attempts per step() call, consecutive switching-event retakes at one time
 MAX_STEP_ATTEMPTS = 100_000
 MAX_EVENT_RETAKES = 64
@@ -126,7 +141,8 @@ _FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 _SIDE_NORMALS = {'x_lo': (-1.0, 0.0), 'x_hi': (1.0, 0.0), 'y_lo': (0.0, -1.0), 'y_hi': (0.0, 1.0)}
 # cumulative energies [J] of the bookkeeping (scalars x the window mirror factor; energy_balance_error from them)
 ENERGY_NAMES = ('hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
-                'numerical_dissipation', 'surface_loss_energy')   # the last: thin layers and impedance boundaries
+                'numerical_dissipation', 'surface_loss_energy',   # thin layers and impedance boundaries
+                'homogenized_loss_energy')   # laminated cores (sheet eddy currents) and litz proximity loss
 
 
 def _rest_energies() -> dict:
@@ -204,6 +220,20 @@ class TransientCoil:
     voltage: float = 0.0
     flux_linkage: float = 0.0
     mirror_factor: float = 1.0
+    # litz winding (winding_model 'litz', transient_homogenization): strands per turn, strand diameter [m], the band
+    # (f_min, f_max) [Hz] of the proximity fit and skin series, proximity_poles (0: the low-order model); per build its
+    # fill factor and strand radius, the proximity DispersiveRegion (proximity_error: max relative error of nu_r over
+    # the band) and the SkinLadder
+    winding_model: str = 'uniform'
+    strands: int = 1
+    strand_diameter: float = 0.0
+    litz_band: tuple = (DEFAULT_LITZ_F_MIN, DEFAULT_LITZ_F_MAX)
+    proximity_poles: int = DEFAULT_PROXIMITY_POLES
+    litz_fill: float = math.nan
+    strand_radius: float = 0.0
+    proximity: object = None
+    proximity_error: float = math.nan
+    skin: object = None
 
     def prescribed(self, time) -> float:
         return waveform_value(self.waveform, self.amplitude, 0.0, 0.0, time)
@@ -319,6 +349,7 @@ class _Evaluation:
     magnet_along: np.ndarray = None      # (m, q) H along the easy axis there (the commit reads it)
     current_force: np.ndarray = None     # (n_dofs,) -int phi J(E) dV of the superconductors (None: none / no step)
     superconductor: tuple = None         # (E (s, q), J (s, q), dJ/dE (s, q)) of the superconducting elements
+    dispersive: list = None              # per DispersiveRegion (trial branch states or None, loss rate (e,) per depth)
 
 
 class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
@@ -443,6 +474,14 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._magnet_block = None
         self.superconductors = []    # superconductor.SuperconductorRegion per feature
         self._sc = None              # superconductor.SuperconductorTerms of the build, else None
+        # laminated cores (add_lamination) and litz windings (add_coil winding 'litz'), transient_homogenization: the
+        # lamination features, the DispersiveRegions of the build (their elements take curve index DISPERSIVE), the
+        # laminated window elements (no eddy current there: the sheets' own is in the series), the step's load int Q^T
+        # offset dV of the regions' affine laws (n_dofs; None outside a step)
+        self.laminations = []
+        self._dispersive = []
+        self._laminated = np.zeros(self.window.size, dtype=bool)
+        self._dispersive_load = None
         self._nonlinear = False
         self._hysteretic = np.zeros(0, dtype=np.int64)   # positions (among the FEM elements) of the hysteretic ones
         self._hysteretic_curl_norm = 0.0   # 2-norm over the free dofs of int |curl phi_i| dV over the hysteretic ones
@@ -513,7 +552,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
     def finalize(self) -> None:
         """Materials, held dofs and coil data now (bad inputs fail before the first step); a circuit coil no
         external circuit names is an error, and so are adaptive steps without an external circuit (their error is
-        the circuit's and its coil flux linkages')."""
+        the circuit's and its coil flux linkages'). finalize_warnings: litz proximity models whose error over their
+        band exceeds FIT_TOLERANCE."""
         unbound = [coil.name for coil in self.coils
                    if coil.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(coil))]
         if unbound:
@@ -524,6 +564,14 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                              "measured on the circuit and its coils' flux linkages); without one every step is "
                              'time_step')
         self._build_linear()
+        self.finalize_warnings = [
+            f"{self._label()}: litz coil '{coil.name}': the {'low-order' if not coil.proximity_poles else 'fitted'} "
+            f'proximity model deviates by up to {100.0 * coil.proximity_error:.2g} % from the exact bundle reluctivity '
+            f'over {coil.litz_band[0]:g} .. {coil.litz_band[1]:g} Hz (on its dispersive part; above '
+            f'{100.0 * FIT_TOLERANCE:g} %): ' + ('the strands are not thin against the skin depth there: set '
+                                                 'proximity_poles' if not coil.proximity_poles else
+                                                 'raise proximity_poles or narrow the band')
+            for coil in self.coils if coil.winding_model == 'litz' and not coil.proximity_error <= FIT_TOLERANCE]
 
     def materials_changed(self, names) -> None:
         names = set(names)
@@ -571,6 +619,11 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         for coil in self.coils:
             coil.current = coil.voltage = coil.flux_linkage = 0.0
             coil.circuit_current = 0j
+            if coil.skin is not None:
+                coil.skin.reset()
+        for region in self._dispersive:
+            region.reset()
+        self._dispersive_load = None
         for conductor in self.conductors:
             conductor.current = conductor.voltage = conductor.drive_value = 0.0
         self._element_drive[...] = 0.0
@@ -731,7 +784,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         holds that window's change of stored energy (either sign); plus the loss of the thin layers and impedance
         boundaries in the elements beside their edges (transient_surfaces: an interior sheet edge half into each side,
         an outer-face edge into the element beside it, an impedance outline into the conductor's own excluded
-        element). Each call restarts the window: one reader per physics."""
+        element); plus the laminated cores' sheet eddy-current loss and the litz windings' proximity loss in their
+        elements (the auxiliary-state dissipation, also in q_eddy; a coil's R_dc / litz skin loss is not heat here, as
+        for every stranded coil). Each call restarts the window: one reader per physics."""
         if not self._loss_time > 0.0:
             return False
         out[...] = self.xp.asarray(self._loss_energy / self._loss_time, dtype=DTYPE)
@@ -788,7 +843,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         also _kinetic_energy, _friction_energy, _load_energy [J]), per core_loss <feature>_loss [W], a
         harmonic_analysis's <feature>_steady / _steady_time / _change, per thin layer / impedance boundary
         <feature>_loss [W] of the latest step and with them surface_loss_energy [J] (their cumulative loss, a term of
-        the balance); {} before a step. After a periodic steady-state solve: its period-mean values
+        the balance), per laminated core <feature>_loss [W] (sheet eddy currents) and per litz coil
+        <coil>_proximity_loss and <coil>_ohmic_loss [W] (R_dc and skin effect: the strand ladder) of the latest step,
+        whole model, with homogenized_loss_energy [J] (the cores' and proximity losses summed over time, a term of the
+        balance); {} before a step. After a periodic steady-state solve: its period-mean values
         (periodic_fem.PeriodicSteadyState.scalars)."""
         if self._periodic is not None:
             return self._periodic.scalars()
@@ -799,10 +857,20 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         lossy = [item for item in self._layers if not isinstance(item, ThinGap)]
         if not lossy:
             values.pop('surface_loss_energy')
+        if not self._dispersive:
+            values.pop('homogenized_loss_energy')
         rotor_work = 0.0 if self.band is None else self.band.mechanical_work
         values['energy_balance_error'] = (values['input_energy'] - values['magnetic_energy'] - rotor_work
                                           - values['hysteresis_energy'] - values['eddy_energy']
-                                          - values['numerical_dissipation'] - values.get('surface_loss_energy', 0.0))
+                                          - values['numerical_dissipation'] - values.get('surface_loss_energy', 0.0)
+                                          - values.get('homogenized_loss_energy', 0.0))
+        scale = factor * self.depth
+        for core in self.laminations:
+            values[f'{core.name}_loss'] = scale * core.region.loss
+        for coil in self.coils:
+            if coil.winding_model == 'litz':
+                values[f'{coil.name}_proximity_loss'] = scale * coil.proximity.loss
+                values[f'{coil.name}_ohmic_loss'] = factor * coil.skin.loss
         values.update({f'{item.name}_loss': self.layer_results(item)['loss'] for item in lossy})
         values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})
         if self.superconductors:
@@ -1115,20 +1183,39 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         return self.external
 
     def add_coil(self, name, mask, turns=1, direction='+z', current=1.0, waveform='sine', frequency=50.0, phase=0.0,
-                 fill_factor=1.0, drive='current') -> TransientCoil:
+                 fill_factor=1.0, drive='current', winding='uniform', strands=1, strand_diameter=0.0,
+                 litz_f_min=DEFAULT_LITZ_F_MIN, litz_f_max=DEFAULT_LITZ_F_MAX,
+                 proximity_poles=DEFAULT_PROXIMITY_POLES) -> TransientCoil:
         """Stranded coil side on the masked window elements: J = direction turns I / S (no eddy current there); the
-        waveform as add_field_boundary's. After set_mirror_faces (the image factor is fixed here)."""
+        waveform as add_field_boundary's. After set_mirror_faces (the image factor is fixed here). winding 'litz'
+        (fill_factor left at 1: the fill follows from turns x strands of strand_diameter [m] in the drawn area at the
+        build): the proximity effect as the bundle's dispersive reluctivity (proximity_poles 0: the low-order model,
+        else a passive fit over [litz_f_min, litz_f_max] Hz) and the skin effect as an RL ladder in the coil voltage
+        (strand modes up to SKIN_POLE_REACH x litz_f_max), transient_homogenization."""
         if int(turns) < 1 or not 0.0 < float(fill_factor) <= 1.0:
             raise ValueError(f"coil '{name}': need turns >= 1 and 0 < fill_factor <= 1, got {turns}, {fill_factor}")
         if direction not in ('+z', '-z') or drive not in ('current', 'circuit'):
             raise ValueError(f"coil '{name}': direction must be '+z' / '-z' and drive 'current' / 'circuit'")
+        if winding not in WINDINGS:
+            raise ValueError(f"coil '{name}': winding must be one of {WINDINGS}, got {winding!r}")
+        litz_band = (float(litz_f_min), float(litz_f_max))
+        if winding == 'litz':
+            if self.n_steps:
+                raise ValueError(f"{self._label()}: litz coil '{name}' is added before the first step")
+            if float(fill_factor) != 1.0 or int(strands) < 1 or not float(strand_diameter) > 0.0:
+                raise ValueError(f"coil '{name}': a litz winding needs fill_factor 1 (its fill follows from the "
+                                 f'strands), strands >= 1 and strand_diameter > 0, got {fill_factor}, {strands}, '
+                                 f'{strand_diameter}')
+            check_band(*litz_band, proximity_poles, f"coil '{name}' litz band", min_poles=0)
         waveform = as_waveform(waveform, frequency, phase)
-        winding = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
-        if not winding.any():
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        if not elements.any():
             raise ValueError(f"coil '{name}' selects no window element")
-        coil = TransientCoil(name, winding, int(turns), 1.0 if direction == '+z' else -1.0, waveform, float(current),
+        coil = TransientCoil(name, elements, int(turns), 1.0 if direction == '+z' else -1.0, waveform, float(current),
                              float(fill_factor), drive,
-                             mirror_factor=self._coil_mirror_factor(name, self._touched_faces(winding)))
+                             mirror_factor=self._coil_mirror_factor(name, self._touched_faces(elements)),
+                             winding_model=winding, strands=int(strands), strand_diameter=float(strand_diameter),
+                             litz_band=litz_band, proximity_poles=int(proximity_poles))
         self.coils.append(coil)
         self._linear_dirty = True
         return coil
@@ -1153,6 +1240,31 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self.conductors.append(conductor)
         self._linear_dirty = True
         return conductor
+
+    def add_lamination(self, name, mask, normal, stacking_factor, thickness,
+                       n_modes=DEFAULT_LAMINATION_MODES) -> LaminatedCore:
+        """Laminated core on the masked window elements (transient_homogenization header 1): sheets of the elements'
+        linear isotropic mu_dc and sigma_dc > 0, sheet `thickness` [m], stacking factor, the lamination normal ('x',
+        'y', 'out_of_plane': as magnetic_fields_ac's laminated_core), n_modes exact sheet modes plus one lumped tail
+        branch per in-plane dispersive component and rule point. Before the first step."""
+        if self.n_steps:
+            raise ValueError(f"{self._label()}: laminated core '{name}' is added before the first step")
+        if any(core.name == name for core in self.laminations):
+            raise ValueError(f"{self._label()}: two laminated cores named '{name}'")
+        lamination_components(normal)   # ValueError on an unknown normal
+        stacking, thickness = float(stacking_factor), float(thickness)
+        if not (0.0 < stacking <= 1.0 and math.isfinite(thickness) and thickness > 0.0):
+            raise ValueError(f"laminated core '{name}': need 0 < stacking_factor <= 1 and a finite thickness > 0 m, "
+                             f'got {stacking_factor}, {thickness}')
+        if not 0 <= int(n_modes) <= MAX_LAMINATION_MODES:
+            raise ValueError(f"laminated core '{name}': n_modes must be 0 .. {MAX_LAMINATION_MODES}, got {n_modes}")
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        if not elements.any():
+            raise ValueError(f"laminated core '{name}' selects no window element")
+        core = LaminatedCore(name, elements, normal, stacking, thickness, int(n_modes))
+        self.laminations.append(core)
+        self._linear_dirty = True
+        return core
 
     def add_bh_curve(self, mask, rows) -> bool:
         """Tabulated anhysteretic B-H curve (saturation.bh_curve rules) on the masked window elements, isotropic, mu_dc
@@ -1336,6 +1448,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                  'element_drive': self._element_drive.copy(),
                  'harmonics': None if self.harmonics is None else self.harmonics.state(),
                  'surfaces': None if self._surfaces is None else self._surfaces.state(),
+                 'dispersive': [region.state() for region in self._dispersive],
+                 'skins': [None if coil.skin is None else coil.skin.state() for coil in self.coils],
                  'circuit': None if self.circuit is None else self.circuit.snapshot()}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
@@ -1388,6 +1502,16 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                              'boundaries')
         if surfaces is not None:
             self._surfaces.restore(surfaces)
+        dispersive, skins = state.get('dispersive', []), state.get('skins', [None] * len(self.coils))
+        if len(dispersive) != len(self._dispersive) or [skin is None for skin in skins] != [
+                coil.skin is None for coil in self.coils]:
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their laminated cores / litz '
+                             'windings')
+        for region, saved in zip(self._dispersive, dispersive):
+            region.restore(saved)
+        for coil, saved in zip(self.coils, skins):
+            if saved is not None:
+                coil.skin.restore(saved)
         circuit = state.get('circuit')
         if (circuit is None) != (self.circuit is None):
             raise ValueError(f'{self._label()}: the saved state and this run differ in their external circuit')
@@ -1405,7 +1529,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         mirror planes the coil reaches (m its mirror_factor): V = m (R I + depth d(load . A)/dt) with the scheme's
         dA/dt = (c0 A - history) / dt (history = w_n A_n + w_previous A_n-1; backward Euler c0 = 1, history = A_n),
         so voltage_scale = m depth c0 / dt on column . x (the free part) and offset = m depth (c0 load . A_held -
-        load . history) / dt (the held part of A, an external field, at the step end)."""
+        load . history) / dt (the held part of A, an external field, at the step end). A litz coil's R I is its skin
+        ladder's R (gain(c) I - u) (SkinLadder: series m R gain, offset - m R u)."""
         dt, c0, history, held, _ = self._step_context
         scale = c0 * self.depth / dt
         border = np.zeros(len(self._bordered))   # the conductor rows: no coil term
@@ -1415,8 +1540,12 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 continue
             factor = coil.mirror_factor
             offset = self.depth * (c0 * float(coil.load @ held) - float(coil.load @ history)) / dt
+            series = coil.resistance
+            if coil.skin is not None:
+                series = coil.resistance * coil.skin.gain
+                offset -= coil.resistance * coil.skin.offset
             ports.append((coil, np.concatenate((self._restrict(coil.load[self._free]), border)), factor * scale,
-                          factor * coil.resistance, factor * offset))
+                          factor * series, factor * offset))
         return ports
 
     def circuit_solve(self, rhs) -> np.ndarray:
@@ -1518,6 +1647,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                                  'remove the curve')
             curve_index[self._hysteretic] = HYSTERETIC
         self._bind_magnets(names, mu, curve_index)
+        self._bind_dispersive(mu, sigma, curve_index)
         self._linear_remanence = None   # (w, 2) B_r of the linear elements (0 elsewhere), None without one there
         self._hysteretic_remanence = None   # (h, 2) B_r of the hysteretic elements (H = H_JA(B - B_r))
         if any(name in names for name in REMANENCE_ARRAYS):
@@ -1527,6 +1657,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 raise ValueError(f'{self._label()}: remanence must be finite in every window element')
             refuse_curve_conflicts(self._label(), 'element', saturating_remanence=bool(
                 ((curve_index >= SATURATION_CURVE) & (remanence != 0.0).any(axis=1)).any()))
+            if (remanence[curve_index == DISPERSIVE] != 0.0).any():
+                raise ValueError(f'{self._label()}: a remanence in a laminated core or litz winding (their linear '
+                                 'homogenized laws have none): no permanent magnet there')
             linear = curve_index == LINEAR
             if (remanence[linear] != 0.0).any():
                 self._linear_remanence = np.where(linear[:, None], remanence, 0.0)
@@ -1614,6 +1747,127 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._energies['magnetic_energy'] += jump
         self._energies['hysteresis_energy'] -= jump
 
+    def _bind_dispersive(self, mu, sigma, curve_index) -> None:
+        """The laminated cores and litz windings (transient_homogenization; curve index DISPERSIVE): their series from
+        the elements' linear isotropic mu_dc and sigma_dc (laminations: sigma_dc > 0, mu_normal static on the normal
+        component; litz: mu_dc 1, uniform sigma_dc > 0, the fill from turns x strands in the drawn area), the
+        DispersiveRegions (a rebuild keeps their branch states: DispersiveRegion.adopt) and the litz skin ladders.
+        Refuses (ValueError) elements with another law (saturation, bh_curve, ja_ms, magnet_coercivity), laminations
+        in the moving band, an impedance conductor, a coil, a solid conductor, a superconductor or another
+        lamination, litz windings beside a lamination."""
+        previous = {(region.label, region.name): region for region in self._dispersive}
+        self._dispersive = []
+        self._laminated = np.zeros(self.window.size, dtype=bool)
+        litz = [coil for coil in self.coils if coil.winding_model == 'litz']
+        if not (self.laminations or litz):
+            return
+        label = self._label()
+        claims = [('the moving band annulus', self._band_elements), ('an impedance-boundary conductor', self._excluded)]
+        claims += [(f"coil '{coil.name}'", coil.winding) for coil in self.coils]
+        claims += [(f"solid conductor '{conductor.name}'", conductor.mask) for conductor in self.conductors]
+        claims += [(f"superconductor '{region.name}'", region.mask) for region in self.superconductors]
+
+        def positions_of(mask, what):
+            positions = np.searchsorted(self.elements, np.flatnonzero(mask))
+            if (positions >= self.elements.size).any() or (self.elements[np.minimum(
+                    positions, self.elements.size - 1)] != np.flatnonzero(mask)).any():
+                raise ValueError(f'{label}: {what} has elements outside the solved FEM elements')
+            if (curve_index[positions] != LINEAR).any():
+                raise ValueError(f'{label}: {what} needs a linear material (its homogenized law is B-linear): no '
+                                 'saturation_polarization, bh_curve, ja_ms or magnet_coercivity in its elements')
+            if (np.abs(mu[positions, 0] - mu[positions, 1]) > 1e-12 * mu[positions, 0]).any():
+                raise ValueError(f'{label}: {what} needs an isotropic mu_dc (mu_dc_xx = mu_dc_yy): the stack or '
+                                 'bundle anisotropy comes from the feature')
+            curve_index[positions] = DISPERSIVE
+            return positions
+
+        for core in self.laminations:
+            what = f"laminated_core '{core.name}'"
+            for other, mask in claims:
+                if (core.mask & mask).any():
+                    raise ValueError(f'{label}: {what} overlaps {other}')
+            if (core.mask & self._laminated).any():
+                raise ValueError(f'{label}: {what} overlaps another laminated core')
+            positions = positions_of(core.mask, what)
+            sheet = mu[positions, 0]
+            series = lamination_series(sheet, sigma[positions], core.thickness, core.stacking, core.n_modes)
+            dispersive, normal = lamination_components(core.normal)
+            static = np.zeros((positions.size, 2))
+            if normal:
+                static[:, list(normal)] = (core.stacking / sheet + 1.0 - core.stacking)[:, None] / MU0   # 1 / mu_n
+            core.region = self._dispersive_region(core.name, 'laminated_core', positions, series, dispersive, static,
+                                                  previous)
+            self._laminated |= core.mask
+        for coil in litz:
+            what = f"litz coil '{coil.name}'"
+            if (coil.winding & self._laminated).any():
+                raise ValueError(f'{label}: {what} overlaps a laminated core')
+            positions = positions_of(coil.winding, what)
+            if (np.abs(mu[positions] - 1.0) > 1e-6).any():
+                raise ValueError(f'{label}: {what}: the winding cross-section must be non-magnetic (mu_dc = 1): the '
+                                 'strands sit in vacuum in the proximity model')
+            conductivity = litz_conductivity(sigma[positions], f'{label}: {what}')
+            fill, radius = litz_winding(coil.name, 'stranded', 'litz', coil.turns, coil.strands, coil.strand_diameter,
+                                        coil.fill_factor, float(self._section[positions].sum()))
+            coil.litz_fill, coil.strand_radius = fill, radius
+            series, coil.proximity_error = proximity_series(conductivity, radius, fill, *coil.litz_band,
+                                                            coil.proximity_poles)
+            coil.proximity = self._dispersive_region(coil.name, 'litz coil', positions, series, (0, 1),
+                                                     np.zeros((positions.size, 2)), previous)
+            skin = SkinLadder(skin_series(conductivity, radius, fill, coil.litz_band[1]),
+                              f"{label} litz coil '{coil.name}' skin ladder")
+            if coil.skin is not None and self.n_steps:   # a rebuild during a run keeps the ladder's states
+                if coil.skin.series.n_branches != skin.series.n_branches:
+                    raise ValueError(f'{label}: {what} changed its number of skin modes during a run (sigma_dc '
+                                     'changed): keep the strand conductivity fixed')
+                skin.restore(coil.skin.state())
+            coil.skin = skin
+
+    def _dispersive_region(self, name, kind, positions, series, components, static, previous) -> DispersiveRegion:
+        """A DispersiveRegion over the FEM elements at `positions` with its curl Gram blocks int Q_c^T Q_c dV; the
+        previous build's region of the same name takes over its states (a region new during a run raises)."""
+        weights, operator = self._weights[positions], self._operator[positions]
+        gram = np.einsum('wq,wqci,wqcj->wcij', weights, operator, operator)
+        region = DispersiveRegion(name, positions, series, components, static, weights, gram,
+                                  f'{self._label()} {kind}')
+        old = previous.get((region.label, name))
+        if old is not None:
+            region.adopt(old)
+        elif self.n_steps:
+            raise ValueError(f"{self._label()}: {kind} '{name}' appeared during a run")
+        self._dispersive.append(region)
+        return region
+
+    def _begin_dispersive(self, scale, dt, weight, weight_previous, history) -> None:
+        """The step context of the laminated cores and litz windings: per region the scheme history of B at its
+        points (Q h_A) and of its branch states, the step reluctivity and field offset (DispersiveRegion.begin_step),
+        their load int Q^T offset dV (_dispersive_load: a linear model's right-hand side; a nonlinear model's
+        residual holds it through the force); each litz coil's skin ladder."""
+        self._dispersive_load = None
+        if not self._dispersive:
+            return
+        load = np.zeros(self.dofs.n_dofs)
+        for region in self._dispersive:
+            positions = region.positions
+            operator, local = self._operator[positions], self._local_dofs[positions]
+            region.begin_step(scale, dt, weight, weight_previous,
+                              np.einsum('wqcn,wn->wqc', operator, history[local]))
+            load += scatter_local(self.dofs.n_dofs, local, np.einsum('wqcn,wqc->wn', operator, region.field_offset
+                                                                     * region.weights[..., None]))
+        self._dispersive_load = load
+        for coil in self.coils:
+            if coil.skin is not None:
+                coil.skin.begin_step(scale, dt, weight, weight_previous)
+
+    def _end_dispersive(self) -> None:
+        """Leave the step context of the dispersive regions and skin ladders (accepted or dropped)."""
+        self._dispersive_load = None
+        for region in self._dispersive:
+            region.end_step()
+        for coil in self.coils:
+            if coil.skin is not None:
+                coil.skin.end_step()
+
     def _bind_superconductors(self, winding) -> None:
         """The superconducting FEM elements and their degree-4 rule (weights x r axisymmetric, per depth); each
         feature off the windings, the solid conductors, the band and the other superconductors, with sigma_dc = 0
@@ -1661,7 +1915,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             if (winding & coil.winding).any():
                 raise ValueError(f"{self._label()}: coil '{coil.name}' overlaps another coil")
             winding |= coil.winding
-        self._sigma_eddy = np.where(winding[self.elements], 0.0, sigma)
+        self._sigma_eddy = np.where((winding | self._laminated)[self.elements], 0.0, sigma)
         if self.band is not None:
             self._bind_band(winding, names)
         self._bind_core_losses()
@@ -1682,8 +1936,11 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             coil.area = area
             coil.load = scatter_local(self.dofs.n_dofs, self._local_dofs[positions],
                                       coil.direction * coil.turns / area * self._basis[positions])
-            coil.resistance = stranded_resistance(coil.turns, coil.fill_factor, area,
-                                                  self.depth * self._measure[positions], sigma[positions])
+            fill = coil.litz_fill if coil.winding_model == 'litz' else coil.fill_factor
+            coil.resistance = stranded_resistance(coil.turns, fill, area, self.depth * self._measure[positions],
+                                                  sigma[positions])
+            if coil.skin is not None:
+                coil.skin.resistance = coil.resistance
         self._bind_harmonics()
         self._operator_key = None
         self._fem_operator = None
@@ -2121,6 +2378,14 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             H[positions], magnet_tangent, density, magnet_along = self._magnet.evaluate(self._magnet_rows,
                                                                                          flux[positions])
             energy[positions] = np.einsum('wq,wq->w', self._weights[positions], density)
+        dispersive = None
+        if self._dispersive:   # the affine law of the step (outside one: the dc reluctivity), in-step states
+            dispersive = []
+            for region in self._dispersive:
+                positions = region.positions
+                H[positions] = region.field(flux[positions])
+                states, energy[positions], region_loss = region.trial(flux[positions], H[positions])
+                dispersive.append((states, region_loss))
         hysteresis_tangent = trial = None
         if self._ja is not None:
             positions = self._hysteretic
@@ -2140,13 +2405,16 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             current_force = scatter_local(self.dofs.n_dofs, terms.local_dofs, local)
             superconductor = (strength, current, slope)
         return _Evaluation(flux, H, mean_flux, mean_field, energy, curve_tangent, hysteresis_tangent, trial, force,
-                           magnet_tangent, magnet_along, current_force, superconductor)
+                           magnet_tangent, magnet_along, current_force, superconductor, dispersive)
 
     def _tangent_matrix(self, evaluation, scale):
         """CSR of int Q^T D Q dV + scale M_sigma of the FEM elements (full numbering; the element blocks summed on
         the kept pattern): the linear blocks, the saturating points' tangents, the hysteretic elements' G^T S G / V
-        (G = int Q dV: H is constant there). evaluation: None for a linear model."""
+        (G = int Q dV: H is constant there), the laminated cores' and litz windings' step reluctivities at c0 / dt =
+        scale (DispersiveRegion.blocks). evaluation: None for a linear model."""
         blocks = self._linear_blocks + scale * self._mass_blocks
+        for region in self._dispersive:
+            blocks[region.positions] += region.blocks(scale)
         if not self._nonlinear:
             return self._element_matrix(blocks, scale)
         if evaluation.curve_tangent is not None:
@@ -2368,6 +2636,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             surface_load, surface = self._surfaces.step_load(scale, dt, history, weight, weight_previous)
             load = load + surface_load
         self._step_context = (dt, c0, history, held, coefficients)
+        self._begin_dispersive(scale, dt, weight, weight_previous, history)
         currents = [coil.circuit_current for coil in self.coils]
         if self._sc is not None:   # J_c (Kim) at the step-start B: a one-step lag
             self._sc.set_step(scale, history / dt, self._last_mean_B)
@@ -2398,6 +2667,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._commit_magnets(step.evaluation)
         if self._sc is not None:
             self._sc.clear_step()
+        self._end_dispersive()
         return flipped
 
     def _discard(self, step) -> None:
@@ -2412,6 +2682,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         currents."""
         if self._sc is not None:
             self._sc.clear_step()
+        self._end_dispersive()
         for coil, current in zip(self.coils, currents):
             coil.circuit_current = current
 
@@ -2493,6 +2764,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         """Right-hand side of a linear model's step (the free rows, then the conductor rows), the held values of `guess`
         moved to it; it does not depend on the rotor angle (no band circle dof is held but at A = 0: _bind_held)."""
         rows = self._mass @ history / dt + load + self._remanent_load
+        if self._dispersive_load is not None:   # the history part of the dispersive laws (nonlinear: in the force)
+            rows = rows + self._dispersive_load
         held_values = guess.copy()
         held_values[self._free] = 0.0
         if held_values.any():
@@ -2673,7 +2946,11 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         . dB dV of the backward-Euler step, (1/2) dA . K_band dA, the scheme remainder). Thin layers, gaps and
         impedance boundaries (TransientSurfaces.accept; `surface` their step's branch histories): their work dA .
         force splits into the stored change (magnetic_energy), dt x their loss rate (surface_loss_energy) and the rest
-        (numerical_dissipation); their loss joins the heat-port window beside their edges."""
+        (numerical_dissipation); their loss joins the heat-port window beside their edges. Laminated cores and litz
+        windings (DispersiveRegion.accept: their branch states): their stored energy is in the element energies, dt x
+        their loss rate moves from the dissipation to homogenized_loss_energy (the rest, the backward-Euler (1/2)
+        sum dz^2 / r, stays numerical) and into q_eddy / the heat window; a litz coil's voltage takes its skin ladder's
+        R (gain I - u) (SkinLadder.accept)."""
         depth = self.depth
         rate = scale * values - history / dt
         change = values - start
@@ -2731,6 +3008,17 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             stored_change += surface_stored
             dissipation += surface_work - surface_stored - dt * surface_power
             self._energies['surface_loss_energy'] += depth * dt * surface_power
+        homogenized_density = None
+        if self._dispersive:
+            homogenized_density = np.zeros(self.elements.size)   # W/m^3 of the step per FEM element
+            homogenized = 0.0
+            for region, (states, region_loss) in zip(self._dispersive, evaluation.dispersive):
+                total = float(region_loss.sum())
+                region.accept(states, total, dt)
+                homogenized += total
+                homogenized_density[region.positions] += region_loss / self._measure[region.positions]
+            dissipation -= dt * homogenized
+            self._energies['homogenized_loss_energy'] += depth * dt * homogenized
         self._energies['hysteresis_energy'] += depth * hysteresis_work
         self._energies['magnetic_energy'] += depth * stored_change
         self._energies['numerical_dissipation'] += depth * dissipation
@@ -2738,7 +3026,12 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._energies['eddy_loss'] = depth * loss
         for coil in self.coils:
             current = coil.prescribed(time) if coil.drive == 'current' else float(np.real(coil.circuit_current))
-            coil.voltage = coil.resistance * current + depth * float(coil.load @ rate)
+            if coil.skin is None:
+                resistive = coil.resistance * current
+            else:
+                resistive = coil.skin.voltage(current)
+                coil.skin.accept(current)
+            coil.voltage = resistive + depth * float(coil.load @ rate)
             coil.current, coil.flux_linkage = current, depth * float(coil.load @ values)
             supplied += current * float(coil.load @ change)
         self._energies['input_energy'] += depth * supplied
@@ -2771,6 +3064,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             sc_elements = elements[self._sc.positions]
             density[sc_elements] += sc_current
             q_eddy[sc_elements] += sc_density
+        if homogenized_density is not None:
+            q_eddy[elements] += homogenized_density
         fields['J_z'] = density
         fields['q_eddy'] = q_eddy
         w_hyst = np.zeros(count)

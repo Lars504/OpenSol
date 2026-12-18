@@ -2,16 +2,19 @@
 ~ a0 + b s + sum_k r_k s / (s + p_k) over a band [f_min, f_max] (all coefficients >= 0: a passive ladder, a positive
 stored energy and loss), its closed-form check against sqrt(j omega), the exact BDF update of its branch states (one
 step of the transient solver's recursion, for the self-tests' replay) and the continuous step responses (the fit's by
-a matrix exponential, the half-space's 2 sqrt(t / pi)). Pure numpy, scipy inside functions."""
+a matrix exponential, the half-space's 2 sqrt(t / pi)). The fit and the series algebra are the shared
+foster_series.py (also used by the transient laminated cores and litz windings); this module keeps the impedance
+boundary's names. Pure numpy, scipy inside functions."""
 # Physics: a good conductor (sigma, mu = mu0 mu_r) filling the half-space behind a boundary has, in the Laplace domain,
 # H_t = Y(s) A with Y(s) = nu_c gamma = kappa sqrt(s), kappa = sqrt(sigma / (mu0 mu_r)) [the AC Leontovich nu_c gamma at
 # s = j omega]. The time-domain impedance boundary keeps Y(s) ~ kappa (a0 + b s + sum_k r_k s / (s + p_k)): H_t = kappa
 # a0 A + kappa b dA/dt + sum_k z_k with dz_k/dt + p_k z_k = kappa r_k dA/dt (auxiliary states per boundary dof).
-# Fit: s normalised by omega_c = sqrt(omega_min omega_max); poles log-spaced over [omega_min / POLE_EXTENSION, omega_max
-# x POLE_EXTENSION] (the integral sqrt(s) = (1 / pi) int_0^inf s / (s + p) p^(-1/2) dp sampled in ln p: a trapezoid
-# rule, error ~ exp(-pi^2 / h) at spacing h in ln p; a0 and b take the tails beyond the poles); non-negative least
-# squares on relative residuals (rows / |sqrt(j x)|, real and imaginary parts) at FIT_SAMPLES_PER_DECADE; the error
-# reported on CHECK_SAMPLES_PER_DECADE (max relative error over the band). Branches with r_k = 0 are dropped.
+# Fit (foster_series.fit_foster of sqrt): s normalised by omega_c = sqrt(omega_min omega_max); poles log-spaced over
+# [omega_min / POLE_EXTENSION, omega_max x POLE_EXTENSION] (the integral sqrt(s) = (1 / pi) int_0^inf s / (s + p)
+# p^(-1/2) dp sampled in ln p: a trapezoid rule, error ~ exp(-pi^2 / h) at spacing h in ln p; a0 and b take the tails
+# beyond the poles); non-negative least squares on relative residuals (rows / |sqrt(j x)|, real and imaginary parts) at
+# FIT_SAMPLES_PER_DECADE; the error reported on CHECK_SAMPLES_PER_DECADE (max relative error over the band). Branches
+# with r_k = 0 are dropped.
 # Energy of the fitted boundary (per kappa M-weighted trace): stored (1/2) kappa a0 A^2 + sum z_k^2 / (2 kappa r_k),
 # loss rate kappa b (dA/dt)^2 + sum p_k z_k^2 / (kappa r_k) (>= 0 for every coefficient >= 0).
 import math
@@ -20,104 +23,47 @@ from functools import lru_cache
 
 import numpy as np
 
+from .foster_series import (CHECK_SAMPLES_PER_DECADE, FIT_SAMPLES_PER_DECADE, FIT_TOLERANCE, MAX_POLES,  # noqa: F401
+                            MIN_FIT_SAMPLES, POLE_EXTENSION, FosterSeries, check_band, fit_foster)
+from .foster_series import fit_error as _series_error
+
 DEFAULT_POLES = 10                # Foster branches of the default fit (~1.9 per decade over the 10 Hz .. 100 kHz band
                                   # widened by POLE_EXTENSION: spacing h ~ 1.4 in ln p, trapezoid error ~ exp(-7))
-# the poles reach this factor beyond the band on either side: the integral's tails beyond them are a constant (a0)
-# and a slope (b) plus (2 / (3 pi)) (1 / POLE_EXTENSION)^(3/2) ~ 2 % (relative, at the band edges) that the least
-# squares spreads over the end residues
-POLE_EXTENSION = 5.0
-FIT_SAMPLES_PER_DECADE = 40       # least-squares samples per decade of the band (at least MIN_FIT_SAMPLES)
-MIN_FIT_SAMPLES = 24
-CHECK_SAMPLES_PER_DECADE = 200    # samples per decade of the reported max relative error
-FIT_TOLERANCE = 0.01              # max relative error above which the definitions warn
-MAX_POLES = 40
+# POLE_EXTENSION (foster_series, 5): the integral's tails beyond the poles are a constant (a0) and a slope (b) plus (2 /
+# (3 pi)) (1 / POLE_EXTENSION)^(3/2) ~ 2 % (relative, at the band edges) that the least squares spreads over the end
+# residues; FIT_SAMPLES_PER_DECADE, MIN_FIT_SAMPLES, CHECK_SAMPLES_PER_DECADE, FIT_TOLERANCE, MAX_POLES re-exported.
 
 
 @dataclass(frozen=True, eq=False)
-class AdmittanceFit:
-    """sqrt(s) ~ constant + slope s + sum residues s / (s + poles) (s in rad/s; constant and residues in s^(-1/2),
-    slope in s^(1/2), poles in rad/s; every value >= 0, residues > 0) fitted over [f_min, f_max] Hz with its
-    max_relative_error there (fit_error)."""
-    constant: float
-    slope: float
-    residues: np.ndarray
-    poles: np.ndarray
-    f_min: float
-    f_max: float
-    max_relative_error: float
-
-    def value(self, s) -> np.ndarray:
-        """The fitted function at complex s (array or scalar)."""
-        s = np.asarray(s, dtype=np.complex128)
-        terms = self.residues * s[..., None] / (s[..., None] + self.poles)
-        return self.constant + self.slope * s + terms.sum(axis=-1)
-
-    def discrete(self, c) -> float:
-        """The fit at real s = c > 0 (the BDF step's c0 / dt): the admittance per kappa of one step's operator."""
-        c = float(c)
-        return self.constant + self.slope * c + float((self.residues * c / (c + self.poles)).sum())
-
-    @property
-    def n_branches(self) -> int:
-        return int(self.poles.size)
-
-
-def _check_band(f_min, f_max, n_poles) -> tuple:
-    f_min, f_max, n_poles = float(f_min), float(f_max), int(n_poles)
-    if not (math.isfinite(f_min) and math.isfinite(f_max) and 0.0 < f_min < f_max):
-        raise ValueError(f'impedance fit: needs 0 < f_min < f_max (finite, Hz), got f_min = {f_min!r}, f_max = '
-                         f'{f_max!r}')
-    if not 1 <= n_poles <= MAX_POLES:
-        raise ValueError(f'impedance fit: n_poles must be 1 .. {MAX_POLES}, got {n_poles}')
-    return f_min, f_max, n_poles
-
-
-def _log_samples(low, high, per_decade, minimum) -> np.ndarray:
-    count = max(int(math.ceil(per_decade * math.log10(high / low))) + 1, minimum)
-    return np.geomspace(low, high, count)
+class AdmittanceFit(FosterSeries):
+    """sqrt(s) ~ constant + slope s + sum residues s / (s + poles) (a RATE foster_series.FosterSeries; s in rad/s;
+    constant and residues in s^(-1/2), slope in s^(1/2), poles in rad/s; every value >= 0, residues > 0) fitted over
+    [f_min, f_max] Hz with its max_relative_error there (fit_error)."""
+    f_min: float = math.nan
+    f_max: float = math.nan
+    max_relative_error: float = math.nan
 
 
 @lru_cache(maxsize=32)
 def fit_sqrt_admittance(f_min, f_max, n_poles=DEFAULT_POLES) -> AdmittanceFit:
     """AdmittanceFit of sqrt(s) over [f_min, f_max] Hz with n_poles Foster branches (module header; cached per
     arguments: the definition's validation and the build share one fit)."""
-    from scipy.optimize import nnls
-    f_min, f_max, n_poles = _check_band(f_min, f_max, n_poles)
-    omega_min, omega_max = 2.0 * math.pi * f_min, 2.0 * math.pi * f_max
-    centre = math.sqrt(omega_min * omega_max)
-    x = _log_samples(omega_min / centre, omega_max / centre, FIT_SAMPLES_PER_DECADE, MIN_FIT_SAMPLES)
-    poles = np.geomspace(omega_min / centre / POLE_EXTENSION, omega_max / centre * POLE_EXTENSION, n_poles)
-    s = 1j * x
-    target = np.sqrt(s)
-    columns = np.concatenate([np.ones((x.size, 1)), s[:, None], s[:, None] / (s[:, None] + poles[None, :])], axis=1)
-    scale = 1.0 / np.abs(target)
-    rows = columns * scale[:, None]
-    matrix = np.concatenate([rows.real, rows.imag], axis=0)
-    rhs = np.concatenate([(target * scale).real, (target * scale).imag])
-    norms = np.linalg.norm(matrix, axis=0)
-    coefficients, _ = nnls(matrix / norms, rhs, maxiter=50 * matrix.shape[1])
-    coefficients = coefficients / norms
-    root = math.sqrt(centre)
-    residues = coefficients[2:] * root
-    keep = residues > 0.0
-    fit = AdmittanceFit(constant=float(coefficients[0]) * root, slope=float(coefficients[1]) / root,
-                        residues=residues[keep], poles=poles[keep] * centre, f_min=f_min, f_max=f_max,
-                        max_relative_error=math.nan)
-    error = fit_error(fit, f_min, f_max)
-    return AdmittanceFit(fit.constant, fit.slope, fit.residues, fit.poles, f_min, f_max, error)
+    f_min, f_max, n_poles = check_band(f_min, f_max, n_poles, 'impedance fit')
+    series = fit_foster(np.sqrt, f_min, f_max, n_poles)
+    return AdmittanceFit(series.constant, series.slope, series.residues, series.poles, f_min=f_min, f_max=f_max,
+                         max_relative_error=fit_error(series, f_min, f_max))
 
 
 def fit_error(fit, f_min, f_max, samples_per_decade=CHECK_SAMPLES_PER_DECADE) -> float:
     """Closed-form check: max over [f_min, f_max] Hz of |fit(j omega) - sqrt(j omega)| / |sqrt(j omega)|."""
-    omega = 2.0 * math.pi * _log_samples(float(f_min), float(f_max), samples_per_decade, 2)
-    exact = np.sqrt(1j * omega)
-    return float(np.max(np.abs(fit.value(1j * omega) - exact) / np.abs(exact)))
+    return _series_error(fit, np.sqrt, f_min, f_max, samples_per_decade=samples_per_decade)
 
 
 def branch_update(fit, c, kappa, rate, history_states, dt) -> np.ndarray:
     """(n_branches, ...) branch states z_k at the step end of the BDF step dz/dt + p z = kappa r dA/dt with dz/dt ~ c z
     - history_states / dt: z_k = (kappa r_k rate + history_k / dt) / (c + p_k), rate the step's dA/dt (c A - history_A
-    / dt) at the dofs, history_states (n_branches, ...) the weighted earlier states (w_n z_n + w_previous z_n-1)."""
+    / dt) at the dofs, history_states (n_branches, ...) the weighted earlier states (w_n z_n + w_previous z_n-1). (The
+    branch-first layout of the surface terms; foster_series.FosterSeries.states is the branch-last form.)"""
     denominator = (float(c) + fit.poles).reshape((-1,) + (1,) * np.ndim(rate))
     residues = fit.residues.reshape(denominator.shape)
     return (float(kappa) * residues * rate + history_states / float(dt)) / denominator

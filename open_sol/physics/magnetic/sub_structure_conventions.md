@@ -434,9 +434,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   feature on x_lo). Curl at points: planar one point per element (exact for P1), axisymmetric the degree-4 rule
   (`AXISYMMETRIC_DEGREE`, 6 points; B ~ A / r varies). Every new element pass must loop over `self._weights` points,
   not assume one.
-- Materials per element (`_set_materials`, curve index LINEAR / SATURATION_CURVE / bh_curve table k / HYSTERETIC):
-  linear H = diag(nu) (B - B_r); saturating curves (saturation_polarization of the initial mu_dc, or a bh_curve
-  table through `add_bh_curve`): isotropic only (J_s refuses differing mu_dc axes), H = nu(|B|) B per point with the
+- Materials per element (`_set_materials`, curve index LINEAR / SATURATION_CURVE / bh_curve table k / HYSTERETIC;
+  MAGNET -4 and DISPERSIVE -5 below): linear H = diag(nu) (B - B_r); saturating curves (saturation_polarization of
+  the initial mu_dc, or a bh_curve table through `add_bh_curve`): isotropic only (J_s refuses differing mu_dc axes), H = nu(|B|) B per point with the
   full symmetric tangent nu I + (nu_d - nu) e e^T and the exact energy int H dB; refused beside remanence (no
   saturating magnets) and beside ja_ms (the model saturates itself), at validation and build.
 - Hysteresis (ja_ms > 0): the model is inverse (B in, H out), driven by the element-mean B (`_mean_operator`; P1
@@ -1022,8 +1022,29 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   are rebuilt with the host system (frequency, sigma, mu changes); 2D: applied after the effective_curve nu (the stack
   permeability, not per sheet), triangles refuse them beside a small-signal (biased) nu_xy, AC 3D refuses
   effective / small-signal elements inside a lamination. Not done: litz on AC 3D (needs the strand direction for an
-  anisotropic proximity tensor), any transient homogenization (a static equivalent is the user's anisotropic mu_dc: in
-  plane F mu_s + 1 - F, normal 1 / (F / mu_s + 1 - F)), 2D magnetostatics coil matrices.
+  anisotropic proximity tensor), transient homogenization in 3D and in the 2D periodic steady state (refused), 2D
+  magnetostatics coil matrices.
+- Transient homogenization (2D magnetic_fields_transient; `transient_homogenization.py` header: what is exact and what
+  approximated; `definition_transient_homogenization.py`): laminated_core (exact sheet modes + one lumped tail with the
+  exact dc share and first moment) and coil `winding` 'litz' (proximity: low-order slope or a passive fit of nu_r(s)
+  with the dc value 1 held; skin: `SkinLadder`, an RL ladder in the coil voltage / the circuit port's series and
+  offset). Elements get curve index DISPERSIVE (not LINEAR: `_linear_blocks` are 0 there, `_tangent_matrix` adds
+  `DispersiveRegion.blocks(scale)` BEFORE the linear early return, `_constitutive` fills H there; anything new that
+  walks curve indices must handle -5). The model stays linear: per step H = nu(c) B - offset per rule point; the offset
+  load is `_dispersive_load` (added in `_linear_load` only: a nonlinear model's force already holds it). Step context
+  (`_begin_dispersive` in `_attempt`, `_end_dispersive` in `_accept` / `_release_step`); outside a step the regions
+  answer the dc law (the remanent load, the rest seed). Branch states move in `_finish_step` only. Rebuilds keep them
+  (`DispersiveRegion.adopt` by (label, name); a changed layout or a new region during a run raises). Laminated
+  elements have sigma_eddy 0. Loss: homogenized_loss_energy (a term of energy_balance_error), q_eddy and the heat
+  port; the litz skin / R_dc loss is neither (`<coil>_ohmic_loss` scalar only). The proximity fit error needs the
+  drawn area (the fill): reported as finalize_warnings, not by validation. Refused: non-LINEAR laws, remanence,
+  overlaps (coils / conductors / superconductors / band / impedance conductors / other laminations), periodic
+  study (`periodic_fem._refuse` and validation).
+- `foster_series.py` is the shared positive-real -> Foster series -> BDF branch-state module (impedance boundary,
+  laminations, litz). RATE (power y dx/dt) vs LEVEL (power x dy/dt) decides the energy and loss formulas; the skin
+  ladder uses a RATE series as an impedance (V = R z(s) I), so its loss is R (I^2 + sum z^2 / r), not
+  `loss_rate`. Arrays: branch axis LAST (`surface_impedance_fit.branch_update` keeps its branch-first layout for
+  transient_surfaces).
 
 ## Nonlinear magnets, initial JA magnetisation, superconductors (magnet_law.py, superconductor.py)
 - Shared vocabulary in `definition_magnets.py` (one Param object per name for magnetostatics, both transient types;
@@ -1071,7 +1092,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   Kuhn ring, axis vs computed rings with inductance_matrix and the AC 3D impedance_matrix) and
   `selftests_homogenization.py` (registered by definition_ac: formula limits, a resolved vs homogenized lamination
   stack against the exact 1D solution, a 4 x 4 litz bundle, impedance-matrix reciprocity / superposition). Their
-  model tolerances were set before a first run (uncalibrated).
+  model tolerances were set before a first run (uncalibrated). `selftests_transient_homogenization.py` (registered by
+  definition_transient): 8-triangle 1D cuts with uniform B, so the FEM equals a scalar replay of the series
+  (`_replay`); a lamination step against the exact sheet series, a litz bundle against the classical proximity loss
+  (uncalibrated as well).
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
   the run's cells (`_planar_line_solution`, `_axisymmetric_line_solution` with the doubled axis conductance), float64
   CG 1e-12, tolerance 1e-6; circuit-row / Poynting identities enter the error scaled by 1e-6 / 1e-10. Triangles
