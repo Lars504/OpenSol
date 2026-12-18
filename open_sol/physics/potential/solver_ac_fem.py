@@ -2,9 +2,10 @@
 time-harmonic potential -div((sigma + j omega eps0 eps) grad V) = 0 by complex Lagrange P1 / P2 on the window
 elements, a diagonal admittivity per axis from the sigma_dc / eps_dc arrays. Grounds (V = 0) and terminals sit on
 boundaries (outer faces or object outlines / interfaces): a voltage terminal holds its dofs at V e^(j phase); a current
-or circuit terminal ties its dofs to one floating unknown (an equipotential electrode) whose row carries the injected
-current. One complex symmetric host factor per operator through the 'linear' sparse_direct role (magnetic.circuit
-RecycledFactor: LDL^T, recycled GMRES after a material change). Terminal and ground currents are the reactions of the
+or circuit terminal ties its dofs to one floating unknown (an equipotential electrode: a fem.periodic_constraints class,
+shared with periodic pairs) whose row carries the injected current. One complex symmetric host factor per operator
+through the 'linear' sparse_direct role (magnetic.circuit RecycledFactor: LDL^T, recycled GMRES after a material
+change). Terminal and ground currents are the reactions of the
 full operator (their sum is zero to the solve precision: conservation_records); fields are per element (D12: element
 means), V nodal for display. External circuits (circuit drive) use the port protocol circuit_ports / circuit_solve."""
 import math
@@ -19,11 +20,13 @@ from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.assembly import assemble_stiffness
 from ...fem.assembly3d import assemble_lagrange_stiffness_3d, rule_values_3d
+from ...fem.diffusion import ReducedSplit
 from ...fem.dofs import lagrange_dofs
 from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.elements import element_geometry
 from ...fem.indicators import lagrange_at
 from ...fem.mesh3d import sliver_warnings
+from ...fem.periodic_constraints import PeriodicConstraints, electrode_pairs
 from ...fem.quadrature import triangle_rule
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.renderer3d import LagrangeSampleRenderer
@@ -66,21 +69,28 @@ class ACGround:
 
 @dataclass(frozen=True, eq=False)
 class _HostSystem:
-    """Host arrays of one assembly: the full complex operator over the window elements (reactions), the prolongation
-    unknowns -> dofs (CSR, zero rows on held dofs) and its transpose, the solved matrix P^T K P, the held dofs, the
-    floating terminals (unknown n_free + k each) and the per-element admittivity (n_elements, d) [S/m]."""
+    """Host arrays of one assembly: the full complex operator over the window elements (reactions), its free x held
+    coupling block, the tie classes (PeriodicConstraints) and the MasterSlaveReduction of the free dofs onto their
+    class roots, the solved matrix P^T K_ff P, the sorted free / held dofs and the held mask, seed (the held mask before
+    propagation through the classes when a tied dof is held, else None: held values then propagate per solve), the
+    floating (current / circuit) terminals with their reduced columns and the per-element admittivity (n_elements, d)
+    [S/m]."""
     operator: object
-    prolong: object
-    restrict: object
+    coupling: object
+    constraints: object
+    reduction: object
     matrix: object
+    free: np.ndarray
+    fixed: np.ndarray
     held: np.ndarray
+    seed: object
     floating: tuple
-    n_free: int
+    columns: np.ndarray
     admittivity: np.ndarray
 
     @property
     def n_unknowns(self) -> int:
-        return self.n_free + len(self.floating)
+        return self.reduction.n_reduced
 
 
 class PotentialACFEMPhysics(PhysicsSolver):
@@ -153,6 +163,9 @@ class PotentialACFEMPhysics(PhysicsSolver):
         self.grounds = []
         self.probes = []             # (FieldProbe, element, reference)
         self.values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
+        self._periodic_pairs = []    # (destination, source, sign) full-numbering ties (add_periodic_pairs)
+        self._constraints = None     # PeriodicConstraints of the electrode ties + periodic pairs, None: rebuild
+        self._split = ReducedSplit()   # free x free / free x held slot maps kept across re-assemblies
         self._host = None
         self._host_dirty = True
         self._source_dirty = True
@@ -317,8 +330,20 @@ class PotentialACFEMPhysics(PhysicsSolver):
         value = (float(voltage) if drive == 'voltage' else float(current)) * np.exp(1j * math.radians(float(phase)))
         terminal = ACTerminal(name, self._claim(name, entities), drive, complex(value))
         self.terminals.append(terminal)
+        if drive != 'voltage':
+            self._constraints = None   # a new electrode class
         self._host_dirty = True
         return terminal
+
+    def add_periodic_pairs(self, destination, source, sign) -> None:
+        """Tie full-numbering dofs V_destination = sign V_source (+1 periodic, -1 antiperiodic;
+        fem.periodic_constraints) in the same classes as the current / circuit terminals' electrode ties; held values
+        (grounds, voltage terminals) propagate through the classes."""
+        destination = np.asarray(destination, dtype=np.int64).reshape(-1)
+        self._periodic_pairs.append((destination, np.asarray(source, dtype=np.int64).reshape(-1),
+                                     np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
+        self._constraints = None
+        self._host_dirty = True
 
     def set_terminal_value(self, terminal: ACTerminal, amplitude: float, phase: float = 0.0) -> None:
         """New voltage [V] or current [A] amplitude (phase [deg]) of a voltage / current terminal (swept feature
@@ -403,12 +428,13 @@ class PotentialACFEMPhysics(PhysicsSolver):
     # --- external circuit port protocol (core.circuit) ----------------------------
     def circuit_ports(self, host) -> list:
         """[(terminal, column (n_unknowns,), voltage_scale, series, offset)] of the circuit terminals: the field rhs
-        gains column x I, the port voltage is voltage_scale (column . x) + series I + offset (the floating unknown)."""
+        gains column x I, the port voltage is voltage_scale (column . x) + series I + offset (the floating unknown: the
+        reduced column of the terminal's class root)."""
         ports = []
-        for k, terminal in enumerate(host.floating):
+        for terminal, index in zip(host.floating, host.columns.tolist()):
             if terminal.drive == 'circuit':
                 column = np.zeros(host.n_unknowns, dtype=np.complex128)
-                column[host.n_free + k] = 1.0 / self.scale
+                column[index] = 1.0 / self.scale
                 ports.append((terminal, column, self.scale, 0.0, 0.0))
         return ports
 
@@ -470,9 +496,22 @@ class PotentialACFEMPhysics(PhysicsSolver):
         """Time average of a squared phasor magnitude: 1 / 2 (peak phasors), 1 at 0 Hz (DC values)."""
         return 1.0 if self.stationary else 0.5
 
+    def _tie_constraints(self) -> PeriodicConstraints:
+        """Tie classes on the full numbering: every current / circuit terminal's dofs +1 to its lowest dof
+        (electrode_pairs) plus the periodic pairs; kept until a floating terminal or a pair is added."""
+        if self._constraints is None:
+            floating = [terminal for terminal in self.terminals if terminal.drive != 'voltage']
+            pairs = [electrode_pairs([terminal.dofs for terminal in floating], [terminal.name for terminal in floating],
+                                     label=self._label), *self._periodic_pairs]
+            self._constraints = PeriodicConstraints(self.dofs.n_dofs, *(np.concatenate(parts) for parts in zip(*pairs)),
+                                                    label=self._label)
+        return self._constraints
+
     def _build_host(self):
-        """Complex operator over the window elements, the reduction (held / tied dofs) and P^T K P."""
-        import scipy.sparse
+        """Complex operator over the window elements; held dofs (grounds, voltage terminals, untied dofs no window
+        element touches; a class with a held member is held: propagate), the free dofs reduced onto their class roots
+        (MasterSlaveReduction, pattern-stable P^T K_ff P: one column per floating terminal and periodic class) and the
+        free x held coupling of the rhs (ReducedSplit gathers while pattern and held set repeat)."""
         admittivity = self._admittivity()
         if self.dimensions == 3:
             operator = assemble_lagrange_stiffness_3d(self.dofs, admittivity, elements=self.elements)
@@ -480,25 +519,32 @@ class PotentialACFEMPhysics(PhysicsSolver):
             operator = assemble_stiffness(self.dofs, admittivity, axisymmetric=self.axisymmetric,
                                           elements=self.window)
         operator = operator.tocsr()
+        constraints = self._tie_constraints()
         n_dofs = self.dofs.n_dofs
         held = np.ones(n_dofs, dtype=bool)
         held[self.dofs.element_dofs[self.elements].ravel()] = False   # dofs no window element touches stay held
+        held[constraints.tied] = False   # unless tied: the class stands for them (its other members carry the rows)
         for ground in self.grounds:
             held[ground.dofs] = True
-        floating = tuple(terminal for terminal in self.terminals if terminal.drive != 'voltage')
-        tied = np.zeros(n_dofs, dtype=bool)
         for terminal in self.terminals:
             if terminal.drive == 'voltage':
                 held[terminal.dofs] = True
-            else:
-                tied[terminal.dofs] = True
-        held &= ~tied
-        free = np.flatnonzero(~held & ~tied)
-        index = np.full(n_dofs, -1, dtype=np.int64)
-        index[free] = np.arange(free.size)
-        for k, terminal in enumerate(floating):
-            index[terminal.dofs] = free.size + k
-        n_unknowns = free.size + len(floating)
+        seed = None
+        if constraints.tied.size:
+            propagated = ~np.isnan(constraints.propagate(np.where(held, 0.0, np.nan)))   # incl. zero classes
+            if propagated[constraints.tied].any():
+                seed, held = held, propagated
+        floating = tuple(terminal for terminal in self.terminals if terminal.drive != 'voltage')
+        roots = np.array([terminal.dofs[0] for terminal in floating], dtype=np.int64)
+        if held[roots].any():
+            name = floating[int(np.argmax(held[roots]))].name
+            raise ValueError(f"{self._label()}: {name!r} (a current / circuit terminal) is tied through a periodic "
+                             'condition to a ground, a voltage terminal or an antiperiodic zero: its potential is not '
+                             'floating; move it off the periodic boundary or drive it by voltage')
+        free = np.flatnonzero(~held)
+        fixed = np.flatnonzero(held)
+        reduction = constraints.reduction(free)
+        n_unknowns = reduction.n_reduced
         rows = 0 if self.circuit is None else self.circuit.n_rows
         self.host_solver.hint_unknowns(n_unknowns + rows)
         limit = SPLU_3D_LIMIT_UNKNOWNS if self.dimensions == 3 else SPLU_LIMIT_UNKNOWNS
@@ -506,41 +552,46 @@ class PotentialACFEMPhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: {n_unknowns + rows:,} complex unknowns exceed the {limit:,} limit of '
                              'the host direct solver: coarsen the mesh, use linear elements or run on the gpu with '
                              'cuDSS')
-        mapped = np.flatnonzero(index >= 0)
-        prolong = scipy.sparse.csr_matrix((np.ones(mapped.size), (mapped, index[mapped])), shape=(n_dofs, n_unknowns))
-        restrict = prolong.T.tocsr()
-        matrix = (restrict @ operator @ prolong).tocsr()
-        self._host = _HostSystem(operator, prolong, restrict, matrix, held, floating, int(free.size), admittivity)
+        reduced, coupling = self._split.split(operator, free, fixed)
+        matrix = reduction.reduce(reduced)
+        self._host = _HostSystem(operator, coupling, constraints, reduction, matrix, free, fixed, held, seed, floating,
+                                 reduction.column_of(roots), admittivity)
         self._operator_revision += 1
         self._host_dirty = False
         self._source_dirty = True
         if self.circuit is not None:
             self.circuit.operator_changed()
 
-    def _held_values(self):
-        """(n_dofs,) complex: the voltage terminals' values on their dofs, 0 elsewhere."""
+    def _held_values(self, host):
+        """(n_dofs,) complex: the voltage terminals' values on their dofs (propagated through the tie classes when a
+        tied dof is held), 0 elsewhere."""
         values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
         for terminal in self.terminals:
             if terminal.drive == 'voltage':
                 values[terminal.dofs] = terminal.value
+        if host.seed is not None:
+            real, imag = (host.constraints.propagate(np.where(host.seed, part, np.nan))
+                          for part in (values.real, values.imag))
+            values = np.where(host.held, real + 1j * imag, 0.0)
         return values
 
     def _solve(self):
         """Solve the reduced system (through the external circuit when one drives terminals), then the terminal and
         ground phasors from the reactions K V."""
         host = self._host
-        held_values = self._held_values()
-        rhs = -(host.restrict @ (host.operator @ held_values))
-        for k, terminal in enumerate(host.floating):
+        held_values = self._held_values(host)
+        rhs = -host.reduction.restrict(host.coupling @ held_values[host.fixed])
+        for terminal, column in zip(host.floating, host.columns.tolist()):
             if terminal.drive == 'current':
-                rhs[host.n_free + k] += terminal.value / self.scale
+                rhs[column] += terminal.value / self.scale
         if self.circuit is None:
             solution = self._factor.solve(host.matrix, rhs, self._operator_revision)
         else:
             solution = (self.circuit.solve_stationary(self, host, rhs) if self.stationary
                         else self.circuit.solve_harmonic(self, host, rhs))
         solution = np.asarray(solution)[:host.n_unknowns]
-        values = host.prolong @ solution + held_values
+        values = held_values   # 0 on the free dofs
+        values[host.free] = host.reduction.prolong(solution)
         self.values = values
         reactions = host.operator @ values
         for terminal in self.terminals:

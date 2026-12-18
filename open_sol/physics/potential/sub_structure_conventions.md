@@ -75,9 +75,16 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   `magnetic.circuit.RecycledFactor` (the potential package may import magnetic, never the reverse). Its material
   Params are definition.py's own objects (schema `_require_matching_material_properties`), so definition_ac imports
   definition at module level and definition.register imports definition_ac inside the function (no cycle).
-- Unknowns: free dofs, then one tied unknown per current / circuit terminal (prolongation P, solved matrix P^T K P);
-  ground / voltage-terminal dofs and dofs no window element touches are held. Grounds and terminals must not share a
-  dof (`_claim` raises): a shared node would short them silently. Currents are reactions of the full operator x
+- Unknowns: one `fem.periodic_constraints` reduction (`_build_host`): a current / circuit terminal is an electrode
+  class (`electrode_pairs`, root = its lowest dof), and `add_periodic_pairs` (list `_periodic_pairs`, for periodic
+  conditions) joins the same union-find; never build a second P by hand. Reduced columns are ordered by class root
+  (a terminal's column is `MasterSlaveReduction.column_of(dofs[0])`, stored as `host.columns`: circuit ports and
+  current loads use it, not an index after the free dofs). Ground / voltage-terminal dofs and untied dofs no window
+  element touches are held; a class with a held member (or an antiperiodic zero class) is held as a whole, its values
+  propagated per solve (`host.seed`), and a floating terminal in such a class raises. Constraints are kept until a
+  floating terminal or pair is added; `ReducedSplit` + `reduce` keep slot maps, so a material / frequency rebuild is
+  value gathers on one pattern. Grounds and terminals must not share a dof (`_claim` raises at add time, covering
+  grounds and voltage terminals too): a shared node would short them silently. Currents are reactions of the full operator x
   scale (2D planar: thickness, axisymmetric: 2 pi, 3D: 1), so terminal + ground currents sum to zero exactly
   (`conservation_records`, 'terminal_current_sum') and the terminal powers equal joule_loss.
 - External circuits use the port protocol `circuit_ports(host)` / `circuit_solve(rhs)` and the solver attribute
