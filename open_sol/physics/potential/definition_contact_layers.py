@@ -149,7 +149,7 @@ _REFUSED = {   # kind -> feature types that may not share objects with a film (t
     'currents': ('voltage', 'current_density', 'infinite_elements'),
     'electrostatics': ('voltage', 'surface_charge', 'infinite_elements'),
     'ac': ('ground', 'terminal', 'infinite_elements'),
-    'transient': ('ground', 'terminal'),
+    'transient': ('ground', 'terminal', 'infinite_elements'),
 }
 _REFUSED_WHY = {
     'voltage': 'a voltage on the outline holds both sides of the film (shorted) and a tied outline cannot split',
@@ -334,8 +334,8 @@ _REFUSAL_TEXT = {
                        'reached by the film are errors; a terminal (drive voltage) holds its own side only.'),
     'ac': ('Grounds and terminals on the film, infinite elements touching it and a periodic face reached by it are '
            'errors (a ground / terminal holds both sides: put it on a boundary off the film).'),
-    'transient': ('Grounds and terminals on the film and a periodic face reached by it are errors (a ground / '
-                  'terminal holds both sides: put it on a boundary off the film).'),
+    'transient': ('Grounds and terminals on the film, infinite elements touching it and a periodic face reached by '
+                  'it are errors (a ground / terminal holds both sides: put it on a boundary off the film).'),
 }
 _SUMMARY = ('A thin resistive or insulating film, or a contact resistance, on the boundary of the selected objects: '
             'the potential jumps across it without meshing the film.')

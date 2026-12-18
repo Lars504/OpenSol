@@ -1,5 +1,6 @@
 """AC/DC loss -> heat coupling types, each an E13 'sum' contributor into heat volumetric_power right after its source
-solves or steps: currents_ac_heat_joule (electric_currents_ac q_joule), magnetic_3d_heat_induction
+solves or steps: currents_ac_heat_joule (electric_currents_ac q_joule), currents_transient_heat_joule
+(electric_currents_transient Joule loss averaged over the transfer window), magnetic_3d_heat_induction
 (magnetic_fields_ac_3d q_eddy + q_magnetic + its surface-term loss) and magnetic_transient_heat_loss
 (magnetic_fields_transient eddy + hysteresis loss averaged over the transfer window), magnetic_heat_core_loss (q_core of
 the core_loss features of magnetic_fields_ac / _ac_3d / _transient); transforms physics/magnetic/loss_couplings.py;
@@ -13,10 +14,13 @@ from .index_terms import after_source_step, physics_and_type
 
 # = physics.potential.definition_ac / physics.magnetic.definition_ac3d / definition_transient type names (not imported)
 CURRENTS_AC_TYPE_NAME = 'electric_currents_ac'
+CURRENTS_TRANSIENT_TYPE_NAME = 'electric_currents_transient'
 MAGNETIC_AC_3D_TYPE_NAME = 'magnetic_fields_ac_3d'
 MAGNETIC_AC_TYPE_NAME = 'magnetic_fields_ac'
 MAGNETIC_TRANSIENT_TYPE_NAME = 'magnetic_fields_transient'
 CURRENTS_AC_JOULE_NAME = 'currents_ac_heat_joule'      # = selftests_acdc_heat.CURRENTS_AC_JOULE (not imported)
+# = selftests_acdc_heat.CURRENTS_TRANSIENT_JOULE and physics.potential.definition_transient.HEAT_JOULE_COUPLING
+CURRENTS_TRANSIENT_JOULE_NAME = 'currents_transient_heat_joule'
 MAGNETIC_3D_INDUCTION_NAME = 'magnetic_3d_heat_induction'
 TRANSIENT_LOSS_NAME = 'magnetic_transient_heat_loss'   # = selftests_acdc_heat.TRANSIENT_LOSS (not imported)
 CORE_LOSS_NAME = 'magnetic_heat_core_loss'
@@ -41,6 +45,13 @@ def _term(ctx, coupling_spec, every, source_field, transform=None):
 
 def _create_currents_ac_joule(ctx, coupling_spec, values, every):
     return _term(ctx, coupling_spec, every, 'q_joule')
+
+
+def _create_currents_transient_joule(ctx, coupling_spec, values, every):
+    """The window-averaged Joule loss of electric_currents_transient (its take_loss_power port, enabled here: the
+    solver accumulates the window only for a reader)."""
+    ctx.sim.physics[coupling_spec.source].enable_loss_window()
+    return _term(ctx, coupling_spec, every, 'q_joule', TransientLossHeatSource())
 
 
 def _create_magnetic_3d_induction(ctx, coupling_spec, values, every):
@@ -81,16 +92,16 @@ def _geometry_issues(vctx, coupling_spec, values):
 
 
 def _transient_loss_issues(vctx, coupling_spec, values):
-    """Error for a second enabled coupling of this type (magnetic_transient_heat_loss or _3d_heat_loss) reading the
-    same source (each transfer restarts the source's loss window, so a second reader would see only what the first
-    left), plus the geometry check."""
+    """Error for a second enabled coupling of this type (magnetic_transient_heat_loss, _3d_heat_loss or
+    currents_transient_heat_joule) reading the same source (each transfer restarts the source's loss window, so a
+    second reader would see only what the first left), plus the geometry check."""
     readers = [coupling.name for coupling in vctx.spec.couplings
                if coupling.enabled and coupling.type == coupling_spec.type and coupling.source == coupling_spec.source]
     issues = []
     if len(readers) > 1 and readers[0] != coupling_spec.name:
         issues.append(Issue('error', ('coupling', coupling_spec.name),
                             f"'{readers[0]}' already reads the loss of '{coupling_spec.source}': each transfer "
-                            f'restarts its loss window, so one {coupling_spec.type} per magnetic physics'))
+                            f'restarts its loss window, so one {coupling_spec.type} per source physics'))
     return issues + _geometry_issues(vctx, coupling_spec, values)
 
 
@@ -142,6 +153,32 @@ CURRENTS_AC_HEAT_JOULE = CouplingType(
                 'electro-thermal loop).',
     create=_create_currents_ac_joule,
     validate=_geometry_issues,
+    writes=writes_heat_source,
+    mesh_transfer='value')
+
+CURRENTS_TRANSIENT_HEAT_JOULE = CouplingType(
+    CURRENTS_TRANSIENT_JOULE_NAME, 'Joule heating (transient electric currents -> heat)', CURRENTS_TRANSIENT_TYPE_NAME,
+    HEAT_TYPE_NAME,
+    summary='Turns the resistive heating of the time-dependent currents, averaged over the time since the previous '
+            'transfer, into a heat source of the heat physics. It adds up with the other heating couplings of that '
+            'heat physics.',
+    description='Per element the mean of sigma_dc |E|^2 (element means of the instantaneous conduction loss of each '
+                'accepted step, dt-weighted over the steps and sub-steps since the previous transfer: '
+                'take_loss_power) becomes the heat source; ' + HEAT_SOURCE_SUM_TEXT + ' Its window integral (2D '
+                'planar times the thickness setting, axisymmetric over the rings) is the gain of dissipated_energy '
+                'over the window / its length, less two parts that are not volume heat in the drawn region: the '
+                'contact_layer film losses (surface terms, <feature>_loss) and the share of an infinite-element layer '
+                '(the exterior). Displacement currents dissipate nothing (eps_dc is real; dielectric dispersion is '
+                'refused by the transient type). Transient heat: each heat step gets the mean loss of its window '
+                '(every 1: the previous currents step). Steady heat (time_mode stationary): each heat solve follows '
+                'the mean loss of its window, a quasi-static temperature: choose the every (here, or through the heat '
+                'every) so a window spans whole periods of a periodic drive (e.g. every = the study steps: the mean '
+                'over the whole run). Each transfer restarts the window: one such coupling per currents physics '
+                '(validation error). No step since the last transfer: the heat keeps its last source. A sigma_dc '
+                'expression of heat_T closes the electro-thermal loop (each change rebuilds and refactorises the '
+                'currents operators).',
+    create=_create_currents_transient_joule,
+    validate=_transient_loss_issues,
     writes=writes_heat_source,
     mesh_transfer='value')
 
@@ -213,6 +250,12 @@ def _transient_selftest_cases():
     return TRANSIENT_HEAT_CASES
 
 
+def _currents_transient_selftest_cases():
+    """The currents_transient_heat_joule SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_acdc_heat import CURRENTS_TRANSIENT_HEAT_CASES
+    return CURRENTS_TRANSIENT_HEAT_CASES
+
+
 def _magnetic_3d_induction_selftest_cases():
     """The magnetic_3d_heat_induction SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_acdc_heat import MAGNETIC_3D_INDUCTION_CASES
@@ -234,6 +277,9 @@ def register(registry, physics):
     if CURRENTS_AC_TYPE_NAME in names:
         registry.register_coupling(CURRENTS_AC_HEAT_JOULE)
         registry.register_selftests(_currents_selftest_cases)
+    if CURRENTS_TRANSIENT_TYPE_NAME in names:
+        registry.register_coupling(CURRENTS_TRANSIENT_HEAT_JOULE)
+        registry.register_selftests(_currents_transient_selftest_cases)
     if MAGNETIC_AC_3D_TYPE_NAME in names:
         registry.register_coupling(MAGNETIC_3D_HEAT_INDUCTION)
         registry.register_selftests(_magnetic_3d_induction_selftest_cases)

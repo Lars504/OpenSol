@@ -173,19 +173,28 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   pays.
 
 ## Open boundaries (`open_boundaries.py`: infinite_elements, periodic_condition)
-- Both features run on triangles and tetrahedra for electric_currents, electrostatics and electric_currents_ac (not
-  on tensor meshes: polar `angle_wrap` covers sectors there; PotentialTransientFEMPhysics wires none). One factory per
-  feature (`infinite_elements_feature(kind)`, `periodic_feature(kind)`, kind 'currents' / 'electrostatics' / 'ac'):
-  texts, validation and memory items live there, definition.py / definition_ac.py only list them and call
-  `apply_periodic_conditions` at create (after the mirror faces, before any face / electrode feature).
+- Both features run on triangles and tetrahedra for electric_currents, electrostatics, electric_currents_ac and
+  electric_currents_transient (not on tensor meshes: polar `angle_wrap` covers sectors there). One factory per
+  feature (`infinite_elements_feature(kind)`, `periodic_feature(kind)`, kind 'currents' / 'electrostatics' / 'ac' /
+  'transient'): texts, validation and memory items live there, the definitions only list them and call
+  `apply_periodic_conditions` at create (after the mirror faces, before the contact layers and any face / electrode
+  feature).
+- The AC and transient solvers share one implementation, `solver_ac_fem.OpenBoundaryHost` (add_periodic_condition,
+  set_infinite_elements, the layer checks, `_stiffness` stretched in the layer): a rule changes there, never in a
+  copy. The transient solver stretches sigma and eps0 eps through the same map, so C = tau G holds in the layer for a
+  homogeneous exterior; its totals are quadratic forms of the full stretched G / C (the exterior included, no
+  separate layer matrices as in AC), its element fields read 0 in the layer and beyond, the current to infinity
+  (conduction + displacement reactions on `_infinite_dofs`) joins `conservation_records`, and current sources in the
+  layer raise at the host build (`_check_layer_boundaries` override).
 - The infinite apply passes `axis=` / `pole_distance=` by keyword: the shared `model.definition_infinite` 2D apply
   passes pole_distance positionally, which is `axis` of `FEMDiffusionPhysicsCommon.set_infinite_elements`.
 - The layer is ground at infinity: its outer surface (`fem.diffusion.layer_outer_surface`, shared by the DC and AC
   solvers) and the elements beyond it are held at 0, so it counts as a voltage reference (`_has_anchor`,
   `definition_ac._has_reference`, the matrix features' reference), as does an antiperiodic cut (`antiperiodic_cut`).
   Held regions, outline conditions, grounds / terminals, sources and electrolytes may not reach into it
-  (`check_layer_contents` per DC assembly, AC `_check_layer_boundaries` per host build, the fem systems for volume
-  and point sources, `_infinite_issues` in validation). DC / AC element fields read 0 in it and beyond; the AC totals
+  (`check_layer_contents` per DC assembly, AC / transient `_check_layer_boundaries` per host build, the fem systems
+  for volume and point sources, `_infinite_issues` in validation; transient planar 2D at pole_distance 0: the
+  current targets must balance per waveform). DC / AC element fields read 0 in it and beyond; the AC totals
   add the layer's share as V^H K V of real stretched layer matrices (`_HostSystem.layer_terms`), the AC current to
   infinity enters `conservation_records`.
 - Planar 2D with pole_distance 0 has no solution for a net line charge / current (ln r): validation errors for
@@ -310,12 +319,21 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   results are 'table's of the `terminal_series()` rows (one per accepted sub-step and the initial state), the latest
   values as top-level keys. The adaptive_time_step / time_tolerance Params are circuit_step_params with this type's
   help (adaptive also without a circuit). Waveforms are SPICE source text (`core.circuit_sources.parse_source`;
-  validation parses it, an empty text is the constant value). Not yet: periodic_condition (the solver has
-  add_periodic_pairs; it needs the SymmetryMap dof matching of electric_currents_ac's periodic feature), mirror
-  planes, a coupled operating-point start beside a circuit, couplings (heat Joule), dielectric dispersion (pole ODEs).
+  validation parses it, an empty text is the constant value). Open boundaries: section above. Not yet: mirror
+  planes, a coupled operating-point start beside a circuit, dielectric dispersion (pole ODEs).
+- Heat (currents_transient_heat_joule, `coupling/definitions_acdc.py`): the coupling's create calls
+  `enable_loss_window()` (nothing is accumulated without a reader); each accepted sub-step then adds dt x the element
+  means of sigma |grad phi|^2 (one extra grad phi pass over the conducting elements outside the infinite-element
+  layer: the time estimate prices it when the coupling exists), `take_loss_power` hands out the window mean and
+  restarts it (one reader per physics), and the window is part of `solution_state`. Steady heat gets the same window
+  mean (a quasi-static temperature, the window set by the every); there is no 'whole run' mode. Film losses (surface
+  terms) and the layer's share are not transferred: the source's integral equals the dissipated_energy gain minus
+  those.
 - Self-tests (`selftests_transient.py`): Maxwell-Wagner two layers against the lumped network stepped on the run's
   own times (exact, any scheme / landing / circuit) and the closed form (convergence ratios); a current-charged
-  insulator (exact ramp) on triangles and tetrahedra; example `potential/maxwell_wagner_two_layer_transient`.
+  insulator (exact ramp) on triangles and tetrahedra; example `potential/maxwell_wagner_two_layer_transient`. Open
+  boundaries: `selftests_open_boundaries.py` (a current-charged sphere in an infinite-element layer: phi_n = a_n
+  phi_DC exactly when C = tau G; the periodic column cell); heat: `coupling/selftests_acdc_heat.py`.
 
 ## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`)
 - PotentialPhysics designs the kind's xx / yy coefficient arrays (sigma_dc or eps_dc; the coefficient carries

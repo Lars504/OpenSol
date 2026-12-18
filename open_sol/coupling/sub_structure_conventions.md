@@ -86,7 +86,10 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
 - Transient loss heat (`definitions_acdc.py`): magnetic_transient_heat_loss (planar) and
   magnetic_transient_3d_heat_loss share `_create_transient_loss` (the source's `take_loss_power`, one reader per
   source physics). `_transient_loss_issues` counts the readers per coupling type, so one physics of each type
-  may have its own reader.
+  may have its own reader. currents_transient_heat_joule reads electric_currents_transient through the same port and
+  transform (`TransientLossHeatSource`), but its create first calls the source's `enable_loss_window()` (the solver
+  accumulates no window without a reader); a new window-averaged source either accumulates always or is enabled the
+  same way, before its first step.
 - AC induction heat (magnetic_heat_induction, magnetic_3d_heat_induction): q_eddy + q_magnetic plus the source's
   `surface_loss_density()` port (thin-layer / impedance-boundary loss put into the elements beside the edges / faces,
   W/m^3; None without such features): heat takes only volume sources, so surface losses are deposited in the adjacent

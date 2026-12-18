@@ -1,10 +1,11 @@
 """Model-layer definition of the 'electric_currents_transient' physics type (electric currents in the time domain:
 conduction sigma_dc plus displacement eps0 eps_dc d/dt, the potential on triangles (planar / axisymmetric) or
 tetrahedra; grounds, voltage / current / floating / circuit terminals with SPICE waveforms, volume current sources,
-probes, an external circuit; settings, validation, estimates, scalars, the terminal series tables) and its selftest
-loader; registered by definition.register. Material Params and arrays are electric_currents_ac's (sigma_dc / eps_dc per
-axis: one set of MaterialGrid arrays for both types). The create builds PotentialTransientFEMPhysics
-(solver_transient_fem.py). Imports no cupy at module level."""
+probes, an external circuit, contact layers, infinite elements and periodic conditions (open_boundaries.py); settings,
+validation, estimates, scalars, the terminal series tables) and its selftest loader; registered by definition.register.
+Material Params and arrays are electric_currents_ac's (sigma_dc / eps_dc per axis: one set of MaterialGrid arrays for
+both types). The create builds PotentialTransientFEMPhysics (solver_transient_fem.py). Imports no cupy at module
+level."""
 import math
 from dataclasses import replace
 
@@ -21,6 +22,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          face_conflicts, geometry_param, is_axisymmetric, linear_solver_cudss,
                                          material_follows_state, numpy_calls, selected_material_sets,
                                          validate_points_inside)
+from ...model.definition_infinite import has_infinite_elements
+from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS)
@@ -38,8 +41,11 @@ from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, INITIAL_STATES,
                                TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
                                TRANSIENT_TERMINAL_UNITS, TRANSIENT_TOTALS, transient_field_names)
+from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
 
 CURRENTS_TRANSIENT_TYPE_NAME = 'electric_currents_transient'   # = selftests_transient.CURRENTS_TRANSIENT_TYPE_NAME
+# = coupling.definitions_acdc.CURRENTS_TRANSIENT_JOULE_NAME (not imported): its create enables the solver's loss window
+HEAT_JOULE_COUPLING = 'currents_transient_heat_joule'
 _GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 _BOUNDARY_FEATURES = frozenset({'ground', 'terminal'})
 _WAVEFORM_FEATURES = ('terminal', 'current_source')
@@ -221,10 +227,19 @@ def _params(feature) -> dict:
     return feature.params if isinstance(feature.params, dict) else {}
 
 
-def _has_reference(physics_spec) -> bool:
-    """An enabled ground or voltage-driven terminal (the potential's reference)."""
+def _has_reference(vctx, physics_spec) -> bool:
+    """An enabled ground, voltage-driven terminal, infinite_elements (ground at infinity) or antiperiodic
+    periodic_condition (no constant mode): the potential's reference."""
+    if has_infinite_elements(physics_spec) or antiperiodic_cut(vctx, physics_spec):
+        return True
     return bool(_enabled(physics_spec, 'ground')) or any(_params(feature).get('drive', 'voltage') == 'voltage'
                                                           for feature in _enabled(physics_spec, 'terminal'))
+
+
+def _heat_coupled(spec, physics_spec) -> bool:
+    """An enabled currents_transient_heat_joule reads this physics (its loss window is accumulated)."""
+    return any(coupling.enabled and coupling.type == HEAT_JOULE_COUPLING and coupling.source == physics_spec.name
+               for coupling in spec.couplings)
 
 
 def _has_circuit(physics_spec) -> bool:
@@ -232,10 +247,11 @@ def _has_circuit(physics_spec) -> bool:
 
 
 def _validate_transient(vctx, physics_spec, settings_values):
-    """Mirror planes (error), axisymmetric on tetrahedra (error) and the axis rules, a reference (ground or voltage
-    terminal; error without), initial 'stationary' beside an external circuit or without any conducting material
-    (errors), boundary conflicts, scipy, a cusolver_qr node (error), the host direct size limits, materials with
-    electric_currents_ac's dielectric dispersion properties (error: the time domain would take eps_dc alone)."""
+    """Mirror planes (error), axisymmetric on tetrahedra (error) and the axis rules, a reference (ground, voltage
+    terminal, infinite elements or an antiperiodic cut; error without), initial 'stationary' beside an external
+    circuit or without any conducting material (errors), boundary conflicts, scipy, a cusolver_qr node (error), the
+    host direct size limits, materials with electric_currents_ac's dielectric dispersion properties (error: the time
+    domain would take eps_dc alone)."""
     path = ('physics', physics_spec.name)
     issues = []
     dispersive = dispersion_material_names(vctx.spec)
@@ -253,9 +269,9 @@ def _validate_transient(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, "geometry 'axisymmetric' needs a 2D model; use 'planar' in 3D"))
     elif axisymmetric:
         issues.extend(axisymmetric_issues(vctx, physics_spec, path, CURRENTS_TRANSIENT_TYPE_NAME))
-    if not _has_reference(physics_spec):
-        issues.append(Issue('error', path, 'no ground and no voltage-driven terminal: the potential has no reference; '
-                                           'add a ground feature'))
+    if not _has_reference(vctx, physics_spec):
+        issues.append(Issue('error', path, 'no ground, voltage-driven terminal, infinite elements or antiperiodic '
+                                           'condition: the potential has no reference; add a ground feature'))
     if (settings_values or {}).get('initial') == 'stationary':
         if _has_circuit(physics_spec):
             issues.append(Issue('error', path, "initial 'stationary' beside an external_circuit: the circuit's "
@@ -316,8 +332,8 @@ def _validate_terminal(vctx, physics_spec, feature_spec, values):
 
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
-    """PotentialTransientFEMPhysics with the build's 'linear' runtime and its contact layers (before the grounds /
-    terminals: the films split the dofs); model mirror planes are refused."""
+    """PotentialTransientFEMPhysics with the build's 'linear' runtime, its periodic conditions and contact layers
+    (before the grounds / terminals: the films split the dofs); model mirror planes are refused."""
     if mirror_faces(ctx.spec, physics_spec.name):
         raise ValueError(f"{CURRENTS_TRANSIENT_TYPE_NAME} '{physics_spec.name}' does not unfold over model mirror "
                          'planes')
@@ -327,6 +343,7 @@ def _create(ctx, physics_spec, values):
         axisymmetric=is_axisymmetric(values), thickness=values['thickness'], time_scheme=values['time_scheme'],
         adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING], time_tolerance=values[TIME_TOLERANCE_SETTING],
         initial=values['initial'], host_solver=ctx.solvers(physics_spec.name)['linear'])
+    apply_periodic_conditions(ctx, physics_spec, solver)
     apply_contact_layers(ctx, physics_spec, solver, 'transient')
     return solver
 
@@ -393,7 +410,8 @@ def _terminal_count(physics_spec, feature_type) -> int:
 def _memory_estimate(settings_values, mesh, context):
     """Host: transient_memory_items (G, C, their reductions and one summed operator per kept factor, the assembly's
     element blocks, dof vectors and the potential history, element results, one post-processing chunk, the circuit's
-    port responses, the terminal series over the study), kept_factor_count real LDL^T factors (SuperLU heuristic:
+    port responses, the terminal series over the study, the periodic ties, the heat coupling's loss window; the
+    infinite_elements feature books its own items), kept_factor_count real LDL^T factors (SuperLU heuristic:
     2D FEM fill, 3D n^(4/3), float64; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items per factor);
     device: the float32 element state."""
     from .solver_transient_fem import kept_factor_count, transient_memory_items   # lazy: the solver imports cupy
@@ -416,7 +434,9 @@ def _memory_estimate(settings_values, mesh, context):
                                    factors=factors, circuit_ports=circuit_port_count(physics_spec, ('terminal',)),
                                    n_records=records, n_terminals=_terminal_count(physics_spec, 'terminal'),
                                    n_grounds=_terminal_count(physics_spec, 'ground'),
-                                   n_films=len(enabled_contact_layers(physics_spec)))
+                                   n_films=len(enabled_contact_layers(physics_spec)),
+                                   periodic=bool(enabled_periodic(physics_spec)),
+                                   loss_window=_heat_coupled(context.spec, physics_spec))
     complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
     superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
     kept = f' x {factors} kept step lengths' if factors > 1 else ''
@@ -441,11 +461,11 @@ _POST_PASSES = 6            # float64 passes per rule-point value: gather, gradi
 
 def _time_estimate(settings_values, mesh, context):
     """Per time step one field solve on a kept factor ('linear' role), the right-hand side, reactions, totals and the
-    element fields; once per run the factorisations of the distinct step lengths (transient_solve_counts: the
-    time_step operators, two per waveform / circuit corner, the stationary start) and the extra solves of the corner
-    landings, the stationary start and the circuit port columns. An operator following a state (sigma_dc of heat_T)
-    rebuilds and refactorises once per step (a guess). Adaptive sub-steps and the circuit's own network solves are not
-    priced."""
+    element fields (and, read by currents_transient_heat_joule, the loss window's grad phi pass); once per run the
+    factorisations of the distinct step lengths (transient_solve_counts: the time_step operators, two per waveform /
+    circuit corner, the stationary start) and the extra solves of the corner landings, the stationary start and the
+    circuit port columns. An operator following a state (sigma_dc of heat_T) rebuilds and refactorises once per step
+    (a guess). Adaptive sub-steps and the circuit's own network solves are not priced."""
     from .solver_transient_fem import transient_solve_counts   # lazy: the solver imports cupy
     three_d = mesh.kind == TETRAHEDRON_MESH
     dimensions = 3 if three_d else 2
@@ -472,6 +492,10 @@ def _time_estimate(settings_values, mesh, context):
                          (te.HostStream(_POST_PASSES * 2 * (1 + dimensions) * FLOAT64_BYTES * points
                                         + 2 * n_fields * FLOAT64_BYTES * elements),
                           numpy_calls(40), te.Transfer(n_fields * FLOAT32_BYTES * elements)), per_step=True))
+    if _heat_coupled(context.spec, physics_spec):   # _accumulate_loss: one grad phi pass per accepted step
+        items += (te.TimeItem('Joule loss window (heat coupling)', 'step', 1.0, 'exact',
+                              (te.HostStream(_POST_PASSES * (1 + dimensions) * FLOAT64_BYTES * points
+                                             + 2 * FLOAT64_BYTES * elements), numpy_calls(15)), per_step=True),)
     host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
     system = dict(unknowns=unknowns, nnz=entries, value_bytes=FLOAT64_BYTES, dimensions=dimensions, **host)
     linear = context.solver_work('linear', solves=1.0, solves_kind='guess' if adaptive else 'exact', per_step=True,
@@ -509,7 +533,7 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
     cells = 'tetrahedra' if mesh_kind == TETRAHEDRON_MESH else 'triangles'
     return (f'Finite elements on {cells} ({order}) for the electric potential, stepped in time with one direct solve '
-            'per step.', [])
+            'per step.' + open_boundary_solve_text(physics_spec), [])
 
 
 # ---- texts ----
@@ -558,8 +582,10 @@ _PHYSICS_DESCRIPTION = (
     'circuit (SPICE netlist with diodes, switches, transistors). Backward Euler or BDF2, fixed or adaptive steps, '
     'landing on every waveform / circuit corner. One real symmetric LDL^T per step length through the linear solver '
     '(Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU), a few kept. Fields are '
-    'element means; V is nodal in the display. Needs a ground or a voltage terminal. Mirror planes are refused. Same '
-    'material properties as electric_currents_ac.')
+    'element means; V is nodal in the display. Needs a ground or a voltage terminal (or infinite_elements: open space '
+    'grounded at infinity; or an antiperiodic periodic_condition); periodic_condition ties periodic / antiperiodic / '
+    'sector cuts. Mirror planes are refused. Same material properties as electric_currents_ac (static values only: '
+    'no dielectric dispersion). Heat: currents_transient_heat_joule.')
 _PHYSICS_SUMMARY = ('Switching and relaxation transients of currents in conductors and lossy dielectrics: terminal '
                     'currents and voltages in time, with external circuits, in 2D and 3D.')
 
@@ -620,6 +646,8 @@ _FEATURES = (
     external_circuit_feature(('terminal',), _GRIDS, analyses=('transient',)),
     circuit_probe_feature(_GRIDS),
     contact_layer_feature('transient', result=_contact_layer_result),   # films (definition_contact_layers)
+    infinite_elements_feature('transient'),   # open space, ground at infinity (open_boundaries.py)
+    periodic_feature('transient'),   # periodic / antiperiodic / sector ties (open_boundaries.py)
 )
 
 ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
@@ -655,13 +683,15 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
     backends=('gpu', 'cpu'),   # host-assembled real system; the float32 element state on the Domain's xp
     grids=_GRIDS,
     mesh_method=_mesh_method,
+    mesh_periodic_axes=periodic_mesh_axes,   # periodic_condition: matched opposite window sides
 )
 
 
 def _selftest_cases():
     """The electric_currents_transient SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_open_boundaries import OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES
     from .selftests_transient import CURRENTS_TRANSIENT_SELFTEST_CASES
-    return CURRENTS_TRANSIENT_SELFTEST_CASES
+    return CURRENTS_TRANSIENT_SELFTEST_CASES + OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES
 
 
 def register(registry):

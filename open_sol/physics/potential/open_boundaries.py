@@ -1,5 +1,6 @@
 """Open boundaries of the potential types on element meshes: the 'infinite_elements' and 'periodic_condition' features
-of electrostatics / electric_currents (triangles and tetrahedra) and electric_currents_ac, over the shared factories of
+of electrostatics / electric_currents (triangles and tetrahedra), electric_currents_ac and electric_currents_transient,
+over the shared factories of
 model.definition_infinite / model.definition_periodic (Params, shared validation, create-time periodic application)
 with the potential texts, validation, memory items and solve-method text, plus the host numpy helpers the solvers call
 (periodic dof pairs, the stretch-commutes-with-the-cut check, dofs / nodes inside the layer, the DC layer-content
@@ -109,6 +110,7 @@ _KIND_TEXTS = {   # kind -> (type name, potential reference, flux quantity, held
     'currents': ('electric_currents', 'grounded', 'current', 'a grounding electrode in soil'),
     'electrostatics': ('electrostatics', 'grounded', 'charge', 'an isolated conductor in free space'),
     'ac': ('electric_currents_ac', 'grounded', 'current', 'an electrode in a lossy medium'),
+    'transient': ('electric_currents_transient', 'grounded', 'current', 'an electrode switched in a lossy medium'),
 }
 _FIELDS_IN_LAYER = {
     'currents': 'E, J and q_joule read 0 in the layer (V there is the potential at the stretched point)',
@@ -116,13 +118,18 @@ _FIELDS_IN_LAYER = {
     'ac': ('E, J, q_joule and w_e read 0 in the layer (V there is the potential at the stretched point); '
            'joule_loss and electric_energy include the exterior (the mapped layer integrals), so the terminal powers '
            'still sum to joule_loss; the current to infinity joins the terminal current balance'),
+    'transient': ('sigma_dc and eps_dc are stretched alike (a homogeneous exterior relaxes with its own eps0 eps / '
+                  'sigma); E, J, J_cond, J_disp, q_joule and w_e read 0 in the layer (V there is the potential at the '
+                  'stretched point); joule_loss, electric_energy and the energies include the exterior (quadratic '
+                  'forms of the stretched operators), the current to infinity (conduction + displacement) joins the '
+                  'terminal current balance, and a heat coupling takes no loss from the layer'),
 }
 
 
 def _infinite_description(kind) -> str:
     type_name, _, quantity, example = _KIND_TEXTS[kind]
-    refused = ('grounds and terminals' if kind == 'ac'
-               else 'voltages, terminals, electrodes, sources, boundary fluxes and electrolytes')
+    refused = {'ac': 'grounds and terminals', 'transient': 'grounds, terminals and current sources'}.get(
+        kind, 'voltages, terminals, electrodes, sources, boundary fluxes and electrolytes')
     return (
         'Infinite-element domain: the selected domain objects form a layer around the modelled region (a frame of '
         "rectangles / boxes for 'cartesian', a ring / spherical or cylindrical shell for the others, e.g. a difference "
@@ -155,11 +162,12 @@ _PERIODIC_SUMMARY = ('Repeats the potential of one domain edge on another, uncha
 
 
 def _periodic_description(kind) -> str:
-    totals = ('terminal currents, impedances, joule_loss and electric_energy are those of the drawn window'
-              if kind == 'ac' else 'held currents / charges and terminal matrices are those of the drawn window')
-    tied = ('a current / floating / circuit terminal tied to a held class raises at build' if kind == 'ac' else
-            'a floating / charge / current-driven electrode may not lie on a periodic face nor reach an antiperiodic '
-            'cut (validation errors)')
+    totals = {'ac': 'terminal currents, impedances, joule_loss and electric_energy are those of the drawn window',
+              'transient': 'terminal series, joule_loss and the energies are those of the drawn window'}.get(
+        kind, 'held currents / charges and terminal matrices are those of the drawn window')
+    tied = ('a current / floating / circuit terminal tied to a held class raises at build'
+            if kind in ('ac', 'transient') else 'a floating / charge / current-driven electrode may not lie on a '
+            'periodic face nor reach an antiperiodic cut (validation errors)')
     return (
         'Periodic or antiperiodic continuation across a pair of outer faces: V on the selected (destination) face '
         'equals +- V at the image point on the source face (dof elimination, no extra unknowns). Translation: the '
@@ -187,10 +195,11 @@ _LAYER_REFUSED = {   # kind -> features that may not share objects with the laye
     'currents': ('voltage', 'terminal', 'current_density', 'current_source'),
     'electrostatics': ('voltage', 'terminal', 'surface_charge', 'charge_density', 'electrolyte'),
     'ac': ('ground', 'terminal'),
+    'transient': ('ground', 'terminal', 'current_source'),
 }
 _SOURCES = {'currents': ('current_density', 'current_source'), 'electrostatics': ('surface_charge', 'charge_density'),
-            'ac': ()}
-_TARGETS = {'currents': 'current', 'electrostatics': 'charge', 'ac': 'current'}
+            'ac': (), 'transient': ('current_source',)}
+_TARGETS = {'currents': 'current', 'electrostatics': 'charge', 'ac': 'current', 'transient': 'current'}
 
 
 def _entities(spec, selection) -> set:
@@ -206,8 +215,9 @@ def _drive(feature) -> str:
 
 
 def _infinite_issues(kind):
-    """validate hook of the infinite_elements feature of `kind` ('currents', 'electrostatics', 'ac'): features sharing
-    objects with the layer, and the planar 2D net charge / current rule at pole_distance 0."""
+    """validate hook of the infinite_elements feature of `kind` ('currents', 'electrostatics', 'ac', 'transient'):
+    features sharing objects with the layer, and the planar 2D net charge / current rule at pole_distance 0 (transient:
+    per waveform, since targets with different waveforms balance at no time but the zeros)."""
     refused, sources, target = _LAYER_REFUSED[kind], _SOURCES[kind], _TARGETS[kind]
 
     def issues_of(vctx, physics_spec, feature_spec, values, path):
@@ -225,7 +235,7 @@ def _infinite_issues(kind):
         settings = vctx.values(physics_type.settings, physics_spec.settings) or {}
         if vctx.spec.dimensions != 2 or is_axisymmetric(settings) or float(values.get('pole_distance') or 0.0) > 0.0:
             return issues
-        net, voltage_features = 0j, []
+        net, voltage_features, nets = 0j, [], {}
         for feature in physics_spec.features:
             if not feature.enabled:
                 continue
@@ -241,8 +251,19 @@ def _infinite_issues(kind):
                 elif drive == target:
                     resolved = vctx.values(physics_type.feature_type(feature.type).params, feature.params) or {}
                     amplitude = float(resolved.get(target) or 0.0)
+                    if kind == 'transient':   # level(t) = value x waveform(t): balance per waveform
+                        waveform = str(resolved.get('waveform') or '').strip()
+                        nets[waveform] = nets.get(waveform, 0.0) + amplitude
+                        continue
                     net += amplitude * complex(math.cos(math.radians(float(resolved.get('phase') or 0.0))),
                                                math.sin(math.radians(float(resolved.get('phase') or 0.0))))
+        unbalanced = sorted(waveform or 'constant' for waveform, value in nets.items() if value != 0.0)
+        if unbalanced:
+            issues.append(Issue('error', path, 'the current-driven terminals feed a net current into a planar 2D '
+                                               'model whose layer reaches infinity (pole_distance 0): a net line '
+                                               'current has no solution there (ln r); the targets of each waveform '
+                                               f"must sum to 0 (unbalanced: {', '.join(unbalanced)}), or set "
+                                               'pole_distance >= the layer thickness'))
         if abs(net) > 0.0:
             issues.append(Issue('error', path, f'the {target}-driven electrodes feed a net {target} of {abs(net):.6g} '
                                                'into a planar 2D model whose layer reaches infinity (pole_distance '
@@ -278,11 +299,16 @@ def _infinite_memory(kind):
     """Host: the layer masks (layer, inner, outside: bool per element), the layer node / held dof ids (int64 per
     element as a bound); electric_currents_ac also the complex diagonal tensor the stretch reads (complex128 d x d per
     element, at each host build) and the two real layer matrices of the totals (float64 CSR, P2 entries per layer
-    element: an upper figure)."""
+    element: an upper figure); electric_currents_transient the two real diagonal tensors (sigma and eps0 eps, float64
+    d x d per element, at each host build; its totals read the stretched operators themselves)."""
     def estimate(values, n_selected_cells, mesh):
         elements = int(getattr(mesh, 'n_elements', 0))
         items = [('infinite-element masks (host bool)', 3 * BOOL_BYTES * elements),
                  ('infinite-element layer node and held dof ids (int64)', 2 * INT64_BYTES * elements)]
+        if kind == 'transient':
+            d = _DIMENSIONS.get(getattr(mesh, 'kind', TRIANGLE_MESH), 2)
+            items.append(('infinite-element conductivity / permittivity tensors (float64, d x d per element)',
+                          2 * FLOAT64_BYTES * d * d * elements))
         if kind == 'ac':
             mesh_kind = getattr(mesh, 'kind', TRIANGLE_MESH)
             d = _DIMENSIONS.get(mesh_kind, 2)
@@ -297,8 +323,9 @@ def _infinite_memory(kind):
 
 
 def infinite_elements_feature(kind):
-    """The 'infinite_elements' FeatureType of a potential kind ('currents', 'electrostatics' or 'ac'), on triangles and
-    tetrahedra: the shared Params with the 3D centre and axis (read in 3D only), default 'cylindrical'."""
+    """The 'infinite_elements' FeatureType of a potential kind ('currents', 'electrostatics', 'ac' or 'transient'), on
+    triangles and tetrahedra: the shared Params with the 3D centre and axis (read in 3D only), default
+    'cylindrical'."""
     feature = infinite_elements_feature_type(
         three_d=True, summary=_INFINITE_SUMMARY, description=_infinite_description(kind), apply=_apply_infinite,
         validate=_infinite_issues(kind), memory_estimate=_infinite_memory(kind), grids=GRIDS)
@@ -308,8 +335,9 @@ def infinite_elements_feature(kind):
 
 
 def periodic_feature(kind):
-    """The 'periodic_condition' FeatureType of a potential kind ('currents', 'electrostatics' or 'ac') on triangles
-    and tetrahedra (3D Params: centre_z and axis read in 3D only); applied at create (apply_periodic_conditions)."""
+    """The 'periodic_condition' FeatureType of a potential kind ('currents', 'electrostatics', 'ac' or 'transient') on
+    triangles and tetrahedra (3D Params: centre_z and axis read in 3D only); applied at create
+    (apply_periodic_conditions)."""
     return periodic_feature_type(
         True, summary=_PERIODIC_SUMMARY, description=_periodic_description(kind), periodicity_help=_PERIODICITY_HELP,
         periodicity_tip=_PERIODICITY_TIP, cells_help=_CELLS_HELP, cells_tip=_CELLS_TIP, grids=GRIDS)

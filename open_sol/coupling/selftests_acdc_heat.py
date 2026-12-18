@@ -1,6 +1,8 @@
 """Self-tests of the AC/DC loss -> heat couplings (coupling/definitions_acdc.py): a resistor strip of
 electric_currents_ac at 0 Hz and at 50 Hz heating a steady heat physics on the same P2 triangles
-(currents_ac_heat_joule: centre rise q L^2 / (8 k), the AC rise half the DC one), and a Jiles-Atherton sample in a
+(currents_ac_heat_joule: centre rise q L^2 / (8 k), the AC rise half the DC one), the same strip of
+electric_currents_transient switched on for half the run (currents_transient_heat_joule over one window: half the DC
+rise, the source's integral = dissipated_energy / duration), and a Jiles-Atherton sample in a
 uniform sine field heating a steady heat physics through magnetic_transient_heat_loss with a one-period window (the
 centre rise of the last period's loop area x frequency), and a copper block in a 3D field step heating a steady heat
 physics through magnetic_transient_3d_heat_loss over the whole run (the window integral of the source against the
@@ -17,6 +19,8 @@ from ..model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpe
 
 CURRENTS_AC_JOULE = 'currents_ac_heat_joule'     # = definitions_acdc.CURRENTS_AC_JOULE_NAME (not imported)
 TRANSIENT_LOSS = 'magnetic_transient_heat_loss'  # = definitions_acdc.TRANSIENT_LOSS_NAME (not imported)
+CURRENTS_TRANSIENT_JOULE = 'currents_transient_heat_joule'   # = definitions_acdc.CURRENTS_TRANSIENT_JOULE_NAME
+_CURRENTS_TRANSIENT_TYPE = 'electric_currents_transient'
 _CURRENTS_AC_TYPE = 'electric_currents_ac'
 _TRANSIENT_TYPE = 'magnetic_fields_transient'
 _HEAT_TYPE = 'heat'
@@ -66,6 +70,54 @@ def _check_strip(results_by_name):
         checks.add_relative(f'{run}_rise', rises[run], density * length ** 2 / (8.0 * conductivity), _RISE_TOLERANCE)
     checks.add_relative('ac_dc_ratio', rises['ac'] / rises['dc'], 0.5, _RISE_TOLERANCE)
     return checks.result(rises=rises)
+
+
+# ---- currents_transient_heat_joule_strip: the strip switched on by an ideal-edged PULSE for half the run; steady heat
+# with every = the run's steps (one loss window): q = sigma (V / L)^2 / 2 ----
+_PULSE_STEP, _PULSE_STEPS = 1e-6, 4     # s, steps (V linear in x and C = tau G: phi_n = level(t_n) x the DC profile)
+
+
+def _strip_transient_spec():
+    length, width = _STRIP_SIZE
+    duration = _PULSE_STEPS * _PULSE_STEP
+    waveform = f'PULSE(0 1 0 0 0 {0.5 * duration:.17g} {2.0 * duration:.17g})'   # on for (0, T / 2], left-continuous
+    return ModelSpec(
+        title='Self-test: transient currents Joule heating, switched on for half the run',
+        domain=DomainSpec(size_x=length, size_y=width),
+        geometry=[GeometrySpec('centre', 'point', {'x': 0.5 * length, 'y': 0.5 * width})],
+        materials=[MaterialSpec('resistor', properties={'sigma_dc': _STRIP_SIGMA, 'eps_dc': 1.0, 'k': _STRIP_K},
+                                selection=['all'])],
+        physics=[PhysicsSpec('currents', _CURRENTS_TRANSIENT_TYPE,
+                             settings={'time_step': _PULSE_STEP, 'discretization': 'quadratic'},
+                             features=[FeatureSpec('drive', 'terminal', ['x_lo'],
+                                                   {'drive': 'voltage', 'voltage': _STRIP_VOLTAGE,
+                                                    'waveform': waveform}),
+                                       FeatureSpec('ground', 'ground', ['x_hi'])]),
+                 PhysicsSpec('heat', _HEAT_TYPE, settings={'T0': _T0}, every=_PULSE_STEPS, features=[
+                     FeatureSpec('walls', 'temperature', ['x_lo', 'x_hi'], {'temperature': _T0}),
+                     FeatureSpec('probe', 'temperature_probe', ['centre'])])],
+        couplings=[CouplingSpec('joule', CURRENTS_TRANSIENT_JOULE, 'currents', 'heat')],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_STRIP_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}),
+        derived_values=[DerivedValueSpec('P_heat', 'heat_Q', ['all'], 'integral'),
+                        DerivedValueSpec('E_joule', 'currents_dissipated_energy', [], GLOBAL_DERIVED_OPERATION)])
+
+
+def _check_strip_transient(results_by_name):
+    """One window over the run, the strip on for its first half: q = sigma (V / L)^2 / 2, centre rise q L^2 / (8 k);
+    the transferred source's integral (per metre of depth, thickness 1 m) = dissipated_energy / duration."""
+    results = results_by_name['run']
+    length = _STRIP_SIZE[0]
+    sigma, conductivity = float(float32_value(_STRIP_SIGMA)), float(float32_value(_STRIP_K))
+    density = 0.5 * sigma * (_STRIP_VOLTAGE / length) ** 2
+    checks = SubChecks()
+    rise = last_value(results, 'heat', 'probe') - _T0
+    checks.add_relative('centre_rise', rise, density * length ** 2 / (8.0 * conductivity), _RISE_TOLERANCE)
+    derived = results.summary()['derived']
+    checks.add_relative('window_power', float(derived['P_heat']),
+                        float(derived['E_joule']) / (_PULSE_STEPS * _PULSE_STEP), _RISE_TOLERANCE)
+    return checks.result(rise=rise)
 
 
 # ---- magnetic_transient_heat_loss_ja: uniform sine H_x on a Jiles-Atherton sample, steady heat stride = 1 period ----
@@ -133,6 +185,20 @@ CURRENTS_AC_HEAT_CASES = (
                      f'potential and the parabola; tolerance {_RISE_TOLERANCE:g} (float32 probe and materials).'),
         specs=lambda: {run: _strip_spec(frequency) for run, frequency in _STRIP_FREQUENCIES.items()},
         check=_check_strip),
+)
+
+CURRENTS_TRANSIENT_HEAT_CASES = (
+    SelfTestCase(
+        name='currents_transient_heat_joule_strip',
+        label='Transient currents + heat: Joule-heated strip switched on for half the run',
+        description=(f'The resistor strip of currents_ac_heat_joule_strip as electric_currents_transient (backward '
+                     f'Euler, {_PULSE_STEPS} steps of {_PULSE_STEP:g} s from rest): the {_STRIP_VOLTAGE:g} V terminal '
+                     'times an ideal-edged PULSE that is on for the first half of the run (the steps land on its '
+                     f'edges); steady heat with every {_PULSE_STEPS}, so one currents_transient_heat_joule window '
+                     'spans the run and transfers its mean loss sigma (V / L)^2 / 2: centre rise q L^2 / (8 k) (half '
+                     'the DC one) and the integral of the heat source against dissipated_energy / duration; tolerance '
+                     f'{_RISE_TOLERANCE:g} (float32 probe, materials and source).'),
+        specs=lambda: {'run': _strip_transient_spec()}, check=_check_strip_transient),
 )
 
 TRANSIENT_HEAT_CASES = (
