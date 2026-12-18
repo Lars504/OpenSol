@@ -565,7 +565,7 @@ A new accepted sync joins this list.
   mark_restart. min_step raises only for a proposal shrunk by rejections / Newton failures, not for a landing or
   BDF2-ratio-capped step.
 
-## External circuits (`circuit`, `circuit_netlist`)
+## External circuits (`circuit`, `circuit_netlist`, `circuit_mna`)
 - Parser and MNA are separate: `circuit_netlist` (numpy only, imports circuit_sources and circuit_devices) turns text
   into a FLAT Netlist (subckt instances expanded, `.param` substituted, `.model` cards validated by `make_model` and
   attached to each D / S / M / Q Element as `model`); `circuit` re-exports parse_netlist, Element, Netlist,
@@ -591,6 +591,21 @@ A new accepted sync joins this list.
   circuit must call `operator_changed()` after every rebuild of its matrix (else stale responses) and implement
   `circuit_ports(host)` / `circuit_solve(rhs)`; device targets are matched by `.name` = the feature name.
 - The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).
+- `circuit_mna.CircuitSystem` is the charge / flux-form engine (dense float64, module header: unknown order, stage
+  protocol, events) that FieldCircuit and the standalone analyses are to sit on; FieldCircuit above still runs its own
+  linear MNA until it is rewritten on it. Rules for callers: (1) Q is never stored, only the ELEMENT charges y (Q =
+  P y): histories, rates (dy/dt of the stage scheme), element currents of C and device charges and the local error
+  all live in y, so a new charge-carrying element adds y entries, never a separate history. (2) Every solve is
+  pending until commit(); a field Newton loop calls stage() again with new (Z, V0) and the pending stage is replaced
+  (warm start from it), a rejected / retaken step is discard() and leaves no trace. dt_previous None on
+  stage_coefficients means restart (backward Euler, LTE history cut): pass the StepController's `previous_step`
+  as is. (3) Switch states are frozen per step (time-controlled: waveform at the step middle, crossings are
+  breakpoints); a voltage-controlled crossing is reported by switch_event() and handled by the caller (end: commit
+  flips; inside: discard + land on event.time; start: discard + flip_switches), never flipped inside Newton.
+  (4) error_norm maps the y error through the last Jacobian (dx = J^-1 c P err) onto V / A tolerances: stiff rows
+  are filtered, so a charge error on a node held by a source costs nothing. (5) A singular matrix raises ValueError
+  (structural: floating node, V / L loop at DC) even inside a stage; non-convergence returns converged False (the
+  caller shrinks dt), operating_point raises after plain Newton, gmin stepping and source stepping.
 - Source waveforms and SPICE numbers live in `circuit_sources` (SourceSpec, parse_source, parse_value; circuit
   re-exports them): it imports nothing of the package, so netlist / device / MNA modules import from it, never the
   reverse. SourceSpec checks itself on construction (not only in the parser). Ideal PULSE / PWM edges (tr / tf = 0)
