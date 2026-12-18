@@ -12,7 +12,7 @@ from ..app_state.material_form import (
     crystal_summary, crystal_value_edit, dispersion_group_shown, dispersion_inherit_edit, dispersion_state,
     inherited_placeholders, library_entries, library_tips, material_library_edit, material_property_edit,
     material_property_groups, material_selection_edit, pole_error, pole_field_edit, pole_fields, pole_model_edit,
-    property_placeholder, remove_crystal_edit, remove_pole_edit)
+    property_placeholder, remove_crystal_edit, remove_pole_edit, bool_property_value, table_placeholder)
 from ..materials.crystal_tensors import SAGITTAL_PLANE
 from ..model.expressions import error_message
 from .forms_core import choice_field, plain_number, selection_field
@@ -72,10 +72,14 @@ def _properties(form, name, material, commit):
         fields = form.section(title, key=f'properties.{type_name}', collapsible=not in_model,
                               collapsed=not in_model and not holds_value)
         for param in params:
-            extra = {} if param.kind == 'table' else {
-                'placeholder': property_placeholder(param, placeholders.get(param.name))}
-            form.param(fields, param, properties.get(param.name), f'property.{param.name}', setter(param.name),
-                       **extra)
+            raw = properties.get(param.name)
+            if param.kind == 'bool':   # a merge directive (use_library_curve): unset shows its default
+                raw, extra = bool_property_value(param, raw), {}
+            elif param.kind == 'table':   # the library text ('N-row table  (library)') before the columns
+                extra = {'placeholder': table_placeholder(param, placeholders.get(param.name))}
+            else:
+                extra = {'placeholder': property_placeholder(param, placeholders.get(param.name))}
+            form.param(fields, param, raw, f'property.{param.name}', setter(param.name), **extra)
     if unknown_keys:
         fields = form.section('Unknown properties', key='properties.unknown')
         for key in unknown_keys:

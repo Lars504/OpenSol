@@ -11,7 +11,7 @@ import numpy as np
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import format_bytes
 from ..core.metric import ring_angle
-from ..materials import REGISTRY as MATERIAL_LIBRARY, crystal_entries
+from ..materials import REGISTRY as MATERIAL_LIBRARY, TABLE_KINDS, crystal_entries
 from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESULT_KINDS, CURVE_VARIABLES,
                        DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, RATIO_SERIES,
                        RESULT_SAMPLE_NAMES, SEGMENT_SAMPLINGS, complex_fit_series, curve_variables, fit_problem,
@@ -598,11 +598,22 @@ class _Validator:
                     self.error(path, f"property '{key}': {message}")
             if present_reads is not None:
                 self._check_unread_properties(path, properties, property_params, *present_reads)
+            self._check_table_opt_outs(path, material.library, properties)
             problems, expanded = self._check_selection(path, material.selection, 'domain', outside_quiet=True)
             if expanded == [] and not problems:
                 self.warning(path, 'not assigned to any domain; it has no effect')
             expanded_selections.append(None if problems else expanded)
         self._check_material_overrides(expanded_selections)
+
+    def _check_table_opt_outs(self, path, library, properties):
+        """Warn for a library table opt-out (TABLE_KINDS opt_out_property = false) without that table in the
+        material's library entry: it drops nothing."""
+        entry = MATERIAL_LIBRARY.get(library) if isinstance(library, str) else None
+        for kind, spec in TABLE_KINDS.items():
+            if properties.get(spec.opt_out_property) is False and kind not in ((entry and entry.tables) or {}):
+                source = f"library material '{library}'" if entry is not None else 'no library material'
+                self.warning(path, f'{spec.opt_out_property} = false has no effect: {source} has no {kind!r} table '
+                                   f'({spec.model_property})')
 
     def _check_crystal_entries(self, path, entries):
         """Errors for more than one crystal entry, a malformed one, and a plane that does not fit the model: 'sagittal'

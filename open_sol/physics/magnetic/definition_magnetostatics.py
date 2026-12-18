@@ -28,7 +28,7 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
                              feature_path, resolve_values)
 from .definition_magnets import MAGNET_PARAMS, library_curve_note, magnet_material_issues, magnet_refusal_issues
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_PROPERTY_ARRAYS, MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_SCHEMA,
-                        REMANENCE_ARRAYS, SATURATION_ARRAY)
+                        REMANENCE_ARRAYS, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)
 from .infinite_elements import INFINITE_ELEMENTS_2D
 from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, periodic_faces, periodic_feature_type,
                        periodic_mesh_axes)
@@ -141,14 +141,25 @@ _BH_CURVE_HELP = (
     'values; triangle mesh: Newton with the segment slope as tangent, exact energy. Not with saturation_polarization '
     'or a remanence in the same material (validation error). A constant table per '
     'material (entries may be parameter expressions; no x, y or field dependence). A library material with a B-H '
-    'table fills it when left unset (a set value replaces the library curve; a library curve cannot be switched off '
-    'per model: pick no library entry to model the material linearly).')
+    f'table fills it when left unset (a set value replaces the library curve; {USE_LIBRARY_CURVE_PROPERTY} = false '
+    'drops it: the material is then linear at mu_dc or follows another law).')
 _BH_CURVE = Param(BH_CURVE_PROPERTY, 'table', None, label='B-H curve', min=0.0, optional=True, increasing=True,
                   columns=(('H', 'A/m'), ('B', 'T')), help=_BH_CURVE_HELP,
                   tip='Measured magnetisation curve of a soft magnetic material: one pair of field strength H and flux '
                       'density B per line, both increasing.\n\nThe curve starts at zero; above the last pair the '
                       'material is treated as fully saturated. Replaces the static relative permeability.\n\n'
                       'Empty: the library curve, if the library material has one.')
+# A merge directive, not a value: read by materials.effective_material_data, never written to an array (a 'bool'
+# material property carries no expands_to) and never present in merged properties.
+USE_LIBRARY_CURVE = Param(
+    USE_LIBRARY_CURVE_PROPERTY, 'bool', True, label='Use the library B-H curve', optional=True,
+    help=f"Whether this material takes the B-H table of its library entry as its {BH_CURVE_PROPERTY} (unset = true). "
+         'false drops the library curve in this model: the material is linear at mu_dc (the library initial '
+         'permeability unless set) or follows the law you give it (saturation_polarization, ja_ms, a remanence or '
+         f'magnet law, your own {BH_CURVE_PROPERTY}, which replaces the library curve anyway). No effect without a '
+         'library B-H table (validation warning). Every magnetic type that reads the curve declares it.',
+    tip='Unchecked: ignore the measured B-H curve of the library material, so the material is linear (or follows '
+        'the saturation or hysteresis values you set).\n\nOnly matters for library materials with a B-H curve.')
 _MATERIAL_PROPERTIES = (
     _material_property('mu_dc', 'Static relative permeability', '1', _MU_DC_HELP, _MU_DC_TIP, positive=True),
     _material_property('mu_dc_xx', 'Static relative permeability along x', '1',
@@ -172,6 +183,7 @@ _MATERIAL_PROPERTIES = (
                        'linear material.\n\nTypical: iron 2.1, electrical steel 2.0, Metglas 0.6 to 1.6, ferrite 0.4.',
                        positive=True),
     _BH_CURVE,
+    USE_LIBRARY_CURVE,
     *MAGNET_PARAMS,   # the nonlinear magnet law (definition_magnets; triangles only)
 )
 MAGNETOSTATICS_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: the AC / transient types reuse the Params

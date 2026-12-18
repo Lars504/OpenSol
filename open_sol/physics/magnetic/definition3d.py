@@ -26,7 +26,8 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
                              feature_path, resolve_values)
 from ...solvers.roles import resolved_precision
 from .coils_general3d import coil_path, coil_path_params
-from .definition_magnetostatics import (_ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURVE_PROPOSAL_ARRAYS, _MU_DC_TIP,
+from .definition_magnetostatics import (USE_LIBRARY_CURVE, _ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURVE_PROPOSAL_ARRAYS,
+                                        _MU_DC_TIP,
                                         _NONLINEAR_SETTINGS, _bh_curve_material_count, _bh_curve_rows, _coil_result,
                                         _curve_material_issues, _face_setter,
                                         _material_property as _material_property_2d, _method_misfit,
@@ -102,6 +103,7 @@ _MATERIAL_PROPERTIES = (
                        'linear material.\n\nTypical: iron 2.1, electrical steel 2.0, Metglas 0.6 to 1.6, ferrite 0.4.',
                        positive=True),
     _BH_CURVE,   # the 2D Param (rows [H, B]); isotropic, mu_dc ignored in its cells
+    USE_LIBRARY_CURVE,
 )
 MAGNETOSTATICS_3D_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: magnetic_fields_ac_3d reuses the Params
 

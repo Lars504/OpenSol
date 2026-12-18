@@ -18,6 +18,10 @@ OPTIONAL_MAGNETIC_SCHEMA = {name: (0.0, (name,)) for name in (*REMANENCE_ARRAYS,
 # Tabulated B-H curve (a 'table' material property, no array): magnetostatics create hands each material region's
 # rows to MagneticPhysics.add_bh_curve.
 BH_CURVE_PROPERTY = 'bh_curve'
+# Merge directive (bool material property, no array; = materials TABLE_KINDS['B-H'].opt_out_property, a literal on
+# both sides like bh_curve): False drops the B-H table of the material's library entry in the library merge
+# (materials.effective_material_data), so no consumer sees it in merged properties.
+USE_LIBRARY_CURVE_PROPERTY = 'use_library_curve'
 
 # magnetic_fields_ac: the electric_currents arrays sigma_dc_xx / _yy (same names and default, so a sigma_dc(heat_T)
 # update reaches both) and the imaginary relative permeability (mu = mu_dc - j mu_dc_loss).

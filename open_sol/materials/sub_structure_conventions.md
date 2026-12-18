@@ -40,12 +40,26 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   a kind fixes the axes, units, interpolation / extrapolation (what its consumer implements: a table cannot declare
   another) and the model property its rows feed; `model_properties()` puts the rows there ('B-H' -> `bh_curve`
   [[H, B], ...]), so the library merge carries them to every physics like a user-set table (a set property replaces
-  the library rows; None keeps them; a model cannot remove a library table, the magnetic messages say so through
-  `definition_magnets.library_curve_note`). Consumers of `model_properties()` / merged properties meet lists beside
+  the library rows; None keeps them). Consumers of `model_properties()` / merged properties meet lists beside
   floats (placeholders, describe, finite checks). The kind's property name is a literal in `_base` (materials imports
   no physics.magnetic): a rename of `BH_CURVE_PROPERTY` edits both. A new kind adds its TABLE_KINDS entry, its rules to
   `TABLE_INTERPOLATIONS` / `TABLE_EXTRAPOLATIONS` only when its consumer implements them, and the consumer's warning
   or refusal for types that read the material but ignore the curve.
-- A library entry with a B-H table keeps its mu_dc (initial permeability: the linear types and AC 'none' use it);
-  magnetostatics warns about mu_dc beside a bh_curve only when the user set it. The GUI property forms show no library
-  placeholder for table properties: the entry's `summary` names its curve.
+- Table opt-outs: each kind names a bool `opt_out_property` (B-H: `use_library_curve`, a literal both here and in
+  `physics.magnetic.materials.USE_LIBRARY_CURVE_PROPERTY`); False drops the library rows in the merge
+  (`TABLE_OPT_OUTS`, `dropped_library_tables`, `library_properties`), and the directive itself never reaches merged
+  properties, so consumers only see the table missing (no consumer tests the flag). It is a 'bool' material Param
+  without expands_to (the schema allows exactly 'table' and 'bool' without one) declared by every type that reads or
+  warns about the curve; the model layer may not import materials in schema, so a new bool material property must be
+  such an opt-out. Merge sites that bypass `effective_material_data` (`Simulation.add_material` with a Material
+  object, GUI placeholders) go through `library_properties`. Validation warns for an opt-out without that library
+  table; the magnetic messages point at it through `definition_magnets.library_curve_note`.
+- A library entry with a B-H table keeps its mu_dc (initial permeability, in the `magnetic` dict: about the secant of
+  the first table row; the linear types and AC 'none' use it); magnetostatics warns about mu_dc beside a bh_curve only
+  when the user set it. B-H tables of library entries start at (0, 0), stay 10-25 rows, and end where the slope is
+  within ~1.5 mu0 (the solver extrapolates with mu0 beyond the last row); their reference says 'typical datasheet
+  values, representative' (no measured product curves). The GUI property forms (both) show a library table as
+  'N-row table  (library)' before the columns (`app_state.material_form.table_placeholder`) and a bool directive as a
+  check box showing its default when unset (`bool_property_value`).
+- The library has no temperature coefficient property: conductor entries state theirs in the description as a
+  sigma_dc(heat_T) expression for the user to write.

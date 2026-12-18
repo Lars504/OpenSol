@@ -33,7 +33,8 @@ from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTO
                                  library_curve_note, magnet_material_issues, superconductor_feature,
                                  superconductor_scalar_names)
 from .definition_periodic import is_periodic_study, periodic_issues, periodic_memory_items
-from .definition_magnetostatics import (_BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES, _curve_material_issues,
+from .definition_magnetostatics import (USE_LIBRARY_CURVE, _BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES,
+                                        _curve_material_issues,
                                         external_field_mirror_issues, mirror_plane_issues, validate_whole_window)
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
 from .hysteresis import MAX_SUBSTEP_FRACTION
@@ -160,7 +161,8 @@ _BH_CURVE_HELP = (
     'table well into saturation. Isotropic (the mu_dc entries are ignored there), Newton with the segment slope in the '
     'full 2 x 2 tangent, exact stored energy. Not with saturation_polarization, ja_ms or a remanence in the same '
     'material (validation error). A constant table per material (entries may be parameter expressions). A library '
-    'material with a B-H table fills it when left unset (a set value replaces the library curve).')
+    'material with a B-H table fills it when left unset (a set value replaces the library curve; use_library_curve '
+    '= false drops it, e.g. for a Jiles-Atherton model of the same steel).')
 _MATERIAL_PROPERTIES = (
     *MAGNETOSTATICS_MATERIAL_PROPERTIES[:3],   # mu_dc, mu_dc_xx, mu_dc_yy (the magnetostatics Param objects)
     *(param for param in MAGNETIC_AC_MATERIAL_PROPERTIES if param.name in ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy')),
@@ -182,6 +184,7 @@ _MATERIAL_PROPERTIES = (
     *(replace(_named(MAGNETOSTATICS_MATERIAL_PROPERTIES, name), help=_REMANENCE_HELP) for name in REMANENCE_ARRAYS),
     replace(_named(MAGNETOSTATICS_MATERIAL_PROPERTIES, SATURATION_ARRAY), help=_SATURATION_HELP),
     replace(_BH_CURVE, help=_BH_CURVE_HELP),
+    USE_LIBRARY_CURVE,
     *MAGNET_PARAMS,        # nonlinear magnets and the initial JA magnetisation (definition_magnets)
     *JA_INITIAL_PARAMS,
 )

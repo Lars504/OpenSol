@@ -37,7 +37,7 @@ from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, cor
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA,
-                        OPTIONAL_MAGNETIC_3D_SCHEMA, SATURATION_ARRAY)
+                        OPTIONAL_MAGNETIC_3D_SCHEMA, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)
 from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
 
@@ -83,6 +83,7 @@ _MATERIAL_PROPERTIES = (
     *MAGNETOSTATICS_3D_MATERIAL_PROPERTIES[:4],   # mu_dc, mu_dc_xx, mu_dc_yy, mu_dc_zz
     # the curves, read with ac_nonlinearity 'effective_curve' (the magnetostatics_3d Params)
     _STATIC_BY_NAME[SATURATION_ARRAY], _STATIC_BY_NAME[BH_CURVE_PROPERTY],
+    _STATIC_BY_NAME[USE_LIBRARY_CURVE_PROPERTY],
     next(param for param in MAGNETIC_AC_MATERIAL_PROPERTIES if param.name == 'mu_dc_loss'),
     _conductivity('sigma_dc', 'Static conductivity',
                   'Sets sigma_dc_xx, _yy and _zz (component entries override it); unset = 0: no induced current. '

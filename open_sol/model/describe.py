@@ -811,7 +811,9 @@ _MATERIAL_NOTES = (
     'table property (e.g. magnetostatics bh_curve) is one constant table per material region, written to no array.',
     'A library material may carry tabulated curves ("tables": kind -> axes, units, interpolation, extrapolation, '
     'source); each feeds one table property as its rows (the "B-H" table: bh_curve, listed under properties). A set '
-    'property replaces the library table; a null one keeps it (a library table cannot be removed per model). A type '
+    'property replaces the library table; a null one keeps it; the bool property use_library_curve = false drops the '
+    'library B-H table in this model (a merge directive: the material is then linear at mu_dc or follows the other '
+    'law it sets). A type '
     'that ignores a curve the merged material has says so in validation (magnetic_fields_ac with ac_nonlinearity '
     '"none", magnetostrictive_vibration).',
     'eps_r is isotropic; eps_xx, eps_yy, eps_zz are components written after it (a component wins): the E_z types '
