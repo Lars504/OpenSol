@@ -36,8 +36,9 @@ _SAFETY = 0.9
 _GROWTH_LIMITS = (0.2, 5.0)
 _ITERATIONS_PER_STEP = 8    # loop guard: iterations per allowed step (rejections included)
 
-# Dormand-Prince 5(4) tableau (FSAL: the 7th stage is the field at the 5th-order solution)
-_DP_A = (
+# Dormand-Prince 5(4) tableau (FSAL: the 7th stage is the field at the 5th-order solution); public: the particle
+# tracer (physics/particles/tracer.py) integrates the Lorentz force with the same pair
+DORMAND_PRINCE_A = (
     (),
     (1.0 / 5.0,),
     (3.0 / 40.0, 9.0 / 40.0),
@@ -46,7 +47,8 @@ _DP_A = (
     (9017.0 / 3168.0, -355.0 / 33.0, 46732.0 / 5247.0, 49.0 / 176.0, -5103.0 / 18656.0),
     (35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0),
 )
-_DP_ERROR = (71.0 / 57600.0, 0.0, -71.0 / 16695.0, 71.0 / 1920.0, -17253.0 / 339200.0, 22.0 / 525.0, -1.0 / 40.0)
+DORMAND_PRINCE_ERROR = (71.0 / 57600.0, 0.0, -71.0 / 16695.0, 71.0 / 1920.0, -17253.0 / 339200.0, 22.0 / 525.0,
+                        -1.0 / 40.0)
 
 
 # ---- samplers ----
@@ -213,7 +215,7 @@ def trace_field_lines(sampler, seeds, directions, *, length_scale, max_steps=200
         stages = [k_first]
         left = np.zeros(len(running), dtype=bool)
         faded = np.zeros(len(running), dtype=bool)
-        for row in _DP_A[1:]:
+        for row in DORMAND_PRINCE_A[1:]:
             point = x + h[:, None] * sum(coefficient * stage for coefficient, stage in zip(row, stages)
                                          if coefficient != 0.0)
             unit, magnitude, outside, weak = _unit(*sampler(point), floor)
@@ -221,7 +223,7 @@ def trace_field_lines(sampler, seeds, directions, *, length_scale, max_steps=200
             faded |= weak
             stages.append(sign * unit)
         usable = ~(left | faded)
-        delta = sum(c * stage for c, stage in zip(_DP_ERROR, stages) if c != 0.0)
+        delta = sum(c * stage for c, stage in zip(DORMAND_PRINCE_ERROR, stages) if c != 0.0)
         error = h * np.sqrt(np.einsum('nd,nd->n', delta, delta))
         change = np.abs(magnitude - e_first) / np.maximum(np.maximum(magnitude, e_first), 1e-300)
         accept = usable & (error <= atol) & ((change <= max_field_change) | (h <= jump_step))
@@ -362,5 +364,5 @@ def trace_bytes(n_lines, max_steps, dimensions) -> int:
     concatenation copy and the stage temporaries (memory estimates)."""
     nodes = int(n_lines) * (int(max_steps) + 1)
     per_node = (dimensions + 2) * 8 + 8
-    stages = int(n_lines) * (2 * len(_DP_A) + 8) * dimensions * 8
+    stages = int(n_lines) * (2 * len(DORMAND_PRINCE_A) + 8) * dimensions * 8
     return 2 * nodes * per_node + stages

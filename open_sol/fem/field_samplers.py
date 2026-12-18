@@ -1,14 +1,55 @@
-"""Field-line samplers (core.field_lines FieldSampler) on element meshes: scale x grad u of a Lagrange field (E = -grad
-V: scale -1) at points located on a triangle mesh (the domain's PointLocator, the dof map's geometry order) or a
-tetrahedron mesh (its kept PointLocator3D); the finite-element gradient itself (P2: linear inside each element), no
-recovery. Host numpy."""
+"""Field samplers (core.field_lines FieldSampler) on element meshes, at points located on a triangle mesh (the domain's
+PointLocator, the dof map's geometry order) or a tetrahedron mesh (its kept PointLocator3D): scale x grad u of a
+Lagrange field (E = -grad V: scale -1; the finite-element gradient itself, P2: linear inside each element, no
+recovery), B = curl of a 2D Lagrange vector potential (planar A_z or axisymmetric A_phi) and piecewise-constant
+vectors per element (element means). Each sampler also reads points located once by `locate_points` (`located`), so
+several fields at one point set share one location (particle tracing). Host numpy."""
 import numpy as np
 
 from .sampling import evaluate
 from .sampling3d import evaluate_lagrange_3d
 
+AXIS_FRACTION = 1e-12   # x the window size: axisymmetric points this close to r = 0 take the axis limit of A / r
 
-class LagrangeGradientSampler:
+
+def locate_points(domain, points, geometry_order=2) -> tuple:
+    """(elements (n,) int64, -1 outside the mesh; location) of host float64 (n, d) points [m]: on a TriangleDomain a
+    sampling.Location of its point_locator(geometry_order), on a TetrahedronDomain the reference coordinates (n, 3)
+    of its point_locator() (geometry_order ignored). The located() reads of the samplers below take both."""
+    if int(domain.dimensions) == 2:
+        location = domain.point_locator(int(geometry_order)).locate(points)
+        return np.asarray(location.element, dtype=np.int64), location
+    element, reference = domain.point_locator().locate(points)
+    return np.asarray(element, dtype=np.int64), reference
+
+
+class _ElementSampler:
+    """Shared part: dimensions, the domain, the per-element stop mask and the locate-then-read __call__."""
+
+    geometry_order = 2   # triangles: the PointLocator order located() expects (tetrahedra: ignored)
+
+    def _init_common(self, domain, stop, label):
+        self.dimensions = int(domain.dimensions)
+        self.domain = domain
+        count = domain.mesh.n_elements
+        self.stop = None if stop is None else np.asarray(stop, dtype=bool)
+        if self.stop is not None and self.stop.shape != (count,):
+            raise ValueError(f'{label}: stop mask shape {self.stop.shape} != ({count},)')
+
+    def _valid(self, element, finite) -> np.ndarray:
+        valid = (element >= 0) & finite
+        if self.stop is not None:
+            valid &= ~self.stop[np.maximum(element, 0)]
+        return valid
+
+    def __call__(self, points):
+        points = np.asarray(points, dtype=np.float64).reshape(-1, self.dimensions)
+        element, location = locate_points(self.domain, points, self.geometry_order)
+        result = self.located(points, element, location)
+        return result[0], result[-1]
+
+
+class LagrangeGradientSampler(_ElementSampler):
     """FieldSampler of scale x grad u: domain a TriangleDomain or TetrahedronDomain, (dofs, coefficients) a Lagrange
     field on its mesh (a physics' nodal_field(): the full-mesh map, host float64), stop None or host bool per mesh
     element where lines end (held electrodes, the PML ring, infinite-element layers). A point is valid when it lies in
@@ -16,29 +57,76 @@ class LagrangeGradientSampler:
     (point_locator), so repeated evaluations never rebuild them; points are located afresh per call (no store)."""
 
     def __init__(self, domain, dofs, coefficients, scale=-1.0, stop=None):
-        self.dimensions = int(domain.dimensions)
+        self._init_common(domain, stop, 'LagrangeGradientSampler')
         if dofs.family != 'lagrange':
             raise ValueError(f'LagrangeGradientSampler: needs a Lagrange dof map, got {dofs.family!r}')
         self.dofs = dofs
         self.coefficients = np.asarray(coefficients, dtype=np.float64)
         self.scale = float(scale)
-        count = domain.mesh.n_elements
-        self.stop = None if stop is None else np.asarray(stop, dtype=bool)
-        if self.stop is not None and self.stop.shape != (count,):
-            raise ValueError(f'LagrangeGradientSampler: stop mask shape {self.stop.shape} != ({count},)')
-        self._locator = (domain.point_locator(dofs.geometry_order) if self.dimensions == 2
-                         else domain.point_locator())
+        self.geometry_order = int(getattr(dofs, 'geometry_order', 2) or 2) if self.dimensions == 2 else 2
 
-    def __call__(self, points):
-        points = np.asarray(points, dtype=np.float64).reshape(-1, self.dimensions)
+    def located(self, points, element, location) -> tuple:
+        """(scale x grad u (n, d), u (n,), valid (n,)) at points located by locate_points(domain, points,
+        self.geometry_order); 0 / NaN-free where invalid."""
         if self.dimensions == 2:
-            location = self._locator.locate(points)
-            element = location.element
-            _, gradient = evaluate(self.dofs, self.coefficients, location=location, gradient=True)
+            values, gradient = evaluate(self.dofs, self.coefficients, location=location, gradient=True)
         else:
-            element, reference = self._locator.locate(points)
-            _, gradient = evaluate_lagrange_3d(self.dofs, self.coefficients, element, reference, gradients=True)
-        valid = (element >= 0) & np.isfinite(gradient).all(axis=1)
-        if self.stop is not None:
-            valid &= ~self.stop[np.maximum(element, 0)]
-        return self.scale * np.where(valid[:, None], gradient, 0.0), valid
+            values, gradient = evaluate_lagrange_3d(self.dofs, self.coefficients, element, location, gradients=True)
+        valid = self._valid(element, np.isfinite(gradient).all(axis=1) & np.isfinite(values))
+        return (self.scale * np.where(valid[:, None], gradient, 0.0), np.where(valid, values, 0.0), valid)
+
+
+class MagneticFluxSampler(_ElementSampler):
+    """FieldSampler of B [T] = curl of a Lagrange vector potential on a TriangleDomain (fem.magnetostatics): planar A_z
+    -> B = (dA/dy, -dA/dx); axisymmetric A_phi -> B = (-dA/dz, dA/dr + A / r) with the axis limit 2 dA/dr at r <=
+    AXIS_FRACTION x the window size (A = 0 on the axis). (dofs, coefficients): the solver's full-mesh map and host
+    float64 values (magnetostatics fem_field('A')); the finite-element curl itself (P2: linear B per element)."""
+
+    def __init__(self, domain, dofs, coefficients, axisymmetric=False, stop=None):
+        self._init_common(domain, stop, 'MagneticFluxSampler')
+        if self.dimensions != 2 or dofs.family != 'lagrange':
+            raise ValueError('MagneticFluxSampler: needs a Lagrange vector potential on a triangle mesh')
+        self.dofs = dofs
+        self.coefficients = np.asarray(coefficients, dtype=np.float64)
+        if np.iscomplexobj(self.coefficients):
+            raise ValueError('MagneticFluxSampler: needs a real (static) vector potential')
+        self.axisymmetric = bool(axisymmetric)
+        self.geometry_order = int(getattr(dofs, 'geometry_order', 2) or 2)
+        window = domain.mesh.window
+        self.axis_radius = AXIS_FRACTION * max(window[2] - window[0], window[3] - window[1])
+
+    def located(self, points, element, location) -> tuple:
+        """(B (n, 2) in the drawn plane (B_x, B_y) / (B_r, B_z), valid (n,)) at located points (n, 2)."""
+        values, gradient = evaluate(self.dofs, self.coefficients, location=location, gradient=True)
+        valid = self._valid(element, np.isfinite(gradient).all(axis=1) & np.isfinite(values))
+        gradient = np.where(valid[:, None], gradient, 0.0)
+        flux = np.empty_like(gradient)
+        if self.axisymmetric:
+            radius = np.asarray(points, dtype=np.float64)[:, 0]
+            on_axis = radius <= self.axis_radius
+            over_r = np.where(on_axis, gradient[:, 0], np.where(valid, values, 0.0) / np.where(on_axis, 1.0, radius))
+            flux[:, 0] = -gradient[:, 1]
+            flux[:, 1] = gradient[:, 0] + over_r
+        else:
+            flux[:, 0] = gradient[:, 1]
+            flux[:, 1] = -gradient[:, 0]
+        return flux, valid
+
+
+class ElementVectorSampler(_ElementSampler):
+    """FieldSampler of a vector constant per element: values host float64 (n_elements, d) (element means, e.g.
+    magnetostatics_3d B_x / B_y / B_z of lagrange_field); first order in the element size where the field varies, exact
+    for a uniform field. A point is valid in any element outside `stop` with finite values."""
+
+    def __init__(self, domain, values, stop=None):
+        self._init_common(domain, stop, 'ElementVectorSampler')
+        self.values = np.asarray(values, dtype=np.float64)
+        if self.values.shape != (domain.mesh.n_elements, self.dimensions):
+            raise ValueError(f'ElementVectorSampler: values shape {self.values.shape} != '
+                             f'({domain.mesh.n_elements}, {self.dimensions})')
+
+    def located(self, points, element, location) -> tuple:
+        """(values (n, d), valid (n,)) of the containing elements."""
+        rows = self.values[np.maximum(element, 0)]
+        valid = self._valid(element, np.isfinite(rows).all(axis=1))
+        return np.where(valid[:, None], rows, 0.0), valid
