@@ -45,7 +45,8 @@ from .definition_waveforms import parse_harmonics, waveform_from_values, wavefor
 from .hysteresis import MAX_SUBSTEP_FRACTION
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY)
-from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
+from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes,
+                       spec_window, validation_conditions)
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 from .transient_harmonics import HARMONIC_FIELDS
 from .waveforms import PERIODIC_KINDS, Waveform, common_period
@@ -452,7 +453,40 @@ def _validate_band(vctx, physics_spec, feature_spec, values):
     if len(bands) > 1 and feature_spec.name == bands[0]:
         issues.append(Issue('error', feature_path(physics_spec, feature_spec),
                             f"{len(bands)} moving_band features ({', '.join(bands)}): one per physics"))
+    issues.extend(_band_sector_issues(vctx, physics_spec, feature_spec, values))
     return issues
+
+
+def _band_sector_issues(vctx, physics_spec, feature_spec, values) -> list:
+    """A band beside periodic conditions: one rotational sector condition only (a translation cell holds no turning
+    rotor), the band centre on its rotation centre, the annulus inside the window but across the two periodic faces
+    (literal values; the build checks the mesh: one circle node on each cut, tied with the condition's sign)."""
+    conditions = validation_conditions(vctx, physics_spec)
+    if not conditions:
+        return []
+    path = feature_path(physics_spec, feature_spec)
+    if len(conditions) != 1 or conditions[0].symmetry.kind != 'rotation':
+        return [Issue('error', path, f"moving band '{feature_spec.name}' beside the periodic condition(s) "
+                                     f"{', '.join(condition.name for condition in conditions)}: a turning rotor needs "
+                                     'one rotational sector condition (transform rotation, the band centre on its '
+                                     'centre) or the full machine')]
+    condition = conditions[0]
+    centre, outer = (values.get('centre_x'), values.get('centre_y')), values.get('outer_radius')
+    window = spec_window(vctx)
+    if window is None or not all(isinstance(value, (int, float)) for value in (*centre, outer)):
+        return []
+    cx, cy = condition.symmetry.centre[:2]
+    x0, y0, x1, y1 = window
+    if math.hypot(centre[0] - cx, centre[1] - cy) > 1e-9 * max(x1 - x0, y1 - y0):
+        return [Issue('error', path, f'the band centre ({centre[0]:g}, {centre[1]:g}) m must be the rotation centre '
+                                     f"({cx:g}, {cy:g}) m of the sector condition '{condition.name}'")]
+    distances = {'x_lo': cx - x0, 'x_hi': x1 - cx, 'y_lo': cy - y0, 'y_hi': y1 - cy}
+    reached = [face for face, distance in distances.items() if face not in condition.faces and distance <= outer]
+    if reached:
+        return [Issue('error', path, f"the band annulus (outer_radius {outer:g} m) reaches {', '.join(reached)}, "
+                                     f"which is no face of the sector condition '{condition.name}': only its two "
+                                     'radial cuts may cut the band')]
+    return []
 
 
 # ---- validation (CPU only) ----
@@ -745,7 +779,7 @@ def _memory_estimate(settings_values, mesh, context):
                         ('moving-band field basis (2 x complex128 per band element and harmonic, host)',
                          int(2 * COMPLEX128_BYTES * annulus_elements * harmonics)))
         if not (saturating or context.material_sets('ja_ms')):   # its real factor replaces the complex one above
-            amplitudes = _band_amplitudes(harmonics)
+            amplitudes = _band_amplitudes(harmonics, context)
             built_items += (('condensed moving band of a linear model (host float64)',
                              int(FLOAT64_BYTES * (_CONDENSED_DENSE_COPIES * amplitudes ** 2
                                                   + amplitudes * (inner + outer)
@@ -798,12 +832,27 @@ def _moving_bands(context) -> list:
     return _enabled(context, 'moving_band')
 
 
+def _band_sector(context) -> tuple:
+    """(copies, antiperiodic) of the rotational periodic_condition the moving band turns in ((1, False): the full
+    turn; an unresolved sector angle counts as the full turn)."""
+    for feature in _enabled(context, PERIODIC_FEATURE):
+        params = feature.params if isinstance(feature.params, dict) else {}
+        if params.get('transform', 'translation') != 'rotation':
+            continue
+        angle = plain_number(params.get('sector_angle', 90.0), context.parameters)
+        if angle:
+            return max(int(round(360.0 / angle)), 1), params.get('periodicity', 'periodic') == 'antiperiodic'
+    return 1, False
+
+
 def _band_counts(band, mesh, context) -> tuple:
-    """(inner circle nodes, outer circle nodes, annulus elements, harmonics) of a moving_band feature: the built mesh's
-    edges on circle objects of its radii, else the circumferences over the mean element edge."""
+    """(inner circle dofs, outer circle dofs, annulus elements, harmonics) of a moving_band feature: the built mesh's
+    edges on circle objects of its radii (an arc of a sector: its segments, the end node folded into the start one),
+    else the circumferences (/ sector copies) over the mean element edge; harmonics per sector."""
     def number(name, default):
         value = plain_number(band.params.get(name, default), context.parameters)
         return default if value is None else value
+    copies, _ = _band_sector(context)
     radii = number('inner_radius', 1e-2), number('outer_radius', 1.1e-2)
     x_low, x_high, y_low, y_high = mesh.extent
     mean_edge = math.sqrt(4.0 / math.sqrt(3.0) * (x_high - x_low) * (y_high - y_low) / int(mesh.n_elements))
@@ -813,17 +862,18 @@ def _band_counts(band, mesh, context) -> tuple:
     for radius in radii:
         built = [mesh.outline_edges[name] for name, circle_radius in circles.items()
                  if mesh.outline_edges.get(name) and math.isclose(circle_radius, radius, rel_tol=1e-6)]
-        nodes.append(float(built[0]) if built else max(2.0 * math.pi * radius / mean_edge, 6.0))
-    gap_edge = 2.0 * math.pi * sum(radii) / sum(nodes)
-    annulus = math.pi * (radii[1] ** 2 - radii[0] ** 2)
+        nodes.append(float(built[0]) if built else max(2.0 * math.pi * radius / copies / mean_edge, 6.0))
+    gap_edge = 2.0 * math.pi * sum(radii) / copies / sum(nodes)
+    annulus = math.pi * (radii[1] ** 2 - radii[0] ** 2) / copies
     elements = max(annulus / (math.sqrt(3.0) / 4.0 * gap_edge ** 2), sum(nodes))   # at least one layer of triangles
     resolved = max(min(nodes) // 2, 1.0)
     return (*nodes, elements, min(number('harmonics', 0) or resolved, resolved))
 
 
-def _band_amplitudes(harmonics) -> float:
-    """MovingBand.amplitude_count: Re, Im per harmonic and the mean on both circles."""
-    return 2.0 * (2.0 * harmonics + 1.0)
+def _band_amplitudes(harmonics, context) -> float:
+    """MovingBand.amplitude_count: Re, Im per harmonic and (not across antiperiodic sector ties) the mean on both
+    circles."""
+    return 2.0 * (2.0 * harmonics + (0.0 if _band_sector(context)[1] else 1.0))
 
 
 def _fastest_frequency(context) -> float:
@@ -928,7 +978,7 @@ def _time_estimate(settings_values, mesh, context):
         band_entries += block
         fem_elements = max(fem_elements - annulus_elements, 1.0)
         if turning and not nonlinear:
-            amplitudes = _band_amplitudes(harmonics)
+            amplitudes = _band_amplitudes(harmonics, context)
             first_angles = float(math.ceil(amplitudes / _TURNED_ANGLE_SOLVES))
             duration = context.count('duration')
             condensed = duration is None or angles * float(duration) / time_step > first_angles
@@ -1169,14 +1219,16 @@ _SCALARS_HELP = (
     'moving band\'s <band>_torque [N m] on the rotor about +z, <band>_angle [deg], <band>_speed [rpm], '
     '<band>_mechanical_work [J] (the field work on the rotor, sum E_band(A_n, theta_n) - E_band(A_n, theta_n+1) at '
     'frozen flux), a dynamic rotor\'s <band>_kinetic_energy, _friction_energy (b omega^2), _load_energy (T_load omega) '
-    '[J]; a harmonic_analysis\'s <feature>_steady (1 / 0), _steady_time [s], _change. Energy bookkeeping (cumulative, '
+    '[J] (all of the whole machine: in a sector model every sector\'s); a harmonic_analysis\'s <feature>_steady '
+    '(1 / 0), _steady_time [s], _change. Energy bookkeeping (cumulative, '
     'J): input_energy = sum of I dlambda over the coils (their R I^2 excluded), the applied-field work, the work of an '
     'external field\'s held potential and V I dt of the solid conductors; magnetic_energy = stored energy of the '
     'linear and saturating elements (exact int H dB of their curves) and the band; numerical_dissipation = the '
     "algorithmic loss of the time scheme ((1/2) dH . dB dV + (1/2) dA . K_band dA per backward-Euler step, BDF2's "
     'remainder); energy_balance_error = input_energy - magnetic_energy - mechanical_work - hysteresis_energy - '
     'eddy_energy - numerical_dissipation, 0 up to the solve (Newton) residual. Energies, losses and core-loss totals '
-    'count the images of the model mirror planes (x 2 per plane); planar for the thickness, axisymmetric whole rings; '
+    'count the images of the model mirror planes (x 2 per plane) and the copies of a periodic condition; planar for '
+    'the thickness, axisymmetric whole rings; '
     + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window. In a periodic_steady_state study: eddy_loss the '
     'period mean [W], eddy_energy and input_energy per period [J], magnetic_energy the period-mean stored energy, '
     'energy_balance_error = input_energy - eddy_energy (harmonic truncation), hysteresis_energy and '
@@ -1199,7 +1251,16 @@ _BAND_DESCRIPTION = (
     'secant does not, but resolve the mechanical period anyway (backward Euler damps it and lengthens it by (omega_n '
     'dt)^2 / 3). One moving band per physics: several bands (several rotors) are refused. Rotor-side fields, probes, '
     'B-H loops and coils are in the rotor frame (the displayed rotor does not turn); the band elements show the '
-    'analytic field in the stator frame. Eddy currents in the rotor are correct in its own frame (no motional term).')
+    'analytic field in the stator frame. Eddy currents in the rotor are correct in its own frame (no motional term). '
+    'Sector model: beside one rotational periodic_condition (sector angle 2 pi / p_s, p_s = 360 / sector_angle '
+    'sectors) the band is that sector of the gap: centre_x / _y on the rotation centre, the annulus cut by the two '
+    'periodic faces only (one circle node on each cut, tied by the condition: draw the circles about that centre). '
+    'Only the harmonics of the symmetry exist, A(phi + alpha) = s A(phi): periodic n = k p_s (with the mean term), '
+    'antiperiodic n alpha = (2k+1) pi, n = (2k+1) p_s / 2 (p_s even, no mean term); harmonics counts these orders per '
+    'sector (0: half the arc segments of the coarser circle). The traces integrate over the sector arc (the turned '
+    "rotor's trace past the cut is its (anti)periodic image). Torque, mechanical_work and the motion are the whole "
+    "machine's (p_s x the drawn sector's torque): inertia, damping and load_torque are those of the whole rotor; "
+    'energies count every sector as the other totals. A translation condition beside a band is refused.')
 _PHYSICS_DESCRIPTION = (
     '2D time-domain magnetics by the vector potential: planar A_z (curl(H(B)) + sigma_dc dA_z/dt = J_coil, B = '
     'curl(A_z z), totals for the thickness) or axisymmetric A_phi (setting geometry: ring weights 2 pi r, B = '
@@ -1393,7 +1454,7 @@ _FEATURES = (
                         Param('inertia', 'float', 1e-4, label='Rotor inertia', unit='kg m^2', min=0.0,
                               min_exclusive=True, visible_if=_DYNAMIC,
                               help='Moment of inertia J of the rotor and load about the axis, for the model '
-                                   'thickness (a solid cylinder: m R^2 / 2).',
+                                   'thickness (a solid cylinder: m R^2 / 2); a sector model: the whole rotor.',
                               tip='Moment of inertia of everything that turns with the rotor.'),
                         Param('damping', 'float', 0.0, label='Viscous damping', unit='N m s', min=0.0,
                               visible_if=_DYNAMIC, help='b of the friction torque b omega (per radian per second).',
@@ -1401,7 +1462,8 @@ _FEATURES = (
                         Param('load_torque', 'str', '0', label='Load torque', unit='N m', visible_if=_DYNAMIC,
                               help='Expression of the parameters, t [s], omega [rad/s] and theta [rad]; > 0 opposes '
                                    'counter-clockwise rotation (a brake or driven load), e.g. 0.5 + 1e-3 * omega '
-                                   '(fan: c * omega * abs(omega)); for the model thickness.',
+                                   '(fan: c * omega * abs(omega)); for the model thickness, the whole machine in a '
+                                   'sector model.',
                               tip='Torque the load takes from the shaft; may depend on time t and speed omega.'),
                         Param('angle_tolerance', 'float', 1e-10, label='Angle tolerance', unit='rad', min=0.0,
                               min_exclusive=True, visible_if=_DYNAMIC,
@@ -1416,7 +1478,9 @@ _FEATURES = (
                               tip='Starting angle of the rotor.'),
                         Param('harmonics', 'int', 0, label='Harmonics', unit='1', min=0,
                               help='Fourier harmonics of the gap field; 0 = half the nodes of the coarser circle '
-                                   '(the most the P1 traces resolve).',
+                                   '(the most the P1 traces resolve). A sector model: the number of orders the '
+                                   'symmetry allows (k p_s periodic, (2k+1) p_s / 2 antiperiodic) kept per sector, '
+                                   '0 = half the arc segments of the coarser circle.',
                               tip='Number of air-gap harmonics; 0 picks the most the mesh resolves.')),
                 summary='Turns a rotor inside an air gap at a set speed, or lets the magnetic torque drive it '
                         'against its inertia and load, and reports torque, angle and speed.',
