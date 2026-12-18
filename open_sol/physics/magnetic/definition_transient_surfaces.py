@@ -41,8 +41,9 @@ _THIN_LAYER_DESCRIPTION = (
     'step (loss rate [W], stored energy [J], cumulative loss [J]; planar for the thickness, axisymmetric whole rings, '
     'x 2 per model mirror plane) and scalar <feature>_loss; the loss is not in eddy_loss but in surface_loss_energy '
     'and the heat of magnetic_transient_heat_loss (half into the elements on each side; an outer-face sheet: the '
-    'element beside it). Not in a periodic_steady_state study or beside a periodic condition. Field plots show the '
-    'first side of the doubled nodes.')
+    'element beside it). Not beside a periodic condition. In a periodic_steady_state study each harmonic uses '
+    "magnetic_fields_ac's exact two-port instead (no thin-sheet limit; loss and energy are period means). Field plots "
+    'show the first side of the doubled nodes.')
 _IMPEDANCE_DESCRIPTION = (
     'Triangle mesh only. Leontovich surface of a good conductor (conductivity sigma, relative_permeability mu_r) whose '
     'skin depth is small against its size and radius of curvature, in time: the half-space admittance H_t = kappa '
@@ -57,8 +58,9 @@ _IMPEDANCE_DESCRIPTION = (
     'loss, energy, dissipated] at the latest step and scalar <feature>_loss (not in eddy_loss: in '
     'surface_loss_energy and the heat of magnetic_transient_heat_loss, into the conductor elements along an outline, '
     'or on an outer face into the element beside it). The conductor may not overlap coils, solid conductors, '
-    'superconductors, core_loss regions, the moving band, a bh_loop point or a thin_layer. Not in a '
-    'periodic_steady_state study or beside a periodic condition.')
+    'superconductors, core_loss regions, the moving band, a bh_loop point or a thin_layer. Not beside a periodic '
+    'condition. In a periodic_steady_state study each harmonic uses the exact surface admittance instead of the fit '
+    '(0 at dc; f_min, f_max and n_poles unused; loss and energy are period means).')
 SURFACE_SCALARS_HELP = (
     'per enabled thin_layer / impedance_boundary <feature>_loss [W] (its loss rate at the latest step) and '
     'surface_loss_energy [J] (their cumulative loss, a term of energy_balance_error: input_energy - magnetic_energy - '
@@ -157,8 +159,11 @@ def surface_warnings(vctx, physics_spec, settings_values) -> list:
     """The time-step checks of the enabled thin_layer / impedance_boundary features (2D and 3D transient types):
     warnings of a sheet thicker than SHEET_DEPTH_FRACTION x delta at f = 1 / (2 pi time_step), a fit error above
     FIT_TOLERANCE, f_max below 1 / (2 pi time_step) and f_min above 1 / (2 pi duration); an error for f_min >=
-    f_max."""
+    f_max. None in a periodic_steady_state study (exact per-harmonic blocks there)."""
+    from .definition_periodic import is_periodic_study
     from .surface_impedance_fit import fit_sqrt_admittance   # (pure numpy; scipy inside the fit)
+    if is_periodic_study(vctx.spec):
+        return []   # harmonic balance: exact per-harmonic blocks, no time step and no fit
     issues = []
     parameters = vctx.parameters
     time_step = plain_number((settings_values or {}).get('time_step'), parameters)
@@ -229,7 +234,7 @@ _SURFACE_STEP_BYTES_PER_EDGE = 900   # per step: the history load, the force at 
 _SURFACE_NUMPY_CALLS = 60            # per feature and step
 
 
-def _edge_counts(context, mesh) -> tuple:
+def edge_counts(context, mesh) -> tuple:
     """(interior sheet edges, one-sided edges, impedance edge x branch products, features) of the enabled surface
     features: outline edges of the built mesh, else bounding-box perimeters (domain objects) or lengths (lines) /
     dx_min; outer faces their side lengths / dx_min."""
@@ -272,7 +277,7 @@ def _edge_counts(context, mesh) -> tuple:
 def surface_memory_items(context, mesh) -> tuple:
     """Host memory items of the surface terms (blocks, dof maps, pattern slots, the impedance branch states) and the
     extra dofs of the sheet split (one copy per interior sheet edge, the DOF vectors around it); () without any."""
-    interior, one_sided, branches, count = _edge_counts(context, mesh)
+    interior, one_sided, branches, count = edge_counts(context, mesh)
     if not count:
         return ()
     items = (('thin layers / gaps / impedance boundaries: edge blocks and slot maps (host, uncalibrated)',
@@ -288,7 +293,7 @@ def surface_memory_items(context, mesh) -> tuple:
 def surface_time_items(context, mesh, evaluations, evaluations_kind) -> list:
     """Per step: the surface terms' history load, forces (per residual evaluation), operator blocks and the
     accepted step's bookkeeping (host streams over their edges); [] without any."""
-    interior, one_sided, branches, count = _edge_counts(context, mesh)
+    interior, one_sided, branches, count = edge_counts(context, mesh)
     if not count:
         return []
     edges = 4.0 * interior + one_sided + 2.0 * branches   # 2 x 2 edge-block equivalents

@@ -36,7 +36,7 @@ from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTO
                                  library_curve_note, magnet_material_issues, superconductor_feature,
                                  superconductor_scalar_names)
 from .definition_periodic import is_periodic_study, periodic_circuit_size, periodic_issues, periodic_memory_items
-from .definition_transient_surfaces import (SURFACE_SCALARS_HELP, TRANSIENT_SURFACE_FEATURES, _edge_counts,
+from .definition_transient_surfaces import (SURFACE_SCALARS_HELP, TRANSIENT_SURFACE_FEATURES, edge_counts,
                                             surface_issues, surface_memory_items, surface_scalar_names,
                                             surface_time_items)
 from .definition_magnetostatics import (USE_LIBRARY_CURVE, _BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES,
@@ -787,7 +787,7 @@ def _memory_estimate(settings_values, mesh, context):
                                                   + min(_CONDENSED_BLOCK_VALUES, 2 * amplitudes) * dofs))),)
     built_items += surface_memory_items(context, mesh)
     if is_periodic_study(context.spec):   # harmonic balance: one factor per kept order (periodic_fem.py)
-        interior, one_sided, _, _ = _edge_counts(context, mesh)   # 2 x 2 trace blocks (4 x 4 on a two-sided sheet)
+        interior, one_sided, _, _ = edge_counts(context, mesh)   # 2 x 2 trace blocks (4 x 4 on a two-sided sheet)
         built_items += periodic_memory_items(context, dofs, int(saturating * points), single_factor,
                                              ports=circuit_coils, circuit_size=periodic_circuit_size(context),
                                              surface_entries=16.0 * interior + 4.0 * one_sided)
