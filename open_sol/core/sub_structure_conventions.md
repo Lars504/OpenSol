@@ -539,6 +539,13 @@ A new accepted sync joins this list.
   circuit must call `operator_changed()` after every rebuild of its matrix (else stale responses) and implement
   `circuit_ports(host)` / `circuit_solve(rhs)`; device targets are matched by `.name` = the feature name.
 - The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).
+- Export (`circuit_export.lumped_subckt`, layout in its header): takes plain arrays + port names, never physics
+  objects or result tables; a caller holding a matrix table unpacks it. Per-length matrices (2D planar impedance /
+  capacitance / conductance per metre) are multiplied only by an explicit `per_length=True, length=` (a length without
+  per_length raises): never infer per-length from units or mesh kind inside core. The text is for the core netlist
+  parser: it writes `.subckt <name> <pins>` / `.ends <name>`, H elements naming 0 V V sense sources and K naming the
+  L of the same subckt, so the parser's `.subckt` flattening must resolve those references inside the instance. 'node'
+  subckts end with the pin `ref` (connect to '0' for ground / infinity); ports named '0', 'gnd' or 'ref' raise.
 
 ## S-parameters (`sparameters`, numpy only; Touchstone text in `touchstone`)
 - One format for every port solver (module header): SParameters (frequency ascending [Hz], S (f, n, n), port names,
