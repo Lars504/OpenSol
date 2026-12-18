@@ -638,7 +638,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   convection, self-tests, triangles / cuDSS (decision).
 - `open_sol/physics/magnetic/`: layout and registration, shared rules (snapshots, saturation loops, memory),
   MagneticPhysics (2D tensor), magnetostatics_3d (tensor, tetrahedra), triangle meshes, magnetic_fields_ac(_3d),
-  magnetic_fields_transient (Jiles-Atherton, moving band), self-tests.
+  magnetic_fields_transient (Jiles-Atherton, moving band), magnetic_fields_h_transient (H formulation), self-tests.
 - `open_sol/physics/particles/`: layout (engine / provider / physics), static sources read by digest (no study hook),
   free space and walls (no thin walls), weights and space charge, estimates.
 - `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents, the tetrahedron box method), self-tests.

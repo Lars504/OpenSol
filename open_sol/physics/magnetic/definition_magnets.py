@@ -166,12 +166,15 @@ def _validate_superconductor(vctx, physics_spec, feature_spec, values):
     return []
 
 
-def superconductor_feature(grids) -> FeatureType:
+def superconductor_feature(grids, description=None) -> FeatureType:
+    """The 'superconductor' FeatureType (solver.add_superconductor(name, mask, J_c, n, E_c, kim_field)); description
+    None: the A-formulation text (magnetic_fields_transient)."""
     return FeatureType(SUPERCONDUCTOR_FEATURE, 'Superconductor (E-J power law)', 'domain_condition', 'domain',
                        params=_SUPERCONDUCTOR_PARAMS,
                        summary='Makes the selected domains superconducting with the E-J power law (optional Kim '
                                'field dependence) and reports their AC loss per cycle.',
-                       description=_SUPERCONDUCTOR_DESCRIPTION, apply=_apply_superconductor,
+                       description=_SUPERCONDUCTOR_DESCRIPTION if description is None else description,
+                       apply=_apply_superconductor,
                        validate=_validate_superconductor, grids=tuple(grids))
 
 

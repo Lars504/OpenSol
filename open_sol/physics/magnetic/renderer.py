@@ -131,6 +131,26 @@ MAGNETIC_TRANSIENT_FIELD_INFOS = {info.name: info for info in (
 )}
 
 
+# magnetic_fields_h_transient (H formulation, planar triangles): element values of the latest step (B, H: element means
+# of the Whitney field; J_z, E_z, q_loss and J_ratio constant per element).
+MAGNETIC_H_FIELD_INFOS = {info.name: info for info in (
+    MAGNETIC_FIELD_INFOS['B_abs'],
+    MAGNETIC_FIELD_INFOS['B_x'],
+    MAGNETIC_FIELD_INFOS['B_y'],
+    MAGNETIC_FIELD_INFOS['H_x'],
+    MAGNETIC_FIELD_INFOS['H_y'],
+    FieldInfo('J_z', 'Current density z (curl of H)', unit='A/m^2', signed=True, cmap='RdBu_r', parity='polar_z'),
+    FieldInfo('E_z', 'Electric field z (E(J) of the conductors, air resistivity elsewhere)', unit='V/m', signed=True,
+              cmap='RdBu_r', parity='polar_z'),
+    FieldInfo('q_loss', 'Loss density E . J', unit='W/m^3', cmap='inferno'),
+    FieldInfo('J_ratio', 'Current density over the critical one |J| / J_c (superconductors)', unit='1',
+              cmap='magma'),
+    MAGNETIC_FIELD_INFOS['mu_dc_xx'],
+    MAGNETIC_FIELD_INFOS['mu_dc_yy'],
+    FieldInfo('sigma_dc_xx', 'Static conductivity (out of plane)', unit='S/m', cmap='cividis'),
+)}
+
+
 class MagneticRenderer(PhysicsRenderer):
     """Window-shaped float32 fields of a MagneticPhysics: A, B, H, w_mag, current densities and the permeabilities
     (MagneticACRenderer: the phasor fields)."""
