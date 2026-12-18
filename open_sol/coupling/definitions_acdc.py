@@ -1,9 +1,9 @@
 """AC/DC loss -> heat coupling types, each an E13 'sum' contributor into heat volumetric_power right after its source
 solves or steps: currents_ac_heat_joule (electric_currents_ac q_joule), magnetic_3d_heat_induction
-(magnetic_fields_ac_3d q_eddy + q_magnetic) and magnetic_transient_heat_loss (magnetic_fields_transient eddy +
-hysteresis loss averaged over the transfer window), magnetic_heat_core_loss (q_core of the core_loss features of
-magnetic_fields_ac / _ac_3d / _transient); transforms physics/magnetic/loss_couplings.py; discovered and registered by
-definitions.register."""
+(magnetic_fields_ac_3d q_eddy + q_magnetic + its surface-term loss) and magnetic_transient_heat_loss
+(magnetic_fields_transient eddy + hysteresis loss averaged over the transfer window), magnetic_heat_core_loss (q_core of
+the core_loss features of magnetic_fields_ac / _ac_3d / _transient); transforms physics/magnetic/loss_couplings.py;
+discovered and registered by definitions.register."""
 from ..model.definition_helpers import is_axisymmetric
 from ..model.schema import CouplingType, Issue
 from ..physics.magnetic.loss_couplings import StateLossHeatSource, TransientLossHeatSource
@@ -44,7 +44,7 @@ def _create_currents_ac_joule(ctx, coupling_spec, values, every):
 
 
 def _create_magnetic_3d_induction(ctx, coupling_spec, values, every):
-    return _term(ctx, coupling_spec, every, 'q_eddy', StateLossHeatSource(('q_magnetic',)))
+    return _term(ctx, coupling_spec, every, 'q_eddy', StateLossHeatSource(('q_magnetic',), surface_losses=True))
 
 
 def _create_transient_loss(ctx, coupling_spec, values, every):
@@ -144,11 +144,16 @@ CURRENTS_AC_HEAT_JOULE = CouplingType(
 MAGNETIC_3D_HEAT_INDUCTION = CouplingType(
     MAGNETIC_3D_INDUCTION_NAME, 'Induction heating (magnetic fields AC 3D -> heat)', MAGNETIC_AC_3D_TYPE_NAME,
     HEAT_TYPE_NAME,
-    summary='Turns the eddy-current and magnetic losses of the 3D alternating magnetic field into a heat source of the '
-            'heat physics. It adds up with the other heating couplings of that heat physics.',
+    summary='Turns the eddy-current and magnetic losses of the 3D alternating magnetic field, and those of its '
+            'impedance boundaries and thin layers, into a heat source of the heat physics. It adds up with the other '
+            'heating couplings of that heat physics.',
     description='q_eddy + q_magnetic [W/m^3] of the last magnetic_fields_ac_3d solve (period averages per tetrahedron) '
-                'become the heat source. ' + HEAT_SOURCE_SUM_TEXT + ' Its integral over the drawn window is eddy_loss '
-                '+ magnetic_loss (those count the mirror images too). Solid conductors are part of q_eddy; stranded '
+                'plus the loss of its impedance_boundary / thin_layer faces become the heat source; a face loss goes '
+                'into one element beside the face as a volume density: an impedance conductor object into its own '
+                '(unsolved) element across the face, its skin, an outer face into the solved element beside it. '
+                + HEAT_SOURCE_SUM_TEXT + ' Its integral over the drawn window is eddy_loss + magnetic_loss + the '
+                '<feature>_loss of those faces (those scalars count the mirror images too; the face losses are not '
+                'in eddy_loss). Solid conductors are part of q_eddy; stranded '
                 'coils carry no eddy current, and their resistive loss is not transferred. Transfers right '
                 'after each magnetic solve, which repeats only when a material or source changed.',
     create=_create_magnetic_3d_induction,
@@ -204,6 +209,12 @@ def _transient_selftest_cases():
     return TRANSIENT_HEAT_CASES
 
 
+def _magnetic_3d_induction_selftest_cases():
+    """The magnetic_3d_heat_induction SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_acdc_heat import MAGNETIC_3D_INDUCTION_CASES
+    return MAGNETIC_3D_INDUCTION_CASES
+
+
 def _transient_3d_selftest_cases():
     """The magnetic_transient_3d_heat_loss SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_acdc_heat import TRANSIENT_3D_HEAT_CASES
@@ -211,7 +222,7 @@ def _transient_3d_selftest_cases():
 
 
 def register(registry, physics):
-    """Each coupling (+ its selftest loader, magnetic_3d_heat_induction has none) when heat and its source type are
+    """Each coupling (+ its selftest loader; magnetic_heat_core_loss has none) when heat and its source type are
     registered (physics: definitions.RegisteredPhysics)."""
     names = physics.names
     if HEAT_TYPE_NAME not in names:
@@ -221,6 +232,7 @@ def register(registry, physics):
         registry.register_selftests(_currents_selftest_cases)
     if MAGNETIC_AC_3D_TYPE_NAME in names:
         registry.register_coupling(MAGNETIC_3D_HEAT_INDUCTION)
+        registry.register_selftests(_magnetic_3d_induction_selftest_cases)
     if MAGNETIC_TRANSIENT_3D_TYPE_NAME in names:
         registry.register_coupling(MAGNETIC_TRANSIENT_3D_HEAT_LOSS)
         registry.register_selftests(_transient_3d_selftest_cases)

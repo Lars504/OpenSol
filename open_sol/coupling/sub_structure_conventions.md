@@ -87,6 +87,11 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   magnetic_transient_3d_heat_loss share `_create_transient_loss` (the source's `take_loss_power`, one reader per
   source physics). `_transient_loss_issues` counts the readers per coupling type, so one physics of each type
   may have its own reader.
+- AC induction heat (magnetic_heat_induction, magnetic_3d_heat_induction): q_eddy + q_magnetic plus the source's
+  `surface_loss_density()` port (thin-layer / impedance-boundary loss put into the elements beside the edges / faces,
+  W/m^3; None without such features): heat takes only volume sources, so surface losses are deposited in the adjacent
+  element layer, its integral = the `<feature>_loss` scalars (not in eddy_loss: no double count). A new AC source
+  type for these couplings must have the port (the tensor grid returns None).
 - 3D Lorentz force (`definitions_magnetic3d.py`): magnetic_solid_lorentz_force_3d, magnetostatics_3d /
   magnetic_fields_ac_3d / magnetic_fields_transient_3d -> solid_mechanics_3d body_force_x / _y / _z, one CouplingGroup
   of three 'sum' terms (other body-force contributors add) with mesh_transfer 'value'. The transform

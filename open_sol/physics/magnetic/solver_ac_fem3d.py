@@ -26,7 +26,7 @@ from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.dofs3d import lagrange_dofs_3d, nedelec_gradient_matrix
 from ...fem.mesh import side_members
 from ...fem.mesh3d import sliver_warnings
-from ...fem.nedelec_faces3d import assemble_tangential_mass, region_faces
+from ...fem.nedelec_faces3d import assemble_tangential_mass, face_local_dofs, region_faces, tangential_mass_blocks
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_nedelec_3d
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
@@ -225,6 +225,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._surface_terms = []     # SurfaceTerm3D of impedance_boundary / thin_layer features, in apply order
         self._surface_matrices = {}  # term name -> CSR (full dof map) of the last host build
         self._surface_values = {}    # term name -> (loss [W], energy [J]) of the last solve (drawn part)
+        self._surface_faces = []     # (FaceSet, admittance, heated element per face) of the terms of that build
+        self._surface_density = None   # per-element float32 [W/m^3] of their loss (surface_loss_density), lazy
+        self._surface_density_solve = -1   # _n_harmonic_solves the density was computed for
         self.laminations = []        # homogenization.LaminationRegion (laminated_core features)
         self._laminated = np.zeros(mesh.n_elements, dtype=bool)   # of the last _reluctivities
 
@@ -588,6 +591,32 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         factor = self.window_mirror_factor
         return {'loss': factor * loss, 'energy': factor * energy}
 
+    def surface_loss_density(self):
+        """Per-element float32 [W/m^3] on the backend (time average of the last solve, 0 before one): the loss of the
+        impedance boundaries and thin layers as a volume density in the element beside each face (an impedance
+        conductor's own excluded element across its surface, else the solved element beside the outer face), so its
+        integral over the drawn window (x window_mirror_factor) is the sum of their <feature>_loss scalars (straight-
+        sided element volumes); None without such a term. Computed on the first call after each solve; a persistent
+        buffer: copy before keeping it."""
+        if not self._surface_faces:
+            return None
+        if self._surface_density is None:
+            self._surface_density = self.xp.zeros(self.window.size, dtype=DTYPE)
+        if self._surface_density_solve != self._n_harmonic_solves:
+            power = np.zeros(self.window.size)
+            for face_set, admittance, heated in self._surface_faces:
+                mass = tangential_mass_blocks(face_set, self.dofs)   # real: a^H M a is real, loss (omega/2) Im(Y) of it
+                values = self.values[face_local_dofs(face_set, self.dofs)]
+                product = np.einsum('ki,kij,kj->k', values.conj(), mass, values).real
+                power += np.bincount(heated, weights=0.5 * self.omega * admittance.imag * product,
+                                     minlength=power.size)
+            heated = np.flatnonzero(power)
+            density = np.zeros(power.size)
+            density[heated] = power[heated] / self.domain.mesh.volumes(heated)
+            self.xp.copyto(self._surface_density, self.xp.asarray(density, dtype=DTYPE))
+            self._surface_density_solve = self._n_harmonic_solves
+        return self._surface_density
+
     def _claim_surface_faces(self, name, faces) -> np.ndarray:
         """Sorted outer mesh faces of a Robin term, made natural (perfect_magnetic_conductor numerics; the build
         checks that no later condition took them)."""
@@ -605,8 +634,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         return term
 
     def _surface_layout(self):
-        """(solved elements, {name: CSR}) of the Robin terms: the window minus the impedance conductors, each term's
-        tangential face mass times its admittance at this frequency; refuses faces another condition or a mirror plane
+        """(solved elements, {name: CSR}, [(FaceSet, admittance, heated elements)]) of the Robin terms: the window
+        minus the impedance conductors, each term's tangential face mass times its admittance at this frequency, and
+        per face the element taking its loss as heat (the conductor's own element across an impedance conductor's
+        surface, else the solved element beside the outer face); refuses faces another condition or a mirror plane
         took and conductors overlapping coils or solid conductors."""
         mesh = self.domain.mesh
         excluded = np.zeros(self.window.size, dtype=bool)
@@ -629,7 +660,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             raise ValueError(f'{self._label()}: the impedance-boundary conductors fill the window')
         pmc = FACE_KINDS.index('perfect_magnetic_conductor')
         mirror = np.concatenate([self._side_faces[face] for face in self.mirror_faces] or [np.zeros(0, np.int64)])
-        matrices = {}
+        matrices, heat_faces = {}, []
         for term in self._surface_terms:
             if term.faces.size:
                 positions = self._face_positions(term.faces, 'perfect_magnetic_conductor')
@@ -648,9 +679,15 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
                 admittance = surface_admittance(self.omega, term.sigma, term.mu_r)
             else:
                 admittance = backed_admittance(self.omega, term.sigma, term.mu_r, term.thickness, term.backing)
-            matrices[term.name] = assemble_tangential_mass(region_faces(mesh, solved, faces), self.dofs,
-                                                           complex(admittance))
-        return np.flatnonzero(solved), matrices
+            face_set = region_faces(mesh, solved, faces)
+            matrices[term.name] = assemble_tangential_mass(face_set, self.dofs, complex(admittance))
+            heated = face_set.elements
+            if term.excluded is not None:
+                pairs = mesh.face_elements[face_set.faces].astype(np.int64)
+                other = np.where(pairs[:, 0] == heated, pairs[:, 1], pairs[:, 0])
+                heated = np.where((other >= 0) & term.excluded[np.maximum(other, 0)], other, heated)
+            heat_faces.append((face_set, complex(admittance), heated))
+        return np.flatnonzero(solved), matrices, heat_faces
 
     def set_coil_current(self, coil: ACCoil3D, current: complex) -> None:
         """New prescribed complex current [A] of a 'current' coil (time-dependent / swept feature values)."""
@@ -801,6 +838,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         if len(state['conductors']) != len(self.conductors):
             raise ValueError(f"{self._label()}: the saved solid conductors differ from this physics' conductors")
         self.values = state['values'].copy()
+        self._surface_density_solve = -1   # surface_loss_density: recomputed from the restored A
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
         self._totals = dict(state['totals'])
         for region, totals in zip(self._core_losses.regions, state['core_totals']):
@@ -977,7 +1015,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         """Complex operator K(nu) + M(alpha + j omega sigma_eddy) on the window elements, its elimination bordered by
         the current / circuit conductor rows, the conductor potentials and the coil resistances."""
         if self._surface_terms:   # impedance conductors leave the solve: no element blocks, their own dofs held
-            self.elements, self._surface_matrices = self._surface_layout()
+            self.elements, self._surface_matrices, self._surface_faces = self._surface_layout()
+            self._surface_density_solve = -1
         nu, factors = self._reluctivities()
         sigma = self._conductivities()
         winding = np.zeros(self.window.size, dtype=bool)

@@ -409,7 +409,8 @@ def ac3d_teaching(frequency, conductors) -> dict:
                             r'\frac{1}{2} \mathrm{Re}\left( \mathbf{J} \times \bar{\mathbf{B}} \right)'),
                   symbols=((r'\mathbf{J}_{e}', 'eddy current density (with the applied part in solid conductors)'),
                            ('p', 'time-averaged loss per volume, eddy currents plus magnetic loss: the heat a coupled '
-                                 'heat physics receives'),
+                                 'heat physics receives (with the impedance / thin-layer face loss in the elements '
+                                 'beside the faces)'),
                            (r'\mathbf{f}', 'time-averaged Lorentz force density on the currents (coils included): '
                                            'what a coupled solid_mechanics_3d receives'),
                            (r'\mathbf{J}', 'total current density: coils, eddy currents and solid conductors'),
@@ -680,7 +681,8 @@ _IMPEDANCE_DESCRIPTION = (
     'region carries the impedance; selected outer faces: the conductor lies beyond the window (the face becomes '
     'natural: no other face condition and no mirror plane there). Loss per area |H_t|^2 / (2 sigma delta), energy '
     'delta mu0 mu_r |H_t|^2 / 8; result table [feature, loss, energy] (W, J, unfolded) and scalar <feature>_loss (not '
-    'in eddy_loss, not passed to a heat coupling). The conductor may not overlap coils, solid conductors or the '
+    'in eddy_loss; magnetic_3d_heat_induction puts it into the conductor element across each face, its skin, or on an '
+    'outer face into the solved element beside it). The conductor may not overlap coils, solid conductors or the '
     'opening of a coil (its drive field T).')
 _THIN_LAYER_DESCRIPTION = (
     'A conducting / magnetic sheet (thickness d, conductivity sigma, relative_permeability mu_r) on selected OUTER '
@@ -688,8 +690,9 @@ _THIN_LAYER_DESCRIPTION = (
     '(n x H = 0 behind: the half of a sheet of thickness 2 d on a mirror plane). Exact for any d / delta through the '
     'thickness: the Robin term nu gamma coth(gamma d) (insulation) or nu gamma tanh(gamma d) (symmetry) on the '
     'tangential A (the face becomes natural: no other face condition and no mirror plane there). Result table '
-    '[feature, loss, energy] (W, J, unfolded) and scalar <feature>_loss. Interior sheets (doubled edge dofs) are not '
-    'implemented in 3D: mesh the sheet, or use magnetic_fields_ac on triangles.')
+    '[feature, loss, energy] (W, J, unfolded) and scalar <feature>_loss (not in eddy_loss; magnetic_3d_heat_induction '
+    'puts it into the element beside each face). Interior sheets (doubled edge dofs) are not implemented in 3D: mesh '
+    'the sheet, or use magnetic_fields_ac on triangles.')
 _PROBE_DESCRIPTION = ('|B| or |J| (amplitudes of the complex vectors) evaluated at the point, one sample per solve '
                       'plus one at the end of the run.')
 _SCALARS_HELP = (
@@ -698,7 +701,8 @@ _SCALARS_HELP = (
     '2) Im int B* . nu B dV (mu_dc_loss); each over the unfolded model (x 2 per mirror plane); per enabled coil <coil>_'
     + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; per enabled solid_conductor <conductor>_'
     + ', <conductor>_'.join(_CONDUCTOR_COLUMNS) + ' as its table result; per enabled impedance_boundary / thin_layer '
-    '<feature>_loss [W] (not in eddy_loss; its energy is in energy); ' + CORE_LOSS_SCALARS_HELP + ' [W].')
+    '<feature>_loss [W] (not in eddy_loss, but in the heat of magnetic_3d_heat_induction; its energy is in energy); '
+    + CORE_LOSS_SCALARS_HELP + ' [W].')
 _PHYSICS_DESCRIPTION = (
     '3D quasi-static time-harmonic magnetic fields (eddy currents) by the vector potential: curl(nu curl A) + j omega '
     'sigma_dc A = J_coil, nu = 1 / (mu0 (mu_dc - j mu_dc_loss)) per axis, phasors exp(+j omega t) of peak amplitude, '

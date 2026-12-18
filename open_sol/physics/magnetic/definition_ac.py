@@ -179,8 +179,9 @@ _THIN_LAYER_DESCRIPTION = (
     'plane); the face must have no other condition. The material drawn under the line is not reduced by d. A sheet '
     'may not touch fixed_potential regions, impedance_boundary conductors or coils; open sheet ends close on the '
     'single-valued nodes (a crack tip). Result table [feature, loss, energy] (time averages, W/m and J/m planar, W '
-    'and J axisymmetric rings) and scalar <feature>_loss; the sheet loss is not in eddy_loss and is not passed to a '
-    'heat coupling. Field plots show the window side of the doubled nodes.')
+    'and J axisymmetric rings) and scalar <feature>_loss; the sheet loss is not in eddy_loss; magnetic_heat_induction '
+    'puts it half into the elements on each side of the sheet (an outer-face sheet: the element beside it). Field '
+    'plots show the window side of the doubled nodes.')
 _IMPEDANCE_DESCRIPTION = (
     'Triangle mesh only. Leontovich surface impedance of a good conductor (conductivity sigma, relative_permeability '
     'mu_r) whose skin depth delta is small against its size and radius of curvature: E_t = Z_s n x H, Z_s = (1 + j) / '
@@ -188,8 +189,9 @@ _IMPEDANCE_DESCRIPTION = (
     'their interior nodes) and their outline against the solved region carries the impedance; on selected outer faces '
     'the conductor lies beyond the window (the face must have no other condition). Time-averaged loss per area '
     '|H_t|^2 / (2 sigma delta) (a planar sheet in a uniform tangential field) and energy delta |H_t|^2 mu0 mu_r / 8; '
-    'result table [feature, loss, energy] and scalar <feature>_loss (not in eddy_loss, not passed to a heat '
-    'coupling). The conductor may not overlap fixed_potential regions, coils or a thin_layer.')
+    'result table [feature, loss, energy] and scalar <feature>_loss (not in eddy_loss; magnetic_heat_induction puts it '
+    'into the conductor elements along the outline, its skin, or on an outer face into the element beside it). The '
+    'conductor may not overlap fixed_potential regions, coils or a thin_layer.')
 _PROBE_DESCRIPTION = ('|A| (planar A_z, axisymmetric A_phi) [T m] of the cell containing the point, one sample per '
                       'solve plus one at the end of the run.')
 _SLOT_DOCS = ('A/m^2', 'J_z (axisymmetric J_phi; field J_coupled), a real amplitude at phase 0 added to the '
@@ -201,7 +203,8 @@ _SCALARS_HELP = (
     'excluded); magnetic_loss: (omega / 2) Im(A^H K A), the mu_dc_loss dissipation (the integral of q_magnetic only '
     'approximately at material interfaces); planar per m (J/m, W/m), axisymmetric whole rings (J, W); per enabled '
     'coil <coil>_' + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; per enabled thin_layer / '
-    'impedance_boundary <feature>_loss (its loss, not in eddy_loss; its energy is in energy); ' + CORE_LOSS_SCALARS_HELP
+    'impedance_boundary <feature>_loss (its loss, not in eddy_loss but in the heat of magnetic_heat_induction; its '
+    'energy is in energy); ' + CORE_LOSS_SCALARS_HELP
     + ' (W/m planar, W axisymmetric, unfolded).')
 _PHYSICS_DESCRIPTION = (
     '2D quasi-static time-harmonic magnetic fields (eddy currents): curl(nu curl A) + j omega sigma_dc A = J, nu = 1 / '
@@ -635,7 +638,8 @@ def _ac_teaching(axisymmetric, triangles, frequency, rows) -> dict:
                             r'\mathrm{Im}\left( \nu \right) \left| \mathbf{B} \right|^{2}'),
                   symbols=((r'\mathbf{J}_{e}', 'eddy current density (plus the applied part in solid conductors)'),
                            ('p', 'time-averaged loss per volume, eddy currents plus magnetic loss: the heat a coupled '
-                                 'heat physics receives')))
+                                 'heat physics receives (with the thin-layer / impedance-boundary loss in the elements '
+                                 'beside their edges)')))
     return {'method': method, 'assemble': assemble, 'fields': fields}
 
 

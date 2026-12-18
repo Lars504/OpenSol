@@ -4,8 +4,12 @@ electric_currents_ac at 0 Hz and at 50 Hz heating a steady heat physics on the s
 uniform sine field heating a steady heat physics through magnetic_transient_heat_loss with a one-period window (the
 centre rise of the last period's loop area x frequency), and a copper block in a 3D field step heating a steady heat
 physics through magnetic_transient_3d_heat_loss over the whole run (the window integral of the source against the
-magnetic eddy_energy / duration). Specs built fresh; registered by definitions_acdc."""
-from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
+magnetic eddy_energy / duration), and an impedance-boundary conductor of magnetic_fields_ac_3d heating a steady heat
+physics through magnetic_3d_heat_induction (its face loss against the closed form and against the integral of the
+source over the conductor). Specs built fresh; registered by definitions_acdc."""
+import math
+
+from ..core.constants import MU0, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ..model.selftest_helpers import SubChecks, float32_value, last_value
 from ..model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec,
@@ -199,4 +203,74 @@ TRANSIENT_3D_HEAT_CASES = (
                      'against the magnetic eddy_energy / duration; tolerance '
                      f'{_BLOCK_TOLERANCE:g} (float32 per-element values).'),
         specs=lambda: {'run': _block_heat_spec()}, check=_check_block_heat),
+)
+
+
+# ---- magnetic_3d_heat_induction_impedance: the face loss of an impedance conductor as heat in its skin elements ----
+MAGNETIC_3D_INDUCTION = 'magnetic_3d_heat_induction'   # = definitions_acdc.MAGNETIC_3D_INDUCTION_NAME (not imported)
+_AC_3D_TYPE = 'magnetic_fields_ac_3d'
+_WALL_SIZE = (5e-4, 5e-4, 2e-3)      # m: 2 x 2 x 8 Kuhn cubes
+_WALL_CELL = 2.5e-4                  # m
+_WALL_TOP = 5e-4                     # m: the impedance conductor fills z in [0, _WALL_TOP]
+_WALL_FREQUENCY, _WALL_FIELD = 1e3, 1e3   # Hz (delta 2.09 mm in copper), A/m applied H_x on z_hi
+_WALL_SIGMA, _WALL_K = 5.8e7, 400.0  # S/m (the impedance conductor), W/(m K)
+_WALL_LOSS_TOLERANCE = 1e-4          # A linear in z in the air (exact in degree 2) up to the gauge term
+_WALL_HEAT_TOLERANCE = 1e-5          # float32 heat source per element
+
+
+def _wall_heat_spec():
+    magnetic_features = [
+        FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
+        FeatureSpec('walls', 'magnetic_insulation', ['y_lo', 'y_hi']),
+        FeatureSpec('applied', 'magnetic_field', ['z_hi'], {'H_x': _WALL_FIELD, 'H_y': 0.0, 'H_z': 0.0}),
+        FeatureSpec('wall', 'impedance_boundary', ['conductor'], {'conductivity': _WALL_SIGMA,
+                                                                  'relative_permeability': 1.0})]
+    return ModelSpec(
+        title='Self-test: impedance-boundary loss heating (magnetic_fields_ac_3d -> heat)',
+        domain=DomainSpec(size_x=_WALL_SIZE[0], size_y=_WALL_SIZE[1], size_z=_WALL_SIZE[2]),
+        geometry=[GeometrySpec('conductor', 'box', {'x0': 0.0, 'y0': 0.0, 'z0': 0.0, 'x1': _WALL_SIZE[0],
+                                                    'y1': _WALL_SIZE[1], 'z1': _WALL_TOP})],
+        materials=[MaterialSpec('medium', properties={'k': _WALL_K}, selection=['all'])],
+        physics=[PhysicsSpec('magnetic', _AC_3D_TYPE, features=magnetic_features,
+                             settings={'frequency': _WALL_FREQUENCY, 'discretization': 'quadratic'}),
+                 PhysicsSpec('heat', _HEAT_TYPE, settings={'T0': _T0}, features=[
+                     FeatureSpec('top', 'temperature', ['z_hi'], {'temperature': _T0})])],
+        couplings=[CouplingSpec('induction', MAGNETIC_3D_INDUCTION, 'magnetic', 'heat')],
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_WALL_CELL, mesher='builtin')],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=[DerivedValueSpec('P_wall', 'magnetic_wall_loss', [], GLOBAL_DERIVED_OPERATION),
+                        DerivedValueSpec('P_eddy', 'magnetic_eddy_loss', [], GLOBAL_DERIVED_OPERATION),
+                        DerivedValueSpec('Q_total', 'heat_Q', ['all'], 'integral'),
+                        DerivedValueSpec('Q_conductor', 'heat_Q', ['conductor'], 'integral')])
+
+
+def _check_wall_heat(results_by_name):
+    """wall_loss against H0^2 / (2 sigma delta) x area (uniform H_x in the air), eddy_loss 0, and the heat source:
+    its integral = wall_loss, all of it inside the conductor (its skin elements)."""
+    derived = {name: float(value) for name, value in results_by_name['run'].summary()['derived'].items()}
+    depth = math.sqrt(2.0 / (2.0 * math.pi * _WALL_FREQUENCY * MU0 * _WALL_SIGMA))
+    expected = _WALL_FIELD ** 2 / (2.0 * _WALL_SIGMA * depth) * _WALL_SIZE[0] * _WALL_SIZE[1]
+    checks = SubChecks()
+    checks.add_relative('wall_loss', derived['P_wall'], expected, _WALL_LOSS_TOLERANCE)
+    checks.add_error('eddy_loss_zero', abs(derived['P_eddy']) / expected, _WALL_LOSS_TOLERANCE)
+    checks.add_relative('heat_total', derived['Q_total'], derived['P_wall'], _WALL_HEAT_TOLERANCE)
+    checks.add_relative('heat_in_conductor', derived['Q_conductor'], derived['P_wall'], _WALL_HEAT_TOLERANCE)
+    return checks.result(expected_loss=expected)
+
+
+MAGNETIC_3D_INDUCTION_CASES = (
+    SelfTestCase(
+        name='magnetic_3d_heat_induction_impedance',
+        label='Magnetic fields AC 3D + heat: impedance-boundary loss heating',
+        description=(f'An air box {_WALL_SIZE[0] * 1e3:g} x {_WALL_SIZE[1] * 1e3:g} x {_WALL_SIZE[2] * 1e3:g} mm '
+                     '(builtin Kuhn tetrahedra, degree 2), PMC x faces, insulation y faces, H_x = '
+                     f'{_WALL_FIELD:g} A/m applied on z_hi, f = {_WALL_FREQUENCY:g} Hz; the box z < '
+                     f'{_WALL_TOP * 1e3:g} mm is a copper impedance_boundary conductor (left out of the solve); steady '
+                     f'heat on the same mesh (T0 on z_hi) with {MAGNETIC_3D_INDUCTION}. wall_loss against H0^2 / (2 '
+                     f'sigma delta) x area and eddy_loss 0, relative {_WALL_LOSS_TOLERANCE:g} (A linear in z: exact up '
+                     'to the gauge term); the integral of the heat source over the window and over the conductor (the '
+                     f'face loss heats its skin elements) against wall_loss, relative {_WALL_HEAT_TOLERANCE:g} '
+                     '(float32 per-element values).'),
+        specs=lambda: {'run': _wall_heat_spec()}, check=_check_wall_heat),
 )

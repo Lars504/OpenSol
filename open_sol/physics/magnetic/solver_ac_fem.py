@@ -34,9 +34,9 @@ from .renderer import MAGNETIC_AC_FIELD_INFOS
 from .solver import REMEDY_TEXT
 from .solver_fem import DISCRETIZATIONS, ElementFields, TriangleMagneticBase, _host
 from .system_fem import CENTROID, MagneticFEMSystem
-from .thin_layers import (LAYER_BACKINGS, ImpedanceBoundary, ThinGap, ThinLayer, extended_constraints, gap_matrix,
-                          impedance_matrix, interface_edges, layer_matrix, split_blocks, split_sheet_dofs,
-                          surface_loss_and_energy, window_edge_sides)
+from .thin_layers import (LAYER_BACKINGS, ImpedanceBoundary, ThinGap, ThinLayer, blocks_matrix, extended_constraints,
+                          gap_matrix, impedance_blocks, interface_edges, layer_blocks, split_blocks, split_sheet_dofs,
+                          surface_heat, surface_loss_and_energy, window_edge_sides)
 
 NODAL_FIELDS = ('A_re', 'A_im', 'A_abs', 'B_x_re', 'B_x_im', 'B_y_re', 'B_y_im', 'B_abs')   # fem_field: nodal values
 
@@ -185,6 +185,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._surface = None         # _SurfaceLayout of the layers (built with the first host system after them)
         self._surface_matrices = {}  # feature name -> CSR of the last host build (the split numbering)
         self._surface_values = {}    # feature name -> (loss, energy) of the last solve (per radian when axisymmetric)
+        self._surface_blocks = []    # thin_layers.SurfaceBlocks of the lossy layers (sheets, impedance) of that build
+        self._surface_density = None   # per-element float32 [W/m^3] of their loss (surface_loss_density), None: none
 
     def _infinite_changed(self) -> None:
         """The system's blocks (and their measures) were rebuilt for an infinite-element layer: rebuild the host."""
@@ -303,24 +305,26 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._effective = curves
         self._host_dirty = True
 
-    def _surface_terms(self, surface) -> dict:
-        """Feature name -> CSR on the solve numbering of every thin layer (at this frequency), gap and impedance
-        boundary; {} without layers."""
+    def _surface_terms(self, surface) -> tuple:
+        """(feature name -> CSR on the solve numbering of every thin layer (at this frequency), gap and impedance
+        boundary, the SurfaceBlocks of the lossy ones (sheets and impedance boundaries)); ({}, []) without layers."""
         if surface is None:
-            return {}
+            return {}, []
         dofs, split = self.system.dofs, surface.split
         element_dofs = dofs.element_dofs if split is None else split.element_dofs
-        matrices = {}
+        matrices, lossy = {}, []
         for item in self._layers:
-            if isinstance(item, ThinLayer):
-                matrices[item.name] = layer_matrix(dofs, split, item, self.omega, self._axisymmetric)
-            elif isinstance(item, ThinGap):
+            if isinstance(item, ThinGap):
                 matrices[item.name] = gap_matrix(dofs, element_dofs, surface.n_dofs, item, self._axisymmetric,
                                                  self._axis_tolerance)
+                continue
+            if isinstance(item, ThinLayer):
+                parts = layer_blocks(dofs, split, item, self.omega, self._axisymmetric)
             else:
-                matrices[item.name] = impedance_matrix(dofs, element_dofs, surface.n_dofs, item, self.omega,
-                                                       self._axisymmetric)
-        return matrices
+                parts = impedance_blocks(dofs, element_dofs, item, self.omega, self._axisymmetric)
+            matrices[item.name] = blocks_matrix(parts, surface.n_dofs)
+            lossy.extend(parts)
+        return matrices, lossy
 
     def _solve_effective(self) -> None:
         """Fixed point on ln nu_eff (ac_nonlinear.run_effective_loop): each iteration builds the operator with the
@@ -613,6 +617,15 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         ring = self._ring() * self.window_mirror_factor
         return {'loss': None if loss is None else ring * loss, 'energy': ring * energy}
 
+    def surface_loss_density(self):
+        """Per-element float32 [W/m^3] on the backend (time average of the last solve, 0 before one): the loss of the
+        thin layers and impedance boundaries as a volume density in the elements beside their edges (an interior
+        sheet edge half into each side, an outer-face edge into the element beside it, an impedance conductor's
+        outline into the conductor's own excluded element), so its window integral (x 2 pi axisymmetric, x
+        window_mirror_factor) is the sum of their <feature>_loss scalars; None without a sheet or impedance boundary.
+        A persistent buffer: copy before keeping it."""
+        return self._surface_density
+
     def _claim_faces(self, name, faces) -> np.ndarray:
         """Edges of whole outer faces taken by a one-sided term: natural there (checked again at assembly)."""
         edges = []
@@ -725,9 +738,12 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         return ('J_coupled',)
 
     def solution_state(self, materials=False) -> dict:
-        """TriangleMagneticBase.solution_state plus the full-mesh complex A and nodal B of the display."""
+        """TriangleMagneticBase.solution_state plus the full-mesh complex A, nodal B of the display and the surface
+        loss density (heat couplings)."""
         nodal_flux = None if self._nodal_flux is None else self._nodal_flux.copy()
+        surface = None if self._surface_density is None else np.array(_host(self._surface_density), copy=True)
         return {**super().solution_state(materials), 'values': self.values.copy(), 'nodal_flux': nodal_flux,
+                'surface_density': surface,
                 'circuit_currents': {name: device.circuit_current for name, device in self._circuit_devices.items()}}
 
     def restore_solution(self, state) -> None:
@@ -735,6 +751,12 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         super().restore_solution(state)
         self.values = state['values'].copy()
         self._nodal_flux = None if state['nodal_flux'] is None else state['nodal_flux'].copy()
+        saved = state['surface_density']
+        if saved is not None and self._surface_density is None:
+            raise ValueError(f"{self._label()}: the saved state has thin layer / impedance boundary losses, this "
+                             'physics has none')
+        if self._surface_density is not None:   # saved None: stored before the first host build (no solve: 0)
+            self._surface_density[...] = 0.0 if saved is None else self.xp.asarray(saved, dtype=DTYPE)
         if set(state['circuit_currents']) != set(self._circuit_devices):
             raise ValueError(f"{self._label()}: the saved circuit-driven coils differ from this physics' coils")
         for name, current in state['circuit_currents'].items():
@@ -981,7 +1003,9 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         issue = None if on_cudss else triangle_size_issue(free.size + n_rows, self.order, self.host_solver.back_end)
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'{self._label()}: {issue[1]}')
-        self._surface_matrices = self._surface_terms(surface)
+        self._surface_matrices, self._surface_blocks = self._surface_terms(surface)
+        if self._surface_blocks and self._surface_density is None:
+            self._surface_density = self.xp.zeros(self.domain.mesh.n_elements, dtype=DTYPE)
         kept = self._kept_curl   # (nu_xx, nu_yy, nu_xy, free, curl): a sigma-only change (sigma(T)) reuses it
         if (kept is not None and np.array_equal(kept[0], nu_xx) and np.array_equal(kept[1], nu_yy)
                 and (kept[2] is None) == (nu_xy is None) and (nu_xy is None or np.array_equal(kept[2], nu_xy))
@@ -1151,4 +1175,10 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         for layer in self._layers:
             loss, energy = surface_loss_and_energy(self._surface_matrices[layer.name], self._potential, self.omega)
             self._surface_values[layer.name] = (None if isinstance(layer, ThinGap) else loss, energy)
+        if self._surface_blocks:   # per radian / per m over per radian / per m measures: W/m^3
+            heat = surface_heat(self._surface_blocks, self._potential, self.omega, count)
+            if (heat[self._measure <= 0.0] != 0.0).any():
+                raise ValueError(f'{self._label()}: a thin layer / impedance boundary puts its loss into an element '
+                                 'of zero measure')
+            xp.copyto(self._surface_density, xp.asarray(heat / safe, dtype=DTYPE))
         self._nodal_flux = system.nodal_flux_density(self._potential, None if split is None else split.dofs)
