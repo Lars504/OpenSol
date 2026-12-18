@@ -13,9 +13,7 @@ setting, e.g. electric_currents_ac: 'stationary' at frequency 0, else 'harmonic'
 phasors of a LINEAR netlist, so validation refuses D / S / M / Q (core.circuit_netlist.NONLINEAR_KINDS) there;
 stationary (operating point) and transient analyses take them. The settings are read at their resolved base values: a
 parameter sweep that moves electric_currents_ac off 0 Hz with a nonlinear netlist still raises at solve_harmonic."""
-import math
 
-import numpy as np
 
 from ..core.circuit import (ANALYSES, ELEMENT_KINDS, FLUX_ATOL, NONLINEAR_KINDS, RESULT_COLUMNS, FieldCircuit,
                             circuit_quantity, parse_netlist)
@@ -30,8 +28,6 @@ HARMONIC_ANALYSES = ('harmonic',)      # analyses that need a linear netlist (no
 ADAPTIVE_TIME_STEP_SETTING = 'adaptive_time_step'
 TIME_TOLERANCE_SETTING = 'time_tolerance'
 DEFAULT_TIME_TOLERANCE = 1e-3
-EDGE_WAVEFORMS = ('pulse', 'pwm')      # waveforms shortest_interval measures
-_EDGE_SAMPLE_PERIODS = 4096            # most carrier periods sampled for the shortest PWM interval (modulated duty)
 _DEFAULT_NETLIST = 'V1 in 0 AC 1\nR1 in a 1\nX1 a 0 coil'
 
 
@@ -107,25 +103,6 @@ def _checked_analyses(analyses, owner) -> tuple:
     if not analyses or not set(analyses) <= set(ANALYSES):
         raise ValueError(f"{owner}: analyses must be a non-empty tuple of {', '.join(ANALYSES)}, got {analyses!r}")
     return analyses
-
-
-def shortest_interval(source) -> float | None:
-    """Shortest time [s] between two corners of a PULSE / PWM SourceSpec (rise, high, fall, low parts; an ideal edge
-    is one corner), None for other or constant waveforms. Modulated PWM: sampled over one modulation period, at most
-    _EDGE_SAMPLE_PERIODS carrier periods."""
-    if source is None or source.waveform not in EDGE_WAVEFORMS or source.is_constant:
-        return None
-    if source.pulse is not None:
-        delay, period, cycles = source.pulse[2], source.pulse[6], source.pulse[7]
-        periods = min(cycles, 2) if cycles else 2
-    else:
-        frequency, delay, modulation = source.pwm[2], source.pwm[4], source.pwm[7]
-        period = 1.0 / frequency
-        periods = 2 if modulation == 0.0 else min(_EDGE_SAMPLE_PERIODS, math.ceil(frequency / modulation) + 1)
-    # from before 0: a corner at t = 0 (td = 0) is kept (breakpoints drops corners at t0)
-    gaps = np.diff(source.breakpoints(-period, delay + periods * period))
-    gaps = gaps[gaps > 0.0]
-    return float(gaps.min()) if gaps.size else None
 
 
 def _make_validate(device_feature_types, analyses):
@@ -269,12 +246,11 @@ def circuit_step_params() -> tuple:
     )
 
 
-def external_circuit_feature(device_feature_types, grids, *, analyses, time_step_setting=None) -> FeatureType:
+def external_circuit_feature(device_feature_types, grids, *, analyses) -> FeatureType:
     """The external_circuit FeatureType of a physics whose `device_feature_types` (e.g. ('coil',)) take drive
     'circuit', on `grids`. `analyses`: the core.circuit.ANALYSES the physics runs (a tuple, or a callable of the
-    resolved physics settings returning one): a harmonic one refuses D / S / M / Q at validation. `time_step_setting`
-    has no effect (the PULSE / PWM resolution warning is gone: every transient stepper lands on each corner); kept only
-    until its last callers drop it."""
+    resolved physics settings returning one): a harmonic one refuses D / S / M / Q at validation (no PULSE / PWM
+    resolution warning: every transient stepper lands on each corner)."""
     devices = ' / '.join(device_feature_types)
     owner = f'external_circuit_feature({devices})'
     if not callable(analyses):

@@ -27,7 +27,7 @@ from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UN
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE, TIME_TOLERANCE_SETTING,
-                               circuit_port_count, circuit_step_params, external_circuit_feature, shortest_interval,
+                               circuit_port_count, circuit_probe_feature, circuit_step_params, external_circuit_feature,
                                validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, TRANSIENT_FILM_UNITS
@@ -291,26 +291,14 @@ def _settings_of(vctx, physics_spec):
 
 
 def _waveform_issues(vctx, physics_spec, feature_spec, values):
-    """The waveform text parses as a SPICE source (error otherwise); a PULSE / PWM whose corners lie closer than a fixed
-    time_step warns (the edge shape is not resolved; the steps still land on every corner)."""
+    """The waveform text parses as a SPICE source (error otherwise; the steppers land on every PULSE / PWM corner)."""
     text = _waveform(values)
     if text is None or (feature_spec.type == 'terminal' and values.get('drive') not in _DRIVEN):
         return []
-    path = feature_path(physics_spec, feature_spec)
     try:
-        source = parse_source(text.split(), f"waveform of '{feature_spec.name}'")
+        parse_source(text.split(), f"waveform of '{feature_spec.name}'")
     except ValueError as exc:
-        return [Issue('error', path, str(exc))]
-    settings = _settings_of(vctx, physics_spec)
-    if settings is None or settings.get(ADAPTIVE_TIME_STEP_SETTING):
-        return []
-    interval = shortest_interval(source)
-    step = settings.get('time_step')
-    if interval is not None and isinstance(step, (int, float)) and step > interval:
-        return [Issue('warning', path, f'its {source.waveform.upper()} waveform has corners {interval:g} s apart, '
-                                       f'shorter than the fixed time_step {step:g} s: the edge shape is not resolved '
-                                       f'(the steps land on each corner); use a smaller time_step or '
-                                       f'{ADAPTIVE_TIME_STEP_SETTING}')]
+        return [Issue('error', feature_path(physics_spec, feature_spec), str(exc))]
     return []
 
 
@@ -622,7 +610,8 @@ _FEATURES = (
                 summary='Records the potential, field or current density at a point in time.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
-    external_circuit_feature(('terminal',), _GRIDS, analyses=('transient',), time_step_setting='time_step'),
+    external_circuit_feature(('terminal',), _GRIDS, analyses=('transient',)),
+    circuit_probe_feature(_GRIDS),
     contact_layer_feature('transient', result=_contact_layer_result),   # films (definition_contact_layers)
 )
 

@@ -633,9 +633,8 @@ A new accepted sync joins this list.
 - The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).
   Every physics passes `analyses=` (core.circuit.ANALYSES it runs, or a callable of its resolved settings such as
   `frequency_analyses` of electric_currents_ac): a harmonic analysis refuses D / S / M / Q at validation, so a new
-  harmonic physics must say so there, not rely on solve_harmonic raising mid-run. `time_step_setting=` is a no-op
-  kept for callers that still pass it (no PULSE / PWM resolution warning: every transient stepper with a circuit
-  lands on each corner). Transient physics register `circuit_probe_feature(grids)` beside it. `circuit_step_params()` (adaptive_time_step, time_tolerance) are the
+  harmonic physics must say so there, not rely on solve_harmonic raising mid-run. No PULSE / PWM resolution warning:
+  every transient stepper with a circuit lands on each corner. Transient physics register `circuit_probe_feature(grids)` beside it. `circuit_step_params()` (adaptive_time_step, time_tolerance) are the
   shared step-control settings of a transient physics with a circuit; the physics keeps its own time_step /
   time_scheme. The netlist help lists `.model` parameters from MODEL_PARAMETERS (a new parameter needs no help edit)
   and is assembled with str.replace, not str.format (it shows a literal `{name}`).
