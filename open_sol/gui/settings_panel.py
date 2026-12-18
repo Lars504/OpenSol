@@ -992,6 +992,7 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
     def _update_parameter_values(self, table):
         values = self._document.parameters()
         errors = self._document.evaluation_errors()
+        units = self._document.parameter_units()
         normal_brush = table.palette().brush(QtGui.QPalette.ColorRole.Text)
         error_brush = QtGui.QBrush(QtGui.QColor(ERROR_COLOR))
         table.blockSignals(True)
@@ -999,10 +1000,10 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
             for row in range(table.rowCount()):
                 name = table.item(row, 0).data(QtCore.Qt.ItemDataRole.UserRole)
                 value_item = table.item(row, 2)
-                text, problem = parameter_value_text(name, values, errors)
+                text, problem, base_unit_text = parameter_value_text(name, values, errors, units)
                 value_item.setText(text)
                 value_item.setForeground(error_brush if problem else normal_brush)
-                value_item.setToolTip(problem or '')
+                value_item.setToolTip(problem or base_unit_text)
         finally:
             table.blockSignals(False)
 

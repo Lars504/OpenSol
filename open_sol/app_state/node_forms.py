@@ -15,7 +15,8 @@ from ..model.schema import (FREE_MESH_KINDS, INTERFACE_SIDES, MESH_PARAMS, PRECI
 from ..model.spec import RefinementSpec
 from .canvas_edit import DRAGGABLE_KINDS
 from .document import harmonic_channel_names, solver_users
-from .form_text import display_number, face_labels_3d, parse_number_or_text, selection_entries
+from .form_text import (PREFIXED_UNITS, display_number, face_labels_3d, format_quantity, parse_number_or_text,
+                        selection_entries)
 from .mesh_texts import mesh_summary_text, physics_mesh_name
 
 MAX_EVERY = 1_000_000_000   # largest 'Step every' / 'Transfer every'
@@ -372,7 +373,9 @@ PARAMETER_COLUMN_TIPS = (
     'Name used to refer to this value in any field of the model.\n\n'
     'Letters, digits and underscores, not starting with a digit.',
     'A number or an expression of other parameters, constants and functions, such as 550*nm.',
-    'The evaluated value in base units: metres, seconds, kelvin and so on.',
+    'The evaluated value. It has a unit when the expression gives one, such as 2*um or 10*fs. Hover over it for the '
+    'value without a prefix.\n\n'
+    'A value without a unit is used in base units: metres, seconds, kelvin and so on.',
     'Free text, such as the meaning and the unit.')
 NUMBER_WORDS = ('zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten')
 SELECTION_NOUNS = {'domain': 'area', 'boundary': 'edge', 'point': 'point', 'line': 'line'}
@@ -599,11 +602,17 @@ def expression_help_text() -> str:
         'complex, but the value itself must be real: take re(...), im(...), abs(...) or arg(...) of it.'))
 
 
-def parameter_value_text(name, values, errors) -> tuple:
-    """(text, problem) of a parameter's evaluated value: its number, else 'error' and why."""
-    if name in values:
-        return display_number(values[name]), None
-    return 'error', str(errors.get(name, 'not evaluated'))
+def parameter_value_text(name, values, errors, units) -> tuple:
+    """(text, problem, base unit text) of a parameter's evaluated value: '1.55 µm', None, '1.55e-06 m' (the third only
+    for a prefixed value, else ''); 'error' and why when it fails. units: ModelDocument.parameter_units()."""
+    if name not in values:
+        return 'error', str(errors.get(name, 'not evaluated')), ''
+    value, unit = values[name], units[name]
+    base_text = f'{display_number(value)} {unit}' if unit else display_number(value)
+    if unit not in PREFIXED_UNITS:
+        return base_text, None, ''
+    text = format_quantity(value, unit, digits=6)
+    return text, None, base_text if base_text != text else ''
 
 
 def couplings_empty_hint(spec) -> str:

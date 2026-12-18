@@ -347,8 +347,8 @@ def add_drawn_object(document, model, kind, params) -> str:
 def select_at(document, model, x, y, pixel, control=False, shift=False):
     """A select-tool click at scene point (x, y) [m] (pixel: metres per screen pixel, the larger axis'). With a
     selecting node current: toggle the eligible entity hit (Ctrl: only 'all'; Ctrl elsewhere selects the object
-    instead, a miss only explains). Without one: select the object under (x, y); Shift adds it to / removes it from
-    the selected objects. Returns the canvas hint: None = keep the shown one, '' = clear it, else its text. A refused
+    instead, a miss only explains; a material without a selection takes 'all' by a plain click between shapes).
+    Without one: select the object under (x, y); Shift adds it to / removes it from the selected objects. Returns the canvas hint: None = keep the shown one, '' = clear it, else its text. A refused
     toggle raises ValueError ('Toggle <entity>: ...')."""
     node = document.current_node
     try:
@@ -357,6 +357,13 @@ def select_at(document, model, x, y, pixel, control=False, shift=False):
         wanted_kind = None
     if wanted_kind is not None:
         entity = hit_entity(model, x, y, wanted_kind, node_feature_type(document, node), pixel)
+        if entity == 'all' and node[0] == 'material' and not control:   # a gap between shapes: no object to select
+            if document.selection_of(node):
+                return (f"No shape here, only the gap between shapes. Ctrl+click switches 'Whole domain' of "
+                        f'{node[1]} on or off; materials on shapes stay on top.')
+            document.toggle_selection_entity(node, 'all')
+            return (f'{node[1]} now fills the whole domain, under the materials on shapes: so it fills the gaps '
+                    'between them. Ctrl+click here takes it back.')
         if entity is not None and (entity == 'all') == control:
             try:
                 document.toggle_selection_entity(node, entity)

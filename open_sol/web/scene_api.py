@@ -18,6 +18,9 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              {name, kind, geometry [m] (canvas_edit.roi_geometry)} with roi_hint
   GET  /api/scene/hover      ?node=<JSON path> | entities=<JSON list>&fill=1: the hover highlight of a settings / tree
                              entry (same entity fields as /selection, drawn dashed)
+                             both: optional ?u0=&u1=&v0=&v1= [m] &nu=&nv=: the fill mask of this view at its pixels
+  GET  /api/scene/material_view (view query) ?u0=..&nv=: {preview | null}, the scene's material image of this view at
+                             its pixels (canvas_model.zoomed_preview; null: side views, 1D: the scene's own stays)
   GET  /api/scene/readout    ?x=&y= hover readout (position, field value / mesh cell / material)
   POST /api/scene/toggle     {path, entity}: a selecting node's entity toggled (a canvas click)
   POST /api/scene/field      {results.js's GET /api/results/field query, colormap, symmetric, color_range, sweep_value}:
@@ -83,7 +86,7 @@ from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, IN
                                       highlighted_interface, interface_highlight, layer_choices, mapped_mesh_polylines,
                                       scale_bar_lengths, section_glyph, selection_view, shown_axes, shows_interface,
                                       view_node,
-                                      split_markers, tensor_mesh_lines, tetrahedron_cut_plane)
+                                      split_markers, tensor_mesh_lines, tetrahedron_cut_plane, zoomed_preview)
 from ..app_state.canvas_scene import (ABSORBING_FILL_RGBA, CUT_LINE_COLOR, GRID_LINE_RGBA, HIGHLIGHT_FILL_ALPHA,
                                       LABEL_FILL_RGBA, LAYER_SHADE_RGBA,
                                       FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HOVER_COLOR, channel_glyph_type,
@@ -120,6 +123,7 @@ def register(app):
     app.mesh_quality = MeshQualityCache()   # per-element quality of the mesh view's drawings (Colour by quality)
     app.route('GET', '/api/scene', _get_scene, exact=True)
     app.route('GET', '/api/scene/selection', _get_selection, exact=True)
+    app.route('GET', '/api/scene/material_view', _get_material_view, exact=True)
     app.route('GET', '/api/scene/hover', _get_hover, exact=True)
     app.route('GET', '/api/scene/readout', _get_readout, exact=True)
     app.route('POST', '/api/scene/toggle', _post_toggle, exact=True)
@@ -845,7 +849,22 @@ def _selection_inputs(app):
         return node, list(document.geometry_group), entities, fill, wanted
 
 
-def _selection_json(app, shown):
+def _zoomed_model(req, shown):
+    """canvas_model.zoomed_preview of the query's view (u0..v1, nu, nv); None without one or where it does not apply."""
+    if shown.model.size_x is None or not (req.query or {}).get('u0'):
+        return None
+    return zoomed_preview(shown.model, shown.spec, *_view_pixels(req))
+
+
+def _get_material_view(app, req):
+    """{preview: {index, extent, names, colors} | null}: the material image of the viewed part at screen pixels."""
+    shown = _shown(app, _view_query(req))
+    zoomed = _zoomed_model(req, shown)
+    return {'revision': shown.model.revision,
+            'preview': None if zoomed is None else _materials_json(app, zoomed, shown.spec)[1]}
+
+
+def _selection_json(app, shown, zoomed=None):
     """Highlight of the current node (gui.canvas._draw_highlight): an interface selection's outline segments and read
     side band (2D top views), else the entities (_entities_json); the editable ROI of a geometry node (roi_target)."""
     model = shown.model
@@ -868,7 +887,7 @@ def _selection_json(app, shown):
             result['mask'] = _array_ref(app, band.astype(np.uint8))
             result['mask_extent'] = [float(value) for value in model.preview[2]]
         return result
-    result.update(_entities_json(app, shown, entities, fill))
+    result.update(_entities_json(app, shown, entities, fill, zoomed))
     return result
 
 
@@ -891,14 +910,15 @@ def _get_hover(app, req):
     result = {'revision': shown.model.revision, 'entities': list(entities), 'faces': [], 'objects': [], 'points': [],
               'all': False, 'mask': None}
     if shown.model.size_x is not None and entities:
-        result.update(_entities_json(app, shown, entities, fill))
+        result.update(_entities_json(app, shown, entities, fill, _zoomed_model(req, shown)))
     return result
 
 
-def _entities_json(app, shown, entities, fill):
+def _entities_json(app, shown, entities, fill, zoomed=None):
     """Faces / objects / points of `entities`, 'all', and the translucent domain fill as a uint8 mask on the preview
-    grid (gui.canvas._draw_entities)."""
+    grid (gui.canvas._draw_entities) of `zoomed` (_zoomed_model; None: the whole plane's)."""
     model = shown.model
+    fill_model = model if zoomed is None else zoomed
     result = {'faces': [], 'objects': [], 'points': [], 'all': False, 'mask': None}
     expanded = _expanded(shown.spec, entities)
     faces = model.face_segments()
@@ -909,7 +929,7 @@ def _entities_json(app, shown, entities, fill):
             continue
         if entity == 'all':
             result['all'] = True
-            pixels = model.domain_pixels()
+            pixels = fill_model.domain_pixels()
             if pixels is not None:
                 mask = pixels.copy() if mask is None else (mask | pixels)
             continue
@@ -923,12 +943,12 @@ def _entities_json(app, shown, entities, fill):
             continue
         result['objects'].append(entity)
         if entity_kind == 'domain' and fill:
-            object_mask = model.preview_mask(entity)
+            object_mask = fill_model.preview_mask(entity)
             if object_mask is not None:
                 mask = object_mask.copy() if mask is None else (mask | object_mask)
     if mask is not None and mask.any():
         result['mask'] = _array_ref(app, mask.astype(np.uint8))
-        result['mask_extent'] = [float(value) for value in model.preview[2]]
+        result['mask_extent'] = [float(value) for value in fill_model.preview[2]]
     return result
 
 
@@ -938,7 +958,8 @@ def _get_scene(app, req):
 
 
 def _get_selection(app, req):
-    return _selection_json(app, _shown(app, _view_query(req)))
+    shown = _shown(app, _view_query(req))
+    return _selection_json(app, shown, _zoomed_model(req, shown))
 
 
 def _get_readout(app, req):

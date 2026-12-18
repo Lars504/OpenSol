@@ -29,6 +29,10 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   `MESHES_NODE`, `PHYSICS_NODE` = 'Physics (n)', always shown and the parent of every physics, `ESTIMATION_NODE`)
   are not spec items: no rename / delete / move (renaming a derived_plot sets the
   plot of its curves). Issues are placed on nodes only through `issue_node_path`; mutate fns look nodes up by name.
+- Chip layers (`ModelDocument.add_chip_layers`, buttons on the web material form): one etched film seen from above =
+  two `effective_index` features; the 'all' one comes first (later features win). It adds no model parameters (the
+  features' own fields hold plain numbers). Indices are copied once from the materials (`chip_layer_indices`: layer and
+  'all' material; substrate CHIP_SUBSTRATE), so a later library change does not reach the features.
 - Canvas view rule (both GUIs): the view follows the tree selection only, `canvas_model.selection_view` (NODE_VIEWS:
   Geometry, Meshes / mesh, Results); a canvas pick selects with `on_canvas=True` (`selected_on_canvas`, cleared by
   any other selection change) so it never switches the view; `view_node` is the node a "show this view" request
@@ -123,6 +127,10 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   `result_settings`, `estimation`; edits return `apply` or `(section, apply, label)` as each docstring says, and the
   form texts (intros, tips, hints, status lines such as `element_build_status`) live next to them. Qt keeps only its
   rebuild flags (`*_REBUILDING`) and widget code; the web forms rebuild on every change anyway.
+- Parameter units (`parameter_units`, shown by `node_forms.parameter_value_text` in both GUIs) are display only:
+  parameters stay plain floats in base units, nothing may compute or validate with the inferred unit. Unknown stays
+  unknown (a plain-number parameter, a sum of different units), never a guess. A new builtin constant of
+  `model.expressions` needs its entry there (checked at import).
 - Main window (`run_status`, `file_rules`, `defaults.about_html`): `run_status.RunStatus` is the run state behind the
   toolbar progress, Progress tab (`PROGRESS_FIELDS`), memory gauge and the build / study log lines and status texts
   (`eta_text`, `stages_text`, `memory_gauge`, ...): MainWindow and web.run_api both feed it the worker events and only

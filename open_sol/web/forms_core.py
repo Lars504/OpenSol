@@ -20,9 +20,12 @@ the Results panel and commits nothing; 'show_panel': shows the panel `panel` (e.
 node `path` under the button and commits nothing); a disabled one carries its `reason`. A 'note' is a text across the row
 (`level` hint / info / warning / error / title, optional `swatch` colour). `suggestions` [{value, label}] of a text
 field are offered while typing (any text is accepted). A 'grid' holds rows of cell fields ({id, cells}) committed like
-any field. A check_value problem never blocks the commit (as in the Qt forms: the value is stored and shown in red); a
+any field; its `columns` [{label, tip, max_chars}] are as wide as their longest text up to `max_chars` characters, a
+column with max_chars null takes the remaining width. `hover` of a 'readonly' field leads its tooltip (in a grid cell it
+replaces the tip). A check_value problem never blocks the commit (as in the Qt forms: the value is stored and shown in red); a
 parse problem does (ValueError -> 400). An edit reply may carry a `note` (an edit side effect the Qt GUI reports in
-its status bar). `stacked` puts the label above an editor across the whole row (always for 'markdown' and 'table'
+its status bar). `search` (a hint text) of a 'choice' opens its list
+under a search box over labels and tips; a choice with `prompt` ('Choose a …') is left out of that list. `stacked` puts the label above an editor across the whole row (always for 'markdown' and 'table'
 fields: long texts never sit in the value column). `help` is a Param's full help text (What's This, Shift+F1; Qt setWhatsThis). POST /api/forms/check {path, key, text} answers {issue, readback} of uncommitted text (the red mark
 and value read-back while typing)."""
 import json

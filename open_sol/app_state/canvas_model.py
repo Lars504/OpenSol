@@ -5,14 +5,15 @@ geometry and mesh views (absorbing rings, mesh lines per view with their density
 cut planes, fit boxes) as
 plain numbers / numpy arrays; texts: `canvas_texts`. Qt-free: the front ends only draw what these return."""
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from ..core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.expressions import error_message
-from ..model.geometry import (GEOMETRY_KINDS, bounding_box, consumed_objects, domain_map, domain_size_z,
-                              is_array_copy, material_preview, outline, preview_pixel_centers, rasterize,
+from ..model.geometry import (GEOMETRY_KINDS, bounding_box, consumed_objects, domain_map, domain_object_rasterizer,
+                              domain_size_z, is_array_copy, material_preview, material_selections, outline,
+                              paint_material_index, preview_pixel_centers, rasterize,
                               rasterize_window, resolve_geometry, section_mask, vertical_section, z_extent)
 from ..model.interface_sampling import interface_objects, interface_selection, object_outline
 from ..viz.common import length_unit, tetrahedron_mesh_cut
@@ -34,6 +35,7 @@ VIEW_NAMES = {'xz': 'Front', 'yz': 'Side'}
 VIEW_FACES = {'xy': FACES, 'xz': ('x_lo', 'x_hi', 'z_lo', 'z_hi'),   # outer faces on the (lo u, hi u, lo v, hi v)
               'yz': ('y_lo', 'y_hi', 'z_lo', 'z_hi')}                 # edges of the view
 MATERIAL_PREVIEW_CELLS = 400
+ZOOMED_PREVIEW_PIXELS_MAX = 2_000_000   # zoomed_preview: pixels of the viewed part's material image
 INTERFACE_OUTLINE_SAMPLES = 2000   # interface selection outlines: sample spacing = plane size / this
 INTERFACE_BAND_PX = 6              # width of the shaded read side of an interface selection [preview pixels]
 GRID_LINES_MAX = 300               # polar / spherical mesh lines drawn per axis (thinned; tensor / element meshes
@@ -139,6 +141,7 @@ class EvaluatedModel:
     _label_points: dict = field(default_factory=dict)   # label_point per composite name
     _preview_centres: tuple | None = None             # 1D (u, v) pixel centres of the preview
     domain_map: object = None                         # 2D polar / spherical domains: geometry.DomainMap, else None
+    _zoomed: tuple | None = None                      # (key, EvaluatedModel) of the last zoomed_preview
 
     def plane_extent(self):
         """(u0, u1, v0, v1) [m] of the shown plane: (0, width, 0, height), a polar / spherical sector's box."""
@@ -875,14 +878,50 @@ def mesh_cell_at(model, u, v):
 def material_at(model, u, v):
     """Material name under scene point (u, v) [m] on the material preview, '' for none (no material), None outside
     the preview or without one."""
-    if model.preview is None:
+    zoomed = model._zoomed   # the finer image of the viewed part first
+    for preview in (None if zoomed is None else zoomed[1].preview, model.preview):
+        if preview is None:
+            continue
+        index_image, names, (u0, u1, v0, v1) = preview
+        if u0 <= u < u1 and v0 <= v < v1:
+            n_u, n_v = index_image.shape
+            index = int(index_image[int((u - u0) / (u1 - u0) * n_u), int((v - v0) / (v1 - v0) * n_v)])
+            return names[index - 1] if index > 0 else ''
+    return None
+
+
+def zoomed_preview(model, spec, view_range, view_pixels):
+    """Copy of a top-view model whose preview (so its preview_mask / domain_pixels too) covers the visible range
+    (u_lo, u_hi, v_lo, v_hi) [m] + VIEW_MARGIN at the view's pixel size: narrow guides of a large layout show their
+    true edges. None for side views, 1D models, no preview or nothing visible. The last one is kept on the model."""
+    if model.preview is None or model.view != 'xy' or 1 in model.preview[0].shape:
         return None
-    index_image, names, (u0, u1, v0, v1) = model.preview
-    if not (u0 <= u < u1 and v0 <= v < v1):
-        return None
-    n_u, n_v = index_image.shape
-    index = int(index_image[int((u - u0) / (u1 - u0) * n_u), int((v - v0) / (v1 - v0) * n_v)])
-    return names[index - 1] if index > 0 else ''
+    key = (tuple(view_range), tuple(view_pixels))
+    if model._zoomed is not None and model._zoomed[0] == key:
+        return model._zoomed[1]
+    u0, u1, v0, v1 = model.plane_extent()
+    u_lo, u_hi, v_lo, v_hi = view_range
+    axes = []
+    for lo, hi, low, high, pixels in ((u_lo, u_hi, u0, u1, view_pixels[0]), (v_lo, v_hi, v0, v1, view_pixels[1])):
+        if not hi > lo:
+            return None
+        pixel, margin = (hi - lo) / pixels, VIEW_MARGIN * (hi - lo)
+        lo, hi = max(low, lo - margin), min(high, hi + margin)
+        if not hi > lo:
+            return None
+        axes.append((lo, hi, (hi - lo) / pixel))
+    shrink = min(1.0, math.sqrt(ZOOMED_PREVIEW_PIXELS_MAX / (axes[0][2] * axes[1][2])))
+    shape = tuple(max(1, math.ceil(count * shrink)) for _, _, count in axes)
+    extent = axes[0][:2] + axes[1][:2]
+    u_centres, v_centres = preview_pixel_centers(extent, shape)
+    index_image = paint_material_index(material_selections(spec), domain_object_rasterizer(
+        model.shapes, u_centres, v_centres, np, model.layer_z), shape, np)
+    if model.domain_map is not None:
+        index_image[~model.domain_map.contains(u_centres[:, None], v_centres[None, :])] = 0
+    zoomed = replace(model, preview=(index_image, model.preview[1], extent), _preview_masks={}, _label_points={},
+                     _preview_centres=None, _zoomed=None)
+    model._zoomed = (key, zoomed)
+    return zoomed
 
 
 

@@ -16,7 +16,7 @@ from ..model.schema import check_value
 NO_VALUE = '–'                   # text of a missing / non-finite number
 SELECTION_KIND_LABELS = (('domain', 'Domain'), ('boundary', 'Boundary'), ('point', 'Point'), ('line', 'Line'),
                          ('interface', 'Interface'))   # selection kind -> GUI text (settings Kind, model tree)
-SI_PREFIXES = ((1e9, 'G'), (1e6, 'M'), (1e3, 'k'), (1.0, ''), (1e-3, 'm'), (1e-6, 'µ'), (1e-9, 'n'),
+SI_PREFIXES = ((1e12, 'T'), (1e9, 'G'), (1e6, 'M'), (1e3, 'k'), (1.0, ''), (1e-3, 'm'), (1e-6, 'µ'), (1e-9, 'n'),
                (1e-12, 'p'), (1e-15, 'f'), (1e-18, 'a'))
 PREFIXED_UNITS = frozenset({'m', 's', 'Hz', 'W', 'V', 'A'})   # editor readback with an SI prefix (K: no 'kK')
 EMPTY_SELECTION_HINTS = {   # selection picker without entries (gui.forms.SelectionPicker, forms_core.selection_field)
@@ -58,13 +58,13 @@ def display_number(value):
 
 
 def format_quantity(value, unit, digits=4):
-    """'12.5 ns'-style text: SI prefix (G to a, the smallest below that) and `digits` significant digits (editor
+    """'12.5 ns'-style text: SI prefix (T to a, the smallest below that) and `digits` significant digits (editor
     readback: 6); NO_VALUE for None, bools and non-finite values."""
     if not isinstance(value, numbers.Real) or isinstance(value, bool) or not math.isfinite(value):
         return NO_VALUE
     if value == 0:
         return f'0 {unit}'
-    magnitude = abs(value)
+    magnitude = abs(value) * (1.0 + 1e-12)   # a value one rounding below a prefix step (10*100*nm) is '1 µm', not '1000 nm'
     scale, prefix = next(((scale, prefix) for scale, prefix in SI_PREFIXES if magnitude >= scale), SI_PREFIXES[-1])
     return f'{value / scale:.{digits}g} {prefix}{unit}'
 

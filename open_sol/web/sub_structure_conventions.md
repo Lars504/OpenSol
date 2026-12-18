@@ -229,7 +229,9 @@ there and in `static/` together.
   `[first, count]`, a one-vertex run is a marker.
 - Hit tests take the client's metres per pixel (`px`); the server never guesses the zoom.
 - Material colour = position in `material_preview`'s names, not spec order. The highlight fill is a mask on the
-  preview grid (composites have no outline).
+  preview grid (composites have no outline). The scene's preview has few pixels over the whole domain; top views ask
+  for the viewed part at screen pixels (`/api/scene/material_view`, the view window on `/selection` and `/hover`:
+  `canvas_model.zoomed_preview`), so a pan / zoom re-reads them (`scheduleImage`). The Qt canvas draws the coarse one.
 - Entity toggles of a selecting node go through `POST /api/scene/toggle` (no `/api/command` op).
 - Edits (`scene_edit`: click, draw tools, ROI commit) take the view query and edit the model evaluated for that
   request; they refuse (`{ok: false}` / a hint, never 400) when `model.revision` no longer is the document's. Pixel
@@ -438,6 +440,8 @@ there and in `static/` together.
   across the whole row, never in the value column; a new long-text field kind joins that rule in forms.js `fieldRow`,
   not a per-node special case. The Model form's counts are `counts` chips (`node_forms.model_counts`, the Qt summary's
   numbers), not a summary text.
+- A 'grid' table is a CSS grid (`thead` / `tbody` / `tr` are `display: contents`, so row styles go on the cells); its
+  column widths are `gridTracks` from the server's `columns[].max_chars`, set again by `patch`.
 - `OS.flushEdits()` (forms.js) blurs the focused editor and waits for every commit in flight: anything that reads or
   replaces the model from outside the form (toolbar, menus) awaits it first, else the edit races the operation.
 - Hovering a 'selection' entry calls `OS.highlight([entity], field.hover_fill)` (canvas.js; domains filled, as
@@ -577,7 +581,8 @@ there and in `static/` together.
 - Menus (app.js `MENUS`) are built when opened from server lists (templates, `/api/recent`, `/api/examples`,
   `/api/windows`, canvas tools): never cache a list across openings. Menu entries are the node menus' shape plus
   `run` (a page function) and `key` (shortcut text). A first entry `{search, label}` is a search box (Examples):
-  `search(text)` returns the entries shown instead of the menu's own while it holds text.
+  `search(text)` returns the entries shown instead of the menu's own while it holds text. A form's 'choice' field with
+  `search` opens its list as such a menu (forms.js `searchableChoice`; the material library drop-downs).
 - Shortcuts follow the Qt actions except keys the browser keeps: New Alt+N, New window Alt+Shift+N, Duplicate
   Alt+Shift+D, Quit Alt+Q (Ctrl+N / Ctrl+Shift+N / Ctrl+Q / Ctrl+W cannot be intercepted). Alt combinations are
   matched on `e.code` (Alt+letter types other characters on some layouts), Ctrl / Cmd ones on the typed letter `e.key`

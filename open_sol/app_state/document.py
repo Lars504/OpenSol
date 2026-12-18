@@ -2,6 +2,7 @@
 tree node and node operations. Qt-free (app_state.signals); CPU-side checks (parameters, mesh estimate, validation)
 are cached per revision; nothing here touches the GPU."""
 import copy
+import math
 import os
 import re
 import sys
@@ -10,7 +11,7 @@ from dataclasses import fields
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH
 from ..core.renderer import primary_field_info
 from ..io.model_io import load_model, save_model
-from ..materials import REGISTRY as MATERIAL_LIBRARY
+from ..materials import REGISTRY as MATERIAL_LIBRARY, effective_material_data
 from ..model.analytic import CURVE_RESULT_KINDS
 from ..model.expressions import RESERVED_NAMES, error_message, evaluate_parameters, is_identifier
 from ..model.geometry import (GEOMETRY_KINDS, Z_PARAM_NAMES, domain_extent, domain_size_z, resolve_geometry,
@@ -30,6 +31,7 @@ from ..model.study import sweep_value_spec
 from ..model.templates import make_template
 from ..model.validate import memory_verdict, validate
 from ..solvers.roles import BACKENDS
+from .parameter_units import parameter_units
 from .signals import Signal
 
 SECTIONS = ('all', 'model', 'parameters', 'geometry', 'selections', 'materials', 'physics', 'couplings', 'mesh',
@@ -37,6 +39,9 @@ SECTIONS = ('all', 'model', 'parameters', 'geometry', 'selections', 'materials',
 MAX_UNDO_STEPS = 200
 MEMORY_BUDGET_TOLERANCE = 0.05   # relative GPU budget / available host RAM change that re-runs validation
 _KEPT_ELEMENT_COUNTS = 4         # built element counts kept per mesh name (the latest inputs: undo / redo find theirs)
+CHIP_LAYER_FEATURE = 'effective_index'
+CHIP_SUBSTRATE = 'silica'          # library material below the film (a top view has none to read)
+FULL_FILM_THICKNESS, ETCHED_FILM_THICKNESS = 600e-9, 300e-9   # [m] starting values of add_chip_layers
 _KEY_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)   # element_mesh_key of a model with errors
 
 # the tree's 'Results' node of the last build / run (not part of the spec; ('results',) is 'Result settings')
@@ -81,6 +86,36 @@ _STUDY_FIELDS = frozenset(study_field.name for study_field in fields(StudySpec))
 _STEPS_PER_SOLVE_BESIDE_COURANT_DT = 500
 
 
+def constant_index(library, properties, dispersion):
+    """Refractive index sqrt(eps_r) of a lossless-treated material with one constant eps_r; None for an unset, varying,
+    anisotropic or dispersive one. ValueError for broken material data."""
+    values, poles = effective_material_data(library, properties, dispersion)
+    eps_r = values.get('eps_r')
+    if poles or isinstance(eps_r, bool) or not isinstance(eps_r, (int, float)) or not eps_r > 0.0:
+        return None
+    return math.sqrt(eps_r)
+
+
+def chip_layer_indices(spec, material_name, layer_is_etched) -> dict:
+    """{'n_film' | 'n_substrate' | 'n_cover': (material name, refractive index)} of an etched film seen from above: the
+    etched layer holds the cover and the material on 'all' is the film (layer kept: the other way round). ValueError
+    tells the user which material is missing."""
+    layer = spec.material(material_name)
+    background = next((item for item in reversed(spec.materials) if 'all' in item.selection), None)
+    if background is None:
+        raise ValueError('First give the material around the shapes: select it under Materials and choose '
+                         "'Whole domain' as its domains.")
+    indices = {}
+    for role, material in (('n_film', background if layer_is_etched else layer),
+                           ('n_cover', layer if layer_is_etched else background)):
+        index = constant_index(material.library, material.properties, material.dispersion)
+        if index is None:
+            raise ValueError(f"First set the Library of '{material.name}': it has no single refractive index yet.")
+        indices[role] = (material.name, index)
+    indices['n_substrate'] = (CHIP_SUBSTRATE, constant_index(CHIP_SUBSTRATE, {}, None))
+    return indices
+
+
 class EstimateFailure(str):
     """Message of an estimate that raised (a model error or a crashing callback), unlike a reason such as a missing
     machine profile: views show it as an error."""
@@ -103,6 +138,11 @@ class SpecEstimates:
     def evaluation_errors(self) -> dict:
         """{parameter name: message} of parameters that fail to evaluate."""
         return dict(self._evaluated_parameters()[1])
+
+    def parameter_units(self) -> dict:
+        """{parameter name: unit text or None (unknown)} of the parameters that evaluate (display only)."""
+        return dict(self._cached('parameter_units', lambda: parameter_units(self.spec.parameters,
+                                                                           self._evaluated_parameters()[0])))
 
     def _evaluated_parameters(self):
         def evaluate():
@@ -779,6 +819,35 @@ class ModelDocument(SpecEstimates):
         self._apply('all' if object_kind is not None else 'physics', add, f'Add {feature_type.label}', None,
                     select=('feature', physics, name))
         return name
+
+    def add_chip_layers(self, physics, material, layer_is_etched) -> tuple:
+        """Top view of an etched film as one edit: two effective_index features with plain numbers (chip_layer_indices),
+        one on 'all', one on `material`'s objects (later wins); selects the full film's feature."""
+        physics_spec = self.spec.physics_by_name(physics)
+        feature_type = self.registry.physics_type(physics_spec.type).feature_type(CHIP_LAYER_FEATURE)
+        layer_objects = list(self.spec.material(material).selection)
+        if not layer_objects or 'all' in layer_objects:
+            raise ValueError(f"material '{material}' must paint the objects of one chip layer")
+        indices = chip_layer_indices(self.spec, material, layer_is_etched)
+        unetched_name = self._new_name('unetched_film', preferred='unetched_film')
+        etched_name = self._new_name('etched_film', preferred='etched_film', also_taken=(unetched_name,))
+        stack = fill_defaults(feature_type.params, {})
+        stack['layer_indices'] = [round(indices[role][1], 4) for role in ('n_substrate', 'n_film', 'n_cover')]
+        if 'wavelength' in physics_spec.settings:
+            stack['wavelength'] = physics_spec.settings['wavelength']
+        unetched = {**stack, 'layer_thicknesses': [FULL_FILM_THICKNESS]}
+        etched = {**stack, 'layer_thicknesses': [ETCHED_FILM_THICKNESS]}
+        regions = [(unetched_name, unetched), (etched_name, etched)]
+        if not layer_is_etched:   # the drawn layer keeps the full film: it goes last
+            regions.reverse()
+
+        def add(spec):
+            spec.physics_by_name(physics).features.extend(
+                FeatureSpec(name, CHIP_LAYER_FEATURE, selection, copy.deepcopy(params))
+                for (name, params), selection in zip(regions, (['all'], layer_objects)))
+        self._apply('physics', add, 'Add chip layers', None, select=('feature', physics, unetched_name))
+        self.notice.emit(f'Chip layers added to {physics}: set the film thickness here and in {etched_name}')
+        return tuple(name for name, _params in regions)
 
     def add_coupling(self, type_name, source, target) -> str:
         """Add a coupling between two physics (types checked against the CouplingType) and select it."""

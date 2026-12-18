@@ -2,6 +2,7 @@
 material form with its property groups, crystal data and dispersion poles (mirrors gui.material_form; texts, rules
 and edits from app_state.material_form)."""
 from .. import materials as material_library
+from ..app_state.document import CHIP_LAYER_FEATURE, chip_layer_indices
 from ..app_state.form_text import value_text
 from ..app_state.material_form import (
     CRYSTAL_ANGLE_TIPS, CRYSTAL_ANGLES_TIP, CRYSTAL_CUT_TIP, CRYSTAL_CUTS, CRYSTAL_ENTRIES, CRYSTAL_ITEM_TIPS,
@@ -16,6 +17,8 @@ from ..app_state.material_form import (
 from ..materials.crystal_tensors import SAGITTAL_PLANE
 from ..model.expressions import error_message
 from .forms_core import choice_field, plain_number, selection_field
+
+_LIBRARY_SEARCH = 'Search materials…'
 
 
 def _build_materials_root(form):
@@ -32,9 +35,64 @@ def _build_materials_root(form):
         return True
     form.button(fields, 'add.blank', 'Add blank material', lambda _value: add(None))
     entries = [(None, 'Choose a library material…')] + [(key, key) for key in sorted(material_library.REGISTRY)]
-    form.add(fields, choice_field('add.library', 'Add from library', entries, None, LIBRARY_TIP,
-                                  item_tips=library_tips()),
-             lambda library: add(library) if library is not None else False)
+    field = choice_field('add.library', 'Add from library', entries, None, LIBRARY_TIP, item_tips=library_tips())
+    field['search'] = _LIBRARY_SEARCH
+    field['choices'][0]['prompt'] = True
+    form.add(fields, field, lambda library: add(library) if library is not None else False)
+
+
+def _chip_layers(form, material):
+    """'Chip layers' section: is the material's layer etched away or the waveguide (ModelDocument.add_chip_layers), for
+    each 2D physics that takes layer stacks; a hint before any physics exists, a note once the stacks are set up."""
+    spec = form.spec
+    if spec.is_3d or not material.selection or 'all' in material.selection:
+        return
+    name = material.name
+    intro = ('Is the drawing a chip seen from above? Say what this layer is. The refractive indices come from the '
+             'materials. It adds two effective index features under the physics: set the film thickness in each.')
+    if not spec.physics:
+        form.note(form.section('Chip layers', intro, key='chip'), 'chip.no_physics',
+                  'Add an electromagnetic physics first.')
+        return
+    stacked = []
+    for physics in spec.physics:
+        try:
+            feature_types = form.registry.physics_type(physics.type).features
+        except KeyError:   # an unknown type: validation reports it
+            continue
+        if any(feature_type.name == CHIP_LAYER_FEATURE for feature_type in feature_types):
+            stacked.append(physics)
+    if not stacked:
+        return
+    fields = form.section('Chip layers', intro, key='chip')
+    for physics in stacked:
+        suffix = f' ({physics.name})' if len(stacked) > 1 else ''
+        if any(feature.type == CHIP_LAYER_FEATURE for feature in physics.features):
+            form.note(fields, f'chip.{physics.name}.done', f'Already set up{suffix}: change the film thicknesses in '
+                                                           'the effective index features under Physics.')
+            continue
+        for key, text, layer_is_etched, tip in (
+                ('etched', f'{name} is etched away', True,
+                 'The drawn shapes are trenches: the film is thinner there and full thickness everywhere else.'),
+                ('kept', f'{name} is the waveguide', False,
+                 'The drawn shapes keep the full film: the film is etched everywhere else.')):
+            try:
+                indices = chip_layer_indices(spec, name, layer_is_etched)
+            except ValueError as exc:   # both choices need the same two materials
+                form.note(fields, f'chip.{physics.name}.missing', error_message(exc))
+                break
+            stack = ', '.join(f'{role} {indices[key_name][0]} (n = {indices[key_name][1]:.4g})' for role, key_name in (
+                ('film', 'n_film'), ('cover', 'n_cover'), ('substrate', 'n_substrate')))
+            tip = f'{tip}\n\nUses: {stack}. Another substrate: change its index in both features.'
+            form.button(fields, f'chip.{physics.name}.{key}', text + suffix,
+                        _add_chip_layers(form.document, physics.name, name, layer_is_etched), tip=tip)
+
+
+def _add_chip_layers(document, physics_name, material_name, layer_is_etched):
+    def apply(_value):
+        document.add_chip_layers(physics_name, material_name, layer_is_etched)
+        return True
+    return apply
 
 
 def _build_material(form):
@@ -46,11 +104,14 @@ def _build_material(form):
         return form.mutate('materials', apply, label)
     fields = form.section()
     form.name_field(fields)
-    form.add(fields, choice_field('library', 'Library', library_entries(), material.library, LIBRARY_TIP,
-                                  item_tips=library_tips()),
+    library_field = choice_field('library', 'Library', library_entries(), material.library, LIBRARY_TIP,
+                                 item_tips=library_tips())
+    library_field['search'] = _LIBRARY_SEARCH
+    form.add(fields, library_field,
              lambda library: commit(material_library_edit(name, library), f'Set {name} library'))
     form.add(form.section('Selection'), selection_field(spec, 'selection', 'Domains', 'domain', material.selection),
              lambda entities: commit(material_selection_edit(name, entities), f'Select domains of {name}'))
+    _chip_layers(form, material)
     _properties(form, name, material, commit)
     if crystal_group_shown(form.registry, spec, material):
         _crystal(form, name, material, commit)

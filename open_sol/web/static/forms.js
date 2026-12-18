@@ -117,7 +117,10 @@
 .fs-inputwrap { position: relative; display: flex; align-items: center; gap: 5px; }
 .fs-inputwrap input, .fs-inputwrap select { flex: 1; min-width: 0; }
 .fs-readback { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); color: var(--ink-3);
-  pointer-events: none; font-size: 0.85em; white-space: nowrap; background: inherit; }
+  pointer-events: none; font-size: 0.85em; white-space: nowrap; background: inherit; max-width: 50%;
+  overflow: hidden; text-overflow: ellipsis; }
+.fs-inputwrap input:focus { padding-right: 6px !important; }
+.fs-inputwrap input:focus ~ .fs-readback { display: none; }
 .fs-cell input[type=text], .fs-cell select, .fs-cell textarea { width: 100%; box-sizing: border-box; font: inherit; }
 .fs-cell textarea { min-height: 5em; resize: vertical; font-family: ui-monospace, monospace; }
 .fs-cell .invalid { outline: 1.5px solid var(--error); outline-offset: -1px; }
@@ -171,12 +174,14 @@
 .fs-md th, .fs-md td { border: 1px solid var(--rule); padding: 3px 8px; text-align: left; vertical-align: top; }
 .fs-md th { background: color-mix(in srgb, var(--ink) 5%, transparent); font-weight: 600; }
 .fs-mdwrap textarea { min-height: 8em; line-height: 1.5; padding: 10px 14px; border-radius: 8px; }
-.fs-grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.fs-grid { width: 100%; display: grid; align-items: start; }   /* the column widths: gridTracks */
+.fs-grid thead, .fs-grid tbody, .fs-grid tr { display: contents; }
+.fs-grid th, .fs-grid td { min-width: 0; }
 .fs-grid th { text-align: left; font-weight: normal; color: var(--ink-2); font-size: 0.9em; padding: 2px 3px; }
 .fs-grid th[title] { cursor: help; }
 .fs-grid th[title]:hover { text-decoration: underline dotted var(--ink-3); }
-.fs-grid td { padding: 1px 3px; vertical-align: top; }
-.fs-grid td.fs-pick, .fs-grid th.fs-pick { width: 1.8em; }
+.fs-grid td { padding: 1px 3px; }
+.fs-grid td.fs-pick { padding-top: 4px; }
 .fs-grid .fs-row { display: block; }
 .fs-fallback { color: var(--ink-3); font-size: 0.9em; }
 ` }));
@@ -282,10 +287,16 @@
       const text = readback.parentElement.querySelector('input');   // the read-back never covers the typed text
       if (text) text.style.paddingRight = readback.textContent ? `${readback.offsetWidth + 10}px` : '';
     }
-    if (input && input.tagName !== 'SELECT') {
-      const tip = [message, field.tip].filter(Boolean).join('\n\n');
-      input.title = tip;
-    }
+    if (input && input.tagName !== 'SELECT') input.title = editorTip(field, input, message);
+  }
+
+  /* an editor's tooltip: the problem, the text of a box that cuts it off (a read-only field: its `hover`) and the
+     setting's tip; a filled grid cell shows its text alone (its column header has the tip) */
+  function editorTip(field, input, message) {
+    const inGrid = input.closest('.fs-grid') !== null;
+    let text = field.hover || '';
+    if (input.tagName === 'INPUT') text = inGrid || input.scrollWidth > input.clientWidth ? input.value : '';
+    return [message, text, inGrid && text ? '' : field.tip].filter(Boolean).join('\n\n');
   }
 
   function labelText(field) {
@@ -321,8 +332,12 @@
         showFieldError(field.key);
       }
     });
-    input.addEventListener('blur', () => { if (!S.swapping) send(); });
+    input.addEventListener('blur', () => {
+      showFieldError(field.key);   // the read-back, hidden while typing (the whole width is the text's), is measured again
+      if (!S.swapping) send();
+    });
     if (multiline) return input;
+    input.addEventListener('mouseenter', () => showFieldError(field.key));   // the tip follows the typed text and box width
     const parts = [swatch(field.swatch), input, h('span', { class: 'fs-readback', text: field.readback || '' })];
     if (field.suggestions && field.suggestions.length) {
       const id = `fs-list-${field.key.replace(/[^\w-]/g, '_')}`;
@@ -380,8 +395,52 @@
       const choice = current.choices[Number(select.value)];
       if (choice) commit(current, { value: choice.value }).then((ok) => { if (!ok) revert(select); });
     });
+    if (field.search) searchableChoice(select, field.key);
     if (!field.swatch) return select;
     return h('div', { class: 'fs-inputwrap' }, swatch(field.swatch), select);
+  }
+
+  /* a choice with `search` (the box's hint): pressing the drop-down opens an OS.menu of its choices under a search box
+     in place of the browser's own list; the words are looked up in the labels and tips, label matches first */
+  function searchableChoice(select, key) {
+    const open = () => {
+      const field = currentField(key);
+      if (!field || select.disabled) return;
+      const entryOf = (choice) => ({
+        label: choice.label, reason: choice.disabled || choice.tip || '', enabled: !choice.disabled,
+        checked: sameValue(choice.value, field.value) ? true : null,
+        run: async () => {
+          if (sameValue(choice.value, field.value)) return;
+          if (!(await commit(field, { value: choice.value })) && select.isConnected) revert(select);
+        },
+      });
+      const listed = field.choices.filter((choice) => !choice.prompt).map((choice) => ({
+        label: choice.label.toLowerCase(), text: `${choice.label} ${choice.tip || ''}`.toLowerCase(),
+        entry: entryOf(choice),
+      }));
+      const find = (query) => {
+        const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+        const hits = listed.filter(({ text }) => words.every((word) => text.includes(word)));
+        const inLabel = ({ label }) => words.every((word) => label.includes(word));
+        const found = [...hits.filter(inLabel), ...hits.filter((hit) => !inLabel(hit))].map(({ entry }) => entry);
+        return found.length ? found : [{ label: '(no match)', enabled: false }];
+      };
+      const box = select.getBoundingClientRect();
+      select.focus();   // where the focus returns after the menu
+      os().menu([{ search: find, label: field.search }, ...listed.map(({ entry }) => entry)], box.left, box.bottom, select);
+    };
+    let shown = false;   // the menu was open before this press (app.js closes it on the press): do not open it again
+    select.addEventListener('pointerdown', () => { shown = os().menuShownBy(select); });
+    select.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();   // no native list
+      if (!shown) open();
+    });
+    select.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || (e.key.length > 1 && !/^(Enter|Arrow(Up|Down)|Home|End|Page(Up|Down)|F4)$/.test(e.key))) return;
+      e.preventDefault();   // the closed native drop-down would pick a choice per key
+      open();
+    });
   }
 
   function fillChoices(select, field) {
@@ -551,11 +610,25 @@
     const rows = field.rows.map((row) => h('tr', { dataset: { row: row.id } },
       pick ? h('td', { class: 'fs-pick' }, h('input', { type: 'checkbox', class: 'fs-pick' })) : null,
       row.cells.map((cell) => h('td', null, cellRow(cell)))));
-    return h('table', { class: 'fs-grid', dataset: { grid: field.key } }, h('thead', null, head), h('tbody', null, rows));
+    const table = h('table', { class: 'fs-grid', dataset: { grid: field.key } }, h('thead', null, head),
+                    h('tbody', null, rows));
+    table.style.gridTemplateColumns = gridTracks(field);
+    return table;
+  }
+
+  /* a grid's column widths: each column as wide as its longest text (at most its max_chars), shrinking evenly in a
+     narrow panel; the columns without max_chars share the remaining width */
+  function gridTracks(field) {
+    const tracks = field.columns.map((column, index) => {
+      if (column.max_chars == null) return 'minmax(16ch, 1fr)';
+      const longest = Math.max(column.label.length, ...field.rows.map((row) => (row.cells[index].text ?? '').length));
+      return `minmax(7ch, calc(${Math.min(longest, column.max_chars) + 1}ch + 24px))`;   // px: box and cell padding
+    });
+    return [...(field.selectable ? ['1.8em'] : []), ...tracks].join(' ');
   }
 
   function cellRow(cell) {
-    const node = h('div', { class: 'fs-row', dataset: { key: cell.key } },
+    const node = h('div', { class: 'fs-row', dataset: { key: cell.key, ...(cell.tip ? { whatsthis: cell.tip } : {}) } },
                    h('div', { class: 'fs-cell' }, editorOf(cell), h('div', { class: 'fs-error', hidden: true })));
     node._field = cell;
     return node;
@@ -763,6 +836,8 @@
         else fillChecks(list, field);
       } else if (field.kind === 'readonly') {
         row.querySelector('.fs-readonly').textContent = field.text ?? '';
+      } else if (field.kind === 'grid') {
+        row.querySelector('.fs-grid').style.gridTemplateColumns = gridTracks(field);
       } else if (field.kind === 'note') {
         row.className = `fs-notefield ${field.level || 'hint'}`;
         row.lastChild.textContent = field.text || '';

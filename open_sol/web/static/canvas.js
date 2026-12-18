@@ -91,6 +91,7 @@
   let style = null;                 // the scene's drawing style (app_state.canvas_scene colours, frame fraction)
   let selection = null;             // /api/scene/selection payload
   let materialImage = null, maskImage = null;
+  let materialView = null, materialToken = 0;   // {image, extent}: the viewed part at screen pixels, over materialImage
   // the scene's mesh drawing {frame, window, polylines, viewed} + view: the lines and shade of the last
   // /api/scene/mesh_view ({frame, sets [{path, alpha, values}], shade {alpha, shape, extent, canvas, color} | null,
   // quality {fills [{path, color}], image canvas | null, extent, worst Float32Array, worst_color, legend} | null}),
@@ -215,6 +216,8 @@
       }
       generation = data.generation;
       const dimensionsChanged = !scene || scene.dimensions !== data.dimensions;
+      // an edit keeps the last view's material image until the new one lands; another plane drops it
+      if (!data.preview || !scene || !scene.fit || scene.fit.plane !== data.fit.plane) materialView = null;
       scene = data;
       style = data.style;
       if (dimensionsChanged) {
@@ -233,6 +236,7 @@
       if (meshDrawing && meshDrawing.viewed) loadMeshView();
       if (data.mode === 'field' && data.field_key != null && (!field || field.key !== data.field_key)) loadField();
       else if (data.mode !== 'field' || data.field_key == null) dropField(data.mode !== 'field' ? 'mode' : 'field');
+      loadMaterialView();
       if (hoverRequest) loadHover();
       await loadSelection();
     } catch (error) {
@@ -250,6 +254,7 @@
     // gui.canvas._on_document_replaced (+ preview_3d's): drop the old model's field, fit, shape in progress, view
     // choices and node view; the profile tool ends; the field view returns to the geometry view
     dropField('document'); fitted = null; selection = null; hover = null;
+    materialView = null; ++materialToken;
     cancelDrawing();
     if (tool === 'profile') setTool('select');
     profile = null;
@@ -271,11 +276,45 @@
     }
   }
 
+  async function loadMaterialView() {
+    // the material image of the viewed part at screen pixels (canvas_model.zoomed_preview): the scene's own covers the
+    // whole domain with few pixels, too coarse for a narrow waveguide of a large layout
+    const token = ++materialToken;
+    if (!scene || !scene.valid || !scene.preview || !view) { materialView = null; return; }
+    try {
+      const [preview, index] = await readReply(async () => {
+        const reply = await OS.api('/api/scene/material_view' + viewQuery(viewWindow()));
+        return [reply.preview, reply.preview ? await fetchArray(reply.preview.index) : null];
+      });
+      if (token !== materialToken) return;
+      materialView = preview ? { image: indexImage(index, preview), extent: preview.extent } : null;
+      draw();
+    } catch (error) {
+      if (token === materialToken) OS.showError(`Model view materials: ${error.message || error}`);
+    }
+  }
+
+  function drawMaterials() {
+    // the viewed part's image; while a pan / zoom shows more than it covers, the coarse one around it
+    if (!materialView) { drawImageAt(materialImage, scene.preview.extent); return; }
+    const [u0, u1, v0, v1] = materialView.extent, whole = scene.preview.extent, seen = viewWindow();
+    const covered = u0 <= Math.max(seen.u0, whole[0]) && u1 >= Math.min(seen.u1, whole[1])
+      && v0 <= Math.max(seen.v0, whole[2]) && v1 >= Math.min(seen.v1, whole[3]);
+    if (!covered) {
+      const rect = plotRect(), [a, b] = toScreen(u0, v1), [c, d] = toScreen(u1, v0);
+      ctx.save();
+      ctx.beginPath(); ctx.rect(rect.x, rect.y, rect.w, rect.h); ctx.rect(a, b, c - a, d - b); ctx.clip('evenodd');
+      drawImageAt(materialImage, whole);
+      ctx.restore();
+    }
+    drawImageAt(materialView.image, materialView.extent);
+  }
+
   async function loadSelection() {
     const token = ++selectionToken;
     try {
       const [data, mask, segments] = await readReply(async () => {
-        const reply = await OS.api('/api/scene/selection' + viewQuery());
+        const reply = await OS.api('/api/scene/selection' + viewQuery(view ? viewWindow() : {}));
         return [reply, reply.mask ? await fetchArray(reply.mask) : null,
                 reply.interface ? await fetchArray(reply.interface.segments) : null];
       });
@@ -467,10 +506,16 @@
   }
 
   function scheduleImage() {
-    // a pan / zoom / resize: the field's view image and the mesh view again once the view settles (VIEW_DELAY_MS)
+    // a pan / zoom / resize: the field's view image, the mesh view, the materials and the highlight fills again once
+    // the view settles (VIEW_DELAY_MS)
     clearTimeout(imageTimer);
-    if (!view || !(field || (meshDrawing && meshDrawing.viewed))) return;
+    if (!view) return;
     imageTimer = setTimeout(() => {
+      if (scene && scene.valid) {
+        loadMaterialView();
+        if (selection && (selection.objects.length || selection.all)) loadSelection();
+        if (hoverRequest) loadHover();
+      }
       if (field) loadField();
       if (meshDrawing && meshDrawing.viewed) loadMeshView();
     }, VIEW_DELAY_MS);
@@ -1048,7 +1093,7 @@
   function drawModel(ink2) {
     const dark = scene.dark || isDark();
     const outline = dark ? 'rgba(255,255,255,0.82)' : 'rgba(40,40,40,0.86)';
-    if (scene.mode === 'geometry' && materialImage) drawImageAt(materialImage, scene.preview.extent);
+    if (scene.mode === 'geometry' && materialImage) drawMaterials();
     if (scene.layer_shade) fillBox(0, scene.size[0], scene.layer_shade[0], scene.layer_shade[1], style.layer_shade);
     if (scene.absorbing) for (const [u0, u1, v0, v1] of scene.absorbing.rings) fillBox(u0, u1, v0, v1, style.absorbing_fill);
     // mesh lines and the domain outline stay dark over a dark field (gui.canvas: only object outlines turn light);
@@ -1517,8 +1562,8 @@
     const boxes = [];
     if (scene.mode === 'geometry' && materialImage) boxes.push(scene.preview.extent);
     if (fieldShown()) boxes.push(field.data.extent);
-    if (maskImage && selection && selection.mask_extent && selection.revision === scene.revision) boxes.push(selection.mask_extent);
-    if (hover && hover.mask && hover.data.mask_extent && hover.data.revision === scene.revision) boxes.push(hover.data.mask_extent);
+    if (maskImage && selection && selection.mask_extent && selection.revision === scene.revision) boxes.push(scene.extent);
+    if (hover && hover.mask && hover.data.mask_extent && hover.data.revision === scene.revision) boxes.push(scene.extent);
     if (!boxes.length) return null;
     return [Math.min(...boxes.map((b) => b[0])), Math.max(...boxes.map((b) => b[1])),
             Math.min(...boxes.map((b) => b[2])), Math.max(...boxes.map((b) => b[3]))];
@@ -1923,7 +1968,7 @@
       : { entities: JSON.stringify(hoverRequest.entities), fill: hoverRequest.fill ? '1' : '0' };
     try {
       const [data, mask] = await readReply(async () => {
-        const reply = await OS.api('/api/scene/hover' + viewQuery(query));
+        const reply = await OS.api('/api/scene/hover' + viewQuery({ ...query, ...(view ? viewWindow() : {}) }));
         return [reply, reply.mask ? await fetchArray(reply.mask) : null];
       });
       if (token !== hoverToken || !scene) return;

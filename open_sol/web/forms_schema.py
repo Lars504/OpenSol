@@ -64,6 +64,7 @@ _COUPLING_EVERY_PLACEHOLDER = 'Automatic'   # the Qt spin box's special text at 
 _PARAMETER_EXPRESSION = Param('expression', 'float', None, tip=PARAMETER_COLUMN_TIPS[1])
 _PARAMETER_NAME = Param('name', 'str', '', tip=PARAMETER_COLUMN_TIPS[0])
 _PARAMETER_DESCRIPTION = Param('description', 'str', '', optional=True, tip=PARAMETER_COLUMN_TIPS[3])
+_PARAMETER_COLUMN_MAX_CHARS = (24, 24, 16, None)  # PARAMETER_COLUMNS; None: the description takes the remaining width
 
 
 def register(app):
@@ -172,11 +173,12 @@ def _build_model(form):
 def _build_parameters(form):
     spec = form.spec
     values, errors = form.document.parameters(), form.document.evaluation_errors()
+    units = form.document.parameter_units()
     ctx = form.ctx
     rows = []
     for parameter in spec.parameters:
         name = parameter.name
-        value_shown, problem = parameter_value_text(name, values, errors)
+        value_shown, problem, base_unit_text = parameter_value_text(name, values, errors, units)
 
         def cell_apply(column, name=name):
             def apply(text):   # parameter_edit parses the cell text itself
@@ -190,7 +192,8 @@ def _build_parameters(form):
         if name in errors:
             expression_cell['issue'] = str(errors[name])
         value_cell = {'key': f'param.{name}.value', 'label': 'Value', 'kind': 'readonly', 'value': value_shown,
-                      'text': value_shown, 'issue': problem, 'tip': problem or PARAMETER_COLUMN_TIPS[2]}
+                      'text': value_shown, 'issue': problem, 'hover': base_unit_text,
+                      'tip': problem or PARAMETER_COLUMN_TIPS[2]}
         description_cell = {'key': f'param.{name}.description', 'label': 'Description', 'kind': 'text',
                             'value': parameter.description, 'text': str(parameter.description or ''),
                             'tip': PARAMETER_COLUMN_TIPS[3]}
@@ -204,8 +207,9 @@ def _build_parameters(form):
         rows.append({'id': name, 'cells': cells})
     fields = form.section()
     form.add(fields, {'key': 'table', 'label': '', 'kind': 'grid', 'selectable': True, 'rows': rows,
-                      'columns': [{'label': label, 'tip': tip} for label, tip in zip(PARAMETER_COLUMNS,
-                                                                                    PARAMETER_COLUMN_TIPS)]})
+                      'columns': [{'label': label, 'tip': tip, 'max_chars': max_chars} for label, tip, max_chars
+                                  in zip(PARAMETER_COLUMNS, PARAMETER_COLUMN_TIPS, _PARAMETER_COLUMN_MAX_CHARS,
+                                         strict=True)]})
     form.button(fields, 'add', 'Add parameter', _op(form, form.document.add_parameter, 'Add parameter'))
 
     def remove(names):
