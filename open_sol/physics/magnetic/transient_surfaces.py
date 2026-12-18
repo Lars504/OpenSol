@@ -3,7 +3,10 @@ the low-order thin-sheet model (tangential reluctance on doubled trace dofs plus
 the thin gap's normal-flux stiffness, and the Leontovich boundary with its admittance kappa sqrt(s) as a Foster
 RL-ladder (surface_impedance_fit) with one auxiliary state per branch and boundary dof; their operator blocks at the
 scheme's c = c0 / dt (summed with the FEM element blocks on one FixedPatternCsr), the history load of a step, the
-force at A, and the accepted step's work, stored energy, loss and per-element heat. Host numpy."""
+force at A, and the accepted step's work, stored energy, loss and per-element heat. Host numpy. The time stepping
+(SurfaceTerm, TransientSurfaces) only sees per-face trace dofs and trace mass blocks M: magnetic_fields_transient_3d
+uses it with M = the Nedelec tangential trace face mass (nedelec_faces3d.tangential_mass_blocks, built through
+NedelecMagnetics3D._surface_parts) and its own pattern (groups / add_blocks)."""
 # Conventions (per unit depth planar, per radian axisymmetric; M = edge_trace_mass, x r axisymmetric; nu = 1 / (mu0
 # mu_r); time derivatives of the BDF step: dX/dt ~ c X_n+1 - h_X / dt, c = c0 / dt, h_X = w_n X_n + w_p X_n-1):
 # - Sheet (interior, traces a1, a2 on the split dofs): force K a + D da/dt with K = (nu / d) [[1, -1], [-1, 1]] (x) M
@@ -105,34 +108,73 @@ def _two_sides(dofs, edges, active, label) -> tuple:
     return edge_positions(dofs, edges, 0), edge_positions(dofs, edges, 1)
 
 
+def two_port_blocks(layer, mass) -> tuple:
+    """(stiffness, damping or None) (k, 2m, 2m) of an interior sheet from its one-side trace mass blocks (k, m, m):
+    (nu / d) [[M, -M], [-M, M]] and sigma d [[M/3, M/6], [M/6, M/3]] (module header; the trace dofs ordered side 1,
+    side 2)."""
+    reluctivity = 1.0 / (MU0 * layer.mu_r)
+    conductance = layer.sigma * layer.thickness   # sigma d [S]
+    stiffness = (reluctivity / layer.thickness) * np.block([[mass, -mass], [-mass, mass]])
+    damping = (conductance * np.block([[mass / 3.0, mass / 6.0], [mass / 6.0, mass / 3.0]])
+               if conductance > 0.0 else None)
+    return stiffness, damping
+
+
+def backed_blocks(layer, mass) -> tuple:
+    """(stiffness or None, damping or None, anchors) of an outer-face layer from its trace mass blocks (k, m, m):
+    'insulation' backing (nu / d) M and sigma d / 3 M, 'symmetry' backing sigma d M only (module header)."""
+    insulation = layer.backing == 'insulation'
+    conductance = layer.sigma * layer.thickness
+    stiffness = mass / (MU0 * layer.mu_r * layer.thickness) if insulation else None
+    damping = (conductance / 3.0 if insulation else conductance) * mass if conductance > 0.0 else None
+    return stiffness, damping, insulation or damping is not None
+
+
+def sheet_term(layer, first, second, heated, mass) -> SurfaceTerm:
+    """SurfaceTerm of an interior sheet: the two sides' trace dofs (k, m) each, the heated elements (k, 2) (one per
+    side: half the loss each), the one-side trace mass blocks (k, m, m)."""
+    if (first == second).all(axis=1).any():
+        raise ValueError(f"thin layer '{layer.name}': an interior sheet face/edge kept one trace (its dofs were not "
+                         'split)')
+    stiffness, damping = two_port_blocks(layer, mass)
+    return SurfaceTerm(layer, np.concatenate([first, second], axis=1), np.asarray(heated, dtype=np.int64),
+                       stiffness=stiffness, damping=damping, anchors=damping is not None)
+
+
+def backed_term(layer, local, element, mass) -> SurfaceTerm:
+    """SurfaceTerm of an outer-face layer: trace dofs (k, m), the solved element beside each face/edge (k,) (heated
+    twice), the trace mass blocks (k, m, m)."""
+    stiffness, damping, anchors = backed_blocks(layer, mass)
+    element = np.asarray(element, dtype=np.int64)
+    return SurfaceTerm(layer, local, np.stack([element, element], axis=1), stiffness=stiffness, damping=damping,
+                       anchors=anchors)
+
+
+def trace_impedance_term(boundary, local, heated, mass) -> SurfaceTerm:
+    """SurfaceTerm of a FittedImpedanceBoundary: trace dofs (k, m), heated elements (k,), trace mass blocks (k, m,
+    m) (T = kappa M; the branch states live on the unique trace dofs)."""
+    heated = np.asarray(heated, dtype=np.int64)
+    nodes = np.unique(local)
+    return SurfaceTerm(boundary, local, np.stack([heated, heated], axis=1), trace=boundary.kappa * mass,
+                       nodes=nodes, node_index=np.searchsorted(nodes, local), anchors=True)
+
+
 def sheet_terms(dofs, layer, active, axisymmetric, label) -> list:
     """SurfaceTerms of a ThinLayer on the split map: the interior two-port, the one-sided backed term (module
     header)."""
     terms = []
-    reluctivity = 1.0 / (MU0 * layer.mu_r)
-    conductance = layer.sigma * layer.thickness   # sigma d [S]
     if layer.edges.size:
         first_side, second_side = _two_sides(dofs, layer.edges, active, label)
         first = edge_local_dofs(dofs, dofs.element_dofs, layer.edges, first_side)
         second = edge_local_dofs(dofs, dofs.element_dofs, layer.edges, second_side)
         if (first == second).all(axis=1).any():
             raise ValueError(f'{label}: an interior sheet edge kept one trace (its dofs were not split)')
-        mass = edge_trace_mass(dofs, layer.edges, axisymmetric)
-        stiffness = (reluctivity / layer.thickness) * np.block([[mass, -mass], [-mass, mass]])
-        damping = (conductance * np.block([[mass / 3.0, mass / 6.0], [mass / 6.0, mass / 3.0]])
-                   if conductance > 0.0 else None)
-        terms.append(SurfaceTerm(layer, np.concatenate([first, second], axis=1),
-                                 dofs.mesh.edge_elements[layer.edges].astype(np.int64), stiffness=stiffness,
-                                 damping=damping, anchors=damping is not None))
+        terms.append(sheet_term(layer, first, second, dofs.mesh.edge_elements[layer.edges],
+                                edge_trace_mass(dofs, layer.edges, axisymmetric)))
     if layer.outer_edges.size:
         positions, element = _active_side(dofs, layer.outer_edges, active, label)
-        mass = edge_trace_mass(dofs, layer.outer_edges, axisymmetric)
-        insulation = layer.backing == 'insulation'
-        stiffness = reluctivity / layer.thickness * mass if insulation else None
-        damping = (conductance / 3.0 if insulation else conductance) * mass if conductance > 0.0 else None
-        terms.append(SurfaceTerm(layer, edge_local_dofs(dofs, dofs.element_dofs, layer.outer_edges, positions),
-                                 np.stack([element, element], axis=1), stiffness=stiffness, damping=damping,
-                                 anchors=insulation or damping is not None))
+        terms.append(backed_term(layer, edge_local_dofs(dofs, dofs.element_dofs, layer.outer_edges, positions),
+                                 element, edge_trace_mass(dofs, layer.outer_edges, axisymmetric)))
     return terms
 
 
@@ -156,10 +198,7 @@ def impedance_term(dofs, boundary, active, axisymmetric, label) -> SurfaceTerm:
         pairs = dofs.mesh.edge_elements[boundary.edges].astype(np.int64)
         other = np.where(pairs[:, 0] == solved, pairs[:, 1], pairs[:, 0])
         heated = np.where((other >= 0) & boundary.excluded[np.maximum(other, 0)], other, solved)
-    nodes = np.unique(local)
-    return SurfaceTerm(boundary, local, np.stack([heated, heated], axis=1),
-                       trace=boundary.kappa * edge_trace_mass(dofs, boundary.edges, axisymmetric), nodes=nodes,
-                       node_index=np.searchsorted(nodes, local), anchors=True)
+    return trace_impedance_term(boundary, local, heated, edge_trace_mass(dofs, boundary.edges, axisymmetric))
 
 
 def _apply(blocks, values) -> np.ndarray:
@@ -167,14 +206,27 @@ def _apply(blocks, values) -> np.ndarray:
 
 
 class TransientSurfaces:
-    """The surface terms of one layout on the solve numbering (n_dofs): their FixedPatternCsr with the FEM element
-    dofs (group 0), the impedance branch states zeta (b, n_nodes) of the accepted step and the one before (BDF2)."""
+    """The surface terms of one layout on the solve numbering (n_dofs), the impedance branch states zeta (b,
+    n_nodes) of the accepted step and the one before (BDF2). With fem_local: an own FixedPatternCsr with the FEM
+    element dofs (group 0) and one group per term (matrix()); without: the host adds the term blocks into its own
+    pattern (groups(), add_blocks())."""
 
-    def __init__(self, terms, n_dofs, fem_local):
+    def __init__(self, terms, n_dofs, fem_local=None):
         self.terms = list(terms)
         self.n_dofs = int(n_dofs)
-        self.pattern = FixedPatternCsr(self.n_dofs, [fem_local] + [term.local for term in self.terms])
+        self.pattern = (None if fem_local is None else
+                        FixedPatternCsr(self.n_dofs, [fem_local] + self.groups()))
         self.reset()
+
+    def groups(self) -> list:
+        """The terms' local dofs (k, m) as pattern groups, in term order."""
+        return [term.local for term in self.terms]
+
+    def add_blocks(self, pattern, data, first_group, scale) -> None:
+        """Add every term's blocks at c = scale into data of a host FixedPatternCsr whose groups first_group,
+        first_group + 1, .. are groups()."""
+        for group, term in enumerate(self.terms, start=first_group):
+            pattern.add(data, group, term.blocks(scale))
 
     @property
     def anchors(self) -> bool:
@@ -192,10 +244,11 @@ class TransientSurfaces:
         """Host CSR (n, n) of the FEM element blocks (on the pattern's group 0 dofs) plus every term's blocks at c =
         scale; fixed pattern (explicit zeros kept)."""
         pattern = self.pattern
+        if pattern is None:
+            raise RuntimeError('TransientSurfaces.matrix needs the own pattern (built with fem_local)')
         data = pattern.zeros()
         pattern.add(data, 0, fem_blocks)
-        for group, term in enumerate(self.terms, start=1):
-            pattern.add(data, group, term.blocks(scale))
+        self.add_blocks(pattern, data, 1, scale)
         return pattern.full(data, copy_pattern=True)
 
     def apply(self, values, scale) -> np.ndarray:

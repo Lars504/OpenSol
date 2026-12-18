@@ -3,11 +3,15 @@ degree 1 / 2 on the window elements): dof maps and outer faces, face kinds, the 
 curl W, coil resistance and current density, conductivities, constraints, probes and the P0 display map, the
 solid-conductor terminal potentials (phi0 of two terminal faces) and the model mirror planes (MirrorTotals: face kinds
 on the planes, coil and conductor image factors) and the infinite-element layer (set_infinite_elements: the mapped
-curl / mass coefficients, the held outer surface, the layer's own matrices and the shared build refusals). Subclasses set type_label, material_schema, value_dtype (float64
+curl / mass coefficients, the held outer surface, the layer's own matrices and the shared build refusals) and the
+surface terms (SurfaceTerm3D: impedance boundaries and thin layers on outer faces and interior sheets; their geometry,
+refusals and the one-time Nedelec dof split along interior sheets: _surface_parts, _split_sheets; each subclass turns
+the SurfacePart3D face masses into its own operator). Subclasses set type_label, material_schema, value_dtype (float64
 time domain, complex128 harmonic), probe_components and keep self._element_values (name -> host per-element values),
 self._host_dirty and self.conductors. Used by magnetic_fields_ac_3d (solver_ac_fem3d) and
 magnetic_fields_transient_3d (solver_transient_fem3d)."""
 import math
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -20,11 +24,14 @@ from ...fem.assembly3d import SplitCoefficient, assemble_nedelec_3d, nedelec_blo
 from ...fem.dofs3d import lagrange_dofs_3d, nedelec_degree_prolongation, nedelec_dofs_3d
 from ...fem.elements3d import nedelec_basis_3d, piola_curls_3d, tetrahedron_geometry
 from ...fem.fixed_pattern import scatter_add
+from ...fem.interface_layers import split_dof_map_3d, split_nedelec_interface
 from ...fem.mesh import one_sided, side_members
 from ...fem.mesh3d import window_faces
-from ...fem.nedelec_faces3d import assemble_tangential_load, region_faces
+from ...fem.nedelec_faces3d import (assemble_tangential_load, face_local_dofs, face_set, region_faces,
+                                    tangential_mass_blocks)
 from ...fem.quadrature3d import tetrahedron_rule
 from .mirror_totals import MirrorTotals, element_touched_faces
+from .thin_layers import LAYER_BACKINGS
 
 ORDERS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Nedelec degree
 POST_CHUNK = 20_000        # elements per post-processing / load block (bounds the (m, q, n, 3) rule temporaries)
@@ -34,6 +41,47 @@ FACE_KINDS = ('insulation', 'perfect_magnetic_conductor', 'magnetic_field')
 AXES = 'xyz'
 PERMEABILITY_NAMES = ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')
 CONDUCTIVITY_NAMES = ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz')
+
+
+@dataclass(frozen=True, eq=False)
+class SurfaceTerm3D:
+    """Runtime object of a surface term on the solved region: 'impedance' (Leontovich, a good conductor beyond the
+    faces; excluded: host bool conductor elements left out of the solve, None) or 'thin_layer' (a sheet of thickness
+    d: on outer faces one-sided with backing behind ('insulation' / 'symmetry'); on `interior` mesh faces between two
+    window elements the two-port on the doubled tangential traces); faces: whole outer window faces (mesh faces,
+    perfect_magnetic_conductor numerics underneath). magnetic_fields_ac_3d: the exact admittances at its frequency
+    (thin_layers); magnetic_fields_transient_3d: the time-domain model of transient_surfaces, an impedance carrying
+    its fit (surface_impedance_fit.AdmittanceFit of sqrt(s)) and kappa = sqrt(sigma / (mu0 mu_r))."""
+    name: str
+    kind: str
+    faces: np.ndarray
+    excluded: np.ndarray | None
+    sigma: float
+    mu_r: float
+    thickness: float = 0.0
+    backing: str = ''
+    interior: np.ndarray | None = None
+    fit: object = None
+    kappa: float = math.nan
+
+
+@dataclass(frozen=True, eq=False)
+class SurfacePart3D:
+    """One face set of a SurfaceTerm3D on the current (split) dof map: sides (one FaceSet; an interior sheet: the
+    two, owned by face_elements[:, 0] / [:, 1], each its own side of the split map), local (face_local_dofs (k, m) per
+    side), mass (k, m, m) the real tangential trace mass int W_t,i . W_t,j dS (face data only: alike from both sides),
+    heated (k, 2) the elements taking half of each face's loss (the conductor's own element across an impedance
+    conductor's surface, else the solved element beside an outer face, twice; both elements of an interior sheet
+    face)."""
+    term: SurfaceTerm3D
+    sides: tuple
+    local: tuple
+    mass: np.ndarray
+    heated: np.ndarray
+
+    @property
+    def interior(self) -> bool:
+        return len(self.sides) == 2
 
 
 class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
@@ -88,6 +136,10 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         self._infinite = None
         self._infinite_faces = np.zeros(0, dtype=np.int64)
         self._infinite_dofs = np.zeros(0, dtype=np.int64)
+        # surface terms (impedance boundaries, thin layers) and the dof split of interior sheets
+        self._surface_terms = []     # SurfaceTerm3D in apply order
+        self._sheet_split = None     # fem InterfaceSplit of the interior sheets (self.dofs is its split map), None
+        self._split_done = False     # the first build fixed the dof map (_split_sheets)
 
     def add_periodic_condition(self, condition) -> None:
         """Periodic / sector condition (periodic.PeriodicCondition) on Nedelec degree 1: every edge dof of the source
@@ -465,6 +517,226 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
             raise ValueError(f'{label}: {int(held.sum())} window face(s) on the outer surface of the infinite-element '
                              f'layer carry {found}, but the outer surface is held at the far field (n x A = 0): leave '
                              'magnetic insulation there')
+
+    # --- surface terms: impedance boundaries, thin layers (outer faces and interior sheets) ---------------------------
+    def _impedance_term(self, name, conductor_mask=None, faces=(), sigma=5.8e7, mu_r=1.0, **fields) -> SurfaceTerm3D:
+        """Validated SurfaceTerm3D 'impedance' (fields: the subclass's extras, e.g. fit / kappa), added: on outer
+        window faces (mesh faces: the conductor beyond the window; they become perfect_magnetic_conductor numerics)
+        and on the surface of the masked conductor elements, which leave the solve (no field inside; dofs only they
+        touch held at 0)."""
+        if not (float(sigma) > 0.0 and float(mu_r) > 0.0):
+            raise ValueError(f"impedance boundary '{name}': sigma > 0 and mu_r > 0 needed")
+        excluded = None
+        if conductor_mask is not None:
+            excluded = np.asarray(to_host(conductor_mask), dtype=bool).reshape(-1) & self.window
+            if not excluded.any():
+                raise ValueError(f"{self._label()}: impedance boundary '{name}': the conductor selects no window "
+                                 'element')
+        faces = self._claim_surface_faces(name, faces)
+        if excluded is None and not faces.size:
+            raise ValueError(f"{self._label()}: impedance boundary '{name}' selects no conductor and no outer face")
+        return self._add_surface_term(SurfaceTerm3D(name, 'impedance', faces, excluded, float(sigma), float(mu_r),
+                                                    **fields))
+
+    def add_thin_layer(self, name: str, faces, thickness: float, sigma: float, mu_r: float = 1.0,
+                       backing: str = 'insulation', interior_faces=()) -> SurfaceTerm3D:
+        """Conducting / magnetic sheet of `thickness` [m], sigma [S/m], mu_r: on outer window faces (mesh faces; they
+        become perfect_magnetic_conductor numerics) one-sided with `backing` behind it ('insulation' n x A = 0,
+        'symmetry' n x H = 0); on `interior_faces` (mesh faces, e.g. object interfaces: those without a window element
+        on both sides are dropped) the two-port on doubled tangential traces (the first build splits the Nedelec dofs
+        there: _split_sheets; add every sheet before it). The build refuses interior sheets beside coils (winding or
+        drive field T), solid conductors, impedance conductors, an infinite-element layer, on periodic cuts and where
+        three sides meet. magnetic_fields_ac_3d: exact for any d / delta through the thickness;
+        magnetic_fields_transient_3d: the low-order sheet model (transient_surfaces), valid while d is small against
+        the skin depth of the drive and the step."""
+        if backing not in LAYER_BACKINGS:
+            raise ValueError(f"thin layer '{name}': backing must be one of {', '.join(LAYER_BACKINGS)}, got "
+                             f'{backing!r}')
+        if not (float(thickness) > 0.0 and float(sigma) >= 0.0 and float(mu_r) > 0.0):
+            raise ValueError(f"thin layer '{name}': thickness > 0, sigma >= 0 and mu_r > 0 needed")
+        interior = np.unique(np.asarray(interior_faces, dtype=np.int64))
+        if interior.size:
+            if self._split_done:
+                raise RuntimeError(f"{self._label()}: thin layer '{name}': interior sheets must be added before the "
+                                   'first build (the dof split is fixed there)')
+            first, second = side_members(self.domain.mesh.face_elements[interior], self.window)
+            interior = interior[first & second]
+        faces = self._claim_surface_faces(name, faces)
+        if not (faces.size or interior.size):
+            raise ValueError(f"{self._label()}: thin layer '{name}' selects no outer window face and no interior "
+                             'face between two window elements')
+        return self._add_surface_term(SurfaceTerm3D(name, 'thin_layer', faces, None, float(sigma), float(mu_r),
+                                                    float(thickness), backing, interior if interior.size else None))
+
+    def _claim_surface_faces(self, name, faces) -> np.ndarray:
+        """Sorted outer mesh faces of a surface term, made natural (perfect_magnetic_conductor numerics; the build
+        checks that no later condition took them)."""
+        faces = np.unique(np.asarray(faces, dtype=np.int64))
+        if faces.size:
+            self.set_boundary(faces, 'perfect_magnetic_conductor')
+        return faces
+
+    def _add_surface_term(self, term):
+        if any(item.name == term.name for item in self._surface_terms):
+            raise ValueError(f"{self._label()}: duplicate impedance / thin layer name '{term.name}'")
+        self._surface_terms.append(term)
+        self._host_dirty = True
+        return term
+
+    def _surface_parts(self) -> tuple:
+        """(solved: host bool (n_elements,), [[SurfacePart3D] per surface term]) on the current dof map: the solvable
+        window minus the impedance conductors (the first call splits the dofs along the interior sheets on it:
+        _split_sheets), per term its interior sheet (_interior_sheet_part) and its outer / conductor-surface faces
+        with their tangential trace masses and heated elements. Refuses faces another condition or a mirror plane
+        took, conductors overlapping coils or solid conductors, a coil's drive field T inside a conductor and a term
+        without a face against the solved region."""
+        mesh = self.domain.mesh
+        label = self._label()
+        excluded = np.zeros(self.window.size, dtype=bool)
+        for term in self._surface_terms:
+            if term.excluded is not None:
+                excluded |= term.excluded
+        owners = [(coil.name, coil.winding) for coil in self.coils]
+        owners += [(conductor.name, conductor.mask) for conductor in self.conductors]
+        for name, mask in owners:
+            if (mask & excluded).any():
+                raise ValueError(f"{label}: '{name}' overlaps an impedance-boundary conductor, which is not solved")
+        if excluded.any():
+            excluded_edges = np.unique(mesh.element_edges[excluded])
+            for coil in self.coils:   # its load int T . curl W would need the conductor surface term
+                if np.any(coil.per_ampere[excluded_edges] != 0.0):
+                    raise NotImplementedError(f"{label}: coil '{coil.name}' has its drive field T inside an "
+                                              'impedance-boundary conductor (in its opening): keep the conductor out '
+                                              'of the coil opening')
+        solved = self._solvable_mask() & ~excluded
+        if not solved.any():
+            raise ValueError(f'{label}: the impedance-boundary conductors fill the window')
+        self._split_sheets(solved)
+        pmc = FACE_KINDS.index('perfect_magnetic_conductor')
+        mirror = np.concatenate([self._side_faces[face] for face in self.mirror_faces] or [np.zeros(0, np.int64)])
+        parts = []
+        for term in self._surface_terms:
+            term_parts = []
+            if term.interior is not None:
+                term_parts.append(self._interior_sheet_part(term, solved, excluded))
+            if term.faces.size:
+                positions = self._face_positions(term.faces, 'perfect_magnetic_conductor')
+                if ((self._face_kind[positions] != pmc).any() or np.isin(term.faces, mirror).any()
+                        or np.isin(positions, self._periodic_positions).any()):
+                    raise ValueError(f"{label}: '{term.name}' needs its outer faces free, but another face condition, "
+                                     'a mirror plane or a periodic / sector cut holds them')
+            faces = [term.faces]
+            if term.excluded is not None:
+                first, second = side_members(mesh.face_elements, solved)
+                inner_first, inner_second = side_members(mesh.face_elements, term.excluded)
+                faces.append(np.flatnonzero((first & inner_second) | (second & inner_first)))
+            faces = np.unique(np.concatenate(faces))
+            if faces.size:
+                side = region_faces(mesh, solved, faces)
+                heated = side.elements
+                if term.excluded is not None:
+                    pairs = mesh.face_elements[side.faces].astype(np.int64)
+                    other = np.where(pairs[:, 0] == heated, pairs[:, 1], pairs[:, 0])
+                    heated = np.where((other >= 0) & term.excluded[np.maximum(other, 0)], other, heated)
+                term_parts.append(SurfacePart3D(term, (side,), (face_local_dofs(side, self.dofs),),
+                                                tangential_mass_blocks(side, self.dofs),
+                                                np.stack([heated, heated], axis=1).astype(np.int64)))
+            if not term_parts:
+                raise ValueError(f"{label}: '{term.name}' has no face against the solved region")
+            parts.append(term_parts)
+        return solved, parts
+
+    def _split_sheets(self, solved) -> None:
+        """Once, at the first build: the Nedelec dofs of every thin layer's interior faces doubled
+        (fem.interface_layers.split_nedelec_interface grouped on the solved elements: an edge in a sheet keeps its dof
+        on the side of its lowest element and gets a copy on the other, degree 2 each face's own dofs too; rim edges
+        where a sheet ends inside the window stay shared, so the tangential A is continuous across the rim; three
+        sides at an edge raise; a sheet reaching the window sides is split up to them), self.dofs replaced by the
+        split map (originals keep their numbers, copies after them: held / tied ids taken before stay valid) and every
+        dof-sized array of the features re-derived on it (the coil loads, the periodic constraints, the infinite
+        layer's held dofs; the subclass's own state: _dofs_split). The single-valued maps (edge_map of T, the degree
+        prolongation, the Lagrange maps of the terminal potentials) stay unsplit: their fields are continuous
+        (_to_solve_map copies the values)."""
+        if self._split_done:
+            return
+        self._split_done = True
+        faces = [term.interior for term in self._surface_terms if term.interior is not None]
+        if not faces:
+            return
+        split = split_nedelec_interface(self.domain.mesh, self.order, np.concatenate(faces), solved, junctions=False,
+                                        label=f'{self._label()} thin layer')
+        tied = [np.concatenate([destination, source]) for _, destination, source in self._periodic_conditions]
+        if tied and np.isin(split.origin, np.concatenate(tied)).any():
+            raise ValueError(f'{self._label()}: an interior thin layer reaches a periodic / sector cut (its doubled '
+                             'edges would need ties side by side): keep the sheet off the cut faces')
+        self.dofs = split_dof_map_3d(self.dofs, split)
+        self._sheet_split = split
+        for coil in self.coils:
+            coil.load = self._curl_load(coil.per_ampere)
+        if self._periodic is not None:
+            from ...fem.periodic_constraints import PeriodicConstraints
+            self._periodic = PeriodicConstraints(self.dofs.n_dofs,
+                                                 *(np.concatenate(parts) for parts in zip(*self._periodic_pairs)),
+                                                 label=self._label)
+        if self._infinite is not None:
+            self._infinite_dofs = self.dofs.face_dofs(self._infinite_faces)
+        self._dofs_split()
+
+    def _dofs_split(self) -> None:
+        """Subclass hook of _split_sheets: re-size its own dof-sized state on the split map (A at rest)."""
+        raise NotImplementedError(f'{self.type_label}: interior thin layers need _dofs_split')
+
+    def _interior_sheet_part(self, term, solved, excluded) -> SurfacePart3D:
+        """SurfacePart3D of an interior sheet: per face the traces of its two elements (face_elements[:, 0] / [:, 1],
+        each its own side of the split map) and the real tangential face mass. Refuses a face beside an unsolved
+        element (impedance conductor, beyond an infinite layer), a coil winding or its drive field T (int T . curl W
+        would carry a sheet term), a solid conductor (E has a terminal part there), the infinite-element layer, and a
+        face whose traces were not split (a sheet face whose edges all end inside)."""
+        label, mesh = self._label(), self.domain.mesh
+        faces = term.interior
+        pairs = mesh.face_elements[faces].astype(np.int64)
+        if (pairs < 0).any() or not solved[np.maximum(pairs, 0)].all():
+            reason = ('an impedance-boundary conductor' if excluded[np.maximum(pairs, 0)].any()
+                      else 'an element outside the solve (beyond an infinite-element layer)')
+            raise ValueError(f"{label}: interior thin layer '{term.name}' lies beside {reason}: a sheet needs solved "
+                             'elements on both sides')
+        sides = (face_set(mesh, faces, pairs[:, 0]), face_set(mesh, faces, pairs[:, 1]))
+        edges = np.unique(sides[0].edges)
+        for coil in self.coils:
+            if coil.winding[pairs].any() or np.any(coil.per_ampere[edges] != 0.0):
+                raise ValueError(f"{label}: interior thin layer '{term.name}' touches coil '{coil.name}' (its winding "
+                                 'or its drive field T, which fills the winding and its opening): keep the sheet out '
+                                 'of both')
+        for conductor in self.conductors:
+            if conductor.mask[pairs].any():
+                raise ValueError(f"{label}: interior thin layer '{term.name}' touches solid conductor "
+                                 f"'{conductor.name}' (its E carries the terminal term): keep the sheet off it")
+        if self._infinite is not None and (self._infinite.layer | self._infinite.outside)[pairs].any():
+            raise ValueError(f"{label}: interior thin layer '{term.name}' lies in the infinite-element layer "
+                             '(stretched coordinates): keep it inside')
+        local = tuple(face_local_dofs(side, self.dofs) for side in sides)
+        if (local[0] == local[1]).all(axis=1).any():
+            raise ValueError(f"{label}: interior thin layer '{term.name}': a face kept one trace on both sides (its "
+                             'dofs were not split: a sheet face whose edges all end inside the window)')
+        return SurfacePart3D(term, sides, local, tangential_mass_blocks(sides[0], self.dofs), pairs)
+
+    def _check_infinite_surfaces(self) -> None:
+        """ValueError when an impedance conductor reaches the infinite-element layer (or beyond) or a surface term
+        lies on the layer's outer faces (stretched coordinates); interior sheets are checked by _interior_sheet_part."""
+        mapping = self._infinite
+        if mapping is None or not self._surface_terms:
+            return
+        label = self._label()
+        layer = mapping.layer & self.window
+        beyond = (mapping.layer | mapping.outside) & self.window
+        owners = self._outer_face_owners()
+        for term in self._surface_terms:
+            if term.excluded is not None and (term.excluded & beyond).any():
+                raise ValueError(f"{label}: impedance boundary '{term.name}' has its conductor in the infinite-element "
+                                 'layer: keep it inside')
+            if term.faces.size and layer[owners[np.searchsorted(self.outer_faces, term.faces)]].any():
+                raise ValueError(f"{label}: '{term.name}' lies on faces of the infinite-element layer (stretched "
+                                 'coordinates): keep impedance boundaries and thin layers off it')
 
     # --- model mirror planes (core.mirror; MirrorTotals) ------------------------------------------------------------
     def set_mirror_faces(self, faces) -> None:

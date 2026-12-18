@@ -311,7 +311,7 @@ def _apply_thin_layer(ctx, solver, feature_spec, values, selection):
                                  interior_faces=interior)
 
 
-# features an interior sheet may not touch (the solver refuses them at build: _interior_sheet)
+# features an interior sheet may not touch (the solver refuses them at build: NedelecMagnetics3D._interior_sheet_part)
 _SHEET_CONFLICTS = frozenset({'coil', 'solid_conductor', 'impedance_boundary', 'infinite_elements'})
 
 

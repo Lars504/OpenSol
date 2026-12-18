@@ -3,7 +3,9 @@
 impedance fit band added; the thin_gap type is the magnetostatics one), their table result, the validation warnings
 (a sheet thicker than half its skin depth at the step's frequency, an admittance fit above FIT_TOLERANCE or a band
 that misses the step's frequency range), the scalar names and the memory / time items. Imported by
-definition_transient.py; no solver imports (the fit module is pure numpy, scipy inside its function)."""
+definition_transient.py; magnetic_fields_transient_3d (definition_transient3d.py) shares the fit params, the table
+result, the scalar names and the warnings (surface_warnings). No solver imports (the fit module is pure numpy, scipy
+inside its function)."""
 import math
 from dataclasses import replace
 
@@ -130,7 +132,6 @@ def surface_issues(vctx, physics_spec, settings_values, face_features, mirrors) 
     SHEET_DEPTH_FRACTION x delta at f = 1 / (2 pi time_step)) and impedance boundaries (fit error above
     FIT_TOLERANCE; f_max below 1 / (2 pi time_step); f_min above 1 / (2 pi duration))."""
     from ...model.definition_helpers import enabled_feature_entities
-    from .surface_impedance_fit import fit_sqrt_admittance   # (pure numpy; scipy inside the fit)
     issues = []
     owners = {}
     for feature, entities in enabled_feature_entities(vctx, physics_spec, set(face_features) | SURFACE_LOSS_FEATURES):
@@ -149,6 +150,16 @@ def surface_issues(vctx, physics_spec, settings_values, face_features, mirrors) 
                                 f'outer face {face} carries this one-sided surface term and {what}: the face must '
                                 'have no other condition (no insulation, magnetic_field, symmetry, external_field, '
                                 'mirror plane or second surface feature)'))
+    return issues + surface_warnings(vctx, physics_spec, settings_values)
+
+
+def surface_warnings(vctx, physics_spec, settings_values) -> list:
+    """The time-step checks of the enabled thin_layer / impedance_boundary features (2D and 3D transient types):
+    warnings of a sheet thicker than SHEET_DEPTH_FRACTION x delta at f = 1 / (2 pi time_step), a fit error above
+    FIT_TOLERANCE, f_max below 1 / (2 pi time_step) and f_min above 1 / (2 pi duration); an error for f_min >=
+    f_max."""
+    from .surface_impedance_fit import fit_sqrt_admittance   # (pure numpy; scipy inside the fit)
+    issues = []
     parameters = vctx.parameters
     time_step = plain_number((settings_values or {}).get('time_step'), parameters)
     step_frequency = 1.0 / (2.0 * math.pi * time_step) if time_step and time_step > 0.0 else None
@@ -168,8 +179,8 @@ def surface_issues(vctx, physics_spec, settings_values, face_features, mirrors) 
                                     f'thickness {thickness:.3g} m exceeds half the skin depth {depth:.3g} m at the '
                                     f'step frequency 1 / (2 pi time_step) = {step_frequency:.3g} Hz: the low-order '
                                     'sheet model (A linear through the sheet) misses the diffusion inside it for '
-                                    'field changes that fast; mesh the sheet as a conductor, or use '
-                                    'magnetic_fields_ac for a sine drive'))
+                                    'field changes that fast; mesh the sheet as a conductor, or use the AC type '
+                                    '(exact through the sheet) for a sine drive'))
             continue
         f_min, f_max = (_number(feature, name, default, parameters)
                         for name, default in (('f_min', DEFAULT_F_MIN), ('f_max', DEFAULT_F_MAX)))

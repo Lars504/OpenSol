@@ -264,7 +264,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `periodic_layers`, below) or beside thin layers / gaps /
   impedance boundaries on triangles; a periodic_steady_state study beside periodic ties, demagnetizing magnets or
   superconductors (validation and `periodic_fem._refuse`); the coil impedance matrix beside thin layers or periodic
-  ties (2D) / periodic ties (AC 3D); infinite elements beside thin layers / impedance boundaries (AC triangles).
+  ties (2D) / periodic ties (AC 3D); infinite elements beside thin layers / impedance boundaries (AC triangles);
+  external fields or moving conductors beside thin layers / impedance boundaries (transient 3D).
   Lifting one means wiring the solve numbering of both (split sheet dofs, reduced exterior, P^T .. P) through every
   load, matrix and prolongation of the solver.
 - magnetic_fields_transient: the ties are `_periodic_ties`; `_periodic` is the harmonic-balance PeriodicSteadyState of
@@ -629,7 +630,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   Schur complement closes around it (its port columns carry 0 there; R_dc may be 0). Both drives work beside a
   circuit. The outer Newton also needs these port currents settled (`_currents_settled`, as 2D).
 - Heat: magnetic_transient_3d_heat_loss (`coupling/definitions_acdc.py`) reads `take_loss_power` (window-averaged
-  q_eddy plus the hysteretic work rate) like the planar type.
+  q_eddy plus the hysteretic work rate plus the thin-layer / impedance heat) like the planar type.
+- Thin layers / impedance boundaries: see "Thin layers, thin gaps, impedance boundaries" (`_bind_surfaces`, the
+  pattern groups, the cache key, the refusals).
 - Self-tests (`selftests_transient3d.py`) set gauge_regularization 1e-9 where an identity is checked to 1e-5 or
   better (the default 1e-6 shifts the energy at that level). The AC and transient coil cases share
   `selftests_ac_fem3d._coil_spec` on COARSE_COIL_CELL, twice the cell of the magnetostatic comparison: keep the coil's
@@ -861,15 +864,23 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - magnetostatics_3d tetrahedra: thin_layer = single-valued tangential stiffness mu_r d int grad_s u . grad_s v dA on
   interface faces (`sheet_stiffness_3d`, flat faces) through `FEMDiffusionSystem3D.extra_terms`; a coil T on the
   sheet's elements raises (the sheet's own T drive is not assembled). No 3D thin gap (needs a potential jump).
+- Tetrahedra (both Nedelec types): the surface terms live in `nedelec_common3d` (`SurfaceTerm3D`, `add_thin_layer`,
+  `_impedance_term`, `_surface_parts` -> `SurfacePart3D` per face set: sides, face-local dofs, the REAL tangential
+  trace mass, heated elements; `_split_sheets`, `_interior_sheet_part`, `_check_infinite_surfaces`). Geometry and
+  refusals are shared; each solver only turns the face masses into its operator (AC: admittance x mass, two-port
+  blocks; transient: `transient_surfaces.sheet_term / backed_term / trace_impedance_term`). A new refusal or face
+  rule goes into the base, not one solver. The mass is linear in a constant coefficient (affine faces only), so
+  admittance x mass == `assemble_tangential_mass(..., admittance)`.
 - magnetic_fields_ac_3d: Robin face terms (`SurfaceTerm3D`: impedance on outer faces / excluded conductor
-  objects, one-sided sheets on outer faces; `assemble_tangential_mass`, faces made PMC numerics, mirror faces
-  refused). Excluded conductors shrink `self.elements` at each build (so `_held_dofs` holds their own dofs); a coil
-  whose T is nonzero inside one raises (its load would need the surface term).
-- magnetic_fields_ac_3d interior sheets (thin_layer on objects: `SurfaceTerm3D.interior`, faces between two window
-  elements; faces on the window boundary dropped as in 2D): the FIRST host build (`_split_sheets`, from
-  `_surface_layout`) replaces `self.dofs` by the Nedelec split map (fem sub file "Interface
+  objects, one-sided sheets on outer faces; faces made PMC numerics, mirror faces and periodic cuts refused).
+  Excluded conductors shrink `self.elements` at each build (so `_held_dofs` holds their own dofs); a coil whose T is
+  nonzero inside one raises (its load would need the surface term).
+- Interior sheets on tetrahedra (thin_layer on objects: `SurfaceTerm3D.interior`, faces between two window
+  elements; faces on the window boundary dropped as in 2D): the FIRST build (`_split_sheets`, from `_surface_parts`)
+  replaces `self.dofs` by the Nedelec split map (fem sub file "Interface
   layers"; grouped on the solved elements, junctions refused, rim edges shared) and re-derives every dof-sized array
-  held from the features (A, `coil.load`, the periodic constraints, `_infinite_dofs`, the conductor binding). Anything
+  held from the features (`coil.load`, the periodic constraints, `_infinite_dofs`; the solver's own A / history /
+  binding in its `_dofs_split` hook, which a new Nedelec solver must implement). Anything
   new that keeps a dof-sized array or dof ids from before the first build must be re-derived there; a sheet added
   after it raises, a periodic condition too. `edge_map` (T), `_prolongation` and the Lagrange maps stay unsplit: a
   continuous field put onto the solve map goes through `_to_solve_map` (fills the copies). Everything element-based
@@ -877,7 +888,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the element's side, never an averaged or side-0 value. The term is [[Y11, -Y12], [-Y12, Y11]] x the real
   tangential face mass on the two owners' traces (one FaceSet per side, the mass from side 0: face data only); loss /
   energy from its CSR (`surface_loss_and_energy`), heat half per side element (`_SurfaceHeat`). Refused at build
-  (`_interior_sheet`): beside an unsolved element, a coil winding or a nonzero T on the sheet edges (int T . curl W
+  (`_interior_sheet_part`): beside an unsolved element, a coil winding or a nonzero T on the sheet edges (int T . curl W
   would carry a sheet term), a solid conductor (E has its terminal part), the infinite layer; on a periodic cut
   (`_split_sheets`). Validation (`_validate_thin_layer`) catches the same objects shared with those features.
   Estimates: the split map is a physics item (`_interior_sheets`), the face blocks / CSR the feature's
@@ -902,7 +913,25 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   bh_loop points, one-sided terms on mirror planes, beside external_field, under magnetic_field or insulation.
   Defaults: band 10 Hz .. 100 kHz, DEFAULT_POLES 10 (poles over the band widened by POLE_EXTENSION 5); validation
   warns above FIT_TOLERANCE 1 %, when the band misses 1 / (2 pi time_step) or 1 / (2 pi duration), and for a sheet
-  thicker than delta / 2 at omega = 1 / time_step.
+  thicker than delta / 2 at omega = 1 / time_step (`surface_warnings`, shared with 3D).
+- `transient_surfaces` is dimension-free: a `SurfaceTerm` is (local trace dofs, heated (k, 2), K / D / T blocks over
+  the trace mass); 2D builds them from `edge_trace_mass`, 3D from the face mass of `SurfacePart3D`. Keep the 2D names
+  (`sheet_terms`, `impedance_term`, `gap_term`, `TransientSurfaces(terms, n, fem_local)`) importable:
+  solver_transient_fem uses them. Without `fem_local` `TransientSurfaces` has no own pattern: the host adds
+  `groups()` to its pattern and `add_blocks` into its data.
+- magnetic_fields_transient_3d (`_bind_surfaces`, wired as 2D): the surface layout runs first in `_build` (it sets
+  `self.elements` and splits the dofs once); the terms are pattern groups after the NONLINEAR_CHUNK groups
+  (`_surface_group`), and the interior sheets' two-side locals must also enter the pattern CONSTRUCTOR (their
+  cross-side couplings lie outside every element block: `with_groups` cannot add entries). The surface blocks join
+  the constant data in `_constant_operator`; they depend on c0 / dt alone and are fixed between builds, so the
+  scale-keyed OperatorCache covers them (a build drops it). Anything else that makes them change must change the key
+  or drop the cache. A rebuild in a run (materials) keeps the branch states (restore of the old object, same
+  layout); terms added after the first step raise. Bookkeeping: the surface stored energy joins `energy` (after
+  `_publish`, so `_stored_before` includes it), `right_work` gains work - dt loss, `surface_loss_energy` the loss;
+  heat into `_loss_energy` over the element volume (take_loss_power). Refused: external fields (the lift would need
+  the surface coupling and reaction), terms touching moving conductors, a saturating / JA / magnet / remanent
+  material or bh_loop point inside an impedance conductor (left out of the solve: its Newton rows / loads would
+  reach the surface dofs). Periodic ties, circuits, infinite elements (off the layer) and hysteresis elsewhere work.
 
 ## Coils of any shape, coil matrices, homogenized windings and cores
 - Computed coil path (`coils_general3d.py`, 3D coil Param `path` 'computed' from `coil_path_params()`, tetrahedra
@@ -1038,12 +1067,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   face (its outer face carries the iron stress, so the mean is -p / thickness, ring weights cancel). magnetostatics_3d
   holds H = B / mu0 (scalar potential), so a normal B through iron is not uniform there: use a tangential field.
 - `selftests_thin_layers.py` (registered by definition_ac, definition_magnetostatics, definition_ac3d,
-  definition_transient and definition3d): thin features in air are exact in P2 / Nedelec 2 (linear A), so their
-  closed-form tolerance is 1e-5; the thin-shell formula is compared with the exact Bessel shell at O(d / R), the C-core thin gap with a meshed gap
+  definition_transient, definition_transient3d and definition3d): thin features in air are exact in P2 / Nedelec 2
+  (linear A), so their closed-form tolerance is 1e-5; the thin-shell formula is compared with the exact Bessel shell
+  at O(d / R), the C-core thin gap with a meshed gap
   at the fringing size (5 %); the 3D magnetic shell needs gmsh (heavy, skipped without). Their heat transfer:
   `magnet_induction_heating_surface_losses` (selftests_coupled: the same 1D layout with heat, imports its helpers).
   The transient cases compare the FEM with a replay of the same discrete recursion (2-node sheet; the fit's scalar
-  `replay_step_response`), so their 1e-5 is exact; the continuous references (tau, 2 sqrt(t / pi)) are loose.
+  `replay_step_response`), so their 1e-5 is exact; the continuous references (tau, 2 sqrt(t / pi)) are loose. The 3D
+  transient case reuses both replays on the 96-tetrahedron Kuhn box (degree 1, A_y linear in z: exact); 3D probes
+  have no A, so the impedance wall potential comes from input_energy = area H0 (mu0 H0 Lz - a_lo) (the face load
+  telescopes over the steps).
 - `selftests_magnet_materials.py` (definition_magnetostatics, definition_transient, definition_transient3d): the
   magnet law against an independent scalar reference (no run); exact layouts so the magnets meet closed forms: a
   magnet layer under an applied tangential H between PMC sides (uniform H: demagnetisation and recoil, 2D and 3D), a
