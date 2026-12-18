@@ -1797,7 +1797,8 @@ def _selftest_cases():
 
 def register(registry):
     """Both potential types, then the 'thermo_optic_heater' template, then the selftest loader; then
-    electric_currents_ac (definition_ac, which imports this module's sigma_dc / eps_dc Params)."""
+    electric_currents_ac (definition_ac, which imports this module's sigma_dc / eps_dc Params),
+    electric_currents_transient and electrostatics_bem (definition_bem)."""
     from .definition_ac import register as register_ac
     registry.register_physics(ELECTRIC_CURRENTS)
     registry.register_physics(ELECTROSTATICS)
@@ -1809,3 +1810,5 @@ def register(registry):
     register_ac(registry)
     from .definition_transient import register as register_transient   # electric_currents_transient, after AC
     register_transient(registry)
+    from .definition_bem import register as register_bem   # electrostatics_bem (boundary elements)
+    register_bem(registry)

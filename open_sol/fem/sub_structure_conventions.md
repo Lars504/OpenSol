@@ -614,6 +614,17 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Not in an infinite-element layer (NotImplementedError at assembly); complex h refused on the real systems.
 - Naming: diffusion3d's `_shell` / `_extend_into_shell` are the PML shell (dofs outside the window), unrelated.
 
+## Laplace boundary elements (`bem_laplace.py`; runtime: physics/potential electrostatics_bem)
+- Host numpy only (scipy inside `cholesky_columns`), flat P0 panels (triangles 3D, segments 2D), Galerkin single
+  layer. `galerkin_lower` fills only the LOWER triangle (incl. the diagonal) and `cholesky_columns` factors it in
+  place: never symmetrise or copy the matrix in between (one n x n float64 is the memory budget the estimators use).
+- Pair tiers by centroid distance / the larger diameter: < TOUCH_FACTOR composite outer rule x analytic inner integral
+  (Wilton / segment closed forms), < NEAR_FACTOR outer rule x analytic, < FAR_FACTOR product rule, beyond the
+  centroid rule; the diagonal: 3D the 'self' composite rule x analytic, 2D the closed form L^2 (ln L - 3/2).
+  Changing a factor or RULE_POINTS changes the estimators in physics/potential/definition_bem.py (they import them).
+- Images (`LaplacePanels.mirrored`) enter with sign -1 (grounded plane); the 2D kernel's R0 shift is only valid
+  without images (the image pair cancels it).
+
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh
   parts skip without gmsh. Shared helpers: selftests_mesh_sizes3d (.geo field trees, refusal text, ring specs; grep its
