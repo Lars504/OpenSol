@@ -21,6 +21,7 @@ from ...core.sources import ContinuousWave, GaussianPulse, RickerWavelet
 from .electrolyte import (ELECTROLYTE_MODELS, MAX_BOLTZMANN_EXPONENT, boltzmann_terms, number_densities,
                           screening_coefficient, species_concentration, thermal_voltage)
 from .fields import PotentialFields2D
+from .mhd import MOTIONAL_DRIVE_SLOT, MotionalCurrents
 from .piezoresistive import PIEZORESISTIVE_ARRAYS
 from .renderer import CurrentsRenderer, ElectrostaticsRenderer
 from .terminal_network import UnitSolve, mirror_drawn
@@ -301,6 +302,7 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
     objective_unit = 'V'   # adjoint objectives: mean V or the p-norm |V|
     conformal_locator = None   # model.boundary_locator.GeometryLocator of set_conformal_boundaries (cut-cell held edges)
     mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held fluxes join images
+    motional = None   # mhd.MotionalCurrents of enable_motional_emf (the MHD couplings), None without
 
     def set_conformal_boundaries(self, locator):
         """solver_defaults.conformal_boundaries: held features pass locator.inside(entities) (model.boundary_locator,
@@ -389,6 +391,8 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         derived_arrays.extend(array for array in (self.fields.q_joule, self.fields.rho_ion) if array is not None)
         self._derived_pml_copies = [pair for array in derived_arrays
                                     for pair in edge_extension_views(array, x_range, y_range)]
+        if self.motional is not None:
+            self.motional.allocate(self)
         self._source_dirty = True
 
     def finalize(self) -> None:
@@ -418,6 +422,9 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         """The electrolyte Newton loop, else (non-voltage drives) the held-drive solves of _solve_drives, else assembly
         (when dirty) and one solve; then V, its PML extension and the derived fields."""
         system = self.system
+        if self.motional is not None and self.drive_regions:
+            raise ValueError(f"{self.spec.label} '{self.name}': a motional EMF (MHD coupling) runs with voltage "
+                             'features only, not with floating / current-driven terminals')
         if self.nonlinear:
             if self.drive_regions:
                 raise ValueError(self._nonlinear_drive_text())
@@ -429,6 +436,8 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
             if system.operator_dirty and not system.refresh_held_values():
                 self._assemble()
             system.build_rhs(self._source_window, self._applied_source_window)
+            if self.motional is not None:
+                self.motional.add_rhs(system)   # -div(sigma u x B) of the in-plane EMF
             system.solve()
         self.xp.copyto(self._V_window, system.unknown2d)
         self._extend_into_pml()
@@ -464,16 +473,45 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
             state['q_joule'] = fields.q_joule
         if fields.rho_ion is not None:
             state['rho_ion'] = fields.rho_ion
+        if self.motional is not None:
+            state.update(self.motional.state())
         return state
 
     def inject_source(self, name: str, array) -> None:
+        if name == MOTIONAL_DRIVE_SLOT and self.motional is not None:
+            self.motional.inject(array)
+            self._source_dirty = True
+            return
         if name != self.spec.slot:
-            raise ValueError(f"{self.spec.label} '{self.name}' accepts source '{self.spec.slot}'; got '{name}'")
+            accepted = (self.spec.slot,) + ((MOTIONAL_DRIVE_SLOT,) if self.motional is not None else ())
+            raise ValueError(f"{self.spec.label} '{self.name}' accepts sources {list(accepted)}; got '{name}'")
         self.xp.copyto(self.fields.source, self.xp.asarray(array, dtype=DTYPE))
         self._source_dirty = True
 
     def renderer(self):
         return RENDERERS[self.kind](self)
+
+    def enable_motional_emf(self, circuit: str = 'open', length_scale: float = 0.0, velocity=()) -> MotionalCurrents:
+        """Accept the 'motional_drive' slot (u x B, B; the MHD coupling flow_currents_motional_emf, before the first
+        solve): the in-plane EMF drives the potential, J_z = sigma_dc_zz ((u x B)_z + E_z) with E_z of the z circuit
+        ('open': zero net J_z, 'shorted': 0), state / renderer fields J_z, lorentz_force_x / _y (J x B), q_joule =
+        |J|^2 / sigma, scalars joule_loss, hartmann_number (length_scale, 0 = half the smaller window side),
+        magnetic_reynolds_number (velocity: the flow's (u_x, u_y) full-grid arrays). Planar Cartesian electric
+        currents only, one drive per physics."""
+        if self.kind != 'currents':
+            raise ValueError(f"{self.spec.label} '{self.name}': a motional EMF needs electric currents")
+        if self.motional is not None:
+            raise ValueError(f"electric currents '{self.name}' already has a motional drive (one MHD coupling per "
+                             'physics)')
+        coordinates = getattr(self.domain, 'coordinates', None)
+        if self.axisymmetric or self.azimuthal_order or (coordinates is not None and coordinates.polar):
+            raise ValueError(f"electric currents '{self.name}': a motional EMF needs planar Cartesian geometry (the "
+                             'flow is planar)')
+        if len(velocity) != 2:
+            raise ValueError('enable_motional_emf: velocity must be the (u_x, u_y) arrays of the flow')
+        self.motional = MotionalCurrents(self, circuit, length_scale, velocity)
+        self._source_dirty = True
+        return self.motional
 
     # --- optimization study (core.fv_adjoint.DiffusionDesignMixin hooks) ---
 
@@ -755,6 +793,8 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         fields = self.fields
         arrays = {name: getattr(fields, name) for name in ('V', 'E_x', 'E_y', 'flux_x', 'flux_y', 'source',
                                                             'source_ext', 'q_joule', 'rho_ion')}
+        if self.motional is not None:
+            arrays.update(self.motional.solution_arrays())
         return {name: array for name, array in arrays.items() if array is not None}
 
     def _material_arrays(self) -> dict:
@@ -786,6 +826,8 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         prefix = HELD_SCALAR_PREFIXES[self.kind]
         scalars = {f'{prefix}{region.name}': self.held_flux(region) for region in self.held_regions}
         scalars.update({f'{DRIVE_VOLTAGE_PREFIX}{region.name}': self.voltage(region) for region in self.drive_regions})
+        if self.motional is not None:
+            scalars.update(self.motional.scalars(self))
         return {**scalars, **electrolyte_scalars(self.electrolytes)}
 
     def held_flux(self, region: HeldRegion) -> float:
@@ -1191,10 +1233,14 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
             flux_x += cross_flux[0]
             flux_y += cross_flux[1]
             del cross_flux
+        if self.motional is not None:   # J = sigma (E + u x B): E stays -grad V
+            self.motional.add_centre_flux(system, flux_x, flux_y)
         fields.flux_x[window] = flux_x
         fields.flux_y[window] = flux_y
         del flux_x, flux_y   # gone before the dissipation / ionic temporaries (the flux post-processing phase peak)
-        if fields.q_joule is not None:
+        if self.motional is not None:   # J_z, J x B and q_joule = |J|^2 / sigma at the centres (+ the checks)
+            self.motional.publish(self)
+        elif fields.q_joule is not None:
             fields.q_joule[window] = system.dissipation_density()
         if self.ionic_media:   # exact at the solved V (the solve used the tangent at the previous Newton iterate)
             charge, _ = self._ionic_terms(system.unknown2d)

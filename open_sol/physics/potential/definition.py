@@ -39,7 +39,8 @@ from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, periodic_mesh_axes
 from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLTZMANN_EXPONENT, MAX_SPECIES_FIELDS,
                           debye_length, ionic_strength, screening_coefficient, stern_capacitance)
-from .renderer import DESIGN_DENSITY_INFO, THREE_D_FIELD_INFOS, CurrentsRenderer, ElectrostaticsRenderer
+from .renderer import (DESIGN_DENSITY_INFO, MHD_FIELD_INFOS, THREE_D_FIELD_INFOS, CurrentsRenderer,
+                       ElectrostaticsRenderer)
 from .selftests import THERMO_OPTIC_HEATER_DESCRIPTION, THERMO_OPTIC_HEATER_LABEL, thermo_optic_heater_spec
 from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, HELD_SCALAR_PREFIXES, KINDS, NEWTON_MAX_STEP,
                      OPTIONAL_POCKELS_SCHEMA, OPTIONAL_SEEBECK_SCHEMA, POCKELS_TENSOR_ARRAYS, POTENTIAL_PROPERTY_ARRAYS,
@@ -48,6 +49,7 @@ from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, HELD_SCA
 from .piezoresistive import (GAUGE_FACTOR_ARRAY, OPTIONAL_PIEZORESISTIVE_SCHEMA, PI_ARRAYS, PIEZORESISTIVE_ARRAYS,
                              PIEZORESISTIVE_COUPLING, RESISTIVITY_CHANGE_SLOT)
 from .solver_fem import FEMHeldRegion, FEMPotentialPhysics
+from .mhd import EMF_COUPLING as MHD_EMF_COUPLING, MOTIONAL_DRIVE_ROWS, MOTIONAL_DRIVE_SLOT, motional_memory_items
 from .solver_fem3d import FEMHeldRegion3D, FEMPotentialPhysics3D
 from .forces import ELECTROSTATIC_FORCE_FEATURE
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
@@ -363,6 +365,11 @@ _PIEZORESISTIVE_SLOT_DOC = {RESISTIVITY_CHANGE_SLOT: (
     'yy, zz, yz, xz, xy (tensor components; triangles / tetrahedra only): sigma_dc becomes sigma (I + Delta)^-1, a '
     'full tensor, at the next assembly (re-factorised). Written by solid_currents_piezoresistive; each transfer '
     'replaces it.')}
+_MOTIONAL_SLOT_DOC = {MOTIONAL_DRIVE_SLOT: (
+    'V/m, T', f'One ({MOTIONAL_DRIVE_ROWS}, nx, ny) float32 array: rows 0-2 the motional EMF u x B [V/m], rows 3-5 '
+    'the flux density B [T] (tensor meshes, planar 2D only). The in-plane EMF drives the potential (-div(sigma grad V) '
+    '= -div(sigma u x B), J = sigma (E + u x B)); (u x B)_z gives J_z; B gives the fields lorentz_force_x / _y = '
+    '(J x B)_x / _y. Written by flow_currents_motional_emf (which enables it); each transfer replaces it.')}
 _PROBE_DESCRIPTION = ('Potential (V) of the cell containing the point. time_dependent: one sample per re-solve plus '
                       'one at the end (V holds in between; electrostatics with a waveform: one per step at its end '
                       'time); stationary and the frequency-domain background stage: one per fixed-point iteration, '
@@ -1086,6 +1093,26 @@ def _seebeck_memory(mesh, order):
         host_items=host)
 
 
+def _motional_coupled(context) -> bool:
+    """Whether an enabled flow_currents_motional_emf coupling (MHD) writes this physics' motional_drive slot."""
+    return any(coupling.enabled and coupling.type == MHD_EMF_COUPLING and coupling.target == context.physics_spec.name
+               for coupling in context.spec.couplings)
+
+
+_MOTIONAL_ITEM = 'motional drive, J_z and Lorentz force per solve (motional_drive slot)'
+# window arrays read / written per solve by mhd.MotionalCurrents (rhs: two face terms and the divergence; publish:
+# the terms again, their centre averages, J_z, the force rows, the Joule terms, the checks' reductions) and by the
+# coupling's MotionalDrive transform per transfer (u_x, u_y, B -> six rows)
+_MOTIONAL_READS, _MOTIONAL_WRITES = 30, 16
+
+
+def _motional_memory(mesh, window_cells, solve_bytes):
+    """mhd.motional_memory_items: the drive, J_z and force arrays (build), the coupling buffers (first transfer), the
+    rhs and publish temporaries per solve."""
+    build, run, transient = motional_memory_items(int(mesh.n_cells), window_cells, solve_bytes)
+    return MemoryEstimate.from_items(build, run_items=run, transient_items=transient)
+
+
 def _make_memory_estimate(kind):
     """memory_estimate: PotentialFields2D (float32 full grid; + q_joule with currents, + rho_ion with electrostatics)
     plus the window DiffusionSystem (a set xy coefficient: 9-point pattern; electrostatics: + the three eps0-scaled
@@ -1168,6 +1195,8 @@ def _make_memory_estimate(kind):
                     transient_items=tuple((phase, text, scaled_bytes) for phase, text in phases)))
         parts = [fields, system, *scaled,
                  terminal_memory_estimate(context, mesh, kind, solve_bytes=_solve_bytes(context))]
+        if kind == 'currents' and _motional_coupled(context):
+            parts.append(_motional_memory(mesh, window_cells, _solve_bytes(context)))
         if cudss:   # DiffusionDirectSolver factorises the kept A_solve
             parts.append(cudss_diffusion_estimate(window_cells, (9 if cross_term else 5) * window_cells, 2, cudss,
                                                   input_copy=False, refactorizes=refactorizes, symmetric_known=True))
@@ -1409,6 +1438,14 @@ def _make_time_estimate(kind):
                                              every_step=False, held=_HELD_POTENTIAL,
                                              operator_changes=operator_changes or optimization is not None,
                                              iterations=optimization)
+            if kind == 'currents' and _motional_coupled(context):   # the MHD drive beside every solve (one sync)
+                rhs = next(item for item in linear.items if item.label == te.DIFFUSION_RHS_ITEM)
+                value_bytes = _solve_bytes(context)
+                linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
+                    _MOTIONAL_ITEM, 'solve', rhs.count, rhs.count_kind,
+                    (te.elementwise(unknowns, _MOTIONAL_READS, _MOTIONAL_WRITES, value_bytes, launches=90),
+                     te.Reduction(unknowns, value_bytes, read_back=True), te.PythonCalls(120)),
+                    limit=rhs.limit, per_step=rhs.per_step, counter=rhs.counter),))))
         terminals = terminal_time_estimate(context, kind, element_mesh=mesh.kind in FREE_MESH_KINDS,
                                            unknowns=unknowns, entries=entries, stencil_entries=stencil,
                                            dimensions=dimensions, held=_HELD_POTENTIAL,
@@ -1706,9 +1743,12 @@ def _potential_physics_type(kind):
         optional_material_schema=dict(OPTIONAL_POCKELS_SCHEMA) if kind == 'electrostatics' else {
             **OPTIONAL_SEEBECK_SCHEMA, **OPTIONAL_PIEZORESISTIVE_SCHEMA},
         state_fields=state_infos,
-        output_fields=field_infos + tuple(THREE_D_FIELD_INFOS[kind].values()),   # E_z, z flux, zz: 3D only
+        # E_z, z flux, zz: 3D only (J_z also 2D with a motional drive, as the Lorentz force fields: MHD couplings)
+        output_fields=field_infos + tuple(THREE_D_FIELD_INFOS[kind].values()) + (
+            tuple(MHD_FIELD_INFOS.values()) if kind == 'currents' else ()),
         source_slots={spec.slot: _SLOT_DOCS[kind],
-                      **({**_SEEBECK_SLOT_DOC, **_PIEZORESISTIVE_SLOT_DOC} if kind == 'currents' else {})},
+                      **({**_SEEBECK_SLOT_DOC, **_PIEZORESISTIVE_SLOT_DOC, **_MOTIONAL_SLOT_DOC}
+                         if kind == 'currents' else {})},
         supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY),
         default_study={'type': STATIONARY_STUDY},
         uses_dispersion=False,

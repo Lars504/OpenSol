@@ -150,6 +150,16 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   solid each get their own coupling. Those arrays are read at transfer time only: a field-dependent pi changes the
   conductivity at the next solid solve, not on its own `materials_changed`. One-way; electric_currents_ac /
   _transient are not wired (diagonal conductivity there).
+- Inductionless MHD (`definitions_mhd.py`, model and staggered scheme in its header; solver side
+  `physics/potential/mhd.py`): flow_currents_motional_emf (laminar_flow -> electric_currents 'motional_drive', one
+  float32 (6, nx, ny) slot: u x B rows and B rows, so the force side needs no B) and currents_flow_lorentz_force
+  (the currents' lorentz_force_x / _y -> the flow's body_force_* as 'sum' contributors: heat_flow_buoyancy overwrites
+  the same slots, so the two cannot share a flow). 2D tensor meshes only, one mesh for flow / currents /
+  magnetostatics (no transfer: 3D currents run on tetrahedra). The EMF type's `target_scalar_outputs` (MHD_SCALARS)
+  is how a coupling adds '<target>_<scalar>' names to `scalar_output_names`; the scalars only exist after
+  enable_motional_emf (create). The stationary loop's Picard gain is ~(2 Ha / pi)^2: diverges above Ha ~ 1.5
+  without anderson_depth (validation warning); the time-dependent explicit force raises on 2 every dt_lbm sigma B^2 /
+  rho > 1. Selftest `selftests_mhd.py` (Hartmann flow).
 
 ## Couplings across meshes
 - `CouplingType.mesh_transfer` / `value_kind` / `partner_materials` (comments in model/schema.py): 'field' transforms
