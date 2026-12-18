@@ -84,7 +84,11 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - `UnitSolve` orders bases known first, then one free basis per target row (its terminal's own 1 V basis): keep that
   order when building the response. A singular block raises (a floating terminal coupled to nothing).
 - Matrix features use `model.definition_helpers.apply_matrix_marker` (shared with magnetic) and `matrix_table`, whose
-  rows / keys match the magnetic inductance / impedance tables (magnetic cannot import this package).
+  rows / keys match the magnetic inductance / impedance tables (magnetic cannot import this package). Several matrices
+  in one result go through `definition_matrices.matrix_tables` (every full-matrix key named after its quantity, never
+  'matrix'), a SPICE export through `definition_matrices.node_subckt_export` (export_file / export_text, written into
+  the run directory by results_io; export_note when the network has a negative branch or the names do not fit SPICE:
+  the matrices stay, no raise).
 
 ## Forces (`forces.py`, the shared force_calculation of `model.definition_force`)
 - electrostatics (every mesh kind) and electric_currents_ac carry the feature; electric_currents has no D and no
@@ -135,6 +139,12 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   the GMRES start restored), on the field factor alone: circuit terminals count as current-driven, the circuit is
   open. It never touches `values`, the terminal phasors or the solve count. A new source term in `_solve` must stay
   out of `_hybrid_matrix` (or the columns become differences).
+- `admittance_matrix` feature (`definition_matrices.py`): one block of columns per result request, after the run (the
+  memory estimate books its host block and, on cuDSS, its own transient phase `MATRIX_SOLVE_PHASE`; the time estimate
+  adds one solve per terminal). Z is `principal_pivot` of that Y, never `impedance_matrix()` (a second block solve).
+  0 Hz: real conductance / resistance only (no 1 / omega split). 2D planar matrices are whole-slab values (x
+  thickness, like the terminal results); the subcircuit exports them per length with the thickness as its length (no
+  separate length setting).
 - External circuits use the port protocol `circuit_ports(host)` / `circuit_solve(rhs)` and the solver attribute
   `circuit` (n_rows, drives, operator_changed, solve_harmonic / solve_stationary); circuit-driven terminals need an
   external_circuit feature (validation and finalize refuse them otherwise).

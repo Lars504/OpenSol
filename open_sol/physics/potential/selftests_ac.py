@@ -1,7 +1,9 @@
 """Self-tests of electric_currents_ac (PotentialACFEMPhysics): a lossy-dielectric bar on builtin Kuhn tetrahedra
-(voltage and current drives), two layers in series on planar triangles (Maxwell-Wagner impedance) and a radial
-resistor-capacitor on axisymmetric triangles, each against its closed form; the terminal and ground currents sum to
-zero and the terminal power equals joule_loss. Specs built fresh; registered by definition_ac."""
+(voltage and current drives), two layers in series on planar triangles (Maxwell-Wagner impedance; with a floating
+electrode between them the 2 x 2 admittance / impedance matrices) and a radial resistor-capacitor on axisymmetric
+triangles, each against its closed form; the terminal and ground currents sum to zero and the terminal power equals
+joule_loss; the admittance_matrix results (also of a circuit-driven terminal and at 0 Hz) and their SPICE subcircuit
+branches against the closed-form Maxwell matrices. Specs built fresh; registered by definition_ac."""
 import cmath
 import math
 
@@ -15,6 +17,7 @@ CURRENTS_AC_TYPE_NAME = 'electric_currents_ac'   # = definition_ac.CURRENTS_AC_T
 _PHYSICS = 'currents_ac'
 _EXACT = 1e-9          # piecewise linear V lies in the P1 / P2 space: float64 solve and quadrature only
 _TOTALS = ('joule_loss', 'electric_energy')   # scalar outputs read back as derived values of the same name
+_MATRIX = 'matrix'     # admittance_matrix feature name of the specs that carry one
 
 
 def _spec(title, size, features, mesh, materials, geometry=(), settings=None):
@@ -77,6 +80,72 @@ def _add_circuit_checks(checks, run, results, expected_admittance, tolerance, jo
     return admittance
 
 
+def _matrix_feature():
+    return FeatureSpec(_MATRIX, 'admittance_matrix', [])
+
+
+def _subckt_branches(text) -> dict:
+    """{element name: (node a, node b, value)} of the element lines of a lumped_subckt text."""
+    branches = {}
+    for line in text.splitlines():
+        if line and not line.startswith(('*', '.')):
+            name, node_a, node_b, value = line.split()
+            branches[name] = (node_a, node_b, float(value))
+    return branches
+
+
+def _expected_branches(names, admittance, omega, clamp=1e-9) -> dict:
+    """lumped_subckt 'node' branches of a Maxwell admittance matrix (list of complex rows): to 'ref' the row sums,
+    between terminals -Y_ij; R = 1 / Re, C = Im / omega (omega 0: R only); round-off branches left out."""
+    count = len(names)
+    parts = (('R', lambda value: value.real),) + ((('C', lambda value: value.imag / omega),) if omega > 0.0 else ())
+    pairs = [(i, None) for i in range(count)] + [(i, j) for i in range(count) for j in range(i + 1, count)]
+    expected = {}
+    for letter, part in parts:   # the clamp compares within one real matrix (G or C), as lumped_subckt
+        diagonal = [abs(part(admittance[i][i])) for i in range(count)]
+        for i, j in pairs:
+            value = part(sum(admittance[i]) if j is None else -admittance[i][j])
+            scale = diagonal[i] if j is None else max(diagonal[i], diagonal[j])
+            suffix, node_b = ('0', 'ref') if j is None else (str(j + 1), names[j])
+            if abs(value) > clamp * scale:
+                expected[f'{letter}{i + 1}_{suffix}'] = (names[i], node_b, 1.0 / value if letter == 'R' else value)
+    return expected
+
+
+def _add_matrix_checks(checks, run, results, frequency, names, admittance, impedance=None):
+    """The admittance_matrix result of the run against the closed-form Maxwell admittance (lists of complex rows; the
+    terminal names in add order) and, with a ground, its impedance Y^-1; every entry relative to the largest diagonal
+    entry, exact to _EXACT; then the subcircuit export: its branches (R = 1 / G, C) against those of the closed form."""
+    result = results.result(_PHYSICS, _MATRIX)
+    omega = 2.0 * math.pi * frequency
+    count = len(names)
+    checks.add(f'{run}_matrix_names', list(result['names']) == list(names), value=list(result['names']))
+    for quantity, imaginary, expected, scale in (('conductance', 'capacitance', admittance, omega),
+                                                 ('resistance', 'reactance', impedance, 1.0)):
+        if expected is None:
+            checks.add(f'{run}_no_{quantity}', quantity not in result)
+            continue
+        largest = max(abs(expected[i][i]) for i in range(count))
+        for i in range(count):
+            for j in range(count):
+                measured = complex(float(result[quantity][i][j]),
+                                   float(result[imaginary][i][j]) * scale if omega > 0.0 else 0.0)
+                checks.add_error(f'{run}_{quantity}_{i}{j}', abs(measured - expected[i][j]) / largest, _EXACT,
+                                 measured=[measured.real, measured.imag],
+                                 expected=[expected[i][j].real, expected[i][j].imag])
+    if omega == 0.0:
+        checks.add(f'{run}_dc_no_capacitance', 'capacitance' not in result)
+    text = str(result.get('export_text', ''))
+    checks.add(f'{run}_subckt_file', result.get('export_file') == f'{_MATRIX}.sub'
+               and f".subckt {_MATRIX} {' '.join(names)} ref" in text, value=result.get('export_note'))
+    branches, expected = _subckt_branches(text), _expected_branches(names, admittance, omega)
+    checks.add(f'{run}_subckt_elements', sorted(branches) == sorted(expected), value=sorted(branches))
+    for element, (node_a, node_b, value) in expected.items():
+        got = branches.get(element, ('', '', math.nan))
+        checks.add_error(f'{run}_subckt_{element}', abs(got[2] - value) / abs(value)
+                         if got[:2] == (node_a, node_b) else math.inf, _EXACT, measured=got[2], expected=value)
+
+
 # ---- currents_ac_fem3d_lossy_bar ----
 _BAR_SIZE = (2e-3, 1e-3, 1e-3)       # m, along x between the terminal (x_lo) and the ground (x_hi)
 _BAR_CELL = 2.5e-4                   # m, Kuhn cubes
@@ -128,7 +197,7 @@ def _layered_spec(order):
                                                     'y1': _LAYER_SIZE[1]})]
     return _spec(f'AC currents: two layers in series on planar triangles ({order})', _LAYER_SIZE,
                  [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'voltage', 'voltage': 1.0}),
-                  FeatureSpec('ground', 'ground', ['x_hi'])],
+                  FeatureSpec('ground', 'ground', ['x_hi']), _matrix_feature()],
                  MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_LAYER_ELEMENT),
                  [MaterialSpec(f'{name}_material', properties={'sigma_dc': sigma, 'eps_dc': eps}, selection=[name])
                   for name, (sigma, eps) in _LAYERS.items()],
@@ -136,14 +205,66 @@ def _layered_spec(order):
                  settings={'frequency': _LAYER_FREQUENCY, 'discretization': order, 'thickness': _LAYER_THICKNESS})
 
 
+# floating electrode between the layers: 'core' [_CORE_X0, _CORE_X1] (no material: its outline is one equipotential)
+_CORE_X0, _CORE_X1 = 0.8e-3, 1.2e-3   # m, mesh lines of the _LAYER_ELEMENT triangles
+_FLOATING_RUN = 'linear_floating'
+
+
+def _floating_spec():
+    """The layers [0, _CORE_X0] and [_CORE_X1, L] with a floating terminal on the outline of the 'core' between them,
+    linear elements (V linear per layer: exact), plus the admittance_matrix of both terminals."""
+    width = _LAYER_SIZE[1]
+    boxes = {'left': (0.0, _CORE_X0), 'core': (_CORE_X0, _CORE_X1), 'right': (_CORE_X1, _LAYER_SIZE[0])}
+    geometry = [GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': 0.0, 'x1': x1, 'y1': width})
+                for name, (x0, x1) in boxes.items()]
+    return _spec('AC currents: floating electrode between two lossy layers (planar triangles)', _LAYER_SIZE,
+                 [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'voltage', 'voltage': 1.0}),
+                  FeatureSpec('core', 'terminal', ['core'], {'drive': 'floating'}),
+                  FeatureSpec('ground', 'ground', ['x_hi']), _matrix_feature()],
+                 MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_LAYER_ELEMENT),
+                 [MaterialSpec(f'{name}_material', properties={'sigma_dc': sigma, 'eps_dc': eps}, selection=[name])
+                  for name, (sigma, eps) in _LAYERS.items()],
+                 geometry=geometry,
+                 settings={'frequency': _LAYER_FREQUENCY, 'discretization': 'linear', 'thickness': _LAYER_THICKNESS})
+
+
+def _layer_admittance(name, length):
+    """Y W t / d of one layer [S] (whole slab of the thickness)."""
+    sigma, eps = _LAYERS[name]
+    return _admittivity(sigma, eps, _LAYER_FREQUENCY) * _LAYER_SIZE[1] * _LAYER_THICKNESS / length
+
+
+def _check_floating(checks, results):
+    """Floating core: V_core = Y_L / (Y_L + Y_R) at 1 V, net current 0; Maxwell Y = [[Y_L, -Y_L], [-Y_L, Y_L + Y_R]],
+    Z = Y^-1 = [[1 / Y_L + 1 / Y_R, 1 / Y_R], [1 / Y_R, 1 / Y_R]] (exact: V linear per layer)."""
+    left, right = _layer_admittance('left', _CORE_X0), _layer_admittance('right', _LAYER_SIZE[0] - _CORE_X1)
+    core_voltage, core_current, _ = _terminal(results, 'core')
+    expected_voltage = left / (left + right)
+    checks.add_error('floating_core_voltage', abs(core_voltage - expected_voltage) / abs(expected_voltage), _EXACT,
+                     measured=[core_voltage.real, core_voltage.imag],
+                     expected=[expected_voltage.real, expected_voltage.imag])
+    _, drive_current, _ = _terminal(results, 'drive')
+    checks.add_error('floating_core_current', abs(core_current) / abs(drive_current), _EXACT)
+    checks.add_error('floating_current_balance',
+                     abs(drive_current + core_current + _ground_current(results, 'ground')) / abs(drive_current),
+                     _EXACT)
+    _add_matrix_checks(checks, 'floating', results, _LAYER_FREQUENCY, ['drive', 'core'],
+                       [[left, -left], [-left, left + right]],
+                       [[1.0 / left + 1.0 / right, 1.0 / right], [1.0 / right, 1.0 / right]])
+
+
 def _check_layered(results_by_name):
-    """Z = sum_k d_k / (Y_k W t) of the two layers in series (exact: V is linear per layer)."""
+    """Z = sum_k d_k / (Y_k W t) of the two layers in series (exact: V is linear per layer), the 1 x 1 admittance
+    matrix 1 / Z and its impedance Z; the floating-electrode run (_check_floating)."""
     widths = {'left': _LAYER_X, 'right': _LAYER_SIZE[0] - _LAYER_X}
-    impedance = sum(widths[name] / (_admittivity(sigma, eps, _LAYER_FREQUENCY) * _LAYER_SIZE[1] * _LAYER_THICKNESS)
-                    for name, (sigma, eps) in _LAYERS.items())
+    impedance = sum(widths[name] / _layer_admittance(name, 1.0) for name in _LAYERS)
     checks = SubChecks()
     for run, results in results_by_name.items():
+        if run == _FLOATING_RUN:
+            _check_floating(checks, results)
+            continue
         _add_circuit_checks(checks, run, results, 1.0 / impedance, _EXACT)
+        _add_matrix_checks(checks, run, results, _LAYER_FREQUENCY, ['drive'], [[1.0 / impedance]], [[impedance]])
     return checks.result(expected_impedance=[impedance.real, impedance.imag])
 
 
@@ -197,7 +318,7 @@ def _rlc_spec():
     return _spec('AC currents: bar driven through an RLC circuit (planar triangles)', _RLC_SIZE,
                  [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'circuit'}),
                   FeatureSpec('ground', 'ground', ['x_hi']),
-                  FeatureSpec('circuit', 'external_circuit', [], {'netlist': _RLC_NETLIST})],
+                  FeatureSpec('circuit', 'external_circuit', [], {'netlist': _RLC_NETLIST}), _matrix_feature()],
                  MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_LAYER_ELEMENT),
                  [MaterialSpec('bar', properties={'sigma_dc': _RLC_SIGMA, 'eps_dc': _RLC_EPS}, selection=['all'])],
                  settings={'frequency': _RLC_FREQUENCY, 'discretization': 'linear', 'thickness': _RLC_THICKNESS})
@@ -212,7 +333,8 @@ def _circuit_current(results, element):
 
 def _check_rlc(results_by_name):
     """Bar admittance Y = (sigma + j omega eps0 eps) W t / L (exact); I_R1 = 1 V / (j omega L1 + R1 + 1 / (Y + j omega
-    C1)), the terminal voltage I_R1 / (Y + j omega C1) and its current Y V_t."""
+    C1)), the terminal voltage I_R1 / (Y + j omega C1) and its current Y V_t; the admittance_matrix of the circuit
+    terminal (the circuit open) = Y, its impedance 1 / Y."""
     results = results_by_name['rlc']
     omega = 2.0 * math.pi * _RLC_FREQUENCY
     bar = _admittivity(_RLC_SIGMA, _RLC_EPS, _RLC_FREQUENCY) * _RLC_SIZE[1] * _RLC_THICKNESS / _RLC_SIZE[0]
@@ -227,6 +349,7 @@ def _check_rlc(results_by_name):
         checks.add_error(name, abs(value - expected) / abs(expected), _EXACT, measured=[value.real, value.imag],
                          expected=[expected.real, expected.imag])
     checks.add_error('current_balance', abs(current + _ground_current(results, 'ground')) / abs(current), _EXACT)
+    _add_matrix_checks(checks, 'rlc', results, _RLC_FREQUENCY, ['drive'], [[bar]], [[1.0 / bar]])
     _check_dc(checks, results_by_name['dc'])
     for name, error in _netlist_identity_errors().items():
         checks.add_error(name, error, _EXACT)
@@ -242,13 +365,14 @@ def _dc_spec():
     spec.title = 'DC currents: bar driven through a circuit at 0 Hz (planar triangles)'
     physics = spec.physics[0]
     physics.settings['frequency'] = 0.0
-    physics.features[-1].params['netlist'] = _DC_NETLIST
+    next(feature for feature in physics.features if feature.name == 'circuit').params['netlist'] = _DC_NETLIST
     return spec
 
 
 def _check_dc(checks, results):
     """I_R1 = 1 V / (R1 + R_bar), R_bar = L / (sigma W t) (L1 shorted, C1 open), the terminal voltage I R_bar, the
-    DC power V I = joule_loss = int sigma E^2 (not halved)."""
+    DC power V I = joule_loss = int sigma E^2 (not halved); the 0 Hz admittance_matrix: conductance 1 / R_bar and
+    resistance R_bar only, the subcircuit a resistor."""
     resistance = _RLC_SIZE[0] / (float32_value(_RLC_SIGMA) * _RLC_SIZE[1] * _RLC_THICKNESS)
     expected = 1.0 / (_RLC_PARTS['R1'] + resistance)
     voltage, current, power = _terminal(results, 'drive')
@@ -259,6 +383,7 @@ def _check_dc(checks, results):
         checks.add_error(name, abs(value - target) / abs(target), _EXACT, measured=[value.real, value.imag])
     checks.add_error('dc_power', abs(power - expected ** 2 * resistance) / (expected ** 2 * resistance), _EXACT)
     checks.add_error('dc_joule', abs(_derived(results, 'joule_loss') - power) / power, _EXACT)
+    _add_matrix_checks(checks, 'dc', results, 0.0, ['drive'], [[complex(1.0 / resistance)]], [[complex(resistance)]])
 
 
 class _NoField:
@@ -313,11 +438,13 @@ CURRENTS_AC_SELFTEST_CASES = (
                      'whose x_lo terminal (drive circuit) hangs in the netlist '
                      f"'{'; '.join(_RLC_NETLIST.splitlines()[1:])}' at {_RLC_FREQUENCY:g} Hz: the R1 current, the "
                      'terminal voltage and current against the closed form with the exact bar admittance (V linear: '
-                     f'tolerance {_EXACT:g}), plus the terminal + ground current balance. Run dc: the same model at 0 '
-                     'Hz (stationary DC conduction) with V1 DC 1: L1 shorted, C1 open, I = 1 V / (R1 + R_bar), the '
-                     'terminal voltage and the DC power V I = joule_loss. Netlist identities without a field (core '
-                     'circuit): a K-coupled transformer (harmonic) and E / F / G / H controlled sources (stationary) '
-                     'against hand solutions.'),
+                     f'tolerance {_EXACT:g}), plus the terminal + ground current balance and the admittance_matrix of '
+                     'the circuit terminal (circuit open: the bar admittance, its impedance and the subcircuit '
+                     'branches). Run dc: the same model at 0 Hz (stationary DC conduction) with V1 DC 1: L1 shorted, '
+                     'C1 open, I = 1 V / (R1 + R_bar), the terminal voltage, the DC power V I = joule_loss and the 0 '
+                     'Hz admittance_matrix (conductance 1 / R_bar and resistance only, a resistor subcircuit). '
+                     'Netlist identities without a field (core circuit): a K-coupled transformer (harmonic) and E / '
+                     'F / G / H controlled sources (stationary) against hand solutions.'),
         specs=lambda: {'rlc': _rlc_spec(), 'dc': _dc_spec()}, check=_check_rlc),
     SelfTestCase(
         name='currents_ac_fem3d_lossy_bar',
@@ -333,16 +460,21 @@ CURRENTS_AC_SELFTEST_CASES = (
         specs=lambda: {run: _bar_spec(*setting) for run, setting in _BAR_RUNS.items()}, check=_check_bar),
     SelfTestCase(
         name='currents_ac_layered_planar',
-        label='Electric currents AC 2D: two lossy layers in series',
+        label='Electric currents AC 2D: two lossy layers in series, admittance matrix',
         description=(f'electric_currents_ac on planar triangles of {_LAYER_ELEMENT * 1e3:g} mm, out-of-plane thickness '
                      f'{_LAYER_THICKNESS * 1e3:g} mm: two layers (sigma_dc, eps_dc) = '
                      f"{_LAYERS['left']} and {_LAYERS['right']} of {_LAYER_X * 1e3:g} mm each between a 1 V terminal "
                      f'(x_lo) and a ground (x_hi) at {_LAYER_FREQUENCY:g} Hz (Maxwell-Wagner): the admittance against '
                      '1 / sum d_k / (Y_k W t), quadratic and linear (linear also on the gpu backend: Automatic cuDSS '
-                     'with nvmath-python, skipped without a GPU), plus the current balance and the power identity; '
-                     f'exact to {_EXACT:g} (V linear per layer, the interface a mesh line).'),
+                     'with nvmath-python, skipped without a GPU), plus the current balance, the power identity and the '
+                     'admittance_matrix (1 / Z, its impedance Z, the per-length subcircuit times the thickness). Run '
+                     f'{_FLOATING_RUN}: a floating terminal on the outline of an empty core [{_CORE_X0 * 1e3:g}, '
+                     f'{_CORE_X1 * 1e3:g}] mm between the layers: its voltage Y_L / (Y_L + Y_R), net current 0, the 2 '
+                     'x 2 Maxwell admittance [[Y_L, -Y_L], [-Y_L, Y_L + Y_R]], its inverse and the subcircuit branches '
+                     f'(R = 1 / G, C = Im Y / omega). Exact to {_EXACT:g} (V linear per layer, the interfaces mesh '
+                     'lines).'),
         specs=lambda: {**{order: _layered_spec(order) for order in ('quadratic', 'linear')},
-                       'linear_gpu': _on_gpu(_layered_spec('linear'))},
+                       'linear_gpu': _on_gpu(_layered_spec('linear')), _FLOATING_RUN: _floating_spec()},
         check=_check_layered, backends=('cpu', 'gpu')),
     SelfTestCase(
         name='currents_ac_coax_axisymmetric',
