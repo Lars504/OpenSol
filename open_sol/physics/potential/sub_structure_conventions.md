@@ -71,8 +71,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Solve method (`definition._with_potential_method` over `fem.diffusion.diffusion_solve_method`): what repeats mirrors
   `PotentialPhysics._re_solve` / `_step_superposed` (nonlinear electrolyte: damped Newton; coefficient following a
   state: re-assembly; coupled source only: re-solve on the same matrix; driven terminals: basis solves, superposed per
-  step; non-voltage drives: one unit solve each per operator change + two held solves per change). A change of those
-  branches changes the repeat text; optimization studies declare no method yet.
+  step; non-voltage drives: one unit solve each per operator change + two held solves per change; on element meshes
+  none, the electrode is tied: `definition_terminals.drive_solve_text`). A change of those branches changes the
+  repeat text; optimization studies declare no method yet.
 
 ## Terminal networks (`terminal_network.py`)
 - Every terminal-matrix / floating-terminal algebra (principal pivot hybrid <-> Maxwell, mutual convention, the Schur
@@ -107,6 +108,30 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - A face held by two voltage regions at once raises (it would count for both); a stale model (dirty operator /
   sources / drive target), a nonlinear electrolyte or an optimization study is refused. Cost: n (tensor) / n + 1
   (elements) solves, no assembly or factorisation.
+
+## Drive choice and matrix features (`definition_terminals.py`)
+- The voltage / terminal features carry `drive` (HELD_DRIVES of the kind) and the target Param (`charge` /
+  `current`, TARGET_PARAMS); `_apply_voltage` / `_apply_terminal` hand a non-voltage drive to `apply_drive_region`
+  (add_drive_region on every grid kind, `set_drive_target` follows sweeps: never set_held_voltage) before touching any
+  voltage path. Code asking "does this feature fix the level" uses `anchors(feature)` (drive voltage only), never the
+  feature type: `_has_anchor` (plus electrolytes, infinite elements, an antiperiodic wrap) mirrors the solvers'
+  voltage-reference checks. Raw-param reads (`drive_of`, `drive_features`) serve validation and estimates.
+- Held results put `held_voltage` in the voltage column (the solved potential of a non-voltage drive, the set
+  amplitude of a voltage drive with a waveform); scalar outputs add `voltage_<feature>` (DRIVE_VOLTAGE_PREFIX) per
+  non-voltage drive in `_make_scalar_outputs` (declared names must match solver.scalars()).
+- `capacitance_matrix` / `conductance_matrix` use `apply_matrix_marker`; the convention is read from the raw params
+  at result time (a choice), it only orders the table (keys `<quantity>` = Maxwell and `mutual_<quantity>` always).
+  The subcircuit is of the Maxwell matrix: planar 2D per metre written for 1 m (`_export_scale`: the DC types have no
+  depth setting), 1D slab for 1 m^2, axisymmetric / 3D totals.
+- Estimates: `terminal_memory_estimate` (ties, unit source, matrix columns) is a part of the physics estimate (the
+  feature estimate has no physics_spec); `terminal_time_estimate` prices the extra unit / column solves with
+  `solver_work(factorizations=0)`; the tensor waveform bases count one basis per drive in `_make_memory_estimate`.
+  A change of the drive solve recipe (solver.py `_solve_drives`, electrodes.py) changes these counts and
+  `drive_solve_text`.
+- Validation: drive rules in `drive_issues` (waveform / Stern / nonlinear electrolyte / periodic cuts errors, contact
+  warnings by bounding boxes: element meshes refuse a shared node at build), matrix rules in `_validate_matrix`,
+  optimization refusals through `design_refusal` (reported at the design features). Self-test:
+  `selftests_terminals.py` (the three-electrode chain on cells, triangles, tetrahedra).
 
 ## Forces (`forces.py`, the shared force_calculation of `model.definition_force`)
 - electrostatics (every mesh kind) and electric_currents_ac carry the feature; electric_currents has no D and no
