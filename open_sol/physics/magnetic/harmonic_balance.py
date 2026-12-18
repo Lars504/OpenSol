@@ -105,7 +105,7 @@ def source_spectrum(spec, base, highest, label='source') -> dict:
     if not fundamental:
         value = float(spec.at(0.0))
         return {0: complex(value)} if value != 0.0 else {}
-    multiple = _whole_multiple(fundamental, base)
+    multiple = whole_multiple(fundamental, base)
     if not multiple:
         raise ValueError(f'{label}: its period 1 / {fundamental:g} Hz is no whole fraction of the steady state period '
                          f'1 / {base:g} Hz (its frequency must be a whole multiple of the base frequency)')
@@ -147,7 +147,7 @@ def source_spectrum(spec, base, highest, label='source') -> dict:
     return out
 
 
-def _whole_multiple(frequency, base) -> int:
+def whole_multiple(frequency, base) -> int:
     """The order n with frequency = n base (COMMENSURATE_TOLERANCE relative), else 0."""
     ratio = frequency / base
     order = int(round(ratio))
@@ -163,7 +163,7 @@ def base_frequency(frequencies, period=0.0) -> float:
     tones = sorted({float(value) for value in frequencies if float(value) > 0.0})
     if period > 0.0:
         base = 1.0 / float(period)
-        stray = [value for value in tones if not _whole_multiple(value, base)]
+        stray = [value for value in tones if not whole_multiple(value, base)]
         if stray:
             raise ValueError(f'the drive tones {", ".join(f"{value:g}" for value in stray)} Hz are no whole '
                              f'multiples of 1 / period = {base:g} Hz: set the period to a common period of every tone '
@@ -175,7 +175,7 @@ def base_frequency(frequencies, period=0.0) -> float:
     lowest = tones[0]
     for divisor in range(1, MAX_BASE_ORDER + 1):
         base = lowest / divisor
-        if all(_whole_multiple(value, base) and _whole_multiple(value, base) <= MAX_BASE_ORDER for value in tones):
+        if all(whole_multiple(value, base) and whole_multiple(value, base) <= MAX_BASE_ORDER for value in tones):
             return base
     raise ValueError(f'the drive tones {", ".join(f"{value:g}" for value in tones)} Hz are incommensurate (no common '
                      f'period with orders <= {MAX_BASE_ORDER}): a quasi-periodic drive needs a multi-time harmonic '
@@ -189,7 +189,7 @@ def spectrum_orders(spectrum, base) -> dict:
     dc, tones = spectrum
     orders = {0: complex(dc)} if dc != 0.0 else {}
     for frequency, phasor in tones:
-        order = _whole_multiple(frequency, base)
+        order = whole_multiple(frequency, base)
         if not order:
             raise ValueError(f'drive tone {frequency:g} Hz is no whole multiple of the base frequency {base:g} Hz')
         orders[order] = orders.get(order, 0j) + phasor

@@ -20,18 +20,21 @@ w, the transient's symmetric scaling; the dc row holds v_0 itself), I_p,k the br
 port p (a circuit-driven coil, load_p its load per ampere). Circuit rows (CircuitSystem.harmonic_operator):
 (G + j omega_k C) x_k + S s_k - E V_k with s_k the sources' harmonics (harmonic_balance.source_spectrum: SIN / PULSE /
 PWM in their steady periodic state) and V_p,k = m_p (R_p I_p,k + depth j omega_k load_p . A_k) the coil's terminal
-voltage (m its mirror factor). A linear model reduces order by order to magnetic_fields_ac's system (one Newton step,
-one GMRES iteration on the exact preconditioner). Refused: Jiles-Atherton hysteresis (a path-dependent H(B): run the
-time-dependent study to its periodic steady state), demagnetizing magnets, superconductors, the moving band, nonlinear
-circuit elements (D / S / M / Q), expression waveforms; a ramped start is ignored (a transient). Thin layers beside
-periodic ties stay refused by the solver's layout (_bind_surfaces)."""
+voltage (m its mirror factor). A moving band turning at a prescribed speed commensurate with f0 adds its angle-mean
+block to K and its rotor-stator coupling as an exact shift between time orders (periodic_band.PeriodicBand, which also
+corrects the preconditioner by Woodbury on the band amplitudes). A linear model reduces order by order to
+magnetic_fields_ac's system (one Newton step, one GMRES iteration on the exact preconditioner; a turning band couples
+the orders, its preconditioner stays exact). Refused: Jiles-Atherton hysteresis (a path-dependent H(B): run the
+time-dependent study to its periodic steady state), demagnetizing magnets, superconductors, a dynamic moving band,
+nonlinear circuit elements (D / S / M / Q), expression waveforms; a ramped start is ignored (a transient). Thin layers
+beside periodic ties stay refused by the solver's layout (_bind_surfaces)."""
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
 from ...core.circuit_mna import HarmonicResult
-from ...core.constants import DTYPE
+from ...core.constants import DTYPE, MU0
 from ...core.iteration_log import IterationStream, active_log
 from ...fem.assembly import blocks_csr
 from ...fem.indicators import lagrange_at
@@ -39,6 +42,7 @@ from ...fem.interface_layers import edge_trace_mass
 from ...fem.magnetostatics import curl_tangent_blocks
 from .harmonic_balance import (AFT, RealPacking, at_time, base_frequency, gmres, kept_orders, mean_product,
                                source_fundamental, source_spectrum, spectrum_orders, time_points, waveform_spectrum)
+from .periodic_band import WOODBURY_LIMIT, PeriodicBand, band_requirement, band_tone
 from .solver_transient_fem import FIELD_ROUNDING, MIN_STEP, RESIDUAL_DECREASE, TRANSIENT_FIELD_NAMES
 from .thin_layers import (SurfaceBlocks, ThinGap, ThinLayer, backed_admittance, blocks_matrix, layer_admittances,
                           surface_admittance)
@@ -50,6 +54,7 @@ GMRES_MAX_ITERATIONS = 400  # per Newton step (the step is still taken when it l
 FORCING_MAX = 0.1           # GMRES relative tolerance of a Newton step: min(FORCING_MAX, sqrt(relative residual)), not
 FORCING_FLOOR = 0.1         # below FORCING_FLOOR x newton_tolerance / relative residual (no over-solving)
 MAX_CORE_CYCLES = 1000      # periods fed to a core-loss window longer than the period
+_BAND_FIELDS = ('B_x', 'B_y', 'H_x', 'H_y', 'B_abs')   # PeriodicBand.fields columns (B_abs: of the first two)
 
 
 @dataclass(frozen=True)
@@ -141,9 +146,10 @@ class PeriodicSteadyState:
         if solver.superconductors:
             raise ValueError(f'{label}: a superconductor (E-J power law) in a periodic steady-state study: harmonic '
                              'balance treats only the B-H law as nonlinear; run the time-dependent study')
-        if solver.band is not None:
-            raise ValueError(f"{label}: moving band '{solver.band.name}' in a periodic steady-state study (the turning "
-                             'rotor changes the operator through the period): run the time-dependent study')
+        if solver.band is not None and solver.band.dynamic:
+            raise ValueError(f"{label}: moving band '{solver.band.name}' with motion 'dynamic' in a periodic "
+                             'steady-state study: its speed follows the torque (no periodic drive); prescribe the '
+                             'steady speed (motion prescribed) or run the time-dependent study')
         circuit = solver.circuit
         if circuit is None:
             undriven = [coil.name for coil in solver.coils if coil.drive != 'current']
@@ -182,7 +188,13 @@ class PeriodicSteadyState:
                 drives.append(('external', solver.external, waveform_spectrum(solver.external.waveform)))
             frequencies = [frequency for *_, (_, tones) in drives for frequency, _ in tones]
             frequencies += [source_fundamental(element.source, what) for element, what in zip(sources, source_labels)]
-            self.base = base_frequency(frequencies, period)
+            tone = 0.0 if solver.band is None else band_tone(solver.band)
+            try:   # a turning band adds its lowest order x f_m (periodic_band module header)
+                self.base = base_frequency(frequencies + ([tone] if tone else []), period)
+            except ValueError as error:
+                if not tone:
+                    raise
+                raise ValueError(f'{error}; {band_requirement(solver.band)}') from None
             source_spectra = [source_spectrum(element.source, self.base, int(highest_order), what)
                               for element, what in zip(sources, source_labels)]
         except ValueError as error:
@@ -194,11 +206,20 @@ class PeriodicSteadyState:
         drive_orders |= {order for spectrum in source_spectra for order in spectrum if order > 0}
         dc_needed = (any(0 in orders for *_, orders in spectra) or any(0 in spectrum for spectrum in source_spectra)
                      or solver._linear_remanence is not None)
+        self.band = None if solver.band is None else PeriodicBand(solver, self.base, label)
+        band_even = self.band is not None and self.band.odd_shift
+        if band_even and harmonics == 'odd':
+            raise ValueError(f"{label}: harmonics 'odd' beside moving band '{solver.band.name}', whose rotation "
+                             f'shifts the time orders by odd amounts (m = {self.band.ratio}): the stator\'s odd orders '
+                             "are the rotor's even ones (a synchronous rotor's field is dc in its own frame): use "
+                             "'all' or 'auto'")
         try:
-            self.orders = kept_orders(harmonics, highest_order, drive_orders, dc_needed)
+            self.orders = kept_orders(harmonics, highest_order, drive_orders, dc_needed or band_even)
             self.aft = AFT(self.orders, time_points(self.orders, requested_points))
         except ValueError as error:
             raise ValueError(f'{label}: {error}') from None
+        if self.band is not None:
+            self.band.bind(self.orders, self.aft.n_time)
         self.slopes = 1j * self.omega * self.orders.astype(np.float64)   # d/dt of each order
         index = {int(order): position for position, order in enumerate(self.orders)}
         n_orders, n_dofs = self.orders.size, solver.dofs.n_dofs
@@ -254,6 +275,8 @@ class PeriodicSteadyState:
         self.port_columns = (np.stack([solver._restrict(load[self.free]) for load in self.port_loads])
                              if self.port_coils else np.zeros((0, self.n_field)))
         self.surface_parts = self._surface_parts()
+        if self.band is not None:
+            self.band.bind_unknowns(*solver._band_unknowns())
         if self.orders[0] == 0:
             self._check_dc(label)
 
@@ -354,6 +377,8 @@ class PeriodicSteadyState:
         solver = self.solver
         n_dofs = solver.dofs.n_dofs
         self.stiffness = blocks_csr(solver.dofs, solver.elements, solver._linear_blocks)
+        if self.band is not None:   # its angle-mean (standstill: whole) block in every order
+            self.stiffness = (self.stiffness + self.band.fixed).tocsr()
         self.mass = solver._mass
         self.surface_blocks, self.surface_ops = [], []
         for position, order in enumerate(self.orders):
@@ -473,6 +498,10 @@ class PeriodicSteadyState:
         rows = F + mass_rate - self.load
         free = self.free
         terms = [F, mass_rate, self.load]
+        if self.band is not None:   # the band annulus is no FEM element: its block and turning coupling
+            band_force = self.band.force(A)
+            rows += band_force
+            terms.append(band_force)
         surface = self._surface_force(A)
         if surface is not None:
             rows += surface
@@ -508,6 +537,8 @@ class PeriodicSteadyState:
         surface = self._surface_force(dA)
         if surface is not None:
             rows += surface
+        if self.band is not None and self.band.turning:   # its fixed block is in self.stiffness
+            rows += self.band.turning_force(dA)
         if self.curve:
             n_time = self.aft.n_time
             tangents = state.tangents
@@ -548,6 +579,8 @@ class PeriodicSteadyState:
             tangent[..., 1, 0] = mean[..., 1]
             blocks[solver._curve_positions] += curl_tangent_blocks([solver._curve_block], [tangent])[0]
         stiffness = blocks_csr(solver.dofs, solver.elements, blocks).tocsr()
+        if self.band is not None:
+            stiffness = (stiffness + self.band.fixed).tocsr()
         host = solver.host_solver
         for position, slope in enumerate(self.slopes):
             surface = self.surface_ops[position]
@@ -563,6 +596,8 @@ class PeriodicSteadyState:
             self._factors[position] = factor
             if self.n_circuit:
                 self._schur[position] = self._circuit_schur(position, factor)
+        if self.band is not None:   # Woodbury on the band amplitudes (PeriodicBand.prepare)
+            self.band.prepare(self._base_precondition, (self.orders.size, self.size))
         self.counters['preconditioner_refreshes'] += 1
 
     def _circuit_schur(self, position, factor) -> tuple:
@@ -604,8 +639,17 @@ class PeriodicSteadyState:
                 release()
         self._factors = {}
         self._schur = {}
+        if self.band is not None:
+            self.band.release()
 
     def _precondition(self, residual) -> np.ndarray:
+        """The preconditioner: _base_precondition, beside a turning band corrected by Woodbury on its amplitudes
+        (PeriodicBand.precondition: exact for the band's linear coupling)."""
+        if self.band is None:
+            return self._base_precondition(residual)
+        return self.band.precondition(self._base_precondition, residual)
+
+    def _base_precondition(self, residual) -> np.ndarray:
         """The block-diagonal solve per order: its factor, with a circuit through the Schur complement (y0 = F^-1 r_f,
         T x = r_c + E (factors C^T y0), y = y0 + X I); the dc: circuit rows first (no field term in a dc port
         voltage), the border rows G w = r, then K w- and I-substituted."""
@@ -786,6 +830,8 @@ class PeriodicSteadyState:
         self.loss, self.supplied = depth * loss, depth * supplied
         self.surface_loss = depth * surface_loss
         self.stored = depth * (float(state.energies.mean()) + surface_energy)
+        if self.band is not None:
+            self.stored += self._publish_band(A)
         # element harmonics
         local = A[:, solver._local_dofs]                                            # (k, w, 3)
         self.mean_flux = np.einsum('wcn,kwn->kwc', solver._mean_operator, local)     # (k, w, 2)
@@ -808,6 +854,36 @@ class PeriodicSteadyState:
                                                       self.source_values[position].copy())
                                        for position, order in enumerate(orders)], self.period, self.aft.n_time)
         self.results = {'iterations': iterations}
+
+    def _publish_band(self, A) -> float:
+        """The band's period at its own samples (PeriodicBand: no aliasing of the products): the torque waveform, its
+        mean and peak-to-peak ripple, its harmonics, the mechanical power (mean torque x omega_m, whole machine), the
+        band series (one closed period: times, torque, angle, speed); -> the mean band energy [J] of the drawn window."""
+        solver, periodic = self.solver, self.band
+        band = solver.band
+        samples = periodic.samples(A)
+        torques = periodic.torques(samples, solver.thickness)
+        self.band_samples, self._band_fields = samples, None   # fields on demand (_band_field_harmonics)
+        self.band_torque = float(torques.mean())
+        self.band_ripple = float(torques.max() - torques.min())
+        self.band_torque_harmonics = periodic.aft.harmonics(torques)
+        self.mechanical_power = self.band_torque * periodic.omega
+        band.clear()
+        for time, theta, torque in zip(periodic.times, periodic.thetas, torques):
+            band.record(time, theta, torque)
+        band.record(self.period, periodic.theta_at(self.period), torques[0])   # the period closed
+        band.torque = self.band_torque
+        band.mechanical_work = self.mechanical_power * self.period
+        return solver.depth * float(periodic.energies(samples).mean())
+
+    def _band_field_harmonics(self, positions, column) -> np.ndarray:
+        """(n_orders, len(positions)) harmonics of B_x, B_y, H_x, H_y (column 0..3) or B_abs (column 4) at band
+        elements (positions into the band elements, ascending window indices), from the band samples."""
+        if self._band_fields is None:
+            self._band_fields = self.band.fields(self.band_samples)
+        fields = self._band_fields[:, positions]
+        values = np.hypot(fields[..., 0], fields[..., 1]) if column == 4 else fields[..., column]
+        return self.band.aft.harmonics(values)
 
     def _surface_values(self, A) -> tuple:
         """(loss, stored energy) period means per depth of the surface terms at nodal harmonics A, and per feature
@@ -883,18 +959,21 @@ class PeriodicSteadyState:
     def _element_field_harmonics(self, name) -> np.ndarray:
         """(n_orders, n_elements) harmonics of an element field of the harmonic_analysis (HARMONIC_FIELD_CHOICES)."""
         solver = self.solver
+        if name == 'J_z':
+            return self.density.copy()
+        if name == 'A_z':
+            return self.A[:, solver.dofs.element_dofs].mean(axis=-1)
+        if name not in _BAND_FIELDS:
+            raise ValueError(f'{solver._label()}: no harmonics of the field {name!r}')
         out = np.zeros((self.orders.size, solver.window.size), dtype=np.complex128)
         if name in ('B_x', 'B_y'):
             out[:, solver.elements] = self.mean_flux[..., 'xy'.index(name[-1])]
-        elif name in ('H_x', 'H_y'):
+        else:
             field = self._mean_field_harmonics(np.arange(solver.elements.size))
             out[:, solver.elements] = field[..., 'xy'.index(name[-1])]
-        elif name == 'J_z':
-            out = self.density.copy()
-        elif name == 'A_z':
-            out = self.A[:, solver.dofs.element_dofs].mean(axis=-1)
-        else:
-            raise ValueError(f'{solver._label()}: no harmonics of the field {name!r}')
+        if self.band is not None:   # the band annulus (its analytic field, stator frame)
+            inside = np.flatnonzero(solver._band_elements)
+            out[:, inside] = self._band_field_harmonics(np.arange(inside.size), _BAND_FIELDS.index(name))
         return out
 
     def _probe_harmonics(self, component, element, reference) -> np.ndarray:
@@ -906,6 +985,11 @@ class PeriodicSteadyState:
             return np.array(values, dtype=np.complex128)
         if component == 'J_z':
             return self.density[:, element].copy()
+        if self.band is not None and solver._band_elements[element]:   # in the band annulus (stator frame)
+            if component not in _BAND_FIELDS:   # air: no loss density there
+                return np.zeros(self.orders.size, dtype=np.complex128)
+            position = int(np.searchsorted(np.flatnonzero(solver._band_elements), element))
+            return self._band_field_harmonics(np.array([position]), _BAND_FIELDS.index(component))[:, 0]
         position = int(np.searchsorted(solver.elements, element))
         if position >= solver.elements.size or solver.elements[position] != element:
             raise ValueError(f'{solver._label()}: probe element {element} is no FEM element')
@@ -929,6 +1013,8 @@ class PeriodicSteadyState:
             values.update({f'{conductor.name}_current': conductor.current_factor
                            * self.conductor_current[id(conductor)],
                            f'{conductor.name}_voltage': solver.depth * self.conductor_drive[id(conductor)]})
+        if self.band is not None:
+            values[f'{solver.band.name}_torque'] = self.band_torque_harmonics
         for probe, element, reference, name in solver.probes:
             values[name] = self._probe_harmonics(probe.field_component, element, reference)
         return values
@@ -1006,6 +1092,14 @@ class PeriodicSteadyState:
         fields['q_eddy'] = q_eddy
         fields['w_hyst'] = np.zeros(count)
         fields['q_core'] = self.core_density if self.core_density is not None else np.zeros(count)
+        if self.band is not None:   # the band annulus at that rotor angle (stator frame), as _finish_step
+            theta = self.band.theta_at(time)
+            solver.band.theta = theta
+            inside = solver._band_elements
+            flux_x, flux_y = solver.band.flux(values, theta)
+            for name, value in (('B_x', flux_x), ('B_y', flux_y), ('B_abs', np.hypot(flux_x, flux_y)),
+                                ('H_x', flux_x / MU0), ('H_y', flux_y / MU0)):
+                fields[name][inside] = value
         solver._element_values = fields
         solver.values = values
         solver.time = time
@@ -1018,10 +1112,12 @@ class PeriodicSteadyState:
     def scalars(self) -> dict:
         """Periodic-mode scalars of the type's names (x the window mirror factor): eddy_loss = the period-mean eddy
         loss [W], eddy_energy / input_energy the energies per period [J], magnetic_energy the period-mean stored
-        energy [J] (surface terms included), energy_balance_error = (input - eddy loss - surface loss) x period (the
-        harmonic truncation / aliasing), hysteresis_energy and numerical_dissipation 0; per thin layer / impedance
-        boundary <feature>_loss [W] (period mean) and with them surface_loss_energy [J] (per period); coil / conductor
-        values of the shown sample; core-loss region totals; the harmonic_analysis scalars."""
+        energy [J] (surface terms and the band included), energy_balance_error = (input - eddy loss - surface loss -
+        mechanical power) x period (the harmonic truncation / aliasing), hysteresis_energy and numerical_dissipation 0;
+        per thin layer / impedance boundary <feature>_loss [W] (period mean) and with them surface_loss_energy [J] (per
+        period); coil / conductor values of the shown sample; core-loss region totals; a moving band's _torque (the
+        period mean [N m], whole machine), _angle [deg] at the shown sample, _speed [rpm], _mechanical_work [J] per
+        period and _mechanical_power [W] (mean torque x omega_m); the harmonic_analysis scalars."""
         solver = self.solver
         if self.results is None:
             return {}
@@ -1041,12 +1137,31 @@ class PeriodicSteadyState:
         for conductor in solver.conductors:
             values.update({f'{conductor.name}_current': conductor.terminal_current,
                            f'{conductor.name}_voltage': conductor.voltage})
+        if self.band is not None:
+            band = solver.band
+            values.update({f'{band.name}_torque': self.band_torque, f'{band.name}_angle': math.degrees(band.theta),
+                           f'{band.name}_speed': band.speed * 60.0 / (2.0 * math.pi),
+                           f'{band.name}_mechanical_work': self.mechanical_power * self.period,
+                           f'{band.name}_mechanical_power': self.mechanical_power})
+            values['energy_balance_error'] -= self.mechanical_power * self.period
         if solver.harmonics is not None:
             values.update(solver.harmonics.scalars())
         return values
 
     def work_counters(self) -> dict:
         return {f'periodic_{name}': value for name, value in self.counters.items()}
+
+    def _band_summary(self) -> str:
+        band, periodic = self.solver.band, self.band
+        coupling = ('at standstill (its block at the initial angle)' if not periodic.turning else
+                    f'shifting the time orders by m = {periodic.ratio} per lowest band order (up to '
+                    f'{periodic.spread}), ' + ('the preconditioner exact on its coupling'
+                                              if periodic.length <= WOODBURY_LIMIT else
+                                              f'its turning coupling preconditioned by the angle mean only ('
+                                              f'{periodic.length} packed amplitudes > {WOODBURY_LIMIT})'))
+        return (f"; moving band '{band.name}' {coupling}: mean torque {self.band_torque:.6g} N m, ripple "
+                f'{self.band_ripple:.3g} N m peak-to-peak over {periodic.aft.n_time} samples, mechanical power '
+                f'{self.mechanical_power:.6g} W')
 
     def summary(self) -> str:
         counters = self.counters
@@ -1060,4 +1175,5 @@ class PeriodicSteadyState:
                    if self.surface_parts else '')
                 + (f", external circuit '{self.circuit.label}' ({self.n_circuit} unknowns per order)"
                    if self.circuit is not None else '')
-                + (f', {self.n_field} tied unknowns' if self.reduction is not None else ''))
+                + (f', {self.n_field} tied unknowns' if self.reduction is not None else '')
+                + (self._band_summary() if self.band is not None and self.results is not None else ''))

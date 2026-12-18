@@ -4,8 +4,9 @@ the backward-Euler period), a magnet rotor locked to a rotating field under load
 sin(delta) = (T_L + b omega_s) / k, the averaged equation of motion), the energy bookkeeping of both, the condensed
 band of linear models against a full factorisation per rotor angle, and a sample in a sine field whose core_loss windows
 (Steinmetz, iGSE, Bertotti) must equal the closed form. The sector band: a quarter (antiperiodic sector) of a 4-pole
-Halbach rotor in a slotless iron stator against the closed-form gap field, coil flux linkage and torque. Specs built
-fresh; registered by definition_transient."""
+Halbach rotor in a slotless iron stator against the closed-form gap field, coil flux linkage and torque, stepped and
+in the periodic steady state (harmonic balance with the band's exact order shift: back-EMF, mean torque and torque
+waveform of a synchronous coil current). Specs built fresh; registered by definition_transient."""
 import math
 
 import numpy as np
@@ -328,7 +329,19 @@ def _sector_mesh():
 
 def _sector_band_run(current):
     """(physics, [(theta [rad], coil flux linkage [Wb], torque [N m], band amplitudes) per step]) of the quarter model
-    with the coil at `current` [A]: antiperiodic quarter-turn condition y_lo -> x_lo, then the coil and the band."""
+    with the coil at `current` [A]."""
+    physics = _sector_band_physics(current)
+    records = []
+    for step in range(_SB_STEPS):
+        physics.step(step * _SB_STEP, _SB_STEP)
+        records.append((physics.band.theta, physics.coils[0].flux_linkage, physics.band.torque,
+                        physics.band.amplitudes(physics.values)))
+    return physics, records
+
+
+def _sector_band_physics(current, waveform='constant', frequency=50.0, phase=0.0):
+    """The finalized quarter model with the coil at `current` [A] (waveform: as add_coil's): antiperiodic quarter-turn
+    condition y_lo -> x_lo, then the coil and the band at _SB_SPEED."""
     from ...fem.domain import TriangleDomain
     from ...model.definition_periodic import periodic_condition
     from .materials import REMANENCE_ARRAYS
@@ -350,15 +363,11 @@ def _sector_band_run(current):
                               'sector_angle': 360.0 / _SB_COPIES, 'cells': 1}, (0.0, 0.0, size, size)))
     low, high = np.radians(_SB_COIL_ANGLES)
     coil = (radius > _SB_COIL_RADII[0]) & (radius < _SB_COIL_RADII[1]) & (angle > low) & (angle < high)
-    physics.add_coil('coil', coil, turns=_SB_TURNS, current=current, waveform='constant')
+    physics.add_coil('coil', coil, turns=_SB_TURNS, current=current, waveform=waveform, frequency=frequency,
+                     phase=phase)
     physics.add_moving_band('band', (0.0, 0.0), *_SB_BAND, speed_rpm=_SB_SPEED)
     physics.finalize()
-    records = []
-    for step in range(_SB_STEPS):
-        physics.step(step * _SB_STEP, _SB_STEP)
-        records.append((physics.band.theta, physics.coils[0].flux_linkage, physics.band.torque,
-                        physics.band.amplitudes(physics.values)))
-    return physics, records
+    return physics
 
 
 def _sector_gap_terms() -> tuple:
@@ -428,6 +437,68 @@ def _check_sector_band(_):
         checks.add_error(f'{label}_energy_balance', abs(energies['energy_balance_error'])
                          / max(abs(energies['input_energy']), abs(energies['magnetic_energy'])), _ENERGY_TOLERANCE)
     return checks.result(linkages=[record[1] for record in records], torques=[record[2] for record in loaded_records])
+
+
+# ---- magnetic_transient_periodic_sector_band (CPU, no run): the quarter machine above in the periodic steady state
+# (harmonic balance) at the constant speed _SB_SPEED: the band tone p f_m is the base frequency (the electrical one),
+# the rotor's magnet field is dc in its frame and reaches the stator at the odd orders (shifts (2k - 1) m, m = 1) ----
+_PB_HIGHEST = 7                  # kept orders 0..7 (the odd shift m = 1 keeps all of them; Woodbury dense LU)
+_PB_SAMPLES = 64                 # samples of the closed-form phasors (exact for the pure order-1 linkage)
+_PB_ENERGY_TOLERANCE = 1e-8      # Galerkin truncation keeps mean(i dlambda/dt) = mean torque x omega_m exact
+_PB_GMRES_PER_NEWTON = 2         # the Woodbury preconditioner is exact for a linear model: ~1 GMRES iteration
+_PB_OPTIONS = {'period': 0.0, 'highest_order': _PB_HIGHEST, 'harmonics': 'auto', 'time_points': 0, 'n_samples': 4,
+               'newton_tolerance': 1e-10, 'newton_max_iterations': 10}
+
+
+def _sector_phasors(electrical) -> tuple:
+    """(Lambda, K) peak phasors at the electrical order of the coil flux linkage and of dlambda/dtheta over one
+    electrical period (theta = omega_m t from 0, _sector_linkage)."""
+    times = np.arange(_PB_SAMPLES) / (_PB_SAMPLES * electrical)
+    omega_m = 2.0 * math.pi * _SB_SPEED / 60.0
+    values = np.array([_sector_linkage(omega_m * time) for time in times])
+    turn = np.exp(-2j * math.pi * electrical * times)
+    return 2.0 * (values[:, 0] @ turn) / _PB_SAMPLES, 2.0 * (values[:, 1] @ turn) / _PB_SAMPLES
+
+
+def _check_periodic_sector_band(_):
+    """Open circuit: the base frequency = p f_m, the coil flux linkage and back-EMF fundamentals against the closed
+    form; a synchronous sine coil current in phase with dlambda/dtheta: the mean torque against copies I |K| / 2 and the
+    torque waveform against copies i(t) dlambda/dtheta; both energy balances (mechanical work included) and the
+    Woodbury preconditioner's GMRES count."""
+    checks = SubChecks()
+    electrical = _SB_POLE_PAIRS * _SB_SPEED / 60.0
+    omega = 2.0 * math.pi * electrical
+    linkage, slope = _sector_phasors(electrical)
+    open_circuit = _sector_band_physics(0.0)
+    open_circuit.solve_periodic_steady_state(dict(_PB_OPTIONS))
+    periodic = open_circuit._periodic
+    checks.add_relative('base_frequency', periodic.base, electrical, 1e-12)
+    fundamental = int(np.flatnonzero(periodic.orders == 1)[0])
+    _, voltage, flux = periodic.coil_values[id(open_circuit.coils[0])]
+    checks.add_error('flux_linkage', abs(flux[fundamental] - linkage) / abs(linkage), _SB_FLUX_TOLERANCE)
+    checks.add_error('back_emf', abs(voltage[fundamental] - 1j * omega * linkage) / abs(omega * linkage),
+                     _SB_FLUX_TOLERANCE)
+    phase = math.degrees(float(np.angle(1j * slope)))   # sin(omega t + phase) = Re(-1j e^(1j phase) e^(i omega t))
+    loaded = _sector_band_physics(_SB_CURRENT, 'sine', electrical, phase)
+    loaded.solve_periodic_steady_state(dict(_PB_OPTIONS))
+    band = loaded.band
+    mean = _SB_COPIES * _SB_CURRENT * abs(slope) / 2.0
+    checks.add_relative('mean_torque', loaded._periodic.band_torque, mean, _SB_TORQUE_TOLERANCE)
+    omega_m = 2.0 * math.pi * _SB_SPEED / 60.0
+    expected = [_SB_COPIES * _SB_CURRENT * math.sin(omega * time + math.radians(phase))
+                * _sector_linkage(omega_m * time)[1] for time in band.times]
+    peak = max(abs(value) for value in expected)
+    checks.add_error('torque_waveform', max(abs(torque - value) for torque, value in zip(band.torques, expected))
+                     / peak, _SB_TORQUE_TOLERANCE, scale=peak)
+    for label, physics in (('open_circuit', open_circuit), ('loaded', loaded)):
+        energies = physics.scalars()
+        checks.add_error(f'{label}_energy_balance', abs(energies['energy_balance_error'])
+                         / max(abs(energies['input_energy']), abs(energies['magnetic_energy'])), _PB_ENERGY_TOLERANCE)
+        counters = physics.work_counters()
+        checks.add(f'{label}_gmres', counters['periodic_gmres_iterations']
+                   <= _PB_GMRES_PER_NEWTON * max(counters['periodic_newton_iterations'], 1),
+                   (counters['periodic_gmres_iterations'], counters['periodic_newton_iterations']))
+    return checks.result(mean_torque=loaded._periodic.band_torque, linkage=abs(flux[fundamental]))
 
 
 # ---- magnetic_transient_core_loss ----
@@ -518,6 +589,20 @@ TRANSIENT_MOTION_SELFTEST_CASES = (
                      f'against {_SB_COPIES} x I dlambda/dtheta ({_SB_TORQUE_TOLERANCE:g} of its peak; no cogging in a '
                      f'slotless stator); energy_balance_error relative {_ENERGY_TOLERANCE:g} in both runs.'),
         specs=lambda: {}, check=_check_sector_band),
+    SelfTestCase(
+        name='magnetic_transient_periodic_sector_band',
+        label='Magnetic fields transient: moving band in the periodic steady state of the antiperiodic Halbach quarter',
+        description=('CPU, no run: the quarter machine of magnetic_transient_sector_band solved by '
+                     f'solve_periodic_steady_state (highest_order {_PB_HIGHEST}, harmonics auto) with the band turning '
+                     f'at {_SB_SPEED:g} rpm: the base frequency p f_m; at zero current the coil flux linkage and '
+                     'back-EMF fundamentals against the closed-form phasors of lambda(omega_m t) '
+                     f'({_SB_FLUX_TOLERANCE:g}); with a synchronous sine current ({_SB_CURRENT:g} A peak at p f_m, in '
+                     f'phase with dlambda/dtheta) the mean torque against {_SB_COPIES} x I |K| / 2 (K the fundamental '
+                     f'phasor of dlambda/dtheta) and the torque waveform against {_SB_COPIES} x i(t) dlambda/dtheta '
+                     f'({_SB_TORQUE_TOLERANCE:g}); energy_balance_error (mechanical work included) relative '
+                     f'{_PB_ENERGY_TOLERANCE:g} and at most {_PB_GMRES_PER_NEWTON} GMRES iterations per Newton step '
+                     '(the Woodbury preconditioner is exact on the band coupling of a linear model) in both runs.'),
+        specs=lambda: {}, check=_check_periodic_sector_band),
     SelfTestCase(
         name='magnetic_transient_core_loss',
         label='Magnetic fields transient: core loss of a sample in a sine field',

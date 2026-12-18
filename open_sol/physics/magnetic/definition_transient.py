@@ -773,24 +773,30 @@ def _memory_estimate(settings_values, mesh, context):
         built_items += (('harmonic analysis windows (host complex128)',
                          int(_HARMONIC_COMPLEX_COPIES * COMPLEX128_BYTES * orders * elements
                              + 3 * FLOAT64_BYTES * elements)),)
+    periodic_study = is_periodic_study(context.spec)
+    periodic_band = None   # (circle dofs, amplitudes, harmonics, largest order shift, band elements) of the HB
     for band in _moving_bands(context):   # the dense block's pattern and value copies, the field basis matrices
         inner, outer, annulus_elements, harmonics = _band_counts(band, mesh, context)
         built_items += (('moving-band dense block (host, uncalibrated)',
                          int(_BAND_COPIES * COMPLEX128_CSR_ENTRY_BYTES * (inner + outer) ** 2)),
                         ('moving-band field basis (2 x complex128 per band element and harmonic, host)',
                          int(2 * COMPLEX128_BYTES * annulus_elements * harmonics)))
-        if not (saturating or context.material_sets('ja_ms')):   # its real factor replaces the complex one above
-            amplitudes = _band_amplitudes(harmonics, context)
+        amplitudes = _band_amplitudes(harmonics, context)
+        if periodic_study:   # periodic_band.PeriodicBand: shift m n / n_min with m = 1 assumed (uncalibrated)
+            turning = plain_number(band.params.get('speed', 0.0), context.parameters) not in (None, 0, 0.0)
+            shift = (2.0 * harmonics - 1.0 if _band_sector(context)[1] else harmonics) if turning else 0.0
+            periodic_band = (inner + outer, amplitudes, harmonics, shift, annulus_elements)
+        elif not (saturating or context.material_sets('ja_ms')):   # its real factor replaces the complex one above
             built_items += (('condensed moving band of a linear model (host float64)',
                              int(FLOAT64_BYTES * (_CONDENSED_DENSE_COPIES * amplitudes ** 2
                                                   + amplitudes * (inner + outer)
                                                   + min(_CONDENSED_BLOCK_VALUES, 2 * amplitudes) * dofs))),)
     built_items += surface_memory_items(context, mesh)
-    if is_periodic_study(context.spec):   # harmonic balance: one factor per kept order (periodic_fem.py)
+    if periodic_study:   # harmonic balance: one factor per kept order (periodic_fem.py)
         interior, one_sided, _, _ = edge_counts(context, mesh)   # 2 x 2 trace blocks (4 x 4 on a two-sided sheet)
         built_items += periodic_memory_items(context, dofs, int(saturating * points), single_factor,
                                              ports=circuit_coils, circuit_size=periodic_circuit_size(context),
-                                             surface_entries=16.0 * interior + 4.0 * one_sided)
+                                             surface_entries=16.0 * interior + 4.0 * one_sided, band=periodic_band)
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
@@ -1105,9 +1111,9 @@ def _steps_in_time(settings_values):
 
 def _scalar_outputs(settings_values, physics_spec):
     """hysteresis_energy, eddy_energy, eddy_loss, the energy bookkeeping, then <coil>_current / _voltage /
-    _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled solid_conductor, <band>_torque / _angle /
-    _speed / _mechanical_work (+ _kinetic_energy / _friction_energy / _load_energy of a dynamic rotor) of an enabled
-    moving band, <feature>_steady / _steady_time / _change of a harmonic_analysis, <feature>_loss per core_loss."""
+    _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled solid_conductor, <band>_torque / _angle
+    / _speed / _mechanical_work / _mechanical_power (+ _kinetic_energy / _friction_energy / _load_energy of a dynamic
+    rotor) of an enabled moving band, <feature>_steady / _steady_time / _change of a harmonic_analysis, <feature>_loss per core_loss."""
     names = ['hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
              'numerical_dissipation', 'energy_balance_error']
     for feature in physics_spec.features:
@@ -1116,7 +1122,8 @@ def _scalar_outputs(settings_values, physics_spec):
         elif feature.enabled and feature.type == 'solid_conductor':
             names.extend((f'{feature.name}_current', f'{feature.name}_voltage'))
         elif feature.enabled and feature.type == 'moving_band':
-            names.extend(f'{feature.name}_{key}' for key in ('torque', 'angle', 'speed', 'mechanical_work'))
+            names.extend(f'{feature.name}_{key}' for key in ('torque', 'angle', 'speed', 'mechanical_work',
+                                                             'mechanical_power'))
             if feature.params.get('motion') == 'dynamic':
                 names.extend(f'{feature.name}_{key}' for key in ('kinetic_energy', 'friction_energy', 'load_energy'))
         elif feature.enabled and feature.type == 'harmonic_analysis':
@@ -1222,8 +1229,8 @@ _SCALARS_HELP = (
     '_flux_linkage and per solid_conductor <conductor>_current, _voltage (terminal values of the joined images); a '
     'moving band\'s <band>_torque [N m] on the rotor about +z, <band>_angle [deg], <band>_speed [rpm], '
     '<band>_mechanical_work [J] (the field work on the rotor, sum E_band(A_n, theta_n) - E_band(A_n, theta_n+1) at '
-    'frozen flux), a dynamic rotor\'s <band>_kinetic_energy, _friction_energy (b omega^2), _load_energy (T_load omega) '
-    '[J] (all of the whole machine: in a sector model every sector\'s); a harmonic_analysis\'s <feature>_steady '
+    'frozen flux), <band>_mechanical_power [W] (torque x speed of the latest step), a dynamic rotor\'s '
+    '<band>_kinetic_energy, _friction_energy (b omega^2), _load_energy (T_load omega) [J] (all of the whole machine: in a sector model every sector\'s); a harmonic_analysis\'s <feature>_steady '
     '(1 / 0), _steady_time [s], _change. Energy bookkeeping (cumulative, '
     'J): input_energy = sum of I dlambda over the coils (their R I^2 excluded), the applied-field work, the work of an '
     'external field\'s held potential and V I dt of the solid conductors; magnetic_energy = stored energy of the '
@@ -1235,11 +1242,13 @@ _SCALARS_HELP = (
     'the thickness, axisymmetric whole rings; '
     + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window. In a periodic_steady_state study: eddy_loss the '
     'period mean [W], eddy_energy and input_energy per period [J] (input_energy includes the power the external '
-    'circuit feeds the field through its coils), magnetic_energy the period-mean stored energy (surface terms '
-    'included), a thin layer / impedance boundary\'s <feature>_loss its period mean [W] (exact per harmonic) and '
-    'surface_loss_energy their loss per period [J], energy_balance_error = input_energy - eddy_energy - '
-    'surface_loss_energy (harmonic truncation), hysteresis_energy and numerical_dissipation 0; coil / conductor values '
-    'at the shown sample. ' + SUPERCONDUCTOR_SCALARS_HELP + '; '
+    'circuit feeds the field through its coils), magnetic_energy the period-mean stored energy (surface terms and '
+    'the band included), a thin layer / impedance boundary\'s <feature>_loss its period mean [W] (exact per harmonic) '
+    'and surface_loss_energy their loss per period [J], a moving band\'s <band>_torque the period-mean torque [N m] '
+    '(the waveform over the period: its xy result), <band>_mechanical_power = mean torque x omega_m [W] and '
+    '<band>_mechanical_work that x period [J], <band>_angle at the shown sample, energy_balance_error = input_energy '
+    '- eddy_energy - surface_loss_energy - <band>_mechanical_work (harmonic truncation), hysteresis_energy and '
+    'numerical_dissipation 0; coil / conductor values at the shown sample. ' + SUPERCONDUCTOR_SCALARS_HELP + '; '
     + SURFACE_SCALARS_HELP + '.')
 _BAND_DESCRIPTION = (
     'Rotating machine air gap (no selection; planar only, never beside a model mirror plane): the window elements '
@@ -1267,7 +1276,15 @@ _BAND_DESCRIPTION = (
     'sector (0: half the arc segments of the coarser circle). The traces integrate over the sector arc (the turned '
     "rotor's trace past the cut is its (anti)periodic image). Torque, mechanical_work and the motion are the whole "
     "machine's (p_s x the drawn sector's torque): inertia, damping and load_torque are those of the whole rotor; "
-    'energies count every sector as the other totals. A translation condition beside a band is refused.')
+    'energies count every sector as the other totals. A translation condition beside a band is refused. In a '
+    'periodic_steady_state study (harmonic balance) the band turns at the prescribed speed (motion dynamic is '
+    'refused): its lowest order n_min (1 full turn, p_s periodic, p_s / 2 antiperiodic sector) x the mechanical '
+    'frequency must be a whole multiple m of the base frequency f0 (the band adds that tone to the f0 search; a '
+    'synchronous machine: the electrical frequency); band order n then shifts the rotor-frame time orders by m n / '
+    'n_min (rotor fields stay in the rotor frame: a synchronous rotor field is dc there), an odd shift needs all '
+    "orders (harmonics 'auto' / 'all'), and rotor-side orders above highest_order are dropped (raise it to resolve "
+    'rotor losses of the slot harmonics). Its xy result holds one period of the torque waveform (ripple); '
+    '<feature>_torque is the period mean.')
 _PHYSICS_DESCRIPTION = (
     '2D time-domain magnetics by the vector potential: planar A_z (curl(H(B)) + sigma_dc dA_z/dt = J_coil, B = '
     'curl(A_z z), totals for the thickness) or axisymmetric A_phi (setting geometry: ring weights 2 pi r, B = '

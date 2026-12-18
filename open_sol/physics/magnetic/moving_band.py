@@ -25,7 +25,9 @@ theta) - b omega, d theta/dt = omega by backward Euler inside each field step
 torque). Only that rotor-stator part is
 recomputed per angle: pattern, blocks and the field basis at the fixed points are bound once. It acts through the
 2 N (+ 1 mean) Fourier amplitudes of each circle, so a linear model solves every angle on one factor and a small dense
-system (CondensedBand). Numpy only (scipy inside block_matrix and CondensedBand.turn)."""
+system (CondensedBand). The periodic steady state (periodic_band.PeriodicBand) uses the angle-mean block (mean_matrix),
+the per-order coupling coefficients (coupling) and the amplitude-level energy / flux (energy_of_amplitudes,
+flux_of_amplitudes). Numpy only (scipy inside block_matrix and CondensedBand.turn)."""
 import math
 
 import numpy as np
@@ -382,6 +384,18 @@ class MovingBand:
         matrix.has_canonical_format = True
         return matrix
 
+    def mean_matrix(self):
+        """scipy CSR (n_dofs, n_dofs) of the band energy Hessian averaged over the rotor angle: the rotor-rotor and
+        stator-stator parts and the mean term's coupling (every turning harmonic averages out; the harmonic-balance
+        periodic steady state's fixed band block, periodic_band.py)."""
+        return self.block_matrix(np.zeros((self.inner_dofs.size, self.outer_dofs.size)) - self._cross_mean)
+
+    @property
+    def coupling(self) -> np.ndarray:
+        """(N,) rotor-stator coefficients c_n of the drawn window's band energy: its turning part is sum_n c_n Re(z1_n
+        exp(-i n theta) conj z2_n) (rotor amplitudes z1 in the rotor frame); apply_turning is its Hessian."""
+        return self._coupling
+
     def matrix(self, theta):
         """scipy CSR (n_dofs, n_dofs) of the band energy Hessian at rotor angle theta (cached for the last angle)."""
         if self._cached_matrix is None or self._cached_matrix[0] != theta:
@@ -450,13 +464,21 @@ class MovingBand:
     def energy_of(self, values, theta) -> float:
         """Band energy [J/m] of nodal A at rotor angle theta in the drawn window (a sector model: the whole band's /
         copies), = A . matrix(theta) A / 2 (sums of squares: no cancellation in a thin band)."""
-        z1, z2, u1, u2 = self._coefficients(self.amplitudes(values), theta)
+        return self.energy_of_amplitudes(self.amplitudes(values), theta)
+
+    def energy_of_amplitudes(self, amplitudes, theta) -> float:
+        """energy_of of the Fourier amplitudes (amplitudes())."""
+        z1, z2, u1, u2 = self._coefficients(amplitudes, theta)
         waves = np.abs(z1 - self._q * z2) ** 2 + np.abs(z2 - self._q * z1) ** 2
         return float(self._energy_weight @ waves) + 0.5 * self._mean_weight * (u2 - u1) ** 2
 
     def flux(self, values, theta) -> tuple:
         """(B_x, B_y) [T] of the band solution at the bound field points (stator frame)."""
-        z1, z2, u1, u2 = self._coefficients(self.amplitudes(values), theta)
+        return self.flux_of_amplitudes(self.amplitudes(values), theta)
+
+    def flux_of_amplitudes(self, amplitudes, theta) -> tuple:
+        """flux of the Fourier amplitudes (amplitudes())."""
+        z1, z2, u1, u2 = self._coefficients(amplitudes, theta)
         rising = self._rising_basis @ (z2 - z1 * self._q)      # sum n alpha x^n exp(i n phi) / r
         falling = self._falling_basis @ (z1 - z2 * self._q)    # sum n beta x^-n exp(i n phi) / r
         b_r = -np.imag(rising + falling)                       # (1 / r) dA/dphi

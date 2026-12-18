@@ -578,8 +578,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the current-driven conductors with the transient's `_with_border(matrix, j k omega0)`) are kept across Newton steps
   (refreshed after the first step and when a GMRES needed > REFRESH_ITERATIONS). Memory: one factor per kept order.
 - The nonlinearity is the transient solver's own `_constitutive` at each AFT sample (no copy of the B-H laws): a law
-  added there works here if single-valued. Jiles-Atherton, demagnetizing magnets, superconductors, the moving band,
-  nonlinear circuit elements (D / S / M / Q) and expression waveforms are refused (solver and definition_periodic);
+  added there works here if single-valued. Jiles-Atherton, demagnetizing magnets, superconductors, a dynamic moving
+  band, nonlinear circuit elements (D / S / M / Q) and expression waveforms are refused (solver and definition_periodic);
   ramps and circuit IC= are ignored.
 - Unknowns per order: [solve's field unknowns (`_n_unknowns`: the tie roots with periodic ties) | conductor border |
   circuit MNA x]. Field rows go through P^T (`_restrict`), values back through P (`_prolong`); held dofs stay in A
@@ -613,6 +613,23 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   refused (a multi-time harmonic balance is not implemented). harmonics 'auto' keeps odd orders only when every drive
   order is odd, nothing is dc and no linear remanence (the saturating laws are odd in B).
 - The dc order of an all-natural model with eddy currents is singular (A up to a constant): refused (`_check_dc`).
+- Moving band (`periodic_band.py`, prescribed speed only): the exact harmonic-domain shift, not an AFT. The order-n
+  cross term of the band couples time order k of one circle with k +- s_n of the other, s_n = m n / n_min, m =
+  n_min f_m / f0 a whole number (`band_tone` n_min |f_m| joins `base_frequency`; `band_requirement` explains a
+  failure). An odd m makes every order needed (`harmonics` 'odd' refused, `kept_orders(..., even_needed)`); shifted
+  products beyond highest_order are dropped (Galerkin truncation: the energy balance stays exact, the mean torque
+  converges with highest_order; asynchronous or full-turn cases can need many orders).
+- The angle-mean band block (`MovingBand.mean_matrix`, or `matrix(theta0)` at standstill) is in every order's K: add it
+  in BOTH `_bind_operators` (stiffness) and `_factorize`. Only the turning remainder goes through `band.force` /
+  `turning_force` (index maps on the circle amplitudes, `PeriodicBand.cross`).
+- Preconditioner: `_precondition` = `PeriodicBand.precondition` (Woodbury on the packed amplitude harmonics, exact for
+  a linear model) around `_base_precondition` (the per-order factors); above WOODBURY_LIMIT packed amplitudes only
+  the base one runs (GMRES then carries the turning coupling). Keep the two names apart when editing either.
+- Band quantities come from the band samples (a power of two > 3 highest_order + spread, MAX_BAND_SAMPLES cap): no
+  aliasing of the quadratic torque / energy. `_publish_band` CLEARS the MovingBand series and records the solved
+  period (times, angles, torques; closed at T). Scalars: <band>_torque the period mean, _mechanical_power = mean
+  torque x omega_m, _mechanical_work = that x T; energy_balance_error subtracts the mechanical work. Band-element
+  B / H come from the band amplitudes (`_band_field_harmonics`, `flux_of_amplitudes`), not from the FEM.
 
 ## magnetic_fields_transient_3d (MagneticTransientFEMPhysics3D, tetrahedra only)
 - On `nedelec_common3d.NedelecMagnetics3D` with the AC 3D solver (helpers, conductor binding, mirror planes and

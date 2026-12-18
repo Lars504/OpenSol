@@ -783,7 +783,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         hysteretic elements; eddy_energy, eddy_loss [W] of the latest step; the bookkeeping input_energy,
         magnetic_energy, numerical_dissipation) and energy_balance_error [J] (_finish_step), per coil <coil>_current /
         _voltage / _flux_linkage (the unfolded terminal values), per solid conductor <conductor>_current / _voltage
-        (terminal), a moving band's <band>_torque [N m], _angle [deg], _speed [rpm], _mechanical_work [J] (dynamic
+        (terminal), a moving band's <band>_torque [N m], _angle [deg], _speed [rpm], _mechanical_work [J],
+        _mechanical_power [W] (torque x speed of the latest step) (dynamic
         also _kinetic_energy, _friction_energy, _load_energy [J]), per core_loss <feature>_loss [W], a
         harmonic_analysis's <feature>_steady / _steady_time / _change, per thin layer / impedance boundary
         <feature>_loss [W] of the latest step and with them surface_loss_energy [J] (their cumulative loss, a term of
@@ -818,7 +819,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if self.band is not None:
             band = self.band
             values.update({f'{band.name}_torque': band.torque, f'{band.name}_angle': band.angles[-1],
-                           f'{band.name}_speed': band.speeds[-1], f'{band.name}_mechanical_work': band.mechanical_work})
+                           f'{band.name}_speed': band.speeds[-1], f'{band.name}_mechanical_work': band.mechanical_work,
+                           f'{band.name}_mechanical_power': band.torque * band.speed})
             if band.dynamic:
                 values.update({f'{band.name}_kinetic_energy': band.kinetic_energy,
                                f'{band.name}_friction_energy': band.friction_energy,
