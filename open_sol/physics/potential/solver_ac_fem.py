@@ -1,13 +1,15 @@
 """electric_currents_ac on triangle (planar / axisymmetric) or tetrahedron meshes (PotentialACFEMPhysics): the
 time-harmonic potential -div((sigma + j omega eps0 eps) grad V) = 0 by complex Lagrange P1 / P2 on the window
 elements, a diagonal admittivity per axis from the sigma_dc / eps_dc arrays. Grounds (V = 0) and terminals sit on
-boundaries (outer faces or object outlines / interfaces): a voltage terminal holds its dofs at V e^(j phase); a current
-or circuit terminal ties its dofs to one floating unknown (an equipotential electrode: a fem.periodic_constraints class,
-shared with periodic pairs) whose row carries the injected current. One complex symmetric host factor per operator
-through the 'linear' sparse_direct role (magnetic.circuit RecycledFactor: LDL^T, recycled GMRES after a material
-change). Terminal and ground currents are the reactions of the
-full operator (their sum is zero to the solve precision: conservation_records); fields are per element (D12: element
-means), V nodal for display. External circuits (circuit drive) use the port protocol circuit_ports / circuit_solve."""
+boundaries (outer faces or object outlines / interfaces): a voltage terminal holds its dofs at V e^(j phase); a
+current, floating (net current 0) or circuit terminal ties its dofs to one floating unknown (an equipotential electrode:
+a fem.periodic_constraints class, shared with periodic pairs) whose row carries the injected current. One complex
+symmetric host factor per operator through the 'linear' sparse_direct role (magnetic.circuit RecycledFactor: LDL^T,
+recycled GMRES after a material change). Terminal and ground currents are the reactions of the full operator (their
+sum is zero to the solve precision: conservation_records); fields are per element (D12: element means), V nodal for
+display. External circuits (circuit drive) use the port protocol circuit_ports / circuit_solve. admittance_matrix: the
+terminals' complex Maxwell admittance matrix (grounds = reference) from unit columns on the kept factor
+(terminal_network)."""
 import math
 from dataclasses import dataclass
 
@@ -37,6 +39,7 @@ from ..magnetic.circuit import RecycledFactor
 from .fields_ac import (CONDUCTIVITY_ARRAYS, CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA,
                         NODAL_FIELDS, OPERATOR_ARRAYS, PERMITTIVITY_ARRAYS, PROBE_COMPONENTS, TERMINAL_DRIVES,
                         TERMINAL_RESULT_KEYS, element_field_names)
+from .terminal_network import maxwell_from_hybrid, principal_pivot
 
 ORDERS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Lagrange order
 POST_CHUNK = 20_000                       # elements per post-processing block (bounds the (m, q, n) temporaries)
@@ -47,9 +50,10 @@ _NAN = complex(math.nan, math.nan)
 @dataclass(eq=False)
 class ACTerminal:
     """A terminal on boundary dofs (sorted int64, full numbering): drive 'voltage' (value = V [V], held), 'current'
-    (value = I [A] injected into the domain, a floating equipotential) or 'circuit' (an external circuit sets
-    circuit_current); voltage / current hold the last solved phasors (current > 0 into the domain; whole device: 2D
-    planar x thickness, axisymmetric the whole ring)."""
+    (value = I [A] injected into the domain, a floating equipotential), 'floating' (an equipotential with net current 0,
+    value 0; its potential is solved) or 'circuit' (an external circuit sets circuit_current); voltage / current hold
+    the last solved phasors (current > 0 into the domain; whole device: 2D planar x thickness, axisymmetric the whole
+    ring)."""
     name: str
     dofs: np.ndarray
     drive: str
@@ -73,8 +77,8 @@ class _HostSystem:
     coupling block, the tie classes (PeriodicConstraints) and the MasterSlaveReduction of the free dofs onto their
     class roots, the solved matrix P^T K_ff P, the sorted free / held dofs and the held mask, seed (the held mask before
     propagation through the classes when a tied dof is held, else None: held values then propagate per solve), the
-    floating (current / circuit) terminals with their reduced columns and the per-element admittivity (n_elements, d)
-    [S/m]."""
+    tied (current / floating / circuit) terminals with their reduced columns and the per-element admittivity
+    (n_elements, d) [S/m]."""
     operator: object
     coupling: object
     constraints: object
@@ -324,10 +328,13 @@ class PotentialACFEMPhysics(PhysicsSolver):
     def add_terminal(self, name: str, entities, drive: str = 'voltage', voltage: float = 1.0, current: float = 1e-3,
                      phase: float = 0.0) -> ACTerminal:
         """Terminal on boundary entities: drive 'voltage' (V = voltage e^(j phase deg)), 'current' (I = current e^(j
-        phase deg) into the domain, whole device; a floating equipotential) or 'circuit' (set by an external circuit)."""
+        phase deg) into the domain, whole device; a floating equipotential), 'floating' (an equipotential with net
+        current 0, its potential solved; voltage / current / phase ignored) or 'circuit' (set by an external
+        circuit)."""
         if drive not in TERMINAL_DRIVES:
             raise ValueError(f"terminal '{name}': drive must be one of {TERMINAL_DRIVES}, got {drive!r}")
-        value = (float(voltage) if drive == 'voltage' else float(current)) * np.exp(1j * math.radians(float(phase)))
+        amplitude = {'voltage': voltage, 'current': current}.get(drive, 0.0)
+        value = float(amplitude) * np.exp(1j * math.radians(float(phase)))
         terminal = ACTerminal(name, self._claim(name, entities), drive, complex(value))
         self.terminals.append(terminal)
         if drive != 'voltage':
@@ -350,19 +357,51 @@ class PotentialACFEMPhysics(PhysicsSolver):
         values)."""
         if terminal.drive == 'circuit':
             raise ValueError(f"terminal '{terminal.name}' is driven by an external circuit; its current is solved")
+        if terminal.drive == 'floating':
+            raise ValueError(f"terminal '{terminal.name}' is floating: its net current is 0 and its potential solved")
         terminal.value = complex(float(amplitude) * np.exp(1j * math.radians(float(phase))))
         self._source_dirty = True
 
     def terminal_results(self, terminal: ACTerminal) -> dict:
         """TERMINAL_RESULT_KEYS of the last solve: voltage and current phasors, Z = V / I, power Re(V I*) / 2 (> 0: the
-        domain absorbs), plus drive."""
+        domain absorbs), plus drive. A floating terminal's current is the solve residual (~0) and its impedance NaN."""
         if self._n_harmonic_solves == 0:
             raise RuntimeError(f"{self._label()}: terminal '{terminal.name}' needs a solve first")
         voltage, current = terminal.voltage, terminal.current
-        impedance = voltage / current if current != 0 else _NAN
+        impedance = voltage / current if current != 0 and terminal.drive != 'floating' else _NAN
         return {'voltage_re': voltage.real, 'voltage_im': voltage.imag, 'current_re': current.real,
                 'current_im': current.imag, 'impedance_re': impedance.real, 'impedance_im': impedance.imag,
                 'power': self._mean_square() * (voltage * np.conj(current)).real, 'drive': terminal.drive}
+
+    def admittance_matrix(self, mirror_factors=None) -> tuple:
+        """(names, Y): the complex Maxwell admittance matrix [S] of every terminal in add order (voltage, current,
+        floating and circuit drives alike; grounds are the reference at 0 V), I = Y V with I the currents into the
+        domain (whole device: 2D planar x thickness, axisymmetric the whole ring) at the operator of the last solve
+        (0 Hz: the real conductance matrix in complex dtype). Re Y: conductance [S], Im Y / omega: capacitance [F].
+        Built on the kept factor without refactorising: one hybrid column per terminal (a voltage terminal at 1 V, a
+        tied terminal fed 1 A, every other terminal input 0, an external circuit open), all solved as one block, then
+        terminal_network.maxwell_from_hybrid with the tied terminals flipped; mirror_factors (one per terminal, >= 1)
+        scale its rows to unfolded totals (None: as solved). The columns are the operator's own responses (this solver
+        has no other sources), so the solved fields, terminal phasors and solve count stay as they are. Without a
+        ground the rows sum to 0 (Y singular). RuntimeError before a solve or after an unsolved operator change;
+        ValueError without terminals or when a tied terminal couples to nothing."""
+        host = self._solved_host('admittance_matrix')
+        terminals = list(self.terminals)
+        if not terminals:
+            raise ValueError(f'{self._label()}: admittance_matrix needs at least one terminal')
+        flip = np.array([terminal.drive != 'voltage' for terminal in terminals], dtype=bool)
+        return ([terminal.name for terminal in terminals],
+                maxwell_from_hybrid(self._hybrid_matrix(host, terminals), flip, mirror_factors))
+
+    def impedance_matrix(self, mirror_factors=None) -> tuple:
+        """(names, Z = Y^-1) [Ohm] of admittance_matrix: open-circuit impedances, V = Z I (terminal potentials for
+        currents fed into the domain, every terminal current-driven). Needs a ground (without one Y is singular);
+        ValueError when Y is singular all the same."""
+        if not self.grounds:
+            raise ValueError(f'{self._label()}: impedance_matrix needs a ground (the reference): with terminals only '
+                             'the admittance matrix is singular')
+        names, admittance = self.admittance_matrix(mirror_factors)
+        return names, principal_pivot(admittance, np.ones(len(names), dtype=bool))
 
     def add_probe_at(self, point, component: str = 'V_abs') -> FieldProbe:
         """Record |V| [V], arg V [deg], |E| [V/m] or |J| [A/m^2] at a point [m] ((x, y) or (x, y, z)) whenever step
@@ -497,7 +536,7 @@ class PotentialACFEMPhysics(PhysicsSolver):
         return 1.0 if self.stationary else 0.5
 
     def _tie_constraints(self) -> PeriodicConstraints:
-        """Tie classes on the full numbering: every current / circuit terminal's dofs +1 to its lowest dof
+        """Tie classes on the full numbering: every current / floating / circuit terminal's dofs +1 to its lowest dof
         (electrode_pairs) plus the periodic pairs; kept until a floating terminal or a pair is added."""
         if self._constraints is None:
             floating = [terminal for terminal in self.terminals if terminal.drive != 'voltage']
@@ -538,9 +577,9 @@ class PotentialACFEMPhysics(PhysicsSolver):
         roots = np.array([terminal.dofs[0] for terminal in floating], dtype=np.int64)
         if held[roots].any():
             name = floating[int(np.argmax(held[roots]))].name
-            raise ValueError(f"{self._label()}: {name!r} (a current / circuit terminal) is tied through a periodic "
-                             'condition to a ground, a voltage terminal or an antiperiodic zero: its potential is not '
-                             'floating; move it off the periodic boundary or drive it by voltage')
+            raise ValueError(f"{self._label()}: {name!r} (a current / floating / circuit terminal) is tied through "
+                             'a periodic condition to a ground, a voltage terminal or an antiperiodic zero: its '
+                             'potential is not floating; move it off the periodic boundary or drive it by voltage')
         free = np.flatnonzero(~held)
         fixed = np.flatnonzero(held)
         reduction = constraints.reduction(free)
@@ -600,6 +639,56 @@ class PotentialACFEMPhysics(PhysicsSolver):
         for ground in self.grounds:
             ground.current = complex(self.scale * reactions[ground.dofs].sum())
         self._n_harmonic_solves += 1
+
+    def _solved_host(self, what) -> _HostSystem:
+        """The host system of the last solve; RuntimeError before a solve or after an operator change not yet solved
+        (a matrix read must describe the published solution's operator)."""
+        if self._host is None or self._host_dirty or self._n_harmonic_solves == 0:
+            raise RuntimeError(f'{self._label()}: {what} needs a solve of the current operator first (step after a '
+                               'material, terminal or frequency change)')
+        return self._host
+
+    def _hybrid_matrix(self, host, terminals) -> np.ndarray:
+        """(n, n) complex hybrid matrix (terminal_network convention) of the terminals: column j = terminal j at 1 V
+        (voltage drive: a lift, propagated through tie classes like _held_values) or fed 1 A (tied: a unit load on its
+        reduced column), every other input 0; row i = the current into the domain of a voltage terminal i (scale x the
+        reaction sum), the potential of a tied one. One block solve for all columns."""
+        n = len(terminals)
+        n_dofs = self.dofs.n_dofs
+        lifts = np.zeros((n_dofs, n))
+        rhs = np.zeros((host.n_unknowns, n), dtype=np.complex128)
+        tied_columns = {id(terminal): column for terminal, column in zip(host.floating, host.columns.tolist())}
+        for j, terminal in enumerate(terminals):
+            if terminal.drive == 'voltage':
+                lift = lifts[:, j]
+                lift[terminal.dofs] = 1.0
+                if host.seed is not None:
+                    lift[...] = np.where(host.held, host.constraints.propagate(np.where(host.seed, lift, np.nan)), 0.0)
+            else:
+                rhs[tied_columns[id(terminal)], j] = 1.0 / self.scale
+        prolongation = host.reduction.prolongation()
+        rhs -= prolongation.T @ (host.coupling @ lifts[host.fixed])
+        values = lifts.astype(np.complex128)   # 0 on the free dofs
+        values[host.free] = prolongation @ self._block_solve(host, rhs)
+        reactions = host.operator @ values
+        hybrid = np.empty((n, n), dtype=np.complex128)
+        for i, terminal in enumerate(terminals):
+            hybrid[i] = (self.scale * reactions[terminal.dofs].sum(axis=0) if terminal.drive == 'voltage'
+                         else values[terminal.dofs[0]])
+        return hybrid
+
+    def _block_solve(self, host, rhs) -> np.ndarray:
+        """(n_unknowns, k) solutions of the reduced field system (no circuit rows) for a host block on the kept
+        factor: one block solve when it belongs to the current operator, else column by column through RecycledFactor
+        (recycled GMRES on the older factor), its GMRES start of the next physics solve restored."""
+        factor = self._factor
+        if factor.factorization is not None and factor.revision == self._operator_revision:
+            return np.asarray(factor.factorization.solve_host_block(rhs))
+        start = factor.last_solution
+        columns = [factor.solve(host.matrix, np.ascontiguousarray(rhs[:, column]), self._operator_revision)
+                   for column in range(rhs.shape[1])]
+        factor.last_solution = start
+        return np.stack(columns, axis=1)
 
     def _rule_values(self, chunk):
         """(V (m, q), grad V (m, q, d), weights (m, q): rule weight x det J, x r when axisymmetric) at the

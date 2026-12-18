@@ -14,7 +14,9 @@ CURRENTS_AC_PROPERTY_ARRAYS = {
     'eps_dc_xx': ('eps_dc_xx',), 'eps_dc_yy': ('eps_dc_yy',), 'eps_dc_zz': ('eps_dc_zz',),
 }
 OPERATOR_ARRAYS = frozenset(CURRENTS_AC_SCHEMA)
-TERMINAL_DRIVES = ('voltage', 'current', 'circuit')
+# voltage: held at its phasor; current: a floating equipotential carrying a given current; floating: one with net
+# current 0 (unknown potential, reported); circuit: current set by an external circuit
+TERMINAL_DRIVES = ('voltage', 'current', 'floating', 'circuit')
 # Per-terminal results (table columns after 'feature', scalars <terminal>_<key>).
 TERMINAL_RESULT_KEYS = ('voltage_re', 'voltage_im', 'current_re', 'current_im', 'impedance_re', 'impedance_im',
                         'power')

@@ -91,8 +91,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   `magnetic.circuit.RecycledFactor` (the potential package may import magnetic, never the reverse). Its material
   Params are definition.py's own objects (schema `_require_matching_material_properties`), so definition_ac imports
   definition at module level and definition.register imports definition_ac inside the function (no cycle).
-- Unknowns: one `fem.periodic_constraints` reduction (`_build_host`): a current / circuit terminal is an electrode
-  class (`electrode_pairs`, root = its lowest dof), and `add_periodic_pairs` (list `_periodic_pairs`, for periodic
+- Unknowns: one `fem.periodic_constraints` reduction (`_build_host`): a current / floating / circuit terminal is an
+  electrode class (`electrode_pairs`, root = its lowest dof), and `add_periodic_pairs` (list `_periodic_pairs`, for periodic
   conditions) joins the same union-find; never build a second P by hand. Reduced columns are ordered by class root
   (a terminal's column is `MasterSlaveReduction.column_of(dofs[0])`, stored as `host.columns`: circuit ports and
   current loads use it, not an index after the free dofs). Ground / voltage-terminal dofs and untied dofs no window
@@ -103,6 +103,15 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   grounds and voltage terminals too): a shared node would short them silently. Currents are reactions of the full operator x
   scale (2D planar: thickness, axisymmetric: 2 pi, 3D: 1), so terminal + ground currents sum to zero exactly
   (`conservation_records`, 'terminal_current_sum') and the terminal powers equal joule_loss.
+- Drive 'floating' is a tied terminal with value 0 that is no circuit port (its reaction current is the solve
+  residual, its impedance NaN). Code testing "tied" tests `drive != 'voltage'`, "current-loaded" `== 'current'`, "port"
+  `== 'circuit'`.
+- `admittance_matrix()` columns are the operator's own unit responses built directly (lift / unit load, every other
+  input 0; this solver has no sources, so no difference from a base solve is needed) on the kept factor
+  (`_block_solve`: one `solve_host_block` when the factor is the current revision, else recycled GMRES per column with
+  the GMRES start restored), on the field factor alone: circuit terminals count as current-driven, the circuit is
+  open. It never touches `values`, the terminal phasors or the solve count. A new source term in `_solve` must stay
+  out of `_hybrid_matrix` (or the columns become differences).
 - External circuits use the port protocol `circuit_ports(host)` / `circuit_solve(rhs)` and the solver attribute
   `circuit` (n_rows, drives, operator_changed, solve_harmonic / solve_stationary); circuit-driven terminals need an
   external_circuit feature (validation and finalize refuse them otherwise).
