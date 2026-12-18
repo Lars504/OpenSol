@@ -1,13 +1,13 @@
 """SPICE-like external circuits coupled to field solvers (numpy only): netlist parsing (R, L, C, mutual inductances K,
-independent V / I sources with DC, AC, SIN and PWL specs, linear controlled sources E / F / G / H, X field devices),
-modified nodal analysis (MNA) at DC, in the frequency domain and by backward Euler in time, and FieldCircuit, the
-coupling a field physics holds as its `circuit` attribute.
+independent V / I sources with DC, AC and SIN / PWL / PULSE / PWM specs of core.circuit_sources, linear controlled
+sources E / F / G / H, X field devices), modified nodal analysis (MNA) at DC, in the frequency domain and by backward
+Euler in time, and FieldCircuit, the coupling a field physics holds as its `circuit` attribute.
 
 Netlist: one element per line, '*' starts a comment line, ';' an inline comment; node '0' (or 'gnd') is ground; values
 take SPICE suffixes (f p n u m k meg g t; trailing unit letters ignored: 10uF, 1kOhm).
     R<name> n+ n- value          L<name> n+ n- value          C<name> n+ n- value
     K<name> L<a> L<b> k          mutual inductance M = k sqrt(La Lb), 0 < |k| <= 1 (dots at each inductor's n+)
-    V<name> n+ n- [DC v] [AC mag [phase_deg]] [SIN(vo va freq [td [theta [phase_deg]]])] [PWL(t1 v1 t2 v2 ...)]
+    V<name> n+ n- [DC v] [AC mag [phase_deg]] [SIN(...) | PWL(...) | PULSE(...) | PWM(...)]   (core.circuit_sources)
     I<name> n+ n- (as V; the current flows from n+ through the source to n-)
     E<name> n+ n- nc+ nc- gain   v(n+) - v(n-) = gain (v(nc+) - v(nc-))
     G<name> n+ n- nc+ nc- gm     current gm (v(nc+) - v(nc-)) from n+ through the source to n-
@@ -18,7 +18,7 @@ take SPICE suffixes (f p n u m k meg g t; trailing unit letters ignored: 10uF, 1
 <branch> names an element with a branch current (V, L, X, E, H; its current from n+ through it to n-). A bare number
 after the nodes of a source is its DC value. Harmonic solves use the AC phasors (a source without AC is 0, as in a
 SPICE AC analysis); stationary (DC) solves the DC values with inductors shorted and capacitors open; transient solves
-use SIN / PWL when given, else DC, and start from rest (zero inductor currents and capacitor voltages).
+use the transient waveform when given, else DC, and start from rest (zero inductor currents and capacitor voltages).
 
 Field coupling (Schur complement on the field factor): a field physics provides circuit_ports(host) -> [(target,
 column, voltage_scale, series, offset)] for its circuit-driven devices (target.name = the X element's feature; the
@@ -27,58 +27,20 @@ circuit_solve(rhs) (its factor). FieldCircuit solves the field for the rhs and f
 operator_changed), forms the device impedance matrix Z and open-circuit voltages V0, solves the small dense MNA system
 with the devices as V = Z I + V0, writes target.circuit_current and returns the field solution x0 + X I."""
 import math
-import re
 from dataclasses import dataclass, field
 
 import numpy as np
+
+from .circuit_sources import SourceSpec, parse_source, parse_value
 
 GROUND_NAMES = ('0', 'gnd')
 ELEMENT_KINDS = {'R': 'resistor', 'L': 'inductor', 'C': 'capacitor', 'V': 'voltage_source', 'I': 'current_source',
                  'E': 'vcvs', 'F': 'cccs', 'G': 'vccs', 'H': 'ccvs', 'K': 'mutual_inductance', 'X': 'field_device'}
 BRANCH_KINDS = 'VLXEH'   # elements with a branch-current unknown (the controllers of F / H)
 ANALYSES = ('stationary', 'harmonic', 'transient')
-_SUFFIXES = {'f': 1e-15, 'p': 1e-12, 'n': 1e-9, 'u': 1e-6, 'm': 1e-3, 'k': 1e3, 'meg': 1e6, 'g': 1e9, 't': 1e12}
-_NUMBER = re.compile(r'^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(meg|[fpnumkgt])?[a-z]*$', re.IGNORECASE)
-_WAVEFORM = re.compile(r'\b(SIN|PWL)\s*\(([^)]*)\)', re.IGNORECASE)
 # Element result columns (FieldCircuit.result_table)
 RESULT_COLUMNS = ('element', 'kind', 'voltage_re', 'voltage_im', 'current_re', 'current_im')
 RESULT_UNITS = ('', '', 'V', 'V', 'A', 'A')
-
-
-def parse_value(text, what='value') -> float:
-    """Float of a SPICE number with an optional scale suffix (case-insensitive; 'meg' = 1e6, 'm' = 1e-3)."""
-    match = _NUMBER.match(str(text).strip())
-    if match is None:
-        raise ValueError(f'{what}: cannot read {text!r} as a number (SPICE suffixes f p n u m k meg g t)')
-    scale = _SUFFIXES[match.group(2).lower()] if match.group(2) else 1.0
-    value = float(match.group(1)) * scale
-    if not math.isfinite(value):
-        raise ValueError(f'{what}: {text!r} is not finite')
-    return value
-
-
-@dataclass(frozen=True)
-class SourceSpec:
-    """Values of an independent source: DC, the AC phasor, SIN (vo, va, freq, td, theta, phase_deg) or PWL ((t, v)
-    pairs, times increasing)."""
-    dc: float = 0.0
-    ac: complex = 0j
-    sin: tuple | None = None
-    pwl: tuple | None = None
-
-    def at(self, time) -> float:
-        """Transient value at `time` [s]: SIN / PWL when given (PWL held flat outside its points), else DC."""
-        if self.sin is not None:
-            offset, amplitude, frequency, delay, damping, phase = self.sin
-            if time < delay:
-                return offset + amplitude * math.sin(math.radians(phase))
-            elapsed = time - delay
-            return offset + amplitude * math.exp(-elapsed * damping) * math.sin(
-                2.0 * math.pi * frequency * elapsed + math.radians(phase))
-        if self.pwl is not None:
-            times, values = self.pwl
-            return float(np.interp(time, times, values))
-        return self.dc
 
 
 @dataclass(frozen=True)
@@ -118,48 +80,6 @@ class Netlist:
     @property
     def n_unknowns(self) -> int:
         return len(self.nodes) + len(self.branch_elements)
-
-
-def _source_spec(tokens, label) -> SourceSpec:
-    """SourceSpec of the tokens after a source's nodes."""
-    text = ' '.join(tokens)
-    sin = pwl = None
-    for kind, body in _WAVEFORM.findall(text):
-        values = [parse_value(token, f'{label} {kind.upper()}') for token in body.replace(',', ' ').split()]
-        if kind.upper() == 'SIN':
-            if not 3 <= len(values) <= 6:
-                raise ValueError(f'{label}: SIN(vo va freq [td [theta [phase]]]) takes 3 to 6 values, got '
-                                 f'{len(values)}')
-            sin = tuple(values + [0.0] * (6 - len(values)))
-        else:
-            if len(values) < 2 or len(values) % 2:
-                raise ValueError(f'{label}: PWL needs (time, value) pairs, got {len(values)} numbers')
-            times, levels = np.array(values[0::2]), np.array(values[1::2])
-            if np.any(np.diff(times) <= 0.0):
-                raise ValueError(f'{label}: PWL times must increase')
-            pwl = (times, levels)
-    rest = _WAVEFORM.sub(' ', text).split()
-    dc, ac = 0.0, 0j
-    index = 0
-    while index < len(rest):
-        word = rest[index].upper()
-        if word == 'DC' and index + 1 < len(rest):
-            dc = parse_value(rest[index + 1], f'{label} DC')
-            index += 2
-        elif word == 'AC' and index + 1 < len(rest):
-            magnitude = parse_value(rest[index + 1], f'{label} AC')
-            phase = 0.0
-            if index + 2 < len(rest) and _NUMBER.match(rest[index + 2]):
-                phase = parse_value(rest[index + 2], f'{label} AC phase')
-                index += 1
-            ac = complex(magnitude * np.exp(1j * math.radians(phase)))
-            index += 2
-        elif index == 0 and _NUMBER.match(rest[index]):
-            dc = parse_value(rest[index], f'{label} value')
-            index += 1
-        else:
-            raise ValueError(f'{label}: cannot read {rest[index]!r} (expected DC v, AC mag [phase], SIN(...), PWL(...))')
-    return SourceSpec(dc, ac, sin, pwl)
 
 
 def parse_netlist(text, label='netlist') -> Netlist:
@@ -216,7 +136,7 @@ def parse_netlist(text, label='netlist') -> Netlist:
                 raise ValueError(f'{where}: {name} must be > 0, got {value}')
             elements.append(Element(name, kind, pair, value=value))
         elif kind in 'VI':
-            elements.append(Element(name, kind, pair, source=_source_spec(tokens[3:], f'{where} {name}')))
+            elements.append(Element(name, kind, pair, source=parse_source(tokens[3:], f'{where} {name}')))
         elif kind in 'EG':
             if len(tokens) != 6:
                 raise ValueError(f'{where}: {name} takes exactly n+ n- nc+ nc- value')
