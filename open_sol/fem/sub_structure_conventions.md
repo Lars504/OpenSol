@@ -360,15 +360,21 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - FEMDiffusionSystem3D / FEMDiffusionPhysicsBase3D mirror the 2D classes through `diffusion.FEMDiffusionSystemCommon`
   / `FEMDiffusionPhysicsCommon`: a change to conditions, sequences, anchors, factor reuse or held / loss terms goes
   there, for both. 3D-only: full-mesh numbering throughout, outer faces on `window_faces`, a Neumann value on a
-  two-sided interface face is a sheet source feeding both sides, `add_fixed_dofs` / `set_fixed_dofs` (a set takes a
-  new sequence and wins shared dofs), exact point deltas (dropped in inactive elements). `extra_terms` (name ->
-  constant full-numbering CSR) are added to every assembled operator after the kept terms (owner surface terms such
-  as magnetic thin sheets: no anchor checks, no slot map; changing one needs `operator_dirty`).
-  new sequence and wins shared dofs), exact point deltas (dropped in inactive elements).
-- `add_periodic_pairs` (3D; 2D through the owner's system): the fixed values propagate through the periodic classes
-  (`_fixed_values`), the assembly reduces the free block (P^T K P) and anchors reduced rows with `any_rows`;
-  `_check_anchors` skips the region test while a reduction exists (ties may anchor a region): the owner anchors
-  explicitly unless the classes fix the constant (antiperiodic).
+  two-sided interface face is a sheet source feeding both sides, exact point deltas (dropped in inactive elements).
+  `extra_terms` (name -> constant full-numbering CSR) are added to every assembled operator after the kept terms
+  (owner surface terms such as magnetic thin sheets: no anchor checks, no slot map; changing one needs
+  `operator_dirty`).
+- Both dims: `add_fixed_dofs` / `set_fixed_dofs` take FULL-mesh ids (2D maps them onto the active dof map per
+  assembly, inactive ones skipped; a set takes a new sequence and wins shared dofs).
+- `add_periodic_pairs` (both dims; full-mesh ids; electrodes: `periodic_constraints.electrode_pairs`): the fixed
+  values propagate through the classes (`_fixed_values`: a fixed member fixes its class, disagreeing members raise),
+  the assembly reduces the free block (P^T K P) and anchors reduced rows with `any_rows`; `_check_anchors` labels the
+  regions of P^T K P itself (not the ReducedSplit cache: ties may join regions). 2D restricts the full classes to each
+  active map (`PeriodicConstraints.restricted`, kept per map: a member of no active element drops out, the class
+  stays tied through it); 3D works on the full numbering, where a class whose ROOT is inactive raises in `reduction`.
+  `reduced_index(full ids)` gives the factorised row of a free dof (its class root's): where an electrode's charge
+  load and potential sit. `free_ids` / `reduced_residual` / `set_free_values` stay in the unreduced free numbering
+  (`reduced_residual` does not fit a reduction).
 
 ## Periodic constraints (`periodic_constraints.py`)
 - Master-slave elimination with one +-1 per row of P: `reduce` = P^T K P by a bincount scatter whose slot map is kept
@@ -376,6 +382,11 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   and (j, i) sum in different orders: symmetric to round-off, not bitwise.
 - Order: `propagate` the fixed values through the classes BEFORE `reduction(free)` (a free dof whose root is fixed, or
   a free dof of a zero class, raises); fixed members of one class must agree to FIXED_AGREEMENT.
+- `restricted(ids)` (a subset numbering: 2D active maps) re-ties each class to its lowest member in the subset and
+  keeps a zero class zero by a self pair x = -x; `MasterSlaveReduction.column_of(dofs)` is the reduced unknown of a
+  class (refuses non-free dofs). `electrode_pairs` ties each electrode's dofs to its lowest dof and refuses a dof of
+  two electrodes (a shared node would short them silently, as AC `_claim`) and an empty electrode. A floating
+  electrode on an antiperiodic cut is a zero class (held at 0): callers refuse that combination.
 - Matching never guesses: an image farther than MATCH_TOLERANCE x the longest window side, two images on one point, or
   a destination point that is no image raises. Nedelec-1 pairs also need the two faces triangulated as images (Kuhn
   boxes: a quarter turn about z with equal x / y cells or a translation pair; a half turn of a face onto itself does
@@ -509,6 +520,16 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   `SplitCoefficient.degree` = `map.quadrature_degree(stiffness_degree(dofs, axisymmetric))`, the rest at the default
   rule / reference matrices). The tensor keeps its dtype (complex AC admittivities). Stiffness only: loss / capacity on
   a stretched layer raise (a mass-type term would need det F x r' / r; `assemble_mass` refuses a SplitCoefficient).
+- Diffusion systems (both dims): `FEMDiffusionSystemCommon.set_infinite_elements(map)` sets `stretch` (the assembly's
+  SplitCoefficient hook), holds `outside` (add_held) and the outer surface (add_fixed_dofs) at u = 0: the layer's
+  boundary edges / faces away from the inner region whose corners all pass `map.on_outer_surface` (mirror planes
+  crossing the layer stay free; a radial layer ending on the mesh boundary inside the window is held too, not only
+  window faces). 2D refuses (NotImplementedError) loss / capacity ON the layer (3D: any loss / capacity), a nodal
+  capacity or extra_operator, a P0 or point source in the layer and a moved layer node; outlines, held bodies and
+  Neumann / Robin terms inside the layer are the caller's to refuse. Physics side:
+  `FEMDiffusionPhysicsCommon.set_infinite_elements(mask, kind, centre, axis, pole_distance)` builds the map (3D
+  magnetostatics overrides it with its own background-field layer), `infinite` / `infinite_faces` (the reached window
+  faces), and a reached face takes only Neumann 0 or Dirichlet reference_value (set_face_bc raises otherwise).
 - A planar 2D layer holds no net line charge with the outer surface at infinity: ln r' diverges there (and the natural
   condition would force zero total flux). Fix u = 0 there only for charge-neutral fields (dipoles); a monopole needs a
   finite pole (pole_distance > thickness) with a held value, or a held electrode taking the charge.

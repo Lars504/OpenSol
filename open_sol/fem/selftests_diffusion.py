@@ -13,6 +13,10 @@ _SIDE = 2.0 * _UM
 _TENSOR = (2.0, 1.0)               # diagonal conductivity (xx, yy)
 _SLOPE = 3.0 / _UM                 # du/dx of the linear fields
 _EXACT_RTOL = 1e-10                # direct solves of exactly representable fields
+_STRIP = 1e-3                      # m, side of the square strip of the periodic / antiperiodic ties
+_STRIP_CELLS = 12                  # structured cells per side (each split in two), P2
+_PHASE = 0.25 * np.pi              # source phase: its x derivative is not 0 on the x faces (Neumann would differ)
+_TIE_TOLERANCE = 2e-2              # max nodal |u_h - u| / max |u| of the tied strips (P2, first estimate)
 
 
 def _system(mesh, order, axisymmetric=False):
@@ -108,7 +112,40 @@ def _check_diffusion(results_by_name):
     step_value = capacity_over_dt / (capacity_over_dt + loss)
     error = float(np.abs(system.values - step_value).max() / step_value)
     add('implicit_euler_loss_step', error <= _EXACT_RTOL, error)
+    _check_ties(checks)
     return checks_result(checks)
+
+
+def _check_ties(checks):
+    """Square strip, u = 0 on the y faces, x_hi tied to x_lo by add_periodic_pairs (+1 periodic, -1 antiperiodic),
+    -lap u = sin(k x + phase): u = sin(k x + phase) (1 - cosh(k (y - H/2)) / cosh(k H/2)) / k^2 (k = 2 pi / L periodic,
+    pi / L antiperiodic); tied dofs held at disagreeing values are refused."""
+    from .assembly import assemble_load
+    from .diffusion import EdgeCondition
+    from .periodic_constraints import SymmetryMap, lagrange_pairs
+    from .selftests_harmonic import _rectangle_mesh
+    edges = np.linspace(0.0, _STRIP, _STRIP_CELLS + 1)
+    mesh = _rectangle_mesh(edges, edges)
+    identity = np.broadcast_to(np.eye(2), (mesh.n_elements, 2, 2))
+    for name, sign, k in (('periodic', 1.0, 2.0 * np.pi / _STRIP), ('antiperiodic', -1.0, np.pi / _STRIP)):
+        system = _system(mesh, 2)
+        points = system.full.dof_points()
+        tolerance = 1e-9 * _STRIP
+        destination, source = lagrange_pairs(points, np.flatnonzero(np.abs(points[:, 0]) <= tolerance),
+                                              np.flatnonzero(np.abs(points[:, 0] - _STRIP) <= tolerance),
+                                              SymmetryMap('translation', shift=(_STRIP, 0.0)), tolerance, name)
+        system.add_periodic_pairs(destination, source, sign)
+        for face in ('y_lo', 'y_hi'):
+            system.set_face_condition(face, EdgeCondition('dirichlet', value=0.0))
+        system.assemble(identity)
+        system.solve(extra_load=assemble_load(system.full, lambda at, elements: np.sin(k * at[..., 0] + _PHASE)))
+        exact = (np.sin(k * points[:, 0] + _PHASE) * (1.0 - np.cosh(k * (points[:, 1] - 0.5 * _STRIP))
+                                                       / np.cosh(0.5 * k * _STRIP)) / k ** 2)
+        checks.add_error(f'{name}_strip', max_relative_error(system.values, exact), _TIE_TOLERANCE,
+                         reduced_unknowns=system.reduction.n_reduced, free_dofs=system.reduction.n_free)
+        middle = int(np.argmin(np.abs(points[source, 1] - 0.5 * _STRIP)))   # off the held corners
+        system.add_fixed_dofs([source[middle], destination[middle]], [1.0, 2.0])
+        checks.add_raises(f'{name}_disagreeing_hold_refused', lambda: system.assemble(identity))
 
 
 DIFFUSION_SELFTEST_CASES = (
@@ -122,7 +159,11 @@ DIFFUSION_SELFTEST_CASES = (
                      'axisymmetric (r, z) u linear in z '
                      'with its per-radian reaction K_yy du/dz R^2 / 2; a point source between four held faces is '
                      'balanced by their face_flux reactions (a corner dof counted once); one implicit-Euler step of a uniform field with a volumetric loss '
-                     'gives c / (c + a dt). error = number of failed sub-checks (relative tolerance 1e-10 each, values '
-                     'in details); tolerance 0.'),
+                     'gives c / (c + a dt). Ties (add_periodic_pairs) on a 1 x 1 mm square strip of '
+                     f'{_STRIP_CELLS} x {_STRIP_CELLS} cells (P2), u = 0 on the y faces, x_hi tied to x_lo: -lap u = '
+                     'sin(k x + pi / 4) gives sin(k x + pi / 4) (1 - cosh(k (y - H / 2)) / cosh(k H / 2)) / k^2 with k '
+                     f'= 2 pi / L (+1, periodic) and pi / L (-1, antiperiodic), max nodal error / max |u| <= '
+                     f'{_TIE_TOLERANCE:g}; tied dofs held at different values are refused. error = number of failed '
+                     'sub-checks (relative tolerance 1e-10 each unless stated, values in details); tolerance 0.'),
         specs=lambda: {}, check=_check_diffusion, max_wall_time=300.0),
 )
