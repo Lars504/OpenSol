@@ -575,6 +575,18 @@ A new accepted sync joins this list.
   and the stepper restart after it; breakpoints() already drops corners within rounding of t0, so call it from the
   current time, never from a time nudged past a corner.
 
+## Circuit devices (`circuit_devices`, numpy only, no MNA)
+- Evaluators return terminal currents INTO the device and terminal charges (both sum to zero) with their Jacobians
+  over terminal voltages; the MNA engine stamps them like any element and owns everything else (internal RS node of a
+  diode, gmin stepping, switch event location, Q history). Signs and polarity: module docstring.
+- Limiting is a round trip: pass the previous evaluation's `junctions` of the same instance as `limit_from` (None on
+  a first iterate). The result is already linearised back to the actual voltages, so the engine never sees the
+  limited point; but an iterate with any `limited` is not converged, and Q histories / accepted states come only from
+  an unlimited evaluation. Code that rebuilds a limited junction keeps untouched values bit-exact (`np.where` on the
+  limiter's mask), else round-off reads as `limited` and Newton never converges.
+- Models only via `make_model` (validated namedtuple, temperature-free at `T_NOMINAL`); a new parameter is a row of
+  `MODEL_PARAMETERS` (the netlist `.model` cards and help read that table).
+
 ## S-parameters (`sparameters`, numpy only; Touchstone text in `touchstone`)
 - One format for every port solver (module header): SParameters (frequency ascending [Hz], S (f, n, n), port names,
   mode numbers, reference-plane texts, normalisation 'power' (optical mode amplitudes) or 'power_wave' (RF references),
