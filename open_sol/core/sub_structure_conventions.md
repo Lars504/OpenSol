@@ -553,6 +553,12 @@ A new accepted sync joins this list.
   circuit must call `operator_changed()` after every rebuild of its matrix (else stale responses) and implement
   `circuit_ports(host)` / `circuit_solve(rhs)`; device targets are matched by `.name` = the feature name.
 - The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).
+- Source waveforms and SPICE numbers live in `circuit_sources` (SourceSpec, parse_source, parse_value; circuit
+  re-exports them): it imports nothing of the package, so netlist / device / MNA modules import from it, never the
+  reverse. SourceSpec checks itself on construction (not only in the parser). Ideal PULSE / PWM edges (tr / tf = 0)
+  are left-continuous jumps: a step that lands on a breakpoint must evaluate the source at its end time (old level)
+  and the stepper restart after it; breakpoints() already drops corners within rounding of t0, so call it from the
+  current time, never from a time nudged past a corner.
 
 ## S-parameters (`sparameters`, numpy only; Touchstone text in `touchstone`)
 - One format for every port solver (module header): SParameters (frequency ascending [Hz], S (f, n, n), port names,
