@@ -605,6 +605,14 @@ A new accepted sync joins this list.
   the LTE: `port_flux_error` needs the reset state's projections (`set_port_start(column . x_start)`) and weighs with
   voltage_scale / c per port by default; `step_error` = max(error_norm, port_flux_error).
 - The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).
+  Every physics passes `analyses=` (core.circuit.ANALYSES it runs, or a callable of its resolved settings such as
+  `frequency_analyses` of electric_currents_ac): a harmonic analysis refuses D / S / M / Q at validation, so a new
+  harmonic physics must say so there, not rely on solve_harmonic raising mid-run. Transient physics also pass
+  `time_step_setting=` (their fixed-step setting name) for the PULSE / PWM resolution warning, skipped when the
+  physics setting `adaptive_time_step` is True. `circuit_step_params()` (adaptive_time_step, time_tolerance) are the
+  shared step-control settings of a transient physics with a circuit; the physics keeps its own time_step /
+  time_scheme. The netlist help lists `.model` parameters from MODEL_PARAMETERS (a new parameter needs no help edit)
+  and is assembled with str.replace, not str.format (it shows a literal `{name}`).
 - `circuit_mna.CircuitSystem` is the charge / flux-form engine (dense float64, module header: unknown order, stage
   protocol, events) under FieldCircuit and the standalone analyses. Rules for callers: (1) Q is never stored, only the
   ELEMENT charges y (Q = P y): histories, rates (dy/dt of the stage scheme), element currents of C and device charges

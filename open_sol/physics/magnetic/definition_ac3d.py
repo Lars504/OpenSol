@@ -847,7 +847,7 @@ _FEATURES = (
                 summary='Records the flux density or current density amplitude at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
-    external_circuit_feature(_DEVICE_FEATURES, _GRIDS),
+    external_circuit_feature(_DEVICE_FEATURES, _GRIDS, analyses=('harmonic',)),
     core_loss_feature(_GRIDS, False, 'W', 'time averages in W'),
     impedance_matrix_feature(_GRIDS, False),
     laminated_core_feature(_GRIDS, three_d=True),

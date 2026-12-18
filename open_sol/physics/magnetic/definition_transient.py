@@ -1375,7 +1375,7 @@ _FEATURES = (
                         'against its inertia and load, and reports torque, angle and speed.',
                 description=_BAND_DESCRIPTION, apply=_apply_moving_band, result=_band_result,
                 validate=_validate_band, grids=_GRIDS),
-    external_circuit_feature(('coil',), _GRIDS),
+    external_circuit_feature(('coil',), _GRIDS, analyses=('transient',), time_step_setting='time_step'),
     core_loss_feature(_GRIDS, True, 'W', 'mean over the latest closed window of each region, in W for the model '
                                          'thickness (axisymmetric the whole ring), with the mirror images'),
     superconductor_feature(_GRIDS),
