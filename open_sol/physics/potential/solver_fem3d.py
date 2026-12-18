@@ -1,9 +1,9 @@
 """Electric currents / electrostatics on a tetrahedron mesh (the 3D analogue of solver_fem.py):
 FEMPotentialPhysics3D, P1 / P2 Lagrange V on the window elements (fem.diffusion3d), diagonal sigma_dc / eps_dc tensors;
-the PotentialPhysics field names, slot, held regions and scalar outputs where they apply (no electrolytes, driven
-terminals or Stern layers; held totals of the unfolded structure under mirror planes). State arrays are per element
-(D12: V at the centroid, E / J / D element means, q_joule the element dissipation density); the renderer samples V at
-points (fem.renderer3d)."""
+the PotentialPhysics field names, slot, held regions (floating / charge / current drives as tied electrodes:
+electrodes.py) and scalar outputs where they apply (no electrolytes, driven terminals or Stern layers; held totals of
+the unfolded structure under mirror planes). State arrays are per element (D12: V at the centroid, E / J / D element
+means, q_joule the element dissipation density); the renderer samples V at points (fem.renderer3d)."""
 from dataclasses import dataclass
 
 import numpy as np
@@ -37,7 +37,7 @@ class FEMHeldRegion3D:
     stern_capacitance: float = 0.0   # always 0 on tetrahedra (read by solver._face_held_by)
     outline: object = None        # add_surface_potential handle of the interface condition, or None
     hold: object = None           # add_fixed_potential index of the held elements, or None
-    drive: str = 'voltage'        # solver.HELD_DRIVES entry (non-voltage drives: not on element meshes yet)
+    drive: str = 'voltage'        # solver.HELD_DRIVES entry (non-voltage: add_drive_region, a tied electrode)
     target: float = 0.0           # charge / current drive: unfolded flux target [flux_unit]
 
 
@@ -117,8 +117,9 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
     def held_flux(self, region: FEMHeldRegion3D) -> float:
         """Flux [A | C] leaving the held faces / interface faces / elements of `region` into the domain (> 0 out): outer
         faces still holding its voltage (their Dirichlet reaction), plus the reactions of its interface and element
-        dofs; x mirror_factor(region) (its images under the model's mirror planes)."""
-        return self._held_reaction(region) * self.mirror_factor(region)
+        dofs; a charge / current drive its target (to the solve tolerance: the class residual), floating ~0; x
+        mirror_factor(region) (its images under the model's mirror planes)."""
+        return self._drawn_flux(region) * self.mirror_factor(region)
 
     def _held_points(self, region: FEMHeldRegion3D):
         """(n, 3) node coordinates of the held interface faces and elements of `region` (mirror_factor)."""
@@ -139,12 +140,31 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
             dofs.append(full.element_dofs_of(region.elements))
         return dofs
 
+    def _electrode_dofs(self, region) -> tuple:
+        """(full-mesh dofs of a tied region: its outer faces' window faces, interface faces and elements; its surface
+        dofs: faces and interfaces, else the element set's boundary with the other window elements; a surface root
+        keeps the class root active, which the full-numbering 3D reduction needs)."""
+        system, full = self.system, self.system.full
+        surface = [full.face_dofs(system.face_faces(face)) for face in region.faces]
+        if region.surfaces is not None:
+            surface.append(full.face_dofs(region.surfaces))
+        parts = list(surface)
+        if region.elements is not None:
+            inside = full.element_dofs_of(region.elements)
+            parts.append(inside)
+            if not surface:   # the dofs the set shares with the other window elements
+                surface.append(np.intersect1d(inside, full.element_dofs_of(~region.elements & system.window_elements)))
+        empty = np.zeros(0, dtype=np.int64)
+        return (np.unique(np.concatenate(parts)) if parts else empty,
+                np.unique(np.concatenate(surface)) if surface else empty)
+
     def rebuild_operator(self) -> None:
-        """Assemble the diagonal coefficient tensor (sigma_dc or eps0 eps_dc), eliminate the held dofs, factorise."""
+        """Assemble the diagonal coefficient tensor (sigma_dc or eps0 eps_dc), eliminate the held dofs, reduce the tied
+        electrodes, factorise."""
         materials = self.domain.materials
         self._tensor = self.spec.coefficient_scale * coefficient_tensor_3d(
             *(getattr(materials, name) for name in self.diagonal_arrays))
-        self.system.assemble(self._tensor)
+        self._assemble(self._tensor)
         self._source_dirty = True
 
     def lagrange_field(self, component) -> tuple:

@@ -1,7 +1,7 @@
 """Electric currents / electrostatics on a triangle mesh: FEMPotentialPhysics, P1 / P2
 Lagrange V on the window (fem.diffusion), planar or axisymmetric (r, z); the PotentialPhysics field names, slots, held
-regions, scalar outputs and linear electrolytes where they apply (no nonlinear electrolytes, driven terminals or
-azimuthal orders). State arrays are per element (V at the element centroid, E / J / D element means, q_joule the
+regions (floating / charge / current drives as tied electrodes: electrodes.py), scalar outputs and linear electrolytes
+where they apply (no nonlinear electrolytes, driven terminals or azimuthal orders). State arrays are per element (V at the element centroid, E / J / D element means, q_joule the
 element dissipation density, rho_ion from the element mean V); FEMPotentialMixin is the physics shared with
 FEMPotentialPhysics3D: a change to steps, sources, held reactions or publishing goes there, for both."""
 import math
@@ -18,15 +18,17 @@ from ...fem.diffusion import FEMDiffusionPhysicsBase, coefficient_tensor, elemen
 from ...fem.indicators import diffusion_indicator
 from ...fem.mesher import MERGE_TOLERANCE
 from ...fem.renderer import FEMFieldRenderer
+from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS, species_concentration
-from .solver import (HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT, RENDERERS, IonicMedium, _face_held_by,
-                     electrolyte_scalars, faces_touch_mirror, held_face_bc, ionic_medium)
+from .solver import (DRIVE_VOLTAGE_PREFIX, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT, RENDERERS, IonicMedium,
+                     _face_held_by, electrolyte_scalars, faces_touch_mirror, held_face_bc, ionic_medium)
 
 
 class FEMPotentialMixin:
     """Potential physics over a FEMDiffusionPhysicsBase[3D] (FEMPotentialPhysics, FEMPotentialPhysics3D): kind, fields,
-    steps, sources, held regions and their reactions; a subclass gives _axes, _operator_arrays (after _init_potential)
-    and _held_dofs(region)."""
+    steps, sources, held regions and their reactions, tied (floating / charge / current) electrodes; a subclass gives
+    _axes, _operator_arrays (after _init_potential), _held_dofs(region), _electrode_dofs(region) and assembles
+    through _assemble(tensor) (never system.assemble directly: the electrode checks and placement)."""
 
     name = 'currents'
     _probe_field = 'V'
@@ -43,6 +45,7 @@ class FEMPotentialMixin:
         self.material_schema = dict(self.spec.schema)
         self.slot_names = (self.spec.slot,)
         self.held_regions = []
+        self._electrodes = ElectrodeTies(lambda: f"{self.spec.label} '{self.name}'")   # non-voltage drives
         self._source_dirty = True
         self._tensor = None   # host (n_elements, d, d) coefficient of the last assembly
 
@@ -76,7 +79,8 @@ class FEMPotentialMixin:
         """Assembly when dirty, one solve and the published fields."""
         if self.system.operator_dirty:
             self.rebuild_operator()
-        self.system.solve(self._source())
+        self.system.solve(self._source(), self._electrodes.load(self.system, self._ring_scale()) if self._electrodes
+                          else None)
         self._publish()
         self._source_dirty = False
 
@@ -113,6 +117,8 @@ class FEMPotentialMixin:
         """New voltage [V] of a voltage / terminal region (a reused sweep build): its outer faces still holding its BC,
         its outline / interface condition (outline: the add_edge_potential / add_surface_potential handle) and its
         held elements (hold: add_fixed_potential's index) take it; values only, the factor is kept."""
+        if region.drive != 'voltage':
+            raise ValueError(f"region '{region.name}' (drive {region.drive}) has no voltage to set (set_drive_target)")
         voltage = float(voltage)
         for face in region.faces:
             if _face_held_by(self.bcs[face], region):
@@ -129,11 +135,67 @@ class FEMPotentialMixin:
         self._source_dirty = True
 
     def add_held_region(self, region):
-        if region.drive != 'voltage':   # electrode ties of floating / charge / current drives: not implemented yet
-            raise ValueError(f"{self.spec.label} '{self.name}': region '{region.name}' has drive {region.drive}, which "
-                             'element meshes do not support yet (drive voltage only)')
+        """Keep a voltage / terminal region for scalars(); returns it. Non-voltage drives go through add_drive_region."""
+        if region.drive != 'voltage':
+            raise ValueError(f"held region '{region.name}' (drive {region.drive}): use add_drive_region")
         self.held_regions.append(region)
         return region
+
+    def add_drive_region(self, region, mask=None, inside=None):
+        """Keep and tie a floating / charge / current-driven region (region.drive of HELD_DRIVES[kind]; voltage
+        unused): its outer faces region.faces (set insulated: the electrode takes their flux), outline edges /
+        interface faces and held elements (region.elements, or the element `mask`, which sets them; `inside` is moot
+        on element meshes) become one equipotential electrode: every dof tied to one unknown (electrodes.py), its
+        target (floating: 0; unfolded total, flux_unit) a load on it. One solve per change, exact: no unit solves, a
+        target change keeps the factor. Needs a voltage reference (_before_assembly); a dof shared with another
+        electrode raises here, one shared with a held condition or on an antiperiodic cut at assembly. Returns
+        region."""
+        label = f"{self.spec.label} '{self.name}'"
+        check_drive_region(region, self.kind, label)
+        if any(kept is region for kept in self.held_regions):
+            raise ValueError(f"{label}: region '{region.name}' was already added")
+        if mask is not None:
+            if region.elements is not None:
+                raise ValueError(f"{label}: region '{region.name}': pass its elements as region.elements or as mask, "
+                                 'not both')
+            region.elements = self.element_mask(mask).copy()
+        insulated = BCSide('neumann')
+        for face in region.faces:
+            self.set_face_bc(face, insulated)
+        conditions = {face: self.system.face_conditions[face][0] for face in region.faces}
+        dofs, surface = self._electrode_dofs(region)
+        if not dofs.size:
+            raise ValueError(f"{label}: region '{region.name}' holds no face, outline or element dof")
+        self._electrodes.add(self.system, region, dofs, surface, conditions)
+        self.held_regions.append(region)
+        self._source_dirty = True
+        return region
+
+    def set_drive_target(self, region, target) -> None:
+        """New target [flux_unit, unfolded total] of a charge / current-driven region (a reused sweep build): a new load
+        at the next solve, the factor is kept."""
+        if region.drive not in ('charge', 'current'):
+            raise ValueError(f"region '{region.name}' (drive {region.drive}) has no target to set")
+        target = float(target)
+        if not math.isfinite(target):
+            raise ValueError(f"region '{region.name}': target must be finite, got {target!r}")
+        self._electrodes.entry(region)   # raises for a region that was not added
+        region.target = target
+        self._source_dirty = True
+
+    @property
+    def drive_regions(self) -> tuple:
+        """Held regions with a non-voltage drive (floating / charge / current), in add order: one electrode each."""
+        return tuple(region for region in self.held_regions if region.drive != 'voltage')
+
+    def voltage(self, region) -> float:
+        """Potential [V] of a held region: a non-voltage drive its solved potential of the last solve, a voltage region
+        its voltage."""
+        if region.drive == 'voltage':
+            return float(region.voltage)
+        if self.system.n_solves == 0:
+            raise RuntimeError(f"{self.spec.label} '{self.name}': the voltage of '{region.name}' needs a solve first")
+        return self.reference_value + self._electrodes.potential(self.system, region)
 
     def set_mirror_faces(self, faces) -> None:
         """Mirror planes of the model on the window edge (core.mirror.mirror_faces: EM mirror faces, symmetry feature
@@ -161,18 +223,63 @@ class FEMPotentialMixin:
         return touch_factor(self.mirror_faces, touched)
 
     def _held_scalars(self) -> dict:
-        """current_<feature> or charge_<feature> [flux_unit] of every kept region."""
+        """current_<feature> or charge_<feature> [flux_unit] of every kept region, voltage_<feature> [V] of every
+        non-voltage drive (DRIVE_VOLTAGE_PREFIX)."""
         prefix = HELD_SCALAR_PREFIXES[self.kind]
-        return {f'{prefix}{region.name}': self.held_flux(region) for region in self.held_regions}
+        scalars = {f'{prefix}{region.name}': self.held_flux(region) for region in self.held_regions}
+        scalars.update({f'{DRIVE_VOLTAGE_PREFIX}{region.name}': self.voltage(region) for region in self.drive_regions})
+        return scalars
+
+    def _ring_scale(self) -> float:
+        """ring_angle on (r, z) (system loads and reactions are per radian), else 1."""
+        return self.ring_angle if self.axisymmetric else 1.0
+
+    def _drawn_flux(self, region) -> float:
+        """Drawn-half flux of `region` into the domain (per radian on (r, z)): a voltage region's _held_reaction, a
+        tied electrode's applied target + class residual (electrodes.ElectrodeTies.flux)."""
+        if region.drive == 'voltage':
+            return self._held_reaction(region)
+        if self.system.n_solves == 0:
+            raise RuntimeError(f"{self.spec.label} '{self.name}': the flux of '{region.name}' needs a solve first")
+        return self._electrodes.flux(self.system, region)
+
+    def _before_assembly(self) -> None:
+        """With tied electrodes: ValueError unless a voltage reference exists (has_voltage_reference): without one the
+        potential level of the electrodes is undetermined (a singular operator)."""
+        if self._electrodes and not has_voltage_reference(self.system, self._outline_conditions()):
+            names = ', '.join(region.name for region in self.drive_regions)
+            raise ValueError(f"{self.spec.label} '{self.name}': the floating / charge / current-driven regions {names} "
+                             'need a voltage reference: a voltage / terminal feature with drive voltage, a held '
+                             '(voltage) outer face or an electrolyte; without one their potentials are undetermined')
+
+    def _assemble(self, tensor) -> None:
+        """system.assemble between _before_assembly and the electrode placement (ElectrodeTies.place); an assembly
+        error with tied electrodes names them (a shared dof with a held condition can surface there as a tie clash)."""
+        self._before_assembly()
+        try:
+            self.system.assemble(tensor)
+        except ValueError as error:
+            if not self._electrodes:
+                raise
+            names = ', '.join(region.name for region in self.drive_regions)
+            raise ValueError(f'{error} (the floating / charge / current-driven regions {names} are one tied unknown '
+                             'each: a region sharing a mesh dof with held conditions of different voltages shorts '
+                             'them, one whose lowest surface dof lies in no conducting element cannot be tied)'
+                             ) from error
+        if self._electrodes:
+            self._electrodes.place(self.system, self.mirror_factor)
 
     def _held_reaction(self, region) -> float:
         """Flux leaving the held faces / outline or interface / elements of `region` into the domain (> 0 out): outer
         faces still holding its voltage BC (their face_flux, owner-filtered) plus the reaction of the _held_dofs its
         own outline / hold conditions own (a dof shared with a face or another region counts once, where its owning
-        condition is: the currents of all regions add up, KCL); per radian on (r, z)."""
+        condition is: the currents of all regions add up, KCL; members of a tie class fixed through it are owned by
+        no condition and skipped); per radian on (r, z). Voltage regions only (a tied electrode: _drawn_flux)."""
         system = self.system
         if system.n_solves == 0:
             raise RuntimeError(f"{self.spec.label} '{self.name}': the flux of '{region.name}' needs a solve first")
+        if region.drive != 'voltage':
+            raise ValueError(f"region '{region.name}' (drive {region.drive}) is a tied electrode, not held")
         flux = 0.0
         for face in region.faces:
             if _face_held_by(self.bcs[face], region):
@@ -272,7 +379,7 @@ class FEMHeldRegion:
     stern_capacitance: float = 0.0
     outline: object = None        # add_edge_potential handle of the outline condition, or None
     hold: object = None           # add_fixed_potential index of the held elements, or None
-    drive: str = 'voltage'        # solver.HELD_DRIVES entry (non-voltage drives: not on element meshes yet)
+    drive: str = 'voltage'        # solver.HELD_DRIVES entry (non-voltage: add_drive_region, a tied electrode)
     target: float = 0.0           # charge / current drive: unfolded flux target [flux_unit]
 
 
@@ -384,10 +491,13 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         return float((areas * permittivity)[mask].sum()) / total if total > 0.0 else math.nan
 
     def _held_elements(self) -> np.ndarray:
-        """Host bool per element of every held region (terminals: ion-free conductors)."""
+        """Host bool per element of every held region and tied electrode (terminals: ion-free conductors)."""
         held = np.zeros(self.system.mesh.n_elements, dtype=bool)
         for mask, _, _ in self.system.held:
             held |= mask
+        for region in self.drive_regions:
+            if region.elements is not None:
+                held |= region.elements
         return held
 
     def _ionic_loss(self) -> tuple:
@@ -437,11 +547,9 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
     def held_flux(self, region: FEMHeldRegion) -> float:
         """Flux [flux_unit] leaving the held faces / outline / elements of `region` into the domain (> 0 out): faces
         still holding its voltage BC (Dirichlet reaction or the Stern-layer Robin flux), plus the reactions of its
-        outline and element dofs; whole rings when axisymmetric; x mirror_factor(region)."""
-        flux = self._held_reaction(region)
-        if self.axisymmetric:
-            flux *= self.ring_angle
-        return flux * self.mirror_factor(region)
+        outline and element dofs; a charge / current drive its target (to the solve tolerance: the class residual),
+        floating ~0; whole rings when axisymmetric; x mirror_factor(region)."""
+        return self._drawn_flux(region) * self._ring_scale() * self.mirror_factor(region)
 
     def _held_dofs(self, region) -> list:
         system = self.system
@@ -451,6 +559,23 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         if region.elements is not None:
             dofs.append(system.region_dofs(region.elements))
         return dofs
+
+    def _electrode_dofs(self, region) -> tuple:
+        """(full-mesh dofs of a tied region: its outer faces' window edges, outline edges and elements; its surface
+        dofs: faces and outlines, else the element set's boundary with the other window elements)."""
+        system, full = self.system, self.system.full
+        surface = [full.edge_dofs(system.face_edges(face)) for face in region.faces]
+        if region.edges is not None:
+            surface.append(full.edge_dofs(region.edges))
+        parts = list(surface)
+        if region.elements is not None:
+            inside = np.unique(full.element_dofs[region.elements])
+            parts.append(inside)
+            if not surface:   # the dofs the set shares with the other window elements
+                surface.append(np.intersect1d(inside, full.element_dofs[~region.elements & system.window_elements]))
+        empty = np.zeros(0, dtype=np.int64)
+        return (np.unique(np.concatenate(parts)) if parts else empty,
+                np.unique(np.concatenate(surface)) if surface else empty)
 
     def _held_points(self, region: FEMHeldRegion):
         """(n, 2) node coordinates of the held outline edges and elements of `region` (mirror_factor)."""
@@ -463,8 +588,8 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         return mesh.points[np.concatenate(nodes)] if nodes else np.zeros((0, 2))
 
     def rebuild_operator(self) -> None:
-        """Assemble the coefficient tensor (sigma_dc or eps0 eps_dc) and the ionic loss, eliminate the held dofs,
-        factorise."""
+        """Assemble the coefficient tensor (sigma_dc or eps0 eps_dc) and the ionic loss, eliminate the held dofs, reduce
+        the tied electrodes, factorise."""
         materials = self.domain.materials
         names = self.spec.coefficient_arrays
         self._tensor = self.spec.coefficient_scale * coefficient_tensor(*(getattr(materials, name) for name in names))
@@ -472,7 +597,7 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
             coefficient, drive = self._ionic_loss()
             inside = coefficient > 0.0
             self.system.set_loss(inside, coefficient, np.where(inside, drive / np.where(inside, coefficient, 1.0), 0.0))
-        self.system.assemble(self._tensor)
+        self._assemble(self._tensor)
         self._source_dirty = True
 
     def fem_field(self, component) -> tuple:

@@ -31,6 +31,7 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Held-region reactions on element meshes (`FEMPotentialMixin._held_reaction`) sum only the held dofs that region's
   own condition owns (`system._dof_owner` against the outline / hold handles): a dof two regions share (a corner)
   counts once, for the later condition, so the terminal currents keep KCL. A new held region passes its handle.
+  Voltage regions only: tied electrodes take `_drawn_flux` (held_flux of both kinds goes through it).
 - Nonlinear electrolytes clip the Boltzmann exponent at `electrolyte.MAX_BOLTZMANN_EXPONENT` (float32 rho_ion stays
   finite); a Newton state reaching the clip warns (the charge there is capped).
 - Tensor meshes hand `DiffusionSystem.assemble` float32 coefficients (`PotentialPhysics._coefficients`: MaterialGrid
@@ -51,9 +52,20 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   a last held solve: fields, q_joule (quadratic, not superposable) and rho_ion stay exact. A linear electrolyte with
   bulk_potential != 0 has its bulk drive cancelled in the unit solves (`_unit_source_density`). A floating region
   needs a voltage reference (`_check_voltage_reference`); a nonlinear electrolyte is refused. Non-voltage regions
-  publish `voltage_<feature>` (`DRIVE_VOLTAGE_PREFIX`, `PotentialPhysics.voltage`) beside their flux scalar. Element
-  meshes carry `drive` / `target` on their regions but refuse non-voltage drives (`add_held_region`) until electrode
-  ties exist.
+  publish `voltage_<feature>` (`DRIVE_VOLTAGE_PREFIX`, `PotentialPhysics.voltage`) beside their flux scalar.
+- Non-voltage drives on element meshes (`electrodes.py`, `FEMPotentialMixin.add_drive_region`, same API as tensor):
+  no superposition: each region's dofs (outer faces set Neumann 0, outlines / interfaces, elements) are tied +1 to
+  one root (`system.add_periodic_pairs`), so one solve is exact and a target change is a new load on the same factor.
+  The root is a surface dof (3D reduces on the full numbering: an inactive ROOT raises), the load (drawn-half target,
+  per radian on (r, z)) sits on one free class member (`ElectrodeTies.place` after every assembly, through the
+  mixin's `_assemble`: never call `system.assemble` directly), the potential is that member's value, the flux the
+  applied load + `system.class_reaction` (signed class residual). Refused loudly: a dof of two electrodes
+  (`electrode_pairs`), a class fixed at assembly (a dof shared with a held condition: shorted; a zero class of an
+  antiperiodic cut), two regions in one class (periodic images), no voltage reference (`has_voltage_reference`
+  before assembly), a later feature re-setting an electrode face (checked per solve), a Stern layer. Drive elements
+  count as held for linear electrolytes (`_held_elements`: no ions inside a conductor). Cost: no extra solves; memory
+  = the tie arrays plus what any tie costs the system (PeriodicConstraints full-numbering root / sign arrays, the 2D
+  per-assembly restriction, the MasterSlaveReduction and its P^T K P slot map).
 - Help texts are shared by both kinds and formatted per kind (`_KIND_NAMES`, `_COMMON_DESCRIPTION`, `_XY_HELP_TEXTS`,
   ...): an edit must read right for both (electrostatics has no q_joule and every cell conducts).
 - Solve method (`definition._with_potential_method` over `fem.diffusion.diffusion_solve_method`): what repeats mirrors
