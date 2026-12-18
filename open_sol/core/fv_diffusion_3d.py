@@ -693,11 +693,14 @@ def face_drive_terms_3d(drives, interior_conductances, face_terms, geometry, fre
     (w_x, w_y, w_z) [u / m] (0-d or window arrays) whose physical flux is -c (grad u - w): flux * face area =
     conductance * (u_lower - u_upper) + term, term = conductance * face_drive_integrals_3d. Held cells (free False)
     carry none; outer faces only through their face term conductance (Neumann: none). Conductances and face terms of
-    the last assembly; geometry its FaceGeometry."""
+    the last assembly; geometry its FaceGeometry. A 2D window takes (w_x, w_y) and returns two face arrays."""
     xp = array_module_of(interior_conductances[0])
     dtype = interior_conductances[0].dtype
+    if len(drives) != len(interior_conductances):
+        raise ValueError(f'face_drive_terms_3d: {len(drives)} drive components for a {len(interior_conductances)}D '
+                         'window')
     terms = []
-    for axis in range(3):
+    for axis in range(len(drives)):
         integral = face_drive_integrals_3d(drives[axis], axis, geometry, free).astype(dtype, copy=False)
         term = xp.empty_like(integral)
         interior = _cut(axis, slice(1, -1))

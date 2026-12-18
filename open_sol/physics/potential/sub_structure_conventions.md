@@ -145,6 +145,20 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Self-test `selftests_forces.py` (parallel plates, tensor / triangles / mirrored half): the only check of the shared
   feature; the AC and magnetic readers are not separately checked (they reuse surface_totals unchanged).
 
+## Motional EMF / inductionless MHD (`mhd.py`; couplings in `coupling/definitions_mhd.py`)
+- Tensor-grid planar electric_currents only (`enable_motional_emf`, called by the EMF coupling's create, refuses the
+  rest: element meshes, axisymmetric, polar, electrostatics, sigma_dc_xy != 0, drive_regions). The in-plane u x B is a
+  face drive (core.fv_diffusion_3d face_drive_terms_3d, 2D windows): the rhs divergence and the published J use the
+  same face terms (recomputed in add_centre_flux, so nothing window-sized lives through the solve); changing one
+  without the other breaks div J = 0 at the walls.
+- J_z = sigma_zz ((u x B)_z + E_z) is post-processed, not solved: 'open' shifts E_z to zero net current weighted by
+  sigma_zz x geometric_cell_area over the window (all conducting cells: walls with sigma_dc carry return current, the
+  conducting-wall Hartmann case). With the motional drive q_joule = |J|^2 / sigma per axis (centres, J_z included),
+  not the default face dissipation; joule_loss integrates it.
+- An in-plane J crossing an in-plane B (or B_z with in-plane B) gives f_z the planar flow cannot take: raised in
+  `_check` when > 1e-3 of the in-plane force. Non-finite stats raise (diverging loop). The Rm warning goes once into
+  runtime_warnings. lorentz_force_x / _y and J_z are renderer fields only while the drive is enabled.
+
 ## Breakdown integral (`breakdown.py`, over core.field_lines)
 - electrostatics only (every mesh kind, Cartesian 2D / tetrahedra); a ScalarFeature evaluated on read, kept per digest
   of the host field (tensor: E window + held mask; element meshes: the nodal V), so repeated scalar reads and the

@@ -600,6 +600,10 @@ class CouplingType:
     # heat_magnetic_curie): estimators count its operator rebuilds as for a state-dependent material property
     # (definition_helpers.material_follows_state)
     rewrites_materials: bool = False
+    # scalars the TARGET solver's scalars() reports while an enabled coupling of this type targets it (derived values:
+    # <target>_<name>, scalar_output_names; the MHD numbers of flow_currents_motional_emf); units and meaning in the
+    # description
+    target_scalar_outputs: tuple = ()
 
     def __post_init__(self):
         owner = f"CouplingType '{self.name}'"
@@ -1156,7 +1160,8 @@ def output_field_names(spec, registry):
 
 def scalar_output_names(spec, registry, parameters=None):
     """Expression name '<physics>_<scalar>' -> (physics instance, scalar) of every PhysicsType.scalar_outputs, settings
-    resolved over `parameters` (None: the spec's own); physics whose type or settings do not resolve are skipped."""
+    resolved over `parameters` (None: the spec's own), and of the CouplingType.target_scalar_outputs of every enabled
+    coupling (under its target); physics whose type or settings do not resolve are skipped."""
     if parameters is None:
         parameters = evaluate_parameters(spec.parameters, errors={})
     names = {}
@@ -1169,6 +1174,15 @@ def scalar_output_names(spec, registry, parameters=None):
             continue
         for scalar in physics_type.scalar_outputs(settings_values, physics_spec):
             names[f'{physics_spec.name}_{scalar}'] = (physics_spec.name, scalar)
+    for coupling_spec in spec.couplings:   # CouplingType.target_scalar_outputs, reported by the target solver
+        if not coupling_spec.enabled:
+            continue
+        try:
+            coupling_type = registry.coupling_type(coupling_spec.type)
+        except KeyError:   # reported by validation
+            continue
+        for scalar in coupling_type.target_scalar_outputs:
+            names.setdefault(f'{coupling_spec.target}_{scalar}', (coupling_spec.target, scalar))
     return names
 
 
