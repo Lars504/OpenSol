@@ -42,7 +42,8 @@ from .definition_periodic import is_periodic_study, periodic_circuit_size, perio
 from .definition_transient_homogenization import (HOMOGENIZATION_SCALARS_HELP, LITZ_COIL_DESCRIPTION,
                                                   LITZ_COIL_PARAMS, homogenization_issues,
                                                   homogenization_memory_items, homogenization_scalar_names,
-                                                  homogenization_time_items, transient_laminated_core_feature)
+                                                  homogenization_time_items, homogenized_elements,
+                                                  transient_laminated_core_feature)
 from .definition_transient_surfaces import (SURFACE_SCALARS_HELP, TRANSIENT_SURFACE_FEATURES, edge_counts,
                                             surface_issues, surface_memory_items, surface_scalar_names,
                                             surface_time_items)
@@ -809,7 +810,8 @@ def _memory_estimate(settings_values, mesh, context):
         interior, one_sided, _, _ = edge_counts(context, mesh)   # 2 x 2 trace blocks (4 x 4 on a two-sided sheet)
         built_items += periodic_memory_items(context, dofs, int(saturating * points), single_factor,
                                              ports=circuit_coils, circuit_size=periodic_circuit_size(context),
-                                             surface_entries=16.0 * interior + 4.0 * one_sided, band=periodic_band)
+                                             surface_entries=16.0 * interior + 4.0 * one_sided, band=periodic_band,
+                                             homogenized_elements=homogenized_elements(context, mesh))
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
@@ -1264,7 +1266,8 @@ _SCALARS_HELP = (
     'and surface_loss_energy their loss per period [J], a moving band\'s <band>_torque the period-mean torque [N m] '
     '(the waveform over the period: its xy result), <band>_mechanical_power = mean torque x omega_m [W] and '
     '<band>_mechanical_work that x period [J], <band>_angle at the shown sample, energy_balance_error = input_energy '
-    '- eddy_energy - surface_loss_energy - <band>_mechanical_work (harmonic truncation), hysteresis_energy and '
+    '- eddy_energy - surface_loss_energy - homogenized_loss_energy - <band>_mechanical_work (harmonic truncation), '
+    'magnetic_energy with the laminated cores\' and litz windings\' stored energy, hysteresis_energy and '
     'numerical_dissipation 0; coil / conductor values at the shown sample. ' + SUPERCONDUCTOR_SCALARS_HELP + '; '
     + SURFACE_SCALARS_HELP + '; ' + HOMOGENIZATION_SCALARS_HELP + '; ' + MACHINE_SCALARS_HELP + '.')
 _BAND_DESCRIPTION = (

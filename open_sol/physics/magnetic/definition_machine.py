@@ -184,7 +184,8 @@ def machine_feature(grids, motion_type, periodic_study) -> FeatureType:
     """The machine_outputs FeatureType of a type whose rotor is the `motion_type` feature (moving_band /
     sliding_interface); periodic_study: the type also has the periodic_steady_state study (texts)."""
     periodic = (' Periodic steady state (harmonic balance): the solved period at the moving band\'s samples, phase '
-                'quantities from the exact harmonics, losses: copper, eddy, surface (the period means).'
+                'quantities from the exact harmonics, losses: copper (litz: Re of the exact strand skin impedance per '
+                'harmonic), eddy, surface, homogenized (laminated cores, litz proximity) (the period means).'
                 if periodic_study else '')
     description = (
         f'Rotating-machine outputs of the turning rotor ({motion_type}; no selection): coils grouped into phases, the '
