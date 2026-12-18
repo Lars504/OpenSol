@@ -19,6 +19,7 @@ from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIREC
                                          linear_solver_cudss, material_follows_state, mirror_feature_issues,
                                          optional_material_param, reports_model_checks, selected_material_data,
                                          validate_points_inside)
+from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
@@ -38,6 +39,7 @@ from .definition_magnetostatics import external_field_mirror_issues, mirror_plan
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, SATURATION_ARRAY)
+from .body_force import magnetic_force_feature
 from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_AC_3D_FIELD_INFOS
 
@@ -849,6 +851,7 @@ _FEATURES = (
     impedance_matrix_feature(_GRIDS, False),
     laminated_core_feature(_GRIDS, three_d=True),
     periodic_feature_type(three_d=True),
+    magnetic_force_feature(3, _GRIDS, ac=True),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_AC_3D_FIELD_INFOS.values())
@@ -877,8 +880,8 @@ MAGNETIC_FIELDS_AC_3D = PhysicsType(
     validate=_validate_ac_3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    scalar_outputs=_scalar_outputs,
-    scalar_outputs_help=_SCALARS_HELP,
+    scalar_outputs=with_force_scalars(_scalar_outputs, 3),
+    scalar_outputs_help=_SCALARS_HELP + force_scalars_help(3, ' Time averages.'),
     solver_roles={'linear': MAGNETIC_AC_3D_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled complex system; the float32 element state on the Domain's xp
     grids=_GRIDS,

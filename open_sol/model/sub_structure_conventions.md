@@ -368,6 +368,17 @@ templates, describe. Current state, no changelog.
   change reaches every type using it. `apply_periodic_conditions` resolves over the registered type's Params and
   runs at create (after the mirror faces, before anything that reads ties or copy factors), so the feature's own
   apply is None; the solver takes `add_periodic_condition(PeriodicCondition)` / `set_infinite_elements(...)`.
+  `periodic_conditions(ctx, physics_spec)` is the one build-time list of a physics' conditions (the force feature
+  reads sector copies from it).
+- force_calculation (body force / torque totals, `definition_force`): a type passes its stress-field reader
+  (solver -> (flux, intensity): electric (D, E), magnetic (B, H)) and texts to `force_feature_type`, wraps its
+  scalar_outputs with `with_force_scalars(own, dims)` and appends `force_scalars_help(dims)`, never a copy. Its
+  runtime `ForceTotal` reports the scalars itself: `solver_hooks.ScalarFeature.feature_scalars(solver)`, merged by
+  `Session._physics_scalars` into the solver's `scalars()` (the one scalar read), so a new feature total needs no
+  edit of the solver classes. Types running in 2D and 3D (dims None) declare all six suffixes; their planar 2D runs
+  report 0 for the out-of-plane ones (scalar_outputs never sees the dimension). Mirror planes, sector copies and the
+  infinite-element layer are resolved at apply (build errors where geometry decides; validation repeats them on
+  bounding boxes / shared objects).
 - BuildContext masks: the cached ones (`object_window_mask`, `object_box_mask`, `perimeter_mask` / `_weights`) are
   shared across features: never write into them (cupy has no read-only flag); `domain_mask` is fresh. Object-perimeter
   fluxes (heat_flux, convection, radiation, current_density, ...) take

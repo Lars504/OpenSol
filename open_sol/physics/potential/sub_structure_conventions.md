@@ -58,6 +58,17 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Matrix features use `model.definition_helpers.apply_matrix_marker` (shared with magnetic) and `matrix_table`, whose
   rows / keys match the magnetic inductance / impedance tables (magnetic cannot import this package).
 
+## Forces (`forces.py`, the shared force_calculation of `model.definition_force`)
+- electrostatics (every mesh kind) and electric_currents_ac carry the feature; electric_currents has no D and no
+  feature. `electric_stress_fields` reads the public state (D_*, E_*) on tensor / FEM solvers, the host float64
+  element means on the AC solver with D = eps0 eps_dc E (the real permittivity: the time-averaged dielectrophoresis
+  stress; conduction only shapes E) times the thickness in planar 2D (whole-device totals like its terminal
+  currents). The stress is taken beside the body (core sub file "Forces"), so held electrodes (E = D = 0) need no
+  special case. Refused beside an electrolyte (osmotic pressure missing) and on a moving mesh (the surface is the
+  reference mesh's; ALE has its own electrostatic force).
+- Self-test `selftests_forces.py` (parallel plates, tensor / triangles / mirrored half): the only check of the shared
+  feature; the AC and magnetic readers are not separately checked (they reuse surface_totals unchanged).
+
 ## Element meshes
 - Moving mesh (moving_mesh_deformation, physics/ale): the FEM solvers re-assemble on the deformed view
   (fem sub file "Diffusion systems on a moving mesh"); held fluxes / charges come from the deformed assembly.

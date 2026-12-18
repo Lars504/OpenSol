@@ -13,10 +13,17 @@ Rules:
 - The measure is 0 where G = 0: a field-free item (inside an ideal conductor, E = D = 0) ties with vacuum and would
   halve the force on it; such callers pass their own `measure` (large inside the body).
 - Outer faces: the item's own stress (a body reaching the window edge gets the stress there, as if vacuum continued).
-- Body totals of these densities: core.body_totals.body_totals (volumes and centres: StressFaces.items, grid_items)."""
+- Body totals of these densities: core.body_totals.body_totals (volumes and centres: StressFaces.items, grid_items).
+- Surface totals (SurfaceFaces, surface_totals): the force and torque of one body straight from the stress of the items
+  just outside it, F = sum T . S and M = sum r x (T . S) over the body's outer faces (S outward, r the face centre):
+  exact for a body surrounded by vacuum whatever lies inside (held electrodes with E = D = 0, magnets, anisotropic
+  material, whose densities carry a body torque the item-centre moments of body_totals miss). A face on the window
+  edge or beside an invalid item (PML, an infinite-element layer) takes the body item's own stress."""
 import numpy as np
 
-from .backend import array_module_of
+from .backend import array_module_of, to_host
+from .body_totals import pad_totals_2d
+from .constants import FACES_3D
 
 FACE_TIE = 1e-3                  # relative difference of the vacuum measure below which a face takes the mean
 
@@ -212,3 +219,179 @@ def grid_force(domain, flux, intensity, d, axisymmetric, *, vacuum, measure=None
     if axisymmetric:
         force[0] = force[0] + 0.5 * fg / r_centres
     return force
+
+
+# ---- surface totals of one body ----
+class SurfaceFaces:
+    """Outer surface of one body (host numpy, built once per body: mesh_surface / grid_surface): items (m,) int64 flat
+    indices into the field arrays (size items each) of the item whose stress acts on each face, area (d, m) outward
+    area vectors [m^2] (planar 2D per unit depth [m]; axisymmetric x r at the face, the ring angle dropped), points
+    (d, m) face centres [m], touched: the outer faces (FACES_3D names) the body reaches, window (lo..., hi...) [m] of
+    the physical window (core.body_totals.reached_planes)."""
+
+    def __init__(self, items, area, points, size, touched, window):
+        self.items = np.ascontiguousarray(items, dtype=np.int64)
+        self.area = np.ascontiguousarray(area, dtype=np.float64)
+        self.points = np.ascontiguousarray(points, dtype=np.float64)
+        self.size = int(size)
+        self.touched = frozenset(touched)
+        self.window = tuple(float(value) for value in window)
+        if self.area.shape != self.points.shape or self.area.shape[1:] != self.items.shape:
+            raise ValueError(f'SurfaceFaces: items {self.items.shape}, area {self.area.shape} and points '
+                             f'{self.points.shape} disagree')
+        self._device = {}
+
+    def items_on(self, xp):
+        """items on the array module xp (cached)."""
+        if xp not in self._device:
+            self._device[xp] = xp.asarray(self.items)
+        return self._device[xp]
+
+    @property
+    def nbytes(self) -> int:
+        return int(self.items.nbytes + self.area.nbytes + self.points.nbytes)
+
+
+def mesh_surface(mesh, body, valid=None, axisymmetric=False) -> SurfaceFaces:
+    """SurfaceFaces of the host bool (n_elements,) `body` on a triangle / tetrahedron mesh: every edge / face between a
+    body element and a non-body one (or the mesh boundary), oriented out of the body, the stress item the neighbour
+    when it exists and is `valid` (host bool per element, None = all), else the body element itself."""
+    points = mesh.points
+    dims = points.shape[1]
+    body = np.asarray(body, dtype=bool)
+    n_items = mesh.n_elements
+    if body.shape != (n_items,):
+        raise ValueError(f'mesh_surface: body mask shape {body.shape} != ({n_items},)')
+    valid = np.ones(n_items, dtype=bool) if valid is None else np.asarray(valid, dtype=bool)
+    if dims == 2:
+        connectivity, pairs, owners = mesh.triangles, mesh.edges, mesh.edge_elements
+        tags = {face: indices for face, indices in mesh.edge_tags.items() if face in FACES_3D[:4]}
+    else:
+        if axisymmetric:
+            raise ValueError('mesh_surface: an axisymmetric solve has a 2D (r, z) mesh, got a tetrahedron mesh')
+        connectivity, pairs, owners = mesh.tets, mesh.faces, mesh.face_elements
+        tags = mesh.face_tags
+    a = owners[:, 0].astype(np.int64)
+    b = owners[:, 1].astype(np.int64)
+    interior = b >= 0
+    in_a = body[a]
+    in_b = interior & body[np.where(interior, b, 0)]
+    chosen = np.flatnonzero(in_a != in_b)
+    a, b, in_a = a[chosen], b[chosen], in_a[chosen]
+    inner = np.where(in_a, a, b)                 # the body element of each face
+    outer = np.where(in_a, b, a)                 # its neighbour (-1: the mesh boundary)
+    usable = outer >= 0
+    usable[usable] = valid[outer[usable]]
+    items = np.where(usable, outer, inner)
+    corners = points[pairs[chosen]]              # (m, d, d) the face's nodes
+    middle = corners.mean(axis=1)
+    if dims == 2:
+        p, q = corners[:, 0], corners[:, 1]
+        normal = np.stack([q[:, 1] - p[:, 1], p[:, 0] - q[:, 0]], axis=1)
+    else:
+        normal = 0.5 * np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    centroid = points[connectivity[inner]].mean(axis=1)
+    flip = np.einsum('fd,fd->f', normal, middle - centroid) < 0.0
+    normal[flip] *= -1.0
+    if axisymmetric:
+        normal *= middle[:, :1]
+    touched = set()
+    for face, indices in tags.items():
+        indices = np.asarray(indices, dtype=np.int64)
+        boundary = owners[indices, 0] if indices.size else indices
+        if boundary.size and bool(body[boundary[boundary >= 0]].any()):
+            touched.add(face)
+    return SurfaceFaces(items, normal.T, middle.T, n_items, touched, mesh.window)
+
+
+def grid_surface(domain, body, axisymmetric=False) -> SurfaceFaces:
+    """SurfaceFaces of the host bool full-grid `body` on a Cartesian tensor grid, cropped to the physical window (PML
+    cells are no body cells): the faces between a body cell and a free one take the free cell's stress, the window
+    edge faces of body cells their own. ValueError on a polar / spherical / 1D grid."""
+    coordinates = getattr(domain, 'coordinates', None)
+    if coordinates is not None and (coordinates.grid != 'cartesian' or coordinates.line):
+        raise ValueError(f"surface totals need a Cartesian 2D / 3D grid, got coordinates '{coordinates.grid}'"
+                         f"{' (1D line)' if coordinates.line else ''}")
+    body = np.asarray(body, dtype=bool)
+    dims = body.ndim
+    if axisymmetric and dims != 2:
+        raise ValueError(f'axisymmetric surface totals: an (r, z) grid has 2 axes, got {dims}')
+    window = domain.physical_window()[:dims]
+    inner = body[window]
+    starts = [part.start for part in window]
+    edges = [np.asarray(domain.cell_edges()[axis][part.start:part.stop + 1], dtype=np.float64)
+             for axis, part in enumerate(window)]
+    centres = [0.5 * (axis_edges[1:] + axis_edges[:-1]) for axis_edges in edges]
+    widths = [np.diff(axis_edges) for axis_edges in edges]
+    if axisymmetric and edges[0][0] < -1e-12 * max(abs(edges[0][-1]), 1.0):
+        raise ValueError('axisymmetric surface totals: the window reaches r < 0')
+    groups = []   # (window cell indices of the stress cell, sign, face coordinate along the axis, axis)
+    for axis in range(dims):
+        count = inner.shape[axis]
+        lo = tuple(slice(0, count - 1) if k == axis else slice(None) for k in range(dims))
+        hi = tuple(slice(1, count) if k == axis else slice(None) for k in range(dims))
+        for mask, shift, sign in ((inner[lo] & ~inner[hi], 1, 1.0), (inner[hi] & ~inner[lo], 0, -1.0)):
+            cells = list(np.nonzero(mask))
+            face = edges[axis][cells[axis] + 1]
+            cells[axis] = cells[axis] + shift
+            groups.append((cells, sign, face, axis))
+        for index, sign, face_edge in ((0, -1.0, edges[axis][0]), (count - 1, 1.0, edges[axis][-1])):
+            layer = np.take(inner, index, axis=axis)
+            cells = list(np.nonzero(layer))
+            cells.insert(axis, np.full(cells[0].shape, index, dtype=np.int64))
+            groups.append((cells, sign, np.full(cells[0].shape, face_edge), axis))
+    items, area, points = [], [], []
+    for cells, sign, face, axis in groups:
+        if not cells[0].size:
+            continue
+        magnitude = np.ones(cells[0].shape)
+        for k in range(dims):
+            if k != axis:
+                magnitude = magnitude * widths[k][cells[k]]
+        if axisymmetric:
+            magnitude = magnitude * (np.maximum(face, 0.0) if axis == 0 else centres[0][cells[0]])
+        vector = np.zeros((dims, cells[0].size))
+        vector[axis] = sign * magnitude
+        position = np.stack([face if k == axis else centres[k][cells[k]] for k in range(dims)])
+        items.append(np.ravel_multi_index(tuple(c + start for c, start in zip(cells, starts)), body.shape))
+        area.append(vector)
+        points.append(position)
+    if not items:
+        raise ValueError('surface totals: the body selects no cell of the physical window')
+    touched = {face for face in FACES_3D[:2 * dims]
+               if bool(np.take(inner, 0 if face.endswith('lo') else -1, axis='xyz'.index(face[0])).any())}
+    window_box = (*(axis_edges[0] for axis_edges in edges), *(axis_edges[-1] for axis_edges in edges))
+    return SurfaceFaces(np.concatenate(items), np.concatenate(area, axis=1), np.concatenate(points, axis=1),
+                        body.size, touched, window_box)
+
+
+def surface_totals(surface, flux, intensity, axisymmetric=False, ring_angle=None) -> tuple:
+    """(F, M) (3,) host float64 about the origin of the stress T = F G - 1/2 (F . G) I (time average of complex peak
+    phasors) of flux / intensity (B, H or D, E: per-item arrays of surface.size items, any backend) over the surface
+    faces; 2D padded by core.body_totals.pad_totals_2d (planar per unit depth; axisymmetric the ring force F_z with
+    ring_angle required). One device-to-host copy of the surface items' values."""
+    d = surface.area.shape[0]
+    if len(flux) < d or len(intensity) < d:
+        raise ValueError(f'surface totals: {d} components needed, got {len(flux)} flux and {len(intensity)} intensity '
+                         'components')
+    components = (*flux[:d], *intensity[:d])
+    for component in components:
+        if component.size != surface.size:
+            raise ValueError(f'surface totals: a field of {component.size} items, the surface was built for '
+                             f'{surface.size}')
+    xp = array_module_of(components[0])
+    items = surface.items_on(xp)
+    values = np.asarray(to_host(xp.stack([xp.take(component.reshape(-1), items) for component in components])))
+    values = values.astype(np.complex128 if np.iscomplexobj(values) else np.float64, copy=False)
+    G, F = values[:d], values[d:]
+    S = surface.area
+    fg = sum(time_product(F[k], G[k]) for k in range(d))
+    traction = np.stack([sum(time_product(F[i], G[j]) * S[j] for j in range(d)) - 0.5 * fg * S[i]
+                         for i in range(d)])
+    force = traction.sum(axis=1)
+    points = surface.points
+    if d == 2:
+        torque = float(np.sum(points[0] * traction[1] - points[1] * traction[0]))
+        return pad_totals_2d(force, torque, axisymmetric, ring_angle)
+    moment = np.cross(points.T, traction.T).sum(axis=0)
+    return force.copy(), np.asarray(moment, dtype=np.float64)

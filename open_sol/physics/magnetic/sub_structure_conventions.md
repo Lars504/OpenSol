@@ -195,6 +195,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the win; cudss_mixed and the mixed host back ends are risky at mu contrasts 1e3-1e5 (measure single_residual on an
   iron-core model first).
 
+## Body force / torque (`body_force.py`, the shared force_calculation of `model.definition_force`)
+- magnetostatics (tensor, triangles), magnetostatics_3d (tensor, tetrahedra), magnetic_fields_ac and
+  magnetic_fields_ac_3d carry it: Maxwell stress of (B, H) from `magnetoelastic.stress_fields` (one reader for the
+  couplings and the totals), taken beside the body, so magnets, held iron and anisotropic material need no special
+  case; AC values are time averages. The coil Lorentz totals (`<coil>_force_*`) are a separate, unchanged path.
+- Beside a periodic cut only the torque about the rotation axis (and the axial force) survive the sector join; a
+  translation cut is refused. No magnetic self-test: the surface path is checked by the electrostatic plates case
+  (`potential/selftests_forces.py`) and the reader by the magnetoelastic coupling tests.
+
 ## Triangle meshes (MagneticFEMPhysics, MagneticACFEMPhysics)
 - Unknown A itself (planar A_z, axisymmetric A_phi), NOT psi: P1 cannot hold psi = B r^2 / 2 and int (nu / r) |grad
   psi|^2 is singular on axis elements. B-space form (`fem.magnetostatics`), H = diag(nu_xx, nu_yy) B: NO xx / yy swap.
@@ -234,7 +243,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   cuts is ONE copy (factor 1: the full machine's other poles are other coils); a coil reaching a periodic cut joins
   all copies (drawn turns are per copy, the full coil has copies x turns); a coil on an antiperiodic cut, a closed
   3D winding (T support) on any cut and an AC-3D conductor on a cut raise. Displays and derived values show the
-  window only (no unfolding); no force / torque totals in the static / AC solvers.
+  window only (no unfolding); no coil Lorentz totals in the static / AC solvers (the body force_calculation below
+  joins sector copies itself).
 - Rotations map window faces only: 90 deg about the lower corner (y_lo onto x_lo: square window, the two faces sampled
   alike; the triangle mesher has no rotational pairing, so a model needs matching sampling, else unmatched points
   raise), 180 deg about a face midpoint (the face onto itself: mesh mirror_x / mirror_y; a Kuhn box is NOT mirrored).

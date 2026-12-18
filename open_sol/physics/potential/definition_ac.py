@@ -13,6 +13,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          MAGNETIC_AC_DIRECT_BACK_ENDS, coupling_target, element_order, face_conflicts,
                                          geometry_param, is_axisymmetric, linear_solver_cudss, material_follows_state,
                                          validate_points_inside)
+from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS)
@@ -21,6 +22,7 @@ from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition import MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES
+from .forces import AC_FORCE_FEATURE
 from .fields_ac import (CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA, PROBE_COMPONENTS,
                         TERMINAL_DRIVES, TERMINAL_RESULT_KEYS, TERMINAL_RESULT_UNITS, element_field_names)
 
@@ -335,6 +337,7 @@ _FEATURES = (
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
     external_circuit_feature(('terminal',), _GRIDS),
+    AC_FORCE_FEATURE,
 )
 
 ELECTRIC_CURRENTS_AC = PhysicsType(
@@ -361,8 +364,9 @@ ELECTRIC_CURRENTS_AC = PhysicsType(
     validate=_validate_ac,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    scalar_outputs=_scalar_outputs,
-    scalar_outputs_help=_SCALARS_HELP,
+    scalar_outputs=with_force_scalars(_scalar_outputs),
+    scalar_outputs_help=_SCALARS_HELP + force_scalars_help(
+        None, ' Time averages; 2D planar here the whole device (x thickness: N, N m), not per unit depth.'),
     solver_roles={'linear': CURRENTS_AC_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled complex system; the float32 element state on the Domain's xp
     grids=_GRIDS,

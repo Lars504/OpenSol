@@ -24,11 +24,13 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CG_DIFFUSI
                                          reports_model_checks, selected_material_data,
                                          single_precision_contrast_issues, validate_points_inside)
 from ...model.geometry import expand_entities
+from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
 from .definition_magnets import MAGNET_PARAMS, library_curve_note, magnet_material_issues, magnet_refusal_issues
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_PROPERTY_ARRAYS, MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY)
+from .body_force import MAGNETOSTATICS_FORCE_FEATURE
 from .infinite_elements import INFINITE_ELEMENTS_2D
 from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, periodic_faces, periodic_feature_type,
                        periodic_mesh_axes)
@@ -1123,6 +1125,7 @@ _FEATURES = (
                 validate=validate_points_inside, grids=_BOTH_GRIDS),
     INFINITE_ELEMENTS_2D,
     periodic_feature_type(three_d=False),
+    MAGNETOSTATICS_FORCE_FEATURE,
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_FIELD_INFOS.values())
@@ -1153,8 +1156,8 @@ MAGNETOSTATICS = PhysicsType(
     validate=_validate_magnetostatics,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    scalar_outputs=_scalar_outputs,
-    scalar_outputs_help=_SCALARS_HELP,
+    scalar_outputs=with_force_scalars(_scalar_outputs, 2),
+    scalar_outputs_help=_SCALARS_HELP + force_scalars_help(2),
     dimensions=(2,),
     backends=('gpu', 'cpu'),   # MagneticPhysics on the Domain's xp; FEM: host + run backend
     grids=(TENSOR_MESH, TRIANGLE_MESH),   # triangles: MagneticFEMPhysics (solver_fem.py)

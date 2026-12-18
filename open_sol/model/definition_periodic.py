@@ -1,7 +1,7 @@
 """Physics-neutral 'periodic_condition' feature of the element-mesh types (periodic and sector / rotational symmetry):
 its PeriodicCondition (source face, destination faces, sign, fem.periodic_constraints.SymmetryMap, copies of the window
 in the full model), the FeatureType factory with the type's texts and validation hooks, the shared validation, the
-create-time application (apply_periodic_conditions) and the mesh hook (periodic_mesh_axes: a translation asks the
+create-time application (apply_periodic_conditions over periodic_conditions) and the mesh hook (periodic_mesh_axes: a translation asks the
 mesher for matching opposite sides). A solver takes the condition by add_periodic_condition(condition); a type's own
 module (physics/magnetic/periodic.py) supplies texts and rules. Imports like model.definition_helpers."""
 # Selection = the destination face(s), param source_face the source; u_dst = sign u_src for the type's potential u. A
@@ -282,21 +282,30 @@ def periodic_faces(vctx, physics_spec) -> dict:
     return found
 
 
-def apply_periodic_conditions(ctx, physics_spec, solver) -> None:
-    """solver.add_periodic_condition for every enabled periodic feature of the physics (at create, after the mirror
-    faces and before anything that reads the copy factor or the ties); ValueError (naming the feature) on a bad
-    condition. Values resolve over the registered type's Params."""
+def periodic_conditions(ctx, physics_spec) -> list:
+    """PeriodicCondition of every enabled periodic feature of the physics on ctx's element mesh (build time); ValueError
+    (naming the feature) on a bad condition. Values resolve over the registered type's Params."""
     features = enabled_periodic(physics_spec)
     if not features:
-        return
+        return []
     window = tuple(float(value) for value in ctx.domain.mesh.window)
     params = ctx.registry.physics_type(physics_spec.type).feature_type(PERIODIC_FEATURE).params
+    conditions = []
     for feature in features:
         try:
             values = resolve_values(params, feature.params, ctx.parameters)
-            condition = periodic_condition(feature.name, expand_entities(ctx.spec, feature.selection), values, window)
+            conditions.append(periodic_condition(feature.name, expand_entities(ctx.spec, feature.selection), values,
+                                                 window))
         except ValueError as exc:
             raise ValueError(f"physics '{physics_spec.name}' {PERIODIC_FEATURE} '{feature.name}': {exc}") from exc
+    return conditions
+
+
+def apply_periodic_conditions(ctx, physics_spec, solver) -> None:
+    """solver.add_periodic_condition for every enabled periodic feature of the physics (at create, after the mirror
+    faces and before anything that reads the copy factor or the ties); ValueError (naming the feature) on a bad
+    condition."""
+    for condition in periodic_conditions(ctx, physics_spec):
         solver.add_periodic_condition(condition)
 
 

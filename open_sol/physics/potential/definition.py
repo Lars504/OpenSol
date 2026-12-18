@@ -34,6 +34,7 @@ from ...model.geometry import expand_entities
 from ...model.definition_diffusion_design import diffusion_design_features, diffusion_optimization_iterations
 from ...model.schema import (FREE_MESH_KINDS, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType,
                              Issue, Param, PhysicsType, feature_path)
+from ...model.definition_force import force_scalars_help, with_force_scalars
 from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLTZMANN_EXPONENT, MAX_SPECIES_FIELDS,
                           debye_length, ionic_strength, screening_coefficient, stern_capacitance)
 from .renderer import DESIGN_DENSITY_INFO, THREE_D_FIELD_INFOS, CurrentsRenderer, ElectrostaticsRenderer
@@ -43,6 +44,7 @@ from .solver import (ELECTROLYTE_SCALAR_PREFIXES, HELD_SCALAR_PREFIXES, KINDS, N
                      ElectrolyteRegion, HeldRegion, PotentialPhysics, TerminalWaveform, held_face_bc)
 from .solver_fem import FEMHeldRegion, FEMPotentialPhysics
 from .solver_fem3d import FEMHeldRegion3D, FEMPotentialPhysics3D
+from .forces import ELECTROSTATIC_FORCE_FEATURE
 
 CURRENTS_TYPE_NAME = 'electric_currents'
 ELECTROSTATICS_TYPE_NAME = 'electrostatics'
@@ -1420,6 +1422,7 @@ def _potential_physics_type(kind):
                     'is needed.',
             description=_ELECTROLYTE_DESCRIPTION, apply=_apply_electrolyte, validate=_validate_electrolyte,
             memory_estimate=_electrolyte_memory_estimate, grids=_BOTH_GRIDS),)
+        features += (ELECTROSTATIC_FORCE_FEATURE,)   # force_calculation (forces.py); currents has no D
     field_infos = tuple(names.renderer_class.field_infos.values())
     state_infos = tuple(info for info in field_infos   # computed on read, not in state()
                         if info.name not in ION_CONCENTRATION_FIELDS and info.name != DESIGN_DENSITY_INFO.name)
@@ -1458,8 +1461,8 @@ def _potential_physics_type(kind):
         validate=_make_validate(kind),
         memory_estimate=_make_memory_estimate(kind),
         time_estimate=_make_time_estimate(kind),
-        scalar_outputs=_make_scalar_outputs(kind),
-        scalar_outputs_help=_SCALAR_OUTPUTS_HELP[kind],
+        scalar_outputs=with_force_scalars(_make_scalar_outputs(kind)),
+        scalar_outputs_help=_SCALAR_OUTPUTS_HELP[kind] + (force_scalars_help(None) if spec.with_ions else ''),
     )
 
 
@@ -1475,11 +1478,12 @@ def _selftest_cases():
     from .selftests_electrolyte import ELECTROLYTE_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
+    from .selftests_forces import FORCE_SELFTEST_CASES
     from .selftests_mirror import MIRROR_SELFTEST_CASES
     from .selftests_terminal_network import TERMINAL_NETWORK_SELFTEST_CASES
     return (SELFTEST_CASES + AZIMUTHAL_SELFTEST_CASES + COORDINATE_SELFTEST_CASES + FEM_SELFTEST_CASES
             + FEM_3D_SELFTEST_CASES + ELECTROLYTE_SELFTEST_CASES + MIRROR_SELFTEST_CASES
-            + TERMINAL_NETWORK_SELFTEST_CASES)
+            + TERMINAL_NETWORK_SELFTEST_CASES + FORCE_SELFTEST_CASES)
 
 
 def register(registry):

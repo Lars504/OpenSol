@@ -20,6 +20,7 @@ from .field_data import (PLANE_AXES, FieldData, LineProfile, VolumeData,  # noqa
                          analysis_data, blank_field, display_data)  # noqa: F401 (re-exported)
 from .geometry import domain_map
 from .schema import FIELD_DERIVED_OPERATIONS, GLOBAL_DERIVED_OPERATION, output_field_names, scalar_output_names
+from .solver_hooks import ScalarFeature
 
 VOLUME_MAX_BYTES = 2 ** 30   # Session.volume default size guard of the host float32 values
 CANVAS_NATIVE_CELLS = 4_000_000   # canvas_field(): graded Cartesian planes up to this many cells come native
@@ -722,6 +723,16 @@ class Session:
         except KeyError:
             raise KeyError(f"no physics '{physics}'; built: {', '.join(self.physics)}") from None
 
+    def _physics_scalars(self, physics) -> dict:
+        """solver.scalars() of the physics plus the feature_scalars of its solver_hooks.ScalarFeature runtime objects
+        (feature totals computed on read from the live solution)."""
+        solver = self._solver(physics)
+        values = dict(solver.scalars())
+        for (owner, _), runtime in self.features.items():
+            if owner == physics and isinstance(runtime, ScalarFeature):
+                values.update(runtime.feature_scalars(solver))
+        return values
+
     def _physics_type(self, physics):
         return self.registry.physics_type(self.spec.physics_by_name(physics).type)
 
@@ -785,7 +796,7 @@ class Session:
                 continue
             physics, scalar = self._scalar_names[name]
             if physics not in solver_scalars:
-                solver_scalars[physics] = self._solver(physics).scalars()
+                solver_scalars[physics] = self._physics_scalars(physics)
             if scalar not in solver_scalars[physics]:
                 reported = ', '.join(sorted(solver_scalars[physics])) or 'none'
                 raise ValueError(f"scalar output '{name}' has no value after this run (physics '{physics}' reports: "
