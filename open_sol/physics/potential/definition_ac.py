@@ -1,6 +1,7 @@
 """Model-layer definition of the 'electric_currents_ac' physics type (frequency-domain electric currents: the complex
 admittivity sigma_dc + j omega eps0 eps_dc, the potential on triangles (planar / axisymmetric) or tetrahedra; grounds,
-voltage / current / circuit terminals, probes, validation, estimates, scalars) and its selftest loader; registered by
+voltage / current / floating / circuit terminals, probes, the admittance_matrix feature (definition_matrices),
+validation, estimates, scalars) and its selftest loader; registered by
 definition.register (this module imports definition's sigma_dc / eps_dc Params, so the two stay field by field
 equal). The create builds PotentialACFEMPhysics (solver_ac_fem.py). Imports no cupy at module level."""
 from ...core import time_estimate as te
@@ -21,6 +22,7 @@ from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition import MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES
+from .definition_matrices import admittance_matrix_feature, admittance_memory_items, matrix_column_count
 from .fields_ac import (CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA, PROBE_COMPONENTS,
                         TERMINAL_DRIVES, TERMINAL_RESULT_KEYS, TERMINAL_RESULT_UNITS, element_field_names)
 
@@ -97,7 +99,7 @@ def _apply_terminal(ctx, solver, feature_spec, values, selection):
     drive = values['drive']
     terminal = solver.add_terminal(feature_spec.name, _boundary_entities(ctx, selection), drive, values['voltage'],
                                    values['current'], values['phase'])
-    if drive != 'circuit':
+    if drive in ('voltage', 'current'):   # floating / circuit terminals have no amplitude of their own
         ctx.follow_parameters(feature_spec.params, values, (drive,),
                               lambda value: solver.set_terminal_value(terminal, value, values['phase']), solver,
                               f"feature '{feature_spec.name}'")
@@ -203,8 +205,9 @@ _POINT_VALUES = 8      # complex128 rule-point values per element of one post-pr
 def _memory_estimate(settings_values, mesh, context):
     """Host: the complex CSR copies of one assembly and reduction, the factor (SuperLU heuristic: 2D FEM fill, 3D
     n^(4/3); MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items, its refactor items keyed to this type's
-    operator properties), V and its reactions, the element results and materials, one post-processing chunk; device:
-    the float32 element state (uncalibrated)."""
+    operator properties), V and its reactions, the element results and materials, one post-processing chunk, the
+    admittance_matrix columns (definition_matrices.admittance_memory_items: host block, cuDSS block solve as its own
+    phase); device: the float32 element state (uncalibrated)."""
     from .solver_ac_fem import POST_CHUNK   # lazy: the solver imports cupy
     three_d = mesh.kind == TETRAHEDRON_MESH
     dofs = _unknowns(mesh, settings_values)
@@ -225,27 +228,34 @@ def _memory_estimate(settings_values, mesh, context):
     shown_item = ('rule-point values of one post-processing chunk (complex128)',
                   _POINT_VALUES * 15 * COMPLEX128_BYTES * min(elements, POST_CHUNK))
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
+    matrix_host, matrix_transient = admittance_memory_items(context, dofs, dofs,
+                                                            matrix_column_count(context.physics_spec))
+    cudss['transient_items'] = [*cudss['transient_items'], *matrix_transient]
     return MemoryEstimate.from_items(((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * elements),),
-                                     host_items=factor_items + built_items + (shown_item,), **cudss)
+                                     host_items=factor_items + built_items + (shown_item,) + matrix_host, **cudss)
 
 
 def _time_estimate(settings_values, mesh, context):
     """The 'linear' factor and solves of the complex Lagrange system (one factorisation; an operator following a state
-    refactorises on cuDSS, else recycles by GMRES: counted as a factorisation here); assembly and post-processing are
-    not estimated."""
+    refactorises on cuDSS, else recycles by GMRES: counted as a factorisation here), plus one solve per terminal of an
+    admittance_matrix result (one block solve on the kept factor, counted as separate solves); assembly,
+    post-processing and the matrix's reaction products are not estimated."""
     order = element_order(settings_values)
     unknowns = float(_unknowns(mesh, settings_values))
     rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES)
     driven = coupling_target(context) or rebuilds
     solves, kind, _ = context.static_solves() if driven else (1.0, 'exact', None)
+    columns = matrix_column_count(context.physics_spec)   # admittance_matrix: on the kept factor, no refactor
     on_cudss = linear_solver_cudss(context.solvers)
     host = {} if on_cudss else {'backend': 'cpu'}
     linear = context.solver_work('linear', unknowns=unknowns, nnz=lagrange_entries_per_dof(mesh, order) * unknowns,
-                                 value_bytes=16, dimensions=3 if mesh.kind == TETRAHEDRON_MESH else 2, solves=solves,
-                                 solves_kind=kind, per_step=False, factorizations=solves if rebuilds else 1.0,
+                                 value_bytes=16, dimensions=3 if mesh.kind == TETRAHEDRON_MESH else 2,
+                                 solves=solves + columns, solves_kind=kind, per_step=False,
+                                 factorizations=solves if rebuilds else 1.0,
                                  factorizations_kind=kind if rebuilds else 'exact', factorizations_per_step=False,
                                  **host)
-    return te.combine((te.TimeEstimate(not_estimated=('Lagrange assembly, reduction and post-processing',)), linear))
+    return te.combine((te.TimeEstimate(not_estimated=('Lagrange assembly, reduction and post-processing (and the '
+                                                      'admittance-matrix reactions)',)), linear))
 
 
 def _scalar_outputs(settings_values, physics_spec):
@@ -273,10 +283,11 @@ _GROUND_DESCRIPTION = (
 _TERMINAL_DESCRIPTION = (
     'An electrode on the selected boundaries. drive voltage: V = voltage e^(j phase) held on every node; drive '
     'current: the boundary is one floating equipotential carrying I = current e^(j phase) into the domain; drive '
-    'circuit: an external_circuit feature of this physics sets its current. Grounds and terminals must not touch (a '
-    'shared mesh node is a build error). Result \'table\': one row [feature, ' + ', '.join(TERMINAL_RESULT_KEYS) + '] '
-    '(also scalars <feature>_<key>): V and I (> 0 into the domain) as phasors, Z = V / I, power Re(V I*) / 2; whole '
-    'device (2D planar x thickness, axisymmetric whole ring).')
+    'floating: an isolated equipotential with net current 0 whose potential is solved (reported as its voltage; '
+    'current ~0, impedance NaN); drive circuit: an external_circuit feature of this physics sets its current. Grounds '
+    'and terminals must not touch (a shared mesh node is a build error). Result \'table\': one row [feature, '
+    + ', '.join(TERMINAL_RESULT_KEYS) + '] (also scalars <feature>_<key>): V and I (> 0 into the domain) as '
+    'phasors, Z = V / I, power Re(V I*) / 2; whole device (2D planar x thickness, axisymmetric whole ring).')
 _PROBE_DESCRIPTION = ('|V|, arg V [deg], |E| or |J| (J = (sigma + j omega eps0 eps) E) at the point, one sample per '
                       'solve plus one at the end of the run.')
 _SCALARS_HELP = (
@@ -290,10 +301,11 @@ _PHYSICS_DESCRIPTION = (
     'current only), diagonal tensors per axis (no xy cross terms). Lagrange elements (setting discretization) on '
     'triangles (2D planar with an out-of-plane thickness, or axisymmetric) or straight tetrahedra (3D); boundaries '
     'without a feature are insulating (n . J = 0). Grounds hold V = 0; terminals are voltage-driven, current-driven '
-    'floating equipotentials or driven by an external circuit. Needs a ground or a voltage terminal. Fields are '
-    'element means; V is nodal in the display. One complex symmetric LDL^T per operator through the linear solver '
-    '(Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); a material change recycles '
-    'the old factor by GMRES. Mirror planes are refused.')
+    'or unconnected (floating) equipotentials or driven by an external circuit; admittance_matrix gives the '
+    'terminals\' conductance / capacitance (and impedance) matrices and a SPICE subcircuit. Needs a ground or a '
+    'voltage terminal. Fields are element means; V is nodal in the display. One complex symmetric LDL^T per operator '
+    'through the linear solver (Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); '
+    'a material change recycles the old factor by GMRES. Mirror planes are refused.')
 _PHYSICS_SUMMARY = ('Alternating currents in conductors and lossy dielectrics: impedances, admittances, Joule losses '
                     'and displacement currents in 2D and 3D.')
 
@@ -306,10 +318,16 @@ _FEATURES = (
     FeatureType('terminal', 'Terminal', 'boundary_condition', 'boundary', result_kind='table',
                 params=(Param('drive', 'choice', 'voltage', label='Drive', choices=TERMINAL_DRIVES,
                               choice_labels=(('voltage', 'Voltage'), ('current', 'Current'),
+                                             ('floating', 'Floating (no connection)'),
                                              ('circuit', 'External circuit')),
                               help="'voltage' holds the voltage; 'current' injects the current into a floating "
-                                   "equipotential; 'circuit': an external_circuit feature naming this terminal.",
-                              tip='How the terminal is driven.'),
+                                   "equipotential; 'floating': an isolated equipotential electrode with net current "
+                                   '0 (a floating plate, shield or sensing electrode): its potential is solved and '
+                                   'reported as its voltage (its current is the solve residual, its impedance NaN; '
+                                   'not a reference: the physics still needs a ground or a voltage terminal); '
+                                   "'circuit': an external_circuit feature naming this terminal.",
+                              tip='How the terminal is driven. Floating: an isolated conductor that takes whatever '
+                                  'voltage the field gives it.'),
                         Param('voltage', 'float', 1.0, label='Voltage amplitude', unit='V', follows_parameters=True,
                               visible_if=(('drive', ('voltage',)),), help='Peak, against ground.',
                               tip='Peak value of the alternating voltage.'),
@@ -335,6 +353,7 @@ _FEATURES = (
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
     external_circuit_feature(('terminal',), _GRIDS),
+    admittance_matrix_feature(_GRIDS),
 )
 
 ELECTRIC_CURRENTS_AC = PhysicsType(
