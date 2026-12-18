@@ -596,6 +596,10 @@ class CouplingType:
     # initial stress): allocated on the target's mesh whenever an enabled coupling of this type targets the type
     # (meshing.optional_material_arrays), whether or not a material sets them
     target_material_arrays: tuple = ()
+    # a material writer that rewrites the target's material arrays at every transfer (the Curie law of
+    # heat_magnetic_curie): estimators count its operator rebuilds as for a state-dependent material property
+    # (definition_helpers.material_follows_state)
+    rewrites_materials: bool = False
 
     def __post_init__(self):
         owner = f"CouplingType '{self.name}'"

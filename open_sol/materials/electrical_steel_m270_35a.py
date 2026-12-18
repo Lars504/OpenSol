@@ -6,7 +6,7 @@ from ._base import BH_TABLE, Material, MaterialTable
 ELECTRICAL_STEEL_M270_35A = Material(
     name='electrical_steel_m270_35a',
     # mu_dc: about the secant of the first table row (the initial permeability of the linear types)
-    magnetic=dict(mu_dc=2300.0),
+    magnetic=dict(mu_dc=2300.0, curie_temperature=1013.0),
     electrical=dict(sigma_dc=1.9e6),
     thermal=dict(k=25.0, rho=7650.0, cp_=490.0, alpha=1.2e-5),
     mechanical=dict(youngs_modulus=2.0e11, poisson_ratio=0.29),
@@ -28,7 +28,8 @@ ELECTRICAL_STEEL_M270_35A = Material(
                 'cross section cuts the stack needs the stack conductivity (insulated laminations carry no eddy '
                 'current across the stack), a homogenised stack an effective value. Core loss (not held here): '
                 'P1.5/50 ~2.4-2.7 W/kg (feed the core_loss feature its own coefficients). Thermal conductivity '
-                'in-plane; across a stack ~1-3 W/mK. Temperature coefficient of resistivity ~0.001 /K.',
+                'in-plane; across a stack ~1-3 W/mK. Temperature coefficient of resistivity ~0.001 /K. '
+                'curie_temperature (heat_magnetic_curie) is a typical value, unverified.',
     summary='Non-oriented electrical steel, grade M270-35A (0.35 mm laminations): typical datasheet B-H curve, '
             'conductivity, heat and elastic data.\n\n'
             'Representative values of the grade, not a measured product. The curve saturates near 2 T.',

@@ -26,7 +26,8 @@ from .core_loss import CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_FIELD_NAMES, MagneticFieldsAC2D
 from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenized_reluctivities,
                              litz_resistance_factor, litz_winding)
-from .materials import CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, PERMEABILITY_ARRAYS, SATURATION_ARRAY
+from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS,
+                        SATURATION_ARRAY)
 from .mirror_totals import tensor_touched_faces
 from .renderer import MagneticACRenderer
 from .saturation import bh_curve
@@ -191,9 +192,9 @@ class MagneticACPhysics(MagneticPhysics):
         names = set(names)
         if PERMEABILITY_ARRAYS & names:
             self.system.operator_dirty = True
-        if names & (CONDUCTIVITY_ARRAYS | {'mu_dc_loss', SATURATION_ARRAY}):
+        if names & (CONDUCTIVITY_ARRAYS | {'mu_dc_loss', SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._host_dirty = True
-        if names & (PERMEABILITY_ARRAYS | {SATURATION_ARRAY}):
+        if names & (PERMEABILITY_ARRAYS | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._nonlinear_stale = True
 
     def add_bh_curve(self, mask, rows) -> bool:
@@ -261,9 +262,11 @@ class MagneticACPhysics(MagneticPhysics):
                                  to_host(materials.mu_dc_yy[window]).astype(np.float64).reshape(-1)], axis=1)
         polarization = (to_host(materials.saturation_polarization[window]).astype(np.float64).reshape(-1)
                         if SATURATION_ARRAY in materials.property_names() else None)
+        scale = (to_host(materials.magnetization_scale[window]).astype(np.float64).reshape(-1)
+                 if self._ac_curves and MAGNETIZATION_SCALE_ARRAY in materials.property_names() else None)
         curves = effective_curves(np.ones(permeability.shape[0], dtype=bool), permeability, polarization,
                                   [mask for mask, _ in self._ac_curves], [curve for _, curve in self._ac_curves],
-                                  f"magnetic_fields_ac '{self.name}'", 'cell')
+                                  f"magnetic_fields_ac '{self.name}'", 'cell', scale)
         if curves is None or not curves.same_items(self._effective):
             self._effective_state = None if curves is None else curves.initial_log_reluctivity()
         self._effective = curves

@@ -43,7 +43,8 @@ from .coils_general3d import coil_per_ampere, open_terminal
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .homogenization import LAMINATION_NORMALS_3D, LaminationRegion, laminated_reluctivities_3d
-from .materials import CONDUCTIVITY_3D_ARRAYS, MAGNETIC_AC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, SATURATION_ARRAY
+from .materials import (CONDUCTIVITY_3D_ARRAYS, MAGNETIC_AC_3D_SCHEMA, MAGNETIZATION_SCALE_ARRAY,
+                        PERMEABILITY_3D_ARRAYS, SATURATION_ARRAY)
 from .saturation import bh_curve
 from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, FACE_KINDS, ORDERS, PERMEABILITY_NAMES, POST_CHUNK,
                                NedelecMagnetics3D, SurfaceTerm3D)
@@ -254,9 +255,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
 
     def materials_changed(self, names) -> None:
         names = set(names)
-        if names & (PERMEABILITY_3D_ARRAYS | CONDUCTIVITY_3D_ARRAYS | {'mu_dc_loss', SATURATION_ARRAY}):
+        if names & (PERMEABILITY_3D_ARRAYS | CONDUCTIVITY_3D_ARRAYS
+                    | {'mu_dc_loss', SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._host_dirty = True
-        if names & (PERMEABILITY_3D_ARRAYS | {SATURATION_ARRAY}):
+        if names & (PERMEABILITY_3D_ARRAYS | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._nonlinear_stale = True
 
     def add_bh_curve(self, mask, rows) -> bool:
@@ -344,9 +346,11 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._nonlinear_stale = False
         polarization = (self._host_material(SATURATION_ARRAY)
                         if SATURATION_ARRAY in self.domain.materials.property_names() else None)
+        scale = (self._host_material(MAGNETIZATION_SCALE_ARRAY)
+                 if self._bh_curves and MAGNETIZATION_SCALE_ARRAY in self.domain.materials.property_names() else None)
         curves = effective_curves(self.window, self._permeabilities(), polarization,
                                   [mask for mask, _ in self._bh_curves], [curve for _, curve in self._bh_curves],
-                                  self._label(), 'element')
+                                  self._label(), 'element', scale)
         if curves is None or not curves.same_items(self._effective):
             self._effective_state = None if curves is None else curves.initial_log_reluctivity()
         self._effective = curves

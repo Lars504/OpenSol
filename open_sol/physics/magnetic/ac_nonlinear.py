@@ -189,30 +189,54 @@ class EffectiveTable:
         if not (np.isfinite(self.flux).all() and (np.diff(self.flux) > 0.0).all()):
             raise ValueError('bh_curve: the fundamental of the table is not strictly increasing (a degenerate table)')
         self.initial = float(curve.initial_reluctivity)
+        # largest B1 / (mu0 H0) (the scaled inverse's bracket: tables often start convex, above the initial value)
+        self._largest_permeability = max(1.0 / (MU0 * self.initial), float(np.max(self.flux / (MU0 * self.field))))
         self._log_field = np.log(self.field)
         self._log_flux = np.log(self.flux)
 
-    def reluctivity(self, peak) -> np.ndarray:
+    def reluctivity(self, peak, scale=None) -> np.ndarray:
+        """nu_eff at the peaks B_p; scale (per peak, None = 1): the Curie law's magnetisation scale s, B1_s(H0) = mu0
+        H0 + s (B1(H0) - mu0 H0) (linear in the curve), inverted by bisection on ln H0 (table_fundamental below)."""
         peak = np.asarray(peak, dtype=np.float64)
         positive = peak > 0.0
         target = np.where(positive, peak, 1.0)
+        if scale is not None:
+            scale = np.broadcast_to(np.asarray(scale, dtype=np.float64), peak.shape)
+            initial = 1.0 / (MU0 + scale * (1.0 / self.initial - MU0))
+            low = np.log(target / (MU0 * (1.0 + scale * (self._largest_permeability - 1.0))))
+            high = np.log(target / MU0)
+            for _ in range(_BISECTION_STEPS):
+                middle = 0.5 * (low + high)
+                field = np.exp(middle)
+                below = MU0 * field + scale * (self.fundamental(field) - MU0 * field) < target
+                low = np.where(below, middle, low)
+                high = np.where(below, high, middle)
+            return np.where(positive, np.exp(0.5 * (low + high)) / target, initial)
         field = np.exp(np.interp(np.log(target), self._log_flux, self._log_field))
         field = np.where(target < self.flux[0], target * self.initial, field)
         field = np.where(target > self.flux[-1], self.field[-1] + (target - self.flux[-1]) / MU0, field)
         return np.where(positive, field / target, self.initial)
 
+    def fundamental(self, field) -> np.ndarray:
+        """B1 [T] at H0 = field (> 0) from the grid: H0 / nu_initial below it, log-log interpolation on it, B1_top + mu0
+        (H0 - H_top) above it."""
+        flux = np.exp(np.interp(np.log(field), self._log_field, self._log_flux))
+        flux = np.where(field < self.field[0], field / self.initial, flux)
+        return np.where(field > self.field[-1], self.flux[-1] + MU0 * (field - self.field[-1]), flux)
+
 
 class EffectiveCurves:
     """The saturating items (window cells / elements, int64 (k,) ascending) of an 'effective_curve' solve: per item
-    mu_dc (loss tangent and the Frohlich-Kennelly curve), J_s (0 on table items) and the index of its EffectiveTable
-    (-1: the J_s curve)."""
+    mu_dc (loss tangent and the Frohlich-Kennelly curve), J_s (0 on table items), the index of its EffectiveTable
+    (-1: the J_s curve) and the table magnetisation scale (the Curie law; None = 1 everywhere)."""
 
-    def __init__(self, items, permeability, polarization, tables, table_index):
+    def __init__(self, items, permeability, polarization, tables, table_index, scale=None):
         self.items = np.asarray(items, dtype=np.int64)
         self.permeability = np.asarray(permeability, dtype=np.float64)
         self.polarization = np.asarray(polarization, dtype=np.float64)
         self.tables = tuple(tables)
         self.table_index = np.asarray(table_index, dtype=np.int64)
+        self.scale = None if scale is None else np.asarray(scale, dtype=np.float64).reshape(-1)
         self._frohlich = np.flatnonzero(self.table_index < 0)
 
     @property
@@ -227,7 +251,7 @@ class EffectiveCurves:
         values[rows] = frohlich_effective_reluctivity(peak[rows], self.permeability[rows], self.polarization[rows])
         for index, table in enumerate(self.tables):
             rows = np.flatnonzero(self.table_index == index)
-            values[rows] = table.reluctivity(peak[rows])
+            values[rows] = table.reluctivity(peak[rows], None if self.scale is None else self.scale[rows])
         return values
 
     def initial_log_reluctivity(self) -> np.ndarray:
@@ -238,11 +262,12 @@ class EffectiveCurves:
         return other is not None and np.array_equal(self.items, other.items)
 
 
-def effective_curves(window, permeability, polarization, curve_masks, curves, label, item):
+def effective_curves(window, permeability, polarization, curve_masks, curves, label, item, scale=None):
     """EffectiveCurves of the window items (bool (n,)) with J_s > 0 and mu_dc > 1 (polarization (n,) or None) or under a
     B-H table (curve_masks: bool (n,) host masks of curves, saturation.BHCurve with host arrays; later wins), None
     when none saturates. permeability (n, d) mu_dc per axis: a J_s item with differing axes, a table item with J_s >
-    0, or a table that bh_curve accepted but whose fundamental degenerates raise."""
+    0, or a table that bh_curve accepted but whose fundamental degenerates raise. scale: (n,) table magnetisation
+    scale of the Curie law (the magnetization_scale array; None without it)."""
     permeability = np.asarray(permeability, dtype=np.float64)
     saturating = np.zeros(window.shape, dtype=bool)
     if polarization is not None:
@@ -262,7 +287,8 @@ def effective_curves(window, permeability, polarization, curve_masks, curves, la
     polarization_items = (np.zeros(items.size) if polarization is None
                           else np.where(table_index[items] >= 0, 0.0, polarization[items]))
     return EffectiveCurves(items, permeability[items, 0], polarization_items,
-                           [EffectiveTable(curve) for curve in curves], table_index[items])
+                           [EffectiveTable(curve) for curve in curves], table_index[items],
+                           None if scale is None else np.asarray(scale, dtype=np.float64).reshape(-1)[items])
 
 
 def effective_iteration(label, physics, tolerance, max_iterations, relaxation) -> DampedIteration:

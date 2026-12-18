@@ -27,6 +27,7 @@ from ...model.geometry import expand_entities
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
+from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_magnets import MAGNET_PARAMS, library_curve_note, magnet_material_issues, magnet_refusal_issues
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_PROPERTY_ARRAYS, MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)
@@ -187,6 +188,7 @@ _MATERIAL_PROPERTIES = (
     _BH_CURVE,
     USE_LIBRARY_CURVE,
     *MAGNET_PARAMS,   # the nonlinear magnet law (definition_magnets; triangles only)
+    *CURIE_PARAMS,    # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 MAGNETOSTATICS_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: the AC / transient types reuse the Params
 
@@ -673,7 +675,7 @@ def validate_magnetic_common(vctx, physics_spec, settings_values, type_text):
     """Anchor (planar: not every face symmetry without a held region), one external field, precision / CG limit (when
     the type has them), face / held-object conflicts, axisymmetric rules; shared with magnetic_fields_ac."""
     path = ('physics', physics_spec.name)
-    issues = []
+    issues = curie_issues(vctx, physics_spec)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     n_external = sum(1 for feature in enabled if feature.type == 'external_field')
     if n_external > 1:

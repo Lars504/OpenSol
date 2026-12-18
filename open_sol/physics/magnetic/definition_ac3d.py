@@ -39,7 +39,8 @@ from .definition_ac import (AC_NONLINEAR_SETTINGS, FREQUENCY_PARAM, MAGNETIC_AC_
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
-from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA,
+from .definition_curie import CURIE_PARAMS, curie_issues
+from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_3D_PROPERTY_ARRAYS, MAGNETIC_AC_3D_SCHEMA, OPTIONAL_CURIE_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)
 from .body_force import magnetic_force_feature
 from .infinite_elements import INFINITE_ELEMENTS_AC_3D, has_infinite_elements
@@ -99,6 +100,7 @@ _MATERIAL_PROPERTIES = (
                   'an insulator.\n\nTypical: copper 5.8e7, aluminium 3.8e7, steel about 1e6 to 2e6.'),
     *(_conductivity(f'sigma_dc_{axis}{axis}', f'Static conductivity along {axis}', 'Overrides sigma_dc for this axis.',
                     f"Static conductivity along {axis}; replaces 'Static conductivity' there.") for axis in 'xyz'),
+    *CURIE_PARAMS,   # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
 # public: magnetic_fields_transient_3d reuses these Param objects (sigma_dc, sigma_dc_xx / _yy / _zz)
@@ -529,6 +531,7 @@ def _validate_ac_3d(vctx, physics_spec, settings_values):
     (error), the host direct size limits; once per model an info without conductors."""
     path = ('physics', physics_spec.name)
     issues = nedelec_mirror_issues(vctx, physics_spec, MAGNETIC_AC_3D_TYPE_NAME)
+    issues.extend(curie_issues(vctx, physics_spec))
     n_external = sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'external_field')
     if n_external > 1:
         issues.append(Issue('error', path, f'{n_external} external_field features: at most one per physics'))
@@ -978,7 +981,7 @@ MAGNETIC_FIELDS_AC_3D = PhysicsType(
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=dict(MAGNETIC_AC_3D_SCHEMA),
     optional_material_schema={'mu_dc_loss': (0.0, ('mu_dc_loss',)),
-                              SATURATION_ARRAY: OPTIONAL_MAGNETIC_3D_SCHEMA[SATURATION_ARRAY]},
+                              SATURATION_ARRAY: OPTIONAL_MAGNETIC_3D_SCHEMA[SATURATION_ARRAY], **OPTIONAL_CURIE_SCHEMA},
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     supported_studies=(STATIONARY_STUDY,),

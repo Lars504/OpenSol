@@ -17,7 +17,8 @@ from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_
 from ...fem.mesher import window_inset
 from ...fem.renderer import FEMFieldRenderer
 from .magnet_law import MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION, magnet_law_from_arrays
-from .materials import MAGNETIC_SCHEMA, PERMEABILITY_ARRAYS, REMANENCE_ARRAYS, SATURATION_ARRAY
+from .materials import (MAGNETIC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS, REMANENCE_ARRAYS,
+                        SATURATION_ARRAY)
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .renderer import MAGNETIC_FIELD_INFOS
 from .saturation import (TRIANGLE_NONLINEAR_METHODS, bh_curve, refuse_curve_conflicts, saturation_curve_terms,
@@ -294,7 +295,8 @@ class MagneticFEMPhysics(TriangleMagneticBase):
 
     def materials_changed(self, names) -> None:
         names = set(names)
-        if names & (PERMEABILITY_ARRAYS | set(REMANENCE_ARRAYS) | {SATURATION_ARRAY} | set(MAGNET_ARRAYS)):
+        if names & (PERMEABILITY_ARRAYS | set(REMANENCE_ARRAYS) | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}
+                    | set(MAGNET_ARRAYS)):
             self._materials_dirty = True   # a magnet parameter change (temperature) keeps the demagnetisation
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
@@ -571,10 +573,13 @@ class MagneticFEMPhysics(TriangleMagneticBase):
                 curves.append(lambda magnitude, elements: saturation_curve_terms(
                     magnitude, mu_xx[elements][:, None], polarization[elements][:, None], np))
                 curve_index[saturating] = 0
+        # the Curie law's table magnetisation scale (curie.py; None without the coupling)
+        scale = _host(materials.magnetization_scale) if MAGNETIZATION_SCALE_ARRAY in names else None
         for mask, curve in self._bh_curves:
             refuse_curve_conflicts(self._label(), 'element', curve_and_polarization=bool((mask & saturating).any()))
             curve_index[mask] = len(curves)
-            curves.append(lambda magnitude, elements, curve=curve: tabulated_curve_terms(magnitude, curve, np))
+            curves.append(lambda magnitude, elements, curve=curve: tabulated_curve_terms(
+                magnitude, curve, np, None if scale is None else scale[elements][:, None]))
         refuse_curve_conflicts(self._label(), 'element', saturating_remanence=remanence is not None and bool(
             ((curve_index >= 0) & (remanence != 0.0).any(axis=1)).any()))
         remanence = self._bind_magnets(names, window, mu_xx, mu_yy, remanence, curve_index)

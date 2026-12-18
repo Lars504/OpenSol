@@ -12,7 +12,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   magnetic_fields_transient_3d (tetrahedra only, `definition_transient3d.py`), then magnetostrictive_vibration
   (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params). Both transient
   types also register `definition_machine`'s machine_outputs / machine_series (rotating-machine post-processing).
-  `selftests_coupled.py` is registered by coupling/definitions_magnetic; `selftests_ac.py` holds only
+  `selftests_coupled.py` is registered by coupling/definitions_magnetic, `selftests_curie.py` by
+  coupling/definitions_curie (the six Curie Params live in `definition_curie.py`, added to every magnetic type's
+  material Params; `curie_issues` warns from each type's validate); `selftests_ac.py` holds only
   `magnet_ac_axisymmetric_graded` (the psi-form cases of `selftests.py` run through the AC solver).
 - Every solver of both 2D types and the 3D type dispatches on `ctx.domain.grid_kind` in its definition's create:
   tensor (MagneticPhysics / MagneticACPhysics / MagneticPhysics3D), triangles (MagneticFEMPhysics /
@@ -1123,8 +1125,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Reset rules: caps start at 1 (virgin) with each build (so every sweep value: EM types never reuse sweep builds),
   `reset_records`, and a new magnet element set (refused once a run has stepped); a material change of the magnet
   arrays (temperature: B_r(T), H_ci(T) as expressions of a parameter or heat_T) keeps the caps, `set_parameters`
-  refitting J_a / H_k: the cap is a fraction of the knee term, so the lost share persists. bh_curve tables are not
-  temperature dependent. Start-up: A starts at 0, so a CONDUCTING magnet passes B ~ 0 (H ~ -B_r / (mu0 mu_rec))
+  refitting J_a / H_k: the cap is a fraction of the knee term, so the lost share persists. bh_curve tables follow T
+  only through heat_magnetic_curie's `magnetization_scale` (below). Start-up: A starts at 0, so a CONDUCTING magnet
+  passes B ~ 0 (H ~ -B_r / (mu0 mu_rec))
   during the first steps and a weak magnet demagnetises there (no exemption: ramp the model or give the magnet
   sigma_dc 0).
 - Initial JA magnetisation (`ja_initial_m_*`, `magnet_law.magnetize_ja`): the JA state starts at H = 0, M = Mirr = M0,
@@ -1142,6 +1145,27 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   loss goes to the scheme remainder. Kim J_c uses the step-start element-mean B (lag). Its elements need sigma_dc 0,
   no coil / solid conductor / band; the all-natural pin of `_bind_held` is skipped with superconductors (they fix
   the constant). 3D superconductors are not implemented (an H formulation would be the natural choice there).
+
+## Curie law (`curie.py`, coupling heat_magnetic_curie in coupling/definitions_curie)
+- Scaling law only (no temperature axis on MaterialTable): M_s(T) / M_s(T_ref) = s =
+  ((1 - T/T_c) / (1 - T_ref/T_c))^beta multiplies the magnetisation part of every curve (mu_dc - 1,
+  saturation_polarization, mu_dc_loss, B - mu0 H of a bh_curve); magnets: B_r, magnet_saturation x (1 + alpha_Br
+  (T - T_ref)), H_ci, knee width x (1 + alpha_Hc (T - T_ref)), both 0 at T_c. Above T_c s = min(1, C / (T - T_c)
+  / chi_ref) with the Curie-Weiss constant C (default 0: s = 0), so C > 0 makes s JUMP at T_c (Param help says so).
+- The writer (`CurieTemperatureWriter`) writes the material arrays of curie_temperature > 0 items (per element, element
+  T of the heat state 'T' on the SAME mesh) and keeps the base values it read at its first transfer: like the
+  magneto-elastic writers, a reused sweep build or a user change of the arrays after the first step is not seen. It
+  refuses parked arrays, ja_ms > 0 (Jiles-Atherton) and state-dependent expressions of a scaled array (validate).
+- bh_curve tables are never rewritten: every bh_curve consumer (tensor 2D / 3D `tabulated_reluctivity`, FEM
+  `tabulated_curve_terms`, AC `effective_curves`, both transients' constitutive points) reads the optional
+  `magnetization_scale` array (default 1). A new curve consumer must read it too, or it silently ignores the Curie law.
+- Floors keep the solvers' item sets constant (the transients refuse set changes mid-run): s, B_r, H_ci, J_s never
+  below 1e-6 of the reference, and mu_dc of a J_s item stays one float32 ulp above 1. Air above T_c is therefore
+  1e-6-magnetic, not exactly air; self-tests compare against that.
+- After a write the writer calls `materials_changed` on EVERY solver whose domain holds the same MaterialGrid (not
+  only the coupling target): each magnetic solver marks its saturation / effective curves / operator stale for the
+  Curie arrays. The time-dependent runner applies couplings after the solvers step, so the first magnetic step runs
+  at the reference values.
 
 ## Self-tests
 - Coils / homogenization: `selftests_coils3d.py` (registered by definition3d: the computed drive's leg currents on a
@@ -1218,6 +1242,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   transversely magnetised cylinder (uniform interior field: the load line B = -mu0 N H, N from the far box, 1e-2), H = 0
   with all faces PMC (B = B_r(T)), and the superconducting slab (heavy) against a 1D H-formulation solution of
   the same power law: never Bean's closed form, flux creep at n = 30 puts the loss well above it.
+- `selftests_curie.py` (coupling/definitions_curie): the law, the scaled tables against tables rebuilt with B - mu0 H
+  x s and the AC effective reluctivity of the rebuilt table (no run); a 1D core between two current sheets (P2,
+  linear A: exact) from iron to air above T_c, and a magnet with all faces PMC (B = B_r(T)) in
+  magnetic_fields_transient.
+  Heat holds only x_lo at T (no heat face feature on a magnetic mirror plane: a warning there).
 - Paper-matched versions of the needle templates (Carey 2026 Eq. 2): `experiments/Ben_flux/` (3D: `needle_3d/`).
 - `selftests_periodic.py` (definition_transient): a 1D-cut iron slab under a coil strip. x_hi is natural: a symmetry
   plane only beside magnetic_fields_ac (no perfect magnetic conductor there; the same image factors in both models),

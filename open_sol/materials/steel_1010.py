@@ -6,7 +6,7 @@ from ._base import BH_TABLE, Material, MaterialTable
 STEEL_1010 = Material(
     name='steel_1010',
     # mu_dc: about the secant of the first table row (the initial permeability of the linear types)
-    magnetic=dict(mu_dc=1200.0),
+    magnetic=dict(mu_dc=1200.0, curie_temperature=1040.0),
     electrical=dict(sigma_dc=7.0e6),
     thermal=dict(k=52.0, rho=7870.0, cp_=448.0, alpha=1.22e-5),
     mechanical=dict(youngs_modulus=2.05e11, poisson_ratio=0.29),
@@ -21,7 +21,8 @@ STEEL_1010 = Material(
                 'representative, not a measured product: the B-H table (bh_curve) is a DC curve (max relative '
                 'permeability ~2000 near 0.75 T; cold-drawn or machined stock is harder); mu_dc is its low-field '
                 'secant, the initial permeability of the linear types (set use_library_curve false to drop the '
-                'curve). Temperature coefficient of resistivity ~0.005 /K.',
+                'curve). Temperature coefficient of resistivity ~0.005 /K. '
+                'curie_temperature (heat_magnetic_curie) is a typical value, unverified.',
     summary='Low-carbon steel 1010 (annealed): typical datasheet B-H curve, conductivity, heat and elastic data.\n\n'
             'Representative values; cold-worked stock is magnetically harder.',
 )

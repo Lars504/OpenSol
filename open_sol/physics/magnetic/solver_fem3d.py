@@ -27,7 +27,8 @@ from ...fem.sampling3d import evaluate_lagrange_3d, evaluate_nedelec_3d
 from .coils_general3d import coil_per_ampere, open_terminal
 from .fields import (MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PERMEABILITY_NAME,
                      MAGNETIC_3D_PROBE_COMPONENTS)
-from .materials import MAGNETIC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
+from .materials import (MAGNETIC_3D_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS,
+                        SATURATION_ARRAY)
 from .lorentz3d import rule_positions
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .renderer import MAGNETIC_3D_FIELD_INFOS
@@ -105,6 +106,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._nonlinear_mask = None     # their bool element mask (the set comparison of the next refresh)
         self._compact_curves = []       # (bool mask over the saturating elements, BHCurve) per add_bh_curve
         self._saturation = None         # float64 J_s of the saturating elements
+        self._magnetization_scale = None   # float64 Curie-law table scale of the saturating elements (None: 1)
         self._log_permeability_state = None   # float64 ln mu_r per saturating element (warm start); None = mu_dc
         self._saturation_stale = True
         self._permeability = None       # host float64 (n_elements, 3) mu_dc of the last full assembly
@@ -144,7 +146,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             self.system.operator_dirty = True
         if names.intersection(REMANENCE_3D_ARRAYS):
             self._source_dirty = True
-        if SATURATION_ARRAY in names:
+        if SATURATION_ARRAY in names or MAGNETIZATION_SCALE_ARRAY in names:
             self._saturation_stale = True
             self.system.operator_dirty = True
 
@@ -244,10 +246,12 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         magnitude = self._values['B_rms'][elements]
         secant, differential, _ = saturation_curve_terms(magnitude, self._permeability[elements, 0],
                                                          self._saturation[keep], np)
+        scale = self._magnetization_scale
         for compact, curve in self._compact_curves:
             rows = np.flatnonzero(compact[keep])
             if rows.size:
-                secant[rows], differential[rows], _ = tabulated_curve_terms(magnitude[rows], curve, np)
+                secant[rows], differential[rows], _ = tabulated_curve_terms(
+                    magnitude[rows], curve, np, None if scale is None else scale[keep][rows])
         return elements, flux, reluctivity_pairs(flux, secant, differential)
 
     def lorentz_force_density(self) -> tuple:
@@ -782,6 +786,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._saturation = (np.zeros(elements.size) if saturating is None
                             else np.where(saturating, saturation, 0.0)[elements])
         self._compact_curves = [(compact, curve) for compact, (_, curve) in zip(compact_masks, self._bh_curves)]
+        scale = self._host_material(MAGNETIZATION_SCALE_ARRAY) if self._compact_curves else None
+        self._magnetization_scale = None if scale is None else scale[elements]   # the Curie law (curie.py)
         if MAGNETIC_3D_PERMEABILITY_NAME not in self._state:
             self._state[MAGNETIC_3D_PERMEABILITY_NAME] = self.xp.zeros(self.domain.mesh.n_elements, dtype=DTYPE)
 
@@ -807,7 +813,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         table on its elements)."""
         secant = saturation_permeability(field_strength, self._permeability[self._nonlinear, 0], self._saturation, np)
         for compact, curve in self._compact_curves:
-            secant = np.where(compact, 1.0 / (MU0 * tabulated_reluctivity(field_strength, curve, np)), secant)
+            secant = np.where(compact, 1.0 / (MU0 * tabulated_reluctivity(field_strength, curve, np,
+                                                                          self._magnetization_scale)), secant)
         return np.log(secant)
 
     def _coil_field(self, coil_dofs, chunk):

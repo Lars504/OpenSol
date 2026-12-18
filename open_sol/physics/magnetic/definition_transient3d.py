@@ -52,6 +52,7 @@ from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_
                                  machine_time_items)
 from .definition_sliding3d import (SLIDING_FEATURE, SLIDING_FEATURE_TYPE, SLIDING_SCALAR_SUFFIXES,
                                   sliding_positions)
+from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
                                  magnet_material_issues)
 from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
@@ -179,6 +180,7 @@ _MATERIAL_PROPERTIES = (
     *_JA_PROPERTIES,
     *MAGNET_PARAMS,          # nonlinear magnets and the initial JA magnetisation (definition_magnets)
     *JA_INITIAL_3D_PARAMS,
+    *CURIE_PARAMS,           # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 _BH_CURVE = _named(_MATERIAL_PROPERTIES, BH_CURVE_PROPERTY)
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES if param.name not in REMANENCE_3D_ARRAYS)
@@ -481,6 +483,7 @@ def _validate_transient_3d(vctx, physics_spec, settings_values):
     """
     path = ('physics', physics_spec.name)
     issues = nedelec_mirror_issues(vctx, physics_spec, MAGNETIC_TRANSIENT_3D_TYPE_NAME)
+    issues.extend(curie_issues(vctx, physics_spec))
     issues.extend(face_conflicts(vctx, physics_spec, _FACE_FEATURES, path))
     issues.extend(_drive_issues(physics_spec, settings_values, path))
     issues.extend(_material_issues(vctx, physics_spec))

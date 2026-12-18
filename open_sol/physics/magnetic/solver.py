@@ -14,7 +14,8 @@ from ...core.fv_diffusion import (BCSide, DiffusionPhysicsBase, DiffusionSystem,
 from ...core.solver_base import quasi_static_step
 from .fields import MagneticFields2D
 from .kept_preconditioner import KeptPreconditionerSolver, kept_preconditioner_solver
-from .materials import MAGNETIC_SCHEMA, PERMEABILITY_ARRAYS, REMANENCE_ARRAYS, SATURATION_ARRAY
+from .materials import (MAGNETIC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS, REMANENCE_ARRAYS,
+                        SATURATION_ARRAY)
 from .mirror_totals import MirrorTotals, tensor_touched_faces
 from .renderer import MagneticRenderer
 from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, nonlinear_set, run_saturation_loop,
@@ -140,6 +141,7 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         self._log_reluctivity_state = None
         self._saturation = None         # float64 J_s [T] of the saturating cells (k,), None = no J_s > 0
         self._bh_curves = []            # (window bool mask, cupy saturation.BHCurve) per add_bh_curve, later wins
+        self._magnetization_scale = None   # float64 (k,) Curie-law table scale of the saturating cells (None: 1)
         self._nonlinear = False         # J_s > 0 or a B-H table somewhere: the saturation loop runs
         self._nonlinear_cells = None    # window bool mask of the last refresh's saturating cells
         self._nonlinear_flat = None     # their flat window indices (k,): the compact loop state's cells
@@ -223,7 +225,7 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         if names.intersection(REMANENCE_ARRAYS):
             self._remanence_stale = True
             self._source_dirty = True
-        if SATURATION_ARRAY in names:
+        if SATURATION_ARRAY in names or MAGNETIZATION_SCALE_ARRAY in names:
             self._saturation_stale = True
             self.system.operator_dirty = True
 
@@ -536,6 +538,9 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
             self._saturation = saturation.reshape(-1)[flat]
         # the B-H curve cells of each table among the saturating cells (compact masks)
         self._compact_curves = [(mask, curve) for mask, (_, curve) in zip(compact_masks, self._bh_curves)]
+        self._magnetization_scale = None
+        if self._compact_curves and MAGNETIZATION_SCALE_ARRAY in names:   # the Curie law (curie.py)
+            self._magnetization_scale = materials.magnetization_scale[window].astype(np.float64).reshape(-1)[flat]
 
     def _solve_saturated(self):
         """Fixed point on ln nu (saturation.run_saturation_loop, Anderson-mixed or damped Picard): each iteration
@@ -601,7 +606,7 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         else:
             nu_xx, nu_yy = 1.0 / (MU0 * mu_xx), 1.0 / (MU0 * mu_yy)
         for mask, curve in self._compact_curves:
-            tabulated = tabulated_reluctivity(field_magnitude, curve, xp)
+            tabulated = tabulated_reluctivity(field_magnitude, curve, xp, self._magnetization_scale)
             nu_xx = xp.where(mask, tabulated, nu_xx)
             nu_yy = xp.where(mask, tabulated, nu_yy)
         return xp.log(xp.stack((nu_xx, nu_yy)))

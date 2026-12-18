@@ -6,7 +6,7 @@ from ._base import BH_TABLE, Material, MaterialTable
 ELECTRICAL_STEEL_M400_50A = Material(
     name='electrical_steel_m400_50a',
     # mu_dc: about the secant of the first table row (the initial permeability of the linear types)
-    magnetic=dict(mu_dc=2000.0),
+    magnetic=dict(mu_dc=2000.0, curie_temperature=1023.0),
     electrical=dict(sigma_dc=2.4e6),
     thermal=dict(k=30.0, rho=7700.0, cp_=490.0, alpha=1.2e-5),
     mechanical=dict(youngs_modulus=2.0e11, poisson_ratio=0.29),
@@ -26,7 +26,8 @@ ELECTRICAL_STEEL_M400_50A = Material(
                 'use_library_curve false to drop the curve). sigma_dc is the sheet value (a 2D cross section of the '
                 'stack or a homogenised stack needs its own value). Core loss (not held here): P1.5/50 ~3.3-4.0 '
                 'W/kg. Thermal conductivity in-plane; across a stack ~1-3 W/mK. Temperature coefficient of '
-                'resistivity ~0.001 /K.',
+                'resistivity ~0.001 /K. '
+                'curie_temperature (heat_magnetic_curie) is a typical value, unverified.',
     summary='Non-oriented electrical steel, grade M400-50A (0.5 mm laminations): typical datasheet B-H curve, '
             'conductivity, heat and elastic data.\n\n'
             'Representative values of the grade, not a measured product. The curve saturates near 2 T.',

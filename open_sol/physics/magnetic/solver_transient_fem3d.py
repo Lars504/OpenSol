@@ -90,7 +90,7 @@ from .magnet_law import (MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MA
                          magnetize_ja)
 from .lorentz3d import rule_positions
 from .materials import (CONDUCTIVITY_3D_ARRAYS, JA_INITIAL_3D_ARRAYS, MAGNETIC_TRANSIENT_3D_SCHEMA,
-                        PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
+                        MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
 from .motion3d import element_peclet, moving_conductor, refuse_mirror_misfit, refuse_variant_region, velocity_blocks
 from .operator_cache import OPERATOR_CACHE_SIZE, OperatorCache, scale_key
 from .nedelec_common3d import (AXES, CONDUCTIVITY_NAMES, ORDERS, PERMEABILITY_NAMES, POST_CHUNK, NedelecMagnetics3D,
@@ -134,12 +134,13 @@ _Attempt3D = namedtuple('_Attempt3D', 'state iterations history scale time dt cu
 _CachedOperator = namedtuple('_CachedOperator', 'constant factor revision')   # (data, bordered matrix), its factor
 
 
-def constitutive_points(flux, curve_index, permeability, polarization, curves) -> tuple:
+def constitutive_points(flux, curve_index, permeability, polarization, curves, scale=None) -> tuple:
     """(H (m, q, 3) [A/m], tangent D (m, q, 6) [m/H] in fem.assembly3d pair order (xx, yy, zz, xy, xz, yz), energy
     density w (m, q) [J/m^3]) of rule-point flux densities B (m, q, 3) on saturating elements: curve_index (m,) -1 the
     J_s curve of permeability (m,) mu_dc and polarization (m,) J_s (saturation.saturation_curve_terms), k >= 0 the
-    BHCurve curves[k] (tabulated_curve_terms); H = nu B, D = nu I + (nu_d - nu) e e^T (e = B / |B|). The single-valued
-    half of the Newton loop's constitutive seam (_points; the Jiles-Atherton elements go to HysteresisPoints3D)."""
+    BHCurve curves[k] (tabulated_curve_terms, its magnetisation times scale (m,), the Curie law; None = 1); H = nu B,
+    D = nu I + (nu_d - nu) e e^T (e = B / |B|). The single-valued half of the Newton loop's constitutive seam (_points;
+    the Jiles-Atherton elements go to HysteresisPoints3D)."""
     magnitude = np.sqrt(np.einsum('mqc,mqc->mq', flux, flux))
     secant = np.empty_like(magnitude)
     differential = np.empty_like(magnitude)
@@ -152,7 +153,8 @@ def constitutive_points(flux, curve_index, permeability, polarization, curves) -
     for index, curve in enumerate(curves):
         rows = curve_index == index
         if rows.any():
-            secant[rows], differential[rows], energy[rows] = tabulated_curve_terms(magnitude[rows], curve, np)
+            secant[rows], differential[rows], energy[rows] = tabulated_curve_terms(
+                magnitude[rows], curve, np, None if scale is None else scale[rows, None])
     if (curve_index >= len(curves)).any():
         raise ValueError(f'constitutive_points: curve index beyond the {len(curves)} curves')
     safe = np.where(magnitude > 0.0, magnitude, 1.0)
@@ -514,8 +516,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                  'run')
             self._hysteresis = None   # rebuilt and magnetised from the new arrays at the next build
             self._host_dirty = True
-        if names & (PERMEABILITY_3D_ARRAYS | CONDUCTIVITY_3D_ARRAYS | {SATURATION_ARRAY, *REMANENCE_3D_ARRAYS}
-                    | set(MAGNET_ARRAYS)):
+        if names & (PERMEABILITY_3D_ARRAYS | CONDUCTIVITY_3D_ARRAYS
+                    | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY, *REMANENCE_3D_ARRAYS} | set(MAGNET_ARRAYS)):
             self._host_dirty = True   # a magnet parameter change (temperature) keeps the caps
 
     def reset_records(self) -> None:
@@ -1625,6 +1627,9 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                else 0.0)   # m^3
         self._nonlinear_mu = permeability[nonlinear, 0]
         self._nonlinear_polarization = polarization[nonlinear]
+        scale = (self._host_material(MAGNETIZATION_SCALE_ARRAY)
+                 if curves and MAGNETIZATION_SCALE_ARRAY in self.domain.materials.property_names() else None)
+        self._nonlinear_scale = None if scale is None else scale[nonlinear]   # the Curie law (curie.py)
         self._curves = curves
         self._reluctivity = reluctivity
         self._sigma_eddy = sigma_eddy
@@ -2270,6 +2275,14 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         if self.circuit is not None:
             self.circuit.operator_changed(key)
 
+    def _scale_of(self, part, rows=None):
+        """The Curie-law table scale of the nonlinear elements `part` (indices into self._nonlinear; then rows of
+        them), None without the coupling."""
+        if self._nonlinear_scale is None:
+            return None
+        scale = self._nonlinear_scale[part]
+        return scale if rows is None else scale[rows]
+
     def _points(self, chunk, part, flux) -> tuple:
         """(H (m, q, 3), tangent D (m, q, 6), energy density w (m, q); 0 on hysteretic elements) at the rule-point flux
         of the nonlinear elements chunk = self._nonlinear[part]: constitutive_points on the single-valued curves, the
@@ -2279,7 +2292,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         magnet = curve == MAGNET
         if not (hysteretic.any() or magnet.any()):
             return constitutive_points(flux, curve, self._nonlinear_mu[part], self._nonlinear_polarization[part],
-                                       self._curves)
+                                       self._curves, self._scale_of(part))
         field = np.empty_like(flux)
         tangent = np.empty(flux.shape[:2] + (6,))
         density = np.zeros(flux.shape[:2])
@@ -2291,7 +2304,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         if single.any():
             field[single], tangent[single], density[single] = constitutive_points(
                 flux[single], curve[single], self._nonlinear_mu[part][single],
-                self._nonlinear_polarization[part][single], self._curves)
+                self._nonlinear_polarization[part][single], self._curves, self._scale_of(part, single))
         if hysteretic.any():
             field[hysteretic], tangent[hysteretic] = self._hysteresis.evaluate(
                 self._hysteretic_position[chunk[hysteretic]], flux[hysteretic])
@@ -2840,7 +2853,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                 part = np.searchsorted(self._nonlinear, chunk[single])
                 field[single], _, density[single] = constitutive_points(
                     flux[single], self._nonlinear_curve[part], self._nonlinear_mu[part],
-                    self._nonlinear_polarization[part], self._curves)
+                    self._nonlinear_polarization[part], self._curves, self._scale_of(part))
             rows = nonlinear[hysteretic_rows]
             if rows.size:
                 slots = self._hysteretic_position[chunk[rows]]

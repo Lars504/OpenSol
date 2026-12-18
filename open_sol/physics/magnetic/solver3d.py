@@ -24,7 +24,8 @@ from .coils3d import coil_drive_per_ampere
 from .kept_preconditioner import KeptPreconditionerSolver, kept_preconditioner_solver
 from .fields import (MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PERMEABILITY_NAME,
                      MAGNETIC_3D_PROBE_COMPONENTS, MagneticFields3D)
-from .materials import MAGNETIC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
+from .materials import (MAGNETIC_3D_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS,
+                        SATURATION_ARRAY)
 from .mirror_totals import MirrorTotals, tensor_touched_faces
 from .renderer import MagneticRenderer3D
 from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, nonlinear_set, run_saturation_loop,
@@ -100,6 +101,7 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         self._log_permeability_state = None   # loop state (warm start of the next loop); None = linear mu_dc
         self._saturation = None         # float64 J_s [T] of the saturating cells (k,), None = no J_s > 0
         self._bh_curves = []            # (window bool mask, saturation.BHCurve) per add_bh_curve, later wins
+        self._magnetization_scale = None   # float64 (k,) Curie-law table scale of the saturating cells (None: 1)
         self._nonlinear_cells = None    # bool window of the J_s > 0 and curve cells; None: no loop
         self._nonlinear_flat = None     # their flat window indices (k,): the compact loop state's cells
         self._saturation_stale = True
@@ -152,7 +154,7 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         if names.intersection(REMANENCE_3D_ARRAYS):
             self._drive_stale = True
             self._source_dirty = True
-        if SATURATION_ARRAY in names:
+        if SATURATION_ARRAY in names or MAGNETIZATION_SCALE_ARRAY in names:
             self._saturation_stale = True
             self.system.operator_dirty = True
 
@@ -510,6 +512,9 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         if saturating is not None:   # compact J_s and curve masks on the saturating cells (C order)
             self._saturation = saturation.reshape(-1)[flat]
         self._compact_curves = [(mask, curve) for mask, (_, curve) in zip(compact_masks, self._bh_curves)]
+        self._magnetization_scale = None
+        if self._compact_curves and MAGNETIZATION_SCALE_ARRAY in names:   # the Curie law (curie.py)
+            self._magnetization_scale = materials.magnetization_scale[window].astype(np.float64).reshape(-1)[flat]
         fields = self.fields
         if not fields.has_effective_permeability:
             fields.allocate_effective_permeability()
@@ -562,7 +567,8 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         secant = (permeability if self._saturation is None
                   else saturation_permeability(field_magnitude, permeability, self._saturation, xp))
         for mask, curve in self._compact_curves:
-            secant = xp.where(mask, 1.0 / (MU0 * tabulated_reluctivity(field_magnitude, curve, xp)), secant)
+            secant = xp.where(mask, 1.0 / (MU0 * tabulated_reluctivity(field_magnitude, curve, xp,
+                                                                       self._magnetization_scale)), secant)
         return xp.log(secant)
 
     def _update_corner_anchor(self):

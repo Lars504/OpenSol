@@ -3,7 +3,8 @@ curve B = mu0 H + J_s a H / (1 + a H), a = mu0 (mu_dc - 1) / J_s, with its close
 (and the secant permeability of |H| for magnetostatics_3d), and
 the tabulated piecewise-linear bh_curve with its secant reluctivity |H| / B(|H|) (forward interpolation). Stage 5
 (triangles, Newton): both curves B-indexed with the secant nu, differential nu_d = d|H| / d|B| and energy density
-w(|B|) = int_0^B H dB (*_curve_terms). The Anderson / Picard loops' nonlinear set (nonlinear_set) and driver
+w(|B|) = int_0^B H dB (*_curve_terms); the table's magnetisation B - mu0 H optionally scaled per point (scale=: the
+Curie law of curie.py). The Anderson / Picard loops' nonlinear set (nonlinear_set) and driver
 (run_saturation_loop) shared by the tensor 2D / 3D and tetrahedra solvers."""
 import math
 from dataclasses import dataclass
@@ -150,22 +151,31 @@ def bh_curve(rows, xp=np):
                    xp.asarray(node_slopes))
 
 
-def tabulated_reluctivity(field_strength, curve, xp):
+def tabulated_reluctivity(field_strength, curve, xp, scale=None):
     """nu = |H| / B(|H|) [m/H] at |H| = field_strength (>= 0, float64) of a BHCurve (its arrays in xp): B interpolated
-    linearly between the nodes, beyond the last node B_n + mu0 (H - H_n), at H = 0 the first segment's secant."""
+    linearly between the nodes, beyond the last node B_n + mu0 (H - H_n), at H = 0 the first segment's secant. scale
+    (broadcast to field_strength; None = 1): the Curie law's magnetisation scale, B = mu0 H + scale (B_table(H) - mu0
+    H) at the same H (curie.py)."""
     flux_density = xp.interp(field_strength, curve.field_strength, curve.flux_density)
     beyond = field_strength > curve.last_field_strength
     flux_density = xp.where(beyond, curve.last_flux_density + MU0 * (field_strength - curve.last_field_strength),
                             flux_density)
+    initial = curve.initial_reluctivity
+    if scale is not None:
+        flux_density = MU0 * field_strength + scale * (flux_density - MU0 * field_strength)
+        initial = 1.0 / (MU0 + scale * (1.0 / curve.initial_reluctivity - MU0))
     positive = field_strength > 0.0
-    return xp.where(positive, field_strength / xp.where(positive, flux_density, 1.0), curve.initial_reluctivity)
+    return xp.where(positive, field_strength / xp.where(positive, flux_density, 1.0), initial)
 
 
-def tabulated_curve_terms(flux_density, curve, xp):
+def tabulated_curve_terms(flux_density, curve, xp, scale=None):
     """(secant nu, differential nu_d [m/H], energy density w [J/m^3]) at |B| = flux_density (>= 0, float64) of a
     BHCurve, B-indexed: H(B) linear between the nodes (nu_d = the segment slope, w quadratic per segment), beyond the
     last node H_n + (B - B_n) / mu0; at B = 0 nu = the first segment's secant. The slope jumps at the nodes (w is C1):
-    within KINK_BAND of a node above B = 0 nu_d is the stiffer adjacent slope."""
+    within KINK_BAND of a node above B = 0 nu_d is the stiffer adjacent slope. scale (broadcast to flux_density; None =
+    1): the Curie law's magnetisation scale (scaled_tabulated_curve_terms)."""
+    if scale is not None:
+        return scaled_tabulated_curve_terms(flux_density, curve, scale, xp)
     nodes_b, nodes_h = curve.flux_density, curve.field_strength
     beyond = flux_density > curve.last_flux_density
     segment = xp.clip(xp.searchsorted(nodes_b, flux_density, side='right') - 1, 0, nodes_b.shape[0] - 2)
@@ -182,6 +192,59 @@ def tabulated_curve_terms(flux_density, curve, xp):
     differential = xp.where(at_node, curve.node_slopes[nearest], xp.where(beyond, 1.0 / MU0, slope))
     positive = flux_density > 0.0
     secant = xp.where(positive, field / xp.where(positive, flux_density, 1.0), curve.initial_reluctivity)
+    return secant, differential, energy
+
+
+def scaled_tabulated_curve_terms(flux_density, curve, scale, xp):
+    """tabulated_curve_terms of the table whose magnetisation B - mu0 H is scaled by `scale` (>= 0, per point,
+    broadcast with flux_density) at the same H (the Curie law, curie.py): the nodes keep their H_k and move to b_k =
+    mu0 H_k + s (B_k - mu0 H_k) (strictly increasing for any s >= 0), the node energies to mu0 H_k^2 / 2 + s (w_k - mu0
+    H_k^2 / 2) (exact: both parts are piecewise linear in H). O(points) memory: the segment is counted node by node
+    (the tables hold 10-25 rows), never a points x nodes array."""
+    flux_density, scale = xp.broadcast_arrays(xp.asarray(flux_density, dtype=np.float64),
+                                              xp.asarray(scale, dtype=np.float64))
+    nodes_h, nodes_b, node_energies = curve.field_strength, curve.flux_density, curve.node_energies
+    host_h = np.asarray(nodes_h.get() if hasattr(nodes_h, 'get') else nodes_h, dtype=np.float64)
+    host_b = np.asarray(nodes_b.get() if hasattr(nodes_b, 'get') else nodes_b, dtype=np.float64)
+    count = host_h.size
+    segment = xp.zeros(flux_density.shape, dtype=np.int64)
+    for node in range(1, count - 1):   # the origin lies below every |B| >= 0; the last node closes the last segment
+        free = MU0 * host_h[node]
+        segment += (free + scale * (host_b[node] - free) <= flux_density).astype(np.int64)
+
+    def scaled_flux(index):
+        field = nodes_h[index]
+        return field, MU0 * field + scale * (nodes_b[index] - MU0 * field)
+
+    def scaled_slope(index):   # dH / dB of segment index (index + 1 <= count - 1)
+        low_h, low_b = scaled_flux(index)
+        high_h, high_b = scaled_flux(index + 1)
+        return (high_h - low_h) / (high_b - low_b)
+
+    low_h, low_b = scaled_flux(segment)
+    high_h, high_b = scaled_flux(segment + 1)
+    slope = (high_h - low_h) / (high_b - low_b)
+    step = flux_density - low_b
+    field = low_h + slope * step
+    free_energy = 0.5 * MU0 * low_h * low_h
+    energy = free_energy + scale * (node_energies[segment] - free_energy) + step * (low_h + 0.5 * slope * step)
+    last_h = curve.last_field_strength
+    last_b = MU0 * last_h + scale * (curve.last_flux_density - MU0 * last_h)
+    beyond = flux_density > last_b
+    excess = flux_density - last_b
+    last_free = 0.5 * MU0 * last_h * last_h
+    field = xp.where(beyond, last_h + excess / MU0, field)
+    energy = xp.where(beyond, last_free + scale * (float(node_energies[-1]) - last_free)
+                      + excess * (last_h + 0.5 * excess / MU0), energy)
+    nearest = xp.where(step <= high_b - flux_density, segment, segment + 1)
+    nearest_b = xp.where(nearest == segment, low_b, high_b)
+    at_node = (nearest > 0) & (xp.abs(flux_density - nearest_b) <= KINK_BAND * nearest_b)
+    left = scaled_slope(xp.clip(nearest - 1, 0, count - 2))
+    right = xp.where(nearest >= count - 1, 1.0 / MU0, scaled_slope(xp.minimum(nearest, count - 2)))
+    differential = xp.where(at_node, xp.maximum(left, right), xp.where(beyond, 1.0 / MU0, slope))
+    first_h, first_b = scaled_flux(1)
+    positive = flux_density > 0.0
+    secant = xp.where(positive, field / xp.where(positive, flux_density, 1.0), first_h / first_b)
     return secant, differential, energy
 
 

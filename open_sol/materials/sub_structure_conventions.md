@@ -72,6 +72,9 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   so adding it to an entry changes no other model.
 - The library has no temperature coefficient property: conductor entries state theirs in the description as a
   sigma_dc(heat_T) expression for the user to write.
+- `curie_temperature` (magnetic dict, K) of the soft steels / ferrites is read only with heat_magnetic_curie (its
+  arrays are allocated by the coupling); the values are typical, unverified (the description says so). There are no
+  NdFeB / SmCo entries (remanence is directional): their typical T_c / alpha_Br / alpha_Hc sit in the Param help.
 - `pi_11` / `pi_12` / `pi_44` (cube axes, 1/Pa) and `gauge_factor` (electrical dict) are read only with
   solid_currents_piezoresistive (arrays allocated by the coupling): `silicon_p_doped` / `silicon_n_doped` carry them;
   the plain `silicon` entry (intrinsic, no sigma_dc) does not, since the coefficients depend on the doping type.

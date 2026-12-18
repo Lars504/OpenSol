@@ -6,7 +6,7 @@ from ._base import BH_TABLE, Material, MaterialTable
 PURE_IRON = Material(
     name='pure_iron',
     # mu_dc: about the secant of the first table row (the initial permeability of the linear types)
-    magnetic=dict(mu_dc=2000.0),
+    magnetic=dict(mu_dc=2000.0, curie_temperature=1043.0),
     electrical=dict(sigma_dc=1.0e7),
     thermal=dict(k=80.0, rho=7870.0, cp_=449.0, alpha=1.18e-5),
     mechanical=dict(youngs_modulus=2.11e11, poisson_ratio=0.29),
@@ -22,7 +22,8 @@ PURE_IRON = Material(
                 'permeability ~6000 near 0.75 T; machining and cold work lower it several-fold until re-annealed); '
                 'mu_dc is its low-field secant, the initial permeability of the linear types (set use_library_curve '
                 'false to drop the curve). Temperature coefficient of resistivity ~0.0060 /K (sigma_dc / (1 + 0.006 '
-                '(T - 293.15 K)) as an expression of heat_T).',
+                '(T - 293.15 K)) as an expression of heat_T). '
+                'curie_temperature (heat_magnetic_curie) is a typical value, unverified.',
     summary='Annealed pure iron (soft magnetic iron): typical datasheet B-H curve, conductivity, heat and elastic '
             'data.\n\nRepresentative values; machining lowers the permeability until the part is annealed again.',
 )
