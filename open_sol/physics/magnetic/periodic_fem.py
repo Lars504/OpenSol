@@ -20,14 +20,21 @@ w, the transient's symmetric scaling; the dc row holds v_0 itself), I_p,k the br
 port p (a circuit-driven coil, load_p its load per ampere). Circuit rows (CircuitSystem.harmonic_operator):
 (G + j omega_k C) x_k + S s_k - E V_k with s_k the sources' harmonics (harmonic_balance.source_spectrum: SIN / PULSE /
 PWM in their steady periodic state) and V_p,k = m_p (R_p I_p,k + depth j omega_k load_p . A_k) the coil's terminal
-voltage (m its mirror factor). A moving band turning at a prescribed speed commensurate with f0 adds its angle-mean
+voltage (m its mirror factor; a litz coil's R times its exact strand skin factor z(j omega_k) =
+sigma litz_strand_resistivity, 1 at dc). Laminated cores and litz windings (the transient's DispersiveRegions) are
+exact per order: their elements' blocks D_k = sum_c nu_c(omega_k) int Q_c^T Q_c dV with the frequency-domain laws the
+time-domain series approximate (transient_homogenization.exact_reluctivity: lamination_permeabilities,
+litz_proximity_permeability; dc their omega -> 0 limits), D_k in every order's Jacobian and factor and D_k - D_0 in the
+residual (the AFT force holds the dc law D_0 there, the model being linear in them); their loss per order (omega_k /
+2) Im(a_k^H D_k a_k). A moving band turning at a prescribed speed commensurate with f0 adds its angle-mean
 block to K and its rotor-stator coupling as an exact shift between time orders (periodic_band.PeriodicBand, which also
 corrects the preconditioner by Woodbury on the band amplitudes). A linear model reduces order by order to
 magnetic_fields_ac's system (one Newton step, one GMRES iteration on the exact preconditioner; a turning band couples
 the orders, its preconditioner stays exact). Refused: Jiles-Atherton hysteresis (a path-dependent H(B): run the
 time-dependent study to its periodic steady state), demagnetizing magnets, superconductors, a dynamic moving band,
 nonlinear circuit elements (D / S / M / Q), expression waveforms; a ramped start is ignored (a transient). Thin layers
-beside periodic ties stay refused by the solver's layout (_bind_surfaces)."""
+beside periodic ties stay refused by the solver's layout (_bind_surfaces), saturating laws in laminated cores / litz
+windings by its _bind_dispersive (as in the time-dependent study)."""
 import math
 from dataclasses import dataclass
 
@@ -42,10 +49,12 @@ from ...fem.interface_layers import edge_trace_mass
 from ...fem.magnetostatics import curl_tangent_blocks
 from .harmonic_balance import (AFT, RealPacking, at_time, base_frequency, gmres, kept_orders, mean_product,
                                source_fundamental, source_spectrum, spectrum_orders, time_points, waveform_spectrum)
+from .homogenization import litz_strand_resistivity
 from .periodic_band import WOODBURY_LIMIT, PeriodicBand, band_requirement, band_tone
 from .solver_transient_fem import FIELD_ROUNDING, MIN_STEP, RESIDUAL_DECREASE, TRANSIENT_FIELD_NAMES
 from .thin_layers import (SurfaceBlocks, ThinGap, ThinLayer, backed_admittance, blocks_matrix, layer_admittances,
                           surface_admittance)
+from .transient_homogenization import exact_reluctivity
 
 PERIODIC_OPTIONS = ('period', 'highest_order', 'harmonics', 'time_points', 'n_samples', 'newton_tolerance',
                     'newton_max_iterations')   # the study params handed to solve_periodic_steady_state
@@ -146,13 +155,6 @@ class PeriodicSteadyState:
         if solver.superconductors:
             raise ValueError(f'{label}: a superconductor (E-J power law) in a periodic steady-state study: harmonic '
                              'balance treats only the B-H law as nonlinear; run the time-dependent study')
-        homogenized = [core.name for core in solver.laminations]
-        homogenized += [coil.name for coil in solver.coils if coil.winding_model == 'litz']
-        if homogenized:
-            raise ValueError(f"{label}: laminated core / litz winding {', '.join(homogenized)} in a periodic "
-                             'steady-state study: their time-domain auxiliary states are not carried into the '
-                             'harmonic balance (not supported); run the time-dependent study, or magnetic_fields_ac '
-                             'for their exact frequency-domain models')
         if solver.band is not None and solver.band.dynamic:
             raise ValueError(f"{label}: moving band '{solver.band.name}' with motion 'dynamic' in a periodic "
                              'steady-state study: its speed follows the torque (no periodic drive); prescribe the '
@@ -292,6 +294,7 @@ class PeriodicSteadyState:
         branch rows in x, loads per ampere (p, n_dofs), series m R and voltage factor m depth (V_p = series I_p +
         factor d(load_p . A)/dt)."""
         solver = self.solver
+        self.coil_impedance = self._coil_impedances()
         self.circuit = circuit
         self.port_coils = []
         self.port_rows = np.zeros(0, dtype=np.intp)
@@ -312,9 +315,26 @@ class PeriodicSteadyState:
             self.n_circuit = int(system.size)
         self.port_loads = (np.stack([coil.load for coil in self.port_coils]) if self.port_coils
                            else np.zeros((0, solver.dofs.n_dofs)))
-        self.port_series = np.array([coil.mirror_factor * coil.resistance for coil in self.port_coils],
-                                    dtype=np.float64)
+        self.port_series = (np.stack([coil.mirror_factor * self.coil_impedance[id(coil)] for coil in self.port_coils],
+                                     axis=1) if self.port_coils
+                            else np.zeros((self.orders.size, 0), dtype=np.complex128))   # (n_orders, n_ports)
         self.port_voltage = np.array([coil.mirror_factor * solver.depth for coil in self.port_coils], dtype=np.float64)
+
+    def _coil_impedances(self) -> dict:
+        """{id(coil): (n_orders,) complex series resistance of the drawn winding}: R_dc, a litz winding's times its
+        exact skin factor z(j omega_k) = sigma litz_strand_resistivity (the strands' internal impedance and local
+        field; 1 at dc), which the transient's SkinLadder approximates."""
+        out = {}
+        for coil in self.solver.coils:
+            impedance = np.full(self.orders.size, coil.resistance, dtype=np.complex128)
+            if coil.winding_model == 'litz':
+                sigma = coil.strand_conductivity
+                for position, order in enumerate(self.orders):
+                    if order:
+                        impedance[position] *= sigma * litz_strand_resistivity(
+                            self.omega * float(order), sigma, coil.strand_radius, coil.litz_fill)
+            out[id(coil)] = impedance
+        return out
 
     def _check_dc(self, label) -> None:
         """A kept dc order needs the constant of A fixed: a held window dof (insulation, the axis, an external field,
@@ -406,6 +426,7 @@ class PeriodicSteadyState:
         else:
             self.circuit_ops = np.zeros((self.orders.size, 0, 0), dtype=np.complex128)
             self.source_rows = np.zeros((self.orders.size, 0), dtype=np.complex128)
+        self._bind_dispersive()
         positions = solver._curve_positions
         self.curve = positions.size > 0
         if not self.curve:
@@ -421,6 +442,44 @@ class PeriodicSteadyState:
                                             shape=(count * points * 2, self.curve_dofs.size))
         self.curl_transpose = self.curl.T.tocsr()
         self.curve_weights = solver._weights[positions]            # (c, q)
+
+    def _bind_dispersive(self) -> None:
+        """The laminated cores and litz windings (solver._dispersive) per kept order: their exact complex reluctivities
+        (n_orders, e, 2) per region (transient_homogenization.exact_reluctivity at omega_k; the dc the series' dc
+        value, the law the AFT force evaluates), element blocks D_k (e, 3, 3) = sum_c nu_c int Q_c^T Q_c dV per region,
+        the matrices D_k (Jacobian, factors; dc real) and D_k - D_0 (the residual's correction of the AFT force; None at
+        dc), the regions' FEM element positions and a lookup position -> row among them (-1 elsewhere)."""
+        solver = self.solver
+        regions = list(solver._dispersive)
+        self.dispersive = regions
+        self.dispersive_nu, self.dispersive_blocks, self.dispersive_ops, self.dispersive_shifts = [], [], [], []
+        self.dispersive_positions = (np.concatenate([region.positions for region in regions]) if regions
+                                     else np.zeros(0, dtype=np.int64))
+        self.dispersive_rows = np.full(solver.elements.size, -1, dtype=np.int64)
+        self.dispersive_rows[self.dispersive_positions] = np.arange(self.dispersive_positions.size)
+        self.dispersive_density = None
+        self._dispersive_field = None
+        if not regions:
+            return
+        n_dofs = solver.dofs.n_dofs
+        local = [solver._local_dofs[region.positions] for region in regions]
+        nus = [np.stack([exact_reluctivity(region, self.omega * float(order)) for order in self.orders])
+               for region in regions]
+        self.dispersive_nu = nus
+        dc_blocks = [np.einsum('ec,ecij->eij', region.dc, region.gram) for region in regions]
+        for position, order in enumerate(self.orders):
+            blocks = [np.einsum('ec,ecij->eij', nu[position], region.gram) for nu, region in zip(nus, regions)]
+            self.dispersive_blocks.append(blocks)
+            operator = blocks_matrix([SurfaceBlocks(rows, block, None) for rows, block in zip(local, blocks)],
+                                     n_dofs).tocsr()
+            if order == 0:
+                self.dispersive_ops.append(operator.real.tocsr())
+                self.dispersive_shifts.append(None)
+                continue
+            self.dispersive_ops.append(operator)
+            self.dispersive_shifts.append(blocks_matrix(
+                [SurfaceBlocks(rows, block - dc, None) for rows, block, dc in zip(local, blocks, dc_blocks)],
+                n_dofs).tocsr())
 
     # --- harmonic algebra --------------------------------------------------------------------------------------
     def _prolong(self, field) -> np.ndarray:
@@ -476,6 +535,19 @@ class PeriodicSteadyState:
             return None
         return np.stack([operator @ A[position] for position, operator in enumerate(self.surface_ops)])
 
+    def _dispersive_force(self, A, shift) -> np.ndarray | None:
+        """(n_orders, n_dofs) of the laminated cores and litz windings at nodal harmonics A: D_k A_k (shift False:
+        the Jacobian's whole term) or (D_k - D_0) A_k (shift True: the residual's correction of the AFT dc law); None
+        without any."""
+        if not self.dispersive:
+            return None
+        operators = self.dispersive_shifts if shift else self.dispersive_ops
+        out = np.zeros(A.shape, dtype=np.complex128)
+        for position, operator in enumerate(operators):
+            if operator is not None:
+                out[position] = operator @ A[position]
+        return out
+
     def _evaluate(self, unknowns) -> _State:
         """Samples of A over one period, the transient solver's _constitutive at each (forces, the saturating points'
         tangents, energies), the force harmonics and the residual."""
@@ -492,7 +564,9 @@ class PeriodicSteadyState:
         for n in range(n_time):
             evaluation = solver._constitutive(samples[n])
             forces[n] = evaluation.force
-            energies[n] = float(evaluation.energy.sum())
+            energies[n] = float(evaluation.energy.sum())   # less the dc-law energy of the dispersive elements:
+            if self.dispersive:                            # their stored energy comes per order (_dispersive_values)
+                energies[n] -= float(evaluation.energy[self.dispersive_positions].sum())
             if tangents is not None:
                 tangent = evaluation.curve_tangent
                 tangents[n, ..., 0] = tangent[..., 0, 0]
@@ -513,6 +587,10 @@ class PeriodicSteadyState:
         if surface is not None:
             rows += surface
             terms.append(surface)
+        dispersive = self._dispersive_force(A, True)
+        if dispersive is not None:
+            rows += dispersive
+            terms.append(dispersive)
         if self.port_coils:
             port_force = self._port_currents(unknowns) @ self.port_loads
             rows -= port_force
@@ -544,6 +622,9 @@ class PeriodicSteadyState:
         surface = self._surface_force(dA)
         if surface is not None:
             rows += surface
+        dispersive = self._dispersive_force(dA, False)
+        if dispersive is not None:
+            rows += dispersive
         if self.band is not None and self.band.turning:   # its fixed block is in self.stiffness
             rows += self.band.turning_force(dA)
         if self.curve:
@@ -591,6 +672,9 @@ class PeriodicSteadyState:
         host = solver.host_solver
         for position, slope in enumerate(self.slopes):
             surface = self.surface_ops[position]
+            if self.dispersive:   # the laminated cores' and litz windings' D_k (no element block of their own here)
+                surface = (self.dispersive_ops[position] if surface is None
+                           else surface + self.dispersive_ops[position])
             if self.orders[position] == 0:
                 operator = stiffness if surface is None else stiffness + surface
                 factor = host.factorize_host(self._reduced_block(operator), real=True, symmetric=True)
@@ -618,7 +702,7 @@ class PeriodicSteadyState:
         n_ports = rows.size
         responses = None
         scale = np.zeros(n_ports, dtype=np.complex128)
-        impedance = np.diag(self.port_series).astype(np.complex128)
+        impedance = np.diag(self.port_series[position]).astype(np.complex128)
         if order != 0 and n_ports:
             padded = np.zeros((self.n_fb, n_ports), dtype=np.complex128)
             padded[:self.n_field] = self.port_columns.T
@@ -805,11 +889,13 @@ class PeriodicSteadyState:
             conductor_drive[key], conductor_current[key] = v, current
         self.conductor_drive, self.conductor_current = conductor_drive, conductor_current
         depth = solver.depth
-        coil_values = {}
+        coil_values, self.coil_ohmic = {}, {}
         for coil in solver.coils:
             current = self.coil_currents[id(coil)]
             linkage = depth * (A @ coil.load)
-            coil_values[id(coil)] = (current, coil.resistance * current + slopes * linkage, linkage)
+            resistive = self.coil_impedance[id(coil)] * current
+            coil_values[id(coil)] = (current, resistive + slopes * linkage, linkage)
+            self.coil_ohmic[id(coil)] = mean_product(resistive, current, orders)   # drawn winding [W]
         self.coil_values = coil_values
         # period means per depth (scalars: x depth x the window mirror factor)
         mass_rate = (self.mass @ rates.T).T
@@ -829,19 +915,22 @@ class PeriodicSteadyState:
                 reaction -= conductor_drive[id(conductor)][:, None] * conductor.coupling[None, ids]
             if self.port_coils:
                 reaction -= port_currents @ self.port_loads[:, ids]
-            surface = self._surface_force(A)
-            if surface is not None:
-                reaction += surface[:, ids]
+            for extra in (self._surface_force(A), self._dispersive_force(A, True)):
+                if extra is not None:
+                    reaction += extra[:, ids]
             supplied += mean_product(reaction, rates[:, ids], orders)
         surface_loss, surface_energy = self._surface_values(A)
+        homogenized_loss, homogenized_energy = self._dispersive_values(A)
         self.loss, self.supplied = depth * loss, depth * supplied
         self.surface_loss = depth * surface_loss
-        self.stored = depth * (float(state.energies.mean()) + surface_energy)
+        self.homogenized_loss = depth * homogenized_loss
+        self.stored = depth * (float(state.energies.mean()) + surface_energy + homogenized_energy)
         if self.band is not None:
             self.stored += self._publish_band(A)
         # element harmonics
         local = A[:, solver._local_dofs]                                            # (k, w, 3)
         self.mean_flux = np.einsum('wcn,kwn->kwc', solver._mean_operator, local)     # (k, w, 2)
+        self._dispersive_field = None
         element_drive = np.zeros((orders.size, solver.elements.size), dtype=np.complex128)
         for conductor in solver.conductors:
             element_drive[:, conductor.mask[solver.elements]] = conductor_drive[id(conductor)][:, None]
@@ -916,6 +1005,45 @@ class PeriodicSteadyState:
             total_energy += energy
         return total_loss, total_energy
 
+    def _dispersive_values(self, A) -> tuple:
+        """(loss, stored energy) period means per depth of the laminated cores and litz windings at nodal harmonics
+        A, as _surface_values per element block: per order (omega_k / 2) Im(a^H D_k a) and Re(a^H D_k a) / 4, the dc
+        0.5 a^T D_0 a; per region self.region_losses {name: loss per depth} and the elements' period-mean loss density
+        self.dispersive_density [W/m^3] (dispersive_positions order; q_eddy of select_sample)."""
+        self.region_losses = {}
+        if not self.dispersive:
+            return 0.0, 0.0
+        solver = self.solver
+        total_loss = total_energy = 0.0
+        densities = []
+        for index, region in enumerate(self.dispersive):
+            values = A[:, solver._local_dofs[region.positions]]                    # (n_orders, e, 3)
+            loss = np.zeros(region.positions.size)
+            energy = 0.0
+            for position, order in enumerate(self.orders):
+                product = np.einsum('ei,eij,ej->e', values[position].conj(), self.dispersive_blocks[position][index],
+                                    values[position])
+                if order == 0:
+                    energy += 0.5 * float(product.real.sum())
+                else:
+                    loss += 0.5 * self.omega * float(order) * product.imag
+                    energy += 0.25 * float(product.real.sum())
+            self.region_losses[region.name] = float(loss.sum())
+            densities.append(loss / solver._measure[region.positions])
+            total_loss += float(loss.sum())
+            total_energy += energy
+        self.dispersive_density = np.concatenate(densities)
+        return total_loss, total_energy
+
+    def _dispersive_mean_field(self) -> np.ndarray:
+        """(n_orders, d, 2) harmonics of the element-mean H at dispersive_positions: nu_k (constant per element and
+        component) x the element-mean B_k (cached per solve)."""
+        if self._dispersive_field is None:
+            self._dispersive_field = np.concatenate(
+                [nu * self.mean_flux[:, region.positions] for nu, region in zip(self.dispersive_nu, self.dispersive)],
+                axis=1)
+        return self._dispersive_field
+
     def layer_results(self, layer) -> dict:
         """Of a thin layer, gap or impedance boundary, period means x depth and the window mirror factor: loss [W]
         (None for a gap), energy [J] (mean stored), dissipated [J] (loss x period; None for a gap)."""
@@ -935,7 +1063,13 @@ class PeriodicSteadyState:
         for n in range(self.aft.n_time):
             values[n] = self.solver._constitutive(samples[n]).mean_field[positions]
         self.counters['aft_evaluations'] += self.aft.n_time
-        return self.aft.harmonics(values)
+        harmonics = self.aft.harmonics(values)
+        if self.dispersive:   # the AFT gives their dc law: their exact per-order H instead
+            rows = self.dispersive_rows[positions]
+            inside = rows >= 0
+            if inside.any():
+                harmonics[:, inside] = self._dispersive_mean_field()[:, rows[inside]]
+        return harmonics
 
     def _core_losses(self) -> None:
         """Feed the core-loss windows (core_loss.TimeDomainCoreLoss) the element-mean B over whole periods, until
@@ -1054,8 +1188,9 @@ class PeriodicSteadyState:
 
     def select_sample(self, number) -> None:
         """Show the steady state at t = number x T / n_samples (1-based; n_samples = the period's end): nodal A, the
-        element fields as the time step publishes them (B, H, J_z, instantaneous q_eddy; w_hyst 0, q_core the period's
-        core-loss density), coil and conductor values, a probe sample at that time."""
+        element fields as the time step publishes them (B, H, J_z, instantaneous q_eddy, in laminated cores and litz
+        windings their period-mean loss density; w_hyst 0, q_core the period's core-loss density), coil and conductor
+        values, a probe sample at that time."""
         solver = self.solver
         if self.results is None:
             raise ValueError(f'{solver._label()}: select_periodic_sample before solve_periodic_steady_state')
@@ -1079,6 +1214,9 @@ class PeriodicSteadyState:
         count, elements = solver.window.size, solver.elements
         fields = {}
         mean_B, mean_H = evaluation.mean_flux, evaluation.mean_field
+        if self.dispersive:   # their exact per-order H at that time (the constitutive call gives the dc law)
+            mean_H = mean_H.copy()
+            mean_H[self.dispersive_positions] = at_time(self._dispersive_mean_field(), orders, omega, time)
         for name, value in (('B_x', mean_B[:, 0]), ('B_y', mean_B[:, 1]), ('B_abs', np.hypot(mean_B[:, 0],
                                                                                               mean_B[:, 1])),
                             ('H_x', mean_H[:, 0]), ('H_y', mean_H[:, 1])):
@@ -1096,6 +1234,8 @@ class PeriodicSteadyState:
             rate_sum = local_rate.sum(axis=1)
             q_eddy[elements] = sigma * ((np.einsum('wi,wi->w', local_rate, local_rate) + rate_sum ** 2) / 12.0
                                         - 2.0 * drive * rate_sum / 3.0 + drive ** 2)
+        if self.dispersive:   # laminated cores / litz windings: their period-mean loss density (no eddy current)
+            q_eddy[elements[self.dispersive_positions]] += self.dispersive_density
         fields['q_eddy'] = q_eddy
         fields['w_hyst'] = np.zeros(count)
         fields['q_core'] = self.core_density if self.core_density is not None else np.zeros(count)
@@ -1119,12 +1259,16 @@ class PeriodicSteadyState:
     def scalars(self) -> dict:
         """Periodic-mode scalars of the type's names (x the window mirror factor): eddy_loss = the period-mean eddy
         loss [W], eddy_energy / input_energy the energies per period [J], magnetic_energy the period-mean stored
-        energy [J] (surface terms and the band included), energy_balance_error = (input - eddy loss - surface loss -
-        mechanical power) x period (the harmonic truncation / aliasing), hysteresis_energy and numerical_dissipation 0;
-        per thin layer / impedance boundary <feature>_loss [W] (period mean) and with them surface_loss_energy [J] (per
-        period); coil / conductor values of the shown sample; core-loss region totals; a moving band's _torque (the
-        period mean [N m], whole machine), _angle [deg] at the shown sample, _speed [rpm], _mechanical_work [J] per
-        period and _mechanical_power [W] (mean torque x omega_m); the harmonic_analysis scalars."""
+        energy [J] (surface terms, laminated cores, litz windings and the band included), energy_balance_error = (input
+        - eddy loss - surface loss - homogenized loss - mechanical power) x period (the harmonic truncation /
+        aliasing), hysteresis_energy and numerical_dissipation 0; per thin layer / impedance boundary <feature>_loss
+        [W] (period mean) and with them surface_loss_energy [J] (per period); per laminated core <feature>_loss and per
+        litz coil <coil>_proximity_loss [W] (period means, exact per harmonic) with homogenized_loss_energy [J] (their
+        loss per period), per litz coil <coil>_ohmic_loss [W] (period mean of Re(R_dc z(j omega_k)) |I_k|^2 / 2: R_dc
+        and the exact strand skin effect); coil / conductor values of the shown sample; core-loss region totals; a
+        moving band's _torque (the period mean [N m], whole machine), _angle [deg] at the shown sample, _speed [rpm],
+        _mechanical_work [J] per period and _mechanical_power [W] (mean torque x omega_m); the harmonic_analysis
+        scalars."""
         solver = self.solver
         if self.results is None:
             return {}
@@ -1132,11 +1276,20 @@ class PeriodicSteadyState:
         values = {'hysteresis_energy': 0.0, 'eddy_energy': factor * self.loss * self.period,
                   'eddy_loss': factor * self.loss, 'input_energy': factor * self.supplied * self.period,
                   'magnetic_energy': factor * self.stored, 'numerical_dissipation': 0.0,
-                  'energy_balance_error': factor * (self.supplied - self.loss - self.surface_loss) * self.period}
+                  'energy_balance_error': factor * (self.supplied - self.loss - self.surface_loss
+                                                    - self.homogenized_loss) * self.period}
         lossy = [feature for feature in self.layer_values if not isinstance(feature, ThinGap)]
         if lossy:
             values['surface_loss_energy'] = factor * self.surface_loss * self.period
             values.update({f'{feature.name}_loss': self.layer_results(feature)['loss'] for feature in lossy})
+        if self.dispersive:   # region losses per depth (a core's and a litz coil's region carry the feature name)
+            scale = factor * solver.depth
+            values['homogenized_loss_energy'] = factor * self.homogenized_loss * self.period
+            values.update({f'{core.name}_loss': scale * self.region_losses[core.name] for core in solver.laminations})
+            for coil in solver.coils:
+                if coil.winding_model == 'litz':
+                    values[f'{coil.name}_proximity_loss'] = scale * self.region_losses[coil.name]
+                    values[f'{coil.name}_ohmic_loss'] = factor * self.coil_ohmic[id(coil)]
         values.update({f'{region.name}_loss': region.loss for region in solver._core_losses.regions})
         for coil in solver.coils:
             values.update({f'{coil.name}_current': coil.current, f'{coil.name}_voltage': coil.terminal_voltage,
@@ -1180,6 +1333,8 @@ class PeriodicSteadyState:
                 f'{self.solver.window_mirror_factor * self.loss:.6g} W (period mean)'
                 + (f', surface loss {self.solver.window_mirror_factor * self.surface_loss:.6g} W'
                    if self.surface_parts else '')
+                + (f', laminated core / litz proximity loss '
+                   f'{self.solver.window_mirror_factor * self.homogenized_loss:.6g} W' if self.dispersive else '')
                 + (f", external circuit '{self.circuit.label}' ({self.n_circuit} unknowns per order)"
                    if self.circuit is not None else '')
                 + (f', {self.n_field} tied unknowns' if self.reduction is not None else '')

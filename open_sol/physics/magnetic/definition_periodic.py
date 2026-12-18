@@ -22,6 +22,8 @@ _HARMONIC_VECTORS = 12    # complex (orders, dofs) arrays: state, trial, residua
 _SURFACE_COPIES = 3       # complex per surface block entry and order: the blocks, the CSR S_k, its product's scatter
 _CIRCUIT_MATRICES = 2     # complex (n_c, n_c) per order: G + j omega_k C and the Schur complement's inverse
 _SPECTRUM_COPIES = 6      # complex (2 H + 1, N, columns) arrays of PeriodicBand.cross: two-sided spectra, shifted forces
+_DISPERSIVE_COPIES = 3    # complex 3 x 3 per laminated / litz element and order: block D_k, CSR D_k, CSR D_k - D_0
+_DISPERSIVE_NU = 2        # complex per element and order: the in-plane reluctivities nu_k
 
 
 def is_periodic_study(spec) -> bool:
@@ -32,8 +34,9 @@ def periodic_issues(vctx, physics_spec, enabled) -> list:
     """Errors of features the harmonic balance refuses: a dynamic moving band, an expression waveform, Jiles-Atherton
     hysteresis (a material setting ja_ms), a superconductor feature, a demagnetizing magnet (magnet_coercivity); of an
     external circuit (circuit_issues): nonlinear elements and sources without a periodic steady state. Periodic /
-    sector conditions, thin layers, gaps and impedance boundaries, linear external circuits and a moving band at a
-    prescribed speed are solved (its speed's commensurability with the drives is checked at the solve:
+    sector conditions, thin layers, gaps and impedance boundaries, laminated cores and litz windings (exact per
+    harmonic; their material checks: definition_transient_homogenization), linear external circuits and a moving band
+    at a prescribed speed are solved (its speed's commensurability with the drives is checked at the solve:
     periodic_band)."""
     issues = []
     for feature in enabled:
@@ -135,7 +138,7 @@ def periodic_circuit_size(context) -> int:
 
 
 def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=0, circuit_size=0,
-                          surface_entries=0.0, band=None) -> tuple:
+                          surface_entries=0.0, band=None, homogenized_elements=0.0) -> tuple:
     """Host items of the harmonic balance: one factor per kept order (factor_items: the items of one complex
     factor), the GMRES basis over the packed real unknowns (field + circuit), the time samples of one residual and
     Jacobian, the saturating tangents per sample, the harmonic vectors; with an external circuit (ports: its coils,
@@ -143,7 +146,9 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
     surface terms (surface_entries: their edge-block entries) the per-order blocks and matrices (uncalibrated); with a
     moving band (band: (circle dofs, amplitude_count, harmonics, largest order shift, band elements)) its dense block in
     every order's factor, the Woodbury preconditioner (periodic_band: G per order, the dense I + C G up to
-    WOODBURY_LIMIT, a column batch's shifted spectra) and its samples (amplitudes, the band-element fields)."""
+    WOODBURY_LIMIT, a column batch's shifted spectra) and its samples (amplitudes, the band-element fields); with
+    laminated cores / litz windings (homogenized_elements: their elements) their per-order blocks, matrices and
+    reluctivities (periodic_fem._bind_dispersive; uncalibrated)."""
     orders = periodic_orders(context.spec, context.parameters)
     samples = periodic_time_points(context.spec, context.parameters, orders)
     size = dofs + circuit_size
@@ -162,6 +167,9 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
     if surface_entries:
         items += (('harmonic-balance surface blocks per order (host complex128)',
                    int(_SURFACE_COPIES * COMPLEX128_BYTES * orders * surface_entries)),)
+    if homogenized_elements:
+        items += (('harmonic-balance laminated core / litz blocks and reluctivities per order (host complex128)',
+                   int(COMPLEX128_BYTES * orders * homogenized_elements * (9 * _DISPERSIVE_COPIES + _DISPERSIVE_NU))),)
     if band is not None:
         circle, amplitudes, harmonics, shift, band_elements = (float(value) for value in band)
         highest = orders - 1

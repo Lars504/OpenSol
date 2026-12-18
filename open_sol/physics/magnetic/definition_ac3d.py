@@ -5,10 +5,11 @@ definition.py. The create builds MagneticACFEMPhysics3D (solver_ac_fem3d.py). Al
 transient_3d shares (the symmetry / antisymmetry feature types, the mirror and solid-conductor validation). Imports no
 cupy at module level."""
 import math
+from dataclasses import replace
 
 import numpy as np
 
-from .definition_homogenization import impedance_matrix_feature, laminated_core_feature
+from .definition_homogenization import impedance_matrix_feature, laminated_core_feature, litz_coil_params
 from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
@@ -135,18 +136,30 @@ def _apply_external_field(ctx, solver, feature_spec, values, selection):
 def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
                            values['current'], values['phase'], values['fill_factor'], values['drive'],
-                           path=coil_path(values))
+                           path=coil_path(values), winding=values['winding'], strands=values['strands'],
+                           strand_diameter=values['strand_diameter'])
+
+
+def _validate_coil(vctx, physics_spec, feature_spec, values):
+    """validate_circuit_drive; a litz winding computes its fill factor (fill_factor must stay 1)."""
+    issues = validate_circuit_drive(vctx, physics_spec, feature_spec, values)
+    if values.get('winding') == 'litz' and float(values.get('fill_factor', 1.0)) != 1.0:
+        issues.append(Issue('error', feature_path(physics_spec, feature_spec),
+                            "winding 'litz' computes its fill factor from turns, strands and the strand diameter: "
+                            'leave fill_factor at 1'))
+    return issues
 
 
 _COIL_UNITS = ('A', 'A', 'V', 'V', 'Ohm', 'H', 'W')
 
 
 def _coil_result(session, solver, coil, feature_spec, options):
-    """One table row [feature, COIL_RESULT_KEYS...] of the latest solve, plus energy and the flux linkage."""
+    """One table row [feature, COIL_RESULT_KEYS...] of the latest solve, plus energy, the flux linkage and the
+    fill_factor (a litz winding's computed one)."""
     result = solver.coil_results(coil)
     return {'kind': 'table', 'columns': ['feature', *COIL_RESULT_KEYS], 'units': ['', *_COIL_UNITS],
             'rows': [[coil.name, *(result[key] for key in COIL_RESULT_KEYS)]], 'energy': solver.field_energy(),
-            **result}
+            'fill_factor': coil.fill_factor, **result}
 
 
 def _apply_solid_conductor(ctx, solver, feature_spec, values, selection):
@@ -408,14 +421,18 @@ _LOCATE_POINT_BYTES = 400   # PointLocator3D candidates and distances per locate
 
 def coil_memory_3d(values, n_selected_cells, mesh):
     """Host only (coils3d: numpy / scipy): T per ampere (float64 edge dofs), its load on the solve map (float64 dofs),
-    the winding mask and the winding lattice at its cap with one point-location chunk."""
+    the winding mask and the winding lattice at its cap with one point-location chunk; a litz winding
+    (magnetic_fields_ac_3d) its strand directions and its strand tensor (real and imaginary pairs, factors)."""
     from .coils3d import LATTICE_MAX_POINTS, LOCATE_CHUNK   # lazy: coils3d imports scipy
+    litz = ((('litz winding: strand directions and strand tensor (float64, host)',
+              (3 + 6 + 6 + 2 + 1) * FLOAT64_BYTES * int(n_selected_cells)),)
+            if values.get('winding') == 'litz' else ())
     return MemoryEstimate.from_items(
         host_items=(('coil T per ampere and its load (float64 edge / solve dofs, host)',
                      FLOAT64_BYTES * (int(mesh.n_edges) + _unknowns(mesh, None, order=2))),
                     ('coil winding mask (host)', int(mesh.n_elements)),
                     ('coil winding lattice and point location (host, transient; the lattice at its cap)',
-                     LATTICE_MAX_POINTS * _LATTICE_POINT_BYTES + LOCATE_CHUNK * _LOCATE_POINT_BYTES)))
+                     LATTICE_MAX_POINTS * _LATTICE_POINT_BYTES + LOCATE_CHUNK * _LOCATE_POINT_BYTES), *litz))
 
 
 _NODES_PER_ELEMENT = {1: 0.2, 2: 1.4}   # Lagrange nodes per tetrahedron of a conductor (vertices; + edge midpoints)
@@ -646,9 +663,14 @@ def _memory_estimate(settings_values, mesh, context):
     if _interior_sheets(context.physics_spec):   # _split_sheets: the split map's own element dofs (one per physics)
         built_items += (('interior thin layers: split Nedelec dof map (int64 element dofs)',
                          INT64_BYTES * local * elements),)
-    if settings_values.get('ac_nonlinearity') == SMALL_SIGNAL:   # nedelec_curl_tangent_blocks_3d of one chunk
-        built_items += (('small-signal tensor curl blocks of one chunk (float64)',
-                         (local * local + 2 * 9 * _TANGENT_POINTS) * FLOAT64_BYTES * min(elements, POST_CHUNK)),)
+    litz = any(feature.enabled and feature.type == 'coil' and feature.params.get('winding') == 'litz'
+               for feature in context.physics_spec.features)
+    if settings_values.get('ac_nonlinearity') == SMALL_SIGNAL or litz:   # nedelec_curl_tangent_blocks_3d, one chunk
+        # (litz: real and imaginary calls into complex blocks), the off-diagonal reluctivities nu_cross (n, 3)
+        built_items += (('small-signal / litz tensor curl blocks of one chunk (float64 calls, complex128 sum) and '
+                         'the cross reluctivities (complex128)',
+                         (3 * local * local + 2 * 9 * _TANGENT_POINTS) * FLOAT64_BYTES * min(elements, POST_CHUNK)
+                         + 3 * COMPLEX128_BYTES * elements),)
     cudss = cudss_ldlt_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, dimensions=3)
     if conductors:
         from ...model.schema import solver_backend
@@ -724,7 +746,11 @@ def _time_estimate(settings_values, mesh, context):
         ('solid-conductor admittivity masses (displacement current: one Nedelec mass per conductor and build)',)
         if conductors and settings_values.get(DISPLACEMENT_SETTING) else ()) + (
         ("infinite-element layer: its blocks at a rule 2 degrees higher, once more for the layer's own matrices",)
-        if has_infinite_elements(context.physics_spec) else ())
+        if has_infinite_elements(context.physics_spec) else ()) + (
+        ('litz windings: the strand directions (one curl T pass at the coil) and their tensor curl blocks (two '
+         'tangent-block calls per winding element and build, beside the assembly)',)
+        if any(feature.enabled and feature.type == 'coil' and feature.params.get('winding') == 'litz'
+               for feature in context.physics_spec.features) else ())
     nonlinear = nonlinear_time_estimate(settings_values, context, unknowns, _ROW_ENTRIES[order] * unknowns, 3, solves,
                                         kind)
     return te.combine((te.TimeEstimate(not_estimated=not_estimated), linear, nonlinear))
@@ -782,7 +808,26 @@ _COIL_DESCRIPTION = (
     '/ (fill_factor sigma_dc) per A^2 over the winding (0 where sigma_dc is unset). drive circuit: an '
     'external_circuit feature sets the current (the circuit names the coil). A winding reaching model mirror planes '
     'is the unfolded coil (its images in series: voltage, flux linkage and R_dc x 2 per plane; result extra '
-    'mirror_factor).')
+    "mirror_factor). winding 'litz' (homogenization.py): turns x strands round strands of strand_diameter, fill = "
+    'turns strands pi d^2 / 4 / S with S = turns V / int |curl T| dV the mean winding cross-section (one fill for the '
+    'whole winding). Per winding element the strand direction d = curl T / |curl T| (constant per element) sets the '
+    'reluctivity tensor nu_t (I - d d^T) + nu_a d d^T: across the strands nu_t = 1 / (mu0 mu_t), mu_t the 2D Maxwell '
+    'Garnett proximity permeability (low frequency loss fill a^2 sigma omega^2 B^2 / 8 per volume); along them nu_a = '
+    '1 / (mu0 (1 + fill beta)), the exact parallel mix of straight strands (half that loss). The proximity loss is '
+    'part of magnetic_loss / q_magnetic; the skin effect and the strands\' local field multiply R_dc by the complex '
+    'factor sigma rho_litz(omega) (resistance and voltage; the skin loss is Re(R) |I|^2 / 2 within power). '
+    'Approximated: the strands follow curl T exactly (no twist or pitch: a twisted bundle\'s strands lean off the '
+    'current direction and mix the two permeabilities), one mean fill and ideal transposition (equal strand '
+    'currents); elements with curl T = 0 take nu_t on every axis. Needs mu_dc = 1, no mu_dc_loss and one sigma_dc '
+    '(the strand metal) on the winding, not inside a laminated core, effective_curve / small_signal element or another '
+    'litz winding; straight-sided (affine) elements only.')
+_LITZ = (('winding', ('litz',)),)
+_LITZ_PARAMS = tuple(replace(param, visible_if=None if param.name == 'winding' else _LITZ,
+                             help=('\'uniform\': R_dc from fill_factor; \'litz\': round strands homogenized at the '
+                                   'frequency, the strand-direction tensor permeability of the winding and a complex '
+                                   'skin resistance (feature description); leave fill_factor at 1.')
+                             if param.name == 'winding' else param.help)
+                     for param in litz_coil_params())
 _CONDUCTOR_DESCRIPTION = (
     'Solid (massive) conductor on the selected domains between two terminals: its faces on the window sides plus_face '
     'and minus_face (n x A = 0 faces: magnetic_insulation or antisymmetry; electrodes). E = -j omega A - V grad phi0, '
@@ -905,11 +950,11 @@ _FEATURES = (
                               min_exclusive=True,
                               help='Conducting share of the winding; R_dc = int |J|^2 / (fill_factor sigma_dc).',
                               tip='Share of the winding cross-section that is wire; sets the coil resistance.'),
-                        *coil_path_params()),
+                        *_LITZ_PARAMS, *coil_path_params()),
                 summary='A winding of many thin turns carrying an alternating current; reports its current, '
                         'voltage, resistance, inductance and loss.',
                 description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, memory_estimate=coil_memory_3d,
-                validate=validate_circuit_drive,
+                validate=_validate_coil,
                 grids=_GRIDS),
     FeatureType('solid_conductor', 'Solid conductor', 'domain_condition', 'domain', result_kind='table',
                 params=(Param('plus_face', 'choice', 'x_lo', label='Plus terminal', choices=FACES_3D,

@@ -343,8 +343,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   e e^T (2D: `system_fem.constitutive`, the Newton tangent; 3D: B-indexed curve terms at B_rms with the mean-B
   direction). Linear and remanent elements keep 1 / (mu0 mu_dc) (recoil). Mirror planes need no extra rule: b b^T
   is even in B0. Losses in both modes: nu = nu_real / (1 - j mu_dc_loss / mu_dc) (loss tangent).
-- Off-diagonal nu (triangles `_FEMHostSystem.nu_xy`, 3D `_HostSystem3D.nu_cross` (xy, xz, yz), None without a
-  bias): every reader of host nu (energy / loss densities, H = nu B in `_edge_tangential_field` and
+- Off-diagonal nu (triangles `_FEMHostSystem.nu_xy`, 3D `_HostSystem3D.nu_cross` (xy, xz, yz) complex, None without a
+  bias or a litz winding): every reader of host nu (energy / loss densities, H = nu B in `_edge_tangential_field` and
   `magnetic_stress_fields`) must add the cross terms; the kept triangle curl matrix keys on nu_xy too.
 - `magnetic_stress_fields()` (both meshes; the magneto-elastic couplings read it before `fields`) -> ((B_x, B_y),
   (H_x, H_y)) complex64 peak phasors of the last solve, H = nu B with the solve's own host nu (mu_dc_loss,
@@ -643,7 +643,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Results go into the existing harmonic_analysis feature (`HarmonicRecorder.set_periodic`): its period must be a
   whole multiple of the steady state's (else ValueError); its order m = multiple x the order here.
 - `select_sample` republishes the element fields as `_finish_step` does: its q_eddy / J_z formulas are copies (keep
-  both in step). Scalars are period means (energy_balance_error = (input - eddy - surface loss) x T measures
+  both in step). Scalars are period means (energy_balance_error = (input - eddy - surface - homogenized loss) x T measures
   truncation / aliasing; input includes the circuit coils' I d(lambda)/dt, the surface terms' mean energy joins
   magnetic_energy); `layer_results` returns the period means after a periodic solve.
 - After a periodic solve `step` raises until `reset_records` (its state is no time-step history).
@@ -1114,9 +1114,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   sigma_eddy = 0 there (no net sheet current: the sheets' eddy loss is magnetic_loss / q_magnetic, not eddy_loss). Both
   are rebuilt with the host system (frequency, sigma, mu changes); 2D: applied after the effective_curve nu (the stack
   permeability, not per sheet), triangles refuse them beside a small-signal (biased) nu_xy, AC 3D refuses
-  effective / small-signal elements inside a lamination. Not done: litz on AC 3D (needs the strand direction for an
-  anisotropic proximity tensor), transient homogenization in 3D and in the 2D periodic steady state (refused), 2D
-  magnetostatics coil matrices.
+  effective / small-signal elements inside a lamination. AC 3D litz: per winding element nu_t (I - d d^T) + nu_a d d^T,
+  d = curl T / |curl T| per element (`ACCoil3D.directions`, from add_coil), nu_a the exact axial mix 1 + fill beta;
+  the full-tensor elements (bias and litz) go through one `_TensorElements` into `_curl_matrix`
+  (nedelec_curl_tangent_blocks_3d is float64: real pairs x factors + j imaginary pairs, two calls for litz) and their
+  off-diagonals into nu_cross; the skin factor sits in `ACCoil3D.impedance_factor` (set at host build): read
+  `series_resistance` (coil_results, impedance_matrix, circuit ports), never `resistance` alone. The fill is per
+  winding from S = turns V / int |curl T| dV (the coil result's fill_factor). Not done: transient homogenization in
+  3D, 2D magnetostatics coil matrices.
 - Transient homogenization (2D magnetic_fields_transient; `transient_homogenization.py` header: what is exact and what
   approximated; `definition_transient_homogenization.py`): laminated_core (exact sheet modes + one lumped tail with the
   exact dc share and first moment) and coil `winding` 'litz' (proximity: low-order slope or a passive fit of nu_r(s)
@@ -1131,8 +1136,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   elements have sigma_eddy 0. Loss: homogenized_loss_energy (a term of energy_balance_error), q_eddy and the heat
   port; the litz skin / R_dc loss is neither (`<coil>_ohmic_loss` scalar only). The proximity fit error needs the
   drawn area (the fill): reported as finalize_warnings, not by validation. Refused: non-LINEAR laws, remanence,
-  overlaps (coils / conductors / superconductors / band / impedance conductors / other laminations), periodic
-  study (`periodic_fem._refuse` and validation).
+  overlaps (coils / conductors / superconductors / band / impedance conductors / other laminations).
+- Homogenization in the periodic steady state (`periodic_fem._bind_dispersive`): NOT the Foster series / ladder but
+  the exact homogenization.py laws per order (`transient_homogenization.exact_reluctivity`, `DispersiveRegion.exact`
+  set by `_bind_dispersive` of the solver; dc = `region.dc`). The AFT force already holds the dc law D_0 A_k (the
+  DISPERSIVE `_constitutive` outside a step), so the residual adds only (D_k - D_0) A_k (`dispersive_shifts`), the
+  Jacobian and factors the full D_k (`dispersive_ops`); energies subtract the dc-law energy of those elements before
+  adding Re(a^H D_k a) / 4. A new consumer of the AFT force must keep that split. The litz skin factor goes into
+  `port_series` (n_orders, n_ports) and `coil_impedance` per coil; `coil_ohmic` (period mean, drawn) is the
+  machine_outputs copper loss. q_eddy of those elements holds the period-mean loss density at every sample. The
+  solver build still makes the time-domain proximity fit and skin ladder (unused here): their build errors / fit
+  warnings still fire, sized by litz_f_max.
 - `foster_series.py` is the shared positive-real -> Foster series -> BDF branch-state module (impedance boundary,
   laminations, litz). RATE (power y dx/dt) vs LEVEL (power x dy/dt) decides the energy and loss formulas; the skin
   ladder uses a RATE series as an impedance (V = R z(s) I), so its loss is R (I^2 + sum z^2 / r), not

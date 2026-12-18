@@ -48,7 +48,7 @@ import numpy as np
 
 from ...core.constants import MU0
 from .foster_series import LEVEL, RATE, FosterSeries, branch_history, check_band, fit_error, fit_foster
-from .homogenization import LAMINATION_NORMALS_2D
+from .homogenization import LAMINATION_NORMALS_2D, lamination_permeabilities, litz_proximity_permeability
 
 DEFAULT_LAMINATION_MODES = 4    # exact modes of the laminated_core series (+ the lumped tail)
 MAX_LAMINATION_MODES = 50
@@ -182,6 +182,7 @@ class DispersiveRegion:
         self.weights = weights
         self.gram = gram
         self.factor = 1.0 / MU0   # energy scale: 1 / mu0 (LEVEL, x = mu0 H) = nu0 (RATE, H = nu0 y)
+        self.exact = None         # the frequency-domain law it homogenizes (exact_reluctivity; set by the solver)
         shape = (self.positions.size, weights.shape[1], len(self.components), series.n_branches)
         self.states = np.zeros(shape)
         self.previous = None
@@ -299,6 +300,32 @@ class DispersiveRegion:
             raise ValueError(f"{self.label}: the saved state of '{self.name}' has another layout")
         self.states = states.copy()
         self.previous = None if previous is None else previous.copy()
+
+
+def exact_reluctivity(region, omega) -> np.ndarray:
+    """(e, 2) complex reluctivity of a DispersiveRegion at omega [rad/s] from the exact frequency-domain law its
+    series approximates (region.exact, homogenization.py; the harmonic balance's per-order law): ('lamination',
+    sheet mu (e,), sheet sigma (e,), thickness, stacking): its dispersive components 1 / (mu0 mu_in), the static ones
+    the region's 1 / (mu0 mu_n); ('litz', sigma, strand radius, fill): 1 / (mu0 mu_r) of the bundle on both. omega 0:
+    the series' dc reluctivity (region.dc, the omega -> 0 limit of both laws)."""
+    if omega == 0.0:
+        return region.dc.astype(np.complex128)
+    if region.exact is None:
+        raise RuntimeError(f"{region.label}: '{region.name}' has no frequency-domain law (exact) bound")
+    kind, *values = region.exact
+    out = region.static.astype(np.complex128)
+    if kind == 'lamination':
+        mu_sheet, sigma, thickness, stacking = values
+        mu_in, _ = lamination_permeabilities(omega, mu_sheet, sigma, thickness, stacking)
+        value = 1.0 / (MU0 * mu_in)
+    elif kind == 'litz':
+        sigma, radius, fill = values
+        value = np.full(region.positions.size, 1.0 / (MU0 * litz_proximity_permeability(omega, sigma, radius, fill)))
+    else:
+        raise ValueError(f'{region.label}: unknown homogenized law {kind!r}')
+    for component in region.components:
+        out[:, component] = value
+    return out
 
 
 class SkinLadder:

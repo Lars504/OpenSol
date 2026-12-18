@@ -1,9 +1,10 @@
 """Model-layer pieces of the magnetic_fields_transient laminated cores and litz coils (transient_homogenization.py in
 the solver): the laminated_core feature type (the AC type's params plus n_modes), the litz Params of the coil (the AC
-winding Params plus the series band and proximity_poles), the validation (errors: a periodic_steady_state study, a
-material on a laminated core / litz coil with a law other than linear B-H, a litz coil with fill_factor != 1, a bad
-band; warnings: a lamination whose lumped tail the time step resolves, a litz band that misses 1 / (2 pi time_step)
-or 1 / (2 pi duration)), the scalar names, help texts and the memory / time items. The proximity fit error needs the
+winding Params plus the series band and proximity_poles), the validation (errors: a material on a laminated core /
+litz coil with a law other than linear B-H, a litz coil with fill_factor != 1, a bad band; warnings, time-dependent
+study only: a lamination whose lumped tail the time step resolves, a litz band that misses 1 / (2 pi time_step) or 1 /
+(2 pi duration)), the scalar names, help texts and the memory / time items (the periodic steady state's per-order
+blocks: definition_periodic). The proximity fit error needs the
 drawn winding area: the solver reports it at finalize (finalize_warnings). Imported by definition_transient.py; no
 solver imports."""
 import math
@@ -41,9 +42,10 @@ _LAMINATION_DESCRIPTION = (
     'homogenized_loss_energy (a term of energy_balance_error), in the q_eddy field and the heat of '
     'magnetic_transient_heat_loss. Refused: saturating or hysteretic materials (saturation_polarization, bh_curve, '
     'ja_ms), magnet_coercivity or a remanence in its elements, overlaps with coils, solid conductors, '
-    'superconductors, an impedance_boundary conductor or another laminated core, the moving band annulus, and the '
-    'periodic_steady_state study. The lumped tail approximates the modes above n_modes: a warning when the time step '
-    'resolves them (raise n_modes).')
+    'superconductors, an impedance_boundary conductor or another laminated core, and the moving band annulus. The '
+    'lumped tail approximates the modes above n_modes: a warning when the time step resolves them (raise n_modes). '
+    'In a periodic_steady_state study (harmonic balance) the exact mu_in(j omega) of magnetic_fields_ac per harmonic '
+    'instead (n_modes unused); <feature>_loss its period mean.')
 _LITZ_HELP = (
     "'uniform': resistance from fill_factor at DC; 'litz': round strands homogenized in time "
     '(transient_homogenization.py): the proximity effect through the bundle reluctivity nu(s) = nu0 (1 - phi beta) / '
@@ -106,11 +108,16 @@ LITZ_COIL_DESCRIPTION = (
     '[W] = R_dc (I^2 + the ladder branches); not in the energy balance or the heat, as R_dc I^2). Exact: the strand '
     'internal impedance modes kept and the low-frequency limits (R_dc, the proximity loss phi sigma a^2 omega^2 B^2 / '
     '8 per volume); approximated: the strand modes above the band by their inductance, the proximity response by the '
-    'fit (error reported) or by its low-order term. resistance in the result is R_dc.')
+    'fit (error reported) or by its low-order term. resistance in the result is R_dc. In a periodic_steady_state '
+    'study (harmonic balance) both are the exact frequency-domain models of magnetic_fields_ac per harmonic (the '
+    'proximity permeability, the strand skin impedance R_dc z(j omega_k) in the voltage and an external circuit\'s '
+    'series term; the band and proximity_poles unused, but the band still sizes the skin ladder at the build), '
+    '_proximity_loss and _ohmic_loss their period means.')
 HOMOGENIZATION_SCALARS_HELP = (
     'per enabled laminated_core <feature>_loss [W] (sheet eddy-current loss at the latest step), per litz coil '
     '<coil>_proximity_loss and <coil>_ohmic_loss [W], and homogenized_loss_energy [J] (the cumulative laminated-core '
-    'and proximity loss, a term of energy_balance_error)')
+    'and proximity loss, a term of energy_balance_error; periodic_steady_state: the period means and the loss per '
+    'period)')
 
 
 def _enabled_cores(physics_spec) -> list:
@@ -182,26 +189,22 @@ def _axis_value(properties, names, parameters):
 
 
 def homogenization_issues(vctx, physics_spec, settings_values, periodic) -> list:
-    """Errors: laminated cores / litz coils in a periodic_steady_state study (periodic), their materials' non-linear
-    or remanent laws, a litz coil's mu_dc != 1 or fill_factor != 1, a lamination without sigma_dc > 0, a litz band
-    with f_min >= f_max. Warnings: the time step resolves a lamination's lumped tail (time_step < tau / q_(N+1)^2),
-    a litz band that misses 1 / (2 pi time_step) (f_max below) or 1 / (2 pi duration) (f_min above)."""
+    """Errors: the materials of laminated cores / litz coils with non-linear or remanent laws, a litz coil's mu_dc !=
+    1 or fill_factor != 1, a lamination without sigma_dc > 0, a litz band with f_min >= f_max. Warnings (not in a
+    periodic_steady_state study, periodic: the harmonic balance takes the exact frequency-domain laws, no series): the
+    time step resolves a lamination's lumped tail (time_step < tau / q_(N+1)^2), a litz band that misses 1 / (2 pi
+    time_step) (f_max below) or 1 / (2 pi duration) (f_min above)."""
     cores, litz = _enabled_cores(physics_spec), _enabled_litz(physics_spec)
     if not (cores or litz):
         return []
     parameters = vctx.parameters
     issues = []
-    if periodic:
-        for feature in cores + litz:
-            issues.append(Issue('error', feature_path(physics_spec, feature),
-                                'laminated cores and litz windings are not supported in a periodic_steady_state study '
-                                '(their auxiliary states are time-domain only): run the time-dependent study, or '
-                                'magnetic_fields_ac for their exact frequency-domain models'))
-        return issues
-    time_step = plain_number((settings_values or {}).get('time_step'), parameters)
-    time_step = time_step if time_step and time_step > 0.0 else None
-    study = getattr(vctx.spec, 'study', None)
-    duration = plain_number(((getattr(study, 'settings', None) or {}).get('duration')), parameters)
+    time_step = duration = None   # periodic: no time-domain series to warn about
+    if not periodic:
+        time_step = plain_number((settings_values or {}).get('time_step'), parameters)
+        time_step = time_step if time_step and time_step > 0.0 else None
+        study = getattr(vctx.spec, 'study', None)
+        duration = plain_number(((getattr(study, 'settings', None) or {}).get('duration')), parameters)
     for feature in cores + litz:
         path = feature_path(physics_spec, feature)
         lamination = feature.type == LAMINATION_FEATURE
@@ -311,6 +314,12 @@ def _regions(context, mesh, rule) -> list:
             components, branches = 2.0, float(int(poles or 0))
         out.append((elements, elements * rule, components, branches, feature.type == LAMINATION_FEATURE))
     return out
+
+
+def homogenized_elements(context, mesh) -> float:
+    """Elements of the enabled laminated cores and litz coils (an upper bound, as _regions): the harmonic balance's
+    per-order blocks (definition_periodic.periodic_memory_items)."""
+    return float(sum(region[0] for region in _regions(context, mesh, 1)))
 
 
 def homogenization_memory_items(context, mesh, rule) -> tuple:

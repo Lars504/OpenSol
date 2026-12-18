@@ -403,18 +403,19 @@ class MachineOutputs:
         turn = np.exp(1j * omega * np.outer(orders.astype(np.float64), times))   # (n_orders, N)
         linkage, voltage, current = self._phase_harmonics(solver, periodic)
         factor = float(solver.window_mirror_factor)
-        copper, other = 0.0, 0.0   # copper: R I^2 (a litz skin ladder's extra loss is not in the harmonics' coils)
+        copper, other = 0.0, 0.0   # copper: Re(R_k) |I_k|^2 / 2 per order (a litz coil's exact strand skin factor)
         for coil, is_other in (*((coil, False) for members in phase_coils for coil, _ in members),
                                *((coil, True) for coil in others)):
             coil_current, coil_voltage, _ = periodic.coil_values[id(coil)]
-            copper += factor * float(coil.resistance) * mean_product(coil_current, coil_current, orders)
+            copper += factor * float(periodic.coil_ohmic[id(coil)])
             if is_other:
                 other += factor * mean_product(coil_voltage, coil_current, orders)
         for conductor in conductors:
             other += factor * solver.depth * mean_product(periodic.conductor_drive[id(conductor)],
                                                           periodic.conductor_current[id(conductor)], orders)
         losses = dict.fromkeys(_ENERGY_NAMES, 0.0)
-        losses.update(eddy=factor * float(periodic.loss), surface=factor * float(periodic.surface_loss))
+        losses.update(eddy=factor * float(periodic.loss), surface=factor * float(periodic.surface_loss),
+                      homogenized=factor * float(periodic.homogenized_loss))
         p_phases = sum(mean_product(voltage[index], current[index], orders) for index in range(self.m))
         return {'mode': 'periodic_steady_state', 'period': period, 'times': times,
                 'theta': np.radians(np.asarray(band.angles[:count], dtype=np.float64)),

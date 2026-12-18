@@ -11,6 +11,9 @@ stack, series normal permeability), plus their application to the complex reluct
 #   - Mossotti) mixing of those cylinders in vacuum, mu_r = (1 + phi beta) / (1 - phi beta). Low frequency mu'' = phi
 #   (a / delta)^2 / 2, i.e. the classical loss phi a^2 sigma omega^2 B^2 / 8 per volume. Accurate to O(phi^4)
 #   corrections of regular arrays (Rayleigh); close packing (phi -> 0.9) is outside it.
+# - Field along straight strands (3D litz, litz_axial_permeability): the exact parallel mix 1 - phi + phi 2 J1(k a) /
+#   (k a J0(k a)) = 1 + phi beta (J2 = 2 J1 / x - J0); low frequency mu'' = phi (a / delta)^2 / 4, half the transverse
+#   loss (the azimuthal eddy current of each strand).
 # - Skin impedance per strand per unit length: the round-wire internal impedance Z_int = k J0(k a) / (2 pi a sigma J1(k
 #   a)) (R / R_dc = 1 + (a / delta)^4 / 48 at low frequency, -> a / (2 delta) at high frequency) plus the local field of
 #   the strand's own current that a homogenized (uniform J) bundle does not hold: circular cell R = a / sqrt(phi),
@@ -64,6 +67,13 @@ def litz_proximity_permeability(omega, sigma, radius, fill) -> complex:
     check_litz_fill(fill)
     beta = strand_polarizability(omega, sigma, radius)
     return complex((1.0 + fill * beta) / (1.0 - fill * beta))
+
+
+def litz_axial_permeability(omega, sigma, radius, fill) -> complex:
+    """Relative complex permeability along the strands of a bundle of straight round strands (module header): 1 + fill
+    beta, the field parallel to every strand (H continuous, B averaged)."""
+    check_litz_fill(fill)
+    return complex(1.0 + fill * strand_polarizability(omega, sigma, radius))
 
 
 def strand_internal_impedance(omega, sigma, radius) -> complex:

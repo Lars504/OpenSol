@@ -54,7 +54,8 @@ offset of the step (c = c0 / dt: the operator blocks depend on c alone, the keye
 branch-state history is a load), branch states committed on accept (DispersiveRegion), their loss in
 homogenized_loss_energy, q_eddy and the heat port; a litz coil's skin RL ladder (SkinLadder) in its voltage and its
 external-circuit port. No sheet / bundle eddy current of their own (sigma_eddy 0 in laminated elements); the periodic
-steady state refuses them.
+steady state takes their exact frequency-domain laws per harmonic instead (DispersiveRegion.exact:
+transient_homogenization.exact_reluctivity, the strand skin impedance of homogenization.litz_strand_resistivity).
 
 Steps: without an external circuit each step(t, dt) is one step of the scheme (a Newton failure raises). With one,
 step(t, dt) runs sub-steps (_circuit_steps, core.time_stepping.StepController with max_step = time_step): each is an
@@ -222,8 +223,8 @@ class TransientCoil:
     mirror_factor: float = 1.0
     # litz winding (winding_model 'litz', transient_homogenization): strands per turn, strand diameter [m], the band
     # (f_min, f_max) [Hz] of the proximity fit and skin series, proximity_poles (0: the low-order model); per build its
-    # fill factor and strand radius, the proximity DispersiveRegion (proximity_error: max relative error of nu_r over
-    # the band) and the SkinLadder
+    # fill factor, strand radius and strand conductivity [S/m], the proximity DispersiveRegion (proximity_error: max
+    # relative error of nu_r over the band) and the SkinLadder
     winding_model: str = 'uniform'
     strands: int = 1
     strand_diameter: float = 0.0
@@ -231,6 +232,7 @@ class TransientCoil:
     proximity_poles: int = DEFAULT_PROXIMITY_POLES
     litz_fill: float = math.nan
     strand_radius: float = 0.0
+    strand_conductivity: float = math.nan
     proximity: object = None
     proximity_error: float = math.nan
     skin: object = None
@@ -1810,6 +1812,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 static[:, list(normal)] = (core.stacking / sheet + 1.0 - core.stacking)[:, None] / MU0   # 1 / mu_n
             core.region = self._dispersive_region(core.name, 'laminated_core', positions, series, dispersive, static,
                                                   previous)
+            core.region.exact = ('lamination', sheet, sigma[positions], core.thickness, core.stacking)
             self._laminated |= core.mask
         for coil in litz:
             what = f"litz coil '{coil.name}'"
@@ -1822,11 +1825,12 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             conductivity = litz_conductivity(sigma[positions], f'{label}: {what}')
             fill, radius = litz_winding(coil.name, 'stranded', 'litz', coil.turns, coil.strands, coil.strand_diameter,
                                         coil.fill_factor, float(self._section[positions].sum()))
-            coil.litz_fill, coil.strand_radius = fill, radius
+            coil.litz_fill, coil.strand_radius, coil.strand_conductivity = fill, radius, conductivity
             series, coil.proximity_error = proximity_series(conductivity, radius, fill, *coil.litz_band,
                                                             coil.proximity_poles)
             coil.proximity = self._dispersive_region(coil.name, 'litz coil', positions, series, (0, 1),
                                                      np.zeros((positions.size, 2)), previous)
+            coil.proximity.exact = ('litz', conductivity, radius, fill)
             skin = SkinLadder(skin_series(conductivity, radius, fill, coil.litz_band[1]),
                               f"{label} litz coil '{coil.name}' skin ladder")
             if coil.skin is not None and self.n_steps:   # a rebuild during a run keeps the ladder's states
