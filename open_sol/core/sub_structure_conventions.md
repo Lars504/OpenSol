@@ -529,6 +529,20 @@ A new accepted sync joins this list.
   solution pointer, so a fresh vector per call would capture a new graph each time. Adjoint solves count in the solver's
   n_solves / last_* record.
 
+## Time stepping (`time_stepping`, numpy only)
+- One home of the implicit schemes of field and circuit solvers: every stage solves F(x) + c Q(x) + h = 0 (module
+  header: BE, variable BDF2, TR-BDF2 with gamma = 2 - sqrt 2). `bdf_coefficients` is the magnetic transient solvers'
+  (c0, w_n, w_previous) and accepts only `BDF_SCHEMES`; `TIME_SCHEMES` adds 'tr_bdf2' (stage helpers `tr_stage` /
+  `tr_bdf2_stage`). semiconductor/transient.py keeps its own copy of the same formulas (scheme names 'bdf1' / 'bdf2' /
+  'tr_bdf2').
+- `StepController` holds no arrays: the caller keeps its history points and drops those before a restart (`restart`
+  True = previous_step None: the step is backward Euler and the LTE history starts over; `steps_since_restart` says
+  how many points are usable for `bdf_local_error`). Exactly one of judge / accept / reject / newton_failed / discard
+  follows each propose (a second propose raises). A landing on a breakpoint restarts by itself; an event inside a step
+  (switch crossing) is discard() + propose with the crossing time as a breakpoint, never an accept followed by
+  mark_restart. min_step raises only for a proposal shrunk by rejections / Newton failures, not for a landing or
+  BDF2-ratio-capped step.
+
 ## External circuits (`circuit`)
 - numpy only: netlist parse (R L C K V I E F G H X), dense complex MNA (`ANALYSES`: stationary = DC values with L
   shorted / C open / K ignored, harmonic, backward Euler), FieldCircuit. K elements live in `Netlist.couplings`, not
