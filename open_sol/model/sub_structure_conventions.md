@@ -362,6 +362,12 @@ templates, describe. Current state, no changelog.
   `FluidPhysics.set_face_value`), never re-allocates per step and is not re-called for an equal value.
 - resonance_monitor: a new time-stepped physics with a point probe declares a `ResonanceProbe`
   (`definition_resonance`) instead of copying the feature (numerics: core sub file "Resonance finder").
+- periodic_condition and infinite_elements on element meshes: a type builds its FeatureType with the factories of
+  `definition_periodic` / `definition_infinite` (texts and type rules as hooks; physics-neutral, contract
+  shared_features_physics_neutral), never a copy. Parameter names, choices and order are model JSON: one factory
+  change reaches every type using it. `apply_periodic_conditions` resolves over the registered type's Params and
+  runs at create (after the mirror faces, before anything that reads ties or copy factors), so the feature's own
+  apply is None; the solver takes `add_periodic_condition(PeriodicCondition)` / `set_infinite_elements(...)`.
 - BuildContext masks: the cached ones (`object_window_mask`, `object_box_mask`, `perimeter_mask` / `_weights`) are
   shared across features: never write into them (cupy has no read-only flag); `domain_mask` is fresh. Object-perimeter
   fluxes (heat_flux, convection, radiation, current_density, ...) take
@@ -560,7 +566,8 @@ templates, describe. Current state, no changelog.
   harmonic balance): a study run on a type whose `steps_in_time` is True without stepping it; the hook starts from
   rest (it calls the solver's `reset_records`) and its samples are `_numbered_snapshots` ('sample k', the last live).
   Its `HARMONIC_CHOICES` / `SOLVER_OPTIONS` mirror physics/magnetic names (no physics import in model/): keep in step.
-  A type's definition sees the study by `spec.study.type` (definition_periodic.is_periodic_study).
+  A type's definition sees the study by `spec.study.type` (physics/magnetic `definition_periodic.is_periodic_study`,
+  not model.definition_periodic).
 - Physics drives (`solver_hooks.PhysicsDriveSolver`, frequency_response; brillouin_scattering): after the background
   stage and the static states, before `reset_frequency_response`, stage 'Optical drives' (only when a solved physics
   has drives) calls `bind_physics_drives(runner.physics, progress)`: the hook through which a feature of a solved
