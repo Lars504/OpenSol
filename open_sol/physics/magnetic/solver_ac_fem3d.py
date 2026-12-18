@@ -961,14 +961,6 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         cross[biased] = pairs[:, 3:] * factors[:, None]
         return curl, mass_matrix, cross
 
-    def _restrict(self, vector):
-        """A free-set vector in the solve's unknowns (P^T r with periodic ties)."""
-        return vector if self._reduction is None else self._reduction.restrict(vector)
-
-    def _prolong(self, reduced):
-        """Free-set values of the solve's unknowns (P y with periodic ties)."""
-        return reduced if self._reduction is None else self._reduction.prolong(reduced)
-
     def _external_dofs(self):
         """Full-map dofs of A0 = B x (r - c) / 2 (NedelecMagnetics3D._applied_potential_dofs: exact in degree 1,
         prolongated for degree 2; c on every odd mirror plane)."""

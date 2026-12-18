@@ -43,6 +43,7 @@ INFINITE_ELEMENT_KINDS = ('cartesian', 'cylindrical', 'spherical')
 AXES = 'xyz'
 INFINITE_RULE_EXTRA = 2     # extra quadrature degree on layer elements (rational map; triangles clamp to Dunavant 6)
 _SURFACE_SPREAD = 1e-6      # relative spread of the radius over a radial layer's inner surface nodes before raising
+SYMMETRY_RTOL = 1e-6        # x max(extent, |mapped point|): check_symmetry's tolerance (the stretch across a cut)
 
 
 def rational_depth(depth, pole):
@@ -327,6 +328,30 @@ class InfiniteElementMap:
         for face in self.layer_faces:
             parts.append(f'{face} thickness {self.thickness[face]:.6g} m, pole {self.poles[face]:.6g} m')
         return '; '.join(parts)
+
+    def check_symmetry(self, source_points, destination_points, symmetry, extent, label) -> None:
+        """ValueError (naming label) unless the stretch commutes with a periodic / sector map (a
+        fem.periodic_constraints.SymmetryMap with points()): the mapped source points (n, d) taken through `symmetry`
+        land on the mapped destination points (n, d, the source points' partners) within SYMMETRY_RTOL x max(extent,
+        |mapped point|) [m]; pairs on or beyond the outer surface are skipped (held at the far field). Then the
+        Jacobian commutes too (F(T x) R = R F(x)), so dofs tied across the cut see one mapped exterior: a translation
+        needs a cartesian layer that does not stretch the periodic faces, a rotation a radial layer about the
+        rotation axis."""
+        source_points = np.asarray(source_points, dtype=np.float64)
+        destination_points = np.asarray(destination_points, dtype=np.float64)
+        keep = ~(self.on_outer_surface(source_points) | self.on_outer_surface(destination_points))
+        if not keep.any():
+            return
+        mapped_source = self.jacobian(source_points[keep])[0]
+        mapped_destination = self.jacobian(destination_points[keep])[0]
+        image = symmetry.points(mapped_source)
+        scale = np.maximum(float(extent), np.abs(mapped_destination).max(axis=1))
+        miss = np.abs(image - mapped_destination).max(axis=1) > SYMMETRY_RTOL * scale
+        if miss.any():
+            where = np.round(destination_points[keep][int(np.argmax(miss))], 12).tolist()
+            raise ValueError(f'{label}: the infinite-element layer is not stretched alike on both sides of the cut '
+                             f"(first mismatch at {where} m): a translation needs a 'cartesian' layer that does not "
+                             'stretch the periodic faces, a rotation a radial layer about the rotation axis')
 
 
 def _expanded(values) -> np.ndarray:

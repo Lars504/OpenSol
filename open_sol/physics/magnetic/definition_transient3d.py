@@ -43,6 +43,7 @@ from .hysteresis import JA_PARAMETERS
 from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_3D, has_infinite_elements
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
                                  magnet_material_issues)
+from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_3D_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA,
                         REMANENCE_3D_ARRAYS, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)
 from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
@@ -514,6 +515,7 @@ def _create(ctx, physics_spec, values):
                                            adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING],
                                            time_tolerance=values[TIME_TOLERANCE_SETTING])
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
+    apply_periodic_conditions(ctx, physics_spec, solver)   # periodic / sector ties and copy factor: before the coils
     for region in ctx.material_regions:
         raw_rows = region.properties.get(BH_CURVE_PROPERTY)
         if raw_rows is not None:
@@ -546,6 +548,7 @@ _JA_ARRAYS = 50        # float64 (rows, 3) arrays per JA row: state, trial piece
                        # (uncalibrated)
 _JA_VECTOR_ARRAYS = 40   # float64 (rows, 3, 3) arrays per vector-JA row on top: slopes, Jacobians, solves, eigh of the
                          # tangent floor (uncalibrated)
+_TIE_INDEX_ARRAYS = 5    # int64 per dof of the periodic ties: union-find parents, roots, root slots, P indices / rows
 _HARMONIC_WINDOWS = 3    # complex128 (orders, elements) arrays of RunningHarmonics: sums, last and previous window
 # Host work of the step loop (solver_transient_fem3d, transient_points3d), counted from the code: bytes read + written by
 # the numpy passes, flops of the host twins, numpy calls (they bound small meshes); never fitted to seconds
@@ -715,8 +718,10 @@ def _memory_estimate(settings_values, mesh, context):
     responses of the external circuit (core.circuit.response_cache_bytes: one operator, OPERATOR_CACHE_SIZE for a
     linear model on a host back end) and of the voltage-driven coils; a linear model beside a circuit on a host back
     end keeps OPERATOR_CACHE_SIZE c0 / dt operators (constant matrix + factor; the solver's _caches_operators, an
-    upper figure: a fixed dt without landings fills one); device: the float32 element state (uncalibrated). The
-    unknowns include the bordered conductor rows. Its solve method: _transient_method."""
+    upper figure: a fixed dt without landings fills one); the periodic tie map and the reduced operator beside a
+    periodic / sector condition (the factor counted on all dofs: an upper figure); the external-field lifts and, beside
+    infinite elements, their inner lifts, loads and the layer gauge; device: the float32 element state
+    (uncalibrated). The unknowns include the bordered conductor rows. Its solve method: _transient_method."""
     from .solver_transient_fem3d import ASSEMBLY_CHUNK, OPERATOR_CACHE_SIZE   # lazy: the solver imports cupy
     order = element_order(settings_values)
     rows = bordered_conductor_rows(context.physics_spec)
@@ -750,6 +755,16 @@ def _memory_estimate(settings_values, mesh, context):
     if externals:   # lift, stiffness and mass coupling per field; the temporary full K + M_alpha and its held rows
         built_items += (('external-field lifts, their couplings and the full stiffness matrix (host float64)',
                          3 * externals * FLOAT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * entries),)
+        if has_infinite_elements(context.physics_spec):   # inner lift, load and background per field, the layer
+            built_items += (   # lift and its update, the layer's gauge matrix (all window entries: an upper figure)
+                ('external-field inner lifts and layer loads beside the infinite elements (host float64)',
+                 (3 * externals + 2) * FLOAT64_BYTES * dofs),
+                ('infinite-element layer gauge matrix (float64 CSR, an upper figure)',
+                 FLOAT64_CSR_ENTRY_BYTES * entries))
+    if _enabled(context.physics_spec, PERIODIC_FEATURE):   # union-find classes, P (one entry per dof), P^T K P
+        built_items += (('periodic tie map: classes, P and the reduced operator with its slot map (host)',
+                         _TIE_INDEX_ARRAYS * INT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * dofs
+                         + (FLOAT64_CSR_ENTRY_BYTES + INT64_BYTES) * entries),)
     if any(context.material_sets(name) for name in REMANENCE_3D_ARRAYS):
         built_items += (('magnet remanence nu B_r and its load (host float64)',
                          3 * FLOAT64_BYTES * elements + FLOAT64_BYTES * dofs),)
@@ -866,7 +881,10 @@ def _time_estimate(settings_values, mesh, context):
         not_estimated += ('harmonic analysis sums (per step: a complex exponential per order and element)',)
     if _enabled(context.physics_spec, 'external_field'):
         not_estimated += ('external-field couplings (one full-matrix assembly in the build, two vector updates per '
-                          'step)',)
+                          'step; beside infinite elements the background load and one layer product per step)',)
+    if _enabled(context.physics_spec, PERIODIC_FEATURE):
+        not_estimated += ('periodic / sector reduction P^T K P (per operator build; per Newton tangent of a saturating '
+                          'model) and the P^T / P vector maps per solve',)
     if _enabled(context.physics_spec, 'solid_conductor'):
         not_estimated += ('solid-conductor terminal potentials (one more factorisation each, at the first step)',)
     if has_infinite_elements(context.physics_spec):
@@ -988,7 +1006,8 @@ _EXTERNAL_DESCRIPTION = (
     'the insulation faces (they prescribe the tangential E there). The work the held faces do enters input_energy. '
     'Beside model mirror planes the field must fit each: normal to a symmetry / perfect magnetic conductor plane, '
     'along an antisymmetry / insulation plane (c then lies on it); two odd planes on one axis with the field along '
-    'them are an error.')
+    'them are an error. Beside infinite elements the field is applied at infinity instead (c the layer centre; see '
+    'infinite_elements). Not beside a periodic / sector condition.')
 _BH_LOOP_DESCRIPTION = (
     "B-H loop of the element at the point (component 'x', 'y' or 'z'): result 'xy' with x = H [A/m] and series B [T] "
     '(element means), one point per accepted step (x not monotonic), the step times and loop_energy_density = sum (H_k '
@@ -1048,6 +1067,8 @@ _PHYSICS_DESCRIPTION = (
     'a harmonic analysis over whole periods with a periodic steady-state stop. Outer faces default to magnetic insulation; symmetry (n x H = 0) '
     'and antisymmetry (n x A = 0) faces are model mirror planes (energies, coils and conductors unfolded; parity '
     "sectors are refused), and so are other physics' mirror planes, with the parity of this physics' face kind there. "
+    'Periodic / antiperiodic conditions (periodic_condition, linear elements) tie opposite faces or sector cuts, '
+    'beside infinite elements too; totals count every copy. '
     'One real symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu '
     'backend with nvmath-python, else host SuperLU; LU with moving conductors). Moving conductors (moving_conductor): '
     'prescribed rigid translation or rotation in the Eulerian form J = sigma (E + v x B), for conductors invariant '
@@ -1228,6 +1249,7 @@ _FEATURES = (
     external_circuit_feature(_DEVICE_FEATURES, _GRIDS, analyses=('transient',)),
     circuit_probe_feature(_GRIDS),
     INFINITE_ELEMENTS_TRANSIENT_3D,
+    periodic_feature_type(three_d=True),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_TRANSIENT_3D_FIELD_INFOS.values())
@@ -1262,6 +1284,7 @@ MAGNETIC_FIELDS_TRANSIENT_3D = PhysicsType(
     backends=('gpu', 'cpu'),   # host-assembled real system; the float32 element state on the Domain's xp
     grids=_GRIDS,
     mesh_method=_mesh_method,
+    mesh_periodic_axes=periodic_mesh_axes,
 )
 
 

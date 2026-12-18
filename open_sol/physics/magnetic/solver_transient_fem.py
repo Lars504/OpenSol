@@ -44,7 +44,9 @@ _attempt (field Newton with the circuit closed by its stage coefficients; no com
 discarded and retaken shorter after a field / circuit Newton failure, retaken to land on a switching event, judged on
 FieldCircuit.step_error with adaptive_time_step, else _accept-ed (hysteresis, magnet caps, circuit commit,
 conductors, energies, fields); sub-steps land on the circuit's breakpoints and restart by backward Euler after them
-and after switch flips."""
+and after switch flips. adaptive_time_step rounds the sub-steps onto the ladder time_step / 2^k, and a linear model
+without a moving band on a host back end keeps the last OPERATOR_CACHE_SIZE c0 / dt operators with their factors and
+the circuit's port responses (operator_cache.OperatorCache, keyed by scale_key(c0 / dt): _set_linear_operator)."""
 import math
 from collections import namedtuple
 from dataclasses import dataclass, field, replace
@@ -79,6 +81,7 @@ from .materials import (JA_INITIAL_ARRAYS, MAGNETIC_TRANSIENT_SCHEMA, REMANENCE_
                         TRANSIENT_OPERATOR_ARRAYS)
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .moving_band import CondensedBand, MovingBand
+from .operator_cache import OPERATOR_CACHE_SIZE, OperatorCache, scale_key
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
 from .superconductor import SUPERCONDUCTOR_RULE_DEGREE, SuperconductorRegion, SuperconductorTerms
@@ -120,6 +123,7 @@ def _rest_energies() -> dict:
 # (w_n A_n + w_previous A_n-1) and c0 / dt, the converged A, conductor border w, _Evaluation, rotor angle and speed,
 # prescribed load, and the committed circuit currents of the coils (restored by _discard)
 _Step = namedtuple('_Step', 'time dt start history scale values border evaluation theta speed load currents')
+_CachedOperator = namedtuple('_CachedOperator', 'fem_operator matrix_free factor revision')   # a kept c0 / dt operator
 
 
 class FieldNotConverged(RuntimeError):
@@ -340,6 +344,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
         self._factor = RecycledFactor(self.host_solver)
         self._fixed_factor = RecycledFactor(self.host_solver, real=True)   # K0 of the condensed band
+        self._operator_cache = OperatorCache(OPERATOR_CACHE_SIZE)   # c0 / dt -> _CachedOperator (_caches_operators)
+        self._revision_count = 0   # operator revisions ever issued (never reset: a kept factor's revision stays unique)
         self.circuit = None
         self._controller = None      # StepController of the circuit sub-steps (None: a new one at the next step)
         self.finalize_warnings = []
@@ -389,8 +395,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._newton_iterations = 0
         self._line_search_steps = 0
         self._linear_dirty = True
-        self._operator_key = None    # (c0 / dt, theta) of the kept operator
-        self._fem_operator = None    # (c0 / dt, K + c0 / dt M of the FEM elements) of the last assembly
+        self._operator_key = None    # (scale_key(c0 / dt), theta) of the kept operator
+        self._fem_operator = None    # (scale_key(c0 / dt), K + c0 / dt M of the FEM elements) of the last assembly
+        self._operator_cache.clear(keep=self._factor)
         self._turning_operator = None   # (factor matrix without its rotor-stator values, their slots, sources in the
         # band's cross block) of a linear model with a moving band
         self._condensed = None       # CondensedBand of such a model once its angles have paid for it, else None
@@ -590,7 +597,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             raise RuntimeError(f'{self._label()}: the step starts at t = {t:.12g} s but the external circuit is '
                                f'committed at t = {committed:.12g} s')
         controller = StepController(self.time_scheme, self.time_step, adaptive=self.adaptive_time_step,
-                                    label=self._label())
+                                    ladder=self.adaptive_time_step, label=self._label())
         controller.reset(start)
         if not circuit.history and not circuit.system.pending:
             coils = {coil.name: coil for coil in self.coils if coil.drive == 'circuit'}
@@ -1473,6 +1480,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._bind_harmonics()
         self._operator_key = None
         self._fem_operator = None
+        self._operator_cache.clear(keep=self._factor)
+        if self.circuit is not None:
+            self.circuit.operator_changed()   # keyed port responses of the old operators are stale too
         self._forget_turning()
         self._remanent_load = (0.0 if self._nonlinear or self._linear_remanence is None
                                else -self._constitutive(np.zeros(self.dofs.n_dofs)).force)
@@ -1851,17 +1861,22 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         return blocks_csr(self.dofs, self.elements, blocks)
 
     def _assembled_operator(self, evaluation, scale):
-        """CSR K_t + scale M_sigma of the FEM elements (full numbering), kept by a linear model while scale holds."""
-        if self._nonlinear or self._fem_operator is None or self._fem_operator[0] != scale:
-            self._fem_operator = (scale, self._tangent_matrix(evaluation, scale))
+        """CSR K_t + scale M_sigma of the FEM elements (full numbering), kept by a linear model while scale holds (its
+        rounded key, operator_cache.scale_key: the operator of the first scale of a key serves its ulp neighbours)."""
+        key = scale_key(scale)
+        if self._nonlinear or self._fem_operator is None or self._fem_operator[0] != key:
+            self._fem_operator = (key, self._tangent_matrix(evaluation, scale))
             self._forget_turning()
         return self._fem_operator[1]
 
-    def _system_operator(self, evaluation, scale, theta):
+    def _system_operator(self, evaluation, scale, theta, key=None):
         """The operator of the next solves: the free block of _assembled_operator with the band block at rotor angle
-        theta (and the conductor border) as the factor's matrix, or the condensed band turned there; new revision."""
+        theta (and the conductor border) as the factor's matrix, or the condensed band turned there; new revision
+        (unique: _revision_count). key: the operator-cache key the circuit's port responses are kept under (None:
+        every cached response is stale)."""
         operator = self._assembled_operator(evaluation, scale)
-        self._operator_revision += 1
+        self._revision_count += 1
+        self._operator_revision = self._revision_count
         if self.band is None:
             self._matrix_free = self._free_block(operator, scale)
         elif self._nonlinear:
@@ -1869,7 +1884,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         else:
             self._turn_linear(operator, scale, theta)
         if self.circuit is not None:
-            self.circuit.operator_changed()
+            self.circuit.operator_changed(key)
 
     def _turn_linear(self, operator, scale, theta) -> None:
         """Turn a linear model's rotor to theta: on the turned factor matrix for the first angles, on the condensed
@@ -2129,11 +2144,37 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         return np.concatenate((self._restrict(rows[self._free]), self._border_load(time, dt, history)))
 
     def _set_linear_operator(self, scale, theta) -> None:
-        """A linear model's operator at c0 / dt = scale and rotor angle theta, rebuilt only when either changed."""
+        """A linear model's operator at c0 / dt = scale and rotor angle theta, rebuilt only when either changed (scale
+        by its rounded key, operator_cache.scale_key). Without a moving band beside a circuit on a host back end
+        (_caches_operators) the last OPERATOR_CACHE_SIZE operators are kept with their factors (LRU keyed by the
+        scale, the circuit's port responses keyed alike): a recurring dt (the adaptive ladder time_step / 2^k, the
+        fixed step after a landing) reuses its factorisation."""
         self._newton_iterations += 1
-        if self._operator_key != (scale, theta):
-            self._system_operator(None, scale, theta)
-            self._operator_key = (scale, theta)
+        key = (scale_key(scale), theta)
+        if self._operator_key == key:
+            return
+        caching = self._caches_operators()
+        if caching:
+            entry = self._operator_cache.get(key[0])
+            if entry is not None:
+                self._fem_operator, self._matrix_free, self._factor, self._operator_revision = entry
+                self.circuit.operator_changed(key[0])
+                self._operator_key = key
+                return
+            self._operator_cache.make_room()
+            self._factor = RecycledFactor(self.host_solver)
+        self._system_operator(None, scale, theta, key=key[0] if caching else None)
+        if caching:
+            self._operator_cache.put(key[0], _CachedOperator(self._fem_operator, self._matrix_free, self._factor,
+                                                             self._operator_revision))
+        self._operator_key = key
+
+    def _caches_operators(self) -> bool:
+        """Whether _set_linear_operator keeps several operators: a linear model (one factor per c0 / dt) without a
+        moving band (its operator turns with theta; the condensed band keeps its own factor) beside an external
+        circuit (sub-steps of several dt) on a host back end (cuDSS keeps one factor on its plan: device memory)."""
+        return (self.circuit is not None and not self._nonlinear and self.band is None
+                and self.host_solver.back_end not in CUDSS_BACK_ENDS)
 
     def _nodal_values(self, solution, guess) -> np.ndarray:
         """Nodal A of a solution vector, the held values from `guess`."""
@@ -2155,8 +2196,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         coupled solve changed by <= the tolerance too (_currents_settled). A linear model: one solve.
         FieldNotConverged when the line search or the loop fails."""
         if not self._nonlinear:
+            self._set_linear_operator(scale, theta)   # first: a kept operator brings its assembled K + s M
             rhs = self._linear_load(time, dt, scale, history, load, guess)
-            self._set_linear_operator(scale, theta)
             return self._linear_state(self._operator_solution(rhs, time, dt), guess)
         values = guess.copy()
         border = np.zeros(len(self._bordered))

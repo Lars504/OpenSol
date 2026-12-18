@@ -1,7 +1,8 @@
 """Periodic and sector (rotational) symmetry of the magnetic element-mesh types: the magnetic texts and rules of the
 shared 'periodic_condition' feature (model.definition_periodic: PeriodicCondition, validation,
 apply_periodic_conditions, periodic_mesh_axes, re-exported here) on magnetostatics, magnetic_fields_ac and
-magnetic_fields_transient (triangles), magnetostatics_3d and magnetic_fields_ac_3d (tetrahedra). The solvers tie the
+magnetic_fields_transient (triangles), magnetostatics_3d, magnetic_fields_ac_3d and magnetic_fields_transient_3d
+(tetrahedra). The solvers tie the
 dofs (add_periodic_condition) and count the copies in their totals (mirror_totals.MirrorTotals)."""
 # A_dst = sign A_src (3D: phi_m). Totals (energy, losses, coil linkage of a coil on a periodic cut) count every copy:
 # the full model is the window repeated `copies` times.
@@ -14,7 +15,7 @@ from ...model.schema import Issue
 __all__ = ('PERIODIC_FEATURE', 'PERIODICITIES', 'PeriodicCondition', 'apply_periodic_conditions', 'periodic_condition',
            'periodic_faces', 'periodic_feature_type', 'periodic_mesh_axes')
 
-_NEDELEC_TYPES = ('magnetic_fields_ac_3d',)   # vector-potential types: Nedelec degree 1 only
+_NEDELEC_TYPES = ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d')   # vector-potential types: degree 1 only
 
 _DESCRIPTION = (
     'Periodic or antiperiodic continuation across a pair of outer faces: the potential on the selected (destination) '
@@ -25,7 +26,9 @@ _DESCRIPTION = (
     'mesh mirror_x / mirror_y). Mesh points that find no image raise. Energy, losses and the linkage of a coil '
     'reaching a periodic cut count every copy (cells, or 360 / angle sectors); a coil off the cuts is one copy. A coil '
     'reaching an antiperiodic cut, an external field, a face condition or a mirror plane on the faces, and a rotation '
-    'together with a mirror plane are refused.')
+    'together with a mirror plane are refused. Transient 3D: a moving conductor reaching a cut must move alike on '
+    'both sides (a translation across a translation cut, a rotation about the sector axis), infinite elements must '
+    'stretch alike on both sides; Lorentz forces and motion power are those of the drawn window.')
 _SUMMARY = ('Repeats the field of one domain edge on another, unchanged or reversed: model one cell of a row or one '
             'sector of a machine; totals count every copy.')
 
