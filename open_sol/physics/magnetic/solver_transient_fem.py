@@ -1,9 +1,9 @@
 """magnetic_fields_transient on a triangle mesh (MagneticTransientFEMPhysics): curl(H(B)) + sigma dA/dt = J for the
 out-of-plane potential (planar A_z, axisymmetric A_phi with ring weights r per radian and the axis held at 0) by P1
-Lagrange elements on the window, backward Euler or variable-step BDF2 in time (time_scheme; BDF2 starts with one
-backward-Euler step), a Newton loop per step on the tangent dH/dB (one host factor per iteration through the 'linear'
-sparse_direct role, a residual-norm line search on the nonlinear models; a linear model solves once per step and keeps
-its factor while the scheme's c0 / dt holds, a turning rotor's included: moving_band.CondensedBand).
+Lagrange elements on the window, backward Euler or variable-step BDF2 in time (time_scheme, core.time_stepping; BDF2
+starts with one backward-Euler step), a Newton loop per step on the tangent dH/dB (one host factor per iteration through
+the 'linear' sparse_direct role, a residual-norm line search on the nonlinear models; a linear model solves once per
+step and keeps its factor while the scheme's c0 / dt holds, a turning rotor's included: moving_band.CondensedBand).
 
 Materials per element: linear H = diag(nu) (B - B_r) (permanent magnets: remanence), the single-valued saturating
 curves (saturation_polarization or a bh_curve table; isotropic, H = nu(|B|) B with the full symmetric 2x2 tangent nu I +
@@ -14,14 +14,14 @@ by its element-mean B (P1 planar: B is constant there; axisymmetric: the r-weigh
 a remanence H = H_JA(B - B_r). The curl is integrated at points: planar one point per element (exact for P1),
 axisymmetric the degree-4 rule (6 points; B varies as A / r).
 
-Sources: stranded coils (current waveform or an external circuit: core.circuit transient ports, committed when the
-step converges), applied tangential H(t) on outer faces, a uniform applied field B0 f(t) held on the window edge (A0 =
-B_x (y - c_y) - B_y (x - c_x), axisymmetric A0 = B_y r / 2; mirror_fields: c on every odd mirror plane, the field must
-fit each plane), solid conductors (J = sigma (-dA/dt + g v), g = 1 planar / 1 / r axisymmetric, v = V / depth; a
-voltage drive or a bordered row holding the net current). Faces: insulation (A = 0, the default), perfect magnetic
-conductor (natural), symmetry (natural; a model mirror plane). Model mirror planes (MirrorTotals): totals x 2 per plane,
-a coil reaching one in series with its image, a solid conductor in parallel (an odd plane refuses it). Eddy currents J
-= -sigma dA/dt elsewhere (conductors joined at infinity: no electric potential).
+Sources: stranded coils (current waveform or an external circuit: core.circuit transient ports of the time scheme,
+committed when the step is accepted), applied tangential H(t) on outer faces, a uniform applied field B0 f(t) held on
+the window edge (A0 = B_x (y - c_y) - B_y (x - c_x), axisymmetric A0 = B_y r / 2; mirror_fields: c on every odd mirror
+plane, the field must fit each plane), solid conductors (J = sigma (-dA/dt + g v), g = 1 planar / 1 / r axisymmetric, v
+= V / depth; a voltage drive or a bordered row holding the net current). Faces: insulation (A = 0, the default), perfect
+magnetic conductor (natural), symmetry (natural; a model mirror plane). Model mirror planes (MirrorTotals): totals x 2
+per plane, a coil reaching one in series with its image, a solid conductor in parallel (an odd plane refuses it). Eddy
+currents J = -sigma dA/dt elsewhere (conductors joined at infinity: no electric potential).
 
 Rotating machines: one moving band (moving_band.MovingBand, planar without mirror planes), an air annulus left out of
 the FEM and coupled analytically between the rotor and the stator; torque from the band solution. Energy bookkeeping
@@ -36,18 +36,30 @@ easy axis with the knee, the recoil permeability across, tangent and energy per 
 committed after each accepted step (_commit_magnets: the jump of the stored energy at the accepted B is booked as
 hysteresis_energy, so the balance stays exact). The initial Jiles-Atherton magnetisation (ja_initial_m_x / _y) starts
 the model at H = 0, B = mu0 M0. Superconductors (superconductor.py, feature 'superconductor'): J = J(E) of the power
-law replaces sigma E in their elements (a degree-4 rule), its loss joins eddy_energy."""
+law replaces sigma E in their elements (a degree-4 rule), its loss joins eddy_energy.
+
+Steps: without an external circuit each step(t, dt) is one step of the scheme (a Newton failure raises). With one,
+step(t, dt) runs sub-steps (_circuit_steps, core.time_stepping.StepController with max_step = time_step): each is an
+_attempt (field Newton with the circuit closed by its stage coefficients; no committed state changes) that is
+discarded and retaken shorter after a field / circuit Newton failure, retaken to land on a switching event, judged on
+FieldCircuit.step_error with adaptive_time_step, else _accept-ed (hysteresis, magnet caps, circuit commit,
+conductors, energies, fields); sub-steps land on the circuit's breakpoints and restart by backward Euler after them
+and after switch flips."""
 import math
+from collections import namedtuple
 from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from ...core.backend import to_host
+from ...core.circuit import TIME_MATCH, CircuitNotConverged
+from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
 from ...core.constants import DTYPE, MU0, TRIANGLE_MESH
 from ...core.damped_iteration import DampingSettings
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
+from ...core.time_stepping import BDF_SCHEMES, LAND_FRACTION, StepController, bdf_coefficients
 from ...fem.assembly import assemble_edge_load, blocks_csr, element_basis_integrals, scatter_local
 from ...fem.diffusion import window_face_edges
 from ...fem.dofs import lagrange_dofs
@@ -77,7 +89,7 @@ TRANSIENT_FIELD_NAMES = ('B_x', 'B_y', 'B_abs', 'H_x', 'H_y', 'J_z', 'q_eddy', '
 TRANSIENT_PROBE_COMPONENTS = ('B_abs', 'B_x', 'B_y', 'H_x', 'H_y', 'J_z', 'A_z')
 HARMONIC_FIELD_CHOICES = ('B_x', 'B_y', 'H_x', 'H_y', 'J_z', 'A_z')   # signed fields of the harmonic_analysis maps
 WAVEFORMS = WAVEFORM_KINDS   # the drive waveform kinds (solver_transient_fem3d imports this name)
-TIME_SCHEMES = ('backward_euler', 'bdf2')
+TIME_SCHEMES = BDF_SCHEMES   # ('backward_euler', 'bdf2'): core.time_stepping.bdf_coefficients
 HYSTERESIS_MODELS = ('component', 'vector')
 MIN_TANGENT_FRACTION = 1e-6     # dH/dB floor of the Newton tangent / nu0 (a vanishing slope would make K singular)
 RESIDUAL_DECREASE = 1e-4        # sufficient decrease of the residual-norm line search (nonlinear models)
@@ -89,6 +101,10 @@ AXISYMMETRIC_DEGREE = 4         # Dunavant rule of the axisymmetric curl (B ~ A 
 TURNED_ANGLE_SOLVES = 20
 LINEAR, SATURATION_CURVE, HYSTERETIC = -2, -1, -3   # curve index of an element (k >= 0: bh_curve table k)
 MAGNET = -4                     # curve index of a nonlinear magnet (magnet_law.MagnetLaw)
+# circuit sub-steps (_circuit_steps): step attempts per step() call, consecutive switching-event retakes at one time
+MAX_STEP_ATTEMPTS = 100_000
+MAX_EVENT_RETAKES = 64
+DEFAULT_TIME_TOLERANCE = 1e-3   # = physics.circuit_feature.DEFAULT_TIME_TOLERANCE (adaptive steps)
 _FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 _SIDE_NORMALS = {'x_lo': (-1.0, 0.0), 'x_hi': (1.0, 0.0), 'y_lo': (0.0, -1.0), 'y_hi': (0.0, 1.0)}
 # cumulative energies [J] of the bookkeeping (scalars x the window mirror factor; energy_balance_error from them)
@@ -100,16 +116,25 @@ def _rest_energies() -> dict:
     return {name: 0.0 for name in ENERGY_NAMES}
 
 
-def bdf_coefficients(dt, dt_previous, scheme) -> tuple:
-    """(c0, w_n, w_previous) of dA/dt ~ (c0 a_n+1 - w_n a_n - w_previous a_n-1) / dt: backward Euler (1, 1, 0) for
-    'backward_euler' or without a previous step (dt_previous None), else variable-step BDF2 with r = dt / dt_previous:
-    ((1 + 2 r) / (1 + r), 1 + r, -r^2 / (1 + r))."""
-    if scheme not in TIME_SCHEMES:
-        raise ValueError(f'time_scheme must be one of {TIME_SCHEMES}, got {scheme!r}')
-    if scheme == 'backward_euler' or dt_previous is None:
-        return 1.0, 1.0, 0.0
-    ratio = dt / dt_previous
-    return (1.0 + 2.0 * ratio) / (1.0 + ratio), 1.0 + ratio, -ratio * ratio / (1.0 + ratio)
+# A solved, not yet accepted step (_attempt -> _accept / _discard): its end time, dt, A at the start, the scheme history
+# (w_n A_n + w_previous A_n-1) and c0 / dt, the converged A, conductor border w, _Evaluation, rotor angle and speed,
+# prescribed load, and the committed circuit currents of the coils (restored by _discard)
+_Step = namedtuple('_Step', 'time dt start history scale values border evaluation theta speed load currents')
+
+
+class FieldNotConverged(RuntimeError):
+    """The field Newton loop (or a dynamic rotor's angle loop) of a step did not converge: with an external circuit the
+    sub-step is retaken shorter, else the run stops."""
+
+
+def _landing_dt(start, t_new) -> float:
+    """dt with start + dt == t_new in floating point when one exists (the circuit's stage time is its committed time +
+    dt: a step landing on an ideal source edge must evaluate the source exactly there, its old level)."""
+    dt = t_new - start
+    reached = start + dt
+    if reached != t_new:
+        dt += t_new - reached
+    return dt
 
 
 def clamped_tangent(slope) -> np.ndarray:
@@ -286,7 +311,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
 
     def __init__(self, domain, time_step: float, thickness: float = 1.0, nonlinear_tolerance: float = 1e-8,
                  nonlinear_max_iterations: int = 30, host_solver=None, axisymmetric=False,
-                 time_scheme='backward_euler', hysteresis_model='component'):
+                 time_scheme='backward_euler', hysteresis_model='component', adaptive_time_step=False,
+                 time_tolerance=DEFAULT_TIME_TOLERANCE):
         if not (math.isfinite(time_step) and time_step > 0.0):
             raise ValueError(f'{self.type_label} needs a finite time_step > 0 s, got {time_step}')
         if not (math.isfinite(thickness) and thickness > 0.0):
@@ -298,7 +324,11 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if hysteresis_model not in HYSTERESIS_MODELS:
             raise ValueError(f'{self.type_label}: hysteresis_model must be one of {HYSTERESIS_MODELS}, got '
                              f'{hysteresis_model!r}')
+        if not 0.0 < time_tolerance <= 0.1:
+            raise ValueError(f'{self.type_label}: time_tolerance must be in (0, 0.1], got {time_tolerance}')
         self.time_step = float(time_step)
+        self.adaptive_time_step = bool(adaptive_time_step)
+        self.time_tolerance = float(time_tolerance)
         self.thickness = float(thickness)
         self.axisymmetric = bool(axisymmetric)
         self.depth = 2.0 * math.pi if self.axisymmetric else self.thickness   # totals per depth unit x depth
@@ -311,6 +341,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._factor = RecycledFactor(self.host_solver)
         self._fixed_factor = RecycledFactor(self.host_solver, real=True)   # K0 of the condensed band
         self.circuit = None
+        self._controller = None      # StepController of the circuit sub-steps (None: a new one at the next step)
         self.finalize_warnings = []
         self.prepare(domain)
 
@@ -380,7 +411,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._nonlinear = False
         self._hysteretic = np.zeros(0, dtype=np.int64)   # positions (among the FEM elements) of the hysteretic ones
         self._hysteretic_curl_norm = 0.0   # 2-norm over the free dofs of int |curl phi_i| dV over the hysteretic ones
-        self._step_context = None    # (dt, A at the step start, held values at the step end) during a step
+        # (dt, c0, history w_n A_n + w_previous A_n-1, held values at the step end, circuit StageCoefficients or None)
+        # of the step being solved (circuit_ports)
+        self._step_context = None
         self._energies = _rest_energies()
         self._band_energy = 0.0      # E_band(A, theta) [J] of the last accepted step (0 at rest)
         self._core_losses = CoreLossSet(mesh.n_elements, self._label())
@@ -444,16 +477,17 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
 
     def finalize(self) -> None:
         """Materials, held dofs and coil data now (bad inputs fail before the first step); a circuit coil no
-        external circuit names is an error, and so is an external circuit beside BDF2 (its ports are backward
-        Euler)."""
+        external circuit names is an error, and so are adaptive steps without an external circuit (their error is
+        the circuit's and its coil flux linkages')."""
         unbound = [coil.name for coil in self.coils
                    if coil.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(coil))]
         if unbound:
             raise ValueError(f"{self._label()}: coil(s) {', '.join(unbound)} have drive 'circuit' but no "
                              'external_circuit feature names them')
-        if self.circuit is not None and self.time_scheme != 'backward_euler':
-            raise ValueError(f"{self._label()}: an external circuit steps by backward Euler: use time_scheme "
-                             f"'backward_euler' (got {self.time_scheme!r})")
+        if self.adaptive_time_step and self.circuit is None:
+            raise ValueError(f'{self._label()}: adaptive_time_step needs an external circuit (the step error is '
+                             "measured on the circuit and its coils' flux linkages); without one every step is "
+                             'time_step')
         self._build_linear()
 
     def materials_changed(self, names) -> None:
@@ -518,12 +552,13 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if self.harmonics is not None:
             self.harmonics.reset()
         self._linear_dirty = True
+        self._controller = None
         if self.circuit is not None:
             self.circuit.reset()
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
-        """One step over [t, t + dt] (fields, probes and coil values belong to t + dt); dt None / inf: only a probe
-        sample at t (end-of-run flush)."""
+        """One step over [t, t + dt] (fields, probes and coil values belong to t + dt; with an external circuit
+        sub-steps: _circuit_steps); dt None / inf: only a probe sample at t (end-of-run flush)."""
         t = 0.0 if t is None else float(t)
         if dt is None or not math.isfinite(dt):
             self._record_probes(t)
@@ -533,8 +568,109 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if self._periodic is not None:
             raise ValueError(f'{self._label()}: a time step after a periodic steady-state solve (its state is no '
                              'time-step history): reset the solver first')
-        self._advance(t + float(dt), float(dt))
-        self._record_probes(t + float(dt))
+        dt = float(dt)
+        if self.circuit is None:
+            self._accept(self._attempt(t + dt, dt, self._dt_previous if self._previous is not None else None))
+        else:
+            self._circuit_steps(t, t + dt)
+        self._record_probes(t + dt)
+
+    def _step_controller(self, t) -> StepController:
+        """The sub-step controller at time t: the running one when it is there, else a new one (restart: backward
+        Euler first) from the committed circuit time (bitwise, so stage times land exactly), the port projections of
+        the reset state handed to the circuit before its first step."""
+        controller = self._controller
+        if controller is not None and abs(controller.t - t) <= LAND_FRACTION * max(abs(t), controller.min_step):
+            return controller
+        circuit = self.circuit
+        start, committed = t, circuit.system.time
+        if abs(committed - t) <= TIME_MATCH * max(abs(t), self.time_step):
+            start = committed
+        elif circuit.history:   # (before its first step the circuit's reset state moves to the field's start)
+            raise RuntimeError(f'{self._label()}: the step starts at t = {t:.12g} s but the external circuit is '
+                               f'committed at t = {committed:.12g} s')
+        controller = StepController(self.time_scheme, self.time_step, adaptive=self.adaptive_time_step,
+                                    label=self._label())
+        controller.reset(start)
+        if not circuit.history and not circuit.system.pending:
+            coils = {coil.name: coil for coil in self.coils if coil.drive == 'circuit'}
+            free = self._free
+            circuit.set_port_start([float(coils[name].load[free] @ self.values[free])
+                                    for name in circuit.system.port_names])
+        self._controller = controller
+        return controller
+
+    def _circuit_steps(self, t, t_end) -> None:
+        """Sub-steps from t to t_end with the external circuit (module header): StepController(time_scheme, max_step
+        = time_step, adaptive_time_step) landing on the circuit's breakpoints (restart after each); per attempt a
+        field / circuit Newton failure retakes shorter (newton_failed), a switching event inside the step retakes to
+        its time, one at the start flips the switches first (restart), adaptive steps are judged on
+        FieldCircuit.step_error (rtol = time_tolerance); flips at commit restart. The first step from the initial
+        state is accepted unjudged and followed by a restart (its history point is the rest state, which the sources
+        need not hold)."""
+        circuit = self.circuit
+        controller = self._step_controller(t)
+        scheme, adaptive = self.time_scheme, self.adaptive_time_step
+        event_times = []
+        attempts = retakes = 0
+        last_failure = ''
+        while t_end - controller.t > LAND_FRACTION * max(abs(controller.t), controller.min_step):
+            start = controller.t
+            attempts += 1
+            if attempts > MAX_STEP_ATTEMPTS:
+                raise RuntimeError(f'{self._label()}: {MAX_STEP_ATTEMPTS} sub-step attempts at t = {start:.9g} s of '
+                                   f'the step to {t_end:.9g} s ({controller.counters()})')
+            upcoming = circuit.breakpoints(start, t_end)
+            if event_times:
+                upcoming = np.concatenate((upcoming, event_times))
+            try:
+                controller.propose(t_end, upcoming)
+            except RuntimeError as exc:
+                hint = f'; last failure: {last_failure}' if last_failure else ''
+                raise RuntimeError(f'{self._label()}: the step to t = {t_end:.9g} s stopped at t = {start:.9g} s: '
+                                   f'{exc}{hint}') from None
+            dt = _landing_dt(start, controller.pending_step[1])
+            previous = controller.previous_step
+            coefficients = circuit.stage_coefficients(scheme, dt, previous, 0, start=start)
+            first = not circuit.history
+            try:
+                attempt = self._attempt(coefficients.time, dt, previous, coefficients)
+            except (CircuitNotConverged, FieldNotConverged) as exc:
+                last_failure = str(exc)
+                circuit.discard()
+                controller.newton_failed()
+                continue
+            event = circuit.switch_event()
+            if event is not None and event.at != 'end':
+                self._discard(attempt)
+                controller.discard()
+                retakes += 1
+                if retakes > MAX_EVENT_RETAKES:
+                    raise RuntimeError(f'{self._label()}: {retakes} retakes for switching events at t = {start:.9g} s '
+                                       f'(switches {", ".join(event.switches)}): the switching time does not settle; '
+                                       'give the switch hysteresis (VH) or its control a finite slope')
+                if event.at == 'inside':
+                    event_times = [event.time]
+                else:
+                    circuit.flip_switches(event.switches)
+                    event_times = []
+                    if not controller.restart:
+                        controller.mark_restart()
+                continue
+            if adaptive and not first:
+                norm = circuit.step_error(rtol=self.time_tolerance)
+                if not controller.judge(norm):
+                    last_failure = f'local error norm {norm:.3g} (time_tolerance {self.time_tolerance:g})'
+                    self._discard(attempt)
+                    continue
+            else:
+                controller.accept(1.0 if adaptive else None)
+            flipped = self._accept(attempt)
+            if (flipped or (first and adaptive)) and not controller.restart:
+                controller.mark_restart()
+            event_times = []
+            retakes = 0
+            last_failure = ''
 
     def dt_limit(self) -> float:
         return self.time_step
@@ -651,6 +787,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             counters['motion_iterations'] = self.band.motion_iterations
         if self.band is not None:
             counters['condensed_angles'] = self._condensed_angles
+        if self._controller is not None:   # circuit sub-steps since the controller started (a restore restarts it)
+            counters.update({f'sub_step_{name}': value for name, value in self._controller.counters().items()})
         if self._periodic is not None:
             counters.update(self._periodic.work_counters())
         if self._owns_host_solver:
@@ -989,7 +1127,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                  'conductors': [(conductor.current, conductor.voltage, conductor.drive_value)
                                 for conductor in self.conductors],
                  'element_drive': self._element_drive.copy(),
-                 'harmonics': None if self.harmonics is None else self.harmonics.state()}
+                 'harmonics': None if self.harmonics is None else self.harmonics.state(),
+                 'circuit': None if self.circuit is None else self.circuit.snapshot()}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
         return state
@@ -1035,6 +1174,12 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             raise ValueError(f'{self._label()}: the saved state and this run differ in their harmonic analysis')
         if self.harmonics is not None:
             self.harmonics.restore(state['harmonics'])
+        circuit = state.get('circuit')
+        if (circuit is None) != (self.circuit is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their external circuit')
+        if circuit is not None:   # its committed state at this time (FieldCircuit enforces time continuity)
+            self.circuit.restore(circuit)
+        self._controller = None   # the sub-steps restart (backward Euler) from the restored state
         for name in TRANSIENT_FIELD_NAMES:
             self._state[name][...] = self.xp.asarray(self._element_values[name], dtype=DTYPE)
         if 'materials' in state:
@@ -1042,19 +1187,22 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
 
     # --- external circuit port protocol (core.circuit) ----------------------------
     def circuit_ports(self, host) -> list:
-        """[(coil, column, voltage_scale, series, offset)] of the circuit coils in the current (backward-Euler) step,
-        unfolded over the mirror planes the coil reaches (m its mirror_factor): V = m (R I + depth (load . A - load .
-        A_start) / dt), the held part of A (an external field) in the offset."""
-        dt, start, held = self._step_context
-        scale = self.depth / dt
+        """[(coil, column, voltage_scale, series, offset)] of the circuit coils in the current step, unfolded over the
+        mirror planes the coil reaches (m its mirror_factor): V = m (R I + depth d(load . A)/dt) with the scheme's
+        dA/dt = (c0 A - history) / dt (history = w_n A_n + w_previous A_n-1; backward Euler c0 = 1, history = A_n),
+        so voltage_scale = m depth c0 / dt on column . x (the free part) and offset = m depth (c0 load . A_held -
+        load . history) / dt (the held part of A, an external field, at the step end)."""
+        dt, c0, history, held, _ = self._step_context
+        scale = c0 * self.depth / dt
         border = np.zeros(len(self._bordered))   # the conductor rows: no coil term
         ports = []
         for coil in self.coils:
             if coil.drive != 'circuit':
                 continue
             factor = coil.mirror_factor
+            offset = self.depth * (c0 * float(coil.load @ held) - float(coil.load @ history)) / dt
             ports.append((coil, np.concatenate((self._restrict(coil.load[self._free]), border)), factor * scale,
-                          factor * coil.resistance, factor * scale * float(coil.load @ (held - start))))
+                          factor * coil.resistance, factor * offset))
         return ports
 
     def circuit_solve(self, rhs) -> np.ndarray:
@@ -1806,58 +1954,100 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             conductor.current = conductor.conductance * drive - float(conductor.coupling @ rate)
             self._element_drive[conductor.mask[self.elements]] = drive
 
-    def _advance(self, time, dt):
-        """One step: the scheme's coefficients (BDF2 after the first step), the held values at `time`, the field's
-        Newton loop at the prescribed rotor angle or inside the angle loop of a dynamic rotor (_solve_motion); commit
-        hysteresis, circuit and rotor states, publish."""
+    def _seed_rest(self) -> None:
+        """Before the first step: B and H at rest (H = -nu B_r in linear magnets; the step energies start from them),
+        the pre-magnetised JA state, the core-loss windows from B at rest and the harmonic analysis' rest sample.
+        Repeatable (a retaken first step seeds the same values)."""
+        start = self.values
+        rest = self._constitutive(start)   # hysteretic magnets: H_JA(-B_r) from the remanent state (not accepted)
+        self._last_B, self._last_H, self._last_mean_B = rest.flux, rest.field, rest.mean_flux
+        self._last_energy = rest.energy
+        if self._ja_initial is not None:   # pre-magnetised JA elements start from their state (B = mu0 M0, H = 0)
+            positions, state = self._hysteretic, self._ja.state
+            shift = 0.0 if self._hysteretic_remanence is None else self._hysteretic_remanence
+            self._last_B[positions] = (state.B + shift)[:, None, :]
+            self._last_H[positions] = state.H[:, None, :]
+            self._last_mean_B[positions] = state.B + shift
+        if self._core_time is not None:   # the first windows start from B at rest (magnets: not 0)
+            self._core_time.reset(self._last_mean_B[self._core_positions])
+        if self.harmonics is not None and not self.harmonics.started:
+            self.harmonics.add(self.time, np.zeros(self.window.size), self._signals(zero=True))
+
+    def _attempt(self, time, dt, dt_previous, coefficients=None) -> _Step:
+        """One step to `time` over dt, solved but not accepted (no committed state changes: hysteresis, magnet caps,
+        circuit, conductors, rotor, energies and fields stay): the scheme's coefficients (dt_previous None: backward
+        Euler), the held values at `time`, the field's Newton loop at the prescribed rotor angle or inside the angle
+        loop of a dynamic rotor (_solve_motion). coefficients: the circuit's StageCoefficients of this step (their c
+        must be the field's c0 / dt). Then _accept or _discard; on an exception the coils' circuit currents are back
+        at their committed values (FieldNotConverged / CircuitNotConverged: retake shorter)."""
         if self._linear_dirty:
             self._build_linear()
+        if self.n_steps == 0:
+            self._seed_rest()
         start = self.values.copy()
-        if self.n_steps == 0:   # B and H at rest (H = -nu B_r in linear magnets): the step energies start from them
-            rest = self._constitutive(start)   # hysteretic magnets: H_JA(-B_r) from the remanent state (not accepted)
-            self._last_B, self._last_H, self._last_mean_B = rest.flux, rest.field, rest.mean_flux
-            self._last_energy = rest.energy
-            if self._ja_initial is not None:   # pre-magnetised JA elements start from their state (B = mu0 M0, H = 0)
-                positions, state = self._hysteretic, self._ja.state
-                shift = 0.0 if self._hysteretic_remanence is None else self._hysteretic_remanence
-                self._last_B[positions] = (state.B + shift)[:, None, :]
-                self._last_H[positions] = state.H[:, None, :]
-                self._last_mean_B[positions] = state.B + shift
-            if self._core_time is not None:   # the first windows start from B at rest (magnets: not 0)
-                self._core_time.reset(self._last_mean_B[self._core_positions])
-            if self.harmonics is not None and not self.harmonics.started:
-                self.harmonics.add(self.time, np.zeros(self.window.size), self._signals(zero=True))
-        c0, weight, weight_previous = bdf_coefficients(dt, self._dt_previous if self._previous is not None else None,
-                                                       self.time_scheme)
+        c0, weight, weight_previous = bdf_coefficients(dt, dt_previous, self.time_scheme)
         scale = c0 / dt
+        if coefficients is not None and abs(coefficients.c - scale) > 1e-12 * scale:
+            raise RuntimeError(f'{self._label()}: the circuit stage (c = {coefficients.c:.9g} 1/s) and the field step '
+                               f'(c0 / dt = {scale:.9g} 1/s) use different time schemes')
         history = weight * start
         if weight_previous:
+            if self._previous is None or self._dt_previous is None or \
+                    abs(self._dt_previous - dt_previous) > 1e-9 * dt_previous:
+                raise RuntimeError(f'{self._label()}: a BDF2 step after a previous step of {dt_previous:.9g} s, but '
+                                   f'the field history holds {self._dt_previous} s')
             history = history + weight_previous * self._previous
         held = self._held_values(time)
         guess = start.copy()
         if self.external is not None:
             guess[self.external.dofs] = held[self.external.dofs]
         load = self._prescribed_load(time)
-        self._step_context = (dt, start, held)
+        self._step_context = (dt, c0, history, held, coefficients)
+        currents = [coil.circuit_current for coil in self.coils]
         if self._sc is not None:   # J_c (Kim) at the step-start B: a one-step lag
             self._sc.set_step(scale, history / dt, self._last_mean_B)
         band = self.band
-        if band is not None and band.dynamic:
-            values, border, evaluation, theta = self._solve_motion(time, dt, scale, history, load, guess)
-            speed = (theta - band.theta) / dt
-        else:
-            theta = None if band is None else band.angle(time)
-            speed = None if band is None else band.omega
-            values, border, evaluation = self._solve_field(time, dt, scale, history, load, theta, guess)
-        if evaluation.trial is not None:
-            self._ja.accept(evaluation.trial)
-        if self.circuit is not None:
-            self.circuit.commit()
-        self._set_conductors(values, history, time, dt, scale, border)
-        self._finish_step(values, start, history, evaluation, time, dt, scale, theta, speed, load)
-        self._commit_magnets(evaluation)
+        try:
+            if band is not None and band.dynamic:
+                values, border, evaluation, theta = self._solve_motion(time, dt, scale, history, load, guess)
+                speed = (theta - band.theta) / dt
+            else:
+                theta = None if band is None else band.angle(time)
+                speed = None if band is None else band.omega
+                values, border, evaluation = self._solve_field(time, dt, scale, history, load, theta, guess)
+        except Exception:
+            self._release_step(currents)
+            raise
+        return _Step(time, dt, start, history, scale, values, border, evaluation, theta, speed, load, currents)
+
+    def _accept(self, step) -> tuple:
+        """Accept an _attempt: commit the hysteresis trial, the circuit (returns its switches flipped at the step end,
+        () without a circuit), the conductors, energies, fields and rotor (_finish_step), the magnet caps."""
+        if step.evaluation.trial is not None:
+            self._ja.accept(step.evaluation.trial)
+        flipped = () if self.circuit is None else self.circuit.commit()
+        self._set_conductors(step.values, step.history, step.time, step.dt, step.scale, step.border)
+        self._finish_step(step.values, step.start, step.history, step.evaluation, step.time, step.dt, step.scale,
+                          step.theta, step.speed, step.load)
+        self._commit_magnets(step.evaluation)
         if self._sc is not None:
             self._sc.clear_step()
+        return flipped
+
+    def _discard(self, step) -> None:
+        """Drop an _attempt (rejected or retaken): the circuit's pending step, the coils' circuit currents back to the
+        committed ones."""
+        if self.circuit is not None:
+            self.circuit.discard()
+        self._release_step(step.currents)
+
+    def _release_step(self, currents) -> None:
+        """End an attempt that is not accepted: the step context of the superconductors, the coils' circuit
+        currents."""
+        if self._sc is not None:
+            self._sc.clear_step()
+        for coil, current in zip(self.coils, currents):
+            coil.circuit_current = current
 
     def _base_residual(self, evaluation, values, scale, mass_history, load) -> np.ndarray:
         """R0 = F(A) + scale M A - M history / dt - prescribed loads (n_dofs): the residual without the bordered
@@ -1908,10 +2098,23 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                          for conductor in self._bordered])
 
     def _operator_solution(self, rhs, time, dt) -> np.ndarray:
-        """Solution of the current operator, the external circuit's coil currents included."""
+        """Solution of the current operator, the external circuit's coil currents included (the step's circuit
+        stage coefficients; CircuitNotConverged when the circuit's Newton fails)."""
         if self.circuit is None:
             return self.circuit_solve(rhs)
-        return self.circuit.solve_transient(self, None, rhs, time, dt)
+        return self.circuit.solve_transient(self, None, rhs, time, dt, coefficients=self._step_context[4])
+
+    def _circuit_currents(self) -> np.ndarray:
+        """Real circuit currents of the circuit-driven coils (empty without)."""
+        return np.array([float(np.real(coil.circuit_current)) for coil in self.coils if coil.drive == 'circuit'])
+
+    def _currents_settled(self, before, after) -> bool:
+        """The circuit currents changed by <= the Newton tolerance relative to their size (+ the circuit's current
+        tolerance) over one coupled solve."""
+        if not after.size:
+            return True
+        size = max(float(np.abs(after).max()), float(np.abs(before).max()))
+        return float(np.abs(after - before).max()) <= self.tolerance * size + CIRCUIT_CURRENT_ATOL
 
     def _linear_load(self, time, dt, scale, history, load, guess) -> np.ndarray:
         """Right-hand side of a linear model's step (the free rows, then the conductor rows), the held values of `guess`
@@ -1946,7 +2149,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         at rotor angle theta: Newton from `guess` (held values set) on the tangent of the nonlinear elements, a full
         step when it lowers the residual norm enough, else halved (RESIDUAL_DECREASE, down to MIN_STEP: then
         RuntimeError); converged when a full step changes A by <= the tolerance relative to |A|, or when the iterate's
-        residual is at its rounding floor (_residual_norm). A linear model: one solve."""
+        residual is at its rounding floor (_residual_norm), and with an external circuit the coil currents of the
+        coupled solve changed by <= the tolerance too (_currents_settled). A linear model: one solve.
+        FieldNotConverged when the line search or the loop fails."""
         if not self._nonlinear:
             rhs = self._linear_load(time, dt, scale, history, load, guess)
             self._set_linear_operator(scale, theta)
@@ -1970,21 +2175,23 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                                   - self._base_residual(evaluation, values, scale, mass_history, load))[free])
             if self._bordered:
                 rhs = np.concatenate((rhs, border_rhs))
+            currents = self._circuit_currents()
             solution = self._operator_solution(rhs, time, dt)
+            settled = self._currents_settled(currents, self._circuit_currents())
             proposal = self._nodal_values(solution, values)
             proposal_border = np.real(solution[self._n_unknowns:])
             candidate = self._constitutive(proposal)
             change = float(np.linalg.norm(proposal - values)) / max(float(np.linalg.norm(proposal)),
                                                                     float(np.linalg.norm(values)), 1e-300)
-            if change <= self.tolerance:
+            if change <= self.tolerance and settled:
                 return proposal, proposal_border, candidate
             if band_matrix is None and self.band is not None:
                 band_matrix = self.band.matrix(theta)
             # at the circuit currents of this solve: they stay frozen through the search
             current_norm, current_floor = self._residual_norm(evaluation, values, border, scale, mass_history, load,
                                                               border_rhs, band_matrix)
-            if current_norm <= current_floor:   # solved to round-off: the full step is round-off too (|A| ~ 0 at a
-                return proposal, proposal_border, candidate   # drive zero keeps the relative A change near 1)
+            if current_norm <= current_floor and settled:   # solved to round-off: the full step is round-off too
+                return proposal, proposal_border, candidate   # (|A| ~ 0 at a drive zero keeps the A change near 1)
             step = 1.0
             trial_values, trial_border = proposal, proposal_border
             while True:
@@ -1998,13 +2205,13 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 trial_border = border + step * (proposal_border - border)
                 candidate = self._constitutive(trial_values)
             if trial_norm > current_norm + floor:
-                raise RuntimeError(f'{self._label()}: the residual line search of the step to t = {time:.6g} s found '
-                                   f'no decrease down to step {MIN_STEP:g} (residual norm {current_norm:.3g} -> '
-                                   f'{trial_norm:.3g}); use a smaller time_step')
+                raise FieldNotConverged(f'{self._label()}: the residual line search of the step to t = {time:.6g} s '
+                                        f'found no decrease down to step {MIN_STEP:g} (residual norm '
+                                        f'{current_norm:.3g} -> {trial_norm:.3g}); use a smaller time_step')
             values, border, evaluation = trial_values, trial_border, candidate
-        raise RuntimeError(f'{self._label()}: the Newton loop of the step to t = {time:.6g} s did not converge in '
-                           f'{self.max_iterations} iterations (last relative change {change:.3g}); use a smaller '
-                           'time_step or raise nonlinear_max_iterations')
+        raise FieldNotConverged(f'{self._label()}: the Newton loop of the step to t = {time:.6g} s did not converge in '
+                                f'{self.max_iterations} iterations (last relative change {change:.3g}); use a smaller '
+                                'time_step or raise nonlinear_max_iterations')
 
     def _solve_motion(self, time, dt, scale, history, load, guess) -> tuple:
         """(A, border, _Evaluation, theta_n+1) of a dynamic rotor's step: the field (implicit in A, every electrical
@@ -2016,7 +2223,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         dt^2 |dT/dtheta| < J_eff (a stiff magnetic spring, or eddy-current damping c with dt c / J > 1, diverges); the
         secant converges superlinearly on the smooth scalar r without the field Jacobian's extra solves. A linear
         model takes its torque from the condensed band when it has one (no circuit: the right-hand side holds for every
-        angle) and forms the field of the accepted angle only. Non-convergence raises."""
+        angle) and forms the field of the accepted angle only. Non-convergence raises FieldNotConverged."""
         band = self.band
         theta_n = band.theta
         theta = theta_n + dt * band.speed
@@ -2049,10 +2256,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             proposal = theta - residual / slope if slope else theta + residual   # secant, else a fixed-point step
             previous = (theta, residual)
             theta = proposal
-        raise RuntimeError(f"{self._label()}: the rotor angle of moving band '{band.name}' at t = {time:.6g} s did not "
-                           f'converge in {band.max_iterations} field solves (last residual {residual:.3g} rad above '
-                           f'angle_tolerance {band.angle_tolerance:.3g}); use a smaller time_step or a larger '
-                           'angle_tolerance')
+        raise FieldNotConverged(f"{self._label()}: the rotor angle of moving band '{band.name}' at t = {time:.6g} s "
+                                f'did not converge in {band.max_iterations} field solves (last residual '
+                                f'{residual:.3g} rad above angle_tolerance {band.angle_tolerance:.3g}); use a smaller '
+                                'time_step or a larger angle_tolerance')
 
     def _finish_step(self, values, start, history, evaluation, time, dt, scale, theta, speed, load):
         """Energies, coil values, element fields, B-H loops, rotor, core-loss and harmonic windows of an accepted

@@ -390,10 +390,26 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 
 ## magnetic_fields_transient (MagneticTransientFEMPhysics, planar or axisymmetric triangles; hysteresis, saturation)
 - Own step loop (not `quasi_static_step`): fields, probes and terminal values belong to t + dt; dt None / inf only
-  samples the probes. dt_limit = time_step. time_scheme 'backward_euler' or variable-step 'bdf2' (`bdf_coefficients`,
-  a local copy in the solver: importing the shared one is circular). BDF2 takes backward Euler for its first step and
-  keeps A_n-1 and dt_n-1 (solution_state; reset_records clears them). An external circuit steps by backward Euler:
-  BDF2 beside it raises at finalize and is a validation error.
+  samples the probes. dt_limit = time_step. time_scheme 'backward_euler' or variable-step 'bdf2'
+  (`core.time_stepping.bdf_coefficients`; core never imports physics, so no cycle). BDF2 takes backward Euler for its
+  first step and keeps A_n-1 and dt_n-1 (solution_state; reset_records clears them).
+- Steps are `_attempt` (solve; touches no committed state: the JA trial, magnet caps, circuit commit, conductors and
+  `_finish_step` wait) then `_accept` or `_discard` (circuit discard, the coils' circuit_current back to the committed
+  values). Anything new a step commits goes into `_accept`, never into the solve path: with a circuit an attempt may be
+  thrown away. `_seed_rest` (rest B / H, JA M0, core windows, the harmonic rest sample) must stay repeatable.
+- Without an external circuit step(t, dt) is exactly one attempt + accept (failures raise). With one, `_circuit_steps`
+  sub-steps [t, t + dt] (reference loop: core.circuit_transient.simulate_transient) with a `StepController`
+  (max_step = time_step, adaptive_time_step / time_tolerance from `circuit_step_params`) kept across step() calls
+  (`_controller`; None after reset_records / restore_solution: the next step restarts by backward Euler from the
+  committed circuit time, bitwise, and before the circuit's first step `set_port_start(load[free] . A[free])`). Field
+  and circuit share (dt, controller.previous_step): `_attempt` refuses a circuit stage whose c differs from c0 / dt, and
+  a BDF2 step whose dt_previous differs from the field's history. Order per attempt: breakpoints(t, t_end) (+ an
+  inside-event time) -> propose -> stage_coefficients(start=t) -> `_attempt` (FieldNotConverged / CircuitNotConverged:
+  newton_failed, retake) -> switch_event (inside: retake landing on it; start: flip_switches + restart) -> judge on
+  step_error (adaptive; the first step from rest is accepted unjudged and restarts) -> `_accept` (flips restart).
+  Limits MAX_STEP_ATTEMPTS / MAX_EVENT_RETAKES (not hysteresis' MAX_SUBSTEPS). History rows (circuit records, B-H
+  loops, harmonics, core-loss windows, the heat window) grow per sub-step; probes sample at the runner's step ends.
+  adaptive_time_step without a circuit is a validation error and a finalize raise (no field error estimate).
 - Geometry (`geometry` setting, AXISYMMETRIC_SPACE_SETTINGS): planar A_z x thickness, or axisymmetric A_phi per
   radian (depth 2 pi, r weights, x_lo is the axis: A_phi = 0 held, no natural feature there, validation error with a
   feature on x_lo). Curl at points: planar one point per element (exact for P1), axisymmetric the degree-4 rule
@@ -424,8 +440,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   fixed dt: two factorisations; RecycledFactor applies RECYCLE_MAX_ITERATIONS per operator, not per solve, so an
   operator that stays gets its own factor after a few recycled solves).
 - Circuit ports: column = coil load (turns dir / S int phi) on the free dofs, zero on the conductor border rows;
-  voltage_scale m depth / dt, series m R_dc, offset m depth / dt load . (A_held - A_start) (m = coil.mirror_factor);
-  the circuit's solve is pending until `circuit.commit()` after convergence. The factor is complex though the system
+  voltage_scale m depth c0 / dt, series m R_dc, offset m depth (c0 load . A_held - load . history) / dt (m =
+  coil.mirror_factor, history = w_n A_n + w_previous A_n-1 of the step: `_step_context`; backward Euler gives the old
+  m depth / dt load . (A_held - A_start)); the port flux linkage of the LTE is then voltage_scale / c = m depth column
+  . x. The circuit's solve is pending until `_accept` commits it. The outer Newton also needs the coil currents of the
+  coupled solve settled (`_currents_settled`, tolerance x |I| + circuit ABSTOL); the line search keeps them frozen.
+  Circuit state is in solution_state (`FieldCircuit.snapshot` / `restore`). The factor is complex though the system
   is real: real parts are kept.
 - Eddy currents outside solid conductors carry no electric potential; windings carry none. Solid conductors
   (`SolidConductor`): J = sigma (-dA/dt + g v), g = 1 planar / 1 / r axisymmetric, v = V / depth. Voltage drive:
@@ -491,7 +511,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   . dB), the band terms (energy change at the ACCEPTED angle, frozen-flux rotor work, (1/2) dA . K_b dA), dt x ohmic
   loss and the BDF2 remainder (dA - dt dA/dt) . (M dA/dt - sum v coupling) (0 for backward Euler), the rest is
   numerical_dissipation. Keep it exact when adding terms: the rest state seeds `_last_*` before the first step, held
-  values enter through the held-row residual. The mechanical side (kinetic + friction + load) is NOT exactly the rotor
+  values enter through the held-row residual, and every term uses the accepted sub-step's own dt, scale and history
+  (variable steps: a restart step is backward Euler, its remainder 0). The mechanical side (kinetic + friction + load) is NOT exactly the rotor
   work (backward Euler damps the swing).
 - Estimates (`definition_transient`): memory counts the rule points (`_rule_points`), _POINT_VALUES /
   _ELEMENT_VALUES, live evaluations (_EVALUATION_*, _EVALUATIONS_ALIVE), _DOF_VECTORS, curve terms
@@ -867,7 +888,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Superconductor (feature, 2D transient only): A formulation, J = J(E) at E = -dA/dt of the BDF rate replaces sigma E
   (`_Evaluation.current_force`, added in `_base_residual`, `_residual_norm` and the external-field reaction; the
   tangent c0 / dt int J' phi phi on a degree-4 rule). The step context (`SuperconductorTerms.set_step`) is set in
-  `_advance` after the rest evaluation and cleared after the step: `_constitutive` outside a step has no SC term.
+  `_attempt` after the rest evaluation and cleared by `_accept` / `_release_step`: `_constitutive` outside a step has
+  no SC term.
   Loss int J . E dV joins eddy_energy / eddy_loss / q_eddy / J_z; the BDF2 difference change . current_force - dt
   loss goes to the scheme remainder. Kim J_c uses the step-start element-mean B (lag). Its elements need sigma_dc 0,
   no coil / solid conductor / band; the all-natural pin of `_bind_held` is skipped with superconductors (they fix
