@@ -409,8 +409,25 @@ def _validate_external_field(vctx, physics_spec, feature_spec, values):
     return issues + waveform_issues(vctx, physics_spec, feature_spec, values)
 
 
-def _load_torque(parameters, text):
-    """load(t, omega, theta) -> T_load [N m] of the load_torque expression (parameters, t, omega, theta)."""
+def load_torque_issues(vctx, path, values) -> list:
+    """Errors of a dynamic rotor's load_torque expression (names: parameters, t, omega, theta; a parameter named omega
+    / theta shadows them): the planar moving band and the 3D rotors (sliding_interface, moving_conductor)."""
+    issues = []
+    clashes = sorted(set(_LOAD_NAMES) & set(vctx.parameters))
+    if clashes:
+        issues.append(Issue('error', path, f"parameter(s) {', '.join(clashes)} shadow the load_torque variables "
+                                           'omega / theta: rename them'))
+    try:
+        compile_expression(str(values.get('load_torque', '0'))).check_names(
+            set(vctx.parameters) | {'t', *_LOAD_NAMES}, 'a load torque may use parameters, t, omega and theta')
+    except ExpressionError as error:
+        issues.append(Issue('error', path, f'load_torque: {error_message(error)}'))
+    return issues
+
+
+def load_torque_function(parameters, text):
+    """load(t, omega, theta) -> T_load [N m] of the load_torque expression (parameters, t, omega, theta); shared with
+    the 3D rotors."""
     expression = compile_expression(str(text))
     namespace = dict(parameters)
 
@@ -424,7 +441,7 @@ def _apply_moving_band(ctx, solver, feature_spec, values, selection):
     motion = {'motion': values['motion']}
     if values['motion'] == 'dynamic':
         motion.update(inertia=values['inertia'], damping=values['damping'],
-                      load=_load_torque(ctx.parameters, values['load_torque']),
+                      load=load_torque_function(ctx.parameters, values['load_torque']),
                       angle_tolerance=values['angle_tolerance'], max_iterations=values['motion_max_iterations'])
     return solver.add_moving_band(feature_spec.name, (values['centre_x'], values['centre_y']), values['inner_radius'],
                                   values['outer_radius'], values['speed'], values['initial_angle'],
@@ -447,16 +464,7 @@ def _validate_band(vctx, physics_spec, feature_spec, values):
     an error)."""
     issues = []
     if values.get('motion') == 'dynamic':
-        path = feature_path(physics_spec, feature_spec)
-        clashes = sorted(set(_LOAD_NAMES) & set(vctx.parameters))
-        if clashes:
-            issues.append(Issue('error', path, f"parameter(s) {', '.join(clashes)} shadow the load_torque variables "
-                                               'omega / theta: rename them'))
-        try:
-            compile_expression(str(values.get('load_torque', '0'))).check_names(
-                set(vctx.parameters) | {'t', *_LOAD_NAMES}, 'a load torque may use parameters, t, omega and theta')
-        except ExpressionError as error:
-            issues.append(Issue('error', path, f'load_torque: {error_message(error)}'))
+        issues.extend(load_torque_issues(vctx, feature_path(physics_spec, feature_spec), values))
     inner, outer = values.get('inner_radius'), values.get('outer_radius')
     if isinstance(inner, float) and isinstance(outer, float) and not inner < outer:
         issues.append(Issue('error', feature_path(physics_spec, feature_spec),

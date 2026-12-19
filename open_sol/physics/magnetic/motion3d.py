@@ -6,15 +6,28 @@ field does on the moving conductor; negative for a drag that the drive overcomes
 invariant under its own motion (a body of revolution spinning about its axis, a bar or plate translating along a
 direction in which it and its conductivity do not change inside the window): the mesh never moves, so the material
 the field sees stays where it is; refuse_variant_region checks this coarsely at the build (test motions of the
-region's boundary, one element layer of tolerance; a rotating region's sigma / mu tensors). No upwinding: the element
-Peclet number Pe = mu sigma |v| h / 2 (mu the initial permeability, h the longest edge, |v| the largest corner speed)
-must stay <= max_peclet (Galerkin oscillates beyond 1). numpy only."""
+region's boundary, one element layer of tolerance; a rotating region's sigma / mu tensors). The element Peclet number
+Pe = mu sigma |v| h / 2 (mu the initial permeability, h the longest edge, |v| the largest corner speed) must stay <=
+max_peclet (Galerkin oscillates beyond 1) unless the region has stabilization 'streamline'.
+
+Streamline stabilisation (streamline_blocks): a consistent SUPG for the edge-element curl-curl form would test the
+strong residual (curl nu curl A + sigma dA/dt - sigma v x curl A) with v x curl W, whose second-order part needs the
+broken curl curl of the elements (zero at degree 1: the method degenerates there) and a gauge-dependent weight; not
+built. Instead a first-order upwind-type artificial reluctivity: v x curl A = grad(v . A) - (v . grad) A for a
+uniform v, so the streamline derivative of A is -v x B up to a gradient (absorbed by the gauge / electric potential),
+and the streamline diffusion int tau (v . grad) W . (v . grad) A becomes int curl W . N curl A with N = nu_a (|v|^2 I -
+v v^T) / |v|_max^2: extra reluctivity on the B components across v (in a 2D-like field A_z with v along x it is exactly
+the scalar streamline diffusion nu_a d^2 A_z / dx^2). nu_a = xi(Pe) sigma |v|_max h / 2, xi(Pe) = coth Pe - 1 / Pe
+(the 1D optimal upwind weight; ~ Pe / 3 for small Pe, so a resolved mesh is barely touched). It is symmetric (a
+stored-energy-like term, not in the physical energy): the solver books its work dA . K_a A_n+1 as numerical
+dissipation; the physical J, loss and power keep the Galerkin form. numpy only."""
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
 from ...core.constants import FACES_3D, MU0
+from ...fem.assembly3d import nedelec_curl_tangent_blocks_3d, rule_values_3d
 from ...fem.elements3d import nedelec_basis_3d, piola_curls_3d, piola_vectors_3d, tetrahedron_geometry
 from ...fem.mesh3d import interface_faces
 from ...fem.quadrature3d import tetrahedron_rule
@@ -30,15 +43,21 @@ PARALLEL_TOLERANCE = 1e-9      # |component| / |vector| treated as zero by the m
 INVARIANCE_ANGLES = (0.7, -0.7, 1.1, -1.1)
 INVARIANCE_SHIFTS = (0.5, -0.5, 0.21, -0.21)
 TENSOR_TOLERANCE = 1e-6        # relative misfit of a rotating region's sigma / mu from alpha I + beta a a^T
+STABILIZATIONS = ('none', 'streamline')
+DYNAMICS = ('prescribed', 'dynamic')
+UPWIND_SERIES = 1e-3           # Pe below which xi(Pe) takes its series Pe / 3 - Pe^3 / 45 (cancellation of coth - 1/Pe)
 
 
 @dataclass(eq=False)
 class MovingConductor3D:
     """A moving region: host bool window mask, motion 'translation' (velocity (3,) [m/s]) or 'rotation' (unit axis
     (3,) through centre (3,) [m] at speed [rpm], right-handed about +axis), max_peclet, check_invariance (False: a
-    low-Rm snapshot of a non-invariant body, refuse_variant_region skipped). Build data: elements (its
-    conducting elements), peclet (the largest element Peclet number); power [W]: int v . (J x B) dV of the drawn region
-    at the latest step."""
+    low-Rm snapshot of a non-invariant body, refuse_variant_region skipped), stabilization 'none' / 'streamline'
+    (streamline_blocks), mechanics: a moving_band.RigidRotor for a rotation by its equation of motion (speed then
+    follows it; max_iterations trial speeds per step, angle_tolerance [rad]), None for a prescribed speed. Build data:
+    elements (its conducting elements), sigma (their (m, 3) diagonal conductivity), peclet (the largest element Peclet
+    number at the current speed); power [W]: int v . (J x B) dV of the drawn region at the latest step, work [J] its
+    cumulative dt sum."""
     name: str
     mask: np.ndarray
     motion: str
@@ -48,9 +67,15 @@ class MovingConductor3D:
     speed: float
     max_peclet: float
     check_invariance: bool = True
+    stabilization: str = 'none'
+    mechanics: object = None
+    max_iterations: int = 20
+    angle_tolerance: float = 1e-10
     elements: np.ndarray = None
+    sigma: np.ndarray = None
     peclet: float = math.nan
     power: float = 0.0
+    work: float = 0.0
 
     @property
     def angular_velocity(self) -> np.ndarray:
@@ -72,10 +97,18 @@ class MovingConductor3D:
 
 
 def moving_conductor(name, mask, motion, velocity, axis, centre, speed, max_peclet, label,
-                     check_invariance=True) -> MovingConductor3D:
-    """MovingConductor3D with the argument checks (finite values, a nonzero axis, max_peclet > 0)."""
+                     check_invariance=True, stabilization='none', mechanics=None, max_iterations=20,
+                     angle_tolerance=1e-10) -> MovingConductor3D:
+    """MovingConductor3D with the argument checks (finite values, a nonzero axis, max_peclet > 0, a known
+    stabilization; mechanics only for a rotation, with max_iterations >= 1 and angle_tolerance > 0)."""
     if motion not in MOTIONS:
         raise ValueError(f"{label}: moving conductor '{name}': motion must be one of {MOTIONS}, got {motion!r}")
+    if stabilization not in STABILIZATIONS:
+        raise ValueError(f"{label}: moving conductor '{name}': stabilization must be one of {STABILIZATIONS}, got "
+                         f'{stabilization!r}')
+    if mechanics is not None and (motion != 'rotation' or int(max_iterations) < 1 or not float(angle_tolerance) > 0.0):
+        raise ValueError(f"{label}: moving conductor '{name}': an equation of motion needs motion 'rotation' (a "
+                         "translating conductor's is not built), max_iterations >= 1 and angle_tolerance > 0")
     velocity = np.asarray(velocity, dtype=np.float64).reshape(3)
     axis = np.asarray(axis, dtype=np.float64).reshape(3)
     centre = np.asarray(centre, dtype=np.float64).reshape(3)
@@ -88,7 +121,8 @@ def moving_conductor(name, mask, motion, velocity, axis, centre, speed, max_pecl
     if motion == 'rotation' and not length > 0.0:
         raise ValueError(f"{label}: moving conductor '{name}': the rotation axis must not be zero")
     return MovingConductor3D(name, mask, motion, velocity, axis / length if length > 0.0 else axis, centre,
-                             float(speed), float(max_peclet), bool(check_invariance))
+                             float(speed), float(max_peclet), bool(check_invariance), stabilization, mechanics,
+                             int(max_iterations), float(angle_tolerance))
 
 
 def element_peclet(mesh, elements, region, permeability, sigma) -> np.ndarray:
@@ -122,6 +156,63 @@ def velocity_blocks(dofs, sigma, elements, region, degree) -> np.ndarray:
         blocks[start:start + chunk.size] = np.einsum('mqic,mc,mqjc,mq->mij', vectors, sigma[chunk], swept, weights,
                                                      optimize=True)
     return blocks
+
+
+def upwind_weight(peclet) -> np.ndarray:
+    """xi(Pe) = coth(Pe) - 1 / Pe (the 1D optimal upwind weight, in [0, 1)), the series Pe / 3 - Pe^3 / 45 below
+    UPWIND_SERIES."""
+    peclet = np.asarray(peclet, dtype=np.float64)
+    small = peclet < UPWIND_SERIES
+    safe = np.where(small, 1.0, peclet)
+    return np.where(small, peclet / 3.0 - peclet ** 3 / 45.0, 1.0 / np.tanh(safe) - 1.0 / safe)
+
+
+def streamline_blocks(dofs, sigma, permeability, elements, region, degree) -> np.ndarray:
+    """(m, n, n) element blocks int curl W_i . N curl W_j of the artificial streamline reluctivity (module header)
+    N = nu_a (|v|^2 I - v v^T) / |v|_max^2 per tetrahedron_rule(degree) point, nu_a = xi(Pe) Pe / (mu0 mu_r) =
+    xi(Pe) sigma_max |v|_max h / 2 per element (element_peclet: permeability (n_elements,) the initial relative mu,
+    sigma (n_elements, 3)); zero blocks where the region stands still. Straight elements only
+    (fem.assembly3d.nedelec_curl_tangent_blocks_3d raises on curved ones)."""
+    mesh = dofs.mesh
+    elements = np.asarray(elements, dtype=np.int64)
+    rule = tetrahedron_rule(degree)
+    n_local = dofs.n_local
+    blocks = np.empty((elements.size, n_local, n_local))
+    for start in range(0, elements.size, VELOCITY_CHUNK):
+        chunk = elements[start:start + VELOCITY_CHUNK]
+        peclet = element_peclet(mesh, chunk, region, permeability[chunk], sigma[chunk])
+        reluctivity = upwind_weight(peclet) * peclet / (MU0 * permeability[chunk])
+        corners = mesh.points[mesh.tets[chunk]]
+        fastest = np.linalg.norm(region.velocity_at(corners), axis=2).max(axis=1) ** 2
+        scale = np.where(fastest > 0.0, reluctivity / np.where(fastest > 0.0, fastest, 1.0), 0.0)
+        velocity = region.velocity_at(rule_positions(mesh, chunk, rule.points))   # (m, q, 3)
+        square = np.einsum('mqc,mqc->mq', velocity, velocity)
+        tensor = np.empty(velocity.shape[:2] + (6,))   # xx, yy, zz, xy, xz, yz
+        for slot, (row, column) in enumerate(((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))):
+            tensor[..., slot] = (square if row == column else 0.0) - velocity[..., row] * velocity[..., column]
+        tensor *= scale[:, None, None]
+        blocks[start:start + chunk.size] = nedelec_curl_tangent_blocks_3d(dofs, tensor, chunk, degree)
+    return blocks
+
+
+def lorentz_axis_torque(dofs, values, rate, region, degree) -> float:
+    """Torque [N m] about the region's axis of the Lorentz force on its conducting elements (drawn window):
+    int a . ((r - c) x (J x B)) dV, J = sigma (-dA/dt + v x B) (no electric potential in a moving region) on the
+    tetrahedron_rule(degree) points (the post-processing's: omega times it is the mechanical power the solver books).
+    values / rate: A and dA/dt (n_dofs,) of a step."""
+    mesh = dofs.mesh
+    rule = tetrahedron_rule(degree)
+    torque = 0.0
+    for start in range(0, region.elements.size, VELOCITY_CHUNK):
+        chunk = region.elements[start:start + VELOCITY_CHUNK]
+        _, flux, weights = rule_values_3d(dofs, values, chunk, degree)
+        change, _, _ = rule_values_3d(dofs, rate, chunk, degree)
+        positions = rule_positions(mesh, chunk, rule.points)
+        current = region.sigma[start:start + chunk.size, None, :] * (np.cross(region.velocity_at(positions), flux)
+                                                                     - change)
+        arms = np.cross(region.axis, positions - region.centre)   # a . (r x f) = (a x r) . f
+        torque += float(np.einsum('mqc,mqc,mq->', arms, np.cross(current, flux), weights))
+    return torque
 
 
 def refuse_mirror_misfit(region, reached, label) -> None:
