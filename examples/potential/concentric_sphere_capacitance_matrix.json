@@ -1,0 +1,65 @@
+{
+  "title": "Sphere inside a spherical shell in open space: capacitance matrix and SPICE subcircuit (electrostatics, axisymmetric, infinite elements, analytic)",
+  "description": "Two concentric conductors, a sphere and a shell around it, in unbounded vacuum: their 2 x 2 Maxwell capacitance matrix and its SPICE subcircuit against the closed form.\n\n### Model\n- `electrostatics` on axisymmetric (r, z) triangles: the upper half z >= 0 is drawn, `mirror` (a symmetry feature on y_lo, the plane z = 0) adds the lower half, so every charge and matrix entry is that of the whole device.\n- `inner`: a sphere of radius `a_s`, terminal at `V_in`; `shell`: a spherical shell `b_s` < r < `c_s`, terminal at 0 V. Vacuum everywhere.\n- `open_space`: a spherical infinite-element layer `r_l1` < r < `r_l2` about the origin stretches the window onto the unbounded exterior and grounds it at infinity: infinity is the reference of the matrix (the pin `ref` of the subcircuit).\n- `cmatrix`: the capacitance_matrix feature (Maxwell convention first).\n- Quadratic triangles of `h_el` (a / 10), curved along the circles; the automatic direct solver.\n\n### Analytic\n- Gap capacitance C_ab = 4 pi eps0 a b / (b - a) (2.2e-13 F here); shell to infinity C_inf = 4 pi eps0 c.\n- Maxwell matrix: C11 = C_ab, C12 = C21 = -C_ab, C22 = C_ab + C_inf. The shell screens the sphere completely, so the sphere has no capacitance to infinity: C11 + C12 = 0.\n- Subcircuit (mutual values): a capacitor C_ab between pins `inner` and `shell`, a capacitor C_inf from `shell` to `ref`, nothing from `inner` to `ref`.\n\n### Derived values tab\nRead from the `cmatrix` table (rows (inner, inner), (inner, shell), (shell, inner), (shell, shell)).\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `C11` | C_inner,inner [F] | ~1e-4 (tolerance 2e-3) |\n| `C12` | C_inner,shell [F] | ~1e-4 (tolerance 2e-3) |\n| `C22` | C_shell,shell [F], includes the shell's capacitance to infinity | ~1e-3 (tolerance 5e-3) |\n| `screening` | (C11 + C12) / C_ab, the inner-to-infinity branch | 0 to round-off (absolute tolerance 1e-6) |\n\n### Curves & tables\n`electrostatics.cmatrix` lists both conventions; the run directory (`python -m open_sol run`) holds `cmatrix.sub`, the subcircuit with pins `inner shell ref` (axisymmetric: whole-device values). Paste it into a circuit netlist and use it as `X<name> <node> <node> <node> cmatrix` (the subcircuit's name may carry the physics name; see its first lines).\n\n### Notes\n- The tolerances come from the discretisation: the gap entries depend only on the gap between the curved P2 circles (a few 1e-5 to 1e-4 at a / 10); C22 also carries the infinite-element layer (rational depth map, ~1e-3 with 15 elements across). The screening is exact up to round-off: with both conductors at one potential the gap holds no field.\n- Well under a second on a CPU (about 5,000 triangles).",
+  "version": 2,
+  "parameters": [
+    {"name": "V_in", "expression": 1.0, "description": "voltage of the inner sphere [V]; the shell is at 0 V"},
+    {"name": "a_s", "expression": "1*mm", "description": "radius of the inner sphere [m]"},
+    {"name": "b_s", "expression": "2*mm", "description": "inner radius of the shell [m]"},
+    {"name": "c_s", "expression": "2.5*mm", "description": "outer radius of the shell [m]"},
+    {"name": "r_l1", "expression": "3.5*mm", "description": "inner radius of the infinite-element layer [m]"},
+    {"name": "r_l2", "expression": "5*mm", "description": "outer radius of the infinite-element layer (infinity) [m]"},
+    {"name": "L_win", "expression": "5.2*mm", "description": "side of the drawn (r, z) window [m]"},
+    {"name": "h_el", "expression": "0.1*mm", "description": "triangle size [m]"},
+    {"name": "C_ab", "expression": "4*pi*eps0_const*a_s*b_s/(b_s - a_s)", "description": "gap capacitance between sphere and shell [F]; derived: 4 pi eps0 a b / (b - a)"},
+    {"name": "C_inf", "expression": "4*pi*eps0_const*c_s", "description": "capacitance of the shell to infinity [F]; derived: 4 pi eps0 c"}
+  ],
+  "domain": {"size_x": "L_win", "size_y": "L_win"},
+  "geometry": [
+    {"name": "inner", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": "a_s"}},
+    {"name": "shell_outer", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": "c_s"}},
+    {"name": "shell_hole", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": "b_s"}},
+    {"name": "shell", "kind": "difference", "params": {"base": "shell_outer", "subtract": ["shell_hole"]}},
+    {"name": "layer_outer", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": "r_l2"}},
+    {"name": "layer_hole", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": "r_l1"}},
+    {"name": "layer", "kind": "difference", "params": {"base": "layer_outer", "subtract": ["layer_hole"]}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_dc": 1.0}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "electrostatics",
+      "type": "electrostatics",
+      "settings": {"geometry": "axisymmetric", "discretization": "quadratic"},
+      "features": [
+        {"name": "inner", "type": "terminal", "selection": ["inner"], "params": {"voltage": "V_in"}, "enabled": true},
+        {"name": "shell", "type": "terminal", "selection": ["shell"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "mirror", "type": "symmetry", "selection": ["y_lo"], "params": {}, "enabled": true},
+        {"name": "open_space", "type": "infinite_elements", "selection": ["layer"],
+         "params": {"geometry_type": "spherical", "center_x": 0.0, "center_y": 0.0, "pole_distance": 0.0}, "enabled": true},
+        {"name": "cmatrix", "type": "capacitance_matrix", "selection": [], "params": {"convention": "maxwell"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["electrostatics.V"], "sweep": null},
+  "derived_values": [
+    {"name": "C11", "expression": "capacitance", "selection": [], "operation": "at", "source": "electrostatics.cmatrix",
+     "at": 0, "reference": "C_ab", "tolerance": 0.002},
+    {"name": "C12", "expression": "capacitance", "selection": [], "operation": "at", "source": "electrostatics.cmatrix",
+     "at": 1, "reference": "-C_ab", "tolerance": 0.002},
+    {"name": "C22", "expression": "capacitance", "selection": [], "operation": "at", "source": "electrostatics.cmatrix",
+     "at": 3, "reference": "C_ab + C_inf", "tolerance": 0.005},
+    {"name": "screening", "expression": "mutual_capacitance/C_ab", "selection": [], "operation": "at",
+     "source": "electrostatics.cmatrix", "at": 0, "reference": 0.0, "tolerance": 1e-06}
+  ],
+  "analytic_curves": []
+}

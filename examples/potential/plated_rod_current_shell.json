@@ -1,0 +1,56 @@
+{
+  "title": "Resistive rod with a thin copper plating: the plating as a current shell (electric currents, axisymmetric, analytic)",
+  "description": "A poorly conducting rod plated with a thin copper skin carries a DC current end to end; the plating is a current shell on the rod mantle, not meshed, checked against the two conductances in parallel, swept over the plating thickness.\n\n### Model\n- `electric_currents` on axisymmetric (r, z) triangles (linear elements); the window is the rod section, radius `a_r`, length `L_r`, conductivity `sigma_core`.\n- `top`: voltage `V0` on the upper end face (y_hi); `bottom`: 0 V on the lower end face (y_lo). Both also feed the plating, whose ends they touch.\n- `plating`: current_shell on the mantle x_hi (r = `a_r`), specify shell: thickness `t_pl`, conductivity `sigma_pl` (copper).\n- Sweep of `t_pl` = 10 nm .. 10 um.\n\n### Analytic\n- Core and plating are conductors in parallel: G_core = sigma_core pi a^2 / L, G_pl = sigma_pl t 2 pi a / L (thin plating, t << a).\n- Current I = V0 (G_core + G_pl); loss in the plating G_pl V0^2; its share of the total loss G_pl / (G_core + G_pl) (54 % at t = 1 um).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `I_rod` | current into `top` [A] | exact (tolerance 1e-6) |\n| `P_plating` | loss in the plating [W] | exact (tolerance 1e-6) |\n| `share` | plating loss / total input power V0 I | exact (tolerance 1e-6) |\n\n### Sweep tab\n`I_rod` against `t_pl` (log axis) with the dashed `I_vs_thickness`: below ~0.1 um the core carries the current, above ~10 um the plating.\n\n### Notes\n- The potential is linear along the rod and uniform across it, the shell term (x r, r = a on the mantle) is integrated exactly on its edges: every value is exact up to the solver round-off and the float32 storage of the conductivities (~1e-7).\n- The shell thickness is not meshed: the triangles stay 0.25 mm while the plating spans 10 nm .. 10 um.\n- Well under a second per thickness on a CPU.",
+  "version": 2,
+  "parameters": [
+    {"name": "V0", "expression": 0.01, "description": "voltage of the upper end face [V]; the lower end face is at 0 V"},
+    {"name": "a_r", "expression": "1*mm", "description": "rod radius [m]"},
+    {"name": "L_r", "expression": "10*mm", "description": "rod length [m]"},
+    {"name": "sigma_core", "expression": 100000.0, "description": "electrical conductivity of the rod [S/m]"},
+    {"name": "sigma_pl", "expression": 58000000.0, "description": "electrical conductivity of the plating (copper) [S/m]"},
+    {"name": "t_pl", "expression": 1e-06, "description": "plating thickness [m]; swept"},
+    {"name": "h_el", "expression": "0.25*mm", "description": "triangle size [m]"},
+    {"name": "G_core", "expression": "sigma_core*pi*a_r**2/L_r", "description": "conductance of the rod core [S]"},
+    {"name": "G_pl", "expression": "sigma_pl*t_pl*2*pi*a_r/L_r", "description": "conductance of the plating [S]"}
+  ],
+  "domain": {"size_x": "a_r", "size_y": "L_r"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "core", "library": null, "properties": {"sigma_dc": "sigma_core"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents",
+      "settings": {"geometry": "axisymmetric", "discretization": "linear"},
+      "features": [
+        {"name": "top", "type": "voltage", "selection": ["y_hi"], "params": {"voltage": "V0"}, "enabled": true},
+        {"name": "bottom", "type": "voltage", "selection": ["y_lo"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "plating", "type": "current_shell", "selection": ["x_hi"],
+         "params": {"specify": "shell", "thickness": "t_pl", "sigma_shell": "sigma_pl"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["currents.V"],
+            "sweep": {"parameter": "t_pl", "values": [1e-08, 1e-07, 1e-05, 1e-06]}},
+  "derived_values": [
+    {"name": "I_rod", "expression": "currents_current_top", "selection": [], "operation": "expression",
+     "reference": "V0*(G_core + G_pl)", "tolerance": 1e-06},
+    {"name": "P_plating", "expression": "currents_shell_loss_plating", "selection": [], "operation": "expression",
+     "reference": "G_pl*V0**2", "tolerance": 1e-06},
+    {"name": "share", "expression": "currents_shell_loss_plating/(V0*currents_current_top)", "selection": [],
+     "operation": "expression", "reference": "G_pl/(G_core + G_pl)", "tolerance": 1e-06}
+  ],
+  "analytic_curves": [
+    {"name": "I_vs_thickness", "target": "sweep", "series": "I_rod", "expression": "V0*(G_core + G_pl)",
+     "tolerance": 1e-06}
+  ]
+}

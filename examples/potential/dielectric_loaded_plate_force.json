@@ -1,0 +1,61 @@
+{
+  "title": "Pull on a capacitor plate above a dielectric layer (electrostatics, force calculation, analytic)",
+  "description": "The electric force on the top plate of a parallel-plate capacitor whose bottom plate carries a dielectric layer, from the Maxwell stress, against F = eps0 W V^2 / (2 (g + d / eps)^2), swept over the air gap.\n\n### Model\n- `electrostatics` on planar triangles (quadratic elements of `h_el`); per metre of depth.\n- `bottom`: plate of thickness `t_p` held at 0 V (terminal); `layer`: a dielectric (`eps_s`, thickness `d_s`) lying on it; an air gap `g`; `top`: plate held at `V0` (terminal).\n- Every plate and the layer span the whole window width `W_p`; the side faces are insulated (zero normal D), so the field is uniform: no fringing, as in an infinitely wide capacitor.\n- `pull`: force_calculation on `top`, torque about (`W_p` / 2, 0).\n- Sweep over the gap `g` = 0.5, 2 and 1 mm (each value re-meshed).\n\n### Analytic\n- The layer and the air gap are capacitors in series: D = eps0 V0 / (g + d / eps) in both.\n- Charge of the top plate per metre Q' = D W.\n- The plate face sees the air-gap field E = D / eps0, a stress eps0 E^2 / 2 toward the layer: F_y = -eps0 W V0^2 / (2 (g + d / eps)^2) per metre (2.27e-4 N/m at g = 1 mm); F_x = 0 and no torque about the plate centre line.\n- With the layer removed (d = 0) this is the plain parallel-plate pull eps0 A V^2 / (2 g^2).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `F_pull` | `pull` force_y [N/m] | exact up to float32 field storage (tolerance 1e-5) |\n| `F_side` | force_x / F_ref | 0 (absolute tolerance 1e-5) |\n| `T_ratio` | torque_z / (F_ref W) | 0 (absolute tolerance 1e-5) |\n| `Q_top` | charge of `top` [C/m] | exact (tolerance 1e-5) |\n\n### Sweep tab\n`F_pull` against `g` with the dashed `F_vs_gap`: the pull grows as 1 / (g + d / eps)^2.\n\n### Notes\n- The field is uniform in each layer, so the quadratic elements hold it exactly and the stress beside the plate face is exact; only the float32 storage of the fields remains (~1e-7).\n- A solid dielectric touching the plate would add the stress of the solid; here the plate faces air, where the Maxwell stress of a fluid applies.\n- Well under a second per gap on a CPU.",
+  "version": 2,
+  "parameters": [
+    {"name": "V0", "expression": 100.0, "description": "voltage of the top plate [V]; the bottom plate is at 0 V"},
+    {"name": "W_p", "expression": "8*mm", "description": "width of the plates (the whole window) [m]"},
+    {"name": "t_p", "expression": "1*mm", "description": "thickness of each plate [m]"},
+    {"name": "d_s", "expression": "1*mm", "description": "thickness of the dielectric layer on the bottom plate [m]"},
+    {"name": "eps_s", "expression": 4.0, "description": "relative permittivity of the dielectric layer"},
+    {"name": "g", "expression": "1*mm", "description": "air gap between the layer and the top plate [m]; swept"},
+    {"name": "h_el", "expression": "0.25*mm", "description": "triangle size [m]"},
+    {"name": "d_eff", "expression": "g + d_s/eps_s", "description": "equivalent air gap g + d / eps [m]"},
+    {"name": "F_ref", "expression": "eps0_const*W_p*V0**2/(2*d_eff**2)", "description": "magnitude of the analytic pull per metre [N/m]"}
+  ],
+  "domain": {"size_x": "W_p", "size_y": "2*t_p + d_s + g"},
+  "geometry": [
+    {"name": "bottom", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "W_p", "y1": "t_p"}},
+    {"name": "layer", "kind": "rectangle", "params": {"x0": 0.0, "y0": "t_p", "x1": "W_p", "y1": "t_p + d_s"}},
+    {"name": "top", "kind": "rectangle", "params": {"x0": 0.0, "y0": "t_p + d_s + g", "x1": "W_p", "y1": "2*t_p + d_s + g"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"eps_dc": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "dielectric", "library": null, "properties": {"eps_dc": "eps_s"}, "dispersion": null, "selection": ["layer"]}
+  ],
+  "physics": [
+    {
+      "name": "electrostatics",
+      "type": "electrostatics",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "bottom", "type": "terminal", "selection": ["bottom"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "top", "type": "terminal", "selection": ["top"], "params": {"voltage": "V0"}, "enabled": true},
+        {"name": "pull", "type": "force_calculation", "selection": ["top"],
+         "params": {"reference_x": "W_p/2", "reference_y": 0.0}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["electrostatics.V", "electrostatics.E_y"],
+            "sweep": {"parameter": "g", "values": ["0.5*mm", "2*mm", "1*mm"]}},
+  "derived_values": [
+    {"name": "F_pull", "expression": "electrostatics_pull_force_y", "selection": [], "operation": "expression",
+     "reference": "-F_ref", "tolerance": 1e-05},
+    {"name": "F_side", "expression": "electrostatics_pull_force_x/F_ref", "selection": [], "operation": "expression",
+     "reference": 0.0, "tolerance": 1e-05},
+    {"name": "T_ratio", "expression": "electrostatics_pull_torque_z/(F_ref*W_p)", "selection": [],
+     "operation": "expression", "reference": 0.0, "tolerance": 1e-05},
+    {"name": "Q_top", "expression": "electrostatics_charge_top", "selection": [], "operation": "expression",
+     "reference": "eps0_const*W_p*V0/d_eff", "tolerance": 1e-05}
+  ],
+  "analytic_curves": [
+    {"name": "F_vs_gap", "target": "sweep", "series": "F_pull", "expression": "-F_ref", "tolerance": 1e-05}
+  ]
+}
