@@ -557,9 +557,34 @@ def cholesky_columns(matrix, rhs) -> np.ndarray:
 
 
 # ---- sums at points ----
+def _point_pair_integrals(panels, x, rows, columns, near) -> tuple:
+    """(I (m,), F (m, d)) of listed (point x[rows[k]], panel columns[k]) pairs below FAR_FACTOR diameters: the
+    analytic integrals where `near` (below NEAR_FACTOR), else the 'middle' rule (x the panel measure): the tiers of
+    _point_block and point_entries."""
+    dimensions = panels.dimensions
+    exact = np.empty(rows.size)
+    exact_field = np.empty((rows.size, dimensions))
+    pick = np.flatnonzero(near)
+    for part in _batches(pick.size, 1):
+        index = pick[part]
+        exact[index], exact_field[index] = panel_integrals(x[rows[index]], panels.corners[columns[index]], True)
+    pick = np.flatnonzero(~near)
+    bary, weights = rule(dimensions, 'middle')
+    for part in _batches(pick.size, weights.size):
+        index = pick[part]
+        y = _points(bary, panels.corners[columns[index]])                  # (k, q, d)
+        separation = x[rows[index], None, :] - y
+        distance2 = np.sum(separation * separation, axis=-1)
+        measure = panels.measure[columns[index]]
+        exact[index] = (_kernel(distance2, dimensions) @ weights) * measure
+        scale = weights[None, :] / (distance2 * np.sqrt(distance2) if dimensions == 3 else distance2)
+        exact_field[index] = np.einsum('kqd,kq->kd', separation, scale) * measure[:, None]
+    return exact, exact_field
+
+
 def _point_block(panels, density, x, potential, field):
     """potential (p,) += sum_j density_j I_j(x), field (p, d) += sum_j density_j F_j(x): far panels by the centroid,
-    the 'middle' rule below FAR_FACTOR diameters, analytic below NEAR_FACTOR."""
+    nearer ones by _point_pair_integrals."""
     dimensions = panels.dimensions
     delta = [x[:, axis, None] - panels.centroid[None, :, axis] for axis in range(dimensions)]
     r2 = sum(component * component for component in delta)
@@ -574,29 +599,57 @@ def _point_block(panels, density, x, potential, field):
     components = [component * weight for component in delta]
     del delta, weight
     if rows.size:
-        exact = np.empty(rows.size)
-        exact_field = np.empty((rows.size, dimensions))
-        pick = np.flatnonzero(near)
-        for part in _batches(pick.size, 1):
-            index = pick[part]
-            exact[index], exact_field[index] = panel_integrals(x[rows[index]], panels.corners[columns[index]], True)
-        pick = np.flatnonzero(~near)
-        bary, weights = rule(dimensions, 'middle')
-        for part in _batches(pick.size, weights.size):
-            index = pick[part]
-            y = _points(bary, panels.corners[columns[index]])                  # (k, q, d)
-            separation = x[rows[index], None, :] - y
-            distance2 = np.sum(separation * separation, axis=-1)
-            exact[index] = _kernel(distance2, dimensions) @ weights
-            scale = weights[None, :] / (distance2 * np.sqrt(distance2) if dimensions == 3 else distance2)
-            exact_field[index] = np.einsum('kqd,kq->kd', separation, scale)
-        measure = panels.measure[columns]
-        values[rows, columns] = exact * measure
+        exact, exact_field = _point_pair_integrals(panels, x, rows, columns, near)
+        values[rows, columns] = exact
         for axis in range(dimensions):
-            components[axis][rows, columns] = exact_field[:, axis] * measure
+            components[axis][rows, columns] = exact_field[:, axis]
     potential += values @ density
     for axis in range(dimensions):
         field[:, axis] += components[axis] @ density
+
+
+def _listed_point_values(panels, points, rows, columns) -> tuple:
+    """(I (m,), F (m, d)) of listed (point rows[k], panel columns[k]) pairs by the tiers of _point_block."""
+    dimensions = panels.dimensions
+    delta = points[rows] - panels.centroid[columns]
+    r2 = np.sum(delta * delta, axis=1)
+    measure = panels.measure[columns]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        values = _kernel(r2, dimensions) * measure
+        field = delta * (measure / (r2 * np.sqrt(r2) if dimensions == 3 else r2))[:, None]
+    ratio2 = r2 / (panels.diameter[columns] * panels.diameter[columns])
+    listed = np.flatnonzero(ratio2 < FAR_FACTOR * FAR_FACTOR)
+    if listed.size:
+        values[listed], field[listed] = _point_pair_integrals(
+            panels, points, rows[listed], columns[listed], ratio2[listed] < NEAR_FACTOR * NEAR_FACTOR)
+    return values, field
+
+
+def point_entries(panels, points, rows, columns, *, image=None, shift=0.0) -> tuple:
+    """(P (m,), F (m, d)) of listed (point rows[k], panel columns[k]) pairs, P = I_j - I'_j + shift a_j and
+    F = F_j - F'_j at points (p, d) off the panels (I', F' of the image panels, none without `image`), by the tiers of
+    point_sums (so sum_j P density_j = point_sums' potential + shift sum_j a_j density_j), in batches of CHUNK_VALUES
+    pairs. The entry generator of fem.bem_hmatrix.point_sums_hmatrix."""
+    points = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, panels.dimensions)
+    rows = np.asarray(rows, dtype=np.int64).reshape(-1)
+    columns = np.asarray(columns, dtype=np.int64).reshape(-1)
+    if rows.size != columns.size:
+        raise ValueError(f'point_entries: {rows.size} rows but {columns.size} columns')
+    if image is not None and (image.count != panels.count or image.dimensions != panels.dimensions):
+        raise ValueError('image panels must mirror the panels one to one')
+    potential = np.empty(rows.size)
+    field = np.empty((rows.size, panels.dimensions))
+    for low in range(0, rows.size, CHUNK_VALUES):
+        part = slice(low, min(rows.size, low + CHUNK_VALUES))
+        pick_rows, pick_columns = rows[part], columns[part]
+        potential[part], field[part] = _listed_point_values(panels, points, pick_rows, pick_columns)
+        if image is not None:
+            values, gradient = _listed_point_values(image, points, pick_rows, pick_columns)
+            potential[part] -= values
+            field[part] -= gradient
+        if shift:
+            potential[part] += float(shift) * panels.measure[pick_columns]
+    return potential, field
 
 
 def point_sums(panels, density, points, image=None) -> tuple:

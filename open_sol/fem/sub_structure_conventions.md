@@ -648,6 +648,18 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   per-entry Python loops there cost more than the arithmetic at 1e5 panels. Admissibility tests the boxes of the panel
   corners, not the centroids. Changing LEAF_SIZE, ETA, ACA_BATCH_VALUES or the rank / near-leaf models changes the
   estimators in physics/potential/definition_bem.py and solver_bem.hmatrix_bytes (they import them).
+  Each batch is recompressed right after its ACA (`_recompressed`, batched per ACA rank and size class): the stored
+  ranks (statistics max_rank / far_values) are below the ACA ones (aca_max_rank / aca_far_values); aca_rank_model
+  stays the uncalibrated ACA-rank model (no principled recompression factor), so the far-memory estimates are upper
+  ones (expected stored saving 30-50 %). `_aca_lockstep` zero-fills its factors: columns past a block's rank add
+  nothing, which `point_sums_hmatrix` relies on (it applies the flat factors without slicing per block).
+- Point sums (`point_sums_hmatrix`; electrostatics_bem's field for method aca, solver_bem.fast_field): a point cluster
+  tree against the panels' (`cross_blocks`: far needs a positive box distance, else a single point would be
+  admissible inside a panel box). The point tiers are one function (`_point_pair_integrals`, full integrals: analytic
+  as is, the 'middle' rule x the measure) shared by `point_sums` and `point_entries`, so the near pairs equal the direct
+  sum; a tier change reaches both. Far pairs: ONE ACA of the stacked (potential, field) rows per point, field rows
+  weighted by the block's centre distance and unweighted after; the first pivot is a potential row (a field row may
+  vanish identically). Planar 2D without images shifts the kernel by -ln R0 inside and takes the shift's sum off.
 - P1 traces (`galerkin_rows`, `double_layer_rows`, `surface_curls`, `trace_mass`; fem.bem_coupling): normals follow
   the corner order (3D counter-clockwise, 2D the LEFT normal of c0 -> c1); the double layer is set to 0 in a panel's
   own plane (coplanar pairs, the principal value), so own-face and seam-image pairs need no special case.

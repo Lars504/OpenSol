@@ -19,8 +19,8 @@ from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, Physics
 from ...solvers.sparse_direct import scipy_available
 from .definition_matrices import matrix_tables, node_subckt_export, subckt_pin_issues
 from .definition_terminals import MATRIX_CONVENTIONS
-from .solver_bem import (ACA_TOLERANCE, AUTO_DENSE_PANELS, DRIVES, FIELD_INFOS, MAX_PANELS, MAX_REFINEMENT, METHODS,
-                         resolve_method, state_names)
+from .solver_bem import (ACA_TOLERANCE, AUTO_DENSE_PANELS, DRIVES, FAST_FIELD_PAIRS, FIELD_INFOS, MAX_PANELS,
+                         MAX_REFINEMENT, METHODS, fast_field, resolve_method, state_names)
 from .terminal_network import mutual_from_maxwell
 
 TYPE_NAME = 'electrostatics_bem'   # = selftests_bem.TYPE_NAME (selftests never import this)
@@ -51,6 +51,14 @@ _FACE_AREA = math.sqrt(3.0) / 4.0   # x h^2: an equilateral face of edge h
 # ln(2 / tolerance).
 _ACA_STEP_CALLS = 80
 _CG_CALLS_PER_CLUSTER = 3
+# Recompression (fem.bem_hmatrix._recompressed): QR of U and V and the products U T, V T' ~ 4 k flops per ACA factor
+# value. Fast field sums (solver_bem.fast_field; fem.bem_hmatrix.point_sums_hmatrix, uncalibrated): near pairs at most
+# near_leaf_count leaves of LEAF_SIZE panels per point; far blocks per cluster and tree level near_leaf_count on both
+# trees (points: log2(points / LEAF_SIZE) levels, panels: log2(panels / LEAF_SIZE)), each costing the model rank x
+# (d + 1 stacked rows per point + 1 per panel) factor values and rank x (points + panels) pair evaluations (a pivot
+# column evaluates each pair once for all its rows); ~_NEAR_CHUNK_CALLS numpy calls per near chunk.
+_RECOMPRESS_FLOPS = 4.0
+_NEAR_CHUNK_CALLS = 30
 
 
 def _listed_per_panel(dimensions) -> dict:
@@ -99,7 +107,9 @@ _SETTINGS = (
                'approximation to aca_tolerance, near pairs exact; memory and assembly ~ n log n, solved by '
                'conjugate gradients with a block-Jacobi preconditioner for all conductors at once (a run fails if '
                f'they do not converge). auto: dense up to {AUTO_DENSE_PANELS:,} panels, aca beyond. Host numpy on '
-               'every backend. The field on the mesh (field_output) stays a direct sum over the panels either way.',
+               'every backend. The field on the mesh and the probes (field_output): dense a direct sum over the '
+               'panels; aca the same cluster trees (points against panels: near pairs exact, far pairs by ACA to '
+               f'aca_tolerance) beyond {FAST_FIELD_PAIRS:,} points x panels.',
           tip='How the surface-charge equations are stored and solved:\n\n- Automatic: exact for small models, '
               'compressed for large ones.\n- Dense: exact, but memory grows with the square of the panel count.\n- '
               'Compressed: approximates the interaction of distant panel groups, for large models.'),
@@ -366,8 +376,9 @@ def _hmatrix_values(panels, dimensions, tolerance) -> dict:
 def _memory_estimate(settings_values, mesh, context):
     """Device: the per-element state fields. Host: the panels; dense: the single-layer matrix (factored in place),
     the conductor columns and right-hand sides, the dense-block temporaries; aca: the H-matrix parts (near blocks,
-    padded diagonal blocks and their inverses, far factors at the model rank), the CG vectors, an ACA batch's factor
-    arrays and gathers (panel count bounded, uncalibrated)."""
+    padded diagonal blocks and their inverses, far factors at the model rank: an upper estimate, the recompressed
+    ranks are lower), the CG vectors, an ACA batch's factor arrays and gathers, and with fast field sums
+    (solver_bem.fast_field) their point tree, outputs and ACA batch (panel count bounded, uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return MemoryEstimate()
     panels, conductors, dimensions, method = _counts(settings_values, mesh, context)
@@ -391,6 +402,12 @@ def _memory_estimate(settings_values, mesh, context):
                  ('ACA batch factors and entry temporaries',
                   int(FLOAT64_BYTES * (4 * rank * min(panels, ACA_BATCH_VALUES)
                                        + _BLOCK_ARRAYS * min(CHUNK_VALUES, panels * panels)))))
+        points = float(mesh.n_elements)
+        if settings_values['field_output'] and fast_field(method, points, panels):
+            solve += ((f'field point sums: point cluster tree and outputs ({3 + 4 * dimensions} float64 per point), an '
+                       'ACA batch', int(FLOAT64_BYTES * ((3 + 4 * dimensions) * points
+                                                         + 4 * rank * ACA_BATCH_VALUES
+                                                         + _FIELD_ARRAYS * min(CHUNK_VALUES, points * panels)))),)
     return MemoryEstimate.from_items(
         ((f'element state ({len(names)} x float32)', len(names) * FLOAT32_BYTES * int(mesh.n_elements)),),
         host_items=(('boundary panels (corners, centroids, sizes, owners)', geometry), *solve))
@@ -416,7 +433,9 @@ def _hmatrix_time_items(panels, conductors, dimensions, tolerance, listed_stream
     stream = (_BLOCK_ARRAYS * FLOAT64_BYTES * generated + listed_stream + 3.0 * rank * FLOAT64_BYTES * values['far'])
     far_blocks = 2.0 * panels * near_leaves / LEAF_SIZE
     setup = te.TimeItem('H-matrix (exact near blocks, ACA far blocks) and block-Jacobi factors', 'setup', 1, 'exact',
-                        (te.HostStream(stream), te.DenseFlops(4.0 * panels * LEAF_SIZE ** 2, host=True),
+                        (te.HostStream(stream),
+                         te.DenseFlops(4.0 * panels * LEAF_SIZE ** 2 + _RECOMPRESS_FLOPS * rank * values['far'],
+                                       host=True),
                          numpy_calls(_ACA_STEP_CALLS * steps + 10.0 * leaves + 4.0 * far_blocks)),
                         counter=counters + ('assemblies',), seconds_counter=counters + ('assembly_seconds',))
     stored = 2.0 * values['far'] + 2.0 * values['near'] + values['diagonal']
@@ -428,11 +447,27 @@ def _hmatrix_time_items(panels, conductors, dimensions, tolerance, listed_stream
     return [setup, solve]
 
 
+def _fast_field_parts(points, panels, dimensions, tolerance) -> tuple:
+    """Time parts of the H-matrix field sums at `points` points (recipe above)."""
+    rank = aca_rank_model(dimensions, tolerance)
+    near_leaves = near_leaf_count(dimensions, ETA)
+    point_levels = max(math.log2(max(points, 1.0) / LEAF_SIZE), 0.0)
+    panel_levels = max(math.log2(max(panels, 1.0) / LEAF_SIZE), 0.0)
+    near_pairs = points * min(panels, near_leaves * LEAF_SIZE)
+    extent = near_leaves * ((dimensions + 1) * points * point_levels + panels * panel_levels)
+    far_pairs = rank * near_leaves * (points * point_levels + panels * panel_levels)
+    stream = _FIELD_ARRAYS * FLOAT64_BYTES * (near_pairs + far_pairs) + 3.0 * rank * FLOAT64_BYTES * rank * extent
+    steps = 2.0 * rank * math.ceil(extent / ACA_BATCH_VALUES)
+    return (te.HostStream(stream),
+            numpy_calls(_ACA_STEP_CALLS * steps + _NEAR_CHUNK_CALLS * math.ceil(near_pairs / CHUNK_VALUES) + 40))
+
+
 def _time_estimate(settings_values, mesh, context):
     """Dense: one assembly + Cholesky per build (the far pairs' dense blocks over the lower triangle, the listed near
     pairs by tier, n^3 / 3 flops, the conductor columns); aca: the H-matrix assembly and the CG iterations
     (_hmatrix_time_items); per solve the field at the dielectric element centroids (field_output: elements x panels
-    far sums; near pairs not counted). Panels bounded, uncalibrated."""
+    far sums, near pairs not counted; with solver_bem.fast_field the H-matrix point sums, _fast_field_parts). Panels
+    bounded, uncalibrated."""
     if mesh.kind not in _GRIDS:
         return te.TimeEstimate(not_estimated=('electrostatics_bem on a rectangular-cell mesh',))
     panels, conductors, dimensions, method = _counts(settings_values, mesh, context)
@@ -456,10 +491,15 @@ def _time_estimate(settings_values, mesh, context):
         items = _hmatrix_time_items(panels, conductors, dimensions, settings_values['aca_tolerance'], listed_stream,
                                     counters)
     if settings_values['field_output']:
-        field_pairs = float(mesh.n_elements) * panels
-        items.append(te.TimeItem('field at the dielectric element centroids', 'solve', 1, 'bounded',
-                                 (te.HostStream(_FIELD_ARRAYS * FLOAT64_BYTES * field_pairs), numpy_calls(40)),
-                                 counter=counters + ('solves',), seconds_counter=counters + ('field_seconds',)))
+        field_points = float(mesh.n_elements)
+        if fast_field(method, field_points, panels):
+            parts = _fast_field_parts(field_points, panels, dimensions, settings_values['aca_tolerance'])
+            label = 'field at the dielectric element centroids (cluster trees, ACA far pairs)'
+        else:
+            parts = (te.HostStream(_FIELD_ARRAYS * FLOAT64_BYTES * field_points * panels), numpy_calls(40))
+            label = 'field at the dielectric element centroids'
+        items.append(te.TimeItem(label, 'solve', 1, 'bounded', parts, counter=counters + ('solves',),
+                                 seconds_counter=counters + ('field_seconds',)))
     return te.TimeEstimate(tuple(items), not_estimated=('electrostatics_bem near pairs of the element field',))
 
 
@@ -532,8 +572,7 @@ ELECTROSTATICS_BEM = PhysicsType(
                 'E at probes and at the dielectric element centroids. The dielectric (setting eps_r) is homogeneous '
                 'and unbounded: the materials are not read, the window and the elements outside the conductors are '
                 'ignored (display only), conductors must be closed inside the window. Not here: several dielectrics '
-                '(FEM-BEM), model mirror planes (refused), a compressed field on the mesh (field_output is a direct '
-                'elements x panels sum), axisymmetric (r, z).',
+                '(FEM-BEM), model mirror planes (refused), axisymmetric (r, z).',
     settings=_SETTINGS,
     features=_FEATURES,
     state_fields=tuple(FIELD_INFOS[name] for name in state_names(2)),

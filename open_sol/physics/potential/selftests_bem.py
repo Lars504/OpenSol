@@ -3,8 +3,8 @@ conductor_solution) on a curved ball without gmsh (isolated sphere C = 4 pi eps0
 convergence, the potential and field at r = 2 a, two equal spheres and a sphere above a ground plane against the
 bispherical series, floating and charge drives) and on planar polygons (coax, two parallel wires, a wire above a ground
 plane, the refused single conductor), the sphere pair, the sphere above the plane and the coax also by method 'aca'
-(fem.bem_hmatrix, on the same panels); the model path on planar triangles (two wires: matrix, charges, energy, probe)
-and on gmsh tetrahedra (sphere above the ground plane, charge drive; skipped without gmsh). Physics modules and scipy
+(fem.bem_hmatrix, on the same panels; with its point sums at probe grids); the model path on planar triangles (two
+wires: matrix, charges, energy, probe) and on gmsh tetrahedra (sphere above the ground plane, charge drive; skipped without gmsh). Physics modules and scipy
 inside the checks; registered by definition_bem.register. BEM_EXTERIOR_SELFTEST_CASES (registered by the potential
 definition): the FEM-BEM exterior of fem.bem_coupling at kernel level (a cube surface: the flux of a point source,
 alone and with an insulating plane's image; a square: the energy of a dipole trace and the planar gauge) and on models
@@ -32,6 +32,8 @@ _PAIR_SEPARATION = 3.0             # x a, centre distance of the two spheres
 _GROUND_HEIGHT = 2.0               # x a, sphere centre above the ground plane
 _PAIR_TOLERANCE = 2e-2             # of C_11 (C of the sphere above the plane)
 _FIELD_TOLERANCE = 2e-2            # of V0 a / r (a / r^2) at r = 2 a
+_NEAR_RADIUS = 1.2                 # x a: probes where the nearest panels take the analytic point tier
+_NEAR_FIELD_TOLERANCE = 5e-2       # of V0 a / r there (flat panels ~0.2 a across, 0.2 a away)
 _PROBE_DIRECTIONS = ((1.0, 0.0, 0.0), (0.0, 1.0, 1.0), (-1.0, 1.0, -1.0), (0.0, 0.0, -1.0))
 
 # ---- kernels: planar polygons ----
@@ -42,6 +44,10 @@ _PLANAR_TOLERANCE = 5e-3           # relative (C'), absolute V (of 1 V)
 _COAX_PROBE_RADIUS = 2e-3          # m
 _COAX_PROBE_ANGLES = (0.0, 100.0, 230.0)   # deg
 _ACA_FACTOR = 10.0                 # method 'aca' vs dense: max |C_aca - C_dense| / max |C| <= this x the ACA tolerance
+                                   # (also the H-matrix point sums vs the direct ones, of the largest |V| / |E|)
+_GRID_POINTS = {3: 5, 2: 11}       # probe grid points per axis of the H-matrix point sums (<= 125 / 121: a point
+                                   # tree of several leaves, else one leaf box covers the panels and nothing is far)
+_GRID_CLEARANCE = 0.1              # x the radius: grid points this close to a conductor surface (or inside) dropped
 
 
 def _two_sphere_series(radius, distance, permittivity):
@@ -102,25 +108,70 @@ def _check_sphere(checks, corners_by_level, details):
     checks.add_error('isolated sphere E at 2 a',
                      float(np.max(np.linalg.norm(field * scale - field_expected, axis=1))) * 4.0 * _RADIUS,
                      _FIELD_TOLERANCE)
+    near_potential = point_sums(panels, columns[:, 0], _NEAR_RADIUS * _RADIUS * directions)[0] * scale
+    checks.add_error('isolated sphere V near the surface (analytic point tier)',
+                     float(np.max(np.abs(near_potential * _NEAR_RADIUS - 1.0))), _NEAR_FIELD_TOLERANCE,
+                     value=near_potential.tolist(), expected=1.0 / _NEAR_RADIUS)
     levels = sorted(errors)
     checks.add_error('isolated sphere convergence', errors[levels[-1]] / max(errors[levels[0]], 1e-300),
                      _CONVERGENCE, errors=[errors[level] for level in levels])
 
 
-def _check_aca(checks, name, panels, owner, conductors, dense, far_blocks=False, **options):
-    """Method 'aca' (solver_bem.ACA_TOLERANCE) on the same panels: its Maxwell matrix within _ACA_FACTOR x the
-    tolerance of the dense one (of the largest entry); far_blocks: at least one far block compressed (else only the
-    exact near blocks would be checked). Returns the aca matrix."""
-    from .solver_bem import ACA_TOLERANCE, conductor_columns
+def _grid_probes(centres, radius, low, high):
+    """Grid points (_GRID_POINTS per axis of the box low..high) at least (1 + _GRID_CLEARANCE) radius from every
+    centre."""
+    axes = [np.linspace(a, b, _GRID_POINTS[len(low)]) for a, b in zip(low, high)]
+    points = np.stack(np.meshgrid(*axes, indexing='ij'), axis=-1).reshape(-1, len(axes))
+    keep = np.ones(points.shape[0], dtype=bool)
+    for centre in centres:
+        keep &= np.linalg.norm(points - np.asarray(centre), axis=1) >= (1.0 + _GRID_CLEARANCE) * radius
+    return points[keep]
+
+
+def _check_point_sums(checks, name, panels, density, probes, image):
+    """fem.bem_hmatrix.point_sums_hmatrix (solver_bem.ACA_TOLERANCE) against the direct bem_laplace.point_sums at the
+    probes: V and E within _ACA_FACTOR x the tolerance of their largest values, with compressed far blocks."""
+    from ...fem.bem_hmatrix import point_sums_hmatrix
+    from ...fem.bem_laplace import point_sums
+    from .solver_bem import ACA_TOLERANCE
     statistics = {}
-    capacitance = conductor_columns(panels, owner, conductors, EPS0, method='aca', aca_tolerance=ACA_TOLERANCE,
-                                    statistics=statistics, **options)[2]
+    potential, field = point_sums_hmatrix(panels, density, probes, tolerance=ACA_TOLERANCE, image=image,
+                                          statistics=statistics)
+    expected_potential, expected_field = point_sums(panels, density, probes, image=image)
+    checks.add_error(f'{name} H-matrix point sums V', float(np.max(np.abs(potential - expected_potential))
+                                                             / np.max(np.abs(expected_potential))),
+                     _ACA_FACTOR * ACA_TOLERANCE, points=int(probes.shape[0]), **statistics)
+    checks.add_error(f'{name} H-matrix point sums E', float(np.max(np.linalg.norm(field - expected_field, axis=1))
+                                                             / np.max(np.linalg.norm(expected_field, axis=1))),
+                     _ACA_FACTOR * ACA_TOLERANCE)
+    checks.add(f'{name} H-matrix point sums far blocks', statistics['far_blocks'] > 0 and statistics['max_rank'] > 0,
+               far_blocks=statistics['far_blocks'], max_rank=statistics['max_rank'])
+
+
+def _check_aca(checks, name, panels, owner, conductors, dense, probes, far_blocks=False, **options):
+    """Method 'aca' (solver_bem.ACA_TOLERANCE) on the same panels: its (recompressed) Maxwell matrix within
+    _ACA_FACTOR x the tolerance of the dense one (of the largest entry); far_blocks: at least one far block compressed
+    (else only the exact near blocks would be checked) and the recompression stored fewer far values than the ACA
+    made; the H-matrix point sums at the probes of the aca charges of conductor 0 at 1 V, the others 0 V
+    (_check_point_sums). Returns the aca matrix."""
+    from .solver_bem import ACA_TOLERANCE, conductor_columns, potential_at_infinity
+    statistics = {}
+    columns, unneutral, capacitance = conductor_columns(panels, owner, conductors, EPS0, method='aca',
+                                                        aca_tolerance=ACA_TOLERANCE, statistics=statistics, **options)
     checks.add_error(f'{name} aca vs dense', float(np.max(np.abs(capacitance - dense)) / np.max(np.abs(dense))),
                      _ACA_FACTOR * ACA_TOLERANCE, value=capacitance.tolist(), expected=dense.tolist(),
-                     **{key: statistics[key] for key in ('far_blocks', 'max_rank', 'cg_iterations')})
+                     **{key: statistics[key] for key in ('far_blocks', 'max_rank', 'aca_max_rank', 'cg_iterations')})
     if far_blocks:
         checks.add(f'{name} aca far blocks', statistics['far_blocks'] > 0 and statistics['max_rank'] > 0,
                    far_blocks=statistics['far_blocks'], max_rank=statistics['max_rank'])
+        checks.add(f'{name} aca recompression saves far memory',
+                   statistics['far_values'] < statistics['aca_far_values'], far_values=statistics['far_values'],
+                   aca_far_values=statistics['aca_far_values'], max_rank=statistics['max_rank'],
+                   aca_max_rank=statistics['aca_max_rank'])
+    voltages = np.zeros(conductors)
+    voltages[0] = 1.0
+    level = potential_at_infinity(unneutral, voltages) if options.get('neutral') else 0.0
+    _check_point_sums(checks, name, panels, columns @ (voltages - level), probes, options.get('image'))
     return capacitance
 
 
@@ -135,7 +186,10 @@ def _check_sphere_pair(checks, corners):
     expected = np.array([[own, mutual], [mutual, own]])
     checks.add_error('two spheres C', float(np.max(np.abs(capacitance - expected))) / own, _PAIR_TOLERANCE,
                      value=capacitance.tolist(), expected=expected.tolist())
-    compressed = _check_aca(checks, 'two spheres', panels, owner, 2, capacitance, far_blocks=True)
+    reach = (0.5 * _PAIR_SEPARATION + 1.5) * _RADIUS
+    probes = _grid_probes([-shift, shift], _RADIUS, (-reach, -1.5 * _RADIUS, -1.5 * _RADIUS),
+                          (reach, 1.5 * _RADIUS, 1.5 * _RADIUS))
+    compressed = _check_aca(checks, 'two spheres', panels, owner, 2, capacitance, probes, far_blocks=True)
     checks.add_error('two spheres C (aca)', float(np.max(np.abs(compressed - expected))) / own, _PAIR_TOLERANCE)
     voltages, charges = conductor_solution(capacitance, ('voltage', 'floating'), (1.0, 0.0))
     checks.add_error('two spheres floating partner V', abs(voltages[1] + mutual / own), _PAIR_TOLERANCE,
@@ -152,12 +206,15 @@ def _check_sphere_pair(checks, corners):
 def _check_sphere_plane(checks, corners):
     """A sphere (level-1 panels) with its centre _GROUND_HEIGHT a above the ground plane z = 0 (image panels)."""
     from .solver_bem import conductor_columns
-    panels, owner = _union([corners + np.array([0.0, 0.0, _GROUND_HEIGHT * _RADIUS])])
+    centre = np.array([0.0, 0.0, _GROUND_HEIGHT * _RADIUS])
+    panels, owner = _union([corners + centre])
     image = panels.mirrored(2, 0.0)
     _, _, capacitance = conductor_columns(panels, owner, 1, EPS0, image=image)
     checks.add_relative('sphere above ground plane C', capacitance[0, 0],
                         sphere_plane_capacitance(_RADIUS, _GROUND_HEIGHT * _RADIUS, EPS0), _PAIR_TOLERANCE)
-    _check_aca(checks, 'sphere above ground plane', panels, owner, 1, capacitance, image=image)
+    probes = _grid_probes([centre], _RADIUS, (-2.0 * _RADIUS, -2.0 * _RADIUS, 0.25 * _RADIUS),
+                          (2.0 * _RADIUS, 2.0 * _RADIUS, (_GROUND_HEIGHT + 1.75) * _RADIUS))
+    _check_aca(checks, 'sphere above ground plane', panels, owner, 1, capacitance, probes, image=image)
 
 
 def _circle(centre, radius):
@@ -178,7 +235,10 @@ def _check_planar(checks):
     panels, owner = _union([inner, np.concatenate([_circle((0.0, 0.0), b), _circle((0.0, 0.0), outside)])])
     columns, unneutral, capacitance = conductor_columns(panels, owner, 2, EPS0, neutral=True)
     checks.add_relative('coax mutual C', -capacitance[0, 1], 2.0 * math.pi * EPS0 / math.log(b / _A), _PLANAR_TOLERANCE)
-    _check_aca(checks, 'coax', panels, owner, 2, capacitance, neutral=True)
+    probes = _grid_probes([(0.0, 0.0)], _A, (-1.25 * outside, -1.25 * outside), (1.25 * outside, 1.25 * outside))
+    radius = np.linalg.norm(probes, axis=1)
+    probes = probes[(radius < (1.0 - _GRID_CLEARANCE) * b) | (radius > (1.0 + _GRID_CLEARANCE) * outside)]
+    _check_aca(checks, 'coax', panels, owner, 2, capacitance, probes, neutral=True)
     voltages = np.array([1.0, 0.0])
     level = potential_at_infinity(unneutral, voltages)
     density = columns @ (voltages - level)
@@ -325,13 +385,17 @@ BEM_SELFTEST_CASES = (
                      f'(fem.selftests_curved3d.ball_mesh of {_BALL_CELLS} cells, radius {_RADIUS:g} m, P2 surface; '
                      'panel refinement 0: 192 panels, 1: 768): isolated C = 4 pi eps0 a within '
                      f'{_SPHERE_TOLERANCES[0]:g} / {_SPHERE_TOLERANCES[1]:g}, the error ratio of the two levels <= '
-                     f'{_CONVERGENCE:g}, V = a / r and E at r = 2 a (1 V, within {_FIELD_TOLERANCE:g}); two equal '
+                     f'{_CONVERGENCE:g}, V = a / r and E at r = 2 a (1 V, within {_FIELD_TOLERANCE:g}), V at r = '
+                     f'{_NEAR_RADIUS:g} a (analytic point tier, within {_NEAR_FIELD_TOLERANCE:g}); two equal '
                      f'spheres {_PAIR_SEPARATION:g} a apart (Maxwell matrix vs the bispherical series, a floating '
                      'partner, two charge drives) and a sphere 2 a above a ground plane (image panels), within '
                      f'{_PAIR_TOLERANCE:g} of C_11. Method aca (H-matrix, default tolerance) on the same panels of the '
                      'sphere pair (against the series too, and with compressed far blocks), the sphere above the '
-                     f'plane and the coax: Maxwell matrix within {_ACA_FACTOR:g} x the ACA tolerance of the dense one. '
-                     'Planar polygons (chords ~{_SEGMENT * 1e3:.3g} mm): coax a = 1, '
+                     f'plane and the coax: Maxwell matrix within {_ACA_FACTOR:g} x the ACA tolerance of the dense one '
+                     '(recompressed far blocks; the sphere pair: fewer far values stored than the ACA made), and the '
+                     'H-matrix point sums (fem.bem_hmatrix.point_sums_hmatrix, with far blocks) of the conductor-0 '
+                     'charges at a probe grid outside the conductors: V and E within the same factor of the direct '
+                     f'sums (of their largest values). Planar polygons (chords ~{_SEGMENT * 1e3:.3g} mm): coax a = 1, '
                      "b = 3 mm (outer conductor 3-4 mm; neutral gauge) mutual C' = 2 pi eps0 / ln(b / a), V at r = 2 "
                      "mm, no charge on the outer skin; two wires d = 4 a, C' = pi eps0 / acosh(2); a wire 2 a above "
                      f"the ground plane, C' = 2 pi eps0 / acosh(2); each within {_PLANAR_TOLERANCE:g}; the single "
