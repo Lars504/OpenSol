@@ -1,0 +1,64 @@
+{
+  "title": "Torque on a two-pole magnet rotor in a uniform field (magnetostatics, force calculation, analytic)",
+  "description": "The Maxwell-stress torque on a diametrically magnetised rotor turned through a uniform field, against the dipole torque m x B0, swept over the rotor angle.\n\n### Model\n- Planar `magnetostatics` on quadratic triangles: the cross-section of a long cylindrical magnet (`rotor`, radius `a_rot` = 5 mm, remanence `B_r` = 1.2 T at the angle `theta` from +x, relative permeability 1) in the uniform field `B0` = 0.1 T along +x held on the edges of a 30 mm window by `applied` (external_field). The magnet magnetised across its diameter is the rotor of a two-pole machine.\n- `rotor_torque` (force_calculation) selects `enclosure`, an air circle of radius `R_enc` = 2 `a_rot` around the rotor: the force on rotor plus air is the rotor's, and the stress is read on its smooth outline, where `zone` (an annulus of half-width `dR_zone` around it) holds small triangles of `h_zone` = 0.1 mm. Torque about the rotor axis.\n- Parameter sweep of `theta` over 15 - 165 deg, cpu.\n\n### Analytic\n- The magnet's moment per metre m = pi a^2 B_r / mu0 along `theta`; torque per metre T_z = (m x B0)_z = -(pi a^2 B_r B0 / mu0) sin(theta): it turns the magnetisation toward the field (7.5 N m/m at 90 deg).\n- Exact here, not only far from the walls: with relative permeability 1 everywhere the field is the magnet's plus B0, and the field the window edges reflect back onto a centred magnet in a square window points along m (the window has the square's symmetry), so it adds no torque; neither does any non-uniform part of the reflected field (its mean over the disc is its value at the centre).\n- The net force is zero in a uniform field.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `T_rotor` | torque on the rotor per metre [N m/m] | ~0.6 % (tolerance 2 %) |\n| `F_x`, `F_y` | net force on the rotor [N/m] | no reference: 0 up to the mesh error |\n\nError budget: the stress of each outline face is read at the mean of the triangle outside it, about a third of its height (0.03 mm) beyond the circle, where the cross term of B0 and the magnet's dipole field has fallen as 1 / r^2; with the outline's own radius and lengths the torque comes out low by about twice that distance over `R_enc`.\n\n### Sweep tab\n`T_rotor` versus `theta` with the dashed sine: the cogging-free torque curve of an ideal two-pole rotor in a uniform stator field.\n\n### Field tab\n`B_abs`: the rotor's dipole field on top of the uniform one, strongest at the rotor's poles.\n\n### Notes\n- About a second on a CPU per sweep value (about 15000 triangles, mostly in `zone`).\n- A smaller `h_zone` shrinks the error in proportion. Reading the torque on the rotor's own outline (select `rotor`) gives the same answer with an error 2 x 0.3 `h_zone` / `a_rot`, twice as large at the same `h_zone`.\n- With a recoil permeability mu_r = 1.05 (NdFeB) the torque drops by 1 / (1 + (mu_r - 1) / 2), plus a small effect of the reflected field.",
+  "version": 1,
+  "parameters": [
+    {"name": "theta", "expression": 45.0, "description": "angle of the rotor's magnetisation from +x, the field direction [deg]; swept 15 - 165"},
+    {"name": "B_r", "expression": 1.2, "description": "remanent flux density of the magnet [T]"},
+    {"name": "B0", "expression": 0.1, "description": "applied uniform flux density along +x [T]"},
+    {"name": "a_rot", "expression": "5*mm", "description": "rotor radius [m]"},
+    {"name": "R_enc", "expression": "2*a_rot", "description": "radius of the air circle whose outline carries the stress [m]"},
+    {"name": "dR_zone", "expression": "0.5*mm", "description": "half-width of the finely meshed annulus around that outline [m]"},
+    {"name": "half_window", "expression": "3*a_rot", "description": "half the window side, the position of the rotor's centre [m]"},
+    {"name": "h_zone", "expression": "0.1*mm", "description": "triangle size in the annulus around the outline [m]"},
+    {"name": "h_rot", "expression": "0.5*mm", "description": "triangle size in the rotor [m]"},
+    {"name": "h_far", "expression": "1*mm", "description": "largest triangle size [m]"},
+    {"name": "T_ref", "expression": "-pi*a_rot**2*B_r*B0/mu0_const*sin(theta*pi/180)",
+     "description": "torque per metre [N m/m]; derived: -(pi a^2 B_r B0 / mu0) sin(theta)"}
+  ],
+  "domain": {"size_x": "2*half_window", "size_y": "2*half_window"},
+  "geometry": [
+    {"name": "enclosure", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "R_enc"}},
+    {"name": "zone_outer", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "R_enc + dR_zone"}},
+    {"name": "zone_inner", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "R_enc - dR_zone"}},
+    {"name": "zone", "kind": "difference", "params": {"base": "zone_outer", "subtract": ["zone_inner"]}},
+    {"name": "rotor", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "a_rot"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "magnet", "library": null,
+     "properties": {"mu_dc": 1.0, "remanence_x": "B_r*cos(theta*pi/180)", "remanence_y": "B_r*sin(theta*pi/180)"},
+     "dispersion": null, "selection": ["rotor"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetostatics",
+      "settings": {"geometry": "planar", "discretization": "quadratic"},
+      "features": [
+        {"name": "applied", "type": "external_field", "selection": ["all"], "params": {"B_x": "B0", "B_y": 0.0},
+         "enabled": true},
+        {"name": "rotor_torque", "type": "force_calculation", "selection": ["enclosure"],
+         "params": {"reference_x": "half_window", "reference_y": "half_window"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "h_far", "max_ratio": 1.2,
+              "refinements": [{"object": "zone", "dx": "h_zone"}, {"object": "rotor", "dx": "h_rot"}]}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.B_abs", "magnetic.A"],
+            "sweep": {"parameter": "theta", "values": [15, 45, 75, 105, 135, 165]}},
+  "derived_values": [
+    {"name": "T_rotor", "expression": "magnetic_rotor_torque_torque_z", "selection": [], "operation": "expression",
+     "reference": "T_ref", "tolerance": 0.02},
+    {"name": "F_x", "expression": "magnetic_rotor_torque_force_x", "selection": [], "operation": "expression"},
+    {"name": "F_y", "expression": "magnetic_rotor_torque_force_y", "selection": [], "operation": "expression"}
+  ],
+  "analytic_curves": [
+    {"name": "torque_vs_angle", "target": "sweep", "series": "T_rotor", "expression": "T_ref", "tolerance": 0.02}
+  ]
+}

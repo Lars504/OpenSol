@@ -1,0 +1,66 @@
+{
+  "title": "Electromagnet pole pulling an iron armature across an air gap (magnetostatics, force calculation, analytic)",
+  "description": "The Maxwell-stress force on an iron armature facing an electromagnet pole across an air gap, against the magnetic pressure B^2 / (2 mu0) on its pole face.\n\n### Model\n- Planar `magnetostatics` on quadratic triangles of `h_el` = 0.5 mm: a `W_pole` = 10 mm wide slice through the pole face of an electromagnet (`pole`, bottom, `t_pole` thick), the air gap `g` and the armature (`armature`, top, `t_arm` thick). Both are linear iron of relative permeability `mu_iron`.\n- The flux of the magnet is set, not its coil current: `applied` (external_field) holds the flux density `B_gap` across the window edges, as a winding driven by a voltage sets the flux (volt-seconds per turn). The pole and armature span the whole window width, so the gap field is uniform: no fringing.\n- `pull` (force_calculation on `armature`) and `reaction` (on `pole`) give the force and torque per metre of depth from the Maxwell stress just outside each body; torques about the slice centre line (`W_pole` / 2, 0).\n- The armature continues beyond the top window edge: the stress there is the iron's own, B^2 / (2 mu0 `mu_iron`).\n- Parameter sweep of `B_gap` over 0.25 - 1.5 T, cpu.\n\n### Analytic\n- Gap pressure p = B^2 / (2 mu0): 398 kPa at 1 T.\n- Pull on the armature per metre of depth: F_y = -(B^2 W / (2 mu0)) (1 - 1 / mu_r), toward the pole; the pole feels the opposite force (+F on `reaction`). The factor 1 - 1 / mu_r is the pressure B^2 / (2 mu0 mu_r) inside the iron on the cut face.\n- Field energy per metre: W = (B^2 W / (2 mu0)) (g + (t_pole + t_arm) / mu_r): almost all of it in the gap.\n- The uniform field is exact on the triangles, so the force is the closed form up to round-off.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `F_armature` | force on the armature along y [N/m] | ~1e-6 (tolerance 1e-4) |\n| `F_pole` | force on the pole along y [N/m]: equal and opposite | ~1e-6 (tolerance 1e-4) |\n| `W_field` | field energy per metre [J/m] | ~1e-6 (tolerance 1e-4) |\n| `F_armature_x` | sideways force on the armature [N/m] | no reference: 0 up to round-off |\n| `T_armature` | torque on the armature about the centre line [N m/m] | no reference: 0 up to round-off |\n\n### Sweep tab\n`F_armature` versus `B_gap` with the dashed closed form: the pull grows as B^2, 4x per doubling of the flux.\n\n### Notes\n- A fraction of a second on a CPU per sweep value.\n- For a whole magnet multiply by the depth and the number of pole faces (two for a U-magnet). At a set coil current instead of a set flux the gap flux falls with the gap (B ~ mu0 N I / (2 g) for ideal iron), so the pull falls as 1 / g^2; see `toroid_thin_gap_inductance` for a coil-driven gap.\n- Self-test `magnet_force_gap` checks the same reader at a single field.",
+  "version": 1,
+  "parameters": [
+    {"name": "B_gap", "expression": 1.0, "description": "flux density across the air gap [T]; swept 0.25 - 1.5"},
+    {"name": "W_pole", "expression": "10*mm", "description": "width of the pole face, the window width [m]"},
+    {"name": "t_pole", "expression": "2*mm", "description": "thickness of the drawn piece of pole [m]"},
+    {"name": "g", "expression": "1*mm", "description": "air gap between pole and armature [m]"},
+    {"name": "t_arm", "expression": "2*mm", "description": "thickness of the drawn piece of armature [m]"},
+    {"name": "mu_iron", "expression": 2000.0, "description": "relative permeability of pole and armature"},
+    {"name": "h_el", "expression": "0.5*mm", "description": "triangle size [m]; every layer edge on a mesh line"},
+    {"name": "H_win", "expression": "t_pole + g + t_arm", "description": "window height [m]"},
+    {"name": "p_gap", "expression": "B_gap**2/(2*mu0_const)", "description": "magnetic pressure in the gap [Pa]; derived: B^2 / (2 mu0)"},
+    {"name": "F_ref", "expression": "-p_gap*W_pole*(1 - 1/mu_iron)",
+     "description": "force on the armature per metre [N/m]; derived: -(B^2 W / (2 mu0)) (1 - 1 / mu_r)"},
+    {"name": "W_ref", "expression": "p_gap*W_pole*(g + (t_pole + t_arm)/mu_iron)",
+     "description": "field energy per metre [J/m]; derived: (B^2 W / (2 mu0)) (g + (t_pole + t_arm) / mu_r)"}
+  ],
+  "domain": {"size_x": "W_pole", "size_y": "H_win"},
+  "geometry": [
+    {"name": "pole", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "W_pole", "y1": "t_pole"}},
+    {"name": "armature", "kind": "rectangle", "params": {"x0": 0.0, "y0": "t_pole + g", "x1": "W_pole", "y1": "H_win"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "iron", "library": null, "properties": {"mu_dc": "mu_iron"}, "dispersion": null,
+     "selection": ["pole", "armature"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetostatics",
+      "settings": {"geometry": "planar", "discretization": "quadratic"},
+      "features": [
+        {"name": "applied", "type": "external_field", "selection": ["all"], "params": {"B_x": 0.0, "B_y": "B_gap"},
+         "enabled": true},
+        {"name": "pull", "type": "force_calculation", "selection": ["armature"],
+         "params": {"reference_x": "W_pole/2", "reference_y": 0.0}, "enabled": true},
+        {"name": "reaction", "type": "force_calculation", "selection": ["pole"],
+         "params": {"reference_x": "W_pole/2", "reference_y": 0.0}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.B_abs", "magnetic.B_y"],
+            "sweep": {"parameter": "B_gap", "values": [0.25, 0.5, 1.0, 1.5]}},
+  "derived_values": [
+    {"name": "F_armature", "expression": "magnetic_pull_force_y", "selection": [], "operation": "expression",
+     "reference": "F_ref", "tolerance": 1e-4},
+    {"name": "F_pole", "expression": "magnetic_reaction_force_y", "selection": [], "operation": "expression",
+     "reference": "-F_ref", "tolerance": 1e-4},
+    {"name": "W_field", "expression": "magnetic_energy", "selection": [], "operation": "expression",
+     "reference": "W_ref", "tolerance": 1e-4},
+    {"name": "F_armature_x", "expression": "magnetic_pull_force_x", "selection": [], "operation": "expression"},
+    {"name": "T_armature", "expression": "magnetic_pull_torque_z", "selection": [], "operation": "expression"}
+  ],
+  "analytic_curves": [
+    {"name": "pull_vs_B", "target": "sweep", "series": "F_armature", "expression": "F_ref", "tolerance": 1e-4}
+  ]
+}

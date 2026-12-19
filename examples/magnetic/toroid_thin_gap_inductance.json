@@ -1,0 +1,84 @@
+{
+  "title": "Gapped toroidal inductor with the gap drawn as a line: inductance versus gap width (magnetostatics, planar, analytic)",
+  "description": "The inductance of a toroidal winding on a high-permeability ring core cut by an air gap a few micrometres to 0.1 mm wide, the gap modelled by the thin_gap feature on a line instead of meshed, against the reluctance closed form.\n\n### Model\n- Planar `magnetostatics` on quadratic triangles (graded, `h_far` far out, `h_core` in the core, `h_gap` along the gap): a cross-section through a long toroid-like inductor, all rings centred on (`half_window`, `half_window`).\n- `core`: the ring `a` < r < `b`, linear iron of relative permeability `mu_core` = 1e4.\n- `winding_in` (the disc r < `r_w`, +`I_coil`) and `winding_out` (the annulus `r_o1` < r < `r_o2`, -`I_coil`): the go and return sides of a winding of `N_turns` turns around the core. Air between.\n- `gap` (thin_gap on the line `gap_line`, from r = `a` to r = `b` at y = `half_window`): an air gap of width `d_gap` across the core, without meshing it; the core around the line is not shortened by d.\n- Window faces: default magnetic insulation (A = 0); the winding encloses the field, so they carry none.\n- Parameter sweep of `d_gap` over 3 um - 0.1 mm, cpu.\n\n### Analytic\n- Without the gap the winding's field is H = N I / (2 pi r) between its sides (Ampere's law, rotational symmetry) and the core inductance per metre N^2 mu0 mu_r ln(b / a) / (2 pi) = 8.1 H/m.\n- With the gap, parallel flux tubes: the circle of radius r in the core passes 2 pi r of iron and d of air in series, so B(r) = mu0 N I / (2 pi r / mu_r + d) and the core's share of the inductance is L_core = N^2 mu0 mu_r / (2 pi) ln((2 pi b / mu_r + d) / (2 pi a / mu_r + d)).\n- The air inside the winding adds L_air = mu0 N^2 / (2 pi) [1/4 + ln(a / r_w) + ln(r_o1 / b) + F_out] (the inner disc, the two air rings and the outer winding annulus, F_out its energy factor), 1.3 mH/m, below 0.2 % of the total.\n- `L_ref` = L_core + L_air: 6.78 H/m at d = 3 um, 4.91 at 10 um, 2.75 at 30 um, 1.09 at 0.1 mm. Once d >> 2 pi r / mu_r (13 - 19 um here) the gap dominates and L tends to the ideal-gap value mu0 N^2 (b - a) / d (`L_gap_only`).\n- Not exact: the flux bulges out of the core around the gap ends (fringing), a parallel air path that adds a few d / (b - a) of the gap reluctance's share, about +0.5 % at the small gaps to ~ +2 % at 0.1 mm; the flux-tube split itself is a lower bound within 0.3 %.\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `L_coils` | inductance of the winding per metre: the go and return coil inductances added [H/m] | +0.5 % to +2 %, growing with d (tolerance 0.05) |\n| `L_energy` | 2 W / I^2 from the field energy, gap energy included [H/m] | as `L_coils` (tolerance 0.05) |\n| `B_far` | flux density in the core opposite the gap, at mid radius [T] | as `L_coils` (tolerance 0.05) |\n\n### Sweep tab\nUse logarithmic axes. `L_coils` versus `d_gap` with the dashed closed form `L_ref` and the ideal-gap asymptote `L_gap_only` (no tolerance: it diverges at small gaps, where the iron path's reluctance 2 pi r / (mu0 mu_r) takes over).\n\n### Field tab\n`magnetic.B_abs`: uniform around the ring far from the gap, crowding to the inner radius at small gaps and spreading evenly at large ones (the gap's share of the path then equalises the tubes); the fringing at the two ends of the gap.\n\n### Notes\n- About a second on a CPU per sweep value (some 20 000 triangles).\n- A meshed gap of 3 um in a ring of 60 mm diameter would need a 1e-4 cell ratio; the line keeps the mesh at the core's size. Keep d small against the core width: the model does not remove the iron the gap replaces.\n- thin_gap also works in magnetic_fields_ac and magnetic_fields_transient; for the pull across an air gap see `armature_pull_air_gap_force`.",
+  "version": 1,
+  "parameters": [
+    {"name": "d_gap", "expression": "0.03*mm", "description": "width of the air gap [m]; swept 3 um - 0.1 mm"},
+    {"name": "N_turns", "expression": 100, "description": "turns of the toroidal winding"},
+    {"name": "I_coil", "expression": 1.0, "description": "current of the winding [A]"},
+    {"name": "mu_core", "expression": 10000.0, "description": "relative permeability of the core"},
+    {"name": "a", "expression": "20*mm", "description": "inner radius of the core [m]"},
+    {"name": "b", "expression": "30*mm", "description": "outer radius of the core [m]"},
+    {"name": "r_w", "expression": "15*mm", "description": "radius of the inner side of the winding (a disc) [m]"},
+    {"name": "r_o1", "expression": "32*mm", "description": "inner radius of the outer side of the winding [m]"},
+    {"name": "r_o2", "expression": "35*mm", "description": "outer radius of the outer side of the winding [m]"},
+    {"name": "half_window", "expression": "40*mm", "description": "half the window side, the position of the toroid's axis [m]"},
+    {"name": "h_core", "expression": "0.5*mm", "description": "triangle size in the core [m]"},
+    {"name": "h_gap", "expression": "0.1*mm", "description": "triangle size along the gap line [m]"},
+    {"name": "h_far", "expression": "3*mm", "description": "largest triangle size [m]"},
+    {"name": "r_mid", "expression": "(a + b)/2", "description": "mid radius of the core [m]"},
+    {"name": "F_out", "expression": "(r_o2**4*log(r_o2/r_o1) - r_o2**2*(r_o2**2 - r_o1**2) + (r_o2**4 - r_o1**4)/4)/(r_o2**2 - r_o1**2)**2",
+     "description": "energy factor of the outer winding annulus; derived: [r2^4 ln(r2/r1) - r2^2 (r2^2 - r1^2) + (r2^4 - r1^4) / 4] / (r2^2 - r1^2)^2"},
+    {"name": "L_air", "expression": "mu0_const*N_turns**2/(2*pi)*(0.25 + log(a/r_w) + log(r_o1/b) + F_out)",
+     "description": "inductance of the air and windings per metre [H/m]; derived: mu0 N^2 / (2 pi) [1/4 + ln(a / r_w) + ln(r_o1 / b) + F_out]"},
+    {"name": "L_core", "expression": "N_turns**2*mu0_const*mu_core/(2*pi)*log((2*pi*b/mu_core + d_gap)/(2*pi*a/mu_core + d_gap))",
+     "description": "inductance of the gapped core per metre, parallel flux tubes [H/m]; derived: N^2 mu0 mu_r / (2 pi) ln((2 pi b / mu_r + d) / (2 pi a / mu_r + d))"},
+    {"name": "L_ref", "expression": "L_core + L_air", "description": "inductance of the winding per metre [H/m]"},
+    {"name": "L_gap_only", "expression": "mu0_const*N_turns**2*(b - a)/d_gap",
+     "description": "ideal-gap inductance per metre, iron reluctance neglected [H/m]; derived: mu0 N^2 (b - a) / d"},
+    {"name": "B_ref", "expression": "mu0_const*N_turns*I_coil/(2*pi*r_mid/mu_core + d_gap)",
+     "description": "flux density in the core at mid radius [T]; derived: mu0 N I / (2 pi r_mid / mu_r + d)"}
+  ],
+  "domain": {"size_x": "2*half_window", "size_y": "2*half_window"},
+  "geometry": [
+    {"name": "core_outer", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "b"}},
+    {"name": "core_hole", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "a"}},
+    {"name": "core", "kind": "difference", "params": {"base": "core_outer", "subtract": ["core_hole"]}},
+    {"name": "winding_in", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "r_w"}},
+    {"name": "winding_out_outer", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "r_o2"}},
+    {"name": "winding_out_inner", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "r_o1"}},
+    {"name": "winding_out", "kind": "difference", "params": {"base": "winding_out_outer", "subtract": ["winding_out_inner"]}},
+    {"name": "gap_line", "kind": "line", "params": {"x0": "half_window + a", "y0": "half_window", "x1": "half_window + b", "y1": "half_window"}},
+    {"name": "p_far", "kind": "point", "params": {"x": "half_window - r_mid", "y": "half_window"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "core_iron", "library": null, "properties": {"mu_dc": "mu_core"}, "dispersion": null, "selection": ["core"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetostatics",
+      "settings": {"geometry": "planar", "discretization": "quadratic"},
+      "features": [
+        {"name": "winding_in", "type": "coil", "selection": ["winding_in"], "params": {"current": "I_coil", "turns": "N_turns"},
+         "enabled": true},
+        {"name": "winding_out", "type": "coil", "selection": ["winding_out"], "params": {"current": "-I_coil", "turns": "N_turns"},
+         "enabled": true},
+        {"name": "gap", "type": "thin_gap", "selection": ["gap_line"], "params": {"thickness": "d_gap", "relative_permeability": 1.0},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "h_far", "max_ratio": 1.2,
+              "refinements": [{"object": "core", "dx": "h_core"}, {"object": "gap_line", "dx": "h_gap"}]}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.B_abs"],
+            "sweep": {"parameter": "d_gap", "values": [3e-06, 1e-05, 3e-05, 0.0001]}},
+  "derived_values": [
+    {"name": "L_coils", "expression": "magnetic_winding_in_inductance + magnetic_winding_out_inductance", "selection": [],
+     "operation": "expression", "reference": "L_ref", "tolerance": 0.05},
+    {"name": "L_energy", "expression": "2*magnetic_energy/I_coil**2", "selection": [], "operation": "expression",
+     "reference": "L_ref", "tolerance": 0.05},
+    {"name": "B_far", "expression": "magnetic_B_abs", "selection": [], "operation": "at", "point": "p_far",
+     "reference": "B_ref", "tolerance": 0.05}
+  ],
+  "analytic_curves": [
+    {"name": "reluctance_closed_form", "target": "sweep", "series": "L_coils", "expression": "L_ref", "tolerance": 0.05},
+    {"name": "ideal_gap", "target": "sweep", "series": "L_coils", "expression": "L_gap_only"}
+  ]
+}
