@@ -122,7 +122,7 @@ _NEDELEC_SUMMARY = ('Turns the selected outer layer of the model into open space
                     'small.')
 # features whose domain objects may not be part of the layer (validation; the solver refuses the elements at build)
 _AC_3D_DOMAIN_FEATURES = ('coil', 'solid_conductor', 'laminated_core', 'core_loss', 'impedance_boundary')
-_TRANSIENT_3D_DOMAIN_FEATURES = ('coil', 'solid_conductor', 'moving_conductor')
+_TRANSIENT_3D_DOMAIN_FEATURES = ('coil', 'solid_conductor', 'moving_conductor', 'core_loss')
 
 
 def _entities(spec, selection) -> set:

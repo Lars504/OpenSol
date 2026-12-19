@@ -192,6 +192,13 @@ def _materials_on(spec, feature) -> list:
     return found or everywhere
 
 
+def feature_painted_elements(spec, mesh, feature) -> float:
+    """Elements of an element-mesh estimate that the materials on a domain feature's objects paint (painted_fraction
+    of _materials_on x the elements: an upper bound; 0 when no material selects them)."""
+    names = [material.name for material, _ in _materials_on(spec, feature)]
+    return painted_fraction(mesh, names) * float(mesh.n_elements) if names else 0.0
+
+
 def _nonzero(properties, name, parameters) -> bool:
     return evaluates_to(properties.get(name), parameters, lambda value: value != 0.0)
 
@@ -350,8 +357,7 @@ def _regions(context, mesh, rule, three_d=False) -> list:
     out = []
     for feature in _enabled_cores(context.physics_spec) + _enabled_litz(context.physics_spec):
         materials = _materials_on(context.spec, feature)
-        names = [material.name for material, _ in materials]
-        elements = painted_fraction(mesh, names) * float(mesh.n_elements) if names else 0.0
+        elements = feature_painted_elements(context.spec, mesh, feature)
         extra = 0.0
         if feature.type == LAMINATION_FEATURE:
             modes = plain_number(feature.params.get('n_modes', DEFAULT_LAMINATION_MODES), parameters)

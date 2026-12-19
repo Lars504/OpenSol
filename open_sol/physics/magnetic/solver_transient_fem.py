@@ -1571,6 +1571,12 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         middle = math.atan2(0.5 * (y0 + y1) - cy, 0.5 * (x0 + x1) - cx)
         band.set_sector(condition.copies, condition.sign, middle - 0.5 * width, width)
 
+    @property
+    def core_losses(self) -> CoreLossSet:
+        """The core_loss regions (core_loss.CoreLossSet; empty, no regions, without a core_loss feature): each
+        region's totals [W] of its latest closed window, x depth and the window mirror factor (0 before the first)."""
+        return self._core_losses
+
     def add_core_loss(self, name, mask, parameters) -> CoreLossRegion:
         """core_loss feature (core_loss.CoreLossParameters with a period) on the masked window elements: windows of
         the element-mean B(t) give q_core and the region totals [W] (x depth and the window mirror factor); before the

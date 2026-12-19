@@ -215,6 +215,7 @@ MAGNETIC_TRANSIENT_3D_FIELD_INFOS = {info.name: info for info in (
     FieldInfo('w_mag', 'Magnetic energy density int H . dB (single-valued materials)', unit='J/m^3', cmap='magma'),
     FieldInfo('w_hyst', 'Cumulative magnetic work int H . dB (hysteretic materials)', unit='J/m^3', signed=True,
               cmap='magma'),
+    _CORE_LOSS_INFO,
     # harmonic_analysis of one element field (NaN without the feature and before its first whole window); unit and
     # parity of the analysed field: the solver's renderer sets the parity per instance (the phase in rad, so an odd
     # image adds pi), these static entries carry none

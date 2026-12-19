@@ -3,7 +3,7 @@ solves or steps: currents_ac_heat_joule (electric_currents_ac q_joule), currents
 (electric_currents_transient Joule loss averaged over the transfer window), magnetic_3d_heat_induction
 (magnetic_fields_ac_3d q_eddy + q_magnetic + its surface-term loss) and magnetic_transient_heat_loss
 (magnetic_fields_transient eddy + hysteresis loss averaged over the transfer window), magnetic_heat_core_loss (q_core of
-the core_loss features of magnetic_fields_ac / _ac_3d / _transient); transforms physics/magnetic/loss_couplings.py;
+the core_loss features of magnetic_fields_ac / _ac_3d / _transient / _transient_3d); transforms physics/magnetic/loss_couplings.py;
 discovered and registered by definitions.register."""
 from ..model.definition_helpers import is_axisymmetric
 from ..model.schema import CouplingType, Issue
@@ -25,12 +25,13 @@ MAGNETIC_3D_INDUCTION_NAME = 'magnetic_3d_heat_induction'
 TRANSIENT_LOSS_NAME = 'magnetic_transient_heat_loss'   # = selftests_acdc_heat.TRANSIENT_LOSS (not imported)
 CORE_LOSS_NAME = 'magnetic_heat_core_loss'
 CORE_LOSS_FEATURE = 'core_loss'   # = physics.magnetic.definition_core_loss.CORE_LOSS_FEATURE (not imported)
-CORE_LOSS_SOURCE_TYPES = (MAGNETIC_AC_TYPE_NAME, MAGNETIC_AC_3D_TYPE_NAME, MAGNETIC_TRANSIENT_TYPE_NAME)
 _HEAT_SLOT = 'volumetric_power'
 _GEOMETRY_SETTING = 'geometry'
 # magnetic_transient_3d_heat_loss: the 3D transient's ohmic loss window (= physics.magnetic.definition_transient3d /
 # selftests_acdc_heat names, not imported)
 MAGNETIC_TRANSIENT_3D_TYPE_NAME = 'magnetic_fields_transient_3d'
+CORE_LOSS_SOURCE_TYPES = (MAGNETIC_AC_TYPE_NAME, MAGNETIC_AC_3D_TYPE_NAME, MAGNETIC_TRANSIENT_TYPE_NAME,
+                          MAGNETIC_TRANSIENT_3D_TYPE_NAME)
 TRANSIENT_3D_LOSS_NAME = 'magnetic_transient_3d_heat_loss'
 
 
@@ -231,10 +232,11 @@ MAGNETIC_HEAT_CORE_LOSS = CouplingType(
     summary='Turns the iron loss of the core_loss features (Steinmetz, iGSE or Bertotti) into a heat source of the '
             'heat physics. It adds up with the other heating couplings of that heat physics.',
     description='q_core [W/m^3] of the source becomes the heat source: magnetic_fields_ac / _ac_3d the period average '
-                'from the peak B of the last solve, magnetic_fields_transient the mean over the latest closed window '
-                'of the B(t) waveform (0 before the first window closes). ' + HEAT_SOURCE_SUM_TEXT + ' Its integral is '
-                'the sum of the <feature>_loss scalars. Transfers right after each source solve or step. The core-loss '
-                'model replaces the resolved iron loss it describes: with magnetic_transient_heat_loss or an eddy / '
+                'from the peak B of the last solve, magnetic_fields_transient / _transient_3d the mean over the latest '
+                'closed window of the B(t) waveform (0 before the first window closes). ' + HEAT_SOURCE_SUM_TEXT
+                + ' Its integral is the sum of the <feature>_loss scalars. Transfers right after each source solve or '
+                'step. The core-loss model replaces the resolved iron loss it describes: with '
+                'magnetic_transient_heat_loss / _3d_heat_loss or an eddy / '
                 'induction coupling on the same source, a core_loss region that also has sigma_dc or Jiles-Atherton '
                 'hysteresis counts that loss twice (give the core sigma_dc 0 and no hysteresis).',
     create=_create_core_loss,

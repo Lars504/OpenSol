@@ -1,11 +1,13 @@
 """Self-tests of the core_loss feature: the loss formulas on their own (phasor peak of a rotating field, the time-domain
-window of a sampled sine against Steinmetz / iGSE / Bertotti), and uniform-B samples of magnetic_fields_ac (tensor and
-triangles) and magnetic_fields_ac_3d (tetrahedra) whose <feature>_loss scalars must equal density x volume. Specs built
-fresh; registered by definition_ac (CORE_LOSS_AC_CASES) and definition_ac3d (CORE_LOSS_AC_3D_CASES)."""
+window of a sampled sine in 2D and 3D directions against Steinmetz / iGSE / Bertotti), and uniform-B samples of
+magnetic_fields_ac (tensor and triangles), magnetic_fields_ac_3d and magnetic_fields_transient_3d (tetrahedra) whose
+<feature>_loss scalars must equal density x volume. Specs built fresh; registered by definition_ac
+(CORE_LOSS_AC_CASES), definition_ac3d (CORE_LOSS_AC_3D_CASES) and definition_transient3d
+(CORE_LOSS_TRANSIENT_3D_CASES)."""
 import math
 
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, SelfTestCase
+from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, no_runs
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -14,6 +16,7 @@ from .selftests_3d import _box
 _MAGNETIC = 'magnetic'
 _AC_TYPE = 'magnetic_fields_ac'         # = definition_ac.MAGNETIC_AC_TYPE_NAME (not imported)
 _AC_3D_TYPE = 'magnetic_fields_ac_3d'   # = definition_ac3d.MAGNETIC_AC_3D_TYPE_NAME (not imported)
+_TRANSIENT_3D_TYPE = 'magnetic_fields_transient_3d'   # = definition_transient3d.MAGNETIC_TRANSIENT_3D_TYPE_NAME
 _EXCESS = 1.5                           # = core_loss.EXCESS_POWER
 
 # one material per model: k_h [W/m^3], alpha, beta, k_c, k_e (W/m^3 at 1 Hz, 1 T)
@@ -52,12 +55,17 @@ _FORMULA_FREQUENCY = 50.0     # Hz
 _FORMULA_PEAK = 1.2           # T
 _FORMULA_STEPS = 400          # samples per period
 _FORMULA_ANGLE = 30.0         # deg, direction of the oblique linear sample (between two projection directions)
+# 3D samples off the half-sphere grid (core_loss._sphere_directions): (1, 2, 2) / 3 between meridians and latitudes,
+# and one 6 deg off +z (the pole's two perpendicular meridians)
+_FORMULA_DIRECTIONS_3D = {'oblique_3d': (1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0),
+                          'near_z': (0.1, 0.05, math.sqrt(1.0 - 0.1 ** 2 - 0.05 ** 2))}
 _FORMULA_TOLERANCE = 1e-3     # midpoint sampling of |cos|^p (~(pi / N)^2) and the refined diameter (~1e-4)
 
 
 def _check_formulas(results_by_name):
-    """Phasor peak of a circular and an oblique linear phasor; a sampled sine along x and along _FORMULA_ANGLE through
-    TimeDomainCoreLoss (one window of one period, three regions steinmetz / igse / bertotti) against the closed form."""
+    """Phasor peak of a circular and an oblique linear phasor; a sampled sine along x and along _FORMULA_ANGLE (2
+    components) and along _FORMULA_DIRECTIONS_3D (3 components) through TimeDomainCoreLoss (one window of one period,
+    three regions steinmetz / igse / bertotti) against the closed form."""
     import numpy as np
 
     from .core_loss import CoreLossParameters, CoreLossSet, TimeDomainCoreLoss, peak_flux_density
@@ -69,15 +77,17 @@ def _check_formulas(results_by_name):
     period = 1.0 / _FORMULA_FREQUENCY
     dt = period / _FORMULA_STEPS
     expected = {model: _density(model, _FORMULA_FREQUENCY, _FORMULA_PEAK) for model in _MODELS}
-    for label, angle in (('x', 0.0), ('oblique', math.radians(_FORMULA_ANGLE))):
+    angle = math.radians(_FORMULA_ANGLE)
+    directions = {'x': (1.0, 0.0), 'oblique': (math.cos(angle), math.sin(angle)), **_FORMULA_DIRECTIONS_3D}
+    for label, unit in directions.items():
         core = CoreLossSet(len(_MODELS), 'core_loss_formulas')
         for index, model in enumerate(_MODELS):
             mask = np.zeros(len(_MODELS), dtype=bool)
             mask[index] = True
             core.add(model, mask, CoreLossParameters(model, period=period, **_COEFFICIENTS))
-        windows = TimeDomainCoreLoss(core, np.arange(len(_MODELS)))
-        direction = np.array([math.cos(angle), math.sin(angle)])
-        previous = np.zeros((len(_MODELS), 2))
+        direction = np.array(unit)
+        windows = TimeDomainCoreLoss(core, np.arange(len(_MODELS)), components=direction.size)
+        previous = np.zeros((len(_MODELS), direction.size))
         closed = False
         for step in range(1, _FORMULA_STEPS + 1):
             value = _FORMULA_PEAK * math.sin(2.0 * math.pi * step / _FORMULA_STEPS)
@@ -164,6 +174,56 @@ def _check_ac_3d(results_by_name):
     return checks.result()
 
 
+# ---- magnetic_transient_3d_core_loss ----
+_TR3_CELL = 1e-3                        # m, Kuhn cubes
+_TR3_SIZE = (3e-3, 1e-3, 1e-3)          # m: one cube per core along x
+_TR3_FIELD = (0.5, 0.5, math.sqrt(0.5))   # T: external_field peak 1 T along (theta, phi) = (45, 45) deg, a grid
+                                          # direction of the 3D projections with all three components
+_TR3_PEAK = 1.0                         # T
+_TR3_FREQUENCY = 50.0                   # Hz
+_TR3_STEPS = 200                        # per period
+_TR3_PERIODS = 2                        # the reported window [T, 2T]
+_TR3_CORES = {'part_a': ((0.0, 0.0, 0.0), (1e-3, 1e-3, 1e-3)), 'part_b': ((1e-3, 0.0, 0.0), (2e-3, 1e-3, 1e-3)),
+              'part_c': ((2e-3, 0.0, 0.0), (3e-3, 1e-3, 1e-3))}
+_TR3_FEATURES = (('loss_steinmetz', 'steinmetz', 'part_a'), ('loss_igse', 'igse', 'part_b'),
+                 ('loss_bertotti', 'bertotti', 'part_c'))
+_TR3_TOLERANCE = 1e-3                   # sampled sine (~(pi / N)^2 in the iGSE / excess means); the held field ~1e-6
+
+
+def _transient_3d_spec():
+    """Air window in a sine external_field (uniform B(t), exact in the linear edge space), one cube per core_loss
+    model, linear elements, backward Euler (no conductor: each step is static)."""
+    period = 1.0 / _TR3_FREQUENCY
+    geometry = [_box(name, *corners) for name, corners in _TR3_CORES.items()]
+    features = [FeatureSpec('applied', 'external_field', ['all'],
+                            {**dict(zip(('B_x', 'B_y', 'B_z'), _TR3_FIELD)), 'waveform': 'sine',
+                             'frequency': _TR3_FREQUENCY})]
+    features += [_feature(name, model, region, period) for name, model, region in _TR3_FEATURES]
+    return ModelSpec(
+        title='Self-test: core loss of a uniform sine field (magnetic_fields_transient_3d)',
+        domain=DomainSpec(size_x=_TR3_SIZE[0], size_y=_TR3_SIZE[1], size_z=_TR3_SIZE[2]), geometry=geometry,
+        physics=[PhysicsSpec(_MAGNETIC, _TRANSIENT_3D_TYPE, features=features,
+                             settings={'time_step': period / _TR3_STEPS, 'discretization': 'linear',
+                                       'time_scheme': 'backward_euler'})],
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_TR3_CELL, mesher='builtin')],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _TR3_PERIODS * period}),
+        derived_values=[_loss_value(name) for name, _, _ in _TR3_FEATURES])
+
+
+def _check_transient_3d(results_by_name):
+    """Each <feature>_loss [W] of the latest closed window against the closed-form sine density at B = 1 T, 50 Hz x
+    the cube volume."""
+    checks = SubChecks()
+    results = results_by_name['run']
+    for name, model, region in _TR3_FEATURES:
+        low, high = _TR3_CORES[region]
+        volume = math.prod(b - a for a, b in zip(low, high))
+        expected = _density(model, _TR3_FREQUENCY, _TR3_PEAK) * volume
+        checks.add_relative(name, _derived(results, f'P_{name}'), expected, _TR3_TOLERANCE)
+    return checks.result()
+
+
 _COEFFICIENT_TEXT = ', '.join(f'{key} {value:g}' for key, value in _COEFFICIENTS.items())
 
 CORE_LOSS_AC_CASES = (
@@ -172,9 +232,11 @@ CORE_LOSS_AC_CASES = (
         label='Core loss: Steinmetz, iGSE and Bertotti formulas',
         description=('core_loss module, no model run (' + _COEFFICIENT_TEXT + '): the phasor peak (polarisation '
                      'ellipse major semi-axis) of a circular and a linear phasor (1e-12), and one window of a sine of '
-                     f'{_FORMULA_PEAK:g} T at {_FORMULA_FREQUENCY:g} Hz sampled {_FORMULA_STEPS} times, along x and '
-                     f'at {_FORMULA_ANGLE:g} deg (between two projection directions: the refined trajectory '
-                     'diameter), through the time-domain window: steinmetz, iGSE and Bertotti densities and region '
+                     f'{_FORMULA_PEAK:g} T at {_FORMULA_FREQUENCY:g} Hz sampled {_FORMULA_STEPS} times, in 2D along x '
+                     f'and at {_FORMULA_ANGLE:g} deg (between two projection directions: the refined trajectory '
+                     'diameter) and in 3D along (1, 2, 2) / 3 and 6 deg off z (off the half-sphere grid: the vertex '
+                     'corrections along a meridian and a latitude, and at the pole along two meridians), through the '
+                     'time-domain window: steinmetz, iGSE and Bertotti densities and region '
                      'totals against k_h f^alpha B^beta (+ k_c f^2 B^2 + k_e f^1.5 B^1.5), tolerance '
                      f'{_FORMULA_TOLERANCE:g} (the time-domain iGSE on a sine equals Steinmetz).'),
         specs=no_runs, check=_check_formulas),
@@ -198,4 +260,19 @@ CORE_LOSS_AC_3D_CASES = (
                      f'boxes with a bertotti and a steinmetz core_loss ({_COEFFICIENT_TEXT}): each <feature>_loss [W] '
                      f'against the closed-form density x the box volume, tolerance {_AC3_TOLERANCE:g}.'),
         specs=lambda: {'run': _ac_3d_spec()}, check=_check_ac_3d),
+)
+
+CORE_LOSS_TRANSIENT_3D_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_3d_core_loss',
+        label='Magnetic fields transient 3D: core loss of a uniform sine field',
+        description=(f'magnetic_fields_transient_3d, air window {_TR3_SIZE[0] * 1e3:g} x {_TR3_SIZE[1] * 1e3:g} x '
+                     f'{_TR3_SIZE[2] * 1e3:g} mm of {_TR3_CELL * 1e3:g} mm Kuhn tetrahedra (linear elements, backward '
+                     f'Euler, no conductor) in the external_field B = {_TR3_PEAK:g} T (1/2, 1/2, 1/sqrt 2) sin(2 pi '
+                     f'{_TR3_FREQUENCY:g} t), {_TR3_STEPS} steps per period, {_TR3_PERIODS} periods; one cube per '
+                     f'core_loss model steinmetz / igse / bertotti ({_COEFFICIENT_TEXT}, period 1 / f): each '
+                     '<feature>_loss [W] of the latest closed window against k_h f^alpha B^beta (+ k_c f^2 B^2 + k_e '
+                     f'f^1.5 B^1.5) x the cube volume, tolerance {_TR3_TOLERANCE:g} (the 3D twin of '
+                     'magnetic_transient_core_loss; B along a projection direction with all three components).'),
+        specs=lambda: {'run': _transient_3d_spec()}, check=_check_transient_3d),
 )
