@@ -409,20 +409,32 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   dielectric_loss the relaxation / pole losses, electric_energy the polarisation energy, kinetic_energy the Drude
   carriers'; terminal currents include the polarisation (displacement) and Drude (conduction) currents; q_joule and
   the heat loss window include both losses (as the AC q_joule).
-- Ferroelectric hysteresis (`ferroelectric.py`, module docstring = the model and representation; Params, validation
-  and the refusal on the other electric types in `definition_ferroelectric.py`, which imports no definition module):
-  a FORWARD electric Jiles-Atherton P(E) (E is the solver's variable), component-wise (a stated limitation: exact
-  along one axis), on the window elements with ferro_ps > 0, eps_dc there being the background permittivity. The
-  Langevin function and the sub-increment scheme are copies of magnetic.hysteresis (potential imports only
-  magnetic.circuit); the parameter rules live once in `fields_transient.ferro_parameter_problems` (solver model and
-  validation), including the feedback bound that keeps dP/dE >= 0 (symmetric positive tangent, real LDL^T). Material
-  points: one per linear element (mean gradient, consistent field / load / tangent), triangle_rule(2) /
-  tetrahedron_rule(2) points for quadratic ones. The state is never written in place (evaluate(state, E) returns a
-  trial); it rides in `_past` as the 4th entry (BDF2 history of P on the same points; BDF2 is allowed, as on the
-  magnetic side), in `solution_state` and the restore.
+- Ferroelectric hysteresis (`ferroelectric.py`, module docstring = the model and representation; Params, validation and
+  the refusal on the other electric types in `definition_ferroelectric.py`, which imports no definition module): a
+  FORWARD electric Jiles-Atherton P(E) (E is the solver's variable), component-wise by default (exact along one axis),
+  on the window elements with ferro_ps > 0, eps_dc there being the background permittivity. Setting
+  `ferroelectric_model` (`fields_transient.FERRO_MODELS`, default 'component'): 'vector' takes the isotropic
+  `ferroelectric_vector.VectorElectricJilesAtherton` (a subclass: the same parameters, rules, sub-increment sizes,
+  FerroSubstepError and never-in-place state), whose slopes are (n, d, d) symmetric matrices
+  (`FerroelectricTerm.tangent` branches on slope.ndim) and whose FerroState.direction is the last increment's unit
+  vector (0 when virgin), so `solution_state` carries 'ferro_model' and a restore into the other kind raises; along one
+  axis it equals the component model to round-off. Its tangent across the path direction is the local tensor, not the
+  magnetic vector model's central differences: a turning field may cost more Newton iterations. The Langevin function
+  and the sub-increment scheme are copies of magnetic.hysteresis (potential imports only magnetic.circuit); each model's
+  sub-increment loop exists twice (numpy `_integrate_host` and the numba twin, 'potential.ferroelectric_jiles_atherton'
+  / 'potential.ferroelectric_vector_jiles_atherton'): change both together (case
+  currents_transient_ferroelectric_numba). The parameter rules live once in `fields_transient.ferro_parameter_problems`
+  (solver models and validation), including the feedback bound that keeps dP/dE >= 0 (symmetric positive tangent, real
+  LDL^T; the vector form obeys the same bound on the largest eigenvalue, derived in its docstring). Material points: one
+  per linear element (mean gradient, consistent field / load / tangent), triangle_rule(2) / tetrahedron_rule(2) points
+  for quadratic ones. The state is never written in place (evaluate(state, E) returns a trial); it rides in `_past` as
+  the 4th entry (BDF2 history of P on the same points; BDF2 is allowed, as on the magnetic side), in `solution_state`
+  and the restore.
 - With hysteresis every step is a Newton (`_ferro_solve`): the kept operator of c0 / dt lends only its MATRIX, the
   tangent J = A + s K_chi is refactorised every iteration on one RecycledFactor (`_tangent_factor`, revision counter;
-  circuit response key per iteration), so `kept_factor_count(hysteresis=True)` books one factor. A Newton failure or
+  circuit response key per iteration), so `kept_factor_count(hysteresis=True)` books one factor. The magnetic
+  transient's factor reuse (GMRES on the previous factor) does not carry over as is: RecycledFactor(real=True)
+  refactorises on every change (its recycled GMRES is complex128). A Newton failure or
   a model evaluation over MAX_SUBSTEPS raises `FieldNotConverged`, which `_sub_steps` turns into a shorter retake
   (newton_failed) with or without a circuit. The port load of the line search is J x' - rhs of the solve (no circuit
   internals). The first iteration's tangent is the upper slope at the committed state (an over-stiff tangent never
@@ -455,7 +467,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   its lumped 6-state network solved per step by the same scheme (exact; BE, BDF2 with pulse landings, adaptive BDF2
   on tetrahedra); a ferroelectric capacitor under a sine voltage against the scalar model replayed on the run's own
   steps (exact: uniform field; the replay calls `ferroelectric.ElectricJilesAtherton` itself, the selftest keeps its
-  own copy of the ferro parameter names); example `potential/maxwell_wagner_two_layer_transient`. Open
+  own copy of the ferro parameter names; one run with ferroelectric_model 'vector'); the point-level models in
+  `selftests_ferroelectric.py` (vector = component along fixed axes, |P| constant in a rotating field, the numba
+  twins); example `potential/maxwell_wagner_two_layer_transient`. Open
   boundaries: `selftests_open_boundaries.py` (a current-charged sphere in an infinite-element layer: phi_n = a_n
   phi_DC exactly when C = tau G; the periodic column cell); heat: `coupling/selftests_acdc_heat.py`.
 

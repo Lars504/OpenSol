@@ -14,9 +14,10 @@ PZT_FERROELECTRIC = Material(
                 'polarisation, coercive field of about 1 MV/m and small-signal permittivity of the order reported for '
                 'soft to medium-hard PZT ceramics; typical values chosen to give such a loop, NOT a fit of a measured '
                 'loop of any composition, and unverified (for a real part fit ferro_* to its measured P-E loop, e.g. '
-                'R. C. Smith and C. L. Hom, J. Intell. Mater. Syst. Struct. 10, 195 (1999) for the model). The model '
-                'is component-wise along the model axes (poling along one axis); no piezoelectric, elastic, thermal '
-                'or conductivity data (sigma_dc unset: an ideal insulator).',
+                'R. C. Smith and C. L. Hom, J. Intell. Mater. Syst. Struct. 10, 195 (1999) for the model). The same '
+                "parameters serve the component-wise model (default: along the model axes, poling along one axis) and "
+                "the isotropic vector model (physics setting ferroelectric_model 'vector', rotating fields); no "
+                'piezoelectric, elastic, thermal or conductivity data (sigma_dc unset: an ideal insulator).',
     summary='Typical lead zirconate titanate ferroelectric ceramic for polarisation hysteresis loops in time: switches '
             'near 1 megavolt per metre, saturates near 0.35 coulomb per square metre.\n\nTypical values, unverified; '
             'transient electric currents only.',

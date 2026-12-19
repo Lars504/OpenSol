@@ -32,8 +32,12 @@ EXTERIOR_CURRENT_SCALAR = 'exterior_current'   # infinite elements: the current 
 # c [1], alpha [m/F], optional (allocated together when a material sets one; ferro_ps > 0 marks a hysteretic element)
 FERRO_PARAMETERS = ('ferro_ps', 'ferro_a', 'ferro_k', 'ferro_c', 'ferro_alpha')
 OPTIONAL_FERRO_SCHEMA = {name: (0.0, FERRO_PARAMETERS) for name in FERRO_PARAMETERS}
-# bound of alpha Ps (2 (1 - c) / k + c / (3 a)) >= alpha dP/dEe: keeps 1 - alpha dP/dEe >= 0.1 (dP/dE finite, >= 0)
+# bound of alpha Ps (2 (1 - c) / k + c / (3 a)) >= alpha dP/dEe: keeps 1 - alpha dP/dEe >= 0.1 (dP/dE finite, >= 0);
+# for the vector model the same bound holds on the largest eigenvalue of the tensor dP/dEe (ferro_parameter_problems)
 MAX_FERRO_FEEDBACK = 0.9
+# setting ferroelectric_model: 'component' (a scalar Jiles-Atherton per axis, ferroelectric.ElectricJilesAtherton) or
+# 'vector' (isotropic, ferroelectric_vector.VectorElectricJilesAtherton); the first is the default
+FERRO_MODELS = ('component', 'vector')
 # whole-device totals: instantaneous joule_loss (conduction, Drude carriers included) and dielectric_loss (the
 # relaxation / pole losses) [W], electric_energy (field with eps_inf + polarisation) and kinetic_energy (Drude carriers)
 # [J] (the last two 0 without dispersion); cumulative dissipated_energy (int (joule_loss + dielectric_loss) dt),
@@ -49,7 +53,11 @@ def ferro_parameter_problems(ps, a, k, c, alpha) -> list:
     """The violated rules (texts) of ferroelectric Jiles-Atherton parameters (floats or arrays, all values checked):
     finite values, ferro_ps, ferro_a, ferro_k > 0, 0 <= ferro_c < 1, ferro_alpha >= 0, ferro_alpha ferro_ps / 3 <
     ferro_a (the anhysteretic curve does not fold back) and the feedback bound alpha Ps (2 (1 - c) / k + c / (3 a)) <
-    MAX_FERRO_FEEDBACK (dP / dE stays finite and >= 0). Shared by the solver's model and the validation."""
+    MAX_FERRO_FEEDBACK (dP / dE stays finite and >= 0). Shared by the solver's models and the validation. The same rules
+    serve the vector model (FERRO_MODELS): the anhysteretic Jacobian Ps / a [L'(x) e e^T + L(x) / x (I - e e^T)] has
+    eigenvalues <= Ps / (3 a) (L' and L(x) / x <= 1 / 3), and the irreversible tensor (Pan - Pirr)(Pan - Pirr)^T / (k
+    |Pan - Pirr|) the one eigenvalue |Pan - Pirr| / k <= 2 Ps / k (Pirr moves toward Pan in steps closing < 1 of the
+    gap, so |Pirr| <= Ps as |Pan| <= Ps), so alpha times the largest eigenvalue of dP / dEe obeys the scalar bound."""
     ps, a, k, c, alpha = (np.asarray(value, dtype=np.float64) for value in (ps, a, k, c, alpha))
     if not np.all(np.isfinite(ps + a + k + c + alpha)):
         return ['finite ferro_ps, ferro_a, ferro_k, ferro_c and ferro_alpha']

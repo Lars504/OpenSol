@@ -1,22 +1,27 @@
-"""Model-layer vocabulary of the ferroelectric hysteresis of electric_currents_transient (ferroelectric.py): its material
-Params (ferro_ps, ferro_a, ferro_k, ferro_c, ferro_alpha), the material validation, the refusal on the other electric
-types and the estimate counts (hysteretic elements, Newton work). Imports no definition module and no cupy (the
+"""Model-layer vocabulary of the ferroelectric hysteresis of electric_currents_transient (ferroelectric.py,
+ferroelectric_vector.py): its material Params (ferro_ps, ferro_a, ferro_k, ferro_c, ferro_alpha), the physics setting
+ferroelectric_model, the material validation, the refusal on the other electric types and the estimate counts
+(hysteretic elements, Newton work). Imports no definition module and no cupy (the
 electrostatics / currents, AC and transient definitions import it)."""
 from ...fem.diffusion import painted_fraction
 from ...model.definition_helpers import evaluates_to, merged_materials, plain_number, spec_merged_materials
 from ...model.schema import Issue, Param
 from .fields_ac import DISPERSION_PROPERTY_NAMES
-from .fields_transient import FERRO_PARAMETERS, MAX_FERRO_FEEDBACK, ferro_parameter_problems
+from .fields_transient import FERRO_MODELS, FERRO_PARAMETERS, MAX_FERRO_FEEDBACK, ferro_parameter_problems
 
 FERRO_TYPE_NAME = 'electric_currents_transient'   # = definition_transient.CURRENTS_TRANSIENT_TYPE_NAME (not imported)
 # per material point and sub-increment of the model (ferroelectric._integrate_host): float64 passes (Langevin, slopes,
-# updates) and flops of the numba form
+# updates) and flops of the numba form, per component; the vector model (ferroelectric_vector._integrate_host) per
+# entry of its d x d tensors (outer products, X, the adjugate, the product, the symmetric part) on top
 SUBSTEP_PASSES = 30
 SUBSTEP_FLOPS = 60
+VECTOR_SUBSTEP_PASSES = 25
+FERRO_MODEL_SETTING = 'ferroelectric_model'
 _REQUIRED = FERRO_PARAMETERS[:3]   # ferro_ps, ferro_a, ferro_k (ferro_c and ferro_alpha default to 0)
 
 _HELP = ('Ferroelectric hysteresis (electric_currents_transient only): an electric Jiles-Atherton model P(E, history) '
-         'per axis (component-wise: exact for fields along one axis, an approximation for rotating fields) with D = '
+         'per axis (component-wise: exact for fields along one axis, an approximation for rotating fields) or, with '
+         "the physics setting ferroelectric_model 'vector', the isotropic vector model, with D = "
          'eps0 eps_dc E + P, eps_dc then the background (lattice) permittivity. An element is hysteretic where ferro_ps '
          '> 0; it needs ferro_a, ferro_k > 0 in the same material, ferro_c and ferro_alpha default to 0, and ferro_alpha '
          'ferro_ps (2 (1 - ferro_c) / ferro_k + ferro_c / (3 ferro_a)) < ' + f'{MAX_FERRO_FEEDBACK:g}' + '. Each '
@@ -48,6 +53,28 @@ FERRO_MATERIAL_PROPERTIES = (
            'alpha >= 0: inter-domain coupling of the effective field E + alpha P (alpha P in V/m).',
            'Coupling between domains; 0 leaves it out.'),
 )
+
+
+FERRO_MODEL_PARAM = Param(
+    FERRO_MODEL_SETTING, 'choice', FERRO_MODELS[0], label='Ferroelectric model', choices=FERRO_MODELS,
+    choice_labels=(('component', 'Separately along each axis'), ('vector', 'Vector (rotating fields)')),
+    help="Ferroelectric materials only (ferro_ps > 0). 'component': a scalar electric Jiles-Atherton model along each "
+         "axis (x, y [, z]; axisymmetric r and z) independently, exact for fields along one axis, a diagonal "
+         "differential permittivity; 'vector': the isotropic vector model (anhysteretic polarisation Ps L(|Ee| / a) "
+         'along Ee, the pinning term along the gap Pan - Pirr: ferroelectric_vector.py), a full symmetric dP / dE '
+         '(about 4 times the model work per material point), rotationally invariant: the rotational hysteresis of '
+         'rotating fields. Both agree for fields along one axis; the same ferro_* parameter rules.',
+    tip='How the ferroelectric hysteresis treats fields that change direction. Choose the vector model for rotating '
+        'fields; only used by ferroelectric materials.')
+
+
+def ferro_substep_values(dimensions, model) -> float:
+    """float64 passes per material point and sub-increment of the ferroelectric model of `model` (FERRO_MODELS) in
+    `dimensions` components (time estimate)."""
+    if model not in FERRO_MODELS:
+        raise ValueError(f"ferroelectric_model must be one of {', '.join(FERRO_MODELS)}, got {model!r}")
+    values = SUBSTEP_PASSES * dimensions
+    return values + (VECTOR_SUBSTEP_PASSES * dimensions * dimensions if model == 'vector' else 0)
 
 
 def _ferro_set(properties) -> bool:

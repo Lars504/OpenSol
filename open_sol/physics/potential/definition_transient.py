@@ -6,7 +6,8 @@ validation, estimates, scalars, the terminal series tables) and its selftest loa
 Material Params and arrays are electric_currents_ac's (sigma_dc / eps_dc per axis: one set of MaterialGrid arrays for
 both types; its dielectric dispersion too, stepped as auxiliary pole ODEs: dispersion_transient.py, and its
 piezoresistive coefficients) plus electric_currents' seebeck (the thermoelectric couplings) and this type's own
-ferroelectric hysteresis Params (definition_ferroelectric.py; the model: ferroelectric.py). Source slots: the
+ferroelectric hysteresis Params and setting (definition_ferroelectric.py; the models: ferroelectric.py,
+ferroelectric_vector.py). Source slots: the
 temperature_gradient of heat_currents_seebeck and the resistivity_change of solid_currents_piezoresistive. The create builds
 PotentialTransientFEMPhysics (solver_transient_fem.py). Imports no cupy at module level."""
 import math
@@ -42,8 +43,8 @@ from .definition import (MATERIAL_PROPERTIES as DC_MATERIAL_PROPERTIES, PIEZORES
 from .definition_ac import (ELECTRIC_CURRENTS_AC, PIEZORESISTIVE_SLOT_TEXT, apply_pole_tables, dispersion_issues,
                             dispersion_items)
 from .piezoresistive import piezoresistive_coupled
-from .definition_ferroelectric import (FERRO_MATERIAL_PROPERTIES, SUBSTEP_PASSES, ferroelectric_element_count,
-                                       ferroelectric_issues)
+from .definition_ferroelectric import (FERRO_MATERIAL_PROPERTIES, FERRO_MODEL_PARAM, FERRO_MODEL_SETTING,
+                                       ferro_substep_values, ferroelectric_element_count, ferroelectric_issues)
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names,
                                         enabled_contact_layers)
@@ -170,7 +171,7 @@ _NONLINEAR_PARAMS = (
           tip='Most Newton iterations per step before the step is retried shorter.'),
 )
 _SETTINGS = (_GEOMETRY_PARAM, _TIME_STEP_PARAM, _TIME_SCHEME_PARAM, *_step_params(), _INITIAL_PARAM, _THICKNESS_PARAM,
-             DISCRETIZATION_PARAM, *_NONLINEAR_PARAMS)
+             DISCRETIZATION_PARAM, *_NONLINEAR_PARAMS, FERRO_MODEL_PARAM)
 
 
 # ---- feature callbacks ----
@@ -410,7 +411,7 @@ def _create(ctx, physics_spec, values):
         adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING], time_tolerance=values[TIME_TOLERANCE_SETTING],
         initial=values['initial'], host_solver=ctx.solvers(physics_spec.name)['linear'],
         nonlinear_tolerance=values['nonlinear_tolerance'],
-        nonlinear_max_iterations=values['nonlinear_max_iterations'])
+        nonlinear_max_iterations=values['nonlinear_max_iterations'], ferroelectric_model=values[FERRO_MODEL_SETTING])
     apply_periodic_conditions(ctx, physics_spec, solver)
     apply_contact_layers(ctx, physics_spec, solver, 'transient')
     apply_pole_tables(ctx, solver)
@@ -556,7 +557,8 @@ def _memory_estimate(settings_values, mesh, context):
                                    periodic=bool(enabled_periodic(physics_spec)),
                                    loss_window=_heat_coupled(context.spec, physics_spec),
                                    pole_dofs=poles['dofs'], pole_entries=poles['entries'],
-                                   pole_term_rows=poles['rows'], ferro_elements=ferro_elements, seebeck=seebeck,
+                                   pole_term_rows=poles['rows'], ferro_elements=ferro_elements,
+                                   ferro_vector=settings_values[FERRO_MODEL_SETTING] == 'vector', seebeck=seebeck,
                                    peltier_window=_peltier_coupled(context.spec, physics_spec), strained=strained)
     complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
     superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
@@ -593,16 +595,17 @@ def _time_estimate(settings_values, mesh, context):
     """Per time step one field solve on a kept factor ('linear' role), the right-hand side, reactions, totals and the
     element fields (and, read by currents_transient_heat_joule, the loss window's grad phi pass), the dielectric
     dispersion's pole update and its element fields / loss window passes per term element (_pole_counts), with
-    ferroelectric materials the Newton per step (a guess of NEWTON_ITERATIONS_GUESS iterations, each a tangent
-    assembly, a factorisation and a solve, and ~1.5 model evaluations of _FERRO_SUBSTEPS_GUESS sub-increments per
-    material point and axis) instead of the one solve on a kept factor; once per run
-    the factorisations of the distinct step lengths (transient_solve_counts: the time_step operators, two per waveform /
-    circuit corner, the stationary start) and the extra solves of the corner landings, the stationary start and the
-    circuit port columns. An operator following a state (sigma_dc of heat_T) rebuilds and refactorises once per step
-    (a guess), a piezoresistive target at most once per step (each transfer: the transform, the strained tensors, a
-    rebuild and refactorisation); a Seebeck target recomputes its load at most once per step (each transfer) and adds
-    it to every right-hand side; a Peltier source shares the heat window's grad phi pass (one of its own without the
-    Joule coupling). Adaptive sub-steps and the circuit's own network solves are not priced."""
+    ferroelectric materials the Newton per step (a guess of NEWTON_ITERATIONS_GUESS iterations, each a tangent assembly,
+    a factorisation and a solve, and ~1.5 model evaluations of _FERRO_SUBSTEPS_GUESS sub-increments per material point
+    and axis, definition_ferroelectric.ferro_substep_values passes each: ferroelectric_model) instead of the one solve
+    on a kept factor; once per run the factorisations of the distinct step lengths (transient_solve_counts: the
+    time_step operators, two per waveform / circuit corner, the stationary start) and the extra solves of the corner
+    landings, the stationary start and the circuit port columns. An operator following a state (sigma_dc of heat_T)
+    rebuilds and refactorises once per step (a guess), a piezoresistive target at most once per step (each transfer: the
+    transform, the strained tensors, a rebuild and refactorisation); a Seebeck target recomputes its load at most once
+    per step (each transfer) and adds it to every right-hand side; a Peltier source shares the heat window's grad phi
+    pass (one of its own without the Joule coupling). Adaptive sub-steps and the circuit's own network solves are not
+    priced."""
     from .ferroelectric import QUADRATIC_ROWS   # lazy: the model imports core.kernels
     from .solver_transient_fem import NEWTON_ITERATIONS_GUESS, transient_solve_counts   # lazy: imports cupy
     three_d = mesh.kind == TETRAHEDRON_MESH
@@ -672,7 +675,8 @@ def _time_estimate(settings_values, mesh, context):
         items += (te.TimeItem('ferroelectric Newton: tangent assembly and model evaluations', 'step', 1.0, 'guess',
                               (te.HostStream(newton * (3 * csr_entry_bytes * entries + FLOAT64_BYTES * local * local
                                                        * ferro_elements * 4)
-                                             + SUBSTEP_PASSES * FLOAT64_BYTES * rows * dimensions * substeps),
+                                             + ferro_substep_values(dimensions, settings_values[FERRO_MODEL_SETTING])
+                                             * FLOAT64_BYTES * rows * substeps),
                                numpy_calls(int(newton * 60))), per_step=True),)
     host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
     system = dict(unknowns=unknowns, nnz=entries, value_bytes=FLOAT64_BYTES, dimensions=dimensions, **host)
@@ -788,7 +792,8 @@ _PHYSICS_DESCRIPTION = (
     'dispersion included (Debye relaxation_* with alpha 0 / beta 1, debye_poles, lorentz_poles, drude_tau: auxiliary '
     'polarisation / carrier ODEs stepped with the same scheme, eps_dc the static permittivity; eps_dc_loss and '
     'Cole-Cole / Havriliak-Negami relaxations are refused). Ferroelectric hysteresis (ferro_ps, ferro_a, ferro_k, '
-    'ferro_c, ferro_alpha: an electric Jiles-Atherton model per axis, D = eps0 eps_dc E + P(E, history); with sigma_dc '
+    'ferro_c, ferro_alpha: an electric Jiles-Atherton model per axis, or the isotropic vector model with setting '
+    "ferroelectric_model 'vector', D = eps0 eps_dc E + P(E, history); with sigma_dc "
     '0 the quasi-static charging of a ferroelectric capacitor): each step a Newton iteration (settings '
     'nonlinear_tolerance / nonlinear_max_iterations, one factorisation per iteration), P as a field and at probes, the '
     'loop work as hysteresis_energy. Heat: currents_transient_heat_joule (Joule + dielectric loss + the polarisation '
@@ -915,9 +920,11 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
 
 def _selftest_cases():
     """The electric_currents_transient SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_ferroelectric import FERROELECTRIC_MODEL_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES
     from .selftests_transient import CURRENTS_TRANSIENT_SELFTEST_CASES
-    return CURRENTS_TRANSIENT_SELFTEST_CASES + OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES
+    return (CURRENTS_TRANSIENT_SELFTEST_CASES + FERROELECTRIC_MODEL_SELFTEST_CASES
+            + OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES)
 
 
 def register(registry):

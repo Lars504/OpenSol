@@ -57,8 +57,9 @@ kinetic_energy, the element fields their current, loss and energy densities. eps
 Havriliak-Negami relaxations are refused (no finite pole form); poles inside the infinite-element layer are refused;
 a host rebuild during the run that changes the pole grouping raises (the committed states would not map).
 
-Ferroelectric hysteresis (ferroelectric.py: electric Jiles-Atherton, component-wise, on the elements with ferro_ps > 0;
-eps_dc there is the background permittivity): the charge vector becomes C phi - b(P(phi)), so a step is nonlinear and
+Ferroelectric hysteresis (ferroelectric.py: electric Jiles-Atherton, component-wise, or with ferroelectric_model
+'vector' the isotropic vector model of ferroelectric_vector.py (full symmetric dP/dE), on the elements with ferro_ps >
+0; eps_dc there is the background permittivity): the charge vector becomes C phi - b(P(phi)), so a step is nonlinear and
 solved by Newton (_ferro_solve) on the reduced residual with the tangent G + s C (+ poles: refused beside them) + s
 K_chi (the differential permittivity dP/dE of the last sub-increment; the first iteration the upper slope at the
 committed state), refactorised every iteration on one kept RecycledFactor (the operator LRU keeps only G + s C, whose
@@ -138,7 +139,8 @@ from .piezoresistive import RESISTIVITY_CHANGE_SLOT, strained_conductivity
 from .solver import SEEBECK_ARRAY, SEEBECK_SLOT
 from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS,
                         PERMITTIVITY_ARRAYS)
-from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, FERRO_PARAMETERS,
+from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, FERRO_MODELS,
+                               FERRO_PARAMETERS,
                                EXTERIOR_CURRENT_SCALAR, INITIAL_STATES, TRANSIENT_NODAL_FIELDS,
                                TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
                                TRANSIENT_TOTALS, transient_field_names)
@@ -329,7 +331,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
                  thickness: float = 1.0, time_scheme: str = 'backward_euler', adaptive_time_step: bool = False,
                  time_tolerance: float = DEFAULT_TIME_TOLERANCE, initial: str = 'rest', host_solver=None,
                  factor_cache: int = FACTOR_CACHE_SIZE, nonlinear_tolerance: float = DEFAULT_NONLINEAR_TOLERANCE,
-                 nonlinear_max_iterations: int = DEFAULT_NONLINEAR_MAX_ITERATIONS):
+                 nonlinear_max_iterations: int = DEFAULT_NONLINEAR_MAX_ITERATIONS,
+                 ferroelectric_model: str = FERRO_MODELS[0]):
         if not (math.isfinite(time_step) and time_step > 0.0):
             raise ValueError(f'{self.type_label} needs a finite time_step > 0 s, got {time_step}')
         if discretization not in ORDERS:
@@ -349,6 +352,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         if int(nonlinear_max_iterations) < 1:
             raise ValueError(f'{self.type_label}: nonlinear_max_iterations must be >= 1, got '
                              f'{nonlinear_max_iterations}')
+        if ferroelectric_model not in FERRO_MODELS:
+            raise ValueError(f"{self.type_label}: ferroelectric_model must be one of {', '.join(FERRO_MODELS)}, got "
+                             f'{ferroelectric_model!r}')
         self.time_step = float(time_step)
         self.order = ORDERS[discretization]
         self.axisymmetric = bool(axisymmetric)
@@ -360,6 +366,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         self.factor_cache = int(factor_cache)
         self.tolerance = float(nonlinear_tolerance)   # ferroelectric Newton (_ferro_solve)
         self.max_iterations = int(nonlinear_max_iterations)
+        self.ferroelectric_model = ferroelectric_model   # FerroelectricTerm's model kind (FERRO_MODELS)
         self._owns_host_solver = host_solver is None
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
         # the time_step operators (evicted last): backward Euler and BDF2 at step ratio 1
@@ -850,8 +857,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
     lagrange_field = fem_field   # the tetrahedron renderer's name of the same read
 
     def solution_state(self, materials=False) -> dict:
-        """Host copies of the committed state: phi, its rate, the poles' state, the ferroelectric state and its rate,
-        time, steps, element fields, totals,
+        """Host copies of the committed state: phi, its rate, the poles' state, the ferroelectric state, its rate and
+        model kind, time, steps, element fields, totals,
         terminal / ground / source / infinity currents, the loss and Peltier windows, the series length and the circuit
         snapshot;
         materials: the conductivity / permittivity (and allocated dispersion) arrays. A restore restarts the steps
@@ -862,6 +869,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         state = {'started': self._started, 'values': self.values.copy(), 'rate': self._rate.copy(),
                  'poles': None if poles is None else (poles.q.copy(), poles.current.copy()),
                  'ferro': None if ferro is None else (ferro.copy(), self._ferro_rate.copy()),
+                 'ferro_model': self.ferroelectric_model,
                  'time': self.time, 'n_steps': self.n_steps,
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'totals': dict(self._totals), 'initial_energy': self._initial_energy,
@@ -894,6 +902,10 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         if ferro is not None and host_ferro is not None and ferro[0].P.shape != (host_ferro.n_rows, self.dimensions):
             raise ValueError(f'{self._label()}: the saved ferroelectric state has {ferro[0].P.shape[0]} material points, '
                              f'this run {host_ferro.n_rows} (other hysteretic elements)')
+        if ferro is not None and state.get('ferro_model', FERRO_MODELS[0]) != self.ferroelectric_model:
+            raise ValueError(f"{self._label()}: the saved ferroelectric state is of ferroelectric_model "
+                             f"{state.get('ferro_model', FERRO_MODELS[0])!r}, this run {self.ferroelectric_model!r} "
+                             '(their last directions differ in meaning)')
         self._ferro_state, self._ferro_rate = (None, None) if ferro is None else (ferro[0].copy(), ferro[1].copy())
         self.time, self.n_steps = state['time'], state['n_steps']
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
@@ -1124,7 +1136,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
                                      'region')
                 elements = np.flatnonzero(mask)
                 term = FerroelectricTerm(self.dofs, self.dimensions, self.axisymmetric, elements,
-                                         ferro_term_params(materials, elements), f'{self._label()} ferroelectric')
+                                         ferro_term_params(materials, elements), f'{self._label()} ferroelectric',
+                                         model=self.ferroelectric_model)
         if self._started and self._host is not None:
             old = self._host.ferro
             if (old is None) != (term is None) or (term is not None and not term.same_layout(old)):
@@ -1930,8 +1943,8 @@ def kept_factor_count(time_scheme='backward_euler', adaptive=False, breakpoints=
 def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, time_scheme='backward_euler',
                            adaptive=False, factors=1, circuit_ports=0, n_records=0, n_terminals=0,
                            n_grounds=0, n_films=0, n_shells=0, periodic=False, loss_window=False, pole_dofs=0,
-                           pole_entries=0, pole_term_rows=0, ferro_elements=0, seebeck=False, peltier_window=False,
-                           strained=False) -> dict:
+                           pole_entries=0, pole_term_rows=0, ferro_elements=0, ferro_vector=False, seebeck=False,
+                           peltier_window=False, strained=False) -> dict:
     """{'host_items': ((label, bytes), ...), 'device_items': (...)} of PotentialTransientFEMPhysics besides its factors
     (the definition books `factors` = kept_factor_count host LDL^T factors of the n_dofs-ish reduced system, value
     bytes 8): G and C (full, free blocks, reduced) and one summed operator per factor (float64 CSR, `entries` stored
@@ -1944,7 +1957,8 @@ def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, ti
     element ids), the dielectric dispersion's pole dofs (pole_dofs; pole_entries stored entries of their block-diagonal
     stiffness, pole_term_rows = sum over the terms of element rows x local: dispersion_transient.pole_memory_items),
     the ferroelectric term over ferro_elements hysteretic elements (one material point per linear element,
-    QUADRATIC_ROWS per quadratic one: ferroelectric.ferro_memory_items; its tangent factor is one of `factors`), the
+    QUADRATIC_ROWS per quadratic one: ferroelectric.ferro_memory_items, ferro_vector for ferroelectric_model 'vector';
+    its tangent factor is one of `factors`), the
     Seebeck terms of a heat_currents_seebeck target (seebeck: the host grad T copy, S and its masked copy, sigma S grad
     T per element, the load per dof, 2D the cached int grad phi rows (local x 2) of element_gradient_integrals), the
     Peltier window of a currents_heat_peltier source (d float64 per element) and the strained conductivity tensor of a
@@ -1973,7 +1987,7 @@ def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, ti
     host.extend(pole_memory_items(pole_dofs, pole_entries, pole_term_rows, past + 1, entries))
     rows = float(ferro_elements) * (QUADRATIC_ROWS[dimensions] if local in (6, 10) else 1)
     if ferro_elements:
-        host.extend(ferro_memory_items(rows, ferro_elements, local, dimensions, entries, past))
+        host.extend(ferro_memory_items(rows, ferro_elements, local, dimensions, entries, past, vector=ferro_vector))
     if seebeck:
         host.append(('Seebeck terms (grad T, S, sigma S grad T; host float64 per element, the load per dof)',
                      FLOAT64_BYTES * ((2 * dimensions + 2 + (2 * local if dimensions == 2 else 0)) * float(n_elements)

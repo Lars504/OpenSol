@@ -8,9 +8,10 @@ current terminal (dV/dt = I / C, exact in both schemes) on quadratic triangles (
 backend) and on Kuhn tetrahedra (backward Euler: its numerical dissipation in closed form); a dispersive dielectric
 (Debye relaxation, a Debye and a Lorentz pole, Drude carriers) charged by a current against its lumped network stepped
 by the same scheme (exact: uniform field), on linear and quadratic triangles and on Kuhn tetrahedra with adaptive BDF2;
-a ferroelectric capacitor (electric Jiles-Atherton hysteresis) driven by a sine voltage against the scalar model replayed
-on the run's own steps (exact: uniform field), its loop (remanence, coercive field) and energy balance. Specs built
-fresh; registered by definition_transient."""
+a ferroelectric capacitor (electric Jiles-Atherton hysteresis, component-wise and vector model) driven by a sine voltage
+against the scalar model replayed on the run's own steps (exact: uniform field), its loop (remanence, coercive field)
+and energy balance (the vector model at the point level: selftests_ferroelectric). Specs built fresh; registered by
+definition_transient."""
 import math
 
 from ...core.constants import EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -426,10 +427,11 @@ _FERRO_NAMES = ('ferro_ps', 'ferro_a', 'ferro_k', 'ferro_c', 'ferro_alpha')   # 
 _FERRO_VOLTAGE, _FERRO_FREQUENCY = 3e3, 1e3         # V amplitude (3 MV/m = 3 ferro_k), Hz
 _FERRO_STEPS, _FERRO_PERIODS = 40, 1.25             # steps per period, duration in periods (virgin curve + one loop)
 _FERRO_EXACT = 1e-7                                 # the FEM run equals the replay up to the Newton tolerance (1e-12)
-_FERRO_RUNS = {   # run -> (mesh kind, cross-section (y[, z]) [m], scheme, discretization, probes)
-    'triangles_backward_euler': (TRIANGLE_MESH, (0.5e-3,), 'backward_euler', 'linear', True),
-    'triangles_bdf2_quadratic': (TRIANGLE_MESH, (0.5e-3,), 'bdf2', 'quadratic', True),
-    'tetrahedra_backward_euler': (TETRAHEDRON_MESH, (0.5e-3, 0.5e-3), 'backward_euler', 'linear', False),
+_FERRO_RUNS = {   # run -> (mesh kind, cross-section (y[, z]) [m], scheme, discretization, probes, ferroelectric_model)
+    'triangles_backward_euler': (TRIANGLE_MESH, (0.5e-3,), 'backward_euler', 'linear', True, 'component'),
+    'triangles_backward_euler_vector': (TRIANGLE_MESH, (0.5e-3,), 'backward_euler', 'linear', False, 'vector'),
+    'triangles_bdf2_quadratic': (TRIANGLE_MESH, (0.5e-3,), 'bdf2', 'quadratic', True, 'component'),
+    'tetrahedra_backward_euler': (TETRAHEDRON_MESH, (0.5e-3, 0.5e-3), 'backward_euler', 'linear', False, 'component'),
 }
 
 
@@ -438,7 +440,7 @@ def _ferro_waveform():
 
 
 def _ferro_spec(run):
-    kind, section, scheme, order, probes = _FERRO_RUNS[run]
+    kind, section, scheme, order, probes, model = _FERRO_RUNS[run]
     mesh = (MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_CAP_CELL, mesher='builtin')
             if kind == TETRAHEDRON_MESH
             else MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CAP_CELL))
@@ -454,7 +456,8 @@ def _ferro_spec(run):
                  (_FERRO_LENGTH, *section), features, mesh,
                  [MaterialSpec('ferroelectric', properties=dict(_FERRO_MATERIAL), selection=['all'])], geometry,
                  {'time_step': 1.0 / (_FERRO_FREQUENCY * _FERRO_STEPS), 'time_scheme': scheme, 'discretization': order,
-                  'thickness': _CAP_THICKNESS, 'nonlinear_tolerance': 1e-12}, _FERRO_PERIODS / _FERRO_FREQUENCY)
+                  'thickness': _CAP_THICKNESS, 'nonlinear_tolerance': 1e-12, 'ferroelectric_model': model},
+                 _FERRO_PERIODS / _FERRO_FREQUENCY)
 
 
 def _ferro_replay(times, scheme, area):
@@ -521,7 +524,7 @@ def _check_ferro(results_by_name):
     ps = float32_value(_FERRO_MATERIAL['ferro_ps'])
     amplitude = _FERRO_VOLTAGE / _FERRO_LENGTH
     for run, results in results_by_name.items():
-        kind, section, scheme, _, probes = _FERRO_RUNS[run]
+        kind, section, scheme, _, probes, _ = _FERRO_RUNS[run]
         area = section[0] * (_CAP_THICKNESS if kind == TRIANGLE_MESH else section[1])
         times, table = _table(results, 'drive')
         replay = _ferro_replay(times, scheme, area)
@@ -630,7 +633,8 @@ CURRENTS_TRANSIENT_SELFTEST_CASES = (
             f'{_FERRO_MATERIAL} between a voltage terminal (x_lo) driven by {_FERRO_VOLTAGE:g} V x '
             f'{_ferro_waveform()} and a ground (x_hi), from rest (unpoled), {_FERRO_STEPS} steps per period for '
             f'{_FERRO_PERIODS:g} periods (the virgin curve and one loop), nonlinear_tolerance 1e-12: linear planar '
-            f'triangles (thickness {_CAP_THICKNESS:g} m) with backward Euler and P_x / E_x probes, quadratic triangles '
+            f'triangles (thickness {_CAP_THICKNESS:g} m) with backward Euler and P_x / E_x probes, the same with '
+            "ferroelectric_model 'vector' (no probes; along one axis it is the scalar model), quadratic triangles "
             'with BDF2 and the probes, linear Kuhn tetrahedra with backward Euler. Every run against the scalar '
             'electric Jiles-Atherton model replayed on E_n = V(t_n) / L at the run\'s own times (exact: the field is '
             'uniform, so every material point carries the same model; tolerance '
