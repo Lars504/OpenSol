@@ -32,6 +32,12 @@ of the time-dependent held potential included). Harmonic analysis (transient_har
 Fourier windows of one element field and the scalar series, the periodic steady state (steady_state_stop). Core losses
 (core_loss.TimeDomainCoreLoss): Steinmetz / iGSE / Bertotti over windows of the element B(t).
 
+Moving conductors (add_moving_conductor, motion2d; prescribed speed, Eulerian): J = sigma (e - dA/dt) with the
+motional EMF e of v x B; the nonsymmetric C (and a streamline term) join the element blocks on their own rule
+(_motion_block), the factor turns LU. The balance gains mechanical_energy (the time sum of int v . (J x B) dV); the
+eddy loss is the full int J^2 / sigma dV, the streamline term's work numerical dissipation. Never beside a moving band,
+periodic ties or the periodic steady state.
+
 Nonlinear permanent magnets (magnet_law.MagnetLaw, curve index MAGNET where magnet_coercivity > 0): H(B) along the
 easy axis with the knee, the recoil permeability across, tangent and energy per rule point; the irreversible caps are
 committed after each accepted step (_commit_magnets: the jump of the stored energy at the accepted B is booked as
@@ -102,6 +108,8 @@ from .magnet_law import (MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MA
 from .materials import (JA_INITIAL_ARRAYS, MAGNETIC_TRANSIENT_SCHEMA, MAGNETIZATION_SCALE_ARRAY, REMANENCE_ARRAYS,
                         SATURATION_ARRAY, TRANSIENT_OPERATOR_ARRAYS)
 from .mirror_totals import MirrorTotals, element_touched_faces
+from .motion2d import (bind_region, motion_terms, moving_conductor_2d, part_forces, record_outputs,
+                       region_scalars)
 from .moving_band import CondensedBand, MovingBand
 from .operator_cache import OPERATOR_CACHE_SIZE, OperatorCache, scale_key
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
@@ -143,7 +151,8 @@ _SIDE_NORMALS = {'x_lo': (-1.0, 0.0), 'x_hi': (1.0, 0.0), 'y_lo': (0.0, -1.0), '
 # cumulative energies [J] of the bookkeeping (scalars x the window mirror factor; energy_balance_error from them)
 ENERGY_NAMES = ('hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
                 'numerical_dissipation', 'surface_loss_energy',   # thin layers and impedance boundaries
-                'homogenized_loss_energy')   # laminated cores (sheet eddy currents) and litz proximity loss
+                'homogenized_loss_energy',   # laminated cores (sheet eddy currents) and litz proximity loss
+                'mechanical_power', 'mechanical_energy')   # moving conductors: int v . (J x B) dV, its dt sum
 
 
 def _rest_energies() -> dict:
@@ -505,6 +514,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._loss_time = 0.0
         self._periodic = None        # periodic_fem.PeriodicSteadyState of a periodic_steady_state study (else None)
         self.step_recorders = []     # objects with record(solver) / clear(): machine_outputs.MachineOutputs
+        self.moving = []             # motion2d.MovingConductor2D regions (add_moving_conductor)
+        self._motion_parts = []      # motion2d.MotionPart of the build (_bind_motion; [] without a moving region)
+        self._motion_rows = []       # per part its positions among the FEM elements
+        self._motion_warnings = []   # Peclet warnings of streamline regions (finalize_warnings)
 
     def _set_active(self, active) -> None:
         """The FEM elements (window minus a moving band) and their point rule: planar one point per element (B of P1
@@ -579,7 +592,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                                                  'proximity_poles' if not coil.proximity_poles else
                                                  'raise proximity_poles or narrow the band')
             for coil in self.coils if coil.winding_model == 'litz' and not self.periodic_study
-            and not coil.proximity_error <= FIT_TOLERANCE]
+            and not coil.proximity_error <= FIT_TOLERANCE] + list(self._motion_warnings)
 
     def materials_changed(self, names) -> None:
         names = set(names)
@@ -637,6 +650,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._dispersive_load = None
         for conductor in self.conductors:
             conductor.current = conductor.voltage = conductor.drive_value = 0.0
+        for region in self.moving:
+            region.clear()
         self._element_drive[...] = 0.0
         self._periodic = None
         if self._ja is not None:
@@ -873,7 +888,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         _voltage / _flux_linkage (the unfolded terminal values), per solid conductor <conductor>_current / _voltage
         (terminal), a moving band's <band>_torque [N m], _angle [deg], _speed [rpm], _mechanical_work [J],
         _mechanical_power [W] (torque x speed of the latest step) (dynamic
-        also _kinetic_energy, _friction_energy, _load_energy [J]), per core_loss <feature>_loss [W], a
+        also _kinetic_energy, _friction_energy, _load_energy [J]); with moving conductors mechanical_power [W] (int v .
+        (J x B) dV over them at the latest step: the field's work rate on them, a term of the balance through its time
+        sum mechanical_energy [J]) and per region motion2d.region_scalars (_power, _loss, force / torque, _axis_torque,
+        _work); per core_loss <feature>_loss [W], a
         harmonic_analysis's <feature>_steady / _steady_time / _change, per thin layer / impedance boundary
         <feature>_loss [W] of the latest step and with them surface_loss_energy [J] (their cumulative loss, a term of
         the balance), per laminated core <feature>_loss [W] (sheet eddy currents) and per litz coil
@@ -892,11 +910,17 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             values.pop('surface_loss_energy')
         if not self._dispersive:
             values.pop('homogenized_loss_energy')
+        if not self.moving:
+            values.pop('mechanical_power', None)
+            values.pop('mechanical_energy', None)
         rotor_work = 0.0 if self.band is None else self.band.mechanical_work
         values['energy_balance_error'] = (values['input_energy'] - values['magnetic_energy'] - rotor_work
                                           - values['hysteresis_energy'] - values['eddy_energy']
                                           - values['numerical_dissipation'] - values.get('surface_loss_energy', 0.0)
-                                          - values.get('homogenized_loss_energy', 0.0))
+                                          - values.get('homogenized_loss_energy', 0.0)
+                                          - values.get('mechanical_energy', 0.0))
+        values.update(region_scalars(self.moving, self.mirror_faces, self.domain.mesh.window, self.axisymmetric,
+                                     work=True))
         scale = factor * self.depth
         for core in self.laminations:
             values[f'{core.name}_loss'] = scale * core.region.loss
@@ -950,6 +974,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         harmonic balance (periodic_fem.PeriodicSteadyState; options: its keyword arguments, PERIODIC_OPTIONS) from
         rest; -> its PeriodicOutcome (one label per stored sample of the period)."""
         from .periodic_fem import PeriodicSteadyState   # lazy: only the periodic study needs it
+        if self.moving:
+            raise ValueError(f"{self._label()}: moving conductor(s) {', '.join(r.name for r in self.moving)} beside "
+                             'the periodic_steady_state study: the harmonic balance does not take the motion term '
+                             '(step in time, or use magnetic_fields_ac for a sinusoidal steady state)')
         self.reset_records()
         self._build_linear()
         self._periodic = PeriodicSteadyState(self, **options)
@@ -1275,6 +1303,32 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._linear_dirty = True
         return conductor
 
+    def add_moving_conductor(self, name, mask, motion='translation', velocity=(0.0, 0.0), centre=(0.0, 0.0),
+                             speed=0.0, max_peclet=1.0, check_invariance=True, stabilization='none',
+                             dynamics='prescribed'):
+        """Prescribed rigid motion of the conductor on the masked window elements (motion2d, Eulerian: the mesh stays,
+        J = sigma (E + (v x B) . e_out) there): planar 'translation' at velocity (v_x, v_y) [m/s] or 'rotation' about
+        the z axis through centre (2,) [m] at speed [rpm] (counter-clockwise for speed > 0); axisymmetric only an axial
+        translation (0, v_z). stabilization 'streamline': motion3d's artificial streamline reluctivity (max_peclet
+        then warns instead of refusing). Refused at the build (_bind_motion): beside a moving band, a periodic / sector
+        condition or the periodic_steady_state study; on a coil winding, solid conductor, superconductor, laminated
+        core, Jiles-Atherton / nonlinear-magnet / remanent element or another moving region, an element without
+        sigma_dc, outside the solved elements, under a thin layer / gap / impedance boundary; an element Peclet number
+        above max_peclet without stabilization, a mirror-plane misfit, a region visibly not invariant under its motion
+        (skipped with check_invariance False: a low-Rm snapshot of a non-invariant body). The operator turns
+        nonsymmetric (LU)."""
+        label = self._label()
+        if any(item.name == name for item in (*self.coils, *self.conductors, *self.moving)):
+            raise ValueError(f"{label}: duplicate coil / conductor / moving conductor name '{name}'")
+        region = moving_conductor_2d(name, np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window, motion,
+                                     velocity, centre, speed, max_peclet, label, self.axisymmetric, check_invariance,
+                                     stabilization, dynamics)
+        if not region.mask.any():
+            raise ValueError(f"{label}: moving conductor '{name}' selects no window element")
+        self.moving.append(region)
+        self._linear_dirty = True
+        return region
+
     def add_lamination(self, name, mask, normal, stacking_factor, thickness,
                        n_modes=DEFAULT_LAMINATION_MODES) -> LaminatedCore:
         """Laminated core on the masked window elements (transient_homogenization header 1): sheets of the elements'
@@ -1486,6 +1540,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                  'conductors': [(conductor.current, conductor.voltage, conductor.drive_value)
                                 for conductor in self.conductors],
                  'element_drive': self._element_drive.copy(),
+                 'moving': [(region.power, region.loss, region.force.copy(), region.torque, region.work)
+                            for region in self.moving],
                  'harmonics': None if self.harmonics is None else self.harmonics.state(),
                  'surfaces': None if self._surfaces is None else self._surfaces.state(),
                  'dispersive': [region.state() for region in self._dispersive],
@@ -1523,6 +1579,11 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         for conductor, values in zip(self.conductors, state['conductors']):
             conductor.current, conductor.voltage, conductor.drive_value = values
         self._element_drive = state['element_drive'].copy()
+        moving = state.get('moving', [])
+        if len(moving) != len(self.moving):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their moving conductors')
+        for region, (power, loss, force, torque, work) in zip(self.moving, moving):
+            region.power, region.loss, region.force, region.torque, region.work = power, loss, force.copy(), torque, work
         if self.band is not None:
             self.band.restore(state['band'])
         self._band_energy = state['band_energy']
@@ -1949,6 +2010,94 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._sc = SuperconductorTerms(self.superconductors, positions, self._local_dofs[positions], weights,
                                        basis_values)
 
+    def _bind_motion(self, winding) -> None:
+        """The moving conductors' refusals (add_moving_conductor; motion2d.bind_region) and terms (motion2d.MotionPart
+        on the motion rule, _motion_block): C and the streamline blocks join the element blocks (_tangent_matrix) and
+        the residual (_motion_force); the factor turns LU with them (C is nonsymmetric)."""
+        self._motion_parts, self._motion_rows, self._motion_warnings = [], [], []
+        symmetric = not self.moving
+        if self._factor.symmetric != symmetric:
+            self._factor.drop()
+            self._factor.symmetric = symmetric
+        if not self.moving:
+            return
+        label = self._label()
+        names = ', '.join(region.name for region in self.moving)
+        if self.band is not None:
+            raise ValueError(f"{label}: moving conductor(s) {names} beside moving band '{self.band.name}': not built "
+                             '(model a rotor in the band, or the moving conductor without a band)')
+        if self._periodic_pairs or self._periodic_ties is not None:
+            raise ValueError(f'{label}: moving conductor(s) {names} beside a periodic / sector condition: not built '
+                             '(the image across the cut would have to move alike)')
+        if self.periodic_study:
+            raise ValueError(f'{label}: moving conductor(s) {names} in the periodic_steady_state study: not built')
+        mesh = self.domain.mesh
+        count = self.window.size
+        solved = np.zeros(count, dtype=bool)
+        solved[self.elements] = True
+        sigma = np.zeros(count)
+        sigma[self.elements] = self._sigma_eddy
+        mu = 1.0 / (MU0 * self._nu)                              # (w, 2) mu_dc
+        initial = mu.max(axis=1)
+        for index, curve in enumerate(self._curves):
+            initial[self._curve_index == index] = 1.0 / (MU0 * curve.initial_reluctivity)
+        permeability = np.ones(count)
+        permeability[self.elements] = initial
+        tensor = np.full((count, 2), math.nan)                   # the linear / J_s elements' axes (rotation isotropy)
+        isotropic_law = (self._curve_index == LINEAR) | (self._curve_index == SATURATION_CURVE)
+        tensor[self.elements[isotropic_law]] = mu[isotropic_law]
+
+        def element_mask(selected):
+            mask = np.zeros(count, dtype=bool)
+            mask[self.elements[selected]] = True
+            return mask
+
+        stateful = element_mask((self._curve_index == HYSTERETIC) | (self._curve_index == MAGNET))
+        if self._linear_remanence is not None:
+            stateful |= element_mask(self._linear_remanence.any(axis=1))
+        sheets = [np.concatenate([item.edges, getattr(item, 'outer_edges', np.zeros(0, dtype=np.int64))])
+                  for item in self._layers]
+        beside_layers = np.zeros(count, dtype=bool)
+        if sheets:
+            owners = mesh.edge_elements[np.concatenate(sheets).astype(np.int64)].astype(np.int64)
+            beside_layers[owners[owners >= 0]] = True
+        claims = [('a coil winding', winding), ('a laminated core', self._laminated),
+                  ('a Jiles-Atherton, nonlinear-magnet or remanent element (its state or B_r would have to move with '
+                   'it)', stateful),
+                  ('a thin layer, thin gap or impedance boundary (keep them off moving conductors)', beside_layers)]
+        claims += [(f"solid conductor '{conductor.name}' (drive it as a moving region instead: not built)",
+                    conductor.mask) for conductor in self.conductors]
+        claims += [(f"superconductor '{region.name}'", region.mask) for region in self.superconductors]
+        taken = np.zeros(count, dtype=bool)
+        for region in self.moving:
+            bind_region(region, self.domain, solved, sigma, permeability, tensor,
+                        claims + [('another moving conductor', taken)], self.mirror_faces, label,
+                        self._motion_warnings)
+            taken |= region.mask
+        positions = np.flatnonzero(taken[self.elements])
+        self._motion_parts = motion_terms(self.moving, [self._motion_block(positions)], mesh, sigma, permeability,
+                                          self.axisymmetric)
+        self._motion_rows = [positions[part.rows] for part in self._motion_parts]
+
+    def _motion_block(self, positions) -> CurlBlock:
+        """CurlBlock of the FEM elements at `positions` on the motion rule: planar the degree-2 Dunavant rule (the
+        rotation's linear v times the constant P1 B: C, J and the loss integrate exactly; the solver's one-point rule
+        would not), axisymmetric the solver's own degree-AXISYMMETRIC_DEGREE rule (_sub_block)."""
+        if self.axisymmetric:
+            return self._sub_block(positions)
+        rule = triangle_rule(2)
+        elements = self.elements[positions]
+        geometry = element_geometry(self.dofs.mesh, elements, rule.points, self.dofs.geometry_order)
+        values, reference_gradients = lagrange_basis(1, rule.points)
+        gradients = physical_gradients(reference_gradients, geometry.inverse)
+        operator = curl_operator(values, gradients, geometry.points, False)
+        return CurlBlock(elements, self._local_dofs[positions], rule.weights[None, :] * geometry.determinant,
+                         geometry.points, values, operator)
+
+    def _motion_force(self, values) -> tuple:
+        """((n_dofs,) C A, (n_dofs,) K_upwind A) of the moving conductors (zeros without)."""
+        return part_forces(self._motion_parts, values, self.dofs.n_dofs)
+
     def _build_linear(self):
         """Materials, conductivities, held dofs (insulation, axis, external field), the mirror-plane checks, coil
         loads and resistances, the harmonic analysis; the operator follows at the next step. First the thin-layer
@@ -1974,6 +2123,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._mass = blocks_csr(self.dofs, self.elements, self._mass_blocks)
         self._bind_conductors(winding)
         self._bind_superconductors(winding)
+        self._bind_motion(winding)
         self._bind_held()
         self._hysteretic_curl_norm = self._curl_mass_norm(self._hysteretic)
         for coil in self.coils:
@@ -2459,10 +2609,13 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         """CSR of int Q^T D Q dV + scale M_sigma of the FEM elements (full numbering; the element blocks summed on
         the kept pattern): the linear blocks, the saturating points' tangents, the hysteretic elements' G^T S G / V
         (G = int Q dV: H is constant there), the laminated cores' and litz windings' step reluctivities at c0 / dt =
-        scale (DispersiveRegion.blocks). evaluation: None for a linear model."""
+        scale (DispersiveRegion.blocks), the moving conductors' C and streamline blocks (_bind_motion; nonsymmetric).
+        evaluation: None for a linear model."""
         blocks = self._linear_blocks + scale * self._mass_blocks
         for region in self._dispersive:
             blocks[region.positions] += region.blocks(scale)
+        for part, rows in zip(self._motion_parts, self._motion_rows):
+            blocks[rows] += part.blocks
         if not self._nonlinear:
             return self._element_matrix(blocks, scale)
         if evaluation.curve_tangent is not None:
@@ -2739,12 +2892,14 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
     def _base_residual(self, evaluation, values, scale, mass_history, load) -> np.ndarray:
         """R0 = F(A) + scale M A - M history / dt - prescribed loads (n_dofs): the residual without the bordered
         conductors, the circuit currents and the band (affine terms the Newton update solves exactly). The surface
-        terms' force at A joins it (their history load is in `load`)."""
+        terms' force at A joins it (their history load is in `load`), and the moving conductors' (C + K_upwind) A."""
         residual = evaluation.force + scale * (self._mass @ values) - mass_history - load
         if evaluation.current_force is not None:
             residual += evaluation.current_force
         if self._surfaces is not None:
             residual += self._surfaces.apply(values, scale)
+        if self._motion_parts:
+            residual += sum(self._motion_force(values))
         return residual
 
     def _residual_norm(self, evaluation, values, border, scale, mass_history, load, border_rhs, band_matrix):
@@ -2763,6 +2918,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             surface_force = self._surfaces.apply(values, scale)
             residual += surface_force
             current_size += float(np.linalg.norm(surface_force[self._free]))
+        if self._motion_parts:   # the moving conductors' (C + K_upwind) A (its size joins the floor)
+            motion_force = sum(self._motion_force(values))
+            residual += motion_force
+            current_size += float(np.linalg.norm(motion_force[self._free]))
         for k, conductor in enumerate(self._bordered):
             residual -= scale * border[k] * conductor.coupling
         for coil in self.coils:
@@ -2841,7 +3000,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 self._operator_key = key
                 return
             self._operator_cache.make_room()
-            self._factor = RecycledFactor(self.host_solver)
+            self._factor = RecycledFactor(self.host_solver, symmetric=not self._motion_parts)
         self._system_operator(None, scale, theta, key=key[0] if caching else None)
         if caching:
             self._operator_cache.put(key[0], _CachedOperator(self._fem_operator, self._matrix_free, self._factor,
@@ -3000,7 +3159,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         windings (DispersiveRegion.accept: their branch states): their stored energy is in the element energies, dt x
         their loss rate moves from the dissipation to homogenized_loss_energy (the rest, the backward-Euler (1/2)
         sum dz^2 / r, stays numerical) and into q_eddy / the heat window; a litz coil's voltage takes its skin ladder's
-        R (gain I - u) (SkinLadder.accept)."""
+        R (gain I - u) (SkinLadder.accept). Moving conductors: dA . C A = dt (their motional loss + mechanical power) +
+        (dA - dt dA/dt) . C A (the BDF2 remainder), the streamline work dA . K_upwind A is dissipation."""
         depth = self.depth
         rate = scale * values - history / dt
         change = values - start
@@ -3017,6 +3177,24 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             drive_load += conductor.drive_value * conductor.coupling
         remainder = float((change - dt * rate) @ (mass_rate - drive_load)) if self.time_scheme != 'backward_euler' \
             else 0.0
+        motion = None
+        if self._motion_parts:   # J = sigma (e - dA/dt) there (no solid-conductor drive: refused); motion2d header
+            coupling_force, upwind_force = self._motion_force(values)
+            lab_fields = [-(rate[part.block.element_dofs] @ part.block.basis.T) for part in self._motion_parts]
+            motion = record_outputs(self._motion_parts, values, lab_fields, self.axisymmetric, depth)
+            for part, field_E, (current, _) in zip(self._motion_parts, lab_fields, motion):
+                # the motional part of the loss: int J^2 / sigma - sigma (dA/dt)^2 dV on C's rule (exact: dt rate . C A
+                # = dt (this + the power), so eddy + mechanical energy close the balance)
+                loss += float(np.einsum('mq,mq->', part.block.weights, current * current / part.sigma[:, None]
+                                        - part.sigma[:, None] * field_E * field_E))
+            power = sum(region.power for region in self.moving) / depth   # int v . (J x B) dV per depth
+            for region in self.moving:
+                region.work += dt * region.power
+            self._energies['mechanical_power'] = depth * power
+            self._energies['mechanical_energy'] += depth * dt * power
+            if self.time_scheme != 'backward_euler':
+                remainder += float((change - dt * rate) @ coupling_force)
+            remainder += float(change @ upwind_force)   # the streamline term's work: numerical dissipation
         superconductor = evaluation.superconductor
         if superconductor is not None:   # int J . E dV (per depth) into the eddy loss; the scheme remainder exact
             sc_current, sc_density, sc_totals = self._sc.element_values(superconductor[0], superconductor[1])
@@ -3031,6 +3209,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 residual += evaluation.current_force[ids]
             if self._surfaces is not None:
                 residual += self._surfaces.apply(values, scale)[ids]
+            if motion is not None:
+                residual += (coupling_force + upwind_force)[ids]
             for conductor in self._bordered:
                 residual -= conductor.drive_value * conductor.coupling[ids]
             for coil in self.coils:
@@ -3103,6 +3283,11 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             rate_sum = local_rate.sum(axis=1)
             q_eddy[elements] = self._sigma_eddy * ((np.einsum('wi,wi->w', local_rate, local_rate) + rate_sum ** 2)
                                                    / 12.0 - 2.0 * drive * rate_sum / 3.0 + drive ** 2)
+        if motion is not None:   # moving conductors: J^2 / sigma of the full J and its motional part sigma e (C's rule)
+            for part, rows, (current, emf) in zip(self._motion_parts, self._motion_rows, motion):
+                weights, measure = part.block.weights, self._measure[rows]
+                q_eddy[elements[rows]] = np.einsum('mq,mq->m', weights, current * current) / (part.sigma * measure)
+                density[elements[rows]] += np.einsum('mq,mq->m', weights, emf) * part.sigma / measure
         mean_B, mean_H = evaluation.mean_flux, evaluation.mean_field
         previous_w = fields['w_hyst'][elements]
         for name, value in (('B_x', mean_B[:, 0]), ('B_y', mean_B[:, 1]), ('B_abs', np.hypot(mean_B[:, 0],

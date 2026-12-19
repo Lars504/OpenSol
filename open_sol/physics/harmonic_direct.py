@@ -100,7 +100,7 @@ def host_ldlt_factor_items(context, superlu_label, superlu_bytes, n_unknowns, en
 
 
 def harmonic_direct_method(settings_values, context, sites, rows, labels, triangles, operator_properties,
-                           teaching=None, before=()) -> SolveMethod:
+                           teaching=None, before=(), symmetric=True) -> SolveMethod:
     """SolveMethod of a harmonic re-solve mirroring RecycledFactor: one complex factor, re-solves on it; an operator
     following a state (operator_properties) rebuilds the system and solves by GMRES on the old factor (cuDSS:
     refactorises on its plan). sites = (count, where the unknowns sit), rows: circuit rows, labels: the memory labels
@@ -108,7 +108,8 @@ def harmonic_direct_method(settings_values, context, sites, rows, labels, triang
     assemble step; triangles False: the finite-volume tensor window). settings_values['frequency'] names the
     frequency. teaching: the caller's teaching fields {'method': SolveMethod kwargs, 'assemble' / 'fields': MethodStep
     kwargs} (equation, symbols, diagram); None: none. before: the physics' own MethodSteps between the assembly and the
-    factorisation (what the build computes for the system besides the matrix, e.g. solid-conductor potentials)."""
+    factorisation (what the build computes for the system besides the matrix, e.g. solid-conductor potentials).
+    symmetric False: a general (LU) factor, e.g. with a motion term."""
     count, where = sites
     frequency = float(settings_values['frequency'])
     from ..model.schema import solver_backend
@@ -123,7 +124,7 @@ def harmonic_direct_method(settings_values, context, sites, rows, labels, triang
     built = (f"Ampere's law with the eddy currents at {frequency:.6g} Hz links each of the {int(count):,} unknowns to "
              f'its neighbours: one complex matrix{circuit}.')
     factorise, solved = direct_solve_steps(
-        'linear', back_end, symmetric=True,
+        'linear', back_end, symmetric=symmetric,
         factorised='whenever a material changes' if rebuilds and on_cudss else 'once',
         solution='One solve gives the vector potential with its phase everywhere; a new source only needs another '
                  'solve.',

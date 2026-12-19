@@ -656,6 +656,32 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   axisymmetric means r-weighted); restored with the solution state. Without it the magneto-elastic couplings had no
   B / H on this solver.
 
+## 2D moving conductors (`motion2d.py` + `definition_motion2d.py`; magnetic_fields_ac and magnetic_fields_transient)
+- Eulerian only (the motion3d model in 2D): J = sigma (E + e), e = s (v_x B_y - v_y B_x), s = +1 planar, -1
+  axisymmetric (A_phi); coupling C_ij = -int sigma phi_i e(phi_j), nonsymmetric, so both solvers switch their
+  RecycledFactor to `symmetric=False` (LU) while a moving region is bound (the factor is dropped on a change). Planar:
+  translation (velocity_x/y) or rotation (centre, speed rpm, positive counter-clockwise); axisymmetric: translation
+  along z only (rotation about the axis gives v x B with no phi part; v_r refused). dynamics 'dynamic' refused (3D
+  only). Refused beside a moving band, periodic conditions or the periodic_steady_state study (transient).
+- `motion2d` holds the whole model; the solvers only call `bind_region` (solved / claims / sigma > 0 / Peclet refusal
+  or warning / mirror misfit / invariance), `motion_terms` (per region a MotionPart: rows into the solver's element
+  blocks, coupling + streamline blocks), `part_forces`, `record_outputs` (clears and accumulates power, loss, force,
+  torque x depth; returns rule-point J and e) and `region_scalars`. Claims: windings, laminated / hysteretic / magnet /
+  remanent elements, elements beside thin layers, solid conductors, superconductors, other moving regions.
+- Rules: transient planar uses a degree-2 triangle rule on the moving elements (exact for linear C, J, loss), the
+  axisymmetric transient reuses the solver's degree-4 sub-rule; the AC solver uses its own curl blocks (every group).
+  Transient: motion blocks are added into the kept-pattern element blocks (same dofs, no new pattern); AC: a CSR
+  summed into the operator by `pattern_sum`, rebuilt with every host build.
+- Transient energy: rate . C A = loss_extra + power; the BDF2 remainder gains (dA - dt rate) . C A, the streamline
+  work dA . K_up A is numerical dissipation; mechanical_power / mechanical_energy are energy scalars and
+  energy_balance_error subtracts mechanical_energy. At steady state power = -loss per rule point (example
+  `spinning_rod_eddy_brake_transient`). J_z / q_eddy include the motional part (AC: J_conduction / q_eddy from the
+  conduction E; the displacement current from the lab E).
+- Mirror planes: region totals unfold over the reached planes (`core.body_totals`); a mirrored velocity must keep the
+  parity (`refuse_mirror_misfit`). Axisymmetric force: F_z only.
+- Estimators (`definition_motion2d`): extra block memory and assembly per rebuild, LU fill via `lu_factor_scale`
+  (CUDSS_LU_OVER_LDLT on non-SuperLU host back ends); a cuDSS LU is listed as not estimated.
+
 ## Periodic steady state of magnetic_fields_transient (harmonic balance: periodic_fem.py, harmonic_balance.py)
 - Method: harmonic balance, chosen over time-periodic FEM and shooting: spectral accuracy in time (10-20 odd orders
   vs hundreds of BDF2 steps per period), a linear model decouples into exactly magnetic_fields_ac's system per order,

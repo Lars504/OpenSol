@@ -1,0 +1,66 @@
+{
+  "title": "Copper rod spinning in an alternating field: single-phase induction torque (magnetic fields AC, moving conductor, analytic)",
+  "description": "A long copper rod spins at 2850 rpm in a uniform 50 Hz field, as the solid rotor of a single-phase induction motor near synchronous speed: torque, mechanical power and rotor loss against the exact Bessel solution.\n\n### Model\n- Planar `magnetic_fields_ac` on quadratic triangles: the cross-section of a copper rod (radius `R_rod` = 20 mm) in a square window 15 radii from the centre.\n- `applied` (external_field): a horizontal field of amplitude `B0` = 0.1 T at `f` = 50 Hz held on the window edges.\n- `rotor` (moving_conductor, rotation, Eulerian): the rod turns at `n_rpm` counter-clockwise about its centre. The rod is round and uniform, so the field stays at the one frequency f in the window frame and a phasor solve holds it; the motion enters as the term sigma v x B, which makes the matrix nonsymmetric (LU).\n\n### Analytic\nThe alternating field is two fields of amplitude B0 / 2 turning at +omega_e and -omega_e. The rotor sees them at the slips s_f = omega_e - omega and s_b = omega_e + omega. A field of amplitude B1 turning at slip s drags the rod along with the torque per metre `tau(s) = -2 pi R^2 B1^2 Im(M(s)) / mu0`, with M(s) = 2 I_1(z) / (z I_0(z)) - 1, z = (1 + j) R / delta(s), delta(s) = sqrt(2 / (s mu0 sigma)).\n- Mean torque `T = tau(s_f) - tau(s_b)`: here -1.109 N m/m. Near synchronous speed the forward field barely drives (0.285) and the backward field brakes (1.394): a solid-rotor single-phase motor does not run up to its synchronous speed.\n- Mechanical power `omega T`; heat in the rod `s_f tau(s_f) + s_b tau(s_b)`, 858 W/m (the rest of the field's work).\n- The forward and backward currents have different angular patterns, so they add no cross terms to the mean torque or loss.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `T_axis` | mean torque on the rod per metre about its axis [N m/m] | tolerance 3 % |\n| `P_mech` | mean mechanical power per metre [W/m] | tolerance 3 % |\n| `P_loss` | mean ohmic loss in the rod per metre [W/m] | tolerance 2 % |\n\nThe torque is the difference of two terms 5 times larger, so their 0.5 % discretisation and window errors weigh more on it.\n\n### Field tab\n`q_eddy`: the backward field (slip frequency 97.5 Hz, skin depth R / 3) pushes the heat to the rim.\n\n### Notes\nLower `n_rpm` below about 2000 rpm and the forward field wins: the torque turns positive (largest 0.27 N m/m near 1200 rpm, zero at standstill). Keep the cell Peclet number mu0 sigma |v| h / 2 below 1 or switch `stabilization` to 'streamline'.",
+  "version": 1,
+  "parameters": [
+    {"name": "f", "expression": 50.0, "description": "frequency of the field [Hz]"},
+    {"name": "B0", "expression": 0.1, "description": "amplitude of the applied field along x [T]"},
+    {"name": "R_rod", "expression": "20*mm", "description": "rod radius [m]"},
+    {"name": "sigma_cu", "expression": 5.8e7, "description": "electrical conductivity of the copper [S/m]"},
+    {"name": "n_rpm", "expression": 2850.0, "description": "rod speed, counter-clockwise [rpm]; keep below 60 f"},
+    {"name": "omega", "expression": "2*pi*n_rpm/60", "description": "angular speed of the rod [rad/s]"},
+    {"name": "omega_e", "expression": "2*pi*f", "description": "angular frequency of the field [rad/s]"},
+    {"name": "half_window", "expression": "15*R_rod", "description": "half the window side, the position of the rod's centre [m]"},
+    {"name": "k_f", "expression": "R_rod*sqrt((omega_e - omega)*mu0_const*sigma_cu/2)", "description": "R / delta at the forward slip"},
+    {"name": "k_b", "expression": "R_rod*sqrt((omega_e + omega)*mu0_const*sigma_cu/2)", "description": "R / delta at the backward slip"},
+    {"name": "tau_f", "expression": "-2*pi*R_rod**2*(B0/2)**2*im(2*besseli(1, (1 + 1j)*k_f)/((1 + 1j)*k_f*besseli(0, (1 + 1j)*k_f)))/mu0_const", "description": "driving torque of the forward field per metre [N m/m]"},
+    {"name": "tau_b", "expression": "-2*pi*R_rod**2*(B0/2)**2*im(2*besseli(1, (1 + 1j)*k_b)/((1 + 1j)*k_b*besseli(0, (1 + 1j)*k_b)))/mu0_const", "description": "braking torque of the backward field per metre [N m/m]"},
+    {"name": "T_exact", "expression": "tau_f - tau_b", "description": "exact mean torque on the rod per metre [N m/m]"},
+    {"name": "P_loss_exact", "expression": "(omega_e - omega)*tau_f + (omega_e + omega)*tau_b", "description": "exact mean heat in the rod per metre [W/m]"},
+    {"name": "h_rod", "expression": "R_rod/12", "description": "triangle size in the rod [m]"},
+    {"name": "h_far", "expression": "2*R_rod", "description": "largest triangle size, towards the window edges [m]"}
+  ],
+  "domain": {"size_x": "2*half_window", "size_y": "2*half_window"},
+  "geometry": [
+    {"name": "rod", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "R_rod"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "copper", "library": null, "properties": {"sigma_dc": "sigma_cu"}, "dispersion": null,
+     "selection": ["rod"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_ac",
+      "settings": {"geometry": "planar", "frequency": "f", "discretization": "quadratic"},
+      "features": [
+        {"name": "applied", "type": "external_field", "selection": ["all"], "params": {"B_x": "B0", "B_y": 0.0},
+         "enabled": true},
+        {"name": "rotor", "type": "moving_conductor", "selection": ["rod"],
+         "params": {"motion": "rotation", "centre_x": "half_window", "centre_y": "half_window", "speed": "n_rpm",
+                    "max_peclet": 1.0, "stabilization": "none", "dynamics": "prescribed",
+                    "check_invariance": true},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "h_far", "max_ratio": 1.2,
+              "refinements": [{"object": "rod", "dx": "h_rod"}]}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.q_eddy", "magnetic.B_abs"],
+            "sweep": null},
+  "derived_values": [
+    {"name": "T_axis", "expression": "magnetic_rotor_axis_torque", "selection": [], "operation": "expression",
+     "reference": "T_exact", "tolerance": 0.03},
+    {"name": "P_mech", "expression": "magnetic_rotor_power", "selection": [], "operation": "expression",
+     "reference": "omega*T_exact", "tolerance": 0.03},
+    {"name": "P_loss", "expression": "magnetic_rotor_loss", "selection": [], "operation": "expression",
+     "reference": "P_loss_exact", "tolerance": 0.02}
+  ],
+  "analytic_curves": []
+}

@@ -37,6 +37,8 @@ from .body_force import magnetic_force_feature
 from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
                                  machine_time_items)
 from .definition_curie import CURIE_PARAMS, curie_issues
+from .definition_motion2d import (lu_factor_scale, lu_not_estimated, moving_conductor_feature_2d, moving_features,
+                                 moving_memory_items, moving_scalar_names, moving_time_items)
 from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTOR_SCALARS_HELP, ja_initial_issues,
                                  library_curve_note, magnet_material_issues, superconductor_feature,
                                  superconductor_scalar_names)
@@ -741,8 +743,9 @@ def _memory_estimate(settings_values, mesh, context):
     elements = int(mesh.n_elements)
     points = elements * _rule_points()[is_axisymmetric(settings_values)]
     entries = int(round(lagrange_entries_per_dof(mesh, 1) * dofs))
+    moving = bool(moving_features(context.physics_spec))   # the motion term makes the operator an LU
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
-                                          FEM_FILL_FACTOR * host_lu_bytes(dofs), dofs, entries)
+                                          FEM_FILL_FACTOR * host_lu_bytes(dofs), dofs, entries, symmetric=not moving)
     built_items = (('host matrices (CSR copies)', _CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('rule-point arrays (host float64)', _POINT_VALUES * FLOAT64_BYTES * points),
                    ('element blocks, integrals and dof maps (host)', _ELEMENT_VALUES * FLOAT64_BYTES * elements
@@ -817,6 +820,7 @@ def _memory_estimate(settings_values, mesh, context):
                                                   + amplitudes * (inner + outer)
                                                   + min(_CONDENSED_BLOCK_VALUES, 2 * amplitudes) * dofs))),)
     built_items += surface_memory_items(context, mesh)
+    built_items += moving_memory_items(context.physics_spec, mesh, 1, is_axisymmetric(settings_values), True)
     built_items += homogenization_memory_items(context, mesh, _rule_points()[is_axisymmetric(settings_values)])
     if periodic_study:   # harmonic balance: one factor per kept order (periodic_fem.py)
         interior, one_sided, _, _ = edge_counts(context, mesh)   # 2 x 2 trace blocks (4 x 4 on a two-sided sheet)
@@ -824,7 +828,7 @@ def _memory_estimate(settings_values, mesh, context):
                                              ports=circuit_coils, circuit_size=periodic_circuit_size(context),
                                              surface_entries=16.0 * interior + 4.0 * one_sided, band=periodic_band,
                                              homogenized_elements=homogenized_elements(context, mesh))
-    cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
+    cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, symmetric=not moving)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
 
@@ -1079,6 +1083,11 @@ def _time_estimate(settings_values, mesh, context):
         items.append(te.TimeItem('Jiles-Atherton evaluation', 'evaluation', evaluations, 'guess', ja_ops,
                                  per_step=True))
     items += surface_time_items(context, mesh, evaluations, evaluations_kind)
+    # moving conductors: their (C + K_upwind) A in each residual (Newton: the base residual and two norms per
+    # iteration) and the totals of the accepted step
+    items += moving_time_items(context.physics_spec, mesh, 1, axisymmetric, True,
+                               count=1.0 + (3.0 * iterations if nonlinear else 0.0),
+                               count_kind=iterations_kind if nonlinear else 'exact', per_step=True)
     items += homogenization_time_items(context, mesh, points_per_element, evaluations, evaluations_kind)
     items += machine_time_items(context.physics_spec)
     items += force_time_items(context.physics_spec, mesh)
@@ -1123,11 +1132,14 @@ def _time_estimate(settings_values, mesh, context):
                                                  + (1.0 if condensed else 0.0)
                                                  if changing else 2.0 if bdf2 else 1.0),
                                  factorizations_kind='guess' if recycled else iterations_kind,
-                                 factorizations_per_step=changing and not condensed, factor_scale=FEM_FILL_FACTOR,
+                                 factorizations_per_step=changing and not condensed,
+                                 factor_scale=FEM_FILL_FACTOR * lu_factor_scale(context.physics_spec, context,
+                                                                                unknowns),
                                  solve_scale=FEM_FILL_FACTOR, **({} if on_cudss else {'backend': 'cpu'}))
     missing = tuple(label for label, present in (
         ('core-loss windows', any(feature.type == 'core_loss' for feature in features)),
-        ('external circuit network solve', circuit_coils > 0)) if present)
+        ('external circuit network solve', circuit_coils > 0)) if present) + lu_not_estimated(context.physics_spec,
+                                                                                                 context)
     estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
                                               context.count('duration'))
@@ -1161,7 +1173,8 @@ def _scalar_outputs(settings_values, physics_spec):
                 names.extend(f'{feature.name}_{key}' for key in ('kinetic_energy', 'friction_energy', 'load_energy'))
         elif feature.enabled and feature.type == 'harmonic_analysis':
             names.extend(f'{feature.name}_{key}' for key in ('steady', 'steady_time', 'change'))
-    return tuple(names + core_loss_scalar_names(physics_spec) + superconductor_scalar_names(physics_spec)
+    return tuple(names + moving_scalar_names(physics_spec, is_axisymmetric(settings_values), work=True)
+                 + core_loss_scalar_names(physics_spec) + superconductor_scalar_names(physics_spec)
                  + surface_scalar_names(physics_spec) + homogenization_scalar_names(physics_spec)
                  + machine_scalar_names(physics_spec))
 
@@ -1271,7 +1284,11 @@ _SCALARS_HELP = (
     'linear and saturating elements (exact int H dB of their curves) and the band; numerical_dissipation = the '
     "algorithmic loss of the time scheme ((1/2) dH . dB dV + (1/2) dA . K_band dA per backward-Euler step, BDF2's "
     'remainder); energy_balance_error = input_energy - magnetic_energy - mechanical_work - hysteresis_energy - '
-    'eddy_energy - numerical_dissipation, 0 up to the solve (Newton) residual. Energies, losses and core-loss totals '
+    'eddy_energy - numerical_dissipation (- mechanical_energy), 0 up to the solve (Newton) residual. With '
+    'moving_conductor features: mechanical_power [W] = int v . (J x B) dV over them at the latest step (the field\'s '
+    'work rate on them), mechanical_energy [J] its cumulative sum, eddy_energy with their full motional loss, the '
+    'streamline work in numerical_dissipation; per feature <feature>_power, _loss [W], _force_x / _force_y / '
+    '_torque_z (axisymmetric _force_z), _axis_torque (rotation) and _work [J]. Energies, losses and core-loss totals '
     'count the images of the model mirror planes (x 2 per plane) and the copies of a periodic condition; planar for '
     'the thickness, axisymmetric whole rings; '
     + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window. In a periodic_steady_state study: eddy_loss the '
@@ -1548,6 +1565,7 @@ _FEATURES = (
                         'against its inertia and load, and reports torque, angle and speed.',
                 description=_BAND_DESCRIPTION, apply=_apply_moving_band, result=_band_result,
                 validate=_validate_band, grids=_GRIDS),
+    moving_conductor_feature_2d(True),
     external_circuit_feature(('coil',), _GRIDS, analyses=('transient',)),
     circuit_probe_feature(_GRIDS),
     core_loss_feature(_GRIDS, True, 'W', 'mean over the latest closed window of each region, in W for the model '

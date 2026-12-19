@@ -1,0 +1,67 @@
+{
+  "title": "Copper rod spinning in a transverse field: eddy-current drag torque (magnetic fields transient, moving conductor, analytic)",
+  "description": "A long copper rod spins about its own axis in a uniform transverse field: the eddy currents brake it. Drag torque, mechanical power and ohmic loss against the exact Bessel solution of a cylinder in a rotating field.\n\n### Model\n- Planar `magnetic_fields_transient` on triangles: the cross-section of a copper rod (radius `R_rod` = 20 mm) in a square window 15 radii from the centre.\n- `applied` (external_field): a constant horizontal field `B0` = 0.1 T held on the window edges, switched on at t = 0.\n- `rotor` (moving_conductor, rotation, Eulerian): the rod turns at `n_rpm` = 600 rpm about its centre. The rod is round and uniform, so it looks the same at every angle: the mesh stays put and the motion enters as the term sigma v x B.\n- Backward Euler with `dt_step` = 0.1 s, twenty times the slowest decay time of the rod, up to 0.8 s: the field settles to the steady state within the first steps.\n\n### Analytic\nIn the rod's frame the field turns at -omega. With the skin depth delta = sqrt(2 / (omega mu0 sigma)), z = (1 + j) R / delta and M = 2 I_1(z) / (z I_0(z)) - 1 (the dipole strength of a cylinder in an alternating field):\n- Torque per metre, braking: `T = 2 pi R^2 B0^2 Im(M) / mu0`; R / delta = 0.96 here.\n- Low speed: `T = -pi sigma omega B0^2 R^4 / 4` (`T_low_Rm`, not checked; 10 % too large here).\n- Mechanical power omega T is negative (work is done on the rod); all of it turns into heat: loss = -omega T.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `T_axis` | torque on the rod per metre about its axis [N m/m] | tolerance 3 % |\n| `P_mech` | mechanical power per metre, v . (J x B) [W/m] | tolerance 3 % |\n| `P_loss` | ohmic loss in the rod per metre [W/m] | tolerance 3 % |\n| `loss_ratio` | -P_mech / P_loss: the energy balance at steady state | tolerance 1e-6 |\n\nThe linear triangles (R / 16 in the rod) give about 1 % and the held window edges about 0.5 %.\n\n### Field tab\n`J_z`: the eddy current, pushed off the field axis by the rotation; `B_abs` shows the field dragged round with the rod.\n\n### Notes\nAbout 8 steps on some 4000 triangles; the motion makes the matrix nonsymmetric, so it is factorised by LU. Raise `n_rpm` to see the skin effect push the current to the rim; keep the cell Peclet number mu0 sigma |v| h / 2 below 1 (the run refuses otherwise) or switch `stabilization` to 'streamline'.",
+  "version": 1,
+  "parameters": [
+    {"name": "B0", "expression": 0.1, "description": "applied flux density along x [T]"},
+    {"name": "R_rod", "expression": "20*mm", "description": "rod radius [m]"},
+    {"name": "sigma_cu", "expression": 5.8e7, "description": "electrical conductivity of the copper [S/m]"},
+    {"name": "n_rpm", "expression": 600.0, "description": "rod speed, counter-clockwise [rpm]"},
+    {"name": "omega", "expression": "2*pi*n_rpm/60", "description": "angular speed [rad/s]"},
+    {"name": "half_window", "expression": "15*R_rod", "description": "half the window side, the position of the rod's centre [m]"},
+    {"name": "k_rod", "expression": "R_rod*sqrt(omega*mu0_const*sigma_cu/2)", "description": "R / delta at the rod's speed"},
+    {"name": "M_im", "expression": "im(2*besseli(1, (1 + 1j)*k_rod)/((1 + 1j)*k_rod*besseli(0, (1 + 1j)*k_rod)))", "description": "Im(M), the out-of-phase dipole strength of the rod"},
+    {"name": "T_exact", "expression": "2*pi*R_rod**2*B0**2*M_im/mu0_const", "description": "exact torque on the rod per metre [N m/m] (negative: braking)"},
+    {"name": "T_low_Rm", "expression": "-pi*sigma_cu*omega*B0**2*R_rod**4/4", "description": "low-speed torque per metre [N m/m]"},
+    {"name": "tau_rod", "expression": "mu0_const*sigma_cu*R_rod**2/2.405**2", "description": "slowest decay time of the field in the rod [s]"},
+    {"name": "dt_step", "expression": "0.1", "description": "time step [s], about 20 tau_rod"},
+    {"name": "t_end", "expression": "8*dt_step", "description": "study duration [s]"},
+    {"name": "h_rod", "expression": "R_rod/16", "description": "triangle size in the rod [m]"},
+    {"name": "h_far", "expression": "2*R_rod", "description": "largest triangle size, towards the window edges [m]"}
+  ],
+  "domain": {"size_x": "2*half_window", "size_y": "2*half_window"},
+  "geometry": [
+    {"name": "rod", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "R_rod"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "copper", "library": null, "properties": {"sigma_dc": "sigma_cu"}, "dispersion": null,
+     "selection": ["rod"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient",
+      "settings": {"geometry": "planar", "time_step": "dt_step", "time_scheme": "backward_euler"},
+      "features": [
+        {"name": "applied", "type": "external_field", "selection": ["all"],
+         "params": {"B_x": "B0", "B_y": 0.0, "waveform": "constant", "ramp_time": 0.0}, "enabled": true},
+        {"name": "rotor", "type": "moving_conductor", "selection": ["rod"],
+         "params": {"motion": "rotation", "centre_x": "half_window", "centre_y": "half_window", "speed": "n_rpm",
+                    "max_peclet": 1.0, "stabilization": "none", "dynamics": "prescribed",
+                    "check_invariance": true},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "h_far", "max_ratio": 1.2,
+              "refinements": [{"object": "rod", "dx": "h_rod"}]}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end"},
+            "stored_fields": ["magnetic.J_z", "magnetic.B_abs"], "sweep": null},
+  "derived_values": [
+    {"name": "T_axis", "expression": "magnetic_rotor_axis_torque", "selection": [], "operation": "expression",
+     "reference": "T_exact", "tolerance": 0.03},
+    {"name": "P_mech", "expression": "magnetic_rotor_power", "selection": [], "operation": "expression",
+     "reference": "omega*T_exact", "tolerance": 0.03},
+    {"name": "P_loss", "expression": "magnetic_rotor_loss", "selection": [], "operation": "expression",
+     "reference": "-omega*T_exact", "tolerance": 0.03},
+    {"name": "loss_ratio", "expression": "-magnetic_rotor_power/magnetic_rotor_loss", "selection": [],
+     "operation": "expression", "reference": 1.0, "tolerance": 1e-06}
+  ],
+  "analytic_curves": []
+}
