@@ -2,7 +2,8 @@
 conductor_solution) on a curved ball without gmsh (isolated sphere C = 4 pi eps0 a at two panel levels and its
 convergence, the potential and field at r = 2 a, two equal spheres and a sphere above a ground plane against the
 bispherical series, floating and charge drives) and on planar polygons (coax, two parallel wires, a wire above a ground
-plane, the refused single conductor); the model path on planar triangles (two wires: matrix, charges, energy, probe)
+plane, the refused single conductor), the sphere pair, the sphere above the plane and the coax also by method 'aca'
+(fem.bem_hmatrix, on the same panels); the model path on planar triangles (two wires: matrix, charges, energy, probe)
 and on gmsh tetrahedra (sphere above the ground plane, charge drive; skipped without gmsh). Physics modules and scipy
 inside the checks; registered by definition_bem.register. BEM_EXTERIOR_SELFTEST_CASES (registered by the potential
 definition): the FEM-BEM exterior of fem.bem_coupling at kernel level (a cube surface: the flux of a point source,
@@ -40,6 +41,7 @@ _SEGMENT = 2.0 * math.pi * _A / 48.0   # m, chord length on every circle
 _PLANAR_TOLERANCE = 5e-3           # relative (C'), absolute V (of 1 V)
 _COAX_PROBE_RADIUS = 2e-3          # m
 _COAX_PROBE_ANGLES = (0.0, 100.0, 230.0)   # deg
+_ACA_FACTOR = 10.0                 # method 'aca' vs dense: max |C_aca - C_dense| / max |C| <= this x the ACA tolerance
 
 
 def _two_sphere_series(radius, distance, permittivity):
@@ -105,8 +107,26 @@ def _check_sphere(checks, corners_by_level, details):
                      _CONVERGENCE, errors=[errors[level] for level in levels])
 
 
+def _check_aca(checks, name, panels, owner, conductors, dense, far_blocks=False, **options):
+    """Method 'aca' (solver_bem.ACA_TOLERANCE) on the same panels: its Maxwell matrix within _ACA_FACTOR x the
+    tolerance of the dense one (of the largest entry); far_blocks: at least one far block compressed (else only the
+    exact near blocks would be checked). Returns the aca matrix."""
+    from .solver_bem import ACA_TOLERANCE, conductor_columns
+    statistics = {}
+    capacitance = conductor_columns(panels, owner, conductors, EPS0, method='aca', aca_tolerance=ACA_TOLERANCE,
+                                    statistics=statistics, **options)[2]
+    checks.add_error(f'{name} aca vs dense', float(np.max(np.abs(capacitance - dense)) / np.max(np.abs(dense))),
+                     _ACA_FACTOR * ACA_TOLERANCE, value=capacitance.tolist(), expected=dense.tolist(),
+                     **{key: statistics[key] for key in ('far_blocks', 'max_rank', 'cg_iterations')})
+    if far_blocks:
+        checks.add(f'{name} aca far blocks', statistics['far_blocks'] > 0 and statistics['max_rank'] > 0,
+                   far_blocks=statistics['far_blocks'], max_rank=statistics['max_rank'])
+    return capacitance
+
+
 def _check_sphere_pair(checks, corners):
-    """Two equal spheres (level-1 panels): the Maxwell matrix, a floating partner and two charge drives."""
+    """Two equal spheres (level-1 panels): the Maxwell matrix (dense and aca), a floating partner and two charge
+    drives."""
     from .solver_bem import conductor_columns, conductor_solution
     shift = np.array([0.5 * _PAIR_SEPARATION * _RADIUS, 0.0, 0.0])
     panels, owner = _union([corners - shift, corners + shift])
@@ -115,6 +135,8 @@ def _check_sphere_pair(checks, corners):
     expected = np.array([[own, mutual], [mutual, own]])
     checks.add_error('two spheres C', float(np.max(np.abs(capacitance - expected))) / own, _PAIR_TOLERANCE,
                      value=capacitance.tolist(), expected=expected.tolist())
+    compressed = _check_aca(checks, 'two spheres', panels, owner, 2, capacitance, far_blocks=True)
+    checks.add_error('two spheres C (aca)', float(np.max(np.abs(compressed - expected))) / own, _PAIR_TOLERANCE)
     voltages, charges = conductor_solution(capacitance, ('voltage', 'floating'), (1.0, 0.0))
     checks.add_error('two spheres floating partner V', abs(voltages[1] + mutual / own), _PAIR_TOLERANCE,
                      value=float(voltages[1]), expected=-mutual / own)
@@ -131,9 +153,11 @@ def _check_sphere_plane(checks, corners):
     """A sphere (level-1 panels) with its centre _GROUND_HEIGHT a above the ground plane z = 0 (image panels)."""
     from .solver_bem import conductor_columns
     panels, owner = _union([corners + np.array([0.0, 0.0, _GROUND_HEIGHT * _RADIUS])])
-    _, _, capacitance = conductor_columns(panels, owner, 1, EPS0, image=panels.mirrored(2, 0.0))
+    image = panels.mirrored(2, 0.0)
+    _, _, capacitance = conductor_columns(panels, owner, 1, EPS0, image=image)
     checks.add_relative('sphere above ground plane C', capacitance[0, 0],
                         sphere_plane_capacitance(_RADIUS, _GROUND_HEIGHT * _RADIUS, EPS0), _PAIR_TOLERANCE)
+    _check_aca(checks, 'sphere above ground plane', panels, owner, 1, capacitance, image=image)
 
 
 def _circle(centre, radius):
@@ -154,6 +178,7 @@ def _check_planar(checks):
     panels, owner = _union([inner, np.concatenate([_circle((0.0, 0.0), b), _circle((0.0, 0.0), outside)])])
     columns, unneutral, capacitance = conductor_columns(panels, owner, 2, EPS0, neutral=True)
     checks.add_relative('coax mutual C', -capacitance[0, 1], 2.0 * math.pi * EPS0 / math.log(b / _A), _PLANAR_TOLERANCE)
+    _check_aca(checks, 'coax', panels, owner, 2, capacitance, neutral=True)
     voltages = np.array([1.0, 0.0])
     level = potential_at_infinity(unneutral, voltages)
     density = columns @ (voltages - level)
@@ -303,7 +328,10 @@ BEM_SELFTEST_CASES = (
                      f'{_CONVERGENCE:g}, V = a / r and E at r = 2 a (1 V, within {_FIELD_TOLERANCE:g}); two equal '
                      f'spheres {_PAIR_SEPARATION:g} a apart (Maxwell matrix vs the bispherical series, a floating '
                      'partner, two charge drives) and a sphere 2 a above a ground plane (image panels), within '
-                     f'{_PAIR_TOLERANCE:g} of C_11. Planar polygons (chords ~{_SEGMENT * 1e3:.3g} mm): coax a = 1, '
+                     f'{_PAIR_TOLERANCE:g} of C_11. Method aca (H-matrix, default tolerance) on the same panels of the '
+                     'sphere pair (against the series too, and with compressed far blocks), the sphere above the '
+                     f'plane and the coax: Maxwell matrix within {_ACA_FACTOR:g} x the ACA tolerance of the dense one. '
+                     'Planar polygons (chords ~{_SEGMENT * 1e3:.3g} mm): coax a = 1, '
                      "b = 3 mm (outer conductor 3-4 mm; neutral gauge) mutual C' = 2 pi eps0 / ln(b / a), V at r = 2 "
                      "mm, no charge on the outer skin; two wires d = 4 a, C' = pi eps0 / acosh(2); a wire 2 a above "
                      f"the ground plane, C' = 2 pi eps0 / acosh(2); each within {_PLANAR_TOLERANCE:g}; the single "

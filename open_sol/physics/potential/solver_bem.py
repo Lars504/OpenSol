@@ -1,9 +1,11 @@
 """electrostatics_bem on a triangle (planar 2D) or tetrahedron (3D) mesh (ElectrostaticsBEMPhysics): conductors in an
 unbounded homogeneous dielectric by Laplace boundary elements on the conductor surfaces (fem.bem_laplace), a dense
-Galerkin single-layer solve of one column per conductor, the Maxwell capacitance matrix, conductor potentials and
+(Cholesky) or H-matrix (ACA + block-Jacobi CG, fem.bem_hmatrix) Galerkin single-layer solve of one column per
+conductor, the Maxwell capacitance matrix, conductor potentials and
 charges for voltage / floating / charge drives, the panel charge density, the stored energy, probes and the field at
 the dielectric element centroids (display). The mesh only carries the conductor surfaces and the display: its window
-is no boundary. Host numpy / scipy (state fields on the Domain's array module)."""
+is no boundary. Host numpy / scipy on every backend (the gpu backend too; state fields on the Domain's array
+module)."""
 # Unknowns: the surface charge density sigma, constant per panel (every mesh face / edge between a conductor element
 # and a non-conductor element, split 4^level (3D, on the curved P2 face) or 2^level (2D, along the P2 edge) times).
 # Galerkin: int_i (V sigma) dS = int_i phi dS on every panel i, V sigma(x) = int G(x, y) sigma(y) dS_y with
@@ -19,6 +21,10 @@ is no boundary. Host numpy / scipy (state fields on the Domain's array module)."
 # a voltage-driven one (the potential level); a single isolated 2D conductor has no finite capacitance (refused).
 # Floating / charge drives: Q = C v solved for their potentials (terminal_network.solve_units: the voltage-driven
 # conductors known, the others free). Energy W = v . Q / 2.
+# Methods (resolve_method): 'dense' assembles the lower triangle and factors it in place (8 n^2 bytes, n^3 / 3 flops);
+# 'aca' an H-matrix (near leaf blocks exact, far blocks by ACA to aca_tolerance; ~O(n log n) values) solved for all
+# conductor columns at once by block-Jacobi PCG to CG_TOLERANCE_FACTOR x aca_tolerance; 'auto' dense up to
+# AUTO_DENSE_PANELS panels. The H-matrix is dropped after the solve like the dense factor (Y is kept).
 import math
 import time
 from dataclasses import dataclass, field
@@ -28,16 +34,45 @@ import numpy as np
 from ...core.backend import host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.host_memory import available_bytes
+from ...core.iteration_log import IterationStream, active_log
 from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...fem.bem_hmatrix import CG_TOLERANCE_FACTOR, HMatrix, aca_rank_model, block_tree, cluster_tree
 from ...fem.bem_laplace import (FOUR_PI, cholesky_columns, galerkin_lower, laplace_panels, log_capacity_radius,
                                 point_sums)
 from .terminal_network import solve_units
 
 DRIVES = ('voltage', 'floating', 'charge')
-MAX_PANELS = 20_000          # default dense limit (8 n^2 bytes: 3.2 GB; the factorisation ~ n^3 / 3 flops)
+METHODS = ('auto', 'dense', 'aca')
+AUTO_DENSE_PANELS = 4_000    # method 'auto': dense up to this many panels (128 MB, ~2e10 flops), ACA beyond
+MAX_PANELS = {'dense': 20_000, 'aca': 200_000}   # max_panels 0: the limit of the resolved method (dense 3.2 GB)
+ACA_TOLERANCE = 1e-4         # default relative ACA tolerance per far block
 MAX_REFINEMENT = 3
 DENSE_COPIES = 1             # n x n float64 arrays alive at once (assembled and factored in place)
+
+
+def resolve_method(method, panels) -> str:
+    """'dense' or 'aca' of a method setting (METHODS) for a panel count: 'auto' is dense up to AUTO_DENSE_PANELS."""
+    if method not in METHODS:
+        raise ValueError(f"method must be one of {', '.join(METHODS)}, got {method!r}")
+    if method == 'auto':
+        return 'dense' if panels <= AUTO_DENSE_PANELS else 'aca'
+    return method
+
+
+def panel_limit(method, max_panels) -> int:
+    """The panel limit of a resolved method: max_panels, or MAX_PANELS of the method when it is 0."""
+    return int(max_panels) or MAX_PANELS[method]
+
+
+def hmatrix_bytes(blocks, dimensions, tolerance, conductors) -> float:
+    """Host bytes of the H-matrix solve of a BlockTree (the finalize check): the near blocks, the padded diagonal
+    blocks and their inverses (exact), the far factors at fem.bem_hmatrix.aca_rank_model per block (uncalibrated) and
+    the CG vectors (x, r, z, p, A p, b per conductor)."""
+    leaves = int(blocks.tree.leaves.size)
+    padded = 2.0 * leaves * blocks.leaf_width ** 2
+    far = float(blocks.far_extent) * aca_rank_model(dimensions, tolerance, blocks.eta)
+    return 8.0 * (blocks.near_values + padded + far + 6.0 * blocks.tree.count * conductors)
 _GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 
 
@@ -74,27 +109,47 @@ def single_layer_scales(dimensions, permittivity, panels, image) -> tuple:
 
 
 def conductor_columns(panels, panel_conductor, n_conductors, permittivity, *, image=None, neutral=False, counts=None,
-                      timings=None) -> tuple:
+                      timings=None, method='dense', aca_tolerance=ACA_TOLERANCE, blocks=None, statistics=None,
+                      record=None) -> tuple:
     """(Y = A^-1 B (n_panels, n_conductors), C0 = B^T Y, Maxwell matrix C) of fem.bem_laplace panels whose conductor
-    index is panel_conductor (module header; neutral: the planar 2D gauge without a ground plane). counts / timings
-    (dicts, updated): listed pairs per tier, 'assembly' / 'factor' seconds."""
+    index is panel_conductor (module header; neutral: the planar 2D gauge without a ground plane). method 'dense' or
+    'aca' (resolve_method first); aca: aca_tolerance, blocks (a fem.bem_hmatrix.BlockTree of these panels; None: built
+    here), record(iteration, residual) per CG iteration. counts / timings / statistics (dicts, updated): listed pairs
+    per tier; 'assembly' and 'factor' (dense) or 'cg' (aca) seconds; aca: the H-matrix counts and 'cg_iterations'."""
     panel_conductor = np.asarray(panel_conductor, dtype=np.int64).reshape(-1)
     if panel_conductor.size != panels.count or np.any(panel_conductor < 0) or np.any(panel_conductor >= n_conductors):
         raise ValueError(f'every one of the {panels.count:,} panels needs a conductor index in [0, {n_conductors})')
     if neutral and n_conductors < 2:
         raise ValueError('a single isolated conductor in planar 2D has no finite capacitance (its potential grows like '
                          'ln r): add a second conductor or the ground plane')
+    if method not in ('dense', 'aca'):
+        raise ValueError(f"method must be 'dense' or 'aca' (resolve_method), got {method!r}")
     timings = {} if timings is None else timings
     started = time.perf_counter()
     scale, shift = single_layer_scales(panels.dimensions, permittivity, panels, image)
-    matrix = galerkin_lower(panels, scale=scale, image=image, shift=shift, counts=counts)
-    timings['assembly'] = time.perf_counter() - started
-    started = time.perf_counter()
     incidence = np.zeros((panels.count, int(n_conductors)))
     incidence[np.arange(panels.count), panel_conductor] = panels.measure
-    columns = cholesky_columns(matrix, incidence)
-    del matrix
-    timings['factor'] = time.perf_counter() - started
+    if method == 'dense':
+        matrix = galerkin_lower(panels, scale=scale, image=image, shift=shift, counts=counts)
+        timings['assembly'] = time.perf_counter() - started
+        started = time.perf_counter()
+        columns = cholesky_columns(matrix, incidence)
+        del matrix
+        timings['factor'] = time.perf_counter() - started
+    else:
+        if blocks is None:
+            blocks = block_tree(cluster_tree(panels))
+        hmatrix = HMatrix(panels, blocks, scale=scale, image=image, shift=shift, tolerance=aca_tolerance,
+                          counts=counts)
+        timings['assembly'] = time.perf_counter() - started
+        started = time.perf_counter()
+        columns, iterations = hmatrix.solve(incidence, record=record)
+        timings['cg'] = time.perf_counter() - started
+        if statistics is not None:
+            statistics.update(hmatrix.statistics(), cg_iterations=iterations)
+        del hmatrix
+        if not np.all(np.isfinite(columns)):
+            raise ValueError('the single-layer solve gave non-finite charges')
     unneutral = incidence.T @ columns
     unneutral = 0.5 * (unneutral + unneutral.T)
     if not neutral:
@@ -151,7 +206,9 @@ class FieldProbe:
 
 class ElectrostaticsBEMPhysics(PhysicsSolver):
     """Laplace BEM of conductors (module header): conductors by add_conductor (element masks; the later call wins an
-    element), probes by add_probe; the panels are made at finalize, the dense matrix at the first solve."""
+    element), probes by add_probe; the panels (and the H-matrix block tree) are made at finalize, the dense matrix /
+    H-matrix at the first solve. method: METHODS ('auto' resolved at finalize by the panel count); max_panels 0: the
+    resolved method's MAX_PANELS."""
 
     name = 'electrostatics_bem'
     type_label = 'electrostatics_bem'
@@ -159,20 +216,26 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
     coordinate_grids = ('cartesian',)
 
     def __init__(self, domain, *, eps_r=1.0, panel_refinement=0, ground_plane=False, ground_position=0.0,
-                 field_output=True, max_panels=MAX_PANELS):
+                 field_output=True, method='auto', aca_tolerance=ACA_TOLERANCE, max_panels=0):
         if not (math.isfinite(eps_r) and eps_r > 0.0):
             raise ValueError(f'{self.type_label}: eps_r must be finite and > 0, got {eps_r!r}')
         if not 0 <= int(panel_refinement) <= MAX_REFINEMENT:
             raise ValueError(f'{self.type_label}: panel_refinement must lie in [0, {MAX_REFINEMENT}], got '
                              f'{panel_refinement!r}')
-        if int(max_panels) < 1:
-            raise ValueError(f'{self.type_label}: max_panels must be >= 1, got {max_panels!r}')
+        if int(max_panels) < 0:
+            raise ValueError(f'{self.type_label}: max_panels must be >= 0 (0: automatic), got {max_panels!r}')
+        if method not in METHODS:
+            raise ValueError(f"{self.type_label}: method must be one of {', '.join(METHODS)}, got {method!r}")
+        if not 0.0 < float(aca_tolerance) < 1.0:
+            raise ValueError(f'{self.type_label}: aca_tolerance must lie in (0, 1), got {aca_tolerance!r}')
         self.eps_r = float(eps_r)
         self.panel_refinement = int(panel_refinement)
         self.ground_plane = bool(ground_plane)
         self.ground_position = float(ground_position)
         self.field_output = bool(field_output)
         self.max_panels = int(max_panels)
+        self.method = method
+        self.aca_tolerance = float(aca_tolerance)
         self.finalize_notes = []
         self.prepare(domain)
 
@@ -204,6 +267,8 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
         self.image = None
         self.panel_conductor = None   # conductor index per panel
         self.panel_element = None     # conductor element beside each panel
+        self.resolved_method = None   # 'dense' / 'aca' of the finalized panels
+        self._blocks = None           # aca: the fem.bem_hmatrix.BlockTree of the panels
         self._columns = None          # Y = A^-1 B (n_panels, n_conductors)
         self._unneutral = None        # C0 (2D gauge: before the neutral projection)
         self.capacitance = None       # Maxwell matrix (n_conductors, n_conductors)
@@ -217,6 +282,9 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
         self.assembly_seconds = 0.0
         self.factor_seconds = 0.0
         self.field_seconds = 0.0
+        self.cg_seconds = 0.0
+        self.cg_iterations = 0
+        self.hmatrix_counts = {}
 
     @property
     def neutral(self) -> bool:
@@ -238,7 +306,7 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
     def finalize(self) -> None:
         """The conductor surface panels (module header); ValueError for a conductor without elements, a conductor face
         on the mesh's outer boundary (an open surface), touching conductors, panels on or below the ground plane, or
-        more than max_panels panels / more dense memory than the host has."""
+        more than the panel limit / more matrix memory than the host has (aca: the block tree is built here)."""
         if not self.conductors:
             raise ValueError(f'{self._label()}: no conductor: select the conductor domains with conductor features')
         present = np.bincount(self.owner[self.owner >= 0], minlength=len(self.conductors))
@@ -251,16 +319,26 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
             panels = laplace_panels(corners)
         except ValueError as exc:
             raise ValueError(f'{self._label()}: {exc}') from None
-        if panels.count > self.max_panels:
-            raise ValueError(f'{self._label()}: {panels.count:,} panels exceed max_panels = {self.max_panels:,} (dense '
-                             f'matrix {8.0 * panels.count ** 2 / 1e9:.3g} GB, factorisation '
-                             f'~{panels.count ** 3 / 3e9:.3g} Gflop): coarsen the mesh on the conductor surfaces, '
-                             'lower panel_refinement, or raise max_panels knowingly')
-        needed = 8.0 * panels.count * (panels.count + 2 * len(self.conductors))
+        method = resolve_method(self.method, panels.count)
+        limit = panel_limit(method, self.max_panels)
+        if panels.count > limit:
+            work = (f'dense matrix {8.0 * panels.count ** 2 / 1e9:.3g} GB, factorisation '
+                    f'~{panels.count ** 3 / 3e9:.3g} Gflop' if method == 'dense' else 'H-matrix with ACA')
+            raise ValueError(f'{self._label()}: {panels.count:,} panels exceed the panel limit {limit:,} of method '
+                             f"'{method}' ({work}): coarsen the mesh on the conductor surfaces, lower "
+                             "panel_refinement, use method 'aca', or raise max_panels knowingly")
+        blocks = None
+        if method == 'dense':
+            needed = 8.0 * panels.count * (panels.count + 2 * len(self.conductors))
+        else:
+            blocks = block_tree(cluster_tree(panels))
+            needed = hmatrix_bytes(blocks, self.dimensions, self.aca_tolerance, len(self.conductors))
         room = available_bytes()
         if room is not None and needed > room:
-            raise ValueError(f'{self._label()}: the dense boundary matrix needs {needed / 1e9:.3g} GB of host memory, '
-                             f'{room / 1e9:.3g} GB are available: coarsen the conductor surfaces')
+            raise ValueError(f"{self._label()}: the {'dense boundary matrix' if method == 'dense' else 'H-matrix'} "
+                             f'needs {needed / 1e9:.3g} GB of host memory, {room / 1e9:.3g} GB are available: coarsen '
+                             'the conductor surfaces' + (", or use method 'aca'" if method == 'dense' else
+                                                         ', or loosen aca_tolerance'))
         if self.ground_plane:
             axis = self.dimensions - 1
             extent = float(np.ptp(panels.corners.reshape(-1, self.dimensions), axis=0).max())
@@ -273,13 +351,19 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
         self.panels = panels
         self.panel_element = element
         self.panel_conductor = self.owner[element]
+        self.resolved_method = method
+        self._blocks = blocks
         self._columns = self._unneutral = self.capacitance = None
         self._dirty = True
         counts = np.bincount(self.panel_conductor, minlength=len(self.conductors))
         per = ', '.join(f'{conductor.name} {int(counts[conductor.index]):,}' for conductor in self.conductors)
+        if method == 'dense':
+            matrix = f'dense matrix {8.0 * panels.count ** 2 / 1e6:.4g} MB'
+        else:
+            matrix = (f'H-matrix (ACA tolerance {self.aca_tolerance:g}): {blocks.far_rows.size:,} far blocks, '
+                      f'~{needed / 1e6:.4g} MB estimated (dense {8.0 * panels.count ** 2 / 1e6:.4g} MB)')
         self.finalize_notes = [f'{panels.count:,} panels ({per}), longest panel edge '
-                               f'{float(panels.diameter.max()):.3g} m; dense matrix '
-                               f'{8.0 * panels.count ** 2 / 1e6:.4g} MB'
+                               f'{float(panels.diameter.max()):.3g} m; {matrix}'
                                + ('; ground plane images' if self.ground_plane else '')]
 
     def _surface_3d(self) -> tuple:
@@ -332,10 +416,11 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
         return dict(self.fields)
 
     def work_counters(self) -> dict:
-        return {'panels': 0 if self.panels is None else self.panels.count, 'assemblies': self.n_assemblies,
-                'solves': self.n_solves, 'listed_pairs': dict(self.pair_counts),
+        return {'panels': 0 if self.panels is None else self.panels.count, 'method': self.resolved_method or '',
+                'assemblies': self.n_assemblies, 'solves': self.n_solves, 'listed_pairs': dict(self.pair_counts),
                 'assembly_seconds': self.assembly_seconds, 'factor_seconds': self.factor_seconds,
-                'field_seconds': self.field_seconds}
+                'cg_iterations': self.cg_iterations, 'cg_seconds': self.cg_seconds,
+                'hmatrix': dict(self.hmatrix_counts), 'field_seconds': self.field_seconds}
 
     # --- definition API -----------------------------------------------------
     def add_conductor(self, name, mask, drive='voltage', value=0.0) -> Conductor:
@@ -386,19 +471,35 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
                              'potential level; the total charge is held at 0)')
 
     def _assemble(self) -> None:
-        """Y = A^-1 B and the Maxwell matrix (conductor_columns); the dense matrix is factored in place and dropped."""
+        """Y = A^-1 B and the Maxwell matrix (conductor_columns); the dense matrix (factored in place) or the H-matrix
+        is dropped afterwards."""
         if self.panels is None:
             self.finalize()
         self._check_gauge(False)
-        timings, counts = {}, {}
+        timings, counts, statistics = {}, {}, {}
+        record = None
+        log = active_log() if self.resolved_method == 'aca' else None
+        if log is not None:
+            stream = IterationStream(
+                f'{self.name}/cg', self.name, 'solving the boundary-element system for the conductor charges',
+                'preconditioned conjugate gradients (block-Jacobi, hierarchical-matrix products)',
+                'largest relative residual |b - A x| / |b| of the conductor columns',
+                tolerance=CG_TOLERANCE_FACTOR * self.aca_tolerance)
+
+            def record(iteration, residual):
+                log.add(stream, iteration, residual)
         try:
             self._columns, self._unneutral, self.capacitance = conductor_columns(
                 self.panels, self.panel_conductor, len(self.conductors), self.permittivity, image=self.image,
-                neutral=self.neutral, counts=counts, timings=timings)
+                neutral=self.neutral, counts=counts, timings=timings, method=self.resolved_method,
+                aca_tolerance=self.aca_tolerance, blocks=self._blocks, statistics=statistics, record=record)
         except ValueError as exc:
             raise ValueError(f'{self._label()}: {exc}') from None
         self.assembly_seconds += timings['assembly']
-        self.factor_seconds += timings['factor']
+        self.factor_seconds += timings.get('factor', 0.0)
+        self.cg_seconds += timings.get('cg', 0.0)
+        self.cg_iterations += int(statistics.pop('cg_iterations', 0))
+        self.hmatrix_counts = statistics
         self.pair_counts = counts
         self.n_assemblies += 1
 

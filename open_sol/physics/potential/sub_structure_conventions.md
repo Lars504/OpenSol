@@ -448,8 +448,14 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Galerkin single layer, P0 charge per flat panel (3D: `fem/surface_triangles.surface_triangles` splits the (curved)
   faces 4^panel_refinement; 2D: 2^panel_refinement chords of the P2 edge). The matrix is assembled as the LOWER triangle
   only and Cholesky-factored in place (`cho_factor(matrix.T, lower=False, overwrite_a=True)` reads it as the upper
-  triangle of the F-ordered view): one n x n float64 alive. Dense only (no ACA): max_panels (default 20,000) and the
-  host-memory check refuse larger systems before allocating.
+  triangle of the F-ordered view): one n x n float64 alive. Setting `method`: 'dense' (that path), 'aca' (an H-matrix,
+  fem/bem_hmatrix.py: exact near leaf blocks, ACA far blocks to aca_tolerance, block-Jacobi PCG of all conductor
+  columns at once to CG_TOLERANCE_FACTOR x aca_tolerance; a CG that does not converge or meets a non-positive
+  curvature raises), 'auto' = dense up to AUTO_DENSE_PANELS. `resolve_method` is the one resolution (finalize,
+  estimators); max_panels 0 = the resolved method's MAX_PANELS. The aca block tree is built at finalize (its exact
+  near size feeds the host-memory check, the far part the rank model) and handed to conductor_columns; the
+  H-matrix is dropped after the solve like the dense factor (Y is kept). The field on the mesh / probes
+  (`point_sums`) stays a direct elements x panels sum for both methods.
 - Y = A^-1 B (n x conductors) is kept: changing a conductor's voltage / charge (or drive values in a sweep) needs no
   reassembly; drives go through `terminal_network.solve_units` on the Maxwell matrix (`conductor_solution`).
 - Planar 2D gauge: the kernel is -ln(r / R0) / (2 pi eps) with R0 = 2 x the conductors' bounding-box diagonal
@@ -458,8 +464,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   conductors and a voltage-driven one are required. A single isolated planar conductor is refused (no finite C).
 - ground_plane: image panels with sign -1 in the plane z (2D: y) = ground_position; conductors strictly above it (a
   touching conductor is a short, refused); fields at or below the plane read 0. 3D without it: ground at infinity.
-- Compute is host numpy / scipy on every backend; the fields (V, E, sigma_s) are copied to the solver's xp arrays for
-  rendering. sigma_s lives on the conductor elements next to their panels (area mean), V / E on dielectric elements.
+- Compute is host numpy / scipy on every backend (the H-matrix too: nothing runs on the gpu); the fields (V, E,
+  sigma_s) are copied to the solver's xp arrays for rendering. sigma_s lives on the conductor elements next to their panels (area mean), V / E on dielectric elements.
 
 ## BEM exterior (`definition_bem_exterior.py` feature, FEMPotentialMixin.set_bem_exterior; kernels `fem/bem_coupling.py`)
 - electrostatics / electric_currents on triangles (planar) and tetrahedra: the selected window faces (none: all) open
