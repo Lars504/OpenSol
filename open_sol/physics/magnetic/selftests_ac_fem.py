@@ -14,8 +14,9 @@ from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, 
                            SolverDefaultsSpec, StudySpec)
 from .selftests import (_BAND, _LENGTH, _MAGNETIC, _RUN, _WIDTH, _Y_MIRROR_FACTOR, _band_rectangle, _derived_value,
                         _mirror_y, _scalar_value)
-from .selftests_ac import (_COPPER, _DRIVE_POTENTIAL, _SKIN_FREQUENCY, _STRIP_CURRENT, _STRIP_FREQUENCY,
-                           _STRIP_PHASE, MAGNETIC_AC_TYPE_NAME, _skin_depth, _strip_solution)
+from .selftests_ac import (_COPPER, _DIELECTRIC_FREQUENCY, _DRIVE_POTENTIAL, _FERRITE_EPS, _FERRITE_MU, _FERRITE_SIGMA,
+                           _SKIN_FREQUENCY, _STRIP_CURRENT, _STRIP_FREQUENCY, _STRIP_PHASE, MAGNETIC_AC_TYPE_NAME,
+                           _skin_depth, _strip_solution)
 
 _ELEMENT = 1e-5                    # m, uniform triangle size (skin depth 100 um / 50 um: 10 / 5 P2 elements per depth)
 _DRIVE_STRIP = 1e-5                # m, width of the held strip of the planar slab
@@ -237,13 +238,8 @@ def _check_circuit(results_by_name):
 
 
 # ---- displacement current: lossy-dielectric (ferrite) slab ----
-# A MnZn-ferrite-like medium where omega eps0 eps_r / sigma ~ 2.2: gamma^2 = j omega mu (sigma + j omega eps0 eps_r),
-# gamma ~ (1301 + 6069j) 1/m (wavelength ~1.04 mm in the 1 mm window, decay ~0.77 mm; 10 um elements: |gamma| h ~
-# 0.06). Without the displacement current gamma would be (1 + j) 2810 1/m: the run is far from that solution.
-_FERRITE_SIGMA = 50.0              # S/m
-_FERRITE_EPS = 1e5                 # eps_dc
-_FERRITE_MU = 2000.0               # mu_dc
-_DIELECTRIC_FREQUENCY = 2e7        # Hz
+# The ferrite of selftests_ac (gamma ~ (1301 + 6069j) 1/m; 10 um elements: |gamma| h ~ 0.06). Without the displacement
+# current gamma would be (1 + j) 2810 1/m: the run is far from that solution.
 _DIELECTRIC_TOLERANCES = {'quadratic': _FIELD_TOLERANCE, 'linear': 5e-3}   # relative: P2 / P1 discretisation error
 _DISPLACEMENT_SETTINGS = {'displacement_current': True}
 

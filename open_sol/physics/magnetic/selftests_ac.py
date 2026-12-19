@@ -1,15 +1,16 @@
 """Specs and checks of the magnetic_fields_ac 1D models (skin-depth slab driven by a held potential; current-driven solid
-strip; run by selftests_backend magnet_ac_cpu_gpu and selftests_coupled), the axisymmetric psi-form half-cell case
-(magnet_ac_axisymmetric_graded) and the 'busbar_proximity' / 'flux_concentrator_needle_ac' templates; specs built
-fresh. Expectations are the exact finite-volume solutions on the run's cells (1D complex systems solved densely here,
-float64)."""
+strip; run by selftests_backend magnet_ac_cpu_gpu and selftests_coupled), the lossy-dielectric slab of
+displacement_current on the tensor grid (magnet_ac_displacement_slab; its ferrite is shared with the triangle and
+transient cases), the axisymmetric psi-form half-cell case (magnet_ac_axisymmetric_graded) and the
+'busbar_proximity' / 'flux_concentrator_needle_ac' templates; specs built fresh. Expectations are the exact
+finite-volume solutions on the run's cells (1D complex systems solved densely here, float64)."""
 import math
 
 import numpy as np
 
-from ...core.constants import MU0
+from ...core.constants import EPS0, MU0
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import max_relative_error, relative_error
+from ...model.selftest_helpers import float32_value, max_relative_error, relative_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, RefinementSpec, StudySpec, SweepSpec)
 from .selftests import (_BAND, _CELL, _GAP_PARAMETER, _LENGTH, _MAGNETIC, _RUN, _TOLERANCE, _WIDTH, _Y_MIRROR_FACTOR,
@@ -29,6 +30,14 @@ _STRIP_FREQUENCY = 1.75e6         # Hz: delta ~ 50 um
 _STRIP_CURRENT = 1.0              # A (amplitude)
 _STRIP_PHASE = 30.0               # deg
 _IDENTITY_TOLERANCE = 1e-10       # circuit-row and Poynting identities (host float64)
+# displacement current: a MnZn-ferrite-like medium where omega eps0 eps_r / sigma ~ 2.2 (shared by
+# magnet_ac_displacement_slab here, magnet_ac_fem_displacement_slab and magnetic_transient_displacement_slab): gamma^2
+# = j omega mu (sigma + j omega eps0 eps_r), gamma ~ (1301 + 6069j) 1/m (wavelength ~1.04 mm in the 1 mm window, decay
+# ~0.77 mm); without the displacement current gamma would be (1 + j) 2810 1/m
+_FERRITE_SIGMA = 50.0             # S/m
+_FERRITE_EPS = 1e5                # eps_dc
+_FERRITE_MU = 2000.0              # mu_dc
+_DIELECTRIC_FREQUENCY = 2e7       # Hz
 
 
 def _skin_depth(frequency):
@@ -36,11 +45,12 @@ def _skin_depth(frequency):
 
 
 # ---- exact discrete solutions (numpy, complex128) ----
-def _line_operator(widths, sigma, omega, held_first=False):
+def _line_operator(widths, sigma, omega, held_first=False, relative_permeability=1.0):
     """Per unit y length 1D operator of the free cells between A = 0 x faces (or a held first cell): conductances
-    2 nu / (w_i + w_i+1), Dirichlet / held half cells 2 nu / w, diagonal j omega sigma w; returns (matrix, first face
-    conductance, face conductances of the free cells' n + 1 faces)."""
-    reluctivity = 1.0 / MU0
+    2 nu / (w_i + w_i+1) (nu = 1 / (mu0 relative_permeability), uniform), Dirichlet / held half cells 2 nu / w,
+    diagonal j omega sigma w (sigma complex: the admittivity sigma + j omega eps); returns (matrix, face conductances
+    of the free cells' n + 1 faces)."""
+    reluctivity = 1.0 / (MU0 * relative_permeability)
     cells = slice(1, None) if held_first else slice(None)
     free_widths = widths[cells]
     n = free_widths.size
@@ -73,6 +83,26 @@ def _skin_solution(edges):
     loss_density = 0.5 * _COPPER * omega ** 2 * np.abs(potential) ** 2
     return {'A': potential, 'B_y': _centre_flux_density(potential, faces, _DRIVE_POTENTIAL), 'q_eddy': loss_density,
             'loss': _WIDTH * float(np.sum(loss_density * widths[1:]))}
+
+
+def _dielectric_solution(edges):
+    """Free cells 1.. of the held-driven ferrite slab: A, B_y and the eddy loss / electric energy per m of depth (times
+    the window height): admittivity sigma + j omega eps0 eps_r on the diagonal, nu = 1 / (mu0 mu_r); E = -j omega A,
+    loss sigma |E|^2 / 2, electric energy eps |E|^2 / 4 (the float32 material values the solver reads)."""
+    widths = np.diff(edges)
+    omega = 2.0 * math.pi * _DIELECTRIC_FREQUENCY
+    sigma, permeability = float32_value(_FERRITE_SIGMA), float32_value(_FERRITE_MU)
+    permittivity = EPS0 * float32_value(_FERRITE_EPS)
+    admittivity = np.full(widths.size, sigma + 1j * omega * permittivity)
+    matrix, faces = _line_operator(widths, admittivity, omega, held_first=True, relative_permeability=permeability)
+    rhs = np.zeros(widths.size - 1, dtype=np.complex128)
+    rhs[0] = faces[0] * _DRIVE_POTENTIAL
+    potential = np.linalg.solve(matrix, rhs)
+    field_squared = omega ** 2 * np.abs(potential) ** 2 * widths[1:]   # |E|^2 w per free cell
+    # _centre_flux_density returns mu0 H = B / mu_r of the uniform ferrite
+    return {'A': potential, 'B_y': permeability * _centre_flux_density(potential, faces, _DRIVE_POTENTIAL),
+            'loss': _WIDTH * 0.5 * sigma * float(np.sum(field_squared)),
+            'electric': _WIDTH * 0.25 * permittivity * float(np.sum(field_squared))}
 
 
 def _strip_solution(edges):
@@ -125,6 +155,20 @@ def _skin_specs():
         _SKIN_FREQUENCY, [_loss_value()])}
 
 
+def _dielectric_specs():
+    """'run': the skin-slab layout filled with the ferrite, displacement_current on, f = _DIELECTRIC_FREQUENCY."""
+    spec = _ac_model(
+        'Self-test: lossy-dielectric slab (magnetic_fields_ac displacement_current)',
+        [FeatureSpec('drive', 'fixed_potential', ['drive_strip'], {'potential': _DRIVE_POTENTIAL}),
+         FeatureSpec('wall', 'magnetic_insulation', ['x_hi']), _mirror_y()],
+        [MaterialSpec('ferrite', properties={'sigma_dc': _FERRITE_SIGMA, 'eps_dc': _FERRITE_EPS,
+                                             'mu_dc': _FERRITE_MU}, selection=['slab'])],
+        [_band_rectangle('slab', 0.0, _LENGTH), _band_rectangle('drive_strip', 0.0, _CELL)],
+        _DIELECTRIC_FREQUENCY, [_loss_value(), _scalar_value('We', f'{_MAGNETIC}_electric_energy')])
+    spec.physics[0].settings['displacement_current'] = True
+    return {_RUN: spec}
+
+
 def _strip_specs():
     """'run': solid copper strip 'bar' on the band, current 1 A at 30 deg, insulation x faces (default)."""
     return {_RUN: _ac_model(
@@ -161,6 +205,25 @@ def _check_skin(results_by_name):
     delta = _skin_depth(_SKIN_FREQUENCY)
     return _report(loss, loss_closed, errors, skin_depth_m=delta, B_surface_T=field_scale,
                    continuous_B_surface_T=_DRIVE_POTENTIAL * math.sqrt(2.0) / delta, n_cells=list(potential.shape))
+
+
+def _check_dielectric(results_by_name):
+    """A and B_y in the free cells, the eddy_loss and electric_energy scalars against the exact discrete ferrite slab
+    (x 4: the y mirror images)."""
+    results = results_by_name[_RUN]
+    potential, edges = _complex_field(results, 'A')
+    flux_density, _ = _complex_field(results, 'B_y')
+    exact = _dielectric_solution(edges)
+    loss, electric = _derived_value(results, 'P'), _derived_value(results, 'We')
+    loss_closed, electric_closed = (_Y_MIRROR_FACTOR * exact[name] for name in ('loss', 'electric'))
+    free = slice(1, None)
+    errors = {'A': max_relative_error(potential[free], exact['A'][:, None], _DRIVE_POTENTIAL),
+              'B_y': max_relative_error(flux_density[free], exact['B_y'][:, None],
+                                        float(np.max(np.abs(exact['B_y'])))),
+              'eddy_loss': relative_error(loss, loss_closed),
+              'electric_energy': relative_error(electric, electric_closed)}
+    return _report(loss, loss_closed, errors, electric_energy=electric, expected_electric_energy=electric_closed,
+                   n_cells=list(potential.shape))
 
 
 def _check_strip(results_by_name):
@@ -214,6 +277,21 @@ AC_SELFTEST_CASES = (
                      'field storage).'),
         specs=_axisymmetric_psi_ac_specs,
         check=lambda results_by_name: check_axisymmetric_psi(results_by_name, '_re', 0.5)),
+    SelfTestCase(
+        name='magnet_ac_displacement_slab',
+        label='Magnetic fields AC: displacement current in a lossy-dielectric slab (tensor grid)',
+        description=(f'magnetic_fields_ac with displacement_current on the {_LENGTH * 1e3:g} x {_WIDTH * 1e3:g} mm '
+                     f'window of uniform {_CELL * 1e6:g} um cells (symmetry y faces, 1D in x): the ferrite of '
+                     f'magnet_ac_fem_displacement_slab (sigma_dc {_FERRITE_SIGMA:g} S/m, eps_dc {_FERRITE_EPS:g}, '
+                     f'mu_dc {_FERRITE_MU:g}) fills the window, fixed_potential A = {_DRIVE_POTENTIAL:g} T m on the '
+                     f'first cell column, insulation x_hi, f = {_DIELECTRIC_FREQUENCY:g} Hz (omega eps / sigma ~ 2.2). '
+                     'Exact complex tridiagonal of the free cells with the admittivity sigma + j omega eps0 eps_r on '
+                     'the diagonal and nu = 1 / (mu0 mu_r): A, B_y, eddy_loss (sigma |omega A|^2 / 2) and '
+                     'electric_energy (eps |omega A|^2 / 4), the totals x 4 (the y mirror images); pins the tensor '
+                     'admittivity, the held column without displacement current and the electric energy. Host direct '
+                     f'solve (float64). error = max of the relative errors; tolerance {_TOLERANCE:g} (float32 field '
+                     'storage).'),
+        specs=_dielectric_specs, check=_check_dielectric),
 )
 
 

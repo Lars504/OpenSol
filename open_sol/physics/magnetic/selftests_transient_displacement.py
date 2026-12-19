@@ -1,8 +1,10 @@
 """Self-tests of displacement_current in the transient magnetic types (displacement.py time-domain helpers, shared by
 magnetic_fields_transient and magnetic_fields_transient_3d): the rate-state weights on a quadratic A(t) over variable
-steps (no model run), and a lossy-dielectric (ferrite) slab of magnetic_fields_transient driven by a sine external field
-whose periodic steady state matches the AC phasor of magnetic_fields_ac's displacement-current slab
-(selftests_ac_fem). Registered by definition_transient."""
+steps (no model run), a lossy-dielectric (ferrite) slab of magnetic_fields_transient driven by a sine external field
+whose periodic steady state matches the AC phasor of magnetic_fields_ac's displacement-current slab (selftests_ac_fem;
+registered by definition_transient), and the ferrite slab of magnetic_ac_3d_displacement_slab in
+magnetic_fields_transient_3d against that AC 3D run on the same mesh (TRANSIENT_DISPLACEMENT_3D_CASES, registered by
+definition_transient3d)."""
 import cmath
 import math
 
@@ -10,10 +12,13 @@ import numpy as np
 
 from ...core.constants import EPS0, MU0, TRIANGLE_MESH
 from ...model.schema import GLOBAL_DERIVED_OPERATION, TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.selftest_helpers import SubChecks, float32_value
+from ...model.selftest_helpers import SubChecks, float32_value, last_value
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
-from .selftests_ac_fem import _DIELECTRIC_FREQUENCY, _FERRITE_EPS, _FERRITE_MU, _FERRITE_SIGMA
+from . import selftests_ac_fem3d as ac_3d
+from . import selftests_transient3d as transient_3d
+from .selftests_ac import _DIELECTRIC_FREQUENCY, _FERRITE_EPS, _FERRITE_MU, _FERRITE_SIGMA
+from .selftests_transient3d_fields import _harmonic_feature, _phase_error
 
 _TYPE_NAME = 'magnetic_fields_transient'   # = definition_transient.MAGNETIC_TRANSIENT_TYPE_NAME (not imported)
 _PHYSICS = 'magnetic'
@@ -169,6 +174,78 @@ def _check_slab(results_by_name):
     return checks.result()
 
 
+# ---- magnetic_transient_3d_displacement_slab ----
+# The ferrite slab of magnetic_ac_3d_displacement_slab (selftests_ac_fem3d: 2 x 2 x 32 Kuhn cubes of 0.25 mm, degree 1,
+# the 4 mm slab between air layers, H_x on z_lo / z_hi; omega eps0 eps_r / sigma ~ 1.1, gamma ~ (246 + 642j) 1/m) in
+# H_x = H0 sin(omega t) ramped over the first period, BDF2. The slab's free modes (eps s^2 + sigma s + k = 0, k >= k_min
+# = (pi / d)^2 / mu: 4 eps k_min ~ 870 > sigma^2 = 100) all ring down as exp(-sigma t / (2 eps)) (5.6e6 1/s: x 0.06 per
+# period), so the last of 5 periods carries ~2e-4 of the start-up. BDF2 at 100 steps per period shifts s by ~(omega
+# dt)^2 / 3 = 1.3e-3 (the eps s^2 term twice that): ~3e-3 of |B| at the centre (|tanh(gamma d / 2)| |gamma d / 2|
+# ~ 2.5). The AC run on the same mesh takes out the spatial (and gauge) error of the amplitude; the phase is checked
+# against the 1D phasor mu H0 / cosh(gamma d / 2) (sine convention) at the degree-1 accuracy of the AC case.
+_SLAB_3D_STEPS_PER_PERIOD, _SLAB_3D_PERIODS = 100, 5
+_SLAB_3D_TOLERANCE = 1e-2           # order-1 amplitude of the centre B_x against the AC |B| on the same mesh
+_SLAB_3D_PHASE_TOLERANCE = 2.0      # deg, against the 1D phasor (degree 1 on 0.25 mm cubes: |gamma| h ~ 0.17)
+_SLAB_3D_BALANCE_TOLERANCE = 1e-8   # |energy_balance_error| / input_energy: a linear direct solve per step
+_HARMONICS_3D = 'harmonics'         # = the feature name of selftests_transient3d_fields._harmonic_feature
+_INPUT_3D_VALUE = 'W_in'
+
+
+def _slab_3d_runs():
+    """'transient': magnetic_fields_transient_3d with displacement_current on the magnetic_ac_3d_displacement_slab
+    layout (the selftests_transient3d slab features and geometry, sine H_x ramped over one period, probe B_x at the slab
+    centre and its harmonic analysis, BDF2, degree 1); 'ac': that AC 3D run (probe |B| at the centre)."""
+    frequency = ac_3d._DIELECTRIC_FREQUENCY
+    period = 1.0 / frequency
+    features = transient_3d._slab_features('sine', frequency, 'B_x')
+    features[2].params['ramp_time'] = period
+    features.append(_harmonic_feature('B_x', 2))
+    transient = transient_3d._spec(
+        '3D transient eddy and displacement currents: ferrite slab in a ramped sine field', transient_3d._SLAB_SIZE,
+        features, transient_3d._SLAB_CELL,
+        [MaterialSpec('ferrite', properties={'sigma_dc': ac_3d._DIELECTRIC_SIGMA, 'eps_dc': ac_3d._DIELECTRIC_EPS,
+                                             'mu_dc': ac_3d._DIELECTRIC_MU}, selection=['slab'])],
+        transient_3d._slab_geometry(),
+        {'time_step': period / _SLAB_3D_STEPS_PER_PERIOD, 'time_scheme': 'bdf2', 'discretization': 'linear',
+         'displacement_current': True},
+        _SLAB_3D_PERIODS * period,
+        derived_values=[transient_3d._scalar_value(_INPUT_3D_VALUE, 'input_energy'),
+                        transient_3d._scalar_value(_BALANCE_VALUE, 'energy_balance_error'),
+                        transient_3d._scalar_value(_ELECTRIC_VALUE, 'electric_energy')])
+    return {'transient': transient, 'ac': ac_3d._dielectric_slab_spec()['linear']}
+
+
+def _slab_3d_phase() -> float:
+    """Phase [deg] (sine convention) of B_x at the slab centre: arg(mu H0 / cosh(gamma d / 2)) of the 1D phasor."""
+    *_, gamma = ac_3d._dielectric_slab_expected()
+    half = 0.5 * (ac_3d._SLAB_RANGE[1] - ac_3d._SLAB_RANGE[0])
+    return math.degrees(cmath.phase(1.0 / cmath.cosh(gamma * half)))
+
+
+def _check_slab_3d(results_by_name):
+    """Order-1 amplitude of the transient centre B_x (harmonic analysis of the last period) against the AC 3D |B| on the
+    same mesh, its phase against the 1D phasor, the energy balance with electric_energy as a term, electric_energy >
+    0."""
+    transient = results_by_name['transient']
+    table = transient.result(_PHYSICS, _HARMONICS_3D)
+    amplitude = float(table['series']['centre_B_amplitude'][1])
+    phase = float(table['series']['centre_B_phase'][1])
+    expected_phase = _slab_3d_phase()
+    _, _, closed_amplitude, _ = ac_3d._dielectric_slab_expected()
+    checks = SubChecks()
+    checks.add_relative('amplitude_vs_ac', amplitude, last_value(results_by_name['ac'], _PHYSICS, 'centre_B'),
+                        _SLAB_3D_TOLERANCE, closed_form=closed_amplitude)
+    checks.add_error('phase_deg', _phase_error(phase, expected_phase), _SLAB_3D_PHASE_TOLERANCE, measured=phase,
+                     expected=expected_phase)
+    derived = transient.summary()['derived']
+    supplied = float(derived[_INPUT_3D_VALUE])
+    checks.add_error('energy_balance', abs(float(derived[_BALANCE_VALUE])) / abs(supplied),
+                     _SLAB_3D_BALANCE_TOLERANCE, input_energy=supplied)
+    electric = float(derived[_ELECTRIC_VALUE])
+    checks.add('electric_energy_positive', math.isfinite(electric) and electric > 0.0, electric)
+    return checks.result(period=table['period'], t_end=table['t_end'])
+
+
 TRANSIENT_DISPLACEMENT_CASES = (
     SelfTestCase(
         name='magnetic_transient_displacement_weights',
@@ -199,4 +276,25 @@ TRANSIENT_DISPLACEMENT_CASES = (
                      'with electric_energy a term (the held potential\'s reaction includes M_eps d2A/dt2); '
                      'electric_energy > 0. error = the number of failed sub-checks, tolerance 0.'),
         specs=lambda: {'slab': _slab_spec()}, check=_check_slab),
+)
+
+TRANSIENT_DISPLACEMENT_3D_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_3d_displacement_slab',
+        label='Magnetic fields transient 3D: displacement current in a lossy-dielectric slab against AC 3D',
+        description=('magnetic_fields_transient_3d with displacement_current, degree 1, on the mesh and layout of '
+                     'magnetic_ac_3d_displacement_slab (2 x 2 x 32 Kuhn cubes of '
+                     f'{transient_3d._SLAB_CELL * 1e3:g} mm, a 4 mm ferrite slab with sigma_dc '
+                     f'{ac_3d._DIELECTRIC_SIGMA:g} S/m, eps_dc {ac_3d._DIELECTRIC_EPS:g}, mu_dc '
+                     f'{ac_3d._DIELECTRIC_MU:g} between air layers, PMC x faces, insulation y faces), H_x = '
+                     f'{transient_3d._SLAB_FIELD:g} sin(2 pi {ac_3d._DIELECTRIC_FREQUENCY:g} t) A/m on z_lo / z_hi '
+                     f'ramped over the first period, BDF2 with {_SLAB_3D_STEPS_PER_PERIOD} steps per period for '
+                     f'{_SLAB_3D_PERIODS} periods (the free modes ring down as exp(-sigma t / 2 eps): x 0.06 per '
+                     'period). The order-1 amplitude of the centre B_x (harmonic_analysis, last period) against the '
+                     'AC 3D |B| there on the same mesh, relative '
+                     f'{_SLAB_3D_TOLERANCE:g} (BDF2 ~3e-3), its phase against arg(mu H0 / cosh(gamma d / 2)) of the '
+                     f'1D phasor within {_SLAB_3D_PHASE_TOLERANCE:g} deg; |energy_balance_error| / input_energy '
+                     f'{_SLAB_3D_BALANCE_TOLERANCE:g} with electric_energy a term; electric_energy > 0. error = the '
+                     'number of failed sub-checks, tolerance 0.'),
+        specs=_slab_3d_runs, check=_check_slab_3d),
 )
