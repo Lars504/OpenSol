@@ -1116,7 +1116,19 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `FEMDiffusionSystem3D.stretch`) and the Nedelec types magnetic_fields_ac_3d / magnetic_fields_transient_3d
   (`nedelec_common3d`: feature types `INFINITE_ELEMENTS_AC_3D` / `_TRANSIENT_3D` with their own texts, entity rules
   and memory), magnetic_fields_transient on triangles (`INFINITE_ELEMENTS_TRANSIENT_2D`, below) and
-  magnetic_fields_h_transient (`INFINITE_ELEMENTS_H_2D`: its own section below); tensor meshes have no layer.
+  magnetic_fields_h_transient (`INFINITE_ELEMENTS_H_2D`: its own section below). Rectangular cells: planar
+  magnetostatics only (`INFINITE_ELEMENTS_2D` lists TENSOR_MESH; magnetic_fields_ac takes the triangles-only copy
+  `INFINITE_ELEMENTS_2D_TRIANGLES`, its tensor solver and MagneticPhysics3D raise NotImplementedError pointing to the
+  element meshes).
+- Rectangular cells (`MagneticPhysics.set_infinite_elements`, `fem.infinite_elements.TensorInfiniteLayer`): a
+  'cartesian' frame (window minus one inner box of cells) built into the FV geometry (half-cell ratios + transverse
+  face areas, `DiffusionSystem.set_coordinate_stretch`, re-bound in `_bind_geometry` after every prepare); the
+  faces it reaches are held at A = 0 and accept only insulation / Neumann 0 afterwards (`_layer_face_bc`, also
+  `set_face_value`); a mirror face cannot be reached. Refused: axisymmetric (the psi form owns the r half ratios),
+  a second layer, external_field beside it either order (validation `_tensor_issues` and both solver methods:
+  the applied-at-infinity reduction is element-only), non-air contents (`_check_infinite_layer`, one host read,
+  before each changed solve). B, H, w_mag read 0 in the layer (`_update_fields`); energy (`field_energy`, the
+  conductance quadratic form) and coil linkages include it; A there is the stretched-coordinate value.
 - magnetic_fields_transient (2D): the layer and the `outside` elements leave `active` (`_solved_elements`, as the
   moving band), so `self.elements` / `_local_dofs` / rule-point arrays never cover them; the layer's constant mapped
   blocks (`_layer_stiffness`, sigma 0: no mass) join the FEM blocks in ONE block-row list (`_block_rows`,
@@ -1169,7 +1181,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   stepped field after ~3 tau (DC limit = the open-space closed form) plus an energy-balance check
   (`magnetic_transient_infinite_elements`, tolerances uncalibrated; the same layout in the H formulation:
   `magnetic_h_infinite_elements` in selftests_h_formulation.py). A spherical layer needs >= 3 P2 elements
-  across it: with two the mapped dipole is ~10 % too stiff (3D sphere: B inside +3 % of B0).
+  across it: with two the mapped dipole is ~10 % too stiff (3D sphere: B inside +3 % of B0). Rectangular cells:
+  `magnet_tensor_infinite_bifilar_energy` (square conductors, GMD closed form, 1e-2 uncalibrated, truncated run).
 
 ## Thin layers, thin gaps, impedance boundaries (`thin_layers.py`; transient: `transient_surfaces.py`)
 - Formulas and conventions: module header (two-port nu gamma [[coth, -csch], [-csch, coth]](gamma d) on the side

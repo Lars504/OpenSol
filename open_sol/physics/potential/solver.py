@@ -306,12 +306,17 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
     conformal_locator = None   # model.boundary_locator.GeometryLocator of set_conformal_boundaries (cut-cell held edges)
     mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held fluxes join images
     motional = None   # mhd.MotionalCurrents of enable_motional_emf (the MHD couplings), None without
+    _infinite = None   # fem.infinite_elements.TensorInfiniteLayer of set_infinite_elements (planar Cartesian only)
 
     def set_conformal_boundaries(self, locator):
         """solver_defaults.conformal_boundaries: held features pass locator.inside(entities) (model.boundary_locator,
         duck-typed) to add_fixed_potential, perimeter current_density / surface_charge take the drawn outline,
         non-conducting walls become cut cells at the first assembly (re-located when the conducting cells change);
-        None = staircased."""
+        None = staircased. Not beside an infinite-element layer (cut cells read L / 2 half cells)."""
+        if locator is not None and self._infinite is not None:
+            raise NotImplementedError(f"{self.spec.label} '{self.name}': conformal boundaries (cut cells) cannot be "
+                                      'combined with an infinite-element layer on rectangular cells: turn '
+                                      'conformal_boundaries off or use a triangle mesh')
         self.conformal_locator = locator
         self._set_insulated_wall_locator(locator)
 
@@ -350,6 +355,7 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         self._driven_faces = {}
         self._bases = None
         self._basis_fluxes = None
+        self._basis_exterior = {}   # waveforms with an infinite-element layer: {unit: drawn-half flux to infinity}
         self._units = ()
         self._amplitudes = {}
         self._face_scales = {}   # face -> unit scale its value has in the live assembly (absent: 1, the declared BC)
@@ -396,6 +402,8 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
                                     for pair in edge_extension_views(array, x_range, y_range)]
         if self.motional is not None:
             self.motional.allocate(self)
+        if self._infinite is not None:   # system.prepare dropped the stretch
+            self._infinite.bind(self.system)
         self._source_dirty = True
 
     def finalize(self) -> None:
@@ -414,10 +422,12 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         sample after a re-solve and at every dt = inf call (stationary iteration, end-of-run flush), never on unchanged
         time steps. With driven terminals (waveforms): the superposition at t + dt (t when dt is inf) every call
         (_step_superposed)."""
+        system = self.system
+        if self._infinite is not None and (system.operator_dirty or self._source_dirty or system.n_solves == 0):
+            self._check_infinite_layer()
         if self.waveforms:
             self._step_superposed(0.0 if t is None else float(t), dt)
             return
-        system = self.system
         quasi_static_step(t, dt, system.operator_dirty or self._source_dirty or self._drive_dirty
                           or system.n_solves == 0, self._re_solve, self._record_probes)
 
@@ -503,6 +513,9 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         currents only, one drive per physics."""
         if self.kind != 'currents':
             raise ValueError(f"{self.spec.label} '{self.name}': a motional EMF needs electric currents")
+        if self._infinite is not None:
+            raise NotImplementedError(f"electric currents '{self.name}': a motional EMF beside an infinite-element "
+                                      'layer on rectangular cells is not built')
         if self.motional is not None:
             raise ValueError(f"electric currents '{self.name}' already has a motional drive (one MHD coupling per "
                              'physics)')
@@ -637,10 +650,80 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         from .terminal_matrix import kind_matrix
         return kind_matrix(self, 'currents')
 
+    def set_face_bc(self, face: str, bc: BCSide) -> None:
+        """DiffusionPhysicsBase.set_face_bc; a face the infinite-element layer reaches stays at V = 0 (only an
+        insulated or grounded condition is accepted there)."""
+        super().set_face_bc(face, self._layer_face_bc(face, bc))
+
     def set_face_value(self, face: str, bc: BCSide) -> None:
         """DiffusionPhysicsBase.set_face_value; the face's value in the live assembly is the declared one again."""
-        super().set_face_value(face, bc)
+        super().set_face_value(face, self._layer_face_bc(face, bc))
         self._face_scales.pop(face, None)
+
+    def _layer_face_bc(self, face, bc):
+        if self._infinite is None:
+            return bc
+        self._check_face_bc(face, bc)
+        return self._infinite.checked_face_bc(face, bc, BCSide('dirichlet', value=0.0))
+
+    def set_infinite_elements(self, mask, kind: str, center, axis: str = 'z', pole_distance: float = 0.0):
+        """Cartesian infinite-element layer on the masked window cells (fem.infinite_elements.TensorInfiniteLayer):
+        the window minus one inner box of cells, each reached side stretched by s -> s P / (P - s) (P = pole_distance,
+        0 = the side's thickness) through half-cell ratios and transverse face areas, its outer faces held at V = 0
+        (ground at infinity: a voltage reference). center / axis are unused (a frame has none). Planar Cartesian
+        only; one per physics, after set_mirror_faces (a mirror face cannot be stretched); no conformal boundaries
+        or motional EMF beside it. Any diagonal sigma_dc / eps_dc works in the layer; held cells, sources and
+        electrolytes there raise before the solve. E, J / D and q_joule read 0 in the layer, V is the
+        stretched-coordinate value; held fluxes and terminal matrices count the layer. Returns the
+        TensorLayerStretch."""
+        label = f"{self.spec.label} '{self.name}'"
+        if kind != 'cartesian':
+            raise ValueError(f"{label}: rectangular cells take a 'cartesian' infinite-element layer (a frame of cells "
+                             f'around an inner box) only, got {kind!r}: a ring / shell layer needs a triangle mesh')
+        coordinates = getattr(self.domain, 'coordinates', None)
+        if self.axisymmetric or (coordinates is not None and coordinates.polar):
+            raise NotImplementedError(f'{label}: an infinite-element layer on rectangular cells is built for the '
+                                      'planar (x, y) grid only (the ring / polar metrics are not stretched): use a '
+                                      'triangle mesh')
+        if self._infinite is not None:
+            raise ValueError(f'{label}: one infinite-element layer per physics (select every part of the frame in '
+                             'one feature)')
+        if self.conformal_locator is not None or self.motional is not None:
+            raise NotImplementedError(f'{label}: an infinite-element layer on rectangular cells cannot be combined '
+                                      'with conformal boundaries (cut cells) or a motional EMF')
+        from ...fem.infinite_elements import TensorInfiniteLayer
+        system = self.system
+        layer = TensorInfiniteLayer(system, system.window_mask(mask, 'infinite-element layer'), pole_distance, label)
+        mirrored = sorted(set(layer.faces) & set(self.mirror_faces))
+        if mirrored:
+            raise ValueError(f"{label}: the infinite-element layer reaches {', '.join(mirrored)}, a model mirror plane "
+                             '(it cannot be stretched): leave the mirror sides out of the layer')
+        for face in layer.faces:
+            if face in self._driven_faces:
+                raise ValueError(f'{label}: {face} is driven by a terminal but reached by the infinite-element layer')
+            setattr(self.bcs, face, layer.checked_face_bc(face, getattr(self.bcs, face),
+                                                          BCSide('dirichlet', value=0.0)))
+        layer.bind(system)
+        self._infinite = layer
+        self._unit_solve = self._bases = None
+        return layer.stretch
+
+    def _check_infinite_layer(self):
+        """ValueError when a held cell (voltage / terminal / electrode), a source (applied or coupled) or an
+        electrolyte lies in the infinite-element layer (one host read)."""
+        layer = self._infinite.mask
+        xp = self.xp
+        checks = {'a held potential (voltage, terminal or electrode)': self.system.fixed_user,
+                  'a source (volume or perimeter, applied or coupled)':
+                      (self._applied_source_window != 0) | (self._source_window != 0)}
+        if self._ion_mask is not None:
+            checks['an electrolyte'] = self._ion_mask
+        found = to_host(xp.stack([xp.any(layer & value) for value in checks.values()]))
+        bad = [name for name, hit in zip(checks, found) if hit]
+        if bad:
+            raise ValueError(f"{self.spec.label} '{self.name}': the infinite-element layer is source-free open space "
+                             f"at the far-field value, but it holds {', '.join(bad)}: keep electrodes, sources and "
+                             'electrolytes inside the modelled region')
 
     def set_held_voltage(self, region: HeldRegion, voltage, hold=None, outline=None) -> None:
         """New voltage [V] of a voltage / terminal region (a reused sweep build): its faces still holding its BC take
@@ -806,12 +889,14 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
 
     def solution_state(self, materials=False) -> dict:
         """FieldSnapshots.solution_state plus the drive-unit amplitudes of the fields, their time and (waveforms) the
-        host basis fluxes: voltage() and the superposed held_flux read them (host scalars; the stored bases are not
-        copied). Without waveforms held_flux reads the live system, as every FieldSnapshots solver."""
+        host basis fluxes (and fluxes to infinity): voltage() and the superposed held_flux / exterior flux read them
+        (host scalars; the stored bases are not copied). Without waveforms held_flux reads the live system, as every
+        FieldSnapshots solver."""
         fluxes = self._basis_fluxes
         return {**super().solution_state(materials), 'amplitudes': dict(self._amplitudes),
                 'drive_time': self._drive_time,
-                'basis_fluxes': None if fluxes is None else {unit: list(values) for unit, values in fluxes.items()}}
+                'basis_fluxes': None if fluxes is None else {unit: list(values) for unit, values in fluxes.items()},
+                'basis_exterior': dict(self._basis_exterior)}
 
     def restore_solution(self, state) -> None:
         super().restore_solution(state)
@@ -819,6 +904,7 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         self._drive_time = state['drive_time']
         fluxes = state['basis_fluxes']
         self._basis_fluxes = None if fluxes is None else {unit: list(values) for unit, values in fluxes.items()}
+        self._basis_exterior = dict(state['basis_exterior'])
 
     def add_held_region(self, region: HeldRegion) -> HeldRegion:
         """Keep a voltage / terminal region for scalars(); returns it. Non-voltage drives go through add_drive_region."""
@@ -847,7 +933,27 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         scalars.update({f'{DRIVE_VOLTAGE_PREFIX}{region.name}': self.voltage(region) for region in self.drive_regions})
         if self.motional is not None:
             scalars.update(self.motional.scalars(self))
+        if self._infinite is not None:
+            scalars[EXTERIOR_SCALAR_NAMES[self.kind]] = self._exterior_flux()
         return {**scalars, **electrolyte_scalars(self.electrolytes)}
+
+    def _exterior_flux(self) -> float:
+        """exterior_current / exterior_charge [flux_unit] with an infinite-element layer: the flux leaving through the
+        outer faces it reaches (held at 0: to infinity), > 0 out, x 2 per model mirror plane (the images share the
+        exterior); waveforms: the basis fluxes at the amplitudes of the current fields."""
+        if self.waveforms:
+            if self._bases is None or not self._amplitudes:
+                raise RuntimeError(f"{self.spec.label} '{self.name}': the flux to infinity needs a step after the "
+                                   'last change')
+            flux = sum(self._amplitudes[unit] * value for unit, value in self._basis_exterior.items())
+        else:
+            flux = self._live_exterior_flux()
+        mirror = touch_factor(self.mirror_faces, self.mirror_faces) if self.mirror_faces else 1.0
+        return float(flux) * mirror
+
+    def _live_exterior_flux(self) -> float:
+        """Drawn-half flux leaving through the layer's outer faces in the last solve (> 0 out)."""
+        return -sum(self.system.face_inward_flux(face) for face in self._infinite.faces)
 
     def held_flux(self, region: HeldRegion) -> float:
         """Flux [flux_unit: A/m, C/m; axisymmetric A, C] leaving the held faces / cells of `region` (> 0 out);
@@ -1167,6 +1273,7 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         self._units = (*self.waveforms, *regions)
         # the stale bases go before the new ones are solved (one set alive; the base-only re-solve reuses its buffer)
         self._bases, self._basis_fluxes, self._amplitudes, self._unit_solve = {}, {}, {}, None
+        self._basis_exterior = {}
         for unit in (*self._units, None):
             # the bases differ only in held / face values: an assembled operator is re-eliminated, not rebuilt
             self._hold_state({unit: 1.0}, saved_bcs)
@@ -1195,6 +1302,8 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         for plane, array in zip(basis, (fields.V, fields.E_x, fields.E_y, fields.flux_x, fields.flux_y)):
             xp.copyto(plane, array[window])
         self._basis_fluxes[unit] = [self._region_flux(region, saved_bcs) for region in self.held_regions]
+        if self._infinite is not None:
+            self._basis_exterior[unit] = self._live_exterior_flux()
 
     def _superposition_amplitudes(self, time) -> dict:
         """{unit: amplitude} at `time` (None: 1): s(time) of each waveform, the UnitSolve potentials of the non-voltage
@@ -1264,6 +1373,10 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         if self.ionic_media:   # exact at the solved V (the solve used the tangent at the previous Newton iterate)
             charge, _ = self._ionic_terms(system.unknown2d)
             fields.rho_ion[window] = xp.where(system.fixed_user, 0.0, charge)
+        if self._infinite is not None:   # stretched-coordinate values in the layer: read 0 (as on element meshes)
+            q_joule = None if fields.q_joule is None else fields.q_joule[window]
+            self._infinite.zero_fields(fields.E_x[window], fields.E_y[window], fields.flux_x[window],
+                                       fields.flux_y[window], q_joule)
         for destination, source in self._derived_pml_copies:
             xp.copyto(destination, source)
 

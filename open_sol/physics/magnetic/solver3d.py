@@ -108,6 +108,12 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         self._permeability = None       # checked mu_dc_xx / _yy / _zz window views of the last full assembly
         self.prepare(domain)
 
+    def set_infinite_elements(self, mask, kind: str, center, axis: str = 'z', pole_distance: float = 0.0):
+        """Not built on rectangular cells (the stretch of MagneticPhysics.set_infinite_elements is 2D only):
+        NotImplementedError; tetrahedra (MagneticFEMPhysics3D) have it."""
+        raise NotImplementedError(f"magnetostatics_3d '{self.name}': no infinite-element layer on rectangular cells "
+                                  '(the cell stretch is built for 2D windows only): use a tetrahedron mesh')
+
     # --- PhysicsSolver contract ---------------------------------------------
 
     def prepare(self, domain) -> None:

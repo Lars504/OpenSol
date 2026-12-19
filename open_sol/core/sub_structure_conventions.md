@@ -539,10 +539,16 @@ A new accepted sync joins this list.
   (`fixed_region_outflow`, `face_inward_flux`) are whole-ring [c u m]; densities keep their units. Area factors stay
   separable 1D (`FaceGeometry`), never full-window arrays.
 - Half-cell ratios (`set_half_cell_ratios(axis, lower, upper)`, an owner opt-in after prepare; the 2D magnetostatic
-  psi form only): scale each cell's half lengths per axis (`FaceGeometry.half_length`; read link widths through
-  `link_lengths` / `outer_length`, never `length` directly). Both assembly paths apply them (the fused factors carry
+  psi form and set_coordinate_stretch below): scale each cell's half lengths per axis (`FaceGeometry.half_length`;
+  read link widths through `link_lengths` / `outer_length`, never `length` directly). Both assembly paths apply them (the fused factors carry
   6 ratio blocks of ones when unset, offsets 18 -> 24), so systems that do not opt in stay bit-identical. Refused
   with c_xy, held walls, apertures and the insulated-wall test (NotImplementedError); prepare resets them.
+- Coordinate stretch (`set_coordinate_stretch(half_ratios, area_factors)`, 2D planar (x, y) only, once per prepare;
+  the tensor infinite-element layer, `fem.infinite_elements.TensorLayerStretch`): replaces `metric` by one whose face
+  areas carry per-row / per-column factors and sets the half-cell ratios on top, so every face formula (both
+  assembly paths, fluxes, dissipation, energies from `face_conductances`) sees the stretch. Volumes stay physical:
+  `metric.x_face_volume_ratios` no longer cancels the transverse parts (cut cells are refused beside it), and any
+  source / capacity / loss in the stretched cells is the owner's to refuse. Prepare drops it (the owner re-binds).
 - Azimuthal order (`azimuthal_order=m`, axisymmetric (r, z) only): `azimuthal_diagonal` enters the operator diagonal
   BEFORE the conduction-diagonal copy, so the refreshes keep it; it is the axis rule (u_m -> 0 at r = 0, no BC) and
   anchors every c_xx > 0 cell. u = r_c (m = 1) is exact on any r widths, r_c^2 (m = 2) on uniform dr; the axis cell's

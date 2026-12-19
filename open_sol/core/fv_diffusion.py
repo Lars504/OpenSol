@@ -7,6 +7,8 @@ cell areas come from the window's core.metric.WindowMetric ((x, y), (r, z), (r, 
 azimuthal order m != 0 (symmetry 2.14) solves the amplitude u_m of u_m(r, z) cos(m phi): + c_xx m^2 / r_c^2 x volume on
 the diagonal, rings weighted by pi.
 Array-module agnostic: the Domain's backend (cupy / cupyx on the gpu, numpy / scipy on the cpu)."""
+from dataclasses import replace
+
 import numpy as np
 
 from ..solvers.pcg import DTYPE_PRECISIONS, SOLVER_DTYPE_NAMES, PCGSolver
@@ -21,7 +23,7 @@ from .fv_diffusion_3d import (FACE_AXIS_3D, FaceGeometry, anchor_link_graph, ass
 from .fv_diffusion_fused import (face_parameters, geometry_factors, launch_shape, positive_pattern_moved,
                                  reassemble_elimination, reassemble_entries)
 from .kernels import axis_first_reduce, twin
-from .metric import GRIDS, face_positions, ring_angle, window_metric, window_metric_3d
+from .metric import GRIDS, Separable, face_positions, ring_angle, window_metric, window_metric_3d
 from .monitors import FieldProbe
 from .solver_base import PhysicsSolver
 
@@ -413,6 +415,7 @@ class DiffusionSystem:
         # per axis None or (lower, upper) host half-cell length ratios (set_half_cell_ratios: an owner opt-in, reset by
         # prepare); None: every half cell is L / 2 (all other owners)
         self._half_ratios = None
+        self._stretched = False   # set_coordinate_stretch ran since the last prepare
         self.label = label                # () -> e.g. "heat 'heat'" (the runner names the physics after construction)
         self.unknown_name = unknown_name
         self.anchor_text = anchor_text
@@ -552,6 +555,7 @@ class DiffusionSystem:
                     (self.azimuthal_order ** 2 / r_centres ** 2)[:, None], dtype=dtype)
             # device face-area factors and physical lengths (1D factors; the polar r_c dphi lengths one window array)
             self._half_ratios = None   # of the previous window: the owner sets them again after prepare
+            self._stretched = False   # set_coordinate_stretch (its metric is replaced above): the owner sets it again
             self._geometry = FaceGeometry(self.metric, dtype, xp)
         dtype = self.dtype
         window_shape = self.window_shape
@@ -644,6 +648,7 @@ class DiffusionSystem:
         self.metric_3d = window_metric_3d(self.dx_window, self.dy_window, self.dz_window, domain.coordinates)
         # device face-area factors and physical lengths (small: 1D factors, lengths at most (wx, wy, 1))
         self._half_ratios = None   # of the previous window: the owner sets them again after prepare
+        self._stretched = False
         self._geometry = FaceGeometry(self.metric_3d, self.dtype, self.xp)
         # cell volume [m^3]: every source, loss and capacity term scales with it (product of the device factors)
         x_factor, y_factor, z_factor = (self.xp.asarray(factor, dtype=self.dtype)
@@ -693,6 +698,45 @@ class DiffusionSystem:
         self._half_ratios = tuple(half_ratios)
         metric = self.metric_3d if self.dimensions == 3 else self.metric
         self._geometry = FaceGeometry(metric, self.dtype, self.xp, self._half_ratios)
+        self.operator_dirty = True
+
+    def set_coordinate_stretch(self, half_ratios, area_factors) -> None:
+        """Owner opt-in (after prepare, which drops it; once per prepare; 2D (x, y) planar windows only): a separable
+        coordinate stretch of the window (an infinite-element layer: fem.infinite_elements.TensorLayerStretch) as
+        per-axis half-cell ratios (None or (lower, upper): set_half_cell_ratios) and per-axis transverse face-area
+        factors (None or (n,) host arrays, finite and > 0): the faces normal to the other axis take factor[i] along
+        this one (the x faces of row j have the area dy_j x area_factors[1][j]). Every face formula reads the stretched
+        metric / FaceGeometry (both assembly paths, flux and dissipation post-processing, error indicator); cell
+        volumes (sources, losses, capacities, densities) stay physical: the owner keeps those terms out of the
+        stretched cells. Marks the operator dirty."""
+        if self.dimensions != 2 or self.metric is None or not self.metric.cartesian_planar:
+            raise NotImplementedError(f"{self.label()}: a coordinate stretch needs a planar (x, y) 2D window, got "
+                                      f"{'a 3D one' if self.dimensions == 3 else self.metric.label()}")
+        if self._stretched:
+            raise RuntimeError(f"{self.label()}: the window is already stretched (one coordinate stretch per prepare)")
+        if len(half_ratios) != 2 or len(area_factors) != 2:
+            raise ValueError(f"{self.label()}: a coordinate stretch needs one half-ratio pair and one area factor "
+                             'entry per axis (2)')
+        factors = []
+        for axis, values in enumerate(area_factors):
+            if values is not None:
+                values = np.array(values, dtype=np.float64).reshape(-1)
+                if values.size != self.window_shape[axis] or not np.all(np.isfinite(values) & (values > 0.0)):
+                    raise ValueError(f"{self.label()}: area factors along axis {axis} must be "
+                                     f'{self.window_shape[axis]} finite values > 0')
+            factors.append(values)
+        metric = self.metric
+        x_area, y_area = metric.x_face_area, metric.y_face_area
+        if factors[1] is not None:
+            x_area = Separable(x_area.along_x, x_area.along_y * factors[1])
+        if factors[0] is not None:
+            y_area = Separable(y_area.along_x * factors[0], y_area.along_y)
+        self.metric = replace(metric, x_face_area=x_area, y_face_area=y_area)
+        self._geometry = FaceGeometry(self.metric, self.dtype, self.xp, self._half_ratios)
+        self._stretched = True
+        for axis, ratios in enumerate(half_ratios):
+            if ratios is not None:
+                self.set_half_cell_ratios(axis, *ratios)   # rebuilds the FaceGeometry from the stretched metric
         self.operator_dirty = True
 
     def held_mask(self):

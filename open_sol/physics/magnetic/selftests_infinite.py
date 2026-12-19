@@ -1,8 +1,9 @@
 """Self-tests of the infinite_elements feature (fem.infinite_elements, physics/magnetic/infinite_elements): a
 permeable cylinder (planar triangles, magnetostatics and magnetic_fields_ac), a permeable sphere (axisymmetric
 triangles, full and half model on a mirror plane; tetrahedra, gmsh) in a uniform applied field against the closed
-forms, and the energy of a bifilar line in open space; each against the same window truncated without the layer
-(the external field held on its faces, or A = 0), which must be clearly worse. magnetic_fields_transient (P1): a
+forms, and the energy of a bifilar line in open space (round wires on triangles; squares on rectangular cells in a
+cartesian frame); each against the same window truncated without the layer (the external field held on its faces, or
+A = 0), which must be clearly worse. magnetic_fields_transient (P1): a
 conducting permeable cylinder (planar) and half sphere (axisymmetric, on a mirror plane) in a stepped field, a few
 long backward-Euler steps to the DC limit = the open-space closed forms, and the exact energy balance. The edge-element
 types (magnetic_fields_ac_3d, magnetic_fields_transient_3d): an air coil and a permeable block in a field with a
@@ -18,7 +19,7 @@ from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, TIME_DEP
 from ...model.selftest_helpers import SubChecks, last_value, relative_error, scaled_worst_result, skip_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
-from .selftests import _MAGNETIC, MAGNETOSTATICS_TYPE_NAME, _derived_value, _energy_value
+from .selftests import _CELL, _MAGNETIC, MAGNETOSTATICS_TYPE_NAME, _derived_value, _energy_value, _model
 from .selftests_3d import MAGNETOSTATICS_3D_TYPE_NAME, _box
 from .selftests_ac import MAGNETIC_AC_TYPE_NAME
 from .selftests_ac_fem3d import MAGNETIC_AC_3D_TYPE_NAME
@@ -45,6 +46,23 @@ _WIRE_SPACING = 1.0 * _RADIUS      # m, d
 _WIRE_CURRENT = 1.0                # A
 _WIRE_ELEMENT = 0.025 * _RADIUS    # m, triangles in the wires (0.125 a elsewhere)
 _ENERGY_TOLERANCE = 5e-3           # relative W per m with infinite elements
+
+# Square bifilar line on rectangular cells (magnet_tensor_infinite_bifilar_energy): uniform cells h (the magnetic
+# selftests' _CELL), squares of side s carrying +-I (coils, 1 turn), centres d = 3 s apart along x through the centre
+# of a square window; 'infinite': a cartesian frame layer beyond the inner box (pole_distance 0), 'truncated': the same
+# window without it (A = 0 on its faces). Every edge on a cell edge: the rasterised squares and frame are exact. Closed
+# form W = L' I^2 / 2, L' = mu0 / pi ln(D_m / D_s): self GMD of a uniform square D_s = 0.447049 s, mutual GMD of two
+# aligned squares ln D_m = ln d + s^4 / (120 d^4) (a uniform square has no second complex moment, so the series
+# starts at the fourth: 1e-4 here). The truncated box (half-width 2 d) loses ~7 % of W (grounded-circle estimate
+# 2 (d / 2 R)^2 / ln(d / D_s)); the layer is expected well below 1 %: FV squares of 10 cells, P1 links across 10
+# layer cells.
+_TENSOR_CELL = _CELL               # m, h: the uniform mesh of selftests._model
+_TENSOR_SIDE = 10                  # cells, s
+_TENSOR_SPACING = 30               # cells, d
+_TENSOR_INNER = 50                 # cells, half-width of the modelled inner box
+_TENSOR_HALF = 60                  # cells, half-width of the window (a 10-cell layer)
+_SQUARE_GMD = 0.447049             # self GMD / side of a uniform square
+_TENSOR_ENERGY_TOLERANCE = 1e-2    # relative W with the layer (not calibrated)
 
 # 3D sphere (gmsh tetrahedra)
 _ELEMENT_3D = (0.3 * _RADIUS, 0.25 * _RADIUS)   # m, maximum element size, inside the sphere
@@ -96,6 +114,14 @@ def _bifilar_energy():
     """W [J/m] of the bifilar line in open space: L' I^2 / 2, L' = mu0 / pi (ln(d / b) + 1 / 4) (exact for round
     wires with uniform current, d > 2 b)."""
     return 0.5 * MU0 / math.pi * (math.log(_WIRE_SPACING / _WIRE_RADIUS) + 0.25) * _WIRE_CURRENT ** 2
+
+
+def _square_bifilar_energy():
+    """W [J/m] of two uniform square conductors (side s, centres d apart, +-I) in open space: L' I^2 / 2 with L' =
+    mu0 / pi (ln d + s^4 / (120 d^4) - ln(0.447049 s))."""
+    side, spacing = _TENSOR_SIDE * _TENSOR_CELL, _TENSOR_SPACING * _TENSOR_CELL
+    mutual = math.log(spacing) + (side / spacing) ** 4 / 120.0
+    return 0.5 * MU0 / math.pi * (mutual - math.log(_SQUARE_GMD * side)) * _WIRE_CURRENT ** 2
 
 
 # ---- specs ----
@@ -218,6 +244,36 @@ def _bifilar_runs():
     return runs
 
 
+def _square_bifilar_runs():
+    """'infinite' / 'truncated' on uniform rectangular cells (selftests._model, host SuperLU): squares 'square_go' /
+    'square_back' (+-I, coils of 1 turn), the cartesian frame 'layer' = window - inner box or nothing; derived W."""
+    cell = _TENSOR_CELL
+    size = 2.0 * _TENSOR_HALF * cell
+    centre = _TENSOR_HALF * cell
+    inner = _TENSOR_INNER * cell
+
+    def square(name, offset):
+        low = (_TENSOR_HALF + offset - _TENSOR_SIDE // 2) * cell
+        bottom = (_TENSOR_HALF - _TENSOR_SIDE // 2) * cell
+        return GeometrySpec(name, 'rectangle', {'x0': low, 'y0': bottom, 'x1': low + _TENSOR_SIDE * cell,
+                                                'y1': bottom + _TENSOR_SIDE * cell})
+    runs = {}
+    for run in ('infinite', 'truncated'):
+        geometry = [square('square_go', -_TENSOR_SPACING // 2), square('square_back', _TENSOR_SPACING // 2)]
+        features = [FeatureSpec('go', 'coil', ['square_go'], {'current': _WIRE_CURRENT, 'turns': 1}),
+                    FeatureSpec('back', 'coil', ['square_back'], {'current': -_WIRE_CURRENT, 'turns': 1})]
+        if run == 'infinite':
+            geometry += [GeometrySpec('layer_window', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': size, 'y1': size}),
+                         GeometrySpec('layer_hole', 'rectangle', {'x0': centre - inner, 'y0': centre - inner,
+                                                                  'x1': centre + inner, 'y1': centre + inner}),
+                         GeometrySpec('layer', 'difference', {'base': 'layer_window', 'subtract': ['layer_hole']})]
+            features.append(_layer_feature('cartesian', (centre, centre)))
+        runs[run] = _model(f'Self-test: square bifilar line energy on rectangular cells, {run} window',
+                           features, geometry=geometry, derived_values=[_energy_value()], size=(size, size),
+                           direct=True)
+    return runs
+
+
 def _sphere_3d_runs():
     """'spherical' / 'truncated': the permeable sphere in B0 z on gmsh tetrahedra (P2), the spherical shell layer or
     the field held on the window faces; B_abs probes. {} without gmsh."""
@@ -323,6 +379,16 @@ def _check_bifilar(results_by_name):
                                measured=measured, expected=expected, truncated_error=truncated)
 
 
+def _check_square_bifilar(results_by_name):
+    expected = _square_bifilar_energy()
+    measured = {run: _derived_value(results_by_name[run], 'W') for run in ('infinite', 'truncated')}
+    infinite = abs(measured['infinite'] / expected - 1.0)
+    truncated = abs(measured['truncated'] / expected - 1.0)
+    errors = {'energy': infinite, 'vs_truncated': infinite / truncated if truncated > 0.0 else math.inf}
+    return scaled_worst_result(errors, {'energy': _TENSOR_ENERGY_TOLERANCE, 'vs_truncated': _IMPROVEMENT},
+                               measured=measured, expected=expected, truncated_error=truncated)
+
+
 def _check_sphere_3d(results_by_name):
     if not results_by_name:
         return skip_result('gmsh not found (set OPEN_SOL_GMSH or put gmsh on PATH)')
@@ -378,6 +444,19 @@ INFINITE_2D_CASES = (
                      f'energy: its error must be >= 1 / {_IMPROVEMENT:g} x larger. error = the largest error over its '
                      'tolerance; tolerance 1.'),
         specs=_bifilar_runs, check=_check_bifilar),
+    SelfTestCase(
+        name='magnet_tensor_infinite_bifilar_energy',
+        label='Magnetostatics on rectangular cells: cartesian infinite elements, square bifilar line energy',
+        description=(f'Planar, uniform {_TENSOR_CELL * 1e6:g} um cells h: two squares of side s = {_TENSOR_SIDE} h, '
+                     f'centres d = {_TENSOR_SPACING} h apart, carrying +-{_WIRE_CURRENT:g} A (coils, 1 turn) in a '
+                     f'window of half-width {_TENSOR_HALF} h with a cartesian frame layer beyond the inner box of '
+                     f'half-width {_TENSOR_INNER} h (pole_distance 0; every edge on a cell edge): the energy scalar '
+                     "(the layer counts) against L' I^2 / 2, L' = mu0 / pi (ln d + s^4 / (120 d^4) - ln(0.447049 s)) "
+                     '(the geometric mean distances of uniform squares), relative '
+                     f'{_TENSOR_ENERGY_TOLERANCE:g} (not calibrated); the window without the layer (A = 0 on its '
+                     f'faces, ~7 % low) must be >= 1 / {_IMPROVEMENT:g} x worse. Host SuperLU. error = the largest '
+                     'error over its tolerance; tolerance 1.'),
+        specs=_square_bifilar_runs, check=_check_square_bifilar),
 )
 
 INFINITE_AC_CASES = (

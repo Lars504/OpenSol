@@ -1,11 +1,12 @@
 """Physics-neutral 'infinite_elements' feature of the element-mesh types: the FeatureType factory (2D on triangles, 3D
-on tetrahedra) with the type's texts, apply, validation and memory hooks, its Params, the shared validation and the
-layer-mask memory items; the map itself is fem.infinite_elements, a solver takes the layer by set_infinite_elements.
+on tetrahedra; a type may add rectangular cells, the 2D 'cartesian' frame of fem.infinite_elements.TensorInfiniteLayer)
+with the type's texts, apply, validation and memory hooks, its Params, the shared validation and the layer-mask memory
+items; the map itself is fem.infinite_elements, a solver takes the layer by set_infinite_elements.
 A type's own module (physics/magnetic/infinite_elements.py) supplies texts and rules. Imports like
 model.definition_helpers."""
 from functools import partial
 
-from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.memory_estimate import BOOL_BYTES, MemoryEstimate
 from ..core.mirror import mirror_faces
 from ..fem.infinite_elements import INFINITE_ELEMENT_KINDS
@@ -71,9 +72,24 @@ def apply_infinite_elements_3d(ctx, solver, feature_spec, values, selection):
                                         axis=values['axis'], pole_distance=values['pole_distance'])
 
 
+def tensor_layer_memory(mesh) -> MemoryEstimate:
+    """Rectangular cells (fem.infinite_elements.TensorInfiniteLayer): the device bool layer mask over the window and
+    its negation (the solver zeroes the layer's cell fields with it), the host bool layer mask of the build; the
+    per-axis half-cell ratios, area factors and stretched metric are 1D (not booked). The operator keeps its size and
+    pattern (no time item)."""
+    cells = 1
+    for count in mesh.window_axis_cells:
+        cells *= int(count)
+    return MemoryEstimate.from_items(
+        items=(('infinite-element layer masks (device bool)', 2 * BOOL_BYTES * cells),),
+        host_items=(('infinite-element layer mask (host bool, build)', BOOL_BYTES * cells),))
+
+
 def layer_mask_memory(values, n_selected_cells, mesh):
     """Host bool masks of the layer, its inner region and outside (per element); the layer's higher-degree quadrature
-    is not booked (a thin shell)."""
+    is not booked (a thin shell). Rectangular cells: tensor_layer_memory."""
+    if getattr(mesh, 'kind', None) == TENSOR_MESH:
+        return tensor_layer_memory(mesh)
     elements = int(getattr(mesh, 'n_elements', 0))
     return MemoryEstimate.from_items(host_items=(('infinite-element masks (host bool)', 3 * BOOL_BYTES * elements),))
 
@@ -82,10 +98,12 @@ def infinite_elements_feature_type(three_d=False, *, summary, description, centr
                                    mirror_reason=RADIAL_MIRROR_REASON, centred_on_mirrors=None, apply=None,
                                    validate=None, memory_estimate=layer_mask_memory, grids=None) -> FeatureType:
     """The 'infinite_elements' domain_condition FeatureType of a triangle (2D) or tetrahedron (3D) type (grids: its
-    mesh kinds, default the one of the dimension; Params: infinite_elements_params). apply: default
-    apply_infinite_elements_2d / _3d. Validation: the shared rules (one per physics, never 'all', planar 2D has no
-    spherical layer, an axisymmetric spherical layer centred on the axis, a radial layer centred on every mirror plane
-    with mirror_reason ending the error), then validate(vctx, physics_spec, feature_spec, values, path) -> [Issue].
+    mesh kinds, default the one of the dimension; TENSOR_MESH only for a 2D type whose rectangular-cell solver takes
+    the 'cartesian' frame; Params: infinite_elements_params). apply: default apply_infinite_elements_2d / _3d.
+    Validation: the shared rules (one per physics, never 'all', planar 2D has no spherical layer, an axisymmetric
+    spherical layer centred on the axis, a radial layer centred on every mirror plane with mirror_reason ending the
+    error; on rectangular cells a 'cartesian' layer of a planar Cartesian 2D model only), then validate(vctx,
+    physics_spec, feature_spec, values, path) -> [Issue].
     centred_on_mirrors(vctx, physics_spec) -> True: every layer kind (also 'cartesian') is centred on the mirror
     planes (e.g. the centre is the origin of an applied potential)."""
     if grids is None:
@@ -130,8 +148,46 @@ def _validate(vctx, physics_spec, feature_spec, values, mirror_reason=RADIAL_MIR
             issues.append(Issue('error', path, 'an axisymmetric spherical layer is centred on the axis: set center_x '
                                                '(= r) to 0'))
     issues.extend(_mirror_centre_issues(vctx, physics_spec, values, path, kind, mirror_reason, centred_on_mirrors))
+    if on_tensor_mesh(vctx, physics_spec):
+        issues.extend(_tensor_issues(vctx, physics_spec, kind, path))
     if extra is not None:
         issues.extend(extra(vctx, physics_spec, feature_spec, values, path))
+    return issues
+
+
+def on_tensor_mesh(vctx, physics_spec) -> bool:
+    """The physics runs on rectangular cells (its mesh's kind; False when the mesh is unknown)."""
+    kind = getattr(vctx.mesh, 'kind', None)
+    if kind is None:
+        try:
+            kind = vctx.spec.mesh_of(physics_spec).kind
+        except KeyError:   # reported by the mesh checks
+            return False
+    return kind == TENSOR_MESH
+
+
+def _tensor_issues(vctx, physics_spec, kind, path):
+    """Rectangular cells (fem.infinite_elements.TensorInfiniteLayer): a 'cartesian' frame of a planar Cartesian 2D
+    model only; its shape (the window minus one inner box of cells) is checked at build."""
+    issues = []
+    if kind != 'cartesian':
+        issues.append(Issue('error', path, f"rectangular cells take a 'cartesian' layer (a frame of rectangles around "
+                                           f'an inner box) only, got {kind!r}: a ring / shell layer needs a triangle '
+                                           'mesh'))
+    dimensions = vctx.spec.dimensions
+    if dimensions != 2:
+        mesh = 'tetrahedron' if dimensions == 3 else 'triangle'
+        issues.append(Issue('error', path, f'an infinite-element layer on rectangular cells needs a 2D model, this one '
+                                           f'is {dimensions}D: use a {mesh} mesh'))
+        return issues
+    settings = vctx.registry.physics_type(physics_spec.type).settings
+    if is_axisymmetric(vctx.values(settings, physics_spec.settings)):
+        issues.append(Issue('error', path, 'an axisymmetric infinite-element layer is not built on rectangular cells: '
+                                           'use a triangle mesh'))
+    if vctx.spec.domain.coordinates != 'cartesian':
+        issues.append(Issue('error', path, f'an infinite-element layer on rectangular cells needs Cartesian '
+                                           f"coordinates, the domain is {vctx.spec.domain.coordinates!r}: use a "
+                                           'triangle mesh'))
     return issues
 
 

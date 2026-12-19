@@ -234,7 +234,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 
 ## Open boundaries (`open_boundaries.py`: infinite_elements, periodic_condition)
 - Both features run on triangles and tetrahedra for electric_currents, electrostatics, electric_currents_ac and
-  electric_currents_transient (not on tensor meshes: polar `angle_wrap` covers sectors there). One factory per
+  electric_currents_transient; on tensor meshes periodic_condition never (polar `angle_wrap` covers sectors there)
+  and infinite_elements only for `TENSOR_KINDS` (electric_currents, electrostatics) as a 'cartesian' frame on planar
+  Cartesian cells (below). One factory per
   feature (`infinite_elements_feature(kind)`, `periodic_feature(kind)`, kind 'currents' / 'electrostatics' / 'ac' /
   'transient'): texts, validation and memory items live there, the definitions only list them and call
   `apply_periodic_conditions` at create (after the mirror faces, before the contact layers and any face / electrode
@@ -263,6 +265,15 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Planar 2D with pole_distance 0 has no solution for a net line charge / current (ln r): validation errors for
   sources and unbalanced charge / current targets, a warning for voltage electrodes (converges like 1 / ln size);
   scripts calling `set_infinite_elements` directly are not checked.
+- Rectangular cells (`PotentialPhysics.set_infinite_elements`, `fem.infinite_elements.TensorInfiniteLayer`): the
+  window minus one inner box of cells, stretched in the FV geometry (`DiffusionSystem.set_coordinate_stretch`,
+  re-bound in `prepare`); reached faces held at V = 0 (ground at infinity; only insulation / Neumann 0 accepted
+  there afterwards, `_layer_face_bc`); one layer per physics; refused beside conformal boundaries (cut cells),
+  motional EMF, a mirror face it would reach, a driven face it would reach, and polar / axisymmetric / 3D
+  (validation `definition_infinite._tensor_issues`). Contents checked before each changed solve
+  (`_check_infinite_layer`: held cells, sources, ions). E, flux, q_joule read 0 in the layer; the exterior scalar
+  (`EXTERIOR_SCALAR_NAMES`) is minus the inward face flux of the reached faces (`_live_exterior_flux`), with
+  waveforms superposed from per-basis values (`_basis_exterior`, saved with the solution state).
 - Periodic ties join the electrode tie classes (one reduction); a stretch must repeat across every cut
   (`check_stretch_periodic`, in both orders of adding the two), and periodic faces refuse any other face condition
   (`set_face_bc`, the shared periodic validation; non-voltage drives on cuts in `drive_issues`).
@@ -593,7 +604,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Open boundaries (`selftests_open_boundaries.py`): infinite elements on axisymmetric triangles (sphere:
   electrostatics, AC, transient) and on builtin Kuhn tetrahedra (an eighth sphere on three symmetry planes in a
   cartesian layer: loose C, tight far field and Gauss); periodic cells on planar triangles (electrostatics, transient,
-  and an AC strip cell whose second current path exists only through the cut). Breakdown (`selftests_breakdown.py`):
+  and an AC strip cell whose second current path exists only through the cut); on rectangular cells two square
+  terminals in a cartesian frame (`potential_tensor_infinite_square_pair`, tolerance uncalibrated). Breakdown (`selftests_breakdown.py`):
   plates (tensor), coax (planar P2), concentric spheres (axisymmetric P2, erf closed form); none on tetrahedra.
 - Element-mesh features with an analytic example each (cpu, listed in examples/README.md): capacitance /
   conductance / admittance matrices, force_calculation, infinite_elements, periodic_condition, contact_layer,
