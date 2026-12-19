@@ -278,7 +278,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (A_phi of an axial magnet shell has a 1 / r part, not in P2: needs a convergence tolerance), held regions in any
   triangle self-test.
 
-## Periodic / sector conditions (`periodic.py`; magnetostatics, magnetic_fields_ac, magnetic_fields_transient, magnetic_fields_h_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d and magnetic_fields_transient_3d on tetrahedra)
+## Periodic / sector conditions (`periodic.py`; magnetostatics, magnetic_fields_ac, magnetic_fields_transient, magnetic_fields_h_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d, magnetic_fields_transient_3d and magnetic_fields_h_transient_3d on tetrahedra)
 - `periodic.py` holds only the magnetic texts and rules (Nedelec degree, moving band, external field) as hooks of
   the shared feature `model.definition_periodic` (condition, Params, shared validation, apply, mesh axes), which it
   re-exports; a rule every type needs goes there (Param names / choices are model JSON for every type using it).
@@ -333,6 +333,21 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   copies; isolated conductors stay); an edge tied to minus itself raises (no zero classes: mesh a node at a half
   turn's centre). Totals: window x copies, a region reaching a cut x copies (one off the cuts: one copy),
   magnetisation of the drawn part.
+- magnetic_fields_h_transient_3d (`h_periodic_feature_type(three_d=True)`, the 2D H hooks: `_h_condition_issues`
+  reads B_x / B_y / B_z when present; `sector_factor` / `periodic_faces` / `antiperiodic_faces` / `sector_rotation`
+  on the solver, the copies in `window_mirror_factor`): edges tied by `nedelec_edge_pairs` per side. Unlike 2D the
+  reduction is over the FREE set only: `_bind_held` first holds every class with a held member whole
+  (`propagate` of a 0 seed; the cut rims on held faces are held) and every zero class (antiperiodic axis edges) at 0,
+  the applied profile takes the values its face-held members imply (`propagate`; disagreement = held faces that are
+  no images: ValueError); then `self._ties.reduction(free)`. The factor sees `_reduced(data)` (P^T K_ff P of the
+  pattern's free block), every free-set solve goes through `_solve` (P^T rows, P y back) — Newton, `_saddle`, so
+  circuit_solve too; never `self._factor.solve` directly. Free-set vectors stay full size (x_free = P y keeps the
+  ties), so the convergence test, line-search slope (y . P^T r) and energy identity (h_free . r_free = 0) hold
+  unchanged. No scalar potential / cuts / multiplier here: the ties keep the operator SPD. Refused at the build: a
+  driven conductor beside any cut (`_bind_conductors`), a conductor owning a face on a cut, a non-self-image external
+  field (per condition), face conditions / mirror planes on a cut, a rotation with a mirror plane or another
+  condition. The builtin Kuhn meshes pair under translations and the lower-corner quarter turn about z, but are not
+  mirror symmetric: a half turn on a face needs a mirrored mesh (the self-test builds one).
 - magnetic_fields_transient_3d: the solve's unknowns are the class roots. Every free-set vector into the solve goes
   through `_solve_vector` (P^T v[free]: loads, port / coil columns, conductor couplings, Newton residuals), every
   operator through `_reduced` (P^T K P of the pattern's free block, before the border; cached c0 / dt operators hold
@@ -1538,6 +1553,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   structure: keep the two in step when changing either. Unknowns: Whitney circulations on `nedelec_dofs_3d(mesh, 1)`
   (dof = mesh edge, lower -> higher node, no signs: tets keep ascending nodes); J = curl H per element; B / H are
   element means of the Whitney field ((grad L_b - grad L_a) / 4).
+- Periodic / sector conditions: bullet in "Periodic / sector conditions" (free-set reduction: `_reduced` / `_solve`).
 - Scope: linear diagonal mu or isotropic saturation (bullet "Saturation" of the 2D type), straight elements (curved raises), no PML shell use (window elements only; a hole in
   the window boundary raises), no closed conductor rings (a ring's net current needs a thick cut / the air's first
   cohomology; a conductor feature with no window-side patch raises).
@@ -1748,7 +1764,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   to H_p / 2, constant J_c and Kim, against a 1D power-law solution (energy, loss, 2 x magnetisation) and Bean (-Kim)
   loosely, plus the energy balance (the Newton residual). A fourth case: the 'wire' bar (same mesh and steps) driven
   by V1 through R1 = R_bar of an external circuit, as the 2D `magnetic_h_circuit_wire_dc` (DC current V / (R + R_bar),
-  its voltage, the circuit probes' sum dt V I against input_energy). Tolerances set before a first run
+  its voltage, the circuit probes' sum dt V I against input_energy). A fifth case
+  (`magnetic_h3d_periodic_slab_step`, the 3D twin of `magnetic_h_periodic_slab_step`): copper filling a 2 x 2 x 32
+  cube window (half the A case's cube), x and y periodic (3 x 2 copies), the stepped field on the z faces against the
+  slab series (probe, loss x 6, balance); plus a scripted half-turn antiperiodic sector (a Kuhn half box mirrored
+  across the y_lo midpoint) against its full model (element B / J, energies). Tolerances set before a first run
   (uncalibrated).
 - `selftests_curie.py` (coupling/definitions_curie): the law, the scaled tables against tables rebuilt with B - mu0 H
   x s and the AC effective reluctivity of the rebuilt table (no run); a 1D core between two current sheets (P2,

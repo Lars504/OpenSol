@@ -1,8 +1,10 @@
 """Model-layer definition of the 'magnetic_fields_h_transient_3d' physics type (3D H formulation of time-domain
-magnetics on tetrahedra, with model mirror planes: E-J power-law superconductors, normal conductors, transport currents
-through conductors crossing the window, a uniform applied field; settings, materials, features, validation, estimates,
-scalars) and its selftest loader; registered through definition.py. The create builds MagneticHTransientFEMPhysics3D
-(h_formulation3d.py) with the model mirror faces; conductors take drive 'current' or 'circuit' (external_circuit).
+magnetics on tetrahedra, with model mirror planes and periodic / sector conditions: E-J power-law superconductors,
+normal conductors, transport currents through conductors crossing the window, a uniform applied field; settings,
+materials, features, validation, estimates, scalars) and its selftest loader; registered through definition.py. The
+create builds MagneticHTransientFEMPhysics3D (h_formulation3d.py) with the model mirror faces and the periodic
+conditions (periodic.py: h_periodic_feature_type(three_d=True)); conductors take drive 'current' or 'circuit'
+(external_circuit).
 Imports no cupy at module level."""
 import math
 from dataclasses import replace
@@ -34,6 +36,7 @@ from .definition_magnetostatics import external_field_mirror_issues, mirror_plan
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, superconductor_feature
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
 from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_3D_SCHEMA, SATURATION_ARRAY
+from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, h_periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_H_3D_FIELD_INFOS
 from .superconductor import SUPERCONDUCTOR_FEATURE
 
@@ -263,8 +266,9 @@ def _validate_h3d(vctx, physics_spec, settings_values):
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
     """MagneticHTransientFEMPhysics3D with the build's 'linear' runtime, the model mirror faces
-    (core.mirror.mirror_faces, this physics' signs: +1 n x H = 0 held, -1 natural) and one add_bh_curve per material
-    region with a bh_curve."""
+    (core.mirror.mirror_faces, this physics' signs: +1 n x H = 0 held, -1 natural), the periodic / sector conditions
+    (periodic.apply_periodic_conditions: edge ties and copy factor, checked at the build) and one add_bh_curve per
+    material region with a bh_curve."""
     from .h_formulation3d import MagneticHTransientFEMPhysics3D   # lazy: the solver imports cupy
     solver = MagneticHTransientFEMPhysics3D(ctx.domain, values['time_step'],
                                             air_resistivity=values['air_resistivity'],
@@ -275,6 +279,7 @@ def _create(ctx, physics_spec, values):
                                             adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING],
                                             time_tolerance=values[TIME_TOLERANCE_SETTING])
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
+    apply_periodic_conditions(ctx, physics_spec, solver)   # edge ties and copy factor (checked at the build)
     add_h_bh_curves(ctx, solver)
     return solver
 
@@ -331,6 +336,12 @@ _CONDUCTOR_DOF_VALUES = 12
 # the line-search change (5 x 12), |H|, mu, mu_d, W (4 x 4), the tangent's weighted functions and projections (72 + 24),
 # blocks (36), forces (6), a line-search trial's terms (12 + 16)
 SATURABLE_ELEMENT_VALUES_3D = 326
+# periodic ties (fem.periodic_constraints, counted from the code): per edge the union-find classes (root, sign, the
+# full-length root / sign maps, the class order of propagate) and the reduction's free ids, columns, signs, masters,
+# P^T r / P y temporaries: 9 x 8 B + 1 (bool); per tangent entry the P^T K P slot map and its keys (int64 x 2), the
+# reduced CSR (an upper figure: as many entries) with its indices (float64 + int64 + int64 for the canonical sort)
+_TIE_DOF_BYTES = 73
+_TIE_ENTRY_BYTES = 40
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -342,7 +353,9 @@ def _memory_estimate(settings_values, mesh, context):
     (circuit.kept_factor_krylov_item), the saturable elements' point arrays (definition_h.h_saturable_fraction of the
     elements: SATURABLE_ELEMENT_VALUES_3D), with circuit-driven conductors the external circuit's port columns and
     responses over the edges and held edges (core.circuit.response_cache_bytes, RESPONSE_CACHE_SIZE operators) and the
-    tangent's held rows (CSR, _held_edges x the row entries); device: the float32 element fields (uncalibrated)."""
+    tangent's held rows (CSR, _held_edges x the row entries), beside a periodic_condition the tie classes, P and the
+    reduced tangent P^T K P with its slot map (_TIE_DOF_BYTES / _TIE_ENTRY_BYTES; the factor counted on all edges: an
+    upper figure); device: the float32 element fields (uncalibrated)."""
     from .h_formulation3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
     dofs = _unknowns(mesh)
     elements = int(mesh.n_elements)
@@ -386,6 +399,9 @@ def _memory_estimate(settings_values, mesh, context):
                          + ports * FLOAT64_BYTES * size),
                         ('tangent held rows K[held, :] (CSR, external circuit, host float64)',
                          int(FLOAT64_CSR_ENTRY_BYTES * _ROW_ENTRIES * held)))
+    if _enabled(context, PERIODIC_FEATURE):   # the factor stays on all edges (an upper figure)
+        built_items += (('periodic tie map: classes, P and the reduced tangent P^T K P with its slot map (host)',
+                         _TIE_DOF_BYTES * dofs + _TIE_ENTRY_BYTES * entries),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
 
 
@@ -404,6 +420,14 @@ _ACCEPT_NUMPY_CALLS = 120
 _SATURABLE_ITERATION_BYTES = 8 * (72 + 5 * 12 + 6 * 4) + 8 * (2 * 72 + 24 + 2 * 36) + 36 * 8 * 2
 _SATURABLE_LAW_BYTES = 8 * (72 + 4 * 12 + 6 * 4)   # one line-search evaluation: the trial field, terms, two sums
 _SATURABLE_NUMPY_CALLS = 40
+
+# beside a periodic_condition (fem.periodic_constraints.MasterSlaveReduction): per tangent P^T K P (the slot-map
+# gather and its bincount over the tangent entries), per solve P^T r (a weighted bincount) and P y (a gather), host
+# bytes and numpy calls counted from the code
+_TIE_REDUCE_BYTES_PER_ENTRY = 40
+_TIE_MAP_BYTES_PER_DOF = 48
+_TIE_REDUCE_NUMPY_CALLS = 4
+_TIE_MAP_NUMPY_CALLS = 6
 
 # per CG iteration of a kept-factor re-solve (circuit.RecycledFactor): float64 edge vector passes (the update,
 # residual, direction, three dots, the norm) and numpy calls besides its CSR product and back-substitution
@@ -438,8 +462,10 @@ def _time_estimate(settings_values, mesh, context):
     (base + one response per circuit-driven conductor: per step, an upper figure for a linear model, whose responses
     are cached per operator) and, nonlinear, the move of the held edges onto the circuit currents, the tangent's held
     rows beside each assembly, and the sub-steps of its breakpoints and adaptive steps
-    (circuit_feature.circuit_substep_item). Adaptive steps, rejections, Newton retakes and the circuit's own network
-    solves are not counted (not_estimated)."""
+    (circuit_feature.circuit_substep_item). Beside a periodic_condition each tangent's reduction P^T K P and each
+    solve's P^T r / P y maps (the factor priced on all edges: an upper figure; a kept-factor CG re-solve maps once per
+    solve, its products counted on the full pattern). Adaptive steps, rejections, Newton retakes and the circuit's own
+    network solves are not counted (not_estimated)."""
     unknowns = float(_unknowns(mesh))
     elements = float(mesh.n_elements)
     entries = float(_entries(mesh))
@@ -495,6 +521,14 @@ def _time_estimate(settings_values, mesh, context):
     if circuit and not nonlinear:   # one coupled solve per step: its base, the port responses
         per_tangent = 1.0 + ports
     solves, factorizations = iterations * per_tangent, iterations if nonlinear else (2.0 if bdf2 else 1.0)
+    if _enabled(context, PERIODIC_FEATURE):   # P^T K P beside each tangent assembly, P^T r and P y per solve
+        items.extend((
+            te.TimeItem('periodic reduction P^T K P', 'iteration', factorizations, kind,
+                        (te.HostStream(_TIE_REDUCE_BYTES_PER_ENTRY * entries), numpy_calls(_TIE_REDUCE_NUMPY_CALLS)),
+                        per_step=nonlinear, counter=counter if nonlinear else ()),
+            te.TimeItem('periodic maps P^T r and P y', 'iteration', solves, kind,
+                        (te.HostStream(_TIE_MAP_BYTES_PER_DOF * unknowns), numpy_calls(_TIE_MAP_NUMPY_CALLS)),
+                        per_step=True, counter=counter if nonlinear else (), counter_scale=per_tangent)))
     if nonlinear and _kept_factor_reuse(settings_values, context):   # about one factorisation per step, CG re-solves
         work = kept_factor_newton_work(iterations, per_tangent)
         solves, factorizations = work['solves'], work['factorizations']
@@ -581,7 +615,9 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'objects several object sizes from the faces (they hold the undisturbed field). Without it the default faces hold '
     'n x H = 0 (plus the transport conductors\' fields). Beside model mirror planes it must fit each: normal to an even '
     'plane (symmetry), along an odd one (magnetic insulation as the mirror of another physics); validation error, the '
-    'build raises too.')
+    'build raises too. Beside a periodic_condition it must be its own image (sign x the rotated B0 = B0: any field '
+    'with a periodic translation, one along the axis of a periodic sector, one normal to the axis of an antiperiodic '
+    'half turn, else 0); the cut faces are not held.')
 _CONDUCTOR_DESCRIPTION = (
     'A conductor carrying a prescribed net current I(t) = current x the waveform through the selected domains (in '
     'parallel: one voltage; superconducting or sigma_dc > 0 elements only), which must cross the window: they meet the '
@@ -596,7 +632,9 @@ _CONDUCTOR_DESCRIPTION = (
     'faces away from what you measure. Every outer face that is no model mirror plane must then keep the default '
     '(validation error otherwise). Lying against an even mirror plane (symmetry) it joins its image in parallel: '
     'current is that of the joined conductor (the drawn part carries half per plane); reaching an odd plane raises; a '
-    'driven conductor between two mirror planes on one axis is refused. Refused at the build: closed rings and bodies '
+    'driven conductor between two mirror planes on one axis is refused. Beside a periodic_condition only current 0 '
+    '(validation error: its line field would need the row of periodic copies), and a conductor reaching a periodic cut '
+    'raises at the build. Refused at the build: closed rings and bodies '
     'inside the window (a ring\'s current needs a cut: not supported), one patch or more than two, both on one side, a '
     'patch on a face set by a face feature. current 0: no net current (eddy currents only). Drive circuit: the '
     'current is that of the X element naming this feature in the external_circuit (from n+ into the conductor = from '
@@ -631,7 +669,9 @@ _SCALARS_HELP = (
     'centre (air currents included; of the unfolded window, nan with two mirror planes on one axis). Per enabled '
     'superconductor and conductor <feature>_loss [W], _energy [J], _cycle_loss [J] (x 2 per mirror plane the region '
     'reaches), _magnetization_x / _y / _z [A/m] (about its centroid, per volume, of the region joined with its images); '
-    'per conductor <feature>_current [A] (of the joined conductor) and _voltage [V].')
+    'per conductor <feature>_current [A] (of the joined conductor) and _voltage [V]. Beside a periodic_condition the '
+    'window totals count every copy (cells or sectors) and a region reaching a periodic cut x the copies (else one '
+    'copy); the moment and the magnetisations are those of the drawn copy.')
 _PHYSICS_DESCRIPTION = (
     'Time-domain magnetic fields in 3D by the H formulation: the magnetic field on lowest-order edge elements of '
     'tetrahedra, the current J = curl H constant per element, mu dH/dt + curl(rho(J) J) = 0. E-J power-law '
@@ -641,7 +681,9 @@ _PHYSICS_DESCRIPTION = (
     'outer faces, giving their voltage), the current prescribed or set by an external circuit (SPICE-like netlist '
     'solved with the field). Model mirror planes: symmetry features (current even, n x H = 0 held), the '
     'planes of other physics (their parity: perfect magnetic conductor even, magnetic insulation odd, natural); totals '
-    'count the images. Backward Euler or BDF2, optional adaptive steps; Newton with an exact line search per step, a '
+    'count the images. Periodic / sector conditions (periodic_condition) tie the edge circulations of two faces (one '
+    'cell of a row, one sector of a ring; totals count every copy). Backward Euler or BDF2, optional adaptive steps; '
+    'Newton with an exact line search per step, a '
     'failed step retaken shorter. Outputs: B, H, J, E, the loss density and J / J_c per element; the AC loss per '
     'cycle, instantaneous loss and magnetisation per superconductor and conductor, transport voltages, the window '
     'magnetic moment, the energy balance. Permeability: linear (diagonal mu_dc) or saturating (saturation_polarization '
@@ -704,6 +746,7 @@ _FEATURES = (
                 validate=validate_points_inside, grids=_GRIDS),
     external_circuit_feature(('conductor',), _GRIDS, analyses=('transient',)),
     circuit_probe_feature(_GRIDS),
+    h_periodic_feature_type(three_d=True),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_H_3D_FIELD_INFOS.values())
@@ -739,6 +782,7 @@ MAGNETIC_FIELDS_H_TRANSIENT_3D = PhysicsType(
     backends=('gpu', 'cpu'),   # host-assembled system; the float32 element fields on the Domain's xp
     grids=_GRIDS,
     mesh_method=_mesh_method,
+    mesh_periodic_axes=periodic_mesh_axes,
 )
 
 
