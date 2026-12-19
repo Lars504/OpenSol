@@ -272,11 +272,12 @@ class MagneticFEMSystem:
         """True when an element follows a saturating curve (Newton runs)."""
         return (bool(self.curves) and bool((self.curve_index >= 0).any())) or self.magnet is not None
 
-    def constitutive(self, elements, flux, tangent=True):
+    def constitutive(self, elements, flux, tangent=True, frozen=False):
         """(H_curve = dw/dB (m, q, 2), D = dH/dB (m, q, 2, 2) or None, w (m, q)) at flux densities (m, q, 2) of mesh
         elements: linear diag(nu) B and B . diag(nu) B / 2, saturating nu(|B|) B with D = nu I + (nu_d - nu) e e^T
         (e = B / |B|; nu I at B = 0), nonlinear magnets their MagnetLaw (remanence included). Remanence of the linear
-        elements is a load, not part of this law."""
+        elements is a load, not part of this law. frozen: D = nu(|B|) I (the secant) on the curve elements instead (the
+        frozen-permeability operator of the coil matrix; magnets keep their tangent)."""
         nu = self.reluctivity[elements][:, None, :]
         field = nu * flux
         energy = 0.5 * np.sum(field * flux, axis=-1)
@@ -298,7 +299,7 @@ class MagneticFEMSystem:
             if tangent:   # nu I + (nu_d - nu) e e^T written per component (no (k, q, 2, 2) temporaries)
                 safe = np.where(magnitude > 0.0, magnitude, 1.0)
                 along_x, along_y = local[..., 0] / safe, local[..., 1] / safe
-                excess = differential - secant
+                excess = np.zeros_like(secant) if frozen else differential - secant
                 cross = excess * along_x * along_y
                 block = np.empty(local.shape + (2,))
                 block[..., 0, 0] = secant + excess * along_x * along_x
@@ -538,6 +539,35 @@ class MagneticFEMSystem:
         potential = self._lifted_solve(self._linear_matrix, potential, loads)
         self._state = self._point_state(potential)
         return potential
+
+    def compliance_matrix(self, densities) -> np.ndarray:
+        """(n, n) G_ij = b_i . K^-1 b_j of per-element current densities (n, n_elements) [A/m^2] (b = their loads int J
+        phi dV, per radian when axisymmetric), every fixed dof at 0 and no other load (remanence, external field, the
+        solve's sources): the superposition columns of a coil matrix. K is the operator of the last solve: linear, the
+        kept factor (n back-substitutions, no refactorisation); saturating or nonlinear magnets, the frozen operator at
+        the last solve's B (constitutive(frozen=True): curves their secant nu(|B|) I, magnets their tangent), assembled
+        and factorised once (the next Newton step refactorises anyway). values, the point state and n_solves are not
+        touched. Symmetric up to the solve's round-off / tolerance (the caller checks)."""
+        if self.n_solves == 0 or self.operator_dirty or self.reluctivity is None:
+            raise RuntimeError(f'{self.label()}: the coil matrix needs a solve of the current model first')
+        densities = np.asarray(densities, dtype=np.float64)
+        loads = np.zeros((densities.shape[0], self.dofs.n_dofs))
+        for row, density in enumerate(densities):
+            self.check_layer_sources(density)
+            loads[row] = assemble_load(self.dofs, np.where(self.window_elements, density, 0.0),
+                                       axisymmetric=self.axisymmetric)
+        if self.nonlinear:
+            flux = quadrature_flux_density(self.blocks, self.values[self._window_index])
+            self._factorize(self._reduced_tangent([self.constitutive(block.elements, block_flux, frozen=True)[1]
+                                                   for block, block_flux in zip(self.blocks, flux)]))
+        elif self._linear_matrix is None:
+            self._linear_matrix = self._assemble_linear()
+        free = self._free
+        responses = np.zeros_like(loads)
+        for row, load in enumerate(loads):
+            rhs = self.restrict_free(load[free])
+            responses[row, free] = self.prolong_free(self._solve_factorized(rhs, np.zeros(rhs.shape[0])))
+        return loads @ responses.T
 
     def _newton(self, potential, loads, tolerance, max_iterations):
         """Exact-tangent Newton on W with the Armijo test W(a + s d) <= W(a) + ARMIJO_FRACTION s R . d (+ round-off

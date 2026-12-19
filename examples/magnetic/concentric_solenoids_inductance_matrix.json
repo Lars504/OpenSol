@@ -1,0 +1,75 @@
+{
+  "title": "Two concentric long solenoids in a flux-tight tube: inductance matrix and SPICE subcircuit (magnetostatics, axisymmetric, analytic)",
+  "description": "Self and mutual inductances of two nested long solenoids inside a closed tube, from the inductance_matrix feature (one extra solve per coil), against the closed form; the result also carries a SPICE subcircuit of the pair.\n\n### Model\n- `magnetostatics`, axisymmetric (x = r, y = z), quadratic (P2) triangles of `h_el` (about 500): a slice of height `l_slice` of two infinitely long coaxial solenoids.\n- `inner`: a coil on the shell `a1` < r < `a1` + `t1` with `N1` turns in the slice at `I1`; `outer`: a coil on `a2` < r < `a2` + `t2` with `N2` turns at `I2`. Air everywhere.\n- Faces: `symmetry` on the top and bottom of the slice (the solenoids continue: B crosses them at right angles); the outer face r = `R_t` keeps the default magnetic insulation (A_phi = 0): a flux-tight tube, e.g. a superconducting or thick copper can at high frequency, so the flux of the coils must return between the outer coil and the tube; the axis holds A_phi = 0.\n- The two symmetry faces are model mirror planes: every total counts the slice and its images (x 2 per plane, x 4 here), so the matrix is that of a section 4 `l_slice` long with 4 x the drawn turns (the coil results' mirror convention).\n- `lmatrix`: the inductance_matrix feature; the automatic direct solver.\n\n### Analytic\n- Ampere's law in the long slice: H_z falls linearly across each winding and is constant elsewhere; the tube fixes the constant by holding the total flux through r = R at zero, which shifts B_z everywhere by the uniform return field -Phi / (pi R^2) of each coil.\n- With mean squared radii q_k = (a^2 + a b + b^2) / 3 of each winding (a, b its radii) and s_k = a^2 + 2 a t / 3 + t^2 / 6 (the winding's own linkage average), per slice: L_kk = pi mu0 N_k^2 / l (s_k - q_k^2 / R^2), M = pi mu0 N1 N2 / l (q1 - q1 q2 / R^2); the free-space long solenoids (R -> infinity) give the textbook L = mu0 N^2 A / l and M = mu0 N1 N2 A_inner / l. The mirror factor 4 (`m_mirror`) multiplies all three (`L11_exact`, `L22_exact`, `M12_exact`).\n- Energy of the solved currents W = (L11 I1^2 + 2 M I1 I2 + L22 I2^2) / 2.\n- The fields hold terms in 1 / r, so P2 is not exact: on this mesh the inductances should agree well below 1e-4 (the P2 error of 1 / r over an element of h / r = 1 / 32 is ~1e-5).\n\n### Derived values tab\nRead from the `lmatrix` table (rows (inner, inner), (inner, outer), (outer, inner), (outer, outer)) and from the coil and energy results of the solve itself.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `L11` | self inductance of `inner` [H] | below 1e-4 (tolerance 1e-3) |\n| `M12` | flux linkage of `inner` per ampere in `outer` [H] | below 1e-4 (tolerance 1e-3) |\n| `M21` | flux linkage of `outer` per ampere in `inner` [H]: reciprocity, equal to `M12` | below 1e-4 (tolerance 1e-3) |\n| `L22` | self inductance of `outer` [H] | below 1e-4 (tolerance 1e-3) |\n| `linkage_inner` | flux linkage of `inner` in the solve with both currents: L11 I1 + M I2 [Wb] | below 1e-4 (tolerance 1e-3) |\n| `W_field` | field energy of the solve: (L11 I1^2 + 2 M I1 I2 + L22 I2^2) / 2 [J] | below 1e-4 (tolerance 1e-3) |\n\n### Curves & tables\n`magnetic.lmatrix` lists the four entries; its result also holds `asymmetry`, the largest |L_ij - L_ji| / max |L| of the computed matrix (round-off of the direct solver; a value above 1e-6 fails the result). The run directory (`python -m open_sol run`) holds `lmatrix.sub`: two coupled inductors L1 = L11 and L2 = L22 with a coupling K = M / sqrt(L11 L22) (about 0.49), pins `inner_p inner_n outer_p outer_n`; use it in a circuit netlist as `X<name> <node> <node> <node> <node> lmatrix` (the subcircuit's name may carry the physics name; see its first lines).\n\n### Notes\n- Well under a second on a CPU. The matrix costs one extra back-substitution per coil on the factor the solve kept; with a saturating material it would instead be taken on the frozen operator at the solved field (secant permeability), factorised once.\n- A larger tube radius `R_t` moves the values towards the free-space long-solenoid formulas; the coupling stays below 1 because the inner coil's own winding and the gap between the coils carry flux the other coil does not link.",
+  "version": 1,
+  "parameters": [
+    {"name": "I1", "expression": 1.0, "description": "current of the inner coil [A]"},
+    {"name": "I2", "expression": 0.5, "description": "current of the outer coil [A]"},
+    {"name": "N1", "expression": 20, "description": "turns of the inner coil in the drawn slice"},
+    {"name": "N2", "expression": 10, "description": "turns of the outer coil in the drawn slice"},
+    {"name": "a1", "expression": "8*mm", "description": "inner radius of the inner coil [m]"},
+    {"name": "t1", "expression": "1*mm", "description": "radial thickness of the inner coil [m]"},
+    {"name": "a2", "expression": "12*mm", "description": "inner radius of the outer coil [m]"},
+    {"name": "t2", "expression": "1*mm", "description": "radial thickness of the outer coil [m]"},
+    {"name": "R_t", "expression": "15*mm", "description": "radius of the flux-tight tube (domain width) [m]"},
+    {"name": "l_slice", "expression": "1*mm", "description": "height of the modelled slice [m]"},
+    {"name": "h_el", "expression": "0.25*mm", "description": "triangle size [m]"},
+    {"name": "m_mirror", "expression": 4, "description": "mirror factor of the two symmetry planes (x 2 each)"},
+    {"name": "q1", "expression": "(a1**2 + a1*(a1 + t1) + (a1 + t1)**2)/3", "description": "mean squared radius of the inner winding [m^2]"},
+    {"name": "q2", "expression": "(a2**2 + a2*(a2 + t2) + (a2 + t2)**2)/3", "description": "mean squared radius of the outer winding [m^2]"},
+    {"name": "s1", "expression": "a1**2 + 2*a1*t1/3 + t1**2/6", "description": "own-linkage mean of the inner winding [m^2]"},
+    {"name": "s2", "expression": "a2**2 + 2*a2*t2/3 + t2**2/6", "description": "own-linkage mean of the outer winding [m^2]"},
+    {"name": "L11_exact", "expression": "m_mirror*pi*mu0_const*N1**2/l_slice*(s1 - q1**2/R_t**2)",
+     "description": "self inductance of the inner coil [H]; derived: 4 pi mu0 N1^2 / l (s1 - q1^2 / R^2)"},
+    {"name": "L22_exact", "expression": "m_mirror*pi*mu0_const*N2**2/l_slice*(s2 - q2**2/R_t**2)",
+     "description": "self inductance of the outer coil [H]; derived: 4 pi mu0 N2^2 / l (s2 - q2^2 / R^2)"},
+    {"name": "M12_exact", "expression": "m_mirror*pi*mu0_const*N1*N2/l_slice*(q1 - q1*q2/R_t**2)",
+     "description": "mutual inductance [H]; derived: 4 pi mu0 N1 N2 / l (q1 - q1 q2 / R^2)"}
+  ],
+  "domain": {"size_x": "R_t", "size_y": "l_slice"},
+  "geometry": [
+    {"name": "inner", "kind": "rectangle", "params": {"x0": "a1", "y0": 0.0, "x1": "a1 + t1", "y1": "l_slice"}},
+    {"name": "outer", "kind": "rectangle", "params": {"x0": "a2", "y0": 0.0, "x1": "a2 + t2", "y1": "l_slice"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"mu_dc": 1.0}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetostatics",
+      "settings": {"geometry": "axisymmetric", "discretization": "quadratic"},
+      "features": [
+        {"name": "ends", "type": "symmetry", "selection": ["y_lo", "y_hi"], "params": {}, "enabled": true},
+        {"name": "inner", "type": "coil", "selection": ["inner"], "params": {"current": "I1", "turns": "N1"},
+         "enabled": true},
+        {"name": "outer", "type": "coil", "selection": ["outer"], "params": {"current": "I2", "turns": "N2"},
+         "enabled": true},
+        {"name": "lmatrix", "type": "inductance_matrix", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.B_y"], "sweep": null},
+  "derived_values": [
+    {"name": "L11", "expression": "inductance", "selection": [], "operation": "at", "source": "magnetic.lmatrix",
+     "at": 0, "reference": "L11_exact", "tolerance": 0.001},
+    {"name": "M12", "expression": "inductance", "selection": [], "operation": "at", "source": "magnetic.lmatrix",
+     "at": 1, "reference": "M12_exact", "tolerance": 0.001},
+    {"name": "M21", "expression": "inductance", "selection": [], "operation": "at", "source": "magnetic.lmatrix",
+     "at": 2, "reference": "M12_exact", "tolerance": 0.001},
+    {"name": "L22", "expression": "inductance", "selection": [], "operation": "at", "source": "magnetic.lmatrix",
+     "at": 3, "reference": "L22_exact", "tolerance": 0.001},
+    {"name": "linkage_inner", "expression": "flux_linkage", "selection": [], "operation": "at",
+     "source": "magnetic.inner", "at": 0, "reference": "L11_exact*I1 + M12_exact*I2", "tolerance": 0.001},
+    {"name": "W_field", "expression": "magnetic_energy", "selection": [], "operation": "expression",
+     "reference": "(L11_exact*I1**2 + 2*M12_exact*I1*I2 + L22_exact*I2**2)/2", "tolerance": 0.001}
+  ],
+  "analytic_curves": []
+}

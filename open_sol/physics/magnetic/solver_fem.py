@@ -30,6 +30,10 @@ from .thin_layers import ThinGap, gap_matrix, window_edge_sides
 DISCRETIZATIONS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Lagrange order
 ELEMENT_FIELDS = ('A', 'B_x', 'B_y', 'B_abs', 'H_x', 'H_y', 'w_mag', 'J_coupled', 'J_applied')
 NODAL_FIELDS = ('B_x', 'B_y', 'H_x', 'H_y')
+# inductance_matrix: largest relative asymmetry of the unscaled matrix b_i . K^-1 b_j taken as round-off of a double /
+# single precision solve (backward-stable factor: ~eps x cond(K) in the worst case, cond ~ mu contrast / h^2)
+RECIPROCITY_ROUNDOFF = 1e-6
+RECIPROCITY_SINGLE = 1e-3
 
 
 @dataclass(eq=False)
@@ -287,6 +291,7 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         self._source_dirty = True
         self._magnet = None          # magnet_law.MagnetLaw: its caps persist across re-solves of this build
         self._magnet_elements = np.zeros(0, dtype=np.int64)
+        self.inductance_asymmetry = None   # of the last inductance_matrix (diagnostic)
 
     def finalize(self) -> None:
         """Materials, constraints and (without saturating elements) the factorised operator: fails early on a
@@ -482,6 +487,41 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         inductance = linkage / coil.current if coil.current != 0.0 else float('nan')
         return {'current': coil.current, 'turns': coil.turns, 'flux_linkage': linkage, 'inductance': inductance,
                 'mirror_factor': coil.mirror_factor}
+
+    def inductance_matrix(self) -> tuple:
+        """(coil names, L [n, n] in H/m planar, H axisymmetric): per coil j one solve with the load of unit current in j
+        alone (system.compliance_matrix: every fixed dof at 0, no remanence / external field / other source; linear:
+        the kept factor, saturating: the frozen secant operator at the last solve's B, nonlinear magnets their
+        tangent), L_ij = mirror_factor_i (x 2 pi axisymmetric) x b_i . a_j, b_i the load of coil i at 1 A (coil_results'
+        turns / area x int A dA). The unscaled G = b_i . a_j is symmetric (reciprocity): its max |G - G^T| / max |G| is
+        kept in inductance_asymmetry; above the linear solver's round-off / tolerance (_reciprocity_limit) ValueError.
+        The solution, fields and n_solves stay."""
+        if self.system.n_solves == 0 or self.system.operator_dirty or self._materials_dirty or self._source_dirty:
+            raise RuntimeError(f'{self._label()}: the inductance matrix needs a solve of the current model first')
+        if not self.coils:
+            raise ValueError(f'{self._label()}: the inductance matrix needs at least one coil')
+        densities = np.stack([np.where(coil.elements, coil.turns / coil.area, 0.0) for coil in self.coils])
+        compliance = self.system.compliance_matrix(densities)
+        scale = float(np.abs(compliance).max())
+        if not (np.isfinite(compliance).all() and scale > 0.0):
+            raise ValueError(f'{self._label()}: the inductance matrix is not finite or zero (max |G| = {scale:g})')
+        self.inductance_asymmetry = float(np.abs(compliance - compliance.T).max()) / scale
+        limit = self._reciprocity_limit()
+        if self.inductance_asymmetry > limit:
+            raise ValueError(f'{self._label()}: the inductance matrix breaks reciprocity: max |L_ij - L_ji| / max |L| '
+                             f'= {self.inductance_asymmetry:.3g} of the unscaled matrix, above the linear solver\'s '
+                             f'limit {limit:.1g} (a solver tolerance too loose or a broken factor); use a direct '
+                             'double-precision linear solver or tighten its tolerance')
+        factors = np.array([coil.mirror_factor for coil in self.coils])
+        ring = self.ring_angle if self._axisymmetric else 1.0
+        return tuple(coil.name for coil in self.coils), ring * factors[:, None] * compliance
+
+    def _reciprocity_limit(self) -> float:
+        """Largest relative asymmetry of the unscaled coil matrix taken as round-off: RECIPROCITY_ROUNDOFF (double) /
+        RECIPROCITY_SINGLE (single precision), at least 100 x an iterative solver's tolerance (a direct one has 0)."""
+        solver = self.system.linear_solver
+        floor = RECIPROCITY_SINGLE if getattr(solver, 'precision', 'double') == 'single' else RECIPROCITY_ROUNDOFF
+        return max(floor, 100.0 * float(getattr(solver, 'tolerance', 0.0)))
 
     def field_energy(self) -> float:
         """Stored energy int w(B) dV of the window [J/m planar, J axisymmetric] times window_mirror_factor (its images

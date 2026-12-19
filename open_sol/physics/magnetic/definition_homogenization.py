@@ -1,6 +1,7 @@
 """FeatureTypes of the coil matrices and the homogenized windings / cores (added to the magnetic definitions'
-feature tuples): 'inductance_matrix' (magnetostatics_3d, tetrahedra), 'impedance_matrix' (magnetic_fields_ac and
-magnetic_fields_ac_3d), 'laminated_core' (magnetic_fields_ac) and the litz Params of the magnetic_fields_ac coil.
+feature tuples): 'inductance_matrix' (magnetostatics on triangles, magnetostatics_3d on tetrahedra), 'impedance_matrix'
+(magnetic_fields_ac and magnetic_fields_ac_3d), 'laminated_core' (magnetic_fields_ac) and the litz Params of the
+magnetic_fields_ac coil.
 The physics lives in the solvers (inductance_matrix / impedance_matrix / add_lamination) and homogenization.py. The
 matrix features also write a SPICE subcircuit of the windings (core.circuit_export.lumped_subckt kind 'pair', through
 model.definition_helpers.subckt_export)."""
@@ -28,16 +29,32 @@ _MATRIX_DESCRIPTION = (
     'entries plus names and the full matrix.')
 
 
-def _inductance_result(session, solver, marker, feature_spec, options):
+def _inductance_table(solver, marker, feature_spec, per_length):
+    """Table [coil_i, coil_j, inductance] of solver.inductance_matrix(), the full matrix and the subcircuit
+    (per_length: the per-metre matrix times the feature's length)."""
     names, matrix = solver.inductance_matrix()
     rows = [[names[i], names[j], float(matrix[i, j])] for i in range(len(names)) for j in range(len(names))]
-    result = {'kind': 'table', 'columns': ['coil_i', 'coil_j', 'inductance'], 'units': ['', '', 'H'], 'rows': rows,
-              'names': list(names), 'matrix': matrix.tolist()}
-    comment = (f'{feature_spec.name}: inductance matrix of the coils of {solver.type_label} (whole device; no winding '
-               'resistance)')
+    result = {'kind': 'table', 'columns': ['coil_i', 'coil_j', 'inductance'],
+              'units': ['', '', 'H/m' if per_length else 'H'], 'rows': rows, 'names': list(names),
+              'matrix': matrix.tolist()}
+    length = float(marker.values['length']) if per_length else None
+    comment = (f'{feature_spec.name}: inductance matrix of the coils of {solver.type_label} ('
+               + (f'planar: per-metre matrix x {length:.12g} m, no end effects' if per_length else 'whole device')
+               + '; no winding resistance)')
     result.update(subckt_export(feature_spec.name, lambda: lumped_subckt(
-        feature_spec.name, names, 'pair', inductance=matrix, comment=comment)))
+        feature_spec.name, names, 'pair', inductance=matrix, per_length=per_length, length=length, comment=comment)))
     return result
+
+
+def _inductance_result_2d(session, solver, marker, feature_spec, options):
+    """_inductance_table plus 'asymmetry', the reciprocity diagnostic of MagneticFEMPhysics.inductance_matrix."""
+    result = _inductance_table(solver, marker, feature_spec, not solver.axisymmetric)
+    result['asymmetry'] = solver.inductance_asymmetry
+    return result
+
+
+def _inductance_result_3d(session, solver, marker, feature_spec, options):
+    return _inductance_table(solver, marker, feature_spec, False)
 
 
 def _impedance_result(solver, marker, feature_spec, per_length):
@@ -69,14 +86,15 @@ def _impedance_result_3d(session, solver, marker, feature_spec, options):
     return _impedance_result(solver, marker, feature_spec, False)
 
 
-def _apply_impedance_marker(ctx, solver, feature_spec, values, selection):
-    """MatrixMarker of a planar impedance_matrix; its 'length' (read per result) follows a reused sweep build
-    (BuildContext.follow_parameters; the AC solver must be a RerunSolver, else the sweep builds every value)."""
+def _apply_length_marker(ctx, solver, feature_spec, values, selection):
+    """MatrixMarker of a planar impedance_matrix / inductance_matrix; its 'length' (read per result) follows a reused
+    sweep build (BuildContext.follow_parameters; the solver must be a RerunSolver, else the sweep builds every
+    value)."""
     marker = MatrixMarker(feature_spec.name, values)
 
     def set_length(length):
         if not length > 0.0:
-            raise ValueError(f"impedance_matrix '{feature_spec.name}': length must be > 0 m, got {length}")
+            raise ValueError(f"{feature_spec.type} '{feature_spec.name}': length must be > 0 m, got {length}")
         marker.values['length'] = float(length)
 
     ctx.follow_parameters(feature_spec.params, values, ('length',), set_length, solver,
@@ -90,15 +108,43 @@ def _validate_matrix(vctx, physics_spec, feature_spec, values):
     return subckt_name_issues(feature_path(physics_spec, feature_spec), names, 'coil / conductor')
 
 
-def inductance_matrix_feature(grids) -> FeatureType:
-    """'inductance_matrix' of magnetostatics_3d (MagneticFEMPhysics3D.inductance_matrix; the tensor grid refuses)."""
+def _length_param(matrices) -> Param:
+    """The planar 2D matrix features' 'length' Param (matrices: the per-metre matrices it scales, for the help)."""
+    return Param('length', 'float', 1.0, label='Subcircuit length', unit='m', min=0.0, min_exclusive=True,
+                 follows_parameters=True,
+                 help=f'Planar geometry: out-of-plane length of the device; the subcircuit export multiplies the '
+                      f'per-metre {matrices} by it (end windings and end effects are not included). Unused '
+                      'axisymmetric (whole rings). Follows a reused sweep build (read per result).',
+                 tip='Length of the device perpendicular to the drawing, used for the exported circuit.')
+
+
+def inductance_matrix_feature(grids, planar=False, memory_estimate=None) -> FeatureType:
+    """'inductance_matrix' of magnetostatics (planar True: triangles only, MagneticFEMPhysics.inductance_matrix; per
+    metre when not axisymmetric, the 'length' Param scales its subcircuit) / magnetostatics_3d (planar False:
+    tetrahedra, MagneticFEMPhysics3D.inductance_matrix). The tensor grids refuse (FeatureType.grids). memory_estimate:
+    the FeatureType's, called with the physics' MemoryContext (values, n_cells, mesh, context)."""
+    network = ('coupled inductors L_k with K elements k_ij = L_ij / sqrt(L_ii L_jj), no resistance (the coils carry '
+               'none here)')
+    if planar:
+        network += '; planar geometry: the per-metre matrix times the length Param (no end effects), axisymmetric '\
+                   'whole rings'
+        text = (' L_ij = flux linkage of coil i per ampere in coil j [H/m planar (per metre of depth, as the coil '
+                'results), H axisymmetric (whole rings)]. Triangle meshes only (the rectangular-cell solver keeps '
+                'no factor for the unit solves). Linear models back-substitute on the kept factor; saturating ones '
+                '(and nonlinear magnets: their differential recoil permeability) assemble and factorise the frozen '
+                'operator once. The unscaled matrix is checked for reciprocity: result key asymmetry = max |L_ij - '
+                'L_ji| / max |L| before the mirror factors; above the linear solver\'s round-off (1e-6 double, 1e-3 '
+                'single precision, at least 100 x an iterative tolerance) the result fails.')
+    else:
+        text = ' L_ij = flux linkage of coil i per ampere in coil j [H]. Tetrahedra only.'
     return FeatureType(
         'inductance_matrix', 'Inductance matrix', 'monitor', None, result_kind='table',
+        params=(_length_param('inductance matrix'),) if planar else (),
         summary='Self and mutual inductances of all coils, from one extra solve per coil.',
-        description=_MATRIX_DESCRIPTION + ' L_ij = flux linkage of coil i per ampere in coil j [H]. Tetrahedra only.'
-                    + _SUBCKT_TEXT.format(network='coupled inductors L_k with K elements k_ij = L_ij / sqrt(L_ii '
-                                                  'L_jj), no resistance (the coils carry none here)'),
-        apply=apply_matrix_marker, result=_inductance_result, validate=_validate_matrix, grids=grids)
+        description=_MATRIX_DESCRIPTION + text + _SUBCKT_TEXT.format(network=network),
+        apply=_apply_length_marker if planar else apply_matrix_marker,
+        result=_inductance_result_2d if planar else _inductance_result_3d, validate=_validate_matrix, grids=grids,
+        memory_estimate=memory_estimate, memory_estimate_context=memory_estimate is not None)
 
 
 def impedance_matrix_feature(grids, planar) -> FeatureType:
@@ -109,14 +155,7 @@ def impedance_matrix_feature(grids, planar) -> FeatureType:
     if planar:
         network += '; planar geometry: the per-metre matrices times the length Param (no end effects), axisymmetric '\
                    'whole rings'
-    params = (Param('length', 'float', 1.0, label='Subcircuit length', unit='m', min=0.0, min_exclusive=True,
-                    follows_parameters=True,
-                    help='Planar geometry: out-of-plane length of the device; the subcircuit export multiplies the '
-                         'per-metre resistance and inductance matrices by it (end windings and end effects are not '
-                         'included). Unused axisymmetric (whole rings). Follows a reused sweep build (read per '
-                         'result).',
-                    tip='Length of the device perpendicular to the drawing, used for the exported circuit.'),) \
-        if planar else ()
+    params = (_length_param('resistance and inductance matrices'),) if planar else ()
     return FeatureType(
         'impedance_matrix', 'Impedance matrix', 'monitor', None, result_kind='table', params=params,
         summary='Resistance and inductance matrices Z = R + j omega L of all coils and current-driven conductors at '
@@ -125,7 +164,7 @@ def impedance_matrix_feature(grids, planar) -> FeatureType:
                     'per metre of length). Stranded windings include their resistance on the diagonal (litz: its '
                     'skin impedance); voltage-driven solid conductors are refused (drive them by current).'
                     + _SUBCKT_TEXT.format(network=network),
-        apply=_apply_impedance_marker if planar else apply_matrix_marker,
+        apply=_apply_length_marker if planar else apply_matrix_marker,
         result=_impedance_result_2d if planar else _impedance_result_3d,
         validate=_validate_matrix, grids=grids)
 

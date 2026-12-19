@@ -1249,21 +1249,35 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Cost: one KKT (RT0 / P0 + one constraint row) SuperLU on the winding and one SPD normal-equation SuperLU (C^T C on
   the cotree edges) on S, both host, both outside the memory estimate (coil_memory_3d prices the axis ramp only). A
   winding whose bounding box spans most of the model makes S the whole window: fine to ~1e5 elements, heavy beyond.
-- inductance_matrix (MagneticFEMPhysics3D) / impedance_matrix (2D tensor and triangles, AC 3D): superposition on the
+- inductance_matrix (MagneticFEMPhysics3D, MagneticFEMPhysics on triangles; the 2D tensor grid refuses through
+  `grids`: its solver keeps no factor) / impedance_matrix (2D tensor and triangles, AC 3D): superposition on the
   kept factor after the solve, one extra solve per coil (+ one base solve without drive in magnetostatics_3d to remove
   held / external-field parts); they restore the solver's values / load / n_solves (3D static) or never touch the
-  solution (AC). They read `RecycledFactor.solve` at the current revision: after a recycled (GMRES) solve the revision
-  is the old factor's, so the matrix re-solves by GMRES too (correct, slower). Mirror conventions = coil_results'
-  (2D solid: current x m of the driven conductor; 3D conductors: unfolded current 1 = 1 / current_factor drawn).
+  solution (AC, 2D static). They read `RecycledFactor.solve` at the current revision: after a recycled (GMRES) solve
+  the revision is the old factor's, so the matrix re-solves by GMRES too (correct, slower). Mirror conventions =
+  coil_results' (2D solid: current x m of the driven conductor; 3D conductors: unfolded current 1 = 1 /
+  current_factor drawn).
+- 2D static (`system_fem.compliance_matrix`): G = b_i . K^-1 b_j with the coil loads assembled in float64 from the
+  coil geometry (never through J_applied / set_coil_current: float32), every fixed dof at 0 (held values, the external
+  field and remanence are no part of a superposition column), L = ring x mirror_factor_i x G. Saturating / nonlinear
+  magnets: the frozen-permeability operator of 3D's definition (`constitutive(frozen=True)`: curves their secant
+  nu(|B|) I, magnets their tangent = recoil), assembled at the CURRENT values (a restored snapshot too) and factorised
+  once, replacing Newton's factor (the next Newton step refactorises; a linear model's kept factor is never touched).
+  G is checked for reciprocity before scaling (`inductance_asymmetry`, ValueError above `_reciprocity_limit`: 1e-6
+  double / 1e-3 single, at least 100 x an iterative tolerance); the scaled L is not symmetric with different mirror
+  factors (export_note, as in 3D). Estimates: `definition_magnetostatics.inductance_matrix_solves` (also the 3D
+  tetrahedra's n + 1 solves) per inductance_matrix feature per result, + one factorisation when saturating (2D); the
+  2D feature's own host items (`_inductance_matrix_memory`, memory_estimate_context).
 - Their SPICE export (`definition_homogenization`, `core.circuit_export.lumped_subckt` kind 'pair' through
   `model.definition_helpers.subckt_export`, the same helper potential's node_subckt_export uses; magnetic never
-  imports physics.potential): inductance_matrix -> L + K only (magnetostatics_3d coils carry no DC resistance);
-  impedance_matrix -> R + L (+ H for mutual R) at the frequency; planar 2D (per metre) multiplies by the feature's
-  own `length` Param (magnetic_fields_ac has no thickness setting), axisymmetric / 3D are whole-device. Ports are the
-  device names in solver order; a non-symmetric matrix (devices of different mirror factors), L not PD or R not PSD
-  gives export_note, never a raise. The feature's resolved values reach the result through `MatrixMarker.values`.
-  The planar `length` follows reused sweep builds (`follows_parameters`, `_apply_impedance_marker` re-sets
-  `values['length']` through `ctx.follow_parameters`): a new resolved value read at build must do the same.
+  imports physics.potential): inductance_matrix -> L + K only (static coils carry no DC resistance);
+  impedance_matrix -> R + L (+ H for mutual R) at the frequency; planar 2D (per metre) multiplies by the feature's own
+  `length` Param (magnetic_fields_ac and magnetostatics have no thickness setting), axisymmetric / 3D are
+  whole-device. Ports are the device names in solver order; a non-symmetric matrix (devices of different mirror
+  factors), L not PD or R not PSD gives export_note, never a raise. The feature's resolved values reach the result
+  through `MatrixMarker.values`. The planar `length` follows reused sweep builds (`follows_parameters`,
+  `_apply_length_marker` re-sets `values['length']` through `ctx.follow_parameters`): a new resolved value read at
+  build must do the same.
 - Homogenization (`homogenization.py`, its header holds the formulas): litz = stranded coil `winding` 'litz' (2D AC
   tensor and triangles): complex nu on the winding (proximity) and a COMPLEX stranded resistance (skin + local strand
   field) through `_stranded_resistance` (also the circuit port's series term on triangles); fill from turns x strands.

@@ -12,6 +12,7 @@ from ...core.constants import FACES_3D, MU0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
                                      diffusion_system_estimate, solver_item)
+from ...core import time_estimate as te
 from ...core.time_estimate import HeldValues, diffusion_time_estimate
 from ...fem.diffusion import DiffusionWords, cudss_back_end, cudss_diffusion_estimate, pcg_linear_solver
 from ...fem.diffusion import lagrange_entries_per_dof
@@ -40,8 +41,9 @@ from .definition_magnetostatics import (CURVE_ENERGY_ARRAYS, USE_LIBRARY_CURVE, 
                                         _material_property as _material_property_2d, _method_misfit,
                                         _scalar_outputs, _selected_material_properties, _validate_whole_window,
                                         external_field_mirror_issues,
-                                        KEPT_PRECONDITIONER_ITEM, kept_preconditioner_bytes,
-                                        magnetostatics_solve_method, mirror_plane_issues, saturation_iterations,
+                                        KEPT_PRECONDITIONER_ITEM, coil_count, inductance_matrix_solves,
+                                        kept_preconditioner_bytes, magnetostatics_solve_method,
+                                        matrix_feature_count, mirror_plane_issues, saturation_iterations,
                                         with_solve_method)
 from .fields import MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PROBE_COMPONENTS
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_3D_PROPERTY_ARRAYS, MAGNETIC_3D_SCHEMA,
@@ -520,13 +522,20 @@ _HELD_POTENTIAL = HeldValues(feature_types=frozenset({'symmetry', 'ideal_iron'})
 
 def _time_estimate(settings_values, mesh, context):
     """The 3D DiffusionSystem recipe on the window voxels, times the saturation loop; tetrahedra: the recipe at the
-    Lagrange unknowns with their CSR entries per row (fem.diffusion3d, uncalibrated)."""
+    Lagrange unknowns with their CSR entries per row (fem.diffusion3d, uncalibrated), plus n + 1 solves per
+    inductance_matrix result on the kept factor."""
     iterations = saturation_iterations(settings_values, context)
     if mesh.kind == TETRAHEDRON_MESH:
         order = element_order(settings_values)
         unknowns = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
-        return diffusion_time_estimate(context, unknowns, 3, iterations=iterations, every_step=False,
-                                       held=_HELD_POTENTIAL, entries_per_row=lagrange_entries_per_dof(mesh, order))
+        entries = lagrange_entries_per_dof(mesh, order)
+        estimate = diffusion_time_estimate(context, unknowns, 3, iterations=iterations, every_step=False,
+                                           held=_HELD_POTENTIAL, entries_per_row=entries)
+        matrices, coils = matrix_feature_count(context.physics_spec), coil_count(context.physics_spec)
+        if not (matrices and coils):
+            return estimate
+        return te.combine((estimate, inductance_matrix_solves(context, unknowns, entries, matrices * (coils + 1), 0,
+                                                               dimensions=3, held=_HELD_POTENTIAL)))
     return diffusion_time_estimate(context, math.prod(mesh.window_axis_cells), 3, iterations=iterations,
                                    every_step=False, held=_HELD_POTENTIAL)
 
