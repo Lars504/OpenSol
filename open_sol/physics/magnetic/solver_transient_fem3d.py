@@ -847,6 +847,19 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         flux = tuple(xp.asarray(self._element_values[f'B_{axis}'], dtype=DTYPE) for axis in AXES)
         return flux, tuple(xp.asarray(self._mean_field[:, axis], dtype=DTYPE) for axis in range(3))
 
+    def host_stress_fields(self) -> tuple:
+        """magnetic_stress_fields as host float64 views (n_elements,) of the latest step, read only (the force totals
+        gather a body's surface elements: no device copy of the whole field)."""
+        return (tuple(self._element_values[f'B_{axis}'] for axis in AXES),
+                tuple(self._mean_field[:, axis] for axis in range(3)))
+
+    def rotor_frame(self):
+        """None without a sliding interface, else (host bool per element: the rotor (its fields in the rotor frame),
+        to_lab(force, moment) at the committed position, the interface name) for force totals."""
+        if self._sliding is None:
+            return None
+        return (np.asarray(self._sliding.mask, dtype=bool) & self.window, self._sliding.to_lab, self._sliding.name)
+
     # --- properties and records ------------------------------------------------
     @property
     def n_solves(self) -> int:

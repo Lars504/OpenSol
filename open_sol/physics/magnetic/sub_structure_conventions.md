@@ -226,13 +226,21 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   iron-core model first).
 
 ## Body force / torque (`body_force.py`, the shared force_calculation of `model.definition_force`)
-- magnetostatics (tensor, triangles), magnetostatics_3d (tensor, tetrahedra), magnetic_fields_ac and
-  magnetic_fields_ac_3d carry it: Maxwell stress of (B, H) from `magnetoelastic.stress_fields` (one reader for the
-  couplings and the totals), taken beside the body, so magnets, held iron and anisotropic material need no special
-  case; AC values are time averages. The coil Lorentz totals (`<coil>_force_*`) are a separate, unchanged path.
+- magnetostatics (tensor, triangles), magnetostatics_3d (tensor, tetrahedra), magnetic_fields_ac,
+  magnetic_fields_ac_3d and (per step: model.definition_force.ForceSeries, a step recorder) magnetic_fields_transient
+  and magnetic_fields_transient_3d carry it: Maxwell stress of (B, H) from `magnetoelastic.stress_fields` (one
+  reader for the couplings and the totals; a solver's `host_stress_fields()` first: the 3D transient's host element
+  means, no device copy per step), taken beside the body, so magnets, held iron, anisotropic and nonlinear material
+  (the step's constitutive H) need no special case; AC values are time averages. The coil Lorentz totals
+  (`<coil>_force_*`) are a separate, unchanged path.
+- Transient rotors: `rotor_frame()` of both transient solvers (2D: window elements with centroid inside the band's
+  r_inner, turned by band.theta about its centre; 3D: the sliding mask, `SlidingInterface3D.to_lab`). A body whose
+  stress items are all rotor elements is turned to the lab; all outside (stator, or the 2D band annulus, whose fields
+  are the lab's) as is; mixed refused. The whole 2D rotor (its faces all on the band circle) reads the annulus: the
+  full-circle integral is frame-free. Not in the 2D periodic steady-state study (validation; no steps).
 - Beside a periodic cut only the torque about the rotation axis (and the axial force) survive the sector join; a
-  translation cut is refused. No magnetic self-test: the surface path is checked by the electrostatic plates case
-  (`potential/selftests_forces.py`) and the reader by the magnetoelastic coupling tests.
+  translation cut is refused. Self-test `selftests_body_force.py` (iron plate across a uniform gap, triangles,
+  magnetostatics): the reader and surface path the transient types share; the series bookkeeping is not checked.
 
 ## Triangle meshes (MagneticFEMPhysics, MagneticACFEMPhysics)
 - Unknown A itself (planar A_z, axisymmetric A_phi), NOT psi: P1 cannot hold psi = B r^2 / 2 and int (nu / r) |grad

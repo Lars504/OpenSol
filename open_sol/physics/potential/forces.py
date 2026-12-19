@@ -1,8 +1,10 @@
 """Electric force on a body (the shared 'force_calculation' feature of model.definition_force): the (D, E) pair the
 Maxwell stress T = E D - 1/2 (E . D) I reads, of electrostatics on tensor grids, triangles and tetrahedra and of
 electric_currents_ac (complex peak phasors, D = eps0 Re eps(omega) E with the real permittivity at the solved frequency
-(eps_dc plus the dispersion): the time-averaged stress of dielectrophoresis; 0 Hz: the DC values), and the two
-FeatureTypes. electric_currents has no D: no force feature."""
+(eps_dc plus the dispersion): the time-averaged stress of dielectrophoresis; 0 Hz: the DC values) and of
+electric_currents_transient (per step, model.definition_force.ForceSeries: D = eps0 eps_inf E + P of the step), and the
+three FeatureTypes. electric_currents carries no permittivity (no eps_dc, no D): no force feature (its validation
+refuses one, definition._force_refusal)."""
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.definition_force import force_feature_type
 from ...model.schema import Issue
@@ -12,8 +14,16 @@ from .solver_ac_fem import PotentialACFEMPhysics
 def electric_stress_fields(solver) -> tuple:
     """(D, E): tuples of 2 (planar / axisymmetric (r, z)) or 3 per-item arrays of the latest solve (tensor: full grid
     float32 on the run backend, E = D = 0 in held cells; element meshes: element means; electric_currents_ac: host
-    complex128 element means, real at 0 Hz; planar 2D D x the thickness setting, so the totals are the whole
-    device's like its terminal currents). ValueError for an electric_currents solver (no D)."""
+    complex128 element means, real at 0 Hz; electric_currents_transient: its displacement_fields, host float64
+    element means of the latest step, D = eps0 eps_inf E + the ferroelectric and pole polarisations; planar 2D D x the
+    thickness setting on both, so the totals are the whole device's like its terminal currents). ValueError for an
+    electric_currents solver (no D)."""
+    displacement = getattr(solver, 'displacement_fields', None)   # electric_currents_transient
+    if displacement is not None:
+        D, E = displacement()
+        if solver.dimensions == 2 and not solver.axisymmetric:   # whole device: T is linear in D
+            D = tuple(solver.thickness * component for component in D)
+        return D, E
     if isinstance(solver, PotentialACFEMPhysics):
         axes = 'xyz'[:solver.dimensions]
         values = solver._element_values
@@ -72,3 +82,14 @@ AC_FORCE_FEATURE = force_feature_type(
               'of the surrounding medium at the frequency, dispersion included, as dielectrophoresis computes it; '
               'conduction currents and the dielectric loss only shape E); at 0 Hz the DC values. 2D planar: the '
               'whole device (x the thickness setting, N and N m, like the terminal currents). '))
+
+TRANSIENT_FORCE_FEATURE = force_feature_type(
+    None, grids=(TRIANGLE_MESH, TETRAHEDRON_MESH), stress_fields=electric_stress_fields, transient=True,
+    whole_device=True,
+    summary='Computes the electric force and torque on the selected objects at every time step, for example the pull '
+            'between the electrodes of a switched actuator while it charges.',
+    description=_DESCRIPTION.format(
+        extra="Instantaneous: the step's E and D = eps0 eps_inf E + P (eps_inf = eps_dc without dispersion; P the "
+              'ferroelectric polarisation and the Debye / Lorentz pole polarisations: the displacement the charge '
+              'balance holds; conduction currents only shape E). 2D planar: the whole device (x the thickness '
+              'setting, N and N m, like the terminal currents). '))

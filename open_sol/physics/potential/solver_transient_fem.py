@@ -378,6 +378,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         self.finalize_warnings = []
         self._loss_enabled = False   # heat port (enable_loss_window): the loss window is accumulated
         self._peltier_enabled = False   # Peltier port (enable_seebeck_flux_window): the S J window is accumulated
+        self.step_recorders = []     # objects with record(solver) / clear(): model.definition_force.ForceSeries
         self.prepare(domain)
 
     # --- PhysicsSolver contract ---------------------------------------------
@@ -537,6 +538,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         series, circuit) and clear the probe series."""
         for probe, _element, _reference in self.probes:
             probe.clear()
+        for recorder in self.step_recorders:
+            recorder.clear()
         self._rest()
         if self.circuit is not None:
             self.circuit.reset()
@@ -556,9 +559,37 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         self._sub_steps(t, t + float(dt))
         self._publish()
         self._record_probes(t + dt)
+        for recorder in self.step_recorders:   # once per step() call: the fields are published per call
+            recorder.record(self)
 
     def dt_limit(self) -> float:
         return self.time_step
+
+    def add_step_recorder(self, recorder):
+        """Call recorder.record(self) at the end of every step() that stepped (its fields published: one call per
+        step, not per sub-step) and recorder.clear() on reset_records (model.definition_force.ForceSeries)."""
+        self.step_recorders.append(recorder)
+        return recorder
+
+    def displacement_fields(self) -> tuple:
+        """((D_x, D_y[, D_z]), (E_x, ...)) host float64 element means (n_elements,) of the latest published state: E
+        and D = eps0 eps_inf E + P, P the ferroelectric polarisation and the Debye / Lorentz pole polarisations
+        (dispersion_transient.TransientPoles.polarisation_terms): the displacement whose divergence the charge
+        balance holds (eps_inf = eps_dc without dispersion; Drude carriers conduct, no P); 0 off the window and in an
+        infinite-element layer. Per unit depth (planar 2D: the caller scales). ValueError before the first state."""
+        host = self._host
+        if host is None or not self._started:
+            raise ValueError(f'{self._label()}: no published state yet (displacement_fields)')
+        values = self._element_values
+        axes = 'xyz'[:self.dimensions]
+        E = np.stack([values[f'E_{axis}'] for axis in axes], axis=1)
+        D = host.permittivity * E
+        if host.ferro is not None:
+            D += np.stack([values[f'P_{axis}'] for axis in axes], axis=1)
+        if host.poles is not None and self._pole_state is not None:
+            for chunk, polarisation in host.poles.polarisation_terms(self._pole_state, self._post_degree):
+                D[chunk] += polarisation
+        return tuple(D[:, index] for index in range(len(axes))), tuple(E[:, index] for index in range(len(axes)))
 
     def state(self) -> dict:
         """The per-element fields plus the conductivity / permittivity arrays of the run's axes."""

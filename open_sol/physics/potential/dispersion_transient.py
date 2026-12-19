@@ -320,6 +320,22 @@ class TransientPoles:
                         stored += 0.5 * rate_square / (params[:, 0] * params[:, 0])
                 yield term.kind, chunk, mean, loss, stored
 
+    def polarisation_terms(self, state, degree):
+        """Yield (elements (a chunk of a Debye / Lorentz term's), P (m, d)): element means of the term's polarisation
+        P = -eps0 delta grad q at the rule of `degree` (the displacement beyond eps0 eps_inf E; Drude terms conduct:
+        none)."""
+        for term in self.terms:
+            if term.kind == 'drude':
+                continue
+            q = state.q[term.start:term.stop]
+            for start in range(0, term.elements.size, POST_CHUNK):
+                chunk = term.elements[start:start + POST_CHUNK]
+                weight = term.weight[start:start + POST_CHUNK]
+                parts, weights = element_rule_values(term.dof_map, (q,), chunk, degree, self.dimensions,
+                                                     self.axisymmetric)
+                volume = weights.sum(axis=1)
+                yield chunk, -weight * np.einsum('mqc,mq->mc', parts[0][1], weights) / volume[:, None]
+
 
 def transient_poles(dispersion, sigma, dofs, dimensions, axisymmetric, label) -> tuple:
     """(TransientPoles or None, drude (n_elements,) bool) of a core.dielectric_dispersion.ElementDispersion of the

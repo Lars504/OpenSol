@@ -15,6 +15,7 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTE
 from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
 from ...fem.quadrature import triangle_rule
+from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, enabled_feature_entities, evaluates_to, face_conflicts,
                                          geometry_param, is_axisymmetric, linear_solver_cudss, mirror_feature_issues,
@@ -32,6 +33,7 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEAT
 from ..harmonic_direct import RECYCLED_ITEM, cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
+from .body_force import magnetic_force_feature
 from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
                                  machine_time_items)
 from .definition_curie import CURIE_PARAMS, curie_issues
@@ -1079,6 +1081,7 @@ def _time_estimate(settings_values, mesh, context):
     items += surface_time_items(context, mesh, evaluations, evaluations_kind)
     items += homogenization_time_items(context, mesh, points_per_element, evaluations, evaluations_kind)
     items += machine_time_items(context.physics_spec)
+    items += force_time_items(context.physics_spec, mesh)
     orders = _harmonic_orders(context)
     if orders:
         signals = _harmonic_signals(context)
@@ -1552,6 +1555,7 @@ _FEATURES = (
     superconductor_feature(_GRIDS),
     transient_laminated_core_feature(_GRIDS),
     periodic_feature_type(three_d=False),
+    magnetic_force_feature(2, _GRIDS, transient=True),   # force_calculation per step (body_force)
     machine_feature(_GRIDS, 'moving_band', True),
     machine_series_feature(_GRIDS, True),
     *TRANSIENT_SURFACE_FEATURES,
@@ -1586,8 +1590,8 @@ MAGNETIC_FIELDS_TRANSIENT = PhysicsType(
     validate=_validate_transient,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    scalar_outputs=_scalar_outputs,
-    scalar_outputs_help=_SCALARS_HELP,
+    scalar_outputs=with_force_scalars(_scalar_outputs, 2),
+    scalar_outputs_help=_SCALARS_HELP + force_scalars_help(2, ' At the latest step (instantaneous).'),
     solver_roles={'linear': MAGNETIC_TRANSIENT_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled system; the float32 element state on the Domain's xp
     grids=_GRIDS,
