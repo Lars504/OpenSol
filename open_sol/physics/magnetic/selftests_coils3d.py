@@ -2,12 +2,13 @@
 backend, no gmsh): a CPU check of the current-flow drive (cut and window-face terminals), and two square rings around
 x with the axis ramp against the computed path in magnetostatics_3d (self and mutual inductance, the inductance_matrix
 feature's symmetry and its agreement with the coil results) plus the impedance_matrix of magnetic_fields_ac_3d on the
-same rings. Registered by definition3d."""
+same rings, and the refusals of a 'window_face' coil terminal side (validation of both 3D families and the tensor
+grid, plus the per-face build backstop on a tiny unsolved build). Registered by definition3d."""
 import numpy as np
 
-from ...core.constants import TETRAHEDRON_MESH
+from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import scaled_worst_result
+from ...model.selftest_helpers import SubChecks, scaled_worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 from .selftests_3d import _box
@@ -178,6 +179,132 @@ def _check_rings(results_by_name):
                                ac_inductance=inductance.tolist())
 
 
+# ---- magnet3d_fem_coil_terminal_refusals (CPU: validation and unsolved builds) ----
+# The half ring of the drive check as a model: x from the hole centre, the U open towards x_lo (cells).
+_HALF_CELLS = (_DRIVE_CELLS[0] - _DRIVE_CENTRE, *_DRIVE_CELLS[1:])
+_HALF_OUTER = ((0, 2, 3), (3, 8, 9))
+_HALF_INNER = ((0, 4, 3), (1, 6, 9))
+_HALF_PATH = {'path': 'computed', 'terminal': 'window_face', 'cut_side': '-y', 'distribution': 'uniform'}
+_TERMINAL_TEXT = "terminal 'window_face'"                 # computed_coil_terminal_issues
+_BUILD_TEXT = 'has its terminals on the window side'      # both solvers' _check_coil_terminals
+_TENSOR_TEXT = 'needs a tetrahedron mesh'                 # definition3d._validate_coil_path
+_PARTIAL_FACES = ((2.0, 3.0), (3.0, 9.0))                 # cells: x_lo faces under half of one winding end (y, z)
+
+
+def _half_ring_spec(type_name, face_features=(), terminal_face='x_lo', mesh_kind=TETRAHEDRON_MESH):
+    """The half ring on the window side x_lo with a 'window_face' computed path on terminal_face; face_features:
+    (feature type, ...) each set on all of x_lo, before the coil."""
+    cell = _DRIVE_CELL
+    geometry = [_box('outer', *(tuple(value * cell for value in corner) for corner in _HALF_OUTER)),
+                _box('inner', *(tuple(value * cell for value in corner) for corner in _HALF_INNER)),
+                GeometrySpec('ring', 'difference', {'base': 'outer', 'subtract': ['inner']})]
+    features = [FeatureSpec(f'face_{index}', feature_type, ['x_lo'])
+                for index, feature_type in enumerate(face_features)]
+    features.append(FeatureSpec('coil', 'coil', ['ring'], {'axis': 'z', 'turns': _DRIVE_TURNS, 'current': 1.0,
+                                                           'terminal_face': terminal_face, **_HALF_PATH}))
+    settings = {'discretization': 'quadratic'}
+    if type_name == _AC_TYPE:
+        settings['frequency'] = _RING_FREQUENCY
+    mesh = (MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=cell, mesher='builtin')
+            if mesh_kind == TETRAHEDRON_MESH else MeshSpec(name='grid', kind=TENSOR_MESH, mode='uniform', dx=cell))
+    return ModelSpec(
+        title=f'Self-test: half ring with window-face terminals ({type_name})',
+        domain=DomainSpec(**dict(zip(('size_x', 'size_y', 'size_z'), (count * cell for count in _HALF_CELLS)))),
+        geometry=geometry, physics=[PhysicsSpec(_MAGNETIC, type_name, settings=settings, features=features)],
+        meshes=[mesh], solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY))
+
+
+def _validation_checks(add):
+    """Validation of the half ring: passes (no error at all) on insulation, the antisymmetry plane of the A type
+    has no terminal error; a symmetry / perfect magnetic conductor / impedance face, a side no winding object
+    reaches and the tensor grid are refused on the coil."""
+    from ...model.schema import get_registry
+    from ...model.validate import validate
+    registry = get_registry()
+
+    def coil_errors(spec):
+        issues = validate(spec, registry)
+        return ([issue.message for issue in issues if issue.level == 'error'],
+                [issue.message for issue in issues if issue.level == 'error' and issue.path[-1:] == ('coil',)])
+
+    def passes(name, spec):
+        errors, _ = coil_errors(spec)
+        add(name, not errors, errors=errors)
+
+    def refused(name, spec, *texts):
+        _, errors = coil_errors(spec)
+        add(name, any(all(text in message for text in texts) for message in errors), errors=errors)
+
+    passes('static_insulation_passes', _half_ring_spec(_STATIC_TYPE))
+    refused('static_symmetry_refused', _half_ring_spec(_STATIC_TYPE, ('symmetry',)), _TERMINAL_TEXT,
+            'the symmetry feature')
+    refused('static_side_not_reached_refused', _half_ring_spec(_STATIC_TYPE, terminal_face='x_hi'), _TERMINAL_TEXT,
+            'no selected winding object reaches')
+    refused('tensor_computed_refused', _half_ring_spec(_STATIC_TYPE, mesh_kind=TENSOR_MESH), _TENSOR_TEXT)
+    passes('ac_insulation_passes', _half_ring_spec(_AC_TYPE, ('magnetic_insulation',)))
+    _, errors = coil_errors(_half_ring_spec(_AC_TYPE, ('antisymmetry',)))
+    add('ac_antisymmetry_no_terminal_error', not any(_TERMINAL_TEXT in message for message in errors),
+        errors=errors)
+    for feature_type in ('perfect_magnetic_conductor', 'symmetry', 'impedance_boundary'):
+        refused(f'ac_{feature_type}_refused', _half_ring_spec(_AC_TYPE, (feature_type,)), _TERMINAL_TEXT,
+                f'the {feature_type} feature')
+
+
+def _build_checks(add):
+    """The build backstop on the half-ring mesh (unsolved): magnetostatics_3d's finalize refuses a symmetry x_lo;
+    magnetic_fields_ac_3d's refuses a perfect magnetic conductor on only the x_lo faces under half of one winding end
+    (a partial selection validation cannot see) and accepts the all-insulation side (its terminal faces non-empty)."""
+    from ...core.fv_diffusion import BCSide
+    from ...fem.domain3d import TetrahedronDomain
+    from ...fem.mesh3d import window_faces
+    from .coils_general3d import CoilPath
+    from .solver_ac_fem3d import MagneticACFEMPhysics3D
+    from .solver_fem3d import MagneticFEMPhysics3D
+    mesh = _drive_mesh((_DRIVE_CENTRE, _DRIVE_CELLS[0]))
+    winding, _ = _ring_winding(mesh)
+    path = CoilPath('window_face', 'z', 0.0, '-y', 'x_lo', 'uniform')
+
+    def refused(name, physics):
+        try:
+            physics.finalize()
+        except ValueError as error:
+            add(name, _BUILD_TEXT in str(error), message=str(error))
+            return
+        add(name, False, message='nothing raised')
+
+    static = MagneticFEMPhysics3D(TetrahedronDomain(mesh, backend='cpu'), order=1)
+    static.set_face_bc('x_lo', BCSide('dirichlet', value=0.0))
+    static.add_coil('coil', winding, 'z', _DRIVE_TURNS, 1.0, path=path)
+    refused('static_symmetry_build_refused', static)
+
+    side = window_faces(mesh, 'x_lo')
+    centres = mesh.points[mesh.faces[side]].mean(axis=1) / _DRIVE_CELL
+    (y0, y1), (z0, z1) = _PARTIAL_FACES
+    partial = side[(centres[:, 1] > y0) & (centres[:, 1] < y1) & (centres[:, 2] > z0) & (centres[:, 2] < z1)]
+    ac = MagneticACFEMPhysics3D(TetrahedronDomain(mesh, backend='cpu'), _RING_FREQUENCY, discretization='linear')
+    ac.set_boundary(partial, 'perfect_magnetic_conductor')
+    ac.add_coil('coil', winding, 'z', _DRIVE_TURNS, 1.0, path=path)
+    refused('ac_partial_pmc_build_refused', ac)
+
+    plain = MagneticACFEMPhysics3D(TetrahedronDomain(mesh, backend='cpu'), _RING_FREQUENCY, discretization='linear')
+    coil = plain.add_coil('coil', winding, 'z', _DRIVE_TURNS, 1.0, path=path)
+    try:
+        plain._check_coil_terminals()
+        message = ''
+    except ValueError as error:
+        message = str(error)
+    add('ac_insulation_build_passes', not message and coil.terminal is not None and coil.terminal[1].size > 0,
+        message=message, terminal_faces=0 if coil.terminal is None else int(coil.terminal[1].size),
+        partial_faces=int(partial.size))
+
+
+def _check_terminal_refusals(_):
+    checks = SubChecks()
+    _validation_checks(checks.add)
+    _build_checks(checks.add)
+    return checks.result()
+
+
 COILS_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnet3d_fem_computed_coil_drive',
@@ -207,4 +334,20 @@ COILS_3D_SELFTEST_CASES = (
                      f'on equal cells), symmetric to {_MATRIX_TOLERANCE:g}, Re Z = 0 (no sigma_dc). error = the '
                      'largest error over its tolerance; tolerance 1.'),
         specs=_ring_specs, check=_check_rings),
+    SelfTestCase(
+        name='magnet3d_fem_coil_terminal_refusals',
+        label="Coils of any shape on tetrahedra: refused 'window_face' terminal sides",
+        description=("No solve. The half ring of magnet3d_fem_computed_coil_drive as a model (U open towards x_lo, "
+                     "computed path, terminal 'window_face' on x_lo, input at -y), validated: magnetostatics_3d with "
+                     'insulation and magnetic_fields_ac_3d with magnetic_insulation on x_lo pass without error, an '
+                     'antisymmetry x_lo gives no terminal error; refused on the coil: magnetostatics_3d with symmetry '
+                     'on x_lo, terminal side x_hi (no winding object reaches it), the tensor grid (computed path on '
+                     'tetrahedra only); magnetic_fields_ac_3d with perfect_magnetic_conductor, symmetry or an '
+                     'impedance_boundary on x_lo. Build backstop on the same Kuhn mesh (finalize, cpu, nothing '
+                     'solved): magnetostatics_3d with a symmetry x_lo and magnetic_fields_ac_3d with a perfect '
+                     'magnetic conductor on only the x_lo faces under half of one winding end (a partial selection) '
+                     "raise their _check_coil_terminals error; magnetic_fields_ac_3d's check passes on the all-"
+                     'insulation side, whose open terminal faces are non-empty. error = the number of failed '
+                     'sub-checks; tolerance 0.'),
+        specs=lambda: {}, check=_check_terminal_refusals),
 )

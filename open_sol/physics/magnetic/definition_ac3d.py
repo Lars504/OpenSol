@@ -61,6 +61,9 @@ NEDELEC_FACE_FEATURES = frozenset({'magnetic_insulation', 'perfect_magnetic_cond
 _FACE_FEATURES = NEDELEC_FACE_FEATURES
 _DEVICE_FEATURES = ('coil', 'solid_conductor')
 _ELECTRODE_FEATURES = frozenset({'magnetic_insulation', 'antisymmetry'})   # n x A = 0 faces (terminals)
+# face features a 'window_face' coil terminal side is judged by: the outer faces of a surface term (impedance boundary,
+# thin layer) are perfect_magnetic_conductor numerics (nedelec_common3d._claim_surface_faces), so no terminal side
+_TERMINAL_SIDE_FEATURES = NEDELEC_FACE_FEATURES | {'impedance_boundary', 'thin_layer'}
 # The 'linear' job: one complex symmetric factor per operator (circuit.RecycledFactor: LDL^T); Automatic on the gpu
 # backend with nvmath-python a double cuDSS factor, else host SuperLU (or the host direct back ends of the 2D type).
 MAGNETIC_AC_3D_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
@@ -143,8 +146,9 @@ def _apply_coil(ctx, solver, feature_spec, values, selection):
 
 def nedelec_coil_terminal_issues(vctx, physics_spec, feature_spec, values):
     """definition3d.computed_coil_terminal_issues of a coil of both 3D vector-potential types: a 'window_face'
-    terminal side needs n x A = 0 (magnetic_insulation or antisymmetry), as nedelec_common3d._check_coil_terminals."""
-    return computed_coil_terminal_issues(vctx, physics_spec, feature_spec, values, NEDELEC_FACE_FEATURES,
+    terminal side needs n x A = 0 (magnetic_insulation or antisymmetry), as nedelec_common3d._check_coil_terminals;
+    an outer impedance_boundary / thin_layer on it is refused too (perfect_magnetic_conductor numerics)."""
+    return computed_coil_terminal_issues(vctx, physics_spec, feature_spec, values, _TERMINAL_SIDE_FEATURES,
                                          _ELECTRODE_FEATURES, 'n x A = 0: magnetic_insulation (the default) or '
                                                               'antisymmetry')
 

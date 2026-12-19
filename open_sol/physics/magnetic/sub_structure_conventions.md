@@ -1271,7 +1271,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `_build_host` / `_build`; magnetostatics_3d: bcs[side] in `_assemble`) raises; a new 3D solver must do the same.
   Validation decides what the spec shows first (`definition3d.computed_coil_terminal_issues`, called by each 3D type's
   coil validate; the A types through `definition_ac3d.nedelec_coil_terminal_issues`): a whole-side face feature
-  outside the type's insulation kinds, a periodic / sector cut, no selected winding object whose bounding box reaches
+  outside the type's insulation kinds (A types: an outer impedance_boundary / thin_layer too: PMC numerics), a periodic / sector cut, no selected winding object whose bounding box reaches
   the side; magnetostatics_3d also an external_field without infinite elements unless the side is a model mirror
   plane. Partial face selections, infinite-element reach and the mesh stay with the build check (the backstop): a
   new terminal rule goes into both.
@@ -1588,7 +1588,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 
 ## Self-tests
 - Coils / homogenization: `selftests_coils3d.py` (registered by definition3d: the computed drive's leg currents on a
-  Kuhn ring, axis vs computed rings with inductance_matrix and the AC 3D impedance_matrix) and
+  Kuhn ring, axis vs computed rings with inductance_matrix and the AC 3D impedance_matrix, the 'window_face' terminal
+  refusals: validation of both families and the tensor grid, the per-face build backstop by finalize only) and
   `selftests_homogenization.py` (registered by definition_ac: formula limits, a resolved vs homogenized lamination
   stack against the exact 1D solution, a 4 x 4 litz bundle, impedance-matrix reciprocity / superposition). Their
   model tolerances were set before a first run (uncalibrated). `selftests_transient_homogenization.py` (registered by
