@@ -1139,8 +1139,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (nedelec_curl_tangent_blocks_3d is float64: real pairs x factors + j imaginary pairs, two calls for litz) and their
   off-diagonals into nu_cross; the skin factor sits in `ACCoil3D.impedance_factor` (set at host build): read
   `series_resistance` (coil_results, impedance_matrix, circuit ports), never `resistance` alone. The fill is per
-  winding from S = turns V / int |curl T| dV (the coil result's fill_factor). Not done: transient homogenization in
-  3D, 2D magnetostatics coil matrices.
+  winding from S = turns V / int |curl T| dV (the coil result's fill_factor; `NedelecMagnetics3D._strand_directions`,
+  shared with the 3D transient). Not done: 2D magnetostatics coil matrices.
 - Transient homogenization (2D magnetic_fields_transient; `transient_homogenization.py` header: what is exact and what
   approximated; `definition_transient_homogenization.py`): laminated_core (exact sheet modes + one lumped tail with the
   exact dc share and first moment) and coil `winding` 'litz' (proximity: low-order slope or a passive fit of nu_r(s)
@@ -1156,6 +1156,21 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   port; the litz skin / R_dc loss is neither (`<coil>_ohmic_loss` scalar only). The proximity fit error needs the
   drawn area (the fill): reported as finalize_warnings, not by validation. Refused: non-LINEAR laws, remanence,
   overlaps (coils / conductors / superconductors / band / impedance conductors / other laminations).
+- Transient homogenization in 3D (magnetic_fields_transient_3d; `transient_homogenization.py` header 4,
+  `TensorDispersiveRegion`): one region per laminated core / litz coil with per-element frames R (rows = local axes)
+  and `SeriesPart`s on local axes (lamination: in-plane axes 0, 1 the sheet series, axis 2 static mu_n; litz: (t1, t2)
+  the proximity RATE series, d the axial LEVEL series `litz_axial_series`; d from `TransientCoil3D.directions`, a
+  zero-current element takes the coil axis). Curve index DISPERSIVE -5 in 3D too: excluded from the linear curl data
+  and the Newton set, but `_linear_elements` includes it so `_publish` treats them as linear and then ZEROES their
+  ENERGY / RIGHT_WORK / FIELD_MAGNITUDE integrals and field; `_publish_dispersive` redoes them at the region rule
+  (`_region_degree` = max(1, 2 (order - 1)): exact for the curl products, 1 point linear, 4 quadratic) where the branch
+  states live. The step blocks are added in `_constant_operator` (`_region_blocks`, element-constant tensor broadcast
+  to the points): a function of s = c0 / dt alone, so the scale-keyed OperatorCache holds (any new dispersive term must
+  depend on s only or join the key). The offset load joins the step load in `_attempt` (both linear and Newton rhs).
+  Region elements must not touch the external-field lift rows (`_lift_stiffness` / the lift coupling know only the
+  linear curl data) nor the sliding surface (its air check); litz refuses any periodic condition, a lamination a sector
+  rotation about another axis than its normal. Skin ladder: `_voltage_system` impedance R gain, `_voltage_drive` + R
+  u, `circuit_ports` series / offset, `_finish_step` voltage and accept. `adopted_skin_ladder` is shared with 2D.
 - Homogenization in the periodic steady state (`periodic_fem._bind_dispersive`): NOT the Foster series / ladder but
   the exact homogenization.py laws per order (`transient_homogenization.exact_reluctivity`, `DispersiveRegion.exact`
   set by `_bind_dispersive` of the solver; dc = `region.dc`). The AFT force already holds the dc law D_0 A_k (the
@@ -1266,7 +1281,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   model tolerances were set before a first run (uncalibrated). `selftests_transient_homogenization.py` (registered by
   definition_transient): 8-triangle 1D cuts with uniform B, so the FEM equals a scalar replay of the series
   (`_replay`); a lamination step against the exact sheet series, a litz bundle against the classical proximity loss
-  (uncalibrated as well).
+  (uncalibrated as well); TRANSIENT_HOMOGENIZATION_3D_CASES (registered by definition_transient3d): the same
+  lamination step on a 48-tetrahedron Kuhn box (uniform B_x). No 3D litz self-test (not compute-light).
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
   the run's cells (`_planar_line_solution`, `_axisymmetric_line_solution` with the doubled axis conductance), float64
   CG 1e-12, tolerance 1e-6; circuit-row / Poynting identities enter the error scaled by 1e-6 / 1e-10. Triangles

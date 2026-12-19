@@ -4,7 +4,8 @@ is uniform and the FEM step is exactly a scalar recursion): a lamination stack u
 recursion of its Foster series and the exact sheet-diffusion series B(t) = mu0 H0 ((1 - F) + F mu_s (1 - sum 2 / q_k^2
 exp(-q_k^2 t / tau))); a litz bundle under a sinusoidal field (low-order proximity model) against its replay and the
 classical proximity loss phi sigma a^2 omega^2 B0^2 / 8 per volume, and the fitted model against its replay. cpu
-backend. Registered by definition_transient."""
+backend. Registered by definition_transient; TRANSIENT_HOMOGENIZATION_3D_CASES (the lamination step on a 48-tetrahedron
+Kuhn box of magnetic_fields_transient_3d) by definition_transient3d."""
 import math
 
 import numpy as np
@@ -231,4 +232,89 @@ TRANSIENT_HOMOGENIZATION_CASES = (
                      f'over the period against phi sigma a^2 omega^2 B0^2 / 8 per volume relative '
                      f'{_CLASSICAL_TOLERANCE:g}.'),
         specs=_litz_specs, check=_check_litz),
+)
+
+
+# ---- magnetic_fields_transient_3d: lamination stack under a field step on a tiny Kuhn box (degree 1) ----
+# 2 x 2 x 2 Kuhn cubes (48 tetrahedra), PMC x faces, insulation y faces and z_lo, H_x stepped on at z_hi: B_x is
+# uniform (A_y linear in z, exact on Nedelec degree 1), so the FEM step is the scalar recursion of the 2D case. The
+# litz winding has no 3D self-test: a sinusoidal run over a period is not compute-light (the 2D case covers its series)
+_BOX_CELL = 2.5e-4             # m, Kuhn cubes
+_BOX_SIZE = (5e-4, 5e-4, 5e-4)
+_BOX_PROBE = (1.0e-4, 1.6e-4, 3.3e-4)
+_BOX_SCHEME = 'bdf2'
+_BOX_GAUGE = 1e-9              # quiet gauge: its term ~1e-9 of the curl term
+_BOX_REPLAY_TOLERANCE = 1e-4   # FEM against the replayed recursion (float32 probes, the gauge, round-off)
+_BOX_BALANCE_TOLERANCE = 1e-6  # |energy_balance_error| / input_energy (one linear solve per step)
+
+
+def _lamination_3d_specs():
+    """The whole box a laminated_core (normal z: B_x along the sheets), H_x stepped on at z_hi; B_x probe."""
+    from .selftests_transient3d import _spec as transient_3d_spec
+    features = [FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
+                FeatureSpec('walls', 'magnetic_insulation', ['y_lo', 'y_hi', 'z_lo']),
+                FeatureSpec('applied', 'magnetic_field', ['z_hi'], {'H_x': _STEP_FIELD, 'H_y': 0.0, 'H_z': 0.0,
+                                                                    'waveform': 'constant'}),
+                FeatureSpec('flux', 'probe', ['probe_point'], {'component': 'B_x'}),
+                FeatureSpec('stack', 'laminated_core', ['block'],
+                            {'normal': 'z', 'stacking_factor': _STACKING, 'thickness': _SHEET_THICKNESS,
+                             'n_modes': _MODES})]
+    geometry = [GeometrySpec('block', 'box', {'x0': 0.0, 'y0': 0.0, 'z0': 0.0, 'x1': _BOX_SIZE[0],
+                                              'y1': _BOX_SIZE[1], 'z1': _BOX_SIZE[2]}),
+                GeometrySpec('probe_point', 'point', dict(zip('xyz', _BOX_PROBE)))]
+    materials = [MaterialSpec('steel', properties={'mu_dc': _SHEET_MU, 'sigma_dc': _SHEET_SIGMA},
+                              selection=['block'])]
+    values = [_scalar_value('E_balance', f'{_MAGNETIC}_energy_balance_error'),
+              _scalar_value('E_input', f'{_MAGNETIC}_input_energy'),
+              _scalar_value('E_homogenized', f'{_MAGNETIC}_homogenized_loss_energy'),
+              _scalar_value('P_stack', f'{_MAGNETIC}_stack_loss')]
+    return {_BOX_SCHEME: transient_3d_spec(
+        f'Self-test: 3D lamination stack under a field step ({_BOX_SCHEME})', _BOX_SIZE, features, _BOX_CELL,
+        materials, geometry, {'time_step': _LAMINATION_DT, 'time_scheme': _BOX_SCHEME, 'discretization': 'linear',
+                              'gauge_regularization': _BOX_GAUGE},
+        _LAMINATION_STEPS * _LAMINATION_DT, derived_values=values)}
+
+
+def _check_lamination_3d(results_by_name):
+    """The B_x probe against the replayed series recursion and from t = 50 dt against the exact sheet series,
+    stack_loss and homogenized_loss_energy against the replay x the box volume, the energy balance."""
+    checks = SubChecks()
+    series = _lamination_series()
+    volume = _BOX_SIZE[0] * _BOX_SIZE[1] * _BOX_SIZE[2]
+    final = float(_exact_stack_flux(np.array([_LAMINATION_STEPS * _LAMINATION_DT]))[0])
+    for scheme, results in results_by_name.items():
+        flux, loss = _replay(series, True, lambda t: _STEP_FIELD, _LAMINATION_DT, _LAMINATION_STEPS, scheme)
+        steps, measured = _probe_series(results, 'flux', _LAMINATION_DT, _LAMINATION_STEPS)
+        checks.add_error(f'{scheme}_replay', _max_relative(measured, flux[steps - 1]), _BOX_REPLAY_TOLERANCE)
+        late = steps >= _EXACT_FROM_STEP
+        exact = _exact_stack_flux(steps[late] * _LAMINATION_DT)
+        checks.add_error(f'{scheme}_exact', float(np.max(np.abs(measured[late] - exact))) / final, _EXACT_TOLERANCE)
+        checks.add_error(f'{scheme}_stack_loss', _relative(_derived_value(results, 'P_stack'), volume * loss[-1]),
+                         _BOX_REPLAY_TOLERANCE)
+        checks.add_error(f'{scheme}_loss_energy', _relative(_derived_value(results, 'E_homogenized'),
+                                                            volume * _LAMINATION_DT * float(loss.sum())),
+                         _BOX_REPLAY_TOLERANCE)
+        derived = results.summary()['derived']
+        supplied = float(derived['E_input'])
+        checks.add_error(f'{scheme}_energy_balance', abs(float(derived['E_balance'])) / abs(supplied),
+                         _BOX_BALANCE_TOLERANCE, input_energy=supplied)
+    return checks.result(final_flux=final, branches=series.n_branches)
+
+
+TRANSIENT_HOMOGENIZATION_3D_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_3d_lamination_step',
+        label='Transient magnetics 3D: lamination stack under a field step',
+        description=(f'Kuhn box ({_BOX_SIZE[0] * 1e3:g} mm cube, 2 x 2 x 2 cubes, 48 tetrahedra, Nedelec degree 1), '
+                     'perfect magnetic conductor x faces, insulation y faces and z_lo, '
+                     f'{_BOX_SCHEME}: the box a laminated_core (normal z, mu_s {_SHEET_MU:g}, sigma '
+                     f'{_SHEET_SIGMA:g} S/m, d = {_SHEET_THICKNESS * 1e3:g} mm, F = {_STACKING:g}, {_MODES} exact '
+                     f'modes + the lumped tail), H_x = {_STEP_FIELD:g} A/m stepped on at z_hi; {_LAMINATION_STEPS} '
+                     f'steps of {_LAMINATION_DT * 1e6:g} us. The B_x probe against the replayed recursion of the '
+                     f'series relative {_BOX_REPLAY_TOLERANCE:g}, from t = {_EXACT_FROM_STEP} dt against the exact '
+                     f'sheet diffusion (as magnetic_transient_lamination_step) within {_EXACT_TOLERANCE:g} of the '
+                     f'final B, stack_loss and homogenized_loss_energy against the replay {_BOX_REPLAY_TOLERANCE:g}, '
+                     f'|energy_balance_error| / input_energy {_BOX_BALANCE_TOLERANCE:g}. (No 3D litz case: its '
+                     'sinusoidal run is not compute-light; the 2D litz case covers the proximity series.)'),
+        specs=_lamination_3d_specs, check=_check_lamination_3d),
 )

@@ -897,24 +897,6 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         if any(item.name == name for item in (*self.coils, *self.conductors)):
             raise ValueError(f"{self._label()}: duplicate coil / conductor name '{name}'")
 
-    def _strand_directions(self, name, winding, per_ampere, turns) -> tuple:
-        """((k, 3) unit curl T per winding element in flatnonzero order (zero rows where curl T = 0), the mean winding
-        cross-section turns V / int |curl T| dV [m^2]) of a litz coil (curl T per ampere = turns / section)."""
-        elements = np.flatnonzero(winding)
-        directions = np.zeros((elements.size, 3))
-        carried = volume = 0.0
-        for start in range(0, elements.size, POST_CHUNK):
-            chunk = elements[start:start + POST_CHUNK]
-            _, curls, weights = rule_values_3d(self.edge_map, per_ampere, chunk, 1)
-            density = curls[:, 0, :]
-            magnitude = np.sqrt(np.einsum('mc,mc->m', density, density))
-            directions[start:start + chunk.size] = density / np.where(magnitude > 0.0, magnitude, 1.0)[:, None]
-            carried += float(magnitude @ weights[:, 0])
-            volume += float(weights[:, 0].sum())
-        if not carried > 0.0:
-            raise ValueError(f"coil '{name}': the litz winding carries no current (curl T = 0 on every element)")
-        return directions, turns * volume / carried
-
     def _reluctivities(self):
         """((n_elements, 3) complex diagonal nu = 1 / (mu0 (mu_dc - j mu_dc_loss)) per axis on the window (1 / mu0 off
         it), the full-tensor elements (_TensorElements, None without a small-signal bias or a litz coil)).
