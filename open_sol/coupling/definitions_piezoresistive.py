@@ -1,11 +1,14 @@
-"""Piezoresistive coupling type solid_currents_piezoresistive (solid mechanics -> electric_currents on one triangle /
-tetrahedron mesh; law and transform: physics/potential/piezoresistive.py); discovered and registered by
-definitions.register.
+"""Piezoresistive coupling type solid_currents_piezoresistive (solid mechanics -> electric_currents,
+electric_currents_ac or electric_currents_transient on one triangle / tetrahedron mesh; law and transform:
+physics/potential/piezoresistive.py); discovered and registered by definitions.register.
 
 One-way: the solid's stress / strain of its last solve changes the conductivity tensor of electric_currents, the
 currents load nothing back (no electrical force, no Joule strain). Small strain: the currents solve on the undeformed
 mesh (shape changes are not represented; an effective gauge_factor folds them in). The resistance change of a terminal
-follows from its current scalar (R = V / I) at fixed voltage; nothing else is added."""
+follows from its current scalar (R = V / I) at fixed voltage; nothing else is added. electric_currents_ac takes the
+strain as static (the small-signal conductivity of a strained device: the solid of the stationary study, not the AC
+stress); electric_currents_transient re-assembles and refactorises its operators at each transfer (a quasi-static
+solid: when it re-solves; refused in Drude conductors)."""
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH
 from ..core.mirror import mirror_faces
 from ..model.definition_helpers import is_axisymmetric, mesh_kind_of, merged_materials, plain_number
@@ -20,6 +23,8 @@ from .index_terms import after_source_step, physics_and_type
 
 # = the physics.mechanics type names (not imported here)
 SOLID_TYPE_NAMES = ('solid_mechanics', 'solid_mechanics_3d')
+# = physics.potential.definition_ac / definition_transient type names (registered with electric_currents, one package)
+CURRENTS_TARGET_NAMES = (CURRENTS_TYPE_NAME, 'electric_currents_ac', 'electric_currents_transient')
 _GEOMETRY_SETTING = 'geometry'
 _EULER_PARAMS = ('euler_phi', 'euler_theta', 'euler_psi')
 
@@ -133,7 +138,7 @@ _PARAMS = tuple(
 
 PIEZORESISTIVE_TYPE = CouplingType(
     PIEZORESISTIVE_COUPLING, 'Piezoresistivity (solid mechanics -> electric currents)', SOLID_TYPE_NAMES,
-    CURRENTS_TYPE_NAME,
+    CURRENTS_TARGET_NAMES,
     params=_PARAMS,
     summary='Makes the electrical resistance of a material follow its mechanical stress, as in silicon pressure '
             'sensors and strain gauges: the conductivity becomes direction dependent under load.',
@@ -151,7 +156,11 @@ PIEZORESISTIVE_TYPE = CouplingType(
                 'of the 3 x 3 inverse (E_z = 0). The solid\'s stress_* / strain_* outputs (2D: no anti-plane shear; '
                 'geometric_nonlinearity: second Piola-Kirchhoff stress, Green-Lagrange strain). Raises for a material '
                 'with both laws, |Delta| >= 0.5 and a non-isotropic sigma_dc under a coefficient. Not in '
-                'optimization studies; not to electric_currents_ac / _transient (their conductivity is diagonal).',
+                'optimization studies. Targets electric_currents, electric_currents_ac (the static strain of the '
+                'stationary solid sets the small-signal conductivity: the tensor joins the admittivity, Drude '
+                'carriers scale it by their sigma(omega) / sigma_dc) and electric_currents_transient (each transfer '
+                'rebuilds and refactorises its operators; a quasi-static solid transfers when it re-solves; refused '
+                'in Drude conductors, whose conduction is a relaxation term).',
     create=_create,
     validate=_validate,
     writes=_writes,

@@ -3,6 +3,8 @@ electric_currents_ac's (fields_ac: sigma_dc / eps_dc per axis, same names and de
 initial states, the per-element field names of 2D (x, y) and 3D (x, y, z) runs, the probe components, the terminal
 series and scalar names and the renderer FieldInfos. Values are instantaneous (no phasors): J = J_cond + J_disp with
 J_cond = sigma E and J_disp = eps0 eps dE/dt (the time scheme's rate); q_joule = sigma |E|^2, w_e = eps0 eps |E|^2 / 2.
+sigma is the strained tensor with a piezoresistive coupling; with heat_currents_seebeck J_cond = sigma (E - S grad T) and
+q_joule = J_cond . E (element means).
 With dielectric dispersion (dispersion_transient) eps is eps_inf, J_disp adds the polarisation current dP/dt, J_cond
 holds the Drude carriers' current, q_joule adds the dielectric (and Drude) loss and w_e the polarisation energy.
 With ferroelectric hysteresis (ferroelectric.py) D = eps0 eps_dc E + P(E, history) on the hysteretic elements: P is a

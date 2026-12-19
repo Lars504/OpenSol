@@ -1,7 +1,7 @@
 {
   "title": "Piezoresistive silicon bar under tension: resistance change along [100], across [100] and along [110] (analytic)",
   "version": 1,
-  "description": "A p-type silicon bar pulled along x: the relative resistance change of three current paths through it against Smith's piezoresistive coefficients.\n\n### Model\n- One bar `Lx` x `Ly` (library silicon_p_doped, with sigma_dc and pi_11 / pi_12 / pi_44 set from the parameters so the references are self-contained; sigma0 = 12.5 S/m is exact in float32), linear triangles of `dx_mesh`.\n- `solid`: plane stress, rollers on `x_lo` and `y_lo`, traction `S_load` along x on `x_hi`: a uniform uniaxial stress sigma_xx = S_load.\n- Three electric_currents physics on the same mesh, each driven at `V0` against ground and fed by its own `solid_currents_piezoresistive` coupling (one-way, small strain: the undeformed shape):\n  - `long_100`: electrodes on `x_lo` / `x_hi` (current along the stress), cube axes along x, y, z (Euler angles 0)\n  - `trans_100`: electrodes on `y_lo` / `y_hi` (current across the stress), same crystal orientation\n  - `long_110`: electrodes on `x_lo` / `x_hi`, crystal turned by phi = 45 deg (bar along [110] of a (001) wafer)\n- Stationary study; sweep over `S_load` (compression and tension).\n\n### Analytic\nUniform stress, diagonal Delta rho / rho0, so R / R0 = 1 + Delta along the current exactly:\n- [100] longitudinal: R / R0 - 1 = pi_11 S\n- [100] transverse: R / R0 - 1 = pi_12 S (plane stress: sigma_zz = 0)\n- [110] longitudinal: R / R0 - 1 = (pi_11 + pi_12 + pi_44) / 2 S\nR / R0 = I0 / I at fixed voltage, I0 = V0 sigma0 (cross-section) / (length) per metre of depth.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `dR_long_100` | I0 / I - 1 of `long_100` | 1e-5 (float32 slot and coefficients) |\n| `dR_trans_100` | I0 / I - 1 of `trans_100` | 1e-5 |\n| `dR_long_110` | I0 / I - 1 of `long_110` | 1e-5 |\n\n### Sweep tab\nThe three values versus `S_load` with the dashed analytic lines (slopes pi_11, pi_12 and pi_l[110] = 71.8e-11 1/Pa).",
+  "description": "A p-type silicon bar pulled along x: the relative resistance change of three current paths through it against Smith's piezoresistive coefficients.\n\n### Model\n- One bar `Lx` x `Ly` (library silicon_p_doped, with sigma_dc and pi_11 / pi_12 / pi_44 set from the parameters so the references are self-contained; sigma0 = 12.5 S/m is exact in float32), linear triangles of `dx_mesh`.\n- `solid`: plane stress, rollers on `x_lo` and `y_lo`, traction `S_load` along x on `x_hi`: a uniform uniaxial stress sigma_xx = S_load.\n- Three electric_currents physics on the same mesh, each driven at `V0` against ground and fed by its own `solid_currents_piezoresistive` coupling (one-way, small strain: the undeformed shape):\n  - `long_100`: electrodes on `x_lo` / `x_hi` (current along the stress), cube axes along x, y, z (Euler angles 0)\n  - `trans_100`: electrodes on `y_lo` / `y_hi` (current across the stress), same crystal orientation\n  - `long_110`: electrodes on `x_lo` / `x_hi`, crystal turned by phi = 45 deg (bar along [110] of a (001) wafer)\n- `long_110_ac`: the `long_110` path as electric_currents_ac at `f_ac` (the strained admittivity tensor, off-diagonal terms included); at 1 kHz omega eps0 eps / sigma ~ 5e-8, so the real part of its terminal current is the DC one.\n- Stationary study; sweep over `S_load` (compression and tension).\n\n### Analytic\nUniform stress, diagonal Delta rho / rho0, so R / R0 = 1 + Delta along the current exactly:\n- [100] longitudinal: R / R0 - 1 = pi_11 S\n- [100] transverse: R / R0 - 1 = pi_12 S (plane stress: sigma_zz = 0)\n- [110] longitudinal: R / R0 - 1 = (pi_11 + pi_12 + pi_44) / 2 S\nR / R0 = I0 / I at fixed voltage, I0 = V0 sigma0 (cross-section) / (length) per metre of depth.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `dR_long_100` | I0 / I - 1 of `long_100` | 1e-5 (float32 slot and coefficients) |\n| `dR_trans_100` | I0 / I - 1 of `trans_100` | 1e-5 |\n| `dR_long_110` | I0 / I - 1 of `long_110` | 1e-5 |\n| `dR_long_110_ac` | I0 / Re(I) - 1 of `long_110_ac` | 1e-5 |\n\n### Sweep tab\nThe three values versus `S_load` with the dashed analytic lines (slopes pi_11, pi_12 and pi_l[110] = 71.8e-11 1/Pa).",
   "parameters": [
     {"name": "S_load", "expression": 1e8, "description": "tensile traction along x on the bar end [Pa] (> 0 tension); swept"},
     {"name": "pi11", "expression": 6.6e-11, "description": "pi_11 of p-type silicon [1/Pa] (Smith 1954)"},
@@ -9,6 +9,7 @@
     {"name": "pi44", "expression": 138.1e-11, "description": "pi_44 of p-type silicon [1/Pa]"},
     {"name": "sigma0", "expression": 12.5, "description": "unstressed conductivity [S/m] (8 Ohm cm; exact in float32)"},
     {"name": "V0", "expression": 1.0, "description": "drive voltage of every current path [V]"},
+    {"name": "f_ac", "expression": 1e3, "description": "frequency of long_110_ac [Hz]"},
     {"name": "Lx", "expression": "1*mm", "description": "bar length along x [m]"},
     {"name": "Ly", "expression": "0.25*mm", "description": "bar width along y [m]"},
     {"name": "dx_mesh", "expression": "0.125*mm", "description": "triangle size [m]"},
@@ -65,6 +66,17 @@
         {"name": "ground", "type": "voltage", "selection": ["x_hi"], "params": {"voltage": 0.0}, "enabled": true}
       ],
       "every": 1
+    },
+    {
+      "name": "long_110_ac",
+      "type": "electric_currents_ac",
+      "settings": {"frequency": "f_ac", "discretization": "linear"},
+      "features": [
+        {"name": "drive", "type": "terminal", "selection": ["x_lo"], "params": {"drive": "voltage", "voltage": "V0"},
+         "enabled": true},
+        {"name": "ground", "type": "ground", "selection": ["x_hi"], "params": {}, "enabled": true}
+      ],
+      "every": 1
     }
   ],
   "couplings": [
@@ -73,6 +85,8 @@
     {"name": "piezo_trans_100", "type": "solid_currents_piezoresistive", "source": "solid", "target": "trans_100",
      "every": null, "params": {}, "enabled": true},
     {"name": "piezo_long_110", "type": "solid_currents_piezoresistive", "source": "solid", "target": "long_110",
+     "every": null, "params": {"euler_phi": 45.0}, "enabled": true},
+    {"name": "piezo_long_110_ac", "type": "solid_currents_piezoresistive", "source": "solid", "target": "long_110_ac",
      "every": null, "params": {"euler_phi": 45.0}, "enabled": true}
   ],
   "meshes": [
@@ -88,6 +102,8 @@
     {"name": "dR_trans_100", "expression": "I0_trans/trans_100_current_drive - 1", "selection": [],
      "operation": "expression", "reference": "pi12*S_load", "tolerance": 1e-5},
     {"name": "dR_long_110", "expression": "I0_long/long_110_current_drive - 1", "selection": [],
+     "operation": "expression", "reference": "(pi11 + pi12 + pi44)/2*S_load", "tolerance": 1e-5},
+    {"name": "dR_long_110_ac", "expression": "I0_long/long_110_ac_drive_current_re - 1", "selection": [],
      "operation": "expression", "reference": "(pi11 + pi12 + pi44)/2*S_load", "tolerance": 1e-5}
   ],
   "analytic_curves": [

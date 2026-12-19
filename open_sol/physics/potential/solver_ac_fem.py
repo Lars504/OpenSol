@@ -1,7 +1,8 @@
 """electric_currents_ac on triangle (planar / axisymmetric) or tetrahedron meshes (PotentialACFEMPhysics): the
 time-harmonic potential -div((sigma + j omega eps0 eps) grad V) = 0 by complex Lagrange P1 / P2 on the window
-elements, a diagonal admittivity per axis from the sigma_dc / eps_dc arrays and, per frequency, the materials'
-dielectric dispersion (core.dielectric_dispersion: eps_dc is the static permittivity; constant loss, Havriliak-Negami
+elements, a diagonal admittivity per axis from the sigma_dc / eps_dc arrays (a full conductivity tensor sigma_dc (I +
+Delta)^-1 where the resistivity_change slot of solid_currents_piezoresistive sets Delta: a static strain under the AC
+small signal, piezoresistive.strained_conductivity) and, per frequency, the materials' dielectric dispersion (core.dielectric_dispersion: eps_dc is the static permittivity; constant loss, Havriliak-Negami
 relaxation, Debye / Lorentz poles, Drude carriers; the operator is re-assembled per frequency). Grounds (V = 0) and
 terminals sit on boundaries (outer faces or object outlines / interfaces): a voltage terminal holds its dofs at V
 e^(j phase); a current, floating (net current 0) or circuit terminal ties its dofs to one floating unknown (an
@@ -51,6 +52,7 @@ from ..magnetic.circuit import RecycledFactor
 from .contact_layers import (AC_FILM_SCALAR_KEYS, ContactLayerHost, contact_layer_notes, contact_layer_warnings,
                              film_flux, film_jump, film_quadratic)
 from .shells import ShellHost
+from .piezoresistive import RESISTIVITY_CHANGE_SLOT, strained_conductivity
 from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS,
                         CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS, EXTERIOR_CURRENT_KEYS, NODAL_FIELDS, PERMITTIVITY_ARRAYS,
                         PROBE_COMPONENTS, RELAXATION_ARRAYS, TERMINAL_DRIVES, TERMINAL_RESULT_KEYS, element_field_names)
@@ -256,12 +258,16 @@ class OpenBoundaryHost:
                                  'modelled region')
 
     def _stretched(self, coefficient):
-        """SplitCoefficient of a per-element diagonal coefficient (n_elements, d) (real or complex) with the layer's
-        stretched tensors, and the 3D rule degree (2D: None, the split carries it)."""
+        """SplitCoefficient of a per-element diagonal (n_elements, d) or full (n_elements, d, d) coefficient (real or
+        complex; full: a piezoresistive conductivity) with the layer's stretched tensors, and the 3D rule degree (2D:
+        None, the split carries it)."""
         mapping = self._infinite
         d = self.dimensions
-        tensor = np.zeros((coefficient.shape[0], d, d), dtype=coefficient.dtype)
-        tensor[:, np.arange(d), np.arange(d)] = coefficient
+        if coefficient.ndim == 3:
+            tensor = coefficient
+        else:
+            tensor = np.zeros((coefficient.shape[0], d, d), dtype=coefficient.dtype)
+            tensor[:, np.arange(d), np.arange(d)] = coefficient
         function = mapping.stiffness_coefficient(tensor, self.axisymmetric)
         if d == 3:
             return SplitCoefficient(coefficient, function, mapping.layer), mapping.quadrature_degree(2 * self.order)
@@ -269,8 +275,8 @@ class OpenBoundaryHost:
         return SplitCoefficient(coefficient, function, mapping.layer, degree=degree), None
 
     def _stiffness(self, coefficient, elements_mask):
-        """Lagrange stiffness of a diagonal per-element coefficient over the masked elements (stretched in the
-        layer)."""
+        """Lagrange stiffness of a diagonal (n_elements, d) or full (n_elements, d, d) per-element coefficient over the
+        masked elements (stretched in the layer)."""
         degree = None
         if self._infinite is not None:
             coefficient, degree = self._stretched(coefficient)
@@ -349,6 +355,15 @@ class ACGround:
     current: complex = _NAN
 
 
+def _tensor_admittivity(conductivity, diagonal, window) -> np.ndarray:
+    """(n_elements, d, d) complex admittivity: the full conductivity tensor (n_elements, d, d) plus the per-axis
+    diagonal (n_elements, d) (j omega eps0 eps), 0 off the window."""
+    dims = diagonal.shape[1]
+    admittivity = conductivity.astype(np.complex128)
+    admittivity[:, np.arange(dims), np.arange(dims)] += diagonal
+    return np.where(window[:, None, None], admittivity, 0.0)
+
+
 @dataclass(frozen=True, eq=False)
 class _HostSystem:
     """Host arrays of one assembly: the full complex operator over the window elements (reactions), its free x held
@@ -356,7 +371,7 @@ class _HostSystem:
     class roots, the solved matrix P^T K_ff P, the sorted free / held dofs and the held mask, seed (the held mask before
     propagation through the classes when a tied dof is held, else None: held values then propagate per solve), the
     tied (current / floating / circuit) terminals with their reduced columns, the per-element admittivity
-    (n_elements, d) [S/m] and, with an infinite-element layer, its real stretched loss (Re Y) / permittivity (eps0 Re
+    (n_elements, d) [S/m] ((n_elements, d, d) with a piezoresistive change) and, with an infinite-element layer, its real stretched loss (Re Y) / permittivity (eps0 Re
     eps) matrices and the dielectric-loss one (omega eps0 (-Im eps), None when the layer has none) (layer elements
     only: the exterior's share of joule_loss, dielectric_loss and electric_energy), else None."""
     operator: object
@@ -461,6 +476,9 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         self._totals = {}
         self._init_dispersion()     # pole tables of the material regions (DispersionHost)
         self._permittivity = None    # (n_elements, d) eps0 Re eps(omega) of the last assembly (w_e, forces)
+        # Delta rho / rho0 of the resistivity_change slot (float32 (6, n_elements) on the run backend), None until a
+        # solid_currents_piezoresistive transfer: sigma_dc becomes a full tensor at the next assembly
+        self._resistivity_change = None
         self._dielectric_loss = None   # (n_elements, d) omega eps0 (-Im eps) [S/m], None without dielectric loss
         self._init_open_boundaries()
         n_elements = mesh.n_elements
@@ -530,7 +548,20 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         return state
 
     def inject_source(self, name: str, array) -> None:
-        raise ValueError(f"{self.type_label} '{self.name}' has no source slots; got '{name}'")
+        """RESISTIVITY_CHANGE_SLOT only: Delta rho / rho0 per element, (6, n_elements) Voigt xx, yy, zz, yz, xz, xy on
+        this mesh (solid_currents_piezoresistive), copied into a float32 buffer; the operator is re-assembled and
+        refactorised at the next step."""
+        if name != RESISTIVITY_CHANGE_SLOT:
+            raise ValueError(f"{self._label()} accepts the source '{RESISTIVITY_CHANGE_SLOT}' only; got '{name}'")
+        xp = self.xp
+        shape = (6, self.domain.mesh.n_elements)
+        if tuple(array.shape) != shape:
+            raise ValueError(f"{self._label()}: source '{RESISTIVITY_CHANGE_SLOT}' of shape {tuple(array.shape)}, "
+                             f'expected {shape} (Voigt Delta per element, same mesh)')
+        if self._resistivity_change is None:
+            self._resistivity_change = xp.zeros(shape, dtype=DTYPE)
+        xp.copyto(self._resistivity_change, xp.asarray(array, dtype=DTYPE), casting='same_kind')
+        self._host_dirty = True
 
     def renderer(self):
         def label():
@@ -815,8 +846,10 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
 
     def _admittivity(self):
         """(n_elements, d) complex Y = sigma(omega) + j omega eps0 eps(omega) per axis, checked on the window (0 off
-        it): sigma_dc / eps_dc static, the dispersion (_dispersion) evaluated at this frequency. Keeps eps0 Re eps
-        (_permittivity: w_e, forces) and omega eps0 (-Im eps) (_dielectric_loss, None without one)."""
+        it): sigma_dc / eps_dc static, the dispersion (_dispersion) evaluated at this frequency; (n_elements, d, d)
+        when a piezoresistive change is set (sigma_dc (I + Delta)^-1 x the Drude factor, plus the diagonal j omega eps0
+        eps). Keeps eps0 Re eps (_permittivity: w_e, forces) and omega eps0 (-Im eps) (_dielectric_loss, None without
+        one)."""
         d = self.dimensions
         sigma = np.stack([self._host_material(name) for name in CONDUCTIVITY_ARRAYS[:d]], axis=1)
         eps = np.stack([self._host_material(name) for name in PERMITTIVITY_ARRAYS[:d]], axis=1)
@@ -829,10 +862,15 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
             raise ValueError(f'{self._label()}: at 0 Hz (DC conduction) every window element needs sigma_dc > 0 on '
                              'every axis: an insulator leaves its potential undetermined (mesh only the conductors, '
                              'or use a frequency > 0)')
+        strained = strained_conductivity(np.where(window[:, None], sigma, 0.0),
+                                         None if self._resistivity_change is None
+                                         else to_host(self._resistivity_change), self._label())
         dispersion = self._dispersion()
         if dispersion is None:
             self._permittivity = np.where(window[:, None], EPS0 * eps, 0.0)   # w_e (the admittivity has none at 0 Hz)
             self._dielectric_loss = None
+            if strained is not None:
+                return _tensor_admittivity(strained, 1j * self.omega * EPS0 * eps, window)
             return np.where(window[:, None], sigma + 1j * self.omega * EPS0 * eps, 0.0)
         eps_inf = eps - dispersion.strength()[:, None]
         if not (eps_inf[window] > 0.0).all():
@@ -842,8 +880,12 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
                              'value (not eps_inf) or lower the strengths')
         permittivity = eps + dispersion.permittivity_shift(self.omega)[:, None]   # (n_elements, d) complex eps_r
         factor = dispersion.conductivity_factor(self.omega)   # Drude: sigma(omega) / sigma_dc
-        conductivity = sigma if factor is None else sigma * factor[:, None]
-        admittivity = np.where(window[:, None], conductivity + 1j * self.omega * EPS0 * permittivity, 0.0)
+        if strained is not None:
+            admittivity = _tensor_admittivity(strained if factor is None else strained * factor[:, None, None],
+                                              1j * self.omega * EPS0 * permittivity, window)
+        else:
+            conductivity = sigma if factor is None else sigma * factor[:, None]
+            admittivity = np.where(window[:, None], conductivity + 1j * self.omega * EPS0 * permittivity, 0.0)
         if not np.isfinite(admittivity).all():
             raise ValueError(f'{self._label()}: the dispersive admittivity is not finite at {self.frequency:g} Hz (an '
                              'undamped Lorentz pole at its resonance: give it a damping gamma > 0)')
@@ -1039,9 +1081,14 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
             if off is not None:   # stretched coordinates: no physical field there (the totals take the layer terms)
                 mean_field = np.where(off[chunk][:, None], 0.0, mean_field)
                 gradient = np.where(off[chunk][:, None, None], 0.0, gradient)
-            mean_current = local * mean_field
             squared = np.abs(gradient) ** 2
-            joule_density = mean_square * np.einsum('mqc,mc,mq->m', squared, local.real, weights)
+            if local.ndim == 3:   # piezoresistive tensor: J = Y E, loss Re(E^H Y E) = E^H Re(Y) E (Y symmetric)
+                mean_current = np.einsum('mcd,md->mc', local, mean_field)
+                joule_density = mean_square * np.einsum('mqc,mcd,mqd,mq->m', gradient.conj(), local.real, gradient,
+                                                        weights).real
+            else:
+                mean_current = local * mean_field
+                joule_density = mean_square * np.einsum('mqc,mc,mq->m', squared, local.real, weights)
             energy_density = 0.5 * mean_square * np.einsum('mqc,mc,mq->m', squared, self._permittivity[chunk],
                                                            weights)
             values['V_re'][chunk] = mean_potential.real
@@ -1102,5 +1149,7 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
             elif component == 'E_abs':
                 value = float(np.sqrt(np.sum(np.abs(gradient) ** 2)))
             else:
-                value = float(np.sqrt(np.sum(np.abs(self._host.admittivity[element] * gradient) ** 2)))
+                admittivity = self._host.admittivity[element]
+                current = admittivity @ gradient if admittivity.ndim == 2 else admittivity * gradient
+                value = float(np.sqrt(np.sum(np.abs(current) ** 2)))
             probe.record_value(np.float32(value), time, replace_same_time)

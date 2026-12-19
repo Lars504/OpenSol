@@ -16,7 +16,9 @@ Constitutive law (small strain; the undeformed geometry is kept, so shape change
   is a full anisotropic tensor per element. Planar 2D (fields independent of z, E_z = 0) and axisymmetric (E_phi = 0)
   take the in-plane block of the 3 x 3 inverse; axisymmetric needs a rotation-invariant law (gauge_factor or
   pi_44 = pi_11 - pi_12): a cubic crystal is not axisymmetric.
-Delta travels as one float32 (6, n_elements) slot in Voigt order xx, yy, zz, yz, xz, xy (tensor components)."""
+Delta travels as one float32 (6, n_elements) slot in Voigt order xx, yy, zz, yz, xz, xy (tensor components). Targets:
+electric_currents (FEMPotentialMixin._coupled_tensor), electric_currents_ac and electric_currents_transient
+(strained_conductivity: their per-axis sigma_dc becomes this full tensor where Delta != 0)."""
 import numpy as np
 
 from ...core.backend import array_module_of
@@ -113,7 +115,7 @@ class PiezoresistiveChange:
         if bool(getattr(solid, 'axisymmetric', False)) != axisymmetric:
             self._fail('the solid and electric_currents must both be planar or both axisymmetric')
         xp = currents.xp
-        dims = len(currents._axes)
+        dims = int(domain.mesh.points.shape[1])   # 2: triangles (planar / axisymmetric), 3: tetrahedra
         coefficients = [xp.asarray(getattr(materials, name), dtype=xp.float64).reshape(-1)
                         for name in PIEZORESISTIVE_ARRAYS]
         pi_11, pi_12, pi_44, gauge = coefficients
@@ -197,3 +199,27 @@ def piezoresistive_tensor(tensor, change, label):
         result[elements, 0, 2] = result[elements, 2, 0] = scale * c02
         result[elements, 1, 2] = result[elements, 2, 1] = scale * c12
     return result
+
+
+def strained_conductivity(sigma, change, label, frozen=None):
+    """Host float64 (n, d, d) conductivity sigma (I + Delta)^-1 (piezoresistive_tensor) of the per-axis conductivity
+    sigma (n, d) (host float64, the diagonal of electric_currents_ac / _transient) and the host (6, n) Delta of the
+    resistivity_change slot; None when change is None or 0 everywhere (the diagonal sigma stands, no tensor is kept).
+    frozen: (n,) bool elements where a change is refused (ValueError naming `label`: the transient's Drude conductors,
+    whose conduction is a pole term)."""
+    if change is None:
+        return None
+    change = np.asarray(change, dtype=np.float64)
+    if change.shape != (6, sigma.shape[0]):
+        raise ValueError(f'{label}: resistivity change of shape {change.shape}, expected (6, {sigma.shape[0]})')
+    strained = np.any(change != 0.0, axis=0)
+    if not strained.any():
+        return None
+    if frozen is not None and (strained & frozen).any():
+        raise ValueError(f'{label}: a piezoresistive change in a Drude conductor (drude_tau set): its conduction is the '
+                         'carriers\' relaxation term, which has no strained tensor form; drop drude_tau there or the '
+                         'piezoresistive coefficients')
+    count, dims = sigma.shape
+    tensor = np.zeros((count, dims, dims))
+    tensor[:, np.arange(dims), np.arange(dims)] = sigma
+    return piezoresistive_tensor(tensor, change, label)

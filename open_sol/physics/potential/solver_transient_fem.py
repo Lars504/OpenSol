@@ -1,7 +1,9 @@
 """Electric currents in the time domain (conduction plus displacement) on triangle (planar / axisymmetric) or
 tetrahedron meshes (PotentialTransientFEMPhysics): -div(sigma grad phi) - div(eps0 eps d/dt grad phi) = q by real
 Lagrange P1 / P2 on the window elements, sigma = sigma_dc and eps = eps_dc per axis (diagonal; electric_currents_ac's
-material arrays). In time: backward Euler or variable-step BDF2 (core.time_stepping.bdf_coefficients), each step
+material arrays; sigma becomes the full tensor sigma_dc (I + Delta)^-1 where the resistivity_change slot of
+solid_currents_piezoresistive sets Delta: piezoresistive.strained_conductivity, re-assembled and refactorised per
+transfer). In time: backward Euler or variable-step BDF2 (core.time_stepping.bdf_coefficients), each step
 (G + c0 / dt C) phi_n+1 = C (w_n phi_n + w_previous phi_n-1) / dt + loads with G the conduction and C the
 capacitance (eps0 eps) stiffness; held values at the step end.
 
@@ -70,9 +72,21 @@ the heat loss window. Refused: hysteretic elements in the infinite-element layer
 material change of the ferro arrays (or of the hysteretic element set) during the run.
 
 Heat port (currents_transient_heat_joule): enable_loss_window() makes every accepted sub-step add dt x the element means
-of the loss density (sigma |grad phi|^2 plus the poles' dielectric and Drude losses; 0 in the infinite-element layer;
-contact-layer film losses are surface terms and not included); take_loss_power(out) writes the mean since the previous
-call and restarts the window.
+of the loss density (J_cond . E = sigma |grad phi|^2 (minus the Seebeck part, below) plus the poles' dielectric and Drude
+losses; 0 in the infinite-element layer; contact-layer film losses are surface terms and not included);
+take_loss_power(out) writes the mean since the previous call and restarts the window.
+
+Thermoelectric ports (coupling.definitions_thermoelectric; weak forms there): the 'temperature_gradient' slot
+(heat_currents_seebeck: heat's element-mean grad T, kept on the host) times the seebeck array gives the Seebeck load
+-int sigma S grad T . grad v, added to every sub-step's right-hand side until the next transfer (computed once per
+transfer, S change or host rebuild: _seebeck_drive); J_cond = sigma (E - S grad T) in the reactions (conduction = G
+phi - the load), joule_loss (phi . (G phi - load) = int J_cond . E), J_cond / q_joule and the loss window. Refused in
+Drude elements (their conduction is the carriers' pole term) and in the infinite-element layer. currents_heat_peltier:
+enable_seebeck_flux_window() makes every accepted sub-step add dt x the element mean S J_cond (conduction only: the
+displacement current carries no heat) to a window that take_seebeck_heat_flux(out) hands out as its mean and restarts,
+like the loss window. Cadence (the Joule coupling's): each physics' step reads the other's of the previous transfer,
+explicit staggering (the currents' steps keep the grad T of heat's last step, heat's step the S J mean of the
+currents' last window).
 
 Factors: one real symmetric host LDL^T per operator scale c0 / dt (magnetic.circuit RecycledFactor(real=True)) in an
 LRU of factor_cache entries in which the time_step operators (backward Euler and BDF2 at ratio 1) are evicted last;
@@ -99,8 +113,8 @@ from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
 from ...core.time_stepping import (BDF_SCHEMES, LAND_FRACTION, StepController, bdf_coefficients, bdf_local_error,
                                    error_norm)
-from ...fem.assembly import assemble_load, pattern_sum
-from ...fem.assembly3d import assemble_lagrange_load_3d
+from ...fem.assembly import assemble_load, element_gradient_integrals, pattern_sum, scatter_local
+from ...fem.assembly3d import assemble_lagrange_gradient_load_3d, assemble_lagrange_load_3d
 from ...fem.diffusion import ReducedSplit
 from ...fem.dofs import lagrange_dofs
 from ...fem.dofs3d import lagrange_dofs_3d
@@ -118,6 +132,8 @@ from .shells import ShellHost
 from .dispersion_transient import PoleState, pole_memory_items, transient_poles
 from .ferroelectric import (QUADRATIC_ROWS, FerroelectricTerm, FerroSubstepError, ferro_memory_items,
                             ferro_term_params)
+from .piezoresistive import RESISTIVITY_CHANGE_SLOT, strained_conductivity
+from .solver import SEEBECK_ARRAY, SEEBECK_SLOT
 from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS,
                         PERMITTIVITY_ARRAYS)
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, FERRO_PARAMETERS,
@@ -151,8 +167,13 @@ _NAN = math.nan
 # history (w_n phi_n + w_previous phi_n-1), the solved phi (n_dofs), the volume-source load at the end time (None
 # without sources), the terminals' committed circuit currents (restored by _discard), the poles' state at the end
 # time (dispersion_transient.PoleState, None without dispersion) and the ferroelectric trial state with its rate s P -
-# H_P / dt (rows x d) ((FerroState, rate), None without hysteresis)
-_Step = namedtuple('_Step', 'time dt scale history values load currents poles ferro')
+# H_P / dt (rows x d) ((FerroState, rate), None without hysteresis) and the thermoelectric terms of the step
+# (_Seebeck, None without a seebeck array)
+_Step = namedtuple('_Step', 'time dt scale history values load currents poles ferro seebeck')
+# The thermoelectric terms of one transfer (_seebeck_drive): S (n_elements,) host float64 (0 off the window), the
+# Seebeck current density sigma S grad T (n_elements, d) and its full-numbering load -int sigma S grad T . grad v
+# (both None without a temperature gradient or where S grad T is 0 everywhere)
+_Seebeck = namedtuple('_Seebeck', 'seebeck flux load')
 
 
 class FieldNotConverged(RuntimeError):
@@ -244,8 +265,9 @@ class _TransientHost:
     window elements (reactions, rhs), the tie classes and the MasterSlaveReduction of the free dofs, the reduced
     P^T G_ff P and P^T C_ff P, the sorted free / fixed dofs, the held mask, seed (terminal_partition), the tied
     terminals with their reduced columns, the per-element sigma of G (0 on Drude elements), eps0 eps_inf and the static
-    sigma_dc (n_elements, d), the assembly revision and the pole terms (dispersion_transient.TransientPoles, None
-    without dispersion)."""
+    sigma_dc (n_elements, d), the assembly revision, the pole terms (dispersion_transient.TransientPoles, None
+    without dispersion), the ferroelectric term, the full conductivity tensor of G (n_elements, d, d) with a
+    piezoresistive change (None: G is the diagonal sigma) and the Drude elements ((n_elements,) bool, None without)."""
     conduction: object
     capacitance: object
     constraints: object
@@ -264,6 +286,20 @@ class _TransientHost:
     revision: int
     poles: object = None
     ferro: object = None   # ferroelectric.FerroelectricTerm, None without hysteresis
+    tensor: object = None  # strained conductivity (n_elements, d, d) host float64, None: the diagonal sigma
+    drude: object = None   # Drude conductors (n_elements,) bool, None without
+
+    def conduction_current(self, elements, field) -> np.ndarray:
+        """sigma E (m, d) of G's conductivity on `elements` for element-mean fields `field` (m, d)."""
+        if self.tensor is None:
+            return self.sigma[elements] * field
+        return np.einsum('mcd,md->mc', self.tensor[elements], field)
+
+    def conduction_density(self, elements, gradient, weights) -> np.ndarray:
+        """int grad phi . sigma grad phi (m,) at the rule points (gradient (m, q, d), weights (m, q)) of `elements`."""
+        if self.tensor is None:
+            return np.einsum('mqc,mc,mq->m', gradient * gradient, self.sigma[elements], weights)
+        return np.einsum('mqc,mcd,mqd,mq->m', gradient, self.tensor[elements], gradient, weights)
 
     @property
     def n_unknowns(self) -> int:
@@ -330,6 +366,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         self.circuit = None          # external circuit coupling (core.circuit FieldCircuit), None without one
         self.finalize_warnings = []
         self._loss_enabled = False   # heat port (enable_loss_window): the loss window is accumulated
+        self._peltier_enabled = False   # Peltier port (enable_seebeck_flux_window): the S J window is accumulated
         self.prepare(domain)
 
     # --- PhysicsSolver contract ---------------------------------------------
@@ -398,9 +435,21 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         self._element_values = {name: np.zeros(n_elements) for name in self._field_names}
         self._state = {name: self.xp.zeros(n_elements, dtype=DTYPE) for name in self._field_names}
         # heat port: loss energy density [J/m^3] per element since the last take_loss_power (None: not enabled) and
-        # the conducting modelled elements it sums over (None: from the next host)
+        # the conducting modelled elements it (and the Peltier window) sums over (None: from the next host)
         self._loss_energy = np.zeros(n_elements) if self._loss_enabled else None
         self._loss_elements = None
+        # thermoelectric ports: the transferred grad T (host float64 (n_elements, d), None before a
+        # heat_currents_seebeck transfer), the _Seebeck terms derived from it (_seebeck_drive; recomputed when stale)
+        # and those of the last accepted sub-step (published J_cond / q_joule); the Peltier window: time integral of S
+        # J_cond [W s/(m^2 K)] per element (n_elements, d) since the last take_seebeck_heat_flux (None: not enabled)
+        self._temperature_gradient = None
+        self._seebeck = None
+        self._seebeck_stale = True
+        self._seebeck_state = None
+        self._peltier_flux = np.zeros((n_elements, self.dimensions)) if self._peltier_enabled else None
+        # piezoresistivity: Delta rho / rho0 of the resistivity_change slot (float32 (6, n_elements) on the run
+        # backend), None before a solid_currents_piezoresistive transfer; folded into G at each host build
+        self._resistivity_change = None
         self._rest()
 
     def _rest(self) -> None:
@@ -427,6 +476,10 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         self._loss_time = 0.0
         if self._loss_energy is not None:
             self._loss_energy[...] = 0.0
+        self._peltier_time = 0.0
+        if self._peltier_flux is not None:
+            self._peltier_flux[...] = 0.0
+        self._seebeck_state = None
         for element_values in self._element_values.values():
             element_values[...] = 0.0
         for state in self._state.values():
@@ -460,9 +513,11 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
 
     def materials_changed(self, names) -> None:
         # sigma_dc / eps_dc, the dispersion arrays and the ferroelectric ones (a change during the run raises at the
-        # rebuild: _ferro_term)
+        # rebuild: _ferro_term); S(T): new thermoelectric terms (the Seebeck load from the next sub-step)
         if set(names) & (AC_OPERATOR_ARRAYS | set(FERRO_PARAMETERS)):
             self._host_dirty = True
+        if SEEBECK_ARRAY in names:
+            self._seebeck_stale = True
 
     def reset_records(self) -> None:
         """RerunSolver (reused sweep build): back to the initial state at the next step (phi, history, energies,
@@ -500,7 +555,34 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         return state
 
     def inject_source(self, name: str, array) -> None:
-        raise ValueError(f"{self.type_label} '{self.name}' has no source slots; got '{name}'")
+        """SEEBECK_SLOT: element-mean grad T [K/m], (d, n_elements) on this mesh (heat_currents_seebeck), kept as a host
+        float64 copy, the Seebeck load from the next sub-step on; RESISTIVITY_CHANGE_SLOT: Delta rho / rho0 per
+        element, (6, n_elements) Voigt xx, yy, zz, yz, xz, xy (solid_currents_piezoresistive), copied into a float32
+        buffer, the operators rebuilt and refactorised at the next sub-step."""
+        if name == SEEBECK_SLOT:
+            shape = (self.dimensions, self.domain.mesh.n_elements)
+            if tuple(array.shape) != shape:
+                raise ValueError(f"{self._label()}: source '{SEEBECK_SLOT}' of shape {tuple(array.shape)}, expected "
+                                 f'{shape} (grad T per axis and element, same mesh)')
+            gradient = np.asarray(to_host(array), dtype=np.float64).T
+            if self._temperature_gradient is None:
+                self._temperature_gradient = np.empty(gradient.shape)
+            self._temperature_gradient[...] = gradient
+            self._seebeck_stale = True
+            return
+        if name == RESISTIVITY_CHANGE_SLOT:
+            xp = self.xp
+            shape = (6, self.domain.mesh.n_elements)
+            if tuple(array.shape) != shape:
+                raise ValueError(f"{self._label()}: source '{RESISTIVITY_CHANGE_SLOT}' of shape {tuple(array.shape)}, "
+                                 f'expected {shape} (Voigt Delta per element, same mesh)')
+            if self._resistivity_change is None:
+                self._resistivity_change = xp.zeros(shape, dtype=DTYPE)
+            xp.copyto(self._resistivity_change, xp.asarray(array, dtype=DTYPE), casting='same_kind')
+            self._host_dirty = True
+            return
+        raise ValueError(f"{self._label()} accepts the sources '{SEEBECK_SLOT}', '{RESISTIVITY_CHANGE_SLOT}'; got "
+                         f"'{name}'")
 
     def renderer(self):
         def label():
@@ -573,8 +655,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
             self._loss_time = 0.0
 
     def take_loss_power(self, out) -> bool:
-        """Heat port: write the mean loss density [W/m^3] per element since the last call (sigma |grad phi|^2 plus the
-        poles' dielectric and Drude loss densities and the ferroelectric polarisation work per step, element means,
+        """Heat port: write the mean loss density [W/m^3] per element since the last call (J_cond . E = grad phi . sigma
+        grad phi, with a Seebeck current + sigma S grad T . grad phi, plus the poles' dielectric and Drude loss densities and the ferroelectric polarisation work per step, element means,
         dt-weighted over the accepted sub-steps; 0 off the
         window, in lossless insulators and in the infinite-element layer; film losses of contact layers are not
         included, those of current shells are, in the elements beside them) into out ((n_elements,) on the
@@ -588,6 +670,31 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         out[...] = self.xp.asarray(self._loss_energy / self._loss_time, dtype=DTYPE)
         self._loss_energy[...] = 0.0
         self._loss_time = 0.0
+        return True
+
+    def enable_seebeck_flux_window(self) -> None:
+        """Peltier port (currents_heat_peltier, at its create): from now on every accepted sub-step adds dt x the
+        element mean S J_cond to the window that take_seebeck_heat_flux reads (one grad phi pass per sub-step over the
+        conducting modelled elements, shared with the loss window)."""
+        if not self._peltier_enabled:
+            self._peltier_enabled = True
+            self._peltier_flux = np.zeros((self.domain.mesh.n_elements, self.dimensions))
+            self._peltier_time = 0.0
+
+    def take_seebeck_heat_flux(self, out) -> bool:
+        """Peltier port: write the mean S J_cond [W/(m^2 K)] per element since the last call (J_cond = sigma (E - S
+        grad T), the conduction current: the displacement and polarisation currents carry no heat; element means,
+        dt-weighted over the accepted sub-steps; 0 where S = 0, off the window and in the infinite-element layer) into
+        out ((d, n_elements) on the backend), then restart the window; False (out untouched) when no sub-step was
+        accepted since. One reader per physics. RuntimeError before enable_seebeck_flux_window."""
+        if self._peltier_flux is None:
+            raise RuntimeError(f'{self._label()}: take_seebeck_heat_flux before enable_seebeck_flux_window (the '
+                               'Peltier coupling enables the window at its create)')
+        if not self._peltier_time > 0.0:
+            return False
+        out[...] = self.xp.asarray((self._peltier_flux / self._peltier_time).T, dtype=DTYPE)
+        self._peltier_flux[...] = 0.0
+        self._peltier_time = 0.0
         return True
 
     def work_counters(self) -> dict:
@@ -743,7 +850,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
     def solution_state(self, materials=False) -> dict:
         """Host copies of the committed state: phi, its rate, the poles' state, the ferroelectric state and its rate,
         time, steps, element fields, totals,
-        terminal / ground / source / infinity currents, the loss window, the series length and the circuit snapshot;
+        terminal / ground / source / infinity currents, the loss and Peltier windows, the series length and the circuit
+        snapshot;
         materials: the conductivity / permittivity (and allocated dispersion) arrays. A restore restarts the steps
         (backward Euler from the restored phi and pole state)."""
         self._publish()
@@ -757,6 +865,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
                  'totals': dict(self._totals), 'initial_energy': self._initial_energy,
                  'source_current': self._source_current, 'infinity_current': self._infinity_current,
                  'loss_window': (None if self._loss_energy is None else self._loss_energy.copy(), self._loss_time),
+                 'peltier_window': (None if self._peltier_flux is None else self._peltier_flux.copy(),
+                                    self._peltier_time),
                  'terminals': [(terminal.voltage, terminal.current, terminal.conduction_current,
                                 terminal.displacement_current, terminal.circuit_current) for terminal in self.terminals],
                  'grounds': [(ground.current, ground.conduction_current, ground.displacement_current)
@@ -796,6 +906,14 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         if loss_energy is not None:
             self._loss_energy[...] = loss_energy
             self._loss_time = loss_time
+        peltier_flux, peltier_time = state['peltier_window']
+        if (peltier_flux is None) != (self._peltier_flux is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their Peltier coupling (S J '
+                             'window)')
+        if peltier_flux is not None:
+            self._peltier_flux[...] = peltier_flux
+            self._peltier_time = peltier_time
+        self._seebeck_stale = True   # the restored materials / host
         for terminal, values in zip(self.terminals, state['terminals']):
             (terminal.voltage, terminal.current, terminal.conduction_current, terminal.displacement_current,
              terminal.circuit_current) = values
@@ -860,9 +978,11 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)
 
     def _coefficients(self) -> tuple:
-        """(sigma of G, eps0 eps_inf, static sigma_dc) (n_elements, d) per axis, checked on the window (0 off it), and
-        the pole terms (dispersion_transient.transient_poles, None without dispersion): eps_inf = eps_dc - the
-        relaxation / pole strengths (> 0), the Drude elements' conduction moved into their pole term (sigma of G 0)."""
+        """(sigma of G, eps0 eps_inf, static sigma_dc) (n_elements, d) per axis, checked on the window (0 off it), the
+        pole terms (dispersion_transient.transient_poles, None without dispersion), the strained conductivity tensor
+        of G (piezoresistive.strained_conductivity of the resistivity_change slot; None without a change) and the
+        Drude elements (None without): eps_inf = eps_dc - the relaxation / pole strengths (> 0), the Drude elements'
+        conduction moved into their pole term (sigma of G 0; a piezoresistive change there raises)."""
         d = self.dimensions
         sigma = np.stack([self._host_material(name) for name in CONDUCTIVITY_ARRAYS[:d]], axis=1)
         eps = np.stack([self._host_material(name) for name in PERMITTIVITY_ARRAYS[:d]], axis=1)
@@ -872,7 +992,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         if not (np.isfinite(eps[window]).all() and (eps[window] > 0.0).all()):
             raise ValueError(f'{self._label()}: eps_dc must be finite and > 0 in every window element')
         sigma = np.where(window[:, None], sigma, 0.0)
-        conduction, poles = sigma, None
+        conduction, poles, drude = sigma, None, None
         dispersion = self._dispersion()
         if dispersion is not None:
             eps = eps - dispersion.strength()[:, None]
@@ -885,7 +1005,11 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
                                            self._label())
             if drude.any():
                 conduction = np.where(drude[:, None], 0.0, sigma)
-        return conduction, np.where(window[:, None], EPS0 * eps, 0.0), sigma, poles
+            else:
+                drude = None
+        tensor = strained_conductivity(conduction, None if self._resistivity_change is None
+                                       else to_host(self._resistivity_change), self._label(), frozen=drude)
+        return conduction, np.where(window[:, None], EPS0 * eps, 0.0), sigma, poles, tensor, drude
 
     def _check_initial(self) -> None:
         if self.initial == 'stationary' and self.circuit is not None:
@@ -911,13 +1035,14 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         return self._constraints
 
     def _build_host(self) -> None:
-        """G and C (eps_inf) over the window (stretched alike in an infinite-element layer, whose outer surface is held
-        at 0; plus the contact layers' jump terms) and the pole terms (_coefficients; refused in the layer, and a
+        """G (diagonal sigma, or the strained tensor) and C (eps_inf) over the window (stretched alike in an
+        infinite-element layer, whose outer surface is held at 0; plus the contact layers' jump terms) and the pole
+        terms (_coefficients; refused in the layer, and a
         changed pole layout after the start raises), the held / free partition (terminal_partition), their reduced free
         blocks
         (ReducedSplit slot maps kept while the pattern and the partition repeat); the kept operators are dropped (a new
         revision), the circuit's port responses forgotten."""
-        sigma, permittivity, dc_sigma, poles = self._coefficients()
+        sigma, permittivity, dc_sigma, poles, tensor, drude = self._coefficients()
         if self._infinite is not None:
             self._check_layer_boundaries()
             if poles is not None and (poles.elements_mask & self._layer_elements()).any():
@@ -933,7 +1058,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
                                    'over; keep the time constants constant during the run')
         ferro = self._ferro_term(poles)
         # stretched alike in an infinite-element layer (OpenBoundaryHost._stiffness): C = tau G stays exact there
-        conduction = self._stiffness(sigma, self.window).tocsr()
+        conduction = self._stiffness(sigma if tensor is None else tensor, self.window).tocsr()
         capacitance = self._stiffness(permittivity, self.window).tocsr()
         films = self._film_matrices()
         if films is not None:   # contact layers: G in the conduction, C in the capacitance operator
@@ -965,10 +1090,11 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         self._host = _TransientHost(conduction, capacitance, constraints, reduction, reduction.reduce(conduction_free),
                                     reduction.reduce(capacitance_free), free, fixed, held, seed, tied,
                                     reduction.column_of(roots), sigma, permittivity, dc_sigma, self._revision, poles,
-                                    ferro)
+                                    ferro, tensor, drude)
         self._drop_operators()
         self._host_dirty = False
         self._loss_elements = None
+        self._seebeck_stale = True   # sigma S grad T follows the new conductivity
         if self.circuit is not None:
             self.circuit.operator_changed()
 
@@ -1102,6 +1228,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         values = np.zeros(self.dofs.n_dofs)
         load = None
         poles = host.poles
+        seebeck = self._seebeck_drive(host)
         if self.initial == 'stationary':
             if not (host.dc_sigma[self.window] > 0.0).all():
                 raise ValueError(f"{self._label()}: initial 'stationary' (DC conduction) needs sigma_dc > 0 in every "
@@ -1116,6 +1243,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
                 full -= poles.load(beta * held[poles.gather])
             if load is not None:
                 full += load
+            if seebeck is not None and seebeck.load is not None:
+                full += seebeck.load
             self._select_operator(0.0)
             solution = self.circuit_solve(self._reduced_rhs(host, full, t0))
             self._n_solves += 1
@@ -1143,7 +1272,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         self._since_restart = 0
         self._totals = {name: 0.0 for name in TRANSIENT_TOTALS}
         self._series = {}
-        self._finish(self.time, values, self._rate, load, None, self._pole_state)
+        self._seebeck_state = seebeck
+        self._finish(self.time, values, self._rate, load, None, self._pole_state, seebeck=seebeck)
         self._initial_energy = self._totals['electric_energy'] + self._totals['kinetic_energy']
         self._totals['numerical_dissipation'] = 0.0
 
@@ -1279,7 +1409,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
     def _attempt(self, time, dt, previous, coefficients=None) -> _Step:
         """One step to `time` over dt, solved but not accepted (no committed state changes): the scheme's coefficients
         (previous None: backward Euler), held values and loads at `time`, the poles' history on the same points
-        (their load S^T K (beta held + alpha)), one solve on the kept operator of c0 / dt (through the external circuit
+        (their load S^T K (beta held + alpha)), the Seebeck load of the last transfer (_seebeck_drive), one solve on the
+        kept operator of c0 / dt (through the external circuit
         when there is one: coefficients = its StageCoefficients, c must be c0 / dt), the poles' state at `time`; with
         ferroelectric hysteresis the Newton of _ferro_solve instead of the one solve. On an exception the circuit
         terminals' currents are back at their committed values."""
@@ -1313,6 +1444,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
             full -= poles.load(beta * held[poles.gather] + alpha)
         if load is not None:
             full += load
+        seebeck = self._seebeck_drive(host)
+        if seebeck is not None and seebeck.load is not None:
+            full += seebeck.load
         rhs = self._reduced_rhs(host, full, time)
         operator = self._select_operator(scale)
         currents = [terminal.circuit_current for terminal in self.terminals]
@@ -1328,7 +1462,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
             self._release_step(currents)
             raise
         state = None if poles is None else poles.advance(values, scale, dt, beta, alpha, pole_history)
-        return _Step(time, dt, scale, history, values, load, currents, state, ferro)
+        return _Step(time, dt, scale, history, values, load, currents, state, ferro, seebeck)
 
     def _coupled_solve(self, host, rhs, time, dt, coefficients) -> np.ndarray:
         """Real reduced solution (n_unknowns,) of the active operator for `rhs`, through the external circuit when there
@@ -1511,11 +1645,12 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
             work = self._host.ferro.work(self._ferro_state, trial)
             self._ferro_state = trial
             self._totals['hysteresis_energy'] += self.scale * work[0]
-        self._finish(step.time, step.values, rate, step.load, step.dt, step.poles, self._ferro_rate)
-        if self._loss_energy is not None:
-            self._accumulate_loss(step.values, step.dt, step.poles)
-            if work is not None:
-                self._loss_energy[self._host.ferro.elements] += work[1]
+        self._seebeck_state = step.seebeck
+        self._finish(step.time, step.values, rate, step.load, step.dt, step.poles, self._ferro_rate, step.seebeck)
+        if self._loss_energy is not None or self._peltier_flux is not None:
+            self._accumulate_windows(step.values, step.dt, step.poles, step.seebeck)
+        if self._loss_energy is not None and work is not None:
+            self._loss_energy[self._host.ferro.elements] += work[1]
         return flipped
 
     def _discard(self, step) -> None:
@@ -1528,17 +1663,20 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         for terminal, current in zip(self.terminals, currents):
             terminal.circuit_current = current
 
-    def _finish(self, time, values, rate, load, dt, poles=None, ferro_rate=None) -> None:
-        """Terminal / ground potentials and currents (reactions G phi + C rate + the poles' currents (polarisation:
-        displacement, Drude: conduction) - b(dP/dt) of the ferroelectric minus the source share, x scale), the totals
-        (joule_loss = scale (phi.G phi + the Drude dissipation), dielectric_loss, electric_energy = scale (phi.C phi / 2
-        + the polarisation energy of the poles), kinetic_energy of the Drude carriers; hysteresis_energy is added by
-        _accept) and the energies (dt None: the initial state, no step), one series point; fields marked for _publish.
-        poles: the PoleState at `time` (None without dispersion); ferro_rate: the rows' dP/dt (None without
-        hysteresis)."""
+    def _finish(self, time, values, rate, load, dt, poles=None, ferro_rate=None, seebeck=None) -> None:
+        """Terminal / ground potentials and currents (reactions G phi - the Seebeck load + C rate + the poles' currents
+        (polarisation: displacement, Drude: conduction) - b(dP/dt) of the ferroelectric minus the source share, x
+        scale), the totals (joule_loss = scale (phi.(G phi - the Seebeck load) = int J_cond . E, + the Drude
+        dissipation), dielectric_loss, electric_energy = scale (phi.C phi / 2 + the polarisation energy of the poles),
+        kinetic_energy of the Drude carriers; hysteresis_energy is added by _accept) and the energies (dt None: the
+        initial state, no step), one series point; fields marked for _publish. poles: the PoleState at `time` (None
+        without dispersion); ferro_rate: the rows' dP/dt (None without hysteresis); seebeck: the step's _Seebeck (None
+        without)."""
         host = self._host
         scale = self.scale
         static = host.conduction @ values
+        if seebeck is not None and seebeck.load is not None:   # J_cond = sigma (E - S grad T)
+            static = static - seebeck.load
         conduction = static
         displacement = host.capacitance @ rate
         if ferro_rate is not None:
@@ -1599,17 +1737,20 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
 
     # --- internals: post-processing ------------------------------------------------------
     def _publish(self) -> None:
-        """Element means of V, E, J_cond = sigma E (+ the Drude current -sigma grad u), J_disp = eps0 eps_inf dE/dt (the
-        step's rate; + the polarisation current dP/dt of the poles and of the ferroelectric), J, P (ferroelectric) and
-        the densities q_joule = sigma |E|^2 (+ the poles'
-        dielectric and Drude losses), w_e = eps0 eps_inf |E|^2 / 2 (+ the polarisation energy) at the latest accepted
-        state (all but V 0 in an infinite-element layer and beyond it); float32 state copies. Only when a sub-step was
-        accepted since the last call."""
+        """Element means of V, E, J_cond = sigma E (- the Seebeck current sigma S grad T, + the Drude current -sigma
+        grad u; sigma the strained tensor with a piezoresistive change), J_disp = eps0 eps_inf dE/dt (the step's rate;
+        + the polarisation current dP/dt of the poles and of the ferroelectric), J, P (ferroelectric) and the densities
+        q_joule = E . sigma E (+ the poles' dielectric and Drude losses; with a Seebeck current J_cond . E: - sigma S
+        grad T . E), w_e = eps0 eps_inf |E|^2 / 2 (+ the polarisation energy) at the latest accepted state (all but V 0
+        in an infinite-element layer and beyond it); float32 state copies. Only when a sub-step was accepted since the
+        last call."""
         if not self._fields_dirty:
             return
         host = self._host
         off = self._layer_elements()
         n_elements, d = self.window.size, self.dimensions
+        seebeck = self._seebeck_state
+        seebeck_flux = None if seebeck is None else seebeck.flux
         values = {name: np.zeros(n_elements) for name in ('V', 'q_joule', 'w_e')}
         means = {name: np.zeros((n_elements, d)) for name in ('E', 'J_cond', 'J_disp', 'P')}
         for start in range(0, self.elements.size, POST_CHUNK):
@@ -1617,19 +1758,24 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
             ((potential, gradient), (_, rate_gradient)), weights = element_rule_values(
                 self.dofs, (self.values, self._rate), chunk, self._post_degree, self.dimensions, self.axisymmetric)
             volume = weights.sum(axis=1)
-            sigma, permittivity = host.sigma[chunk], host.permittivity[chunk]
+            permittivity = host.permittivity[chunk]
             if off is not None:   # stretched coordinates: no physical field there (the totals G, C include it)
                 outside = off[chunk][:, None, None]
                 gradient = np.where(outside, 0.0, gradient)
                 rate_gradient = np.where(outside, 0.0, rate_gradient)
             field = -np.einsum('mqc,mq->mc', gradient, weights) / volume[:, None]
             means['E'][chunk] = field
-            means['J_cond'][chunk] = sigma * field
+            current = host.conduction_current(chunk, field)
+            joule = host.conduction_density(chunk, gradient, weights) / volume
+            if seebeck_flux is not None:   # J_cond = sigma (E - S grad T); J_cond . E (0 in the layer: refused there)
+                flux = seebeck_flux[chunk]
+                current = current - flux
+                joule = joule - np.einsum('mc,mc->m', flux, field)
+            means['J_cond'][chunk] = current
             means['J_disp'][chunk] = -permittivity * np.einsum('mqc,mq->mc', rate_gradient, weights) / volume[:, None]
-            squared = gradient * gradient
             values['V'][chunk] = np.einsum('mq,mq->m', potential, weights) / volume
-            values['q_joule'][chunk] = np.einsum('mqc,mc,mq->m', squared, sigma, weights) / volume
-            values['w_e'][chunk] = 0.5 * np.einsum('mqc,mc,mq->m', squared, permittivity, weights) / volume
+            values['q_joule'][chunk] = joule
+            values['w_e'][chunk] = 0.5 * np.einsum('mqc,mc,mq->m', gradient * gradient, permittivity, weights) / volume
         if host.poles is not None and self._pole_state is not None:   # (never in the infinite-element layer)
             for kind, chunk, current, loss, stored in host.poles.element_terms(self._pole_state, self._post_degree):
                 means['J_cond' if kind == 'drude' else 'J_disp'][chunk] += current
@@ -1654,11 +1800,14 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
             self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)
         self._fields_dirty = False
 
-    def _accumulate_loss(self, values, dt, poles=None) -> None:
-        """Loss window: dt x the element means of sigma |grad phi|^2 (the post-processing rule: exact for affine
-        elements) at an accepted potential, over the window elements with sigma > 0 outside the infinite-element layer
-        (kept per host revision), plus the poles' dielectric and Drude loss densities of the accepted state `poles` and
-        the current shells' loss beside them (shells.ShellHost._shell_heat)."""
+    def _accumulate_windows(self, values, dt, poles=None, seebeck=None) -> None:
+        """The heat ports' windows at an accepted potential over dt, one grad phi pass (the post-processing rule: exact
+        for affine elements) over the window elements with sigma > 0 outside the infinite-element layer (kept per host
+        revision): the loss window (when enabled) adds dt x the element means of J_cond . E = grad phi . sigma grad phi
+        (+ sigma S grad T . grad phi with a Seebeck current), the poles' dielectric and Drude loss densities of the
+        accepted state `poles` and the current shells' loss beside them (shells.ShellHost._shell_heat); the Peltier
+        window (when enabled) adds dt x S J_cond of the element-mean gradient, J_cond = -sigma grad phi - sigma S grad
+        T (seebeck: the step's _Seebeck; S 0 without one)."""
         host = self._host
         if self._loss_elements is None:
             keep = self.window & (host.sigma > 0.0).any(axis=1)
@@ -1668,19 +1817,83 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
             self._loss_elements = np.flatnonzero(keep)
         elements = self._loss_elements
         energy = self._loss_energy
+        peltier = self._peltier_flux if seebeck is not None else None   # S 0 everywhere: nothing to add
+        flux = None if seebeck is None else seebeck.flux
         for start in range(0, elements.size, POST_CHUNK):
             chunk = elements[start:start + POST_CHUNK]
             ((_, gradient),), weights = element_rule_values(self.dofs, (values,), chunk, self._post_degree,
                                                             self.dimensions, self.axisymmetric)
-            density = np.einsum('mqc,mc,mq->m', gradient * gradient, host.sigma[chunk], weights) / weights.sum(axis=1)
-            energy[chunk] += dt * density
-        if poles is not None:
-            for _, chunk, _, loss, _ in host.poles.element_terms(poles, self._post_degree, fields=False):
-                energy[chunk] += dt * loss
-        shell_heat = self._shell_heat(values)
-        if shell_heat is not None:
-            energy += dt * shell_heat
-        self._loss_time += dt
+            volume = weights.sum(axis=1)
+            mean_gradient = None
+            if flux is not None or peltier is not None:
+                mean_gradient = np.einsum('mqc,mq->mc', gradient, weights) / volume[:, None]
+            if energy is not None:
+                density = host.conduction_density(chunk, gradient, weights) / volume
+                if flux is not None:
+                    density += np.einsum('mc,mc->m', flux[chunk], mean_gradient)
+                energy[chunk] += dt * density
+            if peltier is not None:
+                current = -host.conduction_current(chunk, mean_gradient)
+                if flux is not None:
+                    current -= flux[chunk]
+                peltier[chunk] += dt * seebeck.seebeck[chunk, None] * current
+        if energy is not None:
+            if poles is not None:
+                for _, chunk, _, loss, _ in host.poles.element_terms(poles, self._post_degree, fields=False):
+                    energy[chunk] += dt * loss
+            shell_heat = self._shell_heat(values)
+            if shell_heat is not None:
+                energy += dt * shell_heat
+            self._loss_time += dt
+        if self._peltier_flux is not None:
+            self._peltier_time += dt
+
+    def _seebeck_drive(self, host):
+        """The _Seebeck terms of the transferred grad T and the seebeck array on this host (kept until a transfer, an S
+        change or a host rebuild marks them stale); None without a seebeck array or where S is 0 everywhere. Raises
+        on non-finite values, on S != 0 in a Drude conductor (its conduction is the carriers' pole term) and on a
+        Seebeck current inside the infinite-element layer (not mapped)."""
+        if not self._seebeck_stale:
+            return self._seebeck
+        self._seebeck = None
+        self._seebeck_stale = False
+        materials = self.domain.materials
+        if SEEBECK_ARRAY not in materials.property_names():
+            return None
+        seebeck = self._host_material(SEEBECK_ARRAY)
+        window = self.window
+        if not np.isfinite(seebeck[window]).all():
+            raise ValueError(f'{self._label()}: the seebeck coefficient is not finite in some window element')
+        seebeck = np.where(window, seebeck, 0.0)
+        if not seebeck.any():
+            return None
+        if host.drude is not None and (host.drude & (seebeck != 0.0)).any():
+            raise ValueError(f"{self._label()}: seebeck is set in a Drude conductor (drude_tau): its conduction is the "
+                             "carriers' relaxation term, which has no Seebeck form; drop drude_tau or seebeck there")
+        flux = load = None
+        gradient = self._temperature_gradient
+        if gradient is not None:
+            drive = seebeck[:, None] * gradient
+            if not np.isfinite(drive).all():
+                raise ValueError(f'{self._label()}: the Seebeck drive S grad T is not finite (a non-finite '
+                                 'temperature gradient or seebeck)')
+            flux = host.conduction_current(slice(None), drive)
+            elements = np.flatnonzero(flux.any(axis=1))
+            if elements.size:
+                off = self._layer_elements()
+                if off is not None and off[elements].any():
+                    raise NotImplementedError(f'{self._label()}: a Seebeck current inside the infinite-element layer '
+                                              'is not mapped (keep thermoelectric materials in the modelled region)')
+                if self.dimensions == 3:
+                    load = -assemble_lagrange_gradient_load_3d(self.dofs, flux, elements=elements)
+                else:   # int grad phi_i . g (x r axisymmetric, per radian): the cached P0 rule of the map
+                    integrals = element_gradient_integrals(self.dofs, self._post_degree, self.axisymmetric)
+                    load = -scatter_local(self.dofs.n_dofs, self.dofs.element_dofs[elements],
+                                          np.einsum('mnc,mc->mn', integrals[elements], flux[elements]))
+            else:
+                flux = None
+        self._seebeck = _Seebeck(seebeck, flux, load)
+        return self._seebeck
 
     def _point_potential(self, element, reference) -> float:
         if self.dimensions == 3:
@@ -1715,7 +1928,8 @@ def kept_factor_count(time_scheme='backward_euler', adaptive=False, breakpoints=
 def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, time_scheme='backward_euler',
                            adaptive=False, factors=1, circuit_ports=0, n_records=0, n_terminals=0,
                            n_grounds=0, n_films=0, n_shells=0, periodic=False, loss_window=False, pole_dofs=0,
-                           pole_entries=0, pole_term_rows=0, ferro_elements=0) -> dict:
+                           pole_entries=0, pole_term_rows=0, ferro_elements=0, seebeck=False, peltier_window=False,
+                           strained=False) -> dict:
     """{'host_items': ((label, bytes), ...), 'device_items': (...)} of PotentialTransientFEMPhysics besides its factors
     (the definition books `factors` = kept_factor_count host LDL^T factors of the n_dofs-ish reduced system, value
     bytes 8): G and C (full, free blocks, reduced) and one summed operator per factor (float64 CSR, `entries` stored
@@ -1728,8 +1942,13 @@ def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, ti
     element ids), the dielectric dispersion's pole dofs (pole_dofs; pole_entries stored entries of their block-diagonal
     stiffness, pole_term_rows = sum over the terms of element rows x local: dispersion_transient.pole_memory_items),
     the ferroelectric term over ferro_elements hysteretic elements (one material point per linear element,
-    QUADRATIC_ROWS per quadratic one: ferroelectric.ferro_memory_items; its tangent factor is one of `factors`);
-    device: the float32 element state."""
+    QUADRATIC_ROWS per quadratic one: ferroelectric.ferro_memory_items; its tangent factor is one of `factors`), the
+    Seebeck terms of a heat_currents_seebeck target (seebeck: the host grad T copy, S and its masked copy, sigma S grad
+    T per element, the load per dof, 2D the cached int grad phi rows (local x 2) of element_gradient_integrals), the
+    Peltier window of a currents_heat_peltier source (d float64 per element) and the strained conductivity tensor of a
+    solid_currents_piezoresistive target (d x d float64 per element, kept with the host; the resistivity_change slot,
+    transform and assembly temporaries: definition.piezoresistive_memory); device: the float32 element state (the
+    coupling buffers and the seebeck / pi arrays are the model's transfer and material arrays)."""
     n_fields = len(transient_field_names(dimensions))
     past = (2 if time_scheme == 'bdf2' else 1) + int(adaptive)
     host = [('host matrices (float64 CSR: G and C, their free blocks and reductions, one operator per factor)',
@@ -1753,6 +1972,16 @@ def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, ti
     rows = float(ferro_elements) * (QUADRATIC_ROWS[dimensions] if local in (6, 10) else 1)
     if ferro_elements:
         host.extend(ferro_memory_items(rows, ferro_elements, local, dimensions, entries, past))
+    if seebeck:
+        host.append(('Seebeck terms (grad T, S, sigma S grad T; host float64 per element, the load per dof)',
+                     FLOAT64_BYTES * ((2 * dimensions + 2 + (2 * local if dimensions == 2 else 0)) * float(n_elements)
+                                      + float(n_dofs))))
+    if peltier_window:
+        host.append(('Peltier S J window of the heat coupling (float64 per axis and element)',
+                     dimensions * FLOAT64_BYTES * float(n_elements)))
+    if strained:
+        host.append(('piezoresistive conductivity tensor of the operator (host float64, d x d per element)',
+                     dimensions * dimensions * FLOAT64_BYTES * float(n_elements)))
     if adaptive and (pole_dofs or ferro_elements):   # _step_error: the judged states of past + 1 points + 3 work
         host.append(('adaptive local error of the pole states (q, Lorentz r: up to 2 per pole dof) and P (float64)',
                      (past + 4) * FLOAT64_BYTES * (2.0 * float(pole_dofs) + dimensions * rows)))
