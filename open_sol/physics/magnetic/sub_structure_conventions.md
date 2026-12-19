@@ -11,7 +11,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   magnetic_fields_ac_3d (tetrahedra only), then magnetic_fields_transient (triangles only, `definition_transient.py`).
   magnetic_fields_transient_3d (tetrahedra only, `definition_transient3d.py`), then magnetic_fields_h_transient
   (`definition_h.py`, planar or axisymmetric triangles; it reuses the mu_dc / sigma_dc Params and the superconductor FeatureType of
-  `definition_magnets.superconductor_feature(grids, description=)`), then magnetostrictive_vibration
+  `definition_magnets.superconductor_feature(grids, description=)`), then magnetic_fields_h_transient_3d
+  (`definition_h3d.py`, tetrahedra; the magnetostatics_3d mu_dc and AC 3D sigma_dc Params), then magnetostrictive_vibration
   (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params). Both transient
   types also register `definition_machine`'s machine_outputs / machine_series (rotating-machine post-processing).
   `selftests_coupled.py` is registered by coupling/definitions_magnetic, `selftests_curie.py` by
@@ -1264,7 +1265,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   Loss int J . E dV joins eddy_energy / eddy_loss / q_eddy / J_z; the BDF2 difference change . current_force - dt
   loss goes to the scheme remainder. Kim J_c uses the step-start element-mean B (lag). Its elements need sigma_dc 0,
   no coil / solid conductor / band; the all-natural pin of `_bind_held` is skipped with superconductors (they fix
-  the constant). 3D superconductors are not implemented; transport currents in 2D: magnetic_fields_h_transient.
+  the constant). 3D superconductors in the A formulation are not implemented (the 3D H formulation has them:
+  magnetic_fields_h_transient_3d); transport currents in 2D: magnetic_fields_h_transient.
 
 ## magnetic_fields_h_transient (MagneticHTransientFEMPhysics, `h_formulation.py`; planar or axisymmetric triangles)
 - Unknowns are Whitney edge circulations (`nedelec_dofs(mesh, 1)`, lower -> higher node); J_K = sum_k c_k h_k with
@@ -1309,6 +1311,30 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Energies per depth inside, x depth (thickness / 2 pi) x the window mirror factor in `scalars`; the balance error is
   dt (-lambda . I - h_free . r_free): it measures the Newton residual outside span C, so keep the multiplier the
   least-squares one of the converged residual.
+
+## magnetic_fields_h_transient_3d (MagneticHTransientFEMPhysics3D, `h_formulation3d.py`; tetrahedra only)
+- Standalone like the 2D H solver (no NedelecMagnetics3D, no MirrorTotals); it imports the 2D module's constants
+  (ALPHA_MAX, CLOSURE_TOLERANCE, line-search, ENERGY_NAMES, FieldNotConverged) and copies its `_advance` / line-search
+  structure: keep the two in step when changing either. Unknowns: Whitney circulations on `nedelec_dofs_3d(mesh, 1)`
+  (dof = mesh edge, lower -> higher node, no signs: tets keep ascending nodes); J = curl H per element; B / H are
+  element means of the Whitney field ((grad L_b - grad L_a) / 4).
+- Block 1 scope: no transport currents (a 3D net-current constraint needs thick cuts / the air's first cohomology: no
+  conductor feature type exists), no model mirror planes (any `mirror_faces` of the model is a validation error and
+  the create raises), linear diagonal mu only, straight elements (curved raises), no PML shell use (window elements
+  only; a hole in the window boundary raises).
+- No gauge: rho_air in every non-conducting element makes (c0 / dt) M + curl^T rho curl SPD, and the gradient part of
+  h is fixed by the discrete div(mu H) the steps conserve (0 from rest). A constant applied field therefore relaxes to
+  the exact uniform interpolant with uniform mu (the self-test's 'uniform' run relies on it).
+- One FixedPatternCsr over the window element dofs (group 0: mass and linear curl data summed in ASSEMBLY_CHUNK
+  stacks once per build, the constant part once per c0 / dt) plus the superconductors' dofs (group 1: their tangent
+  blocks per Newton iteration); the free-free `reduced` block goes to RecycledFactor(real=True). Superconducting
+  elements carry rho 0 in the linear data (their whole E lives in group 1). Mixed-axis sigma (some axes 0) raises.
+- Boundary: every outer face is applied (held n x H = B0 f / mu0, 0 without an external_field), perfect magnetic
+  conductor (held 0, wins on shared edges) or magnetic insulation (natural; an edge also on a held face is held).
+  Every fully held face must close (circulation of the profile, CLOSURE_TOLERANCE): a PMC face needs the applied field
+  normal to it.
+- Scalars: energies and the balance as 2D (no depth factor), window cycle_loss and magnetic_moment (1/2 int (r - c) x
+  J dV about the window centre, air currents included), per superconductor _magnetization_x / _y / _z per volume.
 
 ## Curie law (`curie.py`, coupling heat_magnetic_curie in coupling/definitions_curie)
 - Scaling law only (no temperature axis on MaterialTable): M_s(T) / M_s(T_ref) = s =
@@ -1413,6 +1439,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   two-row window above a y_lo symmetry plane (the axis, the r weights, the even mirror hold and the image factor in one
   run) against a 1D power-law solution in r (Bean only reported, as for the A slab). Tolerances set before a first
   run (uncalibrated).
+- `selftests_h_formulation3d.py` (definition_h3d), one case of two cheap runs: a copper slab filling the window (PMC x,
+  insulation y, z faces holding a sine H_x; BDF2) against the 1D skin-effect loss per cycle, and a conducting block in
+  a constant oblique field held on every face (the uniform-field relaxation: magnetic energy = (1/2) B0^2 / mu0 V checks
+  the Whitney mass, no final loss, zero moment, probed B_y). Superconductors are not exercised (a 3D SC case is not
+  compute-light). Tolerances set before a first run (uncalibrated).
 - `selftests_curie.py` (coupling/definitions_curie): the law, the scaled tables against tables rebuilt with B - mu0 H
   x s and the AC effective reluctivity of the rebuilt table (no run); a 1D core between two current sheets (P2,
   linear A: exact) from iron to air above T_c, and a magnet with all faces PMC (B = B_r(T)) in

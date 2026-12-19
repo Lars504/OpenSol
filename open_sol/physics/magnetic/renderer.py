@@ -228,3 +228,21 @@ MAGNETIC_TRANSIENT_3D_FIELD_INFOS = {info.name: info for info in (
     FieldInfo('mu_dc_zz', 'Static relative permeability zz', unit='1', cmap='cividis'),
     FieldInfo('sigma_dc_xx', 'Static conductivity xx', unit='S/m', cmap='cividis'),
 )}
+
+# magnetic_fields_h_transient_3d (H formulation, tetrahedra): element values of the latest step (B, H: element means of
+# the Whitney field; J, E, q_loss and J_ratio constant per element). B / H axial, J / E polar.
+MAGNETIC_H_3D_FIELD_INFOS = {info.name: info for info in (
+    *(MAGNETIC_TRANSIENT_3D_FIELD_INFOS[name] for name in ('B_abs', 'B_x', 'B_y', 'B_z', 'H_abs')),
+    *(FieldInfo(f'H_{axis}', f'Magnetic field {axis}', unit='A/m', signed=True, cmap='RdBu_r',
+                parity=f'axial_{axis}') for axis in 'xyz'),
+    FieldInfo('J_abs', 'Current density magnitude (curl of H)', unit='A/m^2', cmap='inferno'),
+    *(FieldInfo(f'J_{axis}', f'Current density {axis} (curl of H)', unit='A/m^2', signed=True, cmap='RdBu_r',
+                parity=f'polar_{axis}') for axis in 'xyz'),
+    *(FieldInfo(f'E_{axis}', f'Electric field {axis} (E(J) of the conductors, air resistivity elsewhere)', unit='V/m',
+                signed=True, cmap='RdBu_r', parity=f'polar_{axis}') for axis in 'xyz'),
+    FieldInfo('q_loss', 'Loss density E . J', unit='W/m^3', cmap='inferno'),
+    FieldInfo('J_ratio', 'Current density over the critical one |J| / J_c (superconductors)', unit='1', cmap='magma'),
+    *(MAGNETIC_TRANSIENT_3D_FIELD_INFOS[name] for name in ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz', 'sigma_dc_xx')),
+    FieldInfo('sigma_dc_yy', 'Static conductivity yy', unit='S/m', cmap='cividis'),
+    FieldInfo('sigma_dc_zz', 'Static conductivity zz', unit='S/m', cmap='cividis'),
+)}
