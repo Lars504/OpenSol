@@ -266,7 +266,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (A_phi of an axial magnet shell has a 1 / r part, not in P2: needs a convergence tolerance), held regions in any
   triangle self-test.
 
-## Periodic / sector conditions (`periodic.py`; magnetostatics, magnetic_fields_ac, magnetic_fields_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d and magnetic_fields_transient_3d on tetrahedra)
+## Periodic / sector conditions (`periodic.py`; magnetostatics, magnetic_fields_ac, magnetic_fields_transient, magnetic_fields_h_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d and magnetic_fields_transient_3d on tetrahedra)
 - `periodic.py` holds only the magnetic texts and rules (Nedelec degree, moving band, external field) as hooks of
   the shared feature `model.definition_periodic` (condition, Params, shared validation, apply, mesh axes), which it
   re-exports; a rule every type needs goes there (Param names / choices are model JSON for every type using it).
@@ -309,6 +309,18 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   a periodic_steady_state study (reset to None by `_reset`): never reuse either name for the other.
 - 3D Nedelec ties edge dofs with sign x orientation (an image edge running high -> low flips); the cut faces become
   natural (PMC) first. Transient energy bookkeeping stays exact: P^T R = 0 makes dA . R = 0.
+- magnetic_fields_h_transient (`h_periodic_feature_type`, its own hooks; no MirrorTotals: `sector_factor` /
+  `periodic_faces` of the same names on the solver): Whitney circulations of H tied like the 3D Nedelec edges
+  (`nedelec_edge_pairs` works on triangles), the cut edges leave the held set (the window edge is no longer closed:
+  no circulation checks). The reduction runs over ALL dofs (held rows stay their own roots), so the solver keeps full
+  dof vectors and only the factor sees P^T K P: every factor solve goes through `_solve` (restrict, prolong), never
+  `self._factor.solve` directly. Rules (validation `_h_condition_issues`, the build again): an external field only
+  when sign R B0 = B0 (`fem.periodic_constraints.uniform_image_misfit`: any field across a periodic translation, a
+  half-turn antiperiodic sector, else 0; not refused outright as in the A types, whose A holds the cut); no transport
+  current (current not 0 or drive circuit: the held line-current profile would need the infinite row / ring of
+  copies; isolated conductors stay); an edge tied to minus itself raises (no zero classes: mesh a node at a half
+  turn's centre). Totals: window x copies, a region reaching a cut x copies (one off the cuts: one copy),
+  magnetisation of the drawn part.
 - magnetic_fields_transient_3d: the solve's unknowns are the class roots. Every free-set vector into the solve goes
   through `_solve_vector` (P^T v[free]: loads, port / coil columns, conductor couplings, Newton residuals), every
   operator through `_reduced` (P^T K P of the pattern's free block, before the border; cached c0 / dt operators hold
@@ -1369,10 +1381,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   -curl_z H: e_phi = -(e_r x e_z) with x = r, y = z), so conductor columns, J_z / E_z and the transport sign all
   follow `_curl_sign`, never a separate flip. The P0 fields B / H are (r-weighted) element means of the Whitney field,
   J / E / q constant per element. It shares no code path with the A-formulation solvers (no MirrorTotals mixin, no
-  coils; its external circuit is its own saddle port, below). No infinite elements and no periodic conditions: an
-  infinite layer would need the reduced field in the layer (lift on the inner edges plus an interface load of the
-  applied E for B_n continuity), the mapped mass (tensor_factor) and curl weight int 1 / det F, and must refuse a net
-  transport current (log-divergent 2D inductance: the held outer H_t = 0 is the return path); not done.
+  coils; its external circuit is its own saddle port, below). Periodic / sector conditions: section above. No infinite
+  elements: an infinite layer would need the reduced field in the layer (lift on the inner edges plus an interface
+  load of the applied E for B_n continuity), the mapped mass (tensor_factor) and curl weight int 1 / det F, and must
+  refuse a net transport current (log-divergent 2D inductance: the held outer H_t = 0 is the return path); not done.
 - Axisymmetric: every element integral carries the weight w_K (planar |K|, axisymmetric int r dA per radian, x depth
   2 pi in the scalars, as the A types): the r-weighted Whitney mass uses the exact cubic barycentric moments, the
   curl term w E c and tangent w dE/dJ c c^T are the same element arrays as planar (no per-step cost). Any new element
@@ -1602,6 +1614,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `selftests_h_formulation3d.saturated_stored_energy`: neither calls saturation.py). A cheap normal wire
   driven by V1 through R1 of an external circuit: the DC current V / (R + R_wire), its voltage and the energy balance
   (circuit probes against the scalars). Tolerances set before a first run (uncalibrated).
+  `magnetic_h_periodic_slab_step`: the `selftests_transient3d` slab step in 2D (its constants and series imported:
+  one source), a copper strip two triangles wide (half the 3D cell: the Delaunay probe element's centroid sits off the
+  centre) filling the window between x_lo -> x_hi periodic faces (3 cells) and y faces holding the stepped external
+  field; probe, loss_power x cells and the balance (P^T r = 0 on the ties) on 120 linear steps.
 - `selftests_h_formulation3d.py` (definition_h3d), one case of three cheap runs: a copper slab filling the window (PMC x,
   insulation y, z faces holding a sine H_x; BDF2) against the 1D skin-effect loss per cycle, and a conducting block in
   a constant oblique field held on every face (the uniform-field relaxation: magnetic energy = (1/2) B0^2 / mu0 V checks

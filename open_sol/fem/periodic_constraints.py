@@ -1,11 +1,12 @@
 """Periodic and sector (rotational) symmetry constraints of element meshes: the SymmetryMap of a source boundary onto
 its destination (a translation, or a rotation by the sector angle about a centre / axis), dof matching on the two
-boundaries (Lagrange dof points; tetrahedral Nedelec-1 edges with their orientation), and the master-slave elimination
-x = P x_r: PeriodicConstraints ties every dof to +-1 x its class root (x_dst = sign x_src per pair: periodic +1,
-antiperiodic -1; a class forced to x = -x is zero), propagates fixed values through the classes, restricts them to a
-subset numbering (an assembly's active dofs) and gives the MasterSlaveReduction of a free set (pattern-stable P^T K P,
-P^T r, P y, the column of a dof); electrode_pairs: +1 ties of equipotential electrodes (floating conductors). Host
-numpy, scipy inside functions."""
+boundaries (Lagrange dof points; Nedelec-1 edges of tetrahedra / triangles with their orientation), and the
+master-slave elimination x = P x_r: PeriodicConstraints ties every dof to +-1 x its class root (x_dst = sign x_src per
+pair: periodic +1, antiperiodic -1; a class forced to x = -x is zero), propagates fixed values through the classes,
+restricts them to a subset numbering (an assembly's active dofs) and gives the MasterSlaveReduction of a free set
+(pattern-stable P^T K P, P^T r, P y, the column of a dof); electrode_pairs: +1 ties of equipotential electrodes
+(floating conductors); uniform_image_misfit: whether a uniform field is its own image. Host numpy, scipy inside
+functions."""
 # P has one entry +-1 per row (every free dof stands for its class root), so P^T K P is a scatter of K's entries onto
 # the root pairs with the signs s_i s_j: no sparse products, symmetric for symmetric K, explicit zeros kept (the slot
 # map is kept per input pattern, so a re-assembly on one pattern gives one reduced pattern: cuDSS plan reuse).
@@ -17,6 +18,7 @@ import numpy as np
 MATCH_TOLERANCE = 1e-7     # x the longest window side [m]: an image this close to a destination point matches it
 _SNAP = 1e-15              # rotation matrix entries this close to 0 / +-1 are snapped (exact quarter turns)
 FIXED_AGREEMENT = 1e-9     # relative: fixed values tied through a class must agree to this x the largest fixed value
+IMAGE_RTOL = 1e-9          # relative misfit above which a uniform field is no image of itself (uniform_image_misfit)
 TRANSFORMS = ('translation', 'rotation')
 
 
@@ -92,6 +94,17 @@ class SymmetryMap:
         return SymmetryMap('rotation', angle=count * self.angle, centre=self.centre, axis=self.axis)
 
 
+def uniform_image_misfit(symmetry, sign, vector) -> float:
+    """Relative misfit max |sign R v - v| / max |v| of a uniform vector field v (d components) under the map (R its
+    rotation; 0 for v = 0): above IMAGE_RTOL a uniform field held beside the tied boundaries is no (anti)periodic image
+    of itself (a translation keeps any v with sign +1, a half turn any v with sign -1)."""
+    vector = np.asarray(vector, dtype=np.float64).reshape(1, -1)
+    size = float(np.abs(vector).max(initial=0.0))
+    if size == 0.0:
+        return 0.0
+    return float(np.abs(float(sign) * symmetry.vectors(vector) - vector).max()) / size
+
+
 def match_points(source_points, destination_points, symmetry, tolerance, label) -> np.ndarray:
     """Int64 (n_source,) index into destination_points of the image of every source point; ValueError (naming label)
     when an image has no destination point within tolerance [m], two images share one, or a destination point is no
@@ -133,10 +146,11 @@ def lagrange_pairs(points, source_ids, destination_ids, symmetry, tolerance, lab
 
 
 def nedelec_edge_pairs(mesh, source_edges, destination_edges, symmetry, tolerance, label) -> tuple:
-    """(destination edges, source edges, orientation +-1) int64 / float64 of a tetrahedron mesh's Nedelec-1 edge dofs
-    (line integrals from the lower to the higher node): a source edge with the destination edge between the images of
-    its nodes; orientation -1 where the image runs from the higher to the lower node. A field mapped as E(T x) = s R
-    E(x) has dof_dst = s x orientation x dof_src. ValueError when an image edge is missing or off the destination."""
+    """(destination edges, source edges, orientation +-1) int64 / float64 of a tetrahedron or triangle mesh's
+    Nedelec-1 (Whitney) edge dofs (line integrals from the lower to the higher node): a source edge with the destination
+    edge between the images of its nodes; orientation -1 where the image runs from the higher to the lower node. A
+    field mapped as E(T x) = s R E(x) has dof_dst = s x orientation x dof_src. ValueError when an image edge is missing
+    or off the destination."""
     edges = mesh.edges.astype(np.int64)
     source_edges = np.asarray(source_edges, dtype=np.int64)
     destination_edges = np.asarray(destination_edges, dtype=np.int64)

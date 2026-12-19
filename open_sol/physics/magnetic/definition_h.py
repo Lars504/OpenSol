@@ -1,8 +1,8 @@
 """Model-layer definition of the 'magnetic_fields_h_transient' physics type (2D H formulation of time-domain magnetics
-on triangles, planar or axisymmetric (r, z), with model mirror planes: E-J power-law superconductors, normal
-conductors, transport currents per conductor, an applied uniform field; settings, materials, features, validation,
-estimates, scalars) and its selftest loader; registered through definition.py. The create builds
-MagneticHTransientFEMPhysics (h_formulation.py). Imports no cupy at module level."""
+on triangles, planar or axisymmetric (r, z), with model mirror planes and periodic / sector conditions: E-J power-law
+superconductors, normal conductors, transport currents per conductor, an applied uniform field; settings, materials,
+features, validation, estimates, scalars) and its selftest loader; registered through definition.py. The create
+builds MagneticHTransientFEMPhysics (h_formulation.py). Imports no cupy at module level."""
 import math
 from dataclasses import replace
 
@@ -34,6 +34,7 @@ from .definition_magnetostatics import (USE_LIBRARY_CURVE, _BH_CURVE, MAGNETOSTA
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, superconductor_feature
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
 from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, SATURATION_ARRAY
+from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, h_periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_H_FIELD_INFOS
 from .superconductor import SUPERCONDUCTOR_FEATURE
 
@@ -327,7 +328,7 @@ def _validate_h(vctx, physics_spec, settings_values):
                                            'matrices: use a host direct or cuDSS back end, or Automatic'))
     mesh = vctx.mesh
     if mesh is not None and mesh.kind == TRIANGLE_MESH:
-        unknowns = _unknowns(mesh)
+        unknowns = _unknowns(mesh, physics_spec)
         if not linear_solver_cudss(vctx.solvers(physics_spec)):
             if unknowns > SPLU_LIMIT_UNKNOWNS:
                 issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of '
@@ -351,8 +352,8 @@ def _validate_h(vctx, physics_spec, settings_values):
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
     """MagneticHTransientFEMPhysics with the build's 'linear' runtime, its geometry, the model mirror faces
-    (core.mirror.mirror_faces, this physics' signs: +1 H_t = 0 held, -1 natural) and one add_bh_curve per material
-    region with a bh_curve."""
+    (core.mirror.mirror_faces, this physics' signs: +1 H_t = 0 held, -1 natural), the periodic / sector conditions
+    (after the mirror faces) and one add_bh_curve per material region with a bh_curve."""
     from .h_formulation import MagneticHTransientFEMPhysics   # lazy: the solver imports cupy
     solver = MagneticHTransientFEMPhysics(ctx.domain, values['time_step'], thickness=values['thickness'],
                                           air_resistivity=values['air_resistivity'],
@@ -364,13 +365,38 @@ def _create(ctx, physics_spec, values):
                                           time_tolerance=values[TIME_TOLERANCE_SETTING],
                                           axisymmetric=is_axisymmetric(values))
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
+    apply_periodic_conditions(ctx, physics_spec, solver)   # edge ties and copy factor (checked at the build)
     add_h_bh_curves(ctx, solver)
     return solver
 
 
-def _unknowns(mesh) -> int:
-    """Whitney edge dofs of a TriangleMeshEstimate (edges; held edges not taken out)."""
-    return int(mesh.n_edges)
+def _unknowns(mesh, physics_spec=None) -> int:
+    """Whitney edge dofs of a TriangleMeshEstimate in the factor (edges; held edges not taken out), without the
+    destination edges of the enabled periodic conditions of physics_spec (_tied_edges)."""
+    return max(int(mesh.n_edges) - _tied_edges(mesh, physics_spec), 1)
+
+
+def _tied_edges(mesh, physics_spec) -> int:
+    """Estimated edges on the destination faces of the enabled periodic conditions (each the length of its source
+    face): the outer edges 2 n_edges - 3 n_elements shared by face length (built counts), else face length / the
+    mean triangle side; 0 without a condition (raw params: never raises)."""
+    if physics_spec is None:
+        return 0
+    lengths = []
+    x0, x1, y0, y1 = (float(value) for value in mesh.extent[:4])
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type == PERIODIC_FEATURE:
+            params = feature.params if isinstance(feature.params, dict) else {}
+            source = params.get('source_face', 'x_lo')
+            lengths.append(abs(y1 - y0) if str(source).startswith('x') else abs(x1 - x0))
+    if not lengths:
+        return 0
+    perimeter = 2.0 * (abs(x1 - x0) + abs(y1 - y0))
+    outer = 2 * int(mesh.n_edges) - 3 * int(mesh.n_elements)
+    if outer > 0 and perimeter > 0.0:
+        return int(round(outer * sum(lengths) / perimeter))
+    side = math.sqrt(4.0 * abs(x1 - x0) * abs(y1 - y0) / (math.sqrt(3.0) * max(int(mesh.n_elements), 1)))
+    return int(round(sum(lengths) / side)) if side > 0.0 else 0
 
 
 def _entries(mesh) -> int:
@@ -405,8 +431,8 @@ def _memory_estimate(settings_values, mesh, context):
     (circuit.kept_factor_krylov_item), the saturable elements' point arrays (h_saturable_fraction of the elements:
     SATURABLE_ELEMENT_VALUES_2D), with circuit-driven conductors the external circuit's port responses
     (core.circuit.response_cache_bytes, RESPONSE_CACHE_SIZE operators) and the unmasked tangent CSR; device: the float32
-    element fields."""
-    dofs = _unknowns(mesh)
+    element fields. Unknowns without the periodic destination edges (_unknowns)."""
+    dofs = _unknowns(mesh, context.physics_spec)
     elements = int(mesh.n_elements)
     entries = _entries(mesh)
     superlu = FEM_FILL_FACTOR * host_lu_bytes(dofs) * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
@@ -490,8 +516,8 @@ def _time_estimate(settings_values, mesh, context):
     circuit per tangent also the coupled solve (base + one response per circuit-driven conductor) and, nonlinear, the
     lift onto the circuit currents, the unmasked tangent beside each assembly, and the sub-steps of its breakpoints and
     adaptive steps (circuit_feature.circuit_substep_item). Adaptive steps, rejections, Newton retakes and the circuit's
-    own network solves are not counted (not_estimated)."""
-    unknowns = float(_unknowns(mesh))
+    own network solves are not counted (not_estimated). Unknowns without the periodic destination edges (_unknowns)."""
+    unknowns = float(_unknowns(mesh, context.physics_spec))
     elements = float(mesh.n_elements)
     entries = float(_entries(mesh))
     time_step = float(settings_values['time_step'])
@@ -629,7 +655,9 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'object sizes from the faces (they hold the undisturbed field). Axisymmetric: axial only (B_x = B_r = 0, B_y the '
     'axial field). Beside model mirror planes it must fit each: normal to an even plane (symmetry), along an odd one '
     '(magnetic insulation as the mirror of another physics); two odd planes on one axis with a field along them are '
-    'refused (validation error; the build raises).')
+    'refused (validation error; the build raises). Beside a periodic_condition the field must be its own image (sign '
+    'x the rotated B0 = B0: any field with a periodic translation or an antiperiodic half turn, else 0); the cut faces '
+    'are tied, not held.')
 _CONDUCTOR_DESCRIPTION = (
     'A conductor carrying a prescribed net current I(t) = current x the waveform along +z (axisymmetric along +phi: '
     'the ring current through the drawn (r, z) section) through the selected domains (in parallel: one voltage; '
@@ -641,7 +669,9 @@ _CONDUCTOR_DESCRIPTION = (
     'away), so every outer face that is no model mirror plane must keep the default (validation error otherwise). '
     'Reaching an even mirror plane (symmetry) it joins its image in parallel: current is that of the joined conductor '
     '(the drawn part carries half per plane), the voltage is shared; an odd plane raises; a driven conductor between '
-    'two mirror planes on one axis is refused. Drive circuit: the current is that of the X element naming this '
+    'two mirror planes on one axis is refused, so is a transport current (current not 0, or drive circuit) beside a '
+    'periodic_condition (its line field would need the row of periodic copies; current 0 is allowed). Drive circuit: '
+    'the current is that of the X element naming this '
     'feature in the external_circuit (from n+ into the conductor = along +z; that of the joined conductor), solved '
     'with the field in each Newton iteration (the field gives the resistance and inductance of the conductor over the '
     'step); the outer faces then hold the field of the circuit current. Reports <feature>_current [A], _voltage [V] '
@@ -657,7 +687,8 @@ _SC_DESCRIPTION = (
     'sigma_dc = 0 (a stabiliser is its own domain; join both in one conductor feature to share the transport '
     'current); not over another superconductor. A transport current comes from a conductor feature over it, otherwise '
     'it carries magnetisation (screening) currents only. Scalars <feature>_loss [W] (latest step), _energy [J], '
-    '_cycle_loss [J] (the last whole common drive period, 0 before one; x 2 per mirror plane it reaches), '
+    '_cycle_loss [J] (the last whole common drive period, 0 before one; x 2 per mirror plane it reaches, x the copies '
+    'of a periodic condition whose cut it reaches), '
     '_magnetization_x / _y [A/m] (axisymmetric: 0 and the axial M_z); field J_ratio = |J| / J_c. Large n: small steps '
     'where the front moves (a failed Newton step is retaken shorter).')
 _PROBE_DESCRIPTION = 'An element value (B, H, J_z, E_z, q_loss or J_ratio) at the point after every step.'
@@ -668,12 +699,15 @@ _SCALARS_HELP = (
     'co-energy in saturating ones); loss_energy = int int E . J dV dt (superconductors, '
     'normal conductors and the air resistivity); loss_power [W] at the latest step; numerical_dissipation = the '
     'algorithmic loss of the time scheme ((1/2) dH . mu dH per linear backward-Euler step); energy_balance_error = '
-    'input_energy - magnetic_energy - loss_energy - numerical_dissipation (the Newton residual). Per enabled '
-    'superconductor and conductor <feature>_loss [W], _energy [J], _cycle_loss [J] (the loss over the last whole common '
-    'period of the drive waveforms, 0 before one; x 2 per mirror plane the region reaches), _magnetization_x / _y [A/m] '
+    'input_energy - magnetic_energy - loss_energy - numerical_dissipation (the Newton residual); all x the copies '
+    '(cells or sectors) of a periodic_condition. Per enabled '
+    'superconductor and conductor <feature>_loss [W], _energy [J], _cycle_loss [J] (the loss over the last whole '
+    'common period of the drive waveforms, 0 before one; x 2 per mirror plane the region reaches; x the periodic '
+    'copies when it reaches a periodic cut, else one copy), _magnetization_x / _y [A/m] '
     '(planar: area mean of (y - y_c) J and -(x - x_c) J about its centroid; axisymmetric: 0 and the axial moment pi '
     'int r^2 J_phi dA over the ring volume 2 pi int r dA; of the region joined with its images across the mirror '
-    'planes it reaches); per conductor <feature>_current [A] (of the joined conductor) and _voltage [V].')
+    'planes it reaches, of its drawn part across periodic cuts); per conductor <feature>_current [A] (of the joined '
+    'conductor) and _voltage [V].')
 _PHYSICS_DESCRIPTION = (
     'Time-domain magnetic fields in 2D, planar or axisymmetric (r, z), by the H formulation: the in-plane magnetic '
     'field on lowest-order edge elements of triangles, the out-of-plane current (planar J_z, axisymmetric J_phi: the '
@@ -685,6 +719,8 @@ _PHYSICS_DESCRIPTION = (
     'external circuit (SPICE-like netlist solved with the field); a uniform applied field held on the '
     'outer faces. Model mirror planes: symmetry features (current even, H_t = 0 held), the planes of other physics '
     '(their parity: perfect magnetic conductor even, magnetic insulation odd, natural); totals count the images. '
+    'Periodic / sector conditions tie the edge circulations of two faces (one cell of a row of tapes, one sector of a '
+    'ring; totals count the copies; no transport current beside them). '
     'Backward Euler or BDF2, optional adaptive steps; Newton with an exact line search per step, a failed step retaken '
     'shorter. Outputs: B, H, J_z, E_z, the loss density and J / J_c per element; AC loss per cycle, instantaneous loss '
     'and magnetisation per superconductor and conductor, transport voltages, the energy balance. Refused: tensor '
@@ -706,6 +742,7 @@ _FEATURES = (
                         'where the magnetic field crosses at right angles, as on the midplane of a wire or of two '
                         'equal currents. Only the part on one side needs to be drawn; totals count both sides.',
                 description=_SYMMETRY_DESCRIPTION, apply=_apply_symmetry, validate=_validate_symmetry, grids=_GRIDS),
+    h_periodic_feature_type(),
     FeatureType('external_field', 'External magnetic field', 'domain_condition', 'domain', max_entities=1,
                 params=(Param('B_x', 'float', 0.0, label='Applied flux density x', unit='T',
                               help='Amplitude times the waveform.', tip='Strength of the applied field along x.'),
@@ -782,6 +819,7 @@ MAGNETIC_FIELDS_H_TRANSIENT = PhysicsType(
     backends=('gpu', 'cpu'),   # host-assembled system; the float32 element fields on the Domain's xp
     grids=_GRIDS,
     mesh_method=_mesh_method,
+    mesh_periodic_axes=periodic_mesh_axes,
 )
 
 
