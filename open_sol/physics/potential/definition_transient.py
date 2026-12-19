@@ -4,8 +4,10 @@ tetrahedra; grounds, voltage / current / floating / circuit terminals with SPICE
 probes, an external circuit, contact layers, infinite elements and periodic conditions (open_boundaries.py); settings,
 validation, estimates, scalars, the terminal series tables) and its selftest loader; registered by definition.register.
 Material Params and arrays are electric_currents_ac's (sigma_dc / eps_dc per axis: one set of MaterialGrid arrays for
-both types; its dielectric dispersion too, stepped as auxiliary pole ODEs: dispersion_transient.py) plus this type's
-own ferroelectric hysteresis Params (definition_ferroelectric.py; the model: ferroelectric.py). The create builds
+both types; its dielectric dispersion too, stepped as auxiliary pole ODEs: dispersion_transient.py, and its
+piezoresistive coefficients) plus electric_currents' seebeck (the thermoelectric couplings) and this type's own
+ferroelectric hysteresis Params (definition_ferroelectric.py; the model: ferroelectric.py). Source slots: the
+temperature_gradient of heat_currents_seebeck and the resistivity_change of solid_currents_piezoresistive. The create builds
 PotentialTransientFEMPhysics (solver_transient_fem.py). Imports no cupy at module level."""
 import math
 from dataclasses import replace
@@ -14,10 +16,10 @@ from ...core import time_estimate as te
 from ...core.circuit_sources import parse_source
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
-                                     MemoryEstimate, host_lu_bytes)
+                                     MemoryEstimate, combine, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...core.time_stepping import BDF_SCHEMES
-from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
+from ...fem.diffusion import FEM_FILL_FACTOR, gradient_load_estimates, lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_DIRECT_BACK_ENDS, axisymmetric_issues, element_order,
                                          face_conflicts, geometry_param, is_axisymmetric, linear_solver_cudss,
@@ -35,7 +37,10 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEAT
                                validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, TRANSIENT_FILM_UNITS
-from .definition_ac import ELECTRIC_CURRENTS_AC, apply_pole_tables, dispersion_issues, dispersion_items
+from .definition import (MATERIAL_PROPERTIES as DC_MATERIAL_PROPERTIES, PIEZORESISTIVE_HOST_VALUES,
+                         PIEZORESISTIVE_TRANSFORM_VALUES, piezoresistive_memory)
+from .definition_ac import (ELECTRIC_CURRENTS_AC, PIEZORESISTIVE_SLOT_TEXT, apply_pole_tables, dispersion_issues,
+                            dispersion_items, piezoresistive_coupled)
 from .definition_ferroelectric import (FERRO_MATERIAL_PROPERTIES, SUBSTEP_PASSES, ferroelectric_element_count,
                                        ferroelectric_issues)
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
@@ -50,10 +55,22 @@ from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANS
                                TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
                                TRANSIENT_TERMINAL_UNITS, TRANSIENT_TOTALS, transient_field_names)
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
+from .piezoresistive import OPTIONAL_PIEZORESISTIVE_SCHEMA, RESISTIVITY_CHANGE_SLOT
+from .solver import OPTIONAL_SEEBECK_SCHEMA, SEEBECK_ARRAY, SEEBECK_COUPLING, SEEBECK_SLOT
 
 CURRENTS_TRANSIENT_TYPE_NAME = 'electric_currents_transient'   # = selftests_transient.CURRENTS_TRANSIENT_TYPE_NAME
 # = coupling.definitions_acdc.CURRENTS_TRANSIENT_JOULE_NAME (not imported): its create enables the solver's loss window
 HEAT_JOULE_COUPLING = 'currents_transient_heat_joule'
+PELTIER_COUPLING = 'currents_heat_peltier'   # = physics.heat.solver_fem.PELTIER_COUPLING (not imported)
+# electric_currents' Seebeck coefficient Param (the same object: one property of both types)
+_SEEBECK_PARAMS = tuple(param for param in DC_MATERIAL_PROPERTIES['currents'] if param.name == SEEBECK_ARRAY)
+_SOURCE_SLOTS = {
+    SEEBECK_SLOT: ('K/m', 'Element-mean grad T, one (d, n_elements) array (kept on the host); with the material '
+                          'seebeck it adds the Seebeck current -sigma_dc S grad T (the load -int sigma S grad T . grad '
+                          'v on every sub-step until the next transfer). Written by heat_currents_seebeck; each transfer '
+                          'replaces it.'),
+    RESISTIVITY_CHANGE_SLOT: ('1', PIEZORESISTIVE_SLOT_TEXT + ' The operators are rebuilt and refactorised at the '
+                                   'next sub-step (each transfer).')}
 _GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 _BOUNDARY_FEATURES = frozenset({'ground', 'terminal'})
 _WAVEFORM_FEATURES = ('terminal', 'current_source')
@@ -275,6 +292,18 @@ def _heat_coupled(spec, physics_spec) -> bool:
                for coupling in spec.couplings)
 
 
+def _seebeck_coupled(spec, physics_spec) -> bool:
+    """An enabled heat_currents_seebeck writes this physics' temperature_gradient slot."""
+    return any(coupling.enabled and coupling.type == SEEBECK_COUPLING and coupling.target == physics_spec.name
+               for coupling in spec.couplings)
+
+
+def _peltier_coupled(spec, physics_spec) -> bool:
+    """An enabled currents_heat_peltier reads this physics (its S J window is accumulated)."""
+    return any(coupling.enabled and coupling.type == PELTIER_COUPLING and coupling.source == physics_spec.name
+               for coupling in spec.couplings)
+
+
 def _has_circuit(physics_spec) -> bool:
     return bool(_enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE))
 
@@ -490,7 +519,10 @@ def _memory_estimate(settings_values, mesh, context):
     port responses, the terminal series over the study, the periodic ties, the heat coupling's loss window, the
     dielectric dispersion's pole terms (_pole_counts) and its evaluation per build (definition_ac.dispersion_items),
     the ferroelectric term over the hysteretic elements (definition_ferroelectric.ferroelectric_element_count; its
-    Newton tangent is the one kept factor then); the infinite_elements feature books its own items), kept_factor_count
+    Newton tangent is the one kept factor then), the thermoelectric ports (the Seebeck terms of a heat_currents_seebeck
+    target and the load's temporaries, fem.diffusion.gradient_load_estimates; the S J window of a currents_heat_peltier
+    source) and a piezoresistive target's kept tensor plus definition.piezoresistive_memory; the infinite_elements
+    feature books its own items), kept_factor_count
     real LDL^T factors (SuperLU heuristic:
     2D FEM fill, 3D n^(4/3), float64; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items per factor);
     device: the float32 element state."""
@@ -508,6 +540,8 @@ def _memory_estimate(settings_values, mesh, context):
     corners = _has_circuit(physics_spec) or bool(_sources(physics_spec))
     ferro_elements = ferroelectric_element_count(context.spec, mesh)
     factors = kept_factor_count(scheme, adaptive, corners, settings_values['initial'], hysteresis=ferro_elements > 0)
+    seebeck = _seebeck_coupled(context.spec, physics_spec)
+    strained = piezoresistive_coupled(context)
     duration = _study_duration(context.spec, context.registry, context.parameters)
     records = 0 if duration is None else (int(math.ceil(duration / float(settings_values['time_step']))) + 1
                                           + _breakpoint_count(physics_spec, duration))
@@ -521,7 +555,8 @@ def _memory_estimate(settings_values, mesh, context):
                                    periodic=bool(enabled_periodic(physics_spec)),
                                    loss_window=_heat_coupled(context.spec, physics_spec),
                                    pole_dofs=poles['dofs'], pole_entries=poles['entries'],
-                                   pole_term_rows=poles['rows'], ferro_elements=ferro_elements)
+                                   pole_term_rows=poles['rows'], ferro_elements=ferro_elements, seebeck=seebeck,
+                                   peltier_window=_peltier_coupled(context.spec, physics_spec), strained=strained)
     complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
     superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
     kept = f' x {factors} kept step lengths' if factors > 1 else ''
@@ -533,7 +568,10 @@ def _memory_estimate(settings_values, mesh, context):
     for group in ('run_items', 'external_items'):   # every kept operator holds its own cuDSS factor and copies
         cudss[group] = [(f'{label}{kept}', factors * size) for label, size in cudss[group]]
     host_items = factor_items + parts['host_items'] + dispersion_items(context.spec, elements, dimensions)
-    return MemoryEstimate.from_items(parts['device_items'], host_items=host_items, **cudss)
+    if seebeck:   # the load's assembly temporaries, once per transfer
+        host_items += gradient_load_estimates(mesh, order, 'Seebeck load temporaries (host float64, per transfer)')[0]
+    estimate = MemoryEstimate.from_items(parts['device_items'], host_items=host_items, **cudss)
+    return combine((estimate, piezoresistive_memory(mesh))) if strained else estimate
 
 
 # Host work per accepted sub-step (solver_transient_fem _attempt / _finish / _publish), counted from the code: bytes
@@ -560,7 +598,10 @@ def _time_estimate(settings_values, mesh, context):
     the factorisations of the distinct step lengths (transient_solve_counts: the time_step operators, two per waveform /
     circuit corner, the stationary start) and the extra solves of the corner landings, the stationary start and the
     circuit port columns. An operator following a state (sigma_dc of heat_T) rebuilds and refactorises once per step
-    (a guess). Adaptive sub-steps and the circuit's own network solves are not priced."""
+    (a guess), a piezoresistive target at most once per step (each transfer: the transform, the strained tensors, a
+    rebuild and refactorisation); a Seebeck target recomputes its load at most once per step (each transfer) and adds
+    it to every right-hand side; a Peltier source shares the heat window's grad phi pass (one of its own without the
+    Joule coupling). Adaptive sub-steps and the circuit's own network solves are not priced."""
     from .ferroelectric import QUADRATIC_ROWS   # lazy: the model imports core.kernels
     from .solver_transient_fem import NEWTON_ITERATIONS_GUESS, transient_solve_counts   # lazy: imports cupy
     three_d = mesh.kind == TETRAHEDRON_MESH
@@ -588,10 +629,27 @@ def _time_estimate(settings_values, mesh, context):
                          (te.HostStream(_POST_PASSES * 2 * (1 + dimensions) * FLOAT64_BYTES * points
                                         + 2 * n_fields * FLOAT64_BYTES * elements),
                           numpy_calls(40), te.Transfer(n_fields * FLOAT32_BYTES * elements)), per_step=True))
-    if _heat_coupled(context.spec, physics_spec):   # _accumulate_loss: one grad phi pass per accepted step
-        items += (te.TimeItem('Joule loss window (heat coupling)', 'step', 1.0, 'exact',
+    joule_window = _heat_coupled(context.spec, physics_spec)
+    peltier_window = _peltier_coupled(context.spec, physics_spec)
+    if joule_window or peltier_window:   # _accumulate_windows: one grad phi pass per accepted step
+        label = ' and '.join(name for name, present in (('Joule loss', joule_window), ('Peltier S J', peltier_window))
+                             if present)
+        items += (te.TimeItem(f'{label} window (heat coupling)', 'step', 1.0, 'exact',
                               (te.HostStream(_POST_PASSES * (1 + dimensions) * FLOAT64_BYTES * points
-                                             + 2 * FLOAT64_BYTES * elements), numpy_calls(15)), per_step=True),)
+                                             + (2 + 4 * dimensions * int(peltier_window)) * FLOAT64_BYTES * elements),
+                               numpy_calls(15 + 10 * int(peltier_window))), per_step=True),)
+    if _seebeck_coupled(context.spec, physics_spec):   # _seebeck_drive per transfer, its load in every rhs
+        _, load_ops = gradient_load_estimates(mesh, order, '')
+        items += (te.TimeItem('Seebeck load (per heat transfer)', 'step', 1.0, 'bounded', load_ops, per_step=True),
+                  te.TimeItem('Seebeck load in the right-hand side and the fields', 'step', 1.0, 'exact',
+                              (te.HostStream(2 * FLOAT64_BYTES * unknowns + 6 * dimensions * FLOAT64_BYTES * elements),
+                               numpy_calls(8)), per_step=True))
+    strained = piezoresistive_coupled(context)
+    if strained:   # per solid transfer: the transform, the strained tensors and their products in the fields
+        items += (te.TimeItem('piezoresistive transfer and conductivity tensors (per solid transfer)', 'step', 1.0,
+                              'bounded', (te.HostStream(FLOAT64_BYTES * elements * (
+                                  PIEZORESISTIVE_TRANSFORM_VALUES + PIEZORESISTIVE_HOST_VALUES)),
+                                          numpy_calls(40)), per_step=True),)
     poles = _pole_counts(context.spec, context.parameters, mesh, unknowns, entries,
                          (4 if order == 1 else 10) if three_d else (3 if order == 1 else 6))
     if poles['terms']:   # _attempt / _finish per step; _publish and the loss window per term element
@@ -622,10 +680,12 @@ def _time_estimate(settings_values, mesh, context):
                                      factorizations=newton, factorizations_kind='guess', factorizations_per_step=True,
                                      **system)
     else:
+        refactors = rebuilds or strained
         linear = context.solver_work('linear', solves=1.0, solves_kind='guess' if adaptive else 'exact', per_step=True,
-                                     factorizations=1.0 if rebuilds else float(counts['factorizations']),
-                                     factorizations_kind='guess' if rebuilds or adaptive else 'exact',
-                                     factorizations_per_step=rebuilds, **system)
+                                     factorizations=1.0 if refactors else float(counts['factorizations']),
+                                     factorizations_kind=('guess' if rebuilds or adaptive else
+                                                          'bounded' if strained else 'exact'),
+                                     factorizations_per_step=refactors, **system)
     parts = [te.TimeEstimate(items, dt_limit=float(settings_values['time_step'])), linear]
     if counts['solves']:
         parts.append(context.solver_work('linear', solves=float(counts['solves']), per_step=False,
@@ -695,8 +755,9 @@ _PROBE_DESCRIPTION = ('V (point value), |E|, |J|, |J_cond|, |J_disp|, E per axis
                       '(|P|, per axis) (element means; J = J_cond + J_disp, J_disp = eps0 eps dE/dt of the time scheme '
                       '+ dP/dt) at the point at the end of every study step.')
 _SCALARS_HELP = (
-    'joule_loss [W]: int sigma_dc |E|^2 at the latest step (with drude_tau the carriers\' sigma_dc |J_drude / '
-    'sigma_dc|^2); dielectric_loss [W]: the relaxation / pole losses of the dielectric dispersion (0 without); '
+    'joule_loss [W]: int sigma_dc |E|^2 at the latest step (int J_cond . E with a Seebeck current; with drude_tau '
+    'the carriers\' sigma_dc |J_drude / sigma_dc|^2); dielectric_loss [W]: the relaxation / pole losses of the '
+    'dielectric dispersion (0 without); '
     'electric_energy [J]: int eps0 eps_dc |E|^2 / 2 (with dispersion eps_inf, plus the energy stored in the '
     'polarisations); kinetic_energy [J]: the Drude carriers\' tau |J|^2 / (2 sigma_dc) (0 without); '
     'dissipated_energy [J]: int (joule_loss + dielectric_loss) dt; input_energy [J]: int (sum of terminal V I + '
@@ -712,7 +773,8 @@ _SCALARS_HELP = (
 _PHYSICS_DESCRIPTION = (
     'Electric currents in the time domain: -div(sigma_dc grad V) - div(eps0 eps_dc d/dt grad V) = q, conduction and '
     'displacement currents in every material (insulators carry displacement current only; charge relaxation, '
-    'Maxwell-Wagner interface charging, capacitive switching transients), diagonal tensors per axis. Lagrange '
+    'Maxwell-Wagner interface charging, capacitive switching transients), diagonal tensors per axis (sigma a full '
+    'tensor where solid_currents_piezoresistive strains it). Lagrange '
     'elements (setting discretization) on triangles (2D planar with an out-of-plane thickness, or axisymmetric) or '
     'straight tetrahedra (3D); boundaries without a feature are insulating (n . J = 0). Grounds hold V = 0; terminals '
     'are voltage- or current-driven by waveforms (SPICE SIN / PWL / PULSE / PWM), floating, or driven by an external '
@@ -729,7 +791,8 @@ _PHYSICS_DESCRIPTION = (
     '0 the quasi-static charging of a ferroelectric capacitor): each step a Newton iteration (settings '
     'nonlinear_tolerance / nonlinear_max_iterations, one factorisation per iteration), P as a field and at probes, the '
     'loop work as hysteresis_energy. Heat: currents_transient_heat_joule (Joule + dielectric loss + the polarisation '
-    'work).')
+    'work); thermoelectric: heat_currents_seebeck (J_cond = sigma_dc (E - S grad T), the Seebeck load per step) and '
+    'currents_heat_peltier (the mean S J_cond of each transfer window into heat); not with Drude carriers.')
 _PHYSICS_SUMMARY = ('Switching and relaxation transients of currents in conductors and lossy dielectrics: terminal '
                     'currents and voltages in time, with external circuits, in 2D and 3D.')
 
@@ -818,12 +881,15 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
     summary=_PHYSICS_SUMMARY,
     settings=_SETTINGS,
     features=_FEATURES,
-    # the same sigma_dc / eps_dc and dielectric dispersion Params and arrays (dispersion stepped as pole ODEs), plus
-    # the ferroelectric hysteresis set (this type only)
-    material_properties=(*ELECTRIC_CURRENTS_AC.material_properties, *FERRO_MATERIAL_PROPERTIES),
+    # the same sigma_dc / eps_dc, dielectric dispersion and piezoresistive Params and arrays (dispersion stepped as
+    # pole ODEs), electric_currents' seebeck, plus the ferroelectric hysteresis set (this type only)
+    material_properties=(*ELECTRIC_CURRENTS_AC.material_properties, *_SEEBECK_PARAMS, *FERRO_MATERIAL_PROPERTIES),
     material_schema=dict(ELECTRIC_CURRENTS_AC.material_schema),
-    # dispersion / ferroelectric arrays, when a material sets one
-    optional_material_schema={**OPTIONAL_DISPERSION_SCHEMA, **OPTIONAL_FERRO_SCHEMA},
+    # dispersion / ferroelectric arrays, when a material sets one; S and the piezoresistive coefficients, allocated
+    # by heat_currents_seebeck / solid_currents_piezoresistive (target_material_arrays)
+    optional_material_schema={**OPTIONAL_DISPERSION_SCHEMA, **OPTIONAL_FERRO_SCHEMA, **OPTIONAL_SEEBECK_SCHEMA,
+                              **OPTIONAL_PIEZORESISTIVE_SCHEMA},
+    source_slots=_SOURCE_SLOTS,
     state_fields=tuple(CURRENTS_TRANSIENT_FIELD_INFOS.values()),
     output_fields=tuple({**CURRENTS_TRANSIENT_FIELD_INFOS, **CURRENTS_TRANSIENT_3D_FIELD_INFOS}.values()),
     supported_studies=(TIME_DEPENDENT_STUDY,),

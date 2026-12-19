@@ -1,5 +1,5 @@
-"""Thermoelectric coupling types between electric_currents and heat on one triangle / tetrahedron mesh (Seebeck,
-Peltier, Thomson); discovered and registered by definitions.register.
+"""Thermoelectric coupling types between electric_currents / electric_currents_transient and heat on one triangle /
+tetrahedron mesh (Seebeck, Peltier, Thomson); discovered and registered by definitions.register.
 
 Constitutive relations (S the Seebeck coefficient [V/K], material property seebeck of electric_currents, isotropic,
 a function of heat_T for S(T); Pi = S T the Peltier coefficient, Kelvin's relation):
@@ -19,8 +19,17 @@ heat_currents_seebeck (heat -> electric_currents): the element-mean grad T of he
 heat): S J into heat's 'thermoelectric_flux' slot; needs heat_currents_seebeck on the same pair. A stationary study
 iterates heat and currents to their joint fixed point (relaxation / Anderson mixing of the loop-back slots; a non-finite
 slot raises here, a growing change stops the loop with a warning); in a time-dependent study the Peltier load lags one
-heat solve (explicit). Not on tensor meshes, not across meshes, not in optimization studies, not from
-electric_currents_transient / _ac."""
+heat solve (explicit).
+
+electric_currents_transient (time-dependent only; solver side in the physics/potential/solver_transient_fem header):
+the Seebeck load of each transfer stays on every currents sub-step until the next one; the Peltier source is the
+dt-weighted mean S J_cond over the currents' sub-steps since the previous transfer (take_seebeck_heat_flux, enabled
+at create: one reader per source, a validation error otherwise; J_cond = sigma (E - S grad T), the displacement and
+polarisation currents carry no heat), the window convention of currents_transient_heat_joule (which carries J_cond .
+E). Staggering: explicit, each physics' step reads the other's of the previous transfer (with every 1 the currents'
+step [t, t + dt] sees heat's grad T at t, heat's step the S J mean of the currents' step [t - dt, t]). Refused in
+Drude conductors (drude_tau: a run error). Not on tensor meshes, not across meshes, not in optimization studies, not
+from electric_currents_ac (a static Seebeck drive has no phasor)."""
 from ..core.constants import DTYPE, TENSOR_MESH
 from ..model.definition_helpers import is_axisymmetric, mesh_kind_of, merged_materials
 from ..model.schema import OPTIMIZATION_STUDY, CouplingType, Issue
@@ -31,6 +40,10 @@ from .definitions import CURRENTS_TYPE_NAME, HEAT_TYPE_NAME
 from .index_terms import after_source_step, physics_and_type
 
 _JOULE_COUPLING = 'currents_heat_joule'   # = definitions._currents_joule_type name
+# = definitions_acdc.CURRENTS_TRANSIENT_TYPE_NAME / CURRENTS_TRANSIENT_JOULE_NAME (not imported)
+CURRENTS_TRANSIENT_TYPE_NAME = 'electric_currents_transient'
+_TRANSIENT_JOULE_COUPLING = 'currents_transient_heat_joule'
+CURRENTS_TYPES = (CURRENTS_TYPE_NAME, CURRENTS_TRANSIENT_TYPE_NAME)
 _GEOMETRY_SETTING = 'geometry'
 
 
@@ -72,9 +85,15 @@ class TemperatureGradient(_SlotTransform):
 
 class SeebeckHeatFlux(_SlotTransform):
     """CouplingTerm transform (J_x, electric_currents, heat) -> S J [W/(m^2 K)] of the last currents solve
-    (FEMPotentialMixin.seebeck_heat_flux), float32 (d, n_elements)."""
+    (FEMPotentialMixin.seebeck_heat_flux), float32 (d, n_elements); electric_currents_transient: the mean S J_cond
+    since the previous transfer (take_seebeck_heat_flux, which restarts its window), None (the slot keeps its last
+    value) when the currents did not step since."""
 
     def __call__(self, current_x, currents, heat):
+        take = getattr(currents, 'take_seebeck_heat_flux', None)
+        if take is not None:
+            buffer = self._buffer(currents)
+            return self._checked(buffer, 'thermoelectric flux S J') if take(buffer) else None
         if not hasattr(currents, 'seebeck_heat_flux'):
             raise TypeError(f"coupling '{self.name}': electric_currents '{currents.name}' has no Seebeck current "
                             '(triangle / tetrahedron meshes only)')
@@ -89,7 +108,11 @@ def _create_seebeck(ctx, coupling_spec, values, every):
 
 
 def _create_peltier(ctx, coupling_spec, values, every):
-    """Overwriting term of heat's thermoelectric_flux slot, right after electric_currents solves."""
+    """Overwriting term of heat's thermoelectric_flux slot, right after electric_currents solves; a transient source's
+    S J window is enabled here (the solver accumulates none without a reader)."""
+    enable = getattr(ctx.sim.physics[coupling_spec.source], 'enable_seebeck_flux_window', None)
+    if enable is not None:
+        enable()
     return CouplingTerm(coupling_spec.source, 'J_x', coupling_spec.target, THERMOELECTRIC_SLOT,
                         SeebeckHeatFlux(coupling_spec.name), every=every, name=coupling_spec.name,
                         after_source_step=after_source_step(ctx, coupling_spec, every))
@@ -152,18 +175,30 @@ def _validate_seebeck(vctx, coupling_spec, values):
 
 def _validate_peltier(vctx, coupling_spec, values):
     """_common_issues; error without heat_currents_seebeck on the same pair (Kelvin's relation: the Peltier heat
-    without the Seebeck current breaks the energy balance, and S is allocated by that coupling); warning without
-    currents_heat_joule on the pair (J . E carries the S J . grad T part of the junction balance)."""
+    without the Seebeck current breaks the energy balance, and S is allocated by that coupling); warning without the
+    Joule coupling of the source's type on the pair (currents_heat_joule / currents_transient_heat_joule: J . E carries
+    the S J . grad T part of the junction balance); error for a second enabled Peltier coupling reading the same
+    electric_currents_transient (each transfer restarts its S J window)."""
     path = ('coupling', coupling_spec.name)
     currents_name, heat_name = coupling_spec.source, coupling_spec.target
     issues = _common_issues(vctx, coupling_spec, heat_name, currents_name)
+    _, currents_type = physics_and_type(vctx, currents_name)
+    transient = currents_type is not None and currents_type.name == CURRENTS_TRANSIENT_TYPE_NAME
+    joule = _TRANSIENT_JOULE_COUPLING if transient else _JOULE_COUPLING
+    if transient:
+        readers = [coupling.name for coupling in vctx.spec.couplings if coupling.enabled
+                   and coupling.type == coupling_spec.type and coupling.source == currents_name]
+        if len(readers) > 1 and readers[0] != coupling_spec.name:
+            issues.append(Issue('error', path, f"'{readers[0]}' already reads the S J window of '{currents_name}': "
+                                               f'each transfer restarts it, so one {PELTIER_COUPLING} per '
+                                               'electric_currents_transient'))
     if not _pair_enabled(vctx, SEEBECK_COUPLING, heat_name, currents_name, heat_is_source=True):
         issues.append(Issue('error', path, f"{PELTIER_COUPLING} needs an enabled {SEEBECK_COUPLING} from '{heat_name}' "
                                            f"to '{currents_name}': the Peltier heat S T J and the Seebeck current "
                                            "share S (Kelvin's relation); one without the other breaks the energy "
                                            'balance'))
-    if not _pair_enabled(vctx, _JOULE_COUPLING, heat_name, currents_name, heat_is_source=False):
-        issues.append(Issue('warning', path, f"no enabled {_JOULE_COUPLING} from '{currents_name}' to '{heat_name}': "
+    if not _pair_enabled(vctx, joule, heat_name, currents_name, heat_is_source=False):
+        issues.append(Issue('warning', path, f"no enabled {joule} from '{currents_name}' to '{heat_name}': "
                                              'the Joule heat J . E (which also carries the S J . grad T part of the '
                                              'Peltier and Thomson heat) is missing'))
     return issues
@@ -174,11 +209,15 @@ _COMMON_TEXT = (
     ' Both physics on one triangle / tetrahedron mesh (not tensor meshes, not across meshes), planar, axisymmetric or '
     '3D alike; J = sigma_dc (E - S grad T), q = S T J - k grad T. A stationary study iterates heat and currents to '
     'their fixed point (relaxed / Anderson-mixed slots; a non-finite value raises); in a time-dependent study the '
-    'Peltier load lags one heat solve. Not in optimization studies; electric_currents only (not electric_currents_ac: '
-    'a static Seebeck drive has no phasor; not electric_currents_transient: its solver has no Seebeck load).')
+    'Peltier load lags one heat solve. electric_currents or electric_currents_transient (time-dependent: each step '
+    'reads the other physics\' previous transfer, explicitly staggered; the Seebeck load of a transfer stays on every '
+    'currents sub-step until the next, the Peltier source is the mean S J of the conduction current over the '
+    'currents\' sub-steps since the previous transfer, as currents_transient_heat_joule\'s window: one Peltier reader '
+    'per transient source; not in Drude conductors, drude_tau). Not in optimization studies; not electric_currents_ac '
+    '(a static Seebeck drive has no phasor: the DC thermoelectric state is electric_currents\').')
 
 SEEBECK_TYPE = CouplingType(
-    SEEBECK_COUPLING, 'Seebeck effect (heat -> electric currents)', HEAT_TYPE_NAME, CURRENTS_TYPE_NAME,
+    SEEBECK_COUPLING, 'Seebeck effect (heat -> electric currents)', HEAT_TYPE_NAME, CURRENTS_TYPES,
     summary='Lets temperature differences drive currents in thermoelectric materials: the Seebeck coefficient of the '
             'materials (seebeck) times the temperature gradient of the heat physics acts as an extra electric field.',
     description="The element-mean grad T of heat goes into electric_currents' temperature_gradient slot at each "
@@ -186,7 +225,8 @@ SEEBECK_TYPE = CouplingType(
                 'grad v; S = the material property seebeck, allocated by this coupling, a function of heat_T for '
                 'S(T)), so J, q_joule and the held currents / voltages include it: an open circuit (a floating '
                 'drive) shows the thermocouple EMF (S_a - S_b)(T_h - T_c). Pair it with currents_heat_peltier and '
-                'currents_heat_joule for the heat side (Kelvin: Pi = S T).' + _COMMON_TEXT,
+                'currents_heat_joule (transient: currents_transient_heat_joule) for the heat side (Kelvin: Pi = S '
+                'T).' + _COMMON_TEXT,
     create=_create_seebeck,
     validate=_validate_seebeck,
     writes=_writes_seebeck,
@@ -194,7 +234,7 @@ SEEBECK_TYPE = CouplingType(
     target_material_arrays=(SEEBECK_ARRAY,))
 
 PELTIER_TYPE = CouplingType(
-    PELTIER_COUPLING, 'Peltier and Thomson heat (electric currents -> heat)', CURRENTS_TYPE_NAME, HEAT_TYPE_NAME,
+    PELTIER_COUPLING, 'Peltier and Thomson heat (electric currents -> heat)', CURRENTS_TYPES, HEAT_TYPE_NAME,
     summary='Adds the heat a current carries through thermoelectric materials: heat is absorbed or released where the '
             'current crosses between materials of different Seebeck coefficient (Peltier coolers, thermocouples).',
     description="S J of the last electric_currents solve goes into heat's thermoelectric_flux slot at each transfer; "
@@ -202,8 +242,9 @@ PELTIER_TYPE = CouplingType(
                 'the solve before: lagged, converged by the stationary loop). With currents_heat_joule (J . E, which '
                 'holds the S J . grad T part) the net source is J^2 / sigma - T J . grad S: Peltier heat (S_1 - S_2) '
                 'T J . n at junctions, Thomson heat inside S(T) materials. Needs heat_currents_seebeck on the same '
-                'pair (validation error); warns without currents_heat_joule. Junction heat and cooling power: the '
-                'heat feature thermoelectric_junction.' + _COMMON_TEXT,
+                'pair (validation error); warns without currents_heat_joule (from a transient source '
+                'currents_transient_heat_joule). Junction heat and cooling power: the heat feature '
+                'thermoelectric_junction.' + _COMMON_TEXT,
     create=_create_peltier,
     validate=_validate_peltier,
     writes=_writes_peltier,
@@ -212,7 +253,7 @@ PELTIER_TYPE = CouplingType(
 
 def register(registry, physics):
     """heat_currents_seebeck and currents_heat_peltier when heat and electric_currents are registered (physics:
-    definitions.RegisteredPhysics)."""
+    definitions.RegisteredPhysics; electric_currents_transient registers with electric_currents, one package)."""
     if HEAT_TYPE_NAME not in physics.names or CURRENTS_TYPE_NAME not in physics.names:
         return
     registry.register_coupling(SEEBECK_TYPE)

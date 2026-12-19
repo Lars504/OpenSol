@@ -204,10 +204,14 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   the Seebeck load, terminal matrices, `operator_tensor()`) is the strained one. A new assembly path must go through
   it too. 3D tetrahedra then assemble a full 3 x 3 tensor although their sigma_dc arrays are diagonal. The base must
   be isotropic where Delta != 0 (raises); renderer material fields still show the unstrained sigma_dc.
-- Piezoresistivity and Seebeck are electric_currents only (the coupling types' target / source type: validation
-  refuses the AC / transient types). Wiring them there is not cheap: both solvers assume diagonal sigma per axis
-  (admittivity, stretch SplitCoefficient constants, pole coefficients, per-axis J / q_joule / loss window) and have
-  no temperature_gradient slot or Seebeck load (AC: a static drive has no phasor).
+- Piezoresistivity and Seebeck on the AC / transient types: `piezoresistive.strained_conductivity` turns their per-axis
+  sigma (n, d) and the slot's Delta into the (n, d, d) tensor (None while Delta is 0 everywhere: the diagonal path
+  stays as it was); their `_stretched` / `_stiffness`, J / q_joule (`_TransientHost.conduction_current` /
+  `conduction_density`, the AC `_publish` / probe) and the transient loss window take either form. A new per-axis
+  formula there must branch on the tensor too. AC: admittivity tensor, the Drude factor scales it; transient: a change
+  on a Drude element raises (its conduction is the pole term). Seebeck is electric_currents / _transient only (AC: a
+  static drive has no phasor); the transient's load, refusals, Peltier window and cadence: `solver_transient_fem.py`
+  header "Thermoelectric ports". The transient Seebeck load is a stored rhs vector, not part of the factor.
 
 ## Open boundaries (`open_boundaries.py`: infinite_elements, periodic_condition)
 - Both features run on triangles and tetrahedra for electric_currents, electrostatics, electric_currents_ac and
@@ -337,9 +341,10 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   so the terminal powers still equal joule_loss; `dielectric_loss` is the dielectric part alone (`_dielectric_loss`
   per element, plus the infinite-element layer's own matrix: `layer_terms` is a 3-tuple). w_e / electric_energy use
   eps0 Re eps(omega) (`_permittivity`), as does the force feature's D. Im sigma (Drude) is reactive: in neither.
-- Stationary study only (one frequency per build, a parameter sweep follows `frequency`); no mirror planes. Its one
-  coupling is currents_ac_heat_joule (`coupling/definitions_acdc.py`: q_joule into heat, a 'value' term right after
-  each solve); a sigma_dc expression of heat_T closes the loop (no coupling).
+- Stationary study only (one frequency per build, a parameter sweep follows `frequency`); no mirror planes. Its
+  couplings: currents_ac_heat_joule (`coupling/definitions_acdc.py`: q_joule into heat, a 'value' term right after
+  each solve) and solid_currents_piezoresistive (static strain: the admittivity tensor, refactorised per
+  transfer); a sigma_dc expression of heat_T closes the loop (no coupling).
 
 ## electric_currents_transient (`definition_transient.py`, `solver_transient_fem.py`, `fields_transient.py`)
 - `PotentialTransientFEMPhysics` (triangles planar / axisymmetric, straight tetrahedra): real G (sigma) + c0 / dt C
@@ -429,6 +434,12 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   mean (a quasi-static temperature, the window set by the every); there is no 'whole run' mode. Film losses (surface
   terms) and the layer's share are not transferred: the source's integral equals the dissipated_energy gain minus
   those.
+- Thermoelectric and piezoresistive couplings (heat_currents_seebeck, currents_heat_peltier,
+  solid_currents_piezoresistive): the Peltier window is enabled like the loss window (`enable_seebeck_flux_window`,
+  one reader, part of `solution_state`) and shares its grad phi pass (`_accumulate_windows`); a transfer of Delta
+  rebuilds the host and drops the cached operators (each scale refactorised at its next use).
+  Examples `multiphysics/analytic_peltier_cooler_transient`, `analytic_piezoresistive_silicon_bar_transient`
+  (and the AC path in `analytic_piezoresistive_silicon_bar`).
 - Self-tests (`selftests_transient.py`): Maxwell-Wagner two layers against the lumped network stepped on the run's
   own times (exact, any scheme / landing / circuit) and the closed form (convergence ratios); a current-charged
   insulator (exact ramp) on triangles and tetrahedra; a dispersive slab (relaxation, Debye, Lorentz, Drude) against

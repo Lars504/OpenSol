@@ -1,0 +1,106 @@
+{
+  "title": "Piezoresistive silicon bar under tension, transient currents (analytic resistance change)",
+  "version": 1,
+  "description": "The bar of `analytic_piezoresistive_silicon_bar` with three electric_currents_transient physics in a time-dependent study: a constant drive, a quasi-static solid, and the relative resistance change of the strained tensor conductivity against Smith's piezoresistive coefficients.\n\n### Model\n- One bar `Lx` x `Ly` (library silicon_p_doped, sigma_dc and pi_11 / pi_12 / pi_44 from the parameters), linear triangles of `dx_mesh`.\n- `solid` (quasi-static, a static solve per step): plane stress, rollers on `x_lo` and `y_lo`, traction `S_load` along x on `x_hi`: a uniform uniaxial stress sigma_xx = S_load.\n- Three electric_currents_transient physics (backward Euler, `dt_step`), each driven at `V0` against ground from the first step and fed by its own `solid_currents_piezoresistive` coupling: the full strained conductivity tensor sigma (I + Delta)^-1 is re-assembled and refactorised per transfer.\n  - `long_100`: electrodes on `x_lo` / `x_hi`, cube axes along x, y, z\n  - `trans_100`: electrodes on `y_lo` / `y_hi`, same crystal orientation\n  - `long_110`: electrodes on `x_lo` / `x_hi`, crystal turned by phi = 45 deg (off-diagonal tensor terms)\n- The charge relaxation time eps0 eps / sigma (~1e-11 s) is far below `dt_step`, so from the step after the first transfer every step is the DC state of the strained bar (the remaining displacement current is ~ tau / dt of the change).\n- Time-dependent study over `n_steps` steps; sweep over `S_load`.\n\n### Analytic\n- [100] longitudinal: R / R0 - 1 = pi_11 S\n- [100] transverse: R / R0 - 1 = pi_12 S (plane stress)\n- [110] longitudinal: R / R0 - 1 = (pi_11 + pi_12 + pi_44) / 2 S\nR / R0 = I0 / I_cond at fixed voltage, I_cond the terminal conduction current of the last step.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `dR_long_100` | I0 / I_cond - 1 of `long_100` | 1e-5 |\n| `dR_trans_100` | I0 / I_cond - 1 of `trans_100` | 1e-5 |\n| `dR_long_110` | I0 / I_cond - 1 of `long_110` | 1e-5 |\n\n### Sweep tab\nThe three values versus `S_load` with the dashed analytic lines.",
+  "parameters": [
+    {"name": "S_load", "expression": 1e8, "description": "tensile traction along x on the bar end [Pa] (> 0 tension); swept"},
+    {"name": "pi11", "expression": 6.6e-11, "description": "pi_11 of p-type silicon [1/Pa] (Smith 1954)"},
+    {"name": "pi12", "expression": -1.1e-11, "description": "pi_12 of p-type silicon [1/Pa]"},
+    {"name": "pi44", "expression": 138.1e-11, "description": "pi_44 of p-type silicon [1/Pa]"},
+    {"name": "sigma0", "expression": 12.5, "description": "unstressed conductivity [S/m] (8 Ohm cm; exact in float32)"},
+    {"name": "V0", "expression": 1.0, "description": "drive voltage of every current path [V]"},
+    {"name": "dt_step", "expression": 1e-6, "description": "currents time step [s]"},
+    {"name": "n_steps", "expression": 5, "description": "number of steps (the strain reaches the currents within two)"},
+    {"name": "Lx", "expression": "1*mm", "description": "bar length along x [m]"},
+    {"name": "Ly", "expression": "0.25*mm", "description": "bar width along y [m]"},
+    {"name": "dx_mesh", "expression": "0.125*mm", "description": "triangle size [m]"},
+    {"name": "I0_long", "expression": "V0*sigma0*Ly/Lx", "description": "unstressed current along x [A/m]"},
+    {"name": "I0_trans", "expression": "V0*sigma0*Lx/Ly", "description": "unstressed current along y [A/m]"}
+  ],
+  "domain": {"size_x": "Lx", "size_y": "Ly"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "p_silicon", "library": "silicon_p_doped",
+     "properties": {"sigma_dc": "sigma0", "pi_11": "pi11", "pi_12": "pi12", "pi_44": "pi44"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {"out_of_plane": "plane_stress", "discretization": "linear"},
+      "features": [
+        {"name": "left", "type": "roller", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "bottom", "type": "roller", "selection": ["y_lo"], "params": {}, "enabled": true},
+        {"name": "pull", "type": "boundary_load", "selection": ["x_hi"], "params": {"t_x": "S_load", "t_y": 0.0},
+         "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "long_100",
+      "type": "electric_currents_transient",
+      "settings": {"time_step": "dt_step", "discretization": "linear"},
+      "features": [
+        {"name": "drive", "type": "terminal", "selection": ["x_lo"], "params": {"drive": "voltage", "voltage": "V0"},
+         "enabled": true},
+        {"name": "ground", "type": "ground", "selection": ["x_hi"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "trans_100",
+      "type": "electric_currents_transient",
+      "settings": {"time_step": "dt_step", "discretization": "linear"},
+      "features": [
+        {"name": "drive", "type": "terminal", "selection": ["y_lo"], "params": {"drive": "voltage", "voltage": "V0"},
+         "enabled": true},
+        {"name": "ground", "type": "ground", "selection": ["y_hi"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "long_110",
+      "type": "electric_currents_transient",
+      "settings": {"time_step": "dt_step", "discretization": "linear"},
+      "features": [
+        {"name": "drive", "type": "terminal", "selection": ["x_lo"], "params": {"drive": "voltage", "voltage": "V0"},
+         "enabled": true},
+        {"name": "ground", "type": "ground", "selection": ["x_hi"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [
+    {"name": "piezo_long_100", "type": "solid_currents_piezoresistive", "source": "solid", "target": "long_100",
+     "every": null, "params": {}, "enabled": true},
+    {"name": "piezo_trans_100", "type": "solid_currents_piezoresistive", "source": "solid", "target": "trans_100",
+     "every": null, "params": {}, "enabled": true},
+    {"name": "piezo_long_110", "type": "solid_currents_piezoresistive", "source": "solid", "target": "long_110",
+     "every": null, "params": {"euler_phi": 45.0}, "enabled": true}
+  ],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_mesh"}
+  ],
+  "study": {"type": "time_dependent",
+            "settings": {"duration": "n_steps*dt_step", "output_interval": "n_steps*dt_step"},
+            "stored_fields": ["solid.stress_xx", "long_100.V", "trans_100.V", "long_110.J_x"],
+            "sweep": {"parameter": "S_load", "values": [-1e8, 0.0, 5e7, 1e8]}},
+  "derived_values": [
+    {"name": "dR_long_100", "expression": "I0_long/long_100_drive_conduction_current - 1", "selection": [],
+     "operation": "expression", "reference": "pi11*S_load", "tolerance": 1e-5},
+    {"name": "dR_trans_100", "expression": "I0_trans/trans_100_drive_conduction_current - 1", "selection": [],
+     "operation": "expression", "reference": "pi12*S_load", "tolerance": 1e-5},
+    {"name": "dR_long_110", "expression": "I0_long/long_110_drive_conduction_current - 1", "selection": [],
+     "operation": "expression", "reference": "(pi11 + pi12 + pi44)/2*S_load", "tolerance": 1e-5}
+  ],
+  "analytic_curves": [
+    {"name": "dR_long_100_vs_S", "target": "sweep", "expression": "pi11*S_load", "tolerance": 1e-5,
+     "series": "dR_long_100"},
+    {"name": "dR_trans_100_vs_S", "target": "sweep", "expression": "pi12*S_load", "tolerance": 1e-5,
+     "series": "dR_trans_100"},
+    {"name": "dR_long_110_vs_S", "target": "sweep", "expression": "(pi11 + pi12 + pi44)/2*S_load", "tolerance": 1e-5,
+     "series": "dR_long_110"}
+  ]
+}

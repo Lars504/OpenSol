@@ -139,7 +139,10 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   call them P0 scalars) and element meshes only (validation error on tensor meshes); the stationary loop relaxes /
   mixes them like any array. Peltier without Seebeck on the pair is an error (Kelvin: one S, and only the Seebeck
   coupling allocates it). The Seebeck part of J . E lives in q_joule (currents_heat_joule), the S T J flux in the
-  Peltier slot: dropping either breaks the junction balance. electric_currents_transient / _ac are not wired.
+  Peltier slot: dropping either breaks the junction balance. electric_currents_transient too (explicitly staggered:
+  the Peltier source is a dt-weighted S J_cond window enabled by its create, one reader per source; the Joule partner
+  is currents_transient_heat_joule, picked per source type by `_validate_peltier`); not electric_currents_ac (a
+  static drive has no phasor).
 - Piezoresistive (`definitions_piezoresistive.py`; law, transform and conductivity in
   `physics/potential/piezoresistive.py`): solid_currents_piezoresistive (solid_mechanics / _3d -> electric_currents
   'resistivity_change', one float32 (6, n_elements) Voigt slot: same-mesh, element meshes only, like the
@@ -148,8 +151,9 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   the currents solver only knows "a resistivity change": it re-assembles sigma (I + Delta)^-1 and re-factorises per
   transfer. The crystal rotation is a coupling param (one wafer orientation per target); several targets of one
   solid each get their own coupling. Those arrays are read at transfer time only: a field-dependent pi changes the
-  conductivity at the next solid solve, not on its own `materials_changed`. One-way; electric_currents_ac /
-  _transient are not wired (diagonal conductivity there).
+  conductivity at the next solid solve, not on its own `materials_changed`. One-way; targets electric_currents,
+  _ac (static strain, admittivity tensor) and _transient (per-axis sigma made a tensor by
+  `piezoresistive.strained_conductivity`: the pi arrays are allocated only on a type whose optional schema lists them).
 - Inductionless MHD (`definitions_mhd.py`, model and staggered scheme in its header; solver side
   `physics/potential/mhd.py`): flow_currents_motional_emf (laminar_flow -> electric_currents 'motional_drive', one
   float32 (6, nx, ny) slot: u x B rows and B rows, so the force side needs no B) and currents_flow_lorentz_force

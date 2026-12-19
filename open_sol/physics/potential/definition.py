@@ -1079,11 +1079,11 @@ _PIEZORESISTIVE_PHASE = 'piezoresistive transfer'
 # float64 values per element: the transform's Delta, the solid's stress / strain rows, the matrix product and its
 # scaled copy (6 each) and the four coefficient copies; the assembly's host Delta copy (6), the adjugate /
 # determinant rows (~12) and the new tensor (<= 9)
-_PIEZORESISTIVE_TRANSFORM_VALUES = 34
-_PIEZORESISTIVE_HOST_VALUES = 27
+PIEZORESISTIVE_TRANSFORM_VALUES = 34
+PIEZORESISTIVE_HOST_VALUES = 27
 
 
-def _piezoresistive_memory(mesh):
+def piezoresistive_memory(mesh):
     """piezoresistive.PiezoresistiveChange and FEMPotentialMixin._coupled_tensor: the four coefficient arrays (float32
     per element, build), the coupling buffer and the slot (6 x float32 each, from the first transfer), the
     transform's float64 temporaries (transient) and the host temporaries of each re-assembly."""
@@ -1093,9 +1093,9 @@ def _piezoresistive_memory(mesh):
           len(PIEZORESISTIVE_ARRAYS) * FLOAT32_BYTES * elements),),
         run_items=(('resistivity_change slot and coupling buffer (2 x 6 x float32)', 12 * FLOAT32_BYTES * elements),),
         transient_items=((_PIEZORESISTIVE_PHASE, 'piezoresistive transfer temporaries (float64)',
-                          _PIEZORESISTIVE_TRANSFORM_VALUES * FLOAT64_BYTES * elements),),
+                          PIEZORESISTIVE_TRANSFORM_VALUES * FLOAT64_BYTES * elements),),
         host_items=(('piezoresistive conductivity tensors (host float64, per assembly)',
-                     _PIEZORESISTIVE_HOST_VALUES * FLOAT64_BYTES * elements),))
+                     PIEZORESISTIVE_HOST_VALUES * FLOAT64_BYTES * elements),))
 
 
 def _seebeck_memory(mesh, order):
@@ -1166,7 +1166,7 @@ def _make_memory_estimate(kind):
             if _seebeck_coupled(context):
                 parts.append(_seebeck_memory(mesh, order))
             if _piezoresistive_coupled(context):
-                parts.append(_piezoresistive_memory(mesh))
+                parts.append(piezoresistive_memory(mesh))
             return _with_potential_method(combine(parts), kind, settings_values, context,
                                           follows_state, unknowns, _FEM_UNKNOWNS_TEXTS[order], entries,
                                           fem_order=order, swept=swept,
@@ -1440,7 +1440,7 @@ def _make_time_estimate(kind):
             if _piezoresistive_coupled(context):   # transform + tensors beside each re-assembly (bounded by solves)
                 rhs = next(item for item in linear.items if item.label == te.DIFFUSION_RHS_ITEM)
                 stream = FLOAT64_BYTES * float(mesh.n_elements) * (
-                    _PIEZORESISTIVE_TRANSFORM_VALUES + _PIEZORESISTIVE_HOST_VALUES)
+                    PIEZORESISTIVE_TRANSFORM_VALUES + PIEZORESISTIVE_HOST_VALUES)
                 linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
                     _PIEZORESISTIVE_ITEM, 'solve', rhs.count, 'bounded', (te.HostStream(stream), te.PythonCalls(40)),
                     limit=rhs.limit, per_step=rhs.per_step, counter=rhs.counter),))))

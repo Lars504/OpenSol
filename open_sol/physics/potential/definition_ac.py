@@ -10,7 +10,7 @@ from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.dielectric_dispersion import DEBYE_POLE_COLUMNS, LORENTZ_POLE_COLUMNS
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     INT64_BYTES, MemoryEstimate, host_lu_bytes)
+                                     INT64_BYTES, MemoryEstimate, combine, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
@@ -28,7 +28,7 @@ from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import external_circuit_feature, frequency_analyses, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
-from .definition import MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES
+from .definition import MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES, piezoresistive_memory
 from .forces import AC_FORCE_FEATURE
 from .definition_ferroelectric import ferroelectric_refusal
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
@@ -37,6 +37,8 @@ from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shel
                                 with_shell_build_time)
 from .definition_matrices import admittance_matrix_feature, admittance_memory_items, matrix_column_count
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
+from .piezoresistive import (OPTIONAL_PIEZORESISTIVE_SCHEMA, PIEZORESISTIVE_ARRAYS, PIEZORESISTIVE_COUPLING,
+                             RESISTIVITY_CHANGE_SLOT)
 from .fields_ac import (CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS,
                         DISPERSION_PROPERTY_NAMES, EXTERIOR_CURRENT_KEYS, OPTIONAL_DISPERSION_SCHEMA,
                         POLE_TABLE_PROPERTIES, PROBE_COMPONENTS, RELAXATION_ARRAYS, TERMINAL_DRIVES,
@@ -181,8 +183,23 @@ _DISPERSION_PROPERTIES = (
         'Mean time between collisions of the charge carriers: at frequencies whose period approaches this time the '
         'conductivity falls and turns inductive. Empty means the static conductivity at every frequency.'),
 )
+# electric_currents' piezoresistive coefficients (the same Param objects), read by solid_currents_piezoresistive
+_PIEZORESISTIVE_PARAMS = tuple(param for param in _DC_MATERIAL_PROPERTIES['currents']
+                               if param.name in PIEZORESISTIVE_ARRAYS)
 # also electric_currents_transient's (ELECTRIC_CURRENTS_AC.material_properties: the same Param objects)
-_MATERIAL_PROPERTIES = (*_dc_params('currents'), *_dc_params('electrostatics'), *_DISPERSION_PROPERTIES, *_POLE_PARAMS)
+_MATERIAL_PROPERTIES = (*_dc_params('currents'), *_dc_params('electrostatics'), *_DISPERSION_PROPERTIES, *_POLE_PARAMS,
+                        *_PIEZORESISTIVE_PARAMS)
+# the resistivity_change slot (electric_currents_ac and _transient; their source_slots add the cadence)
+PIEZORESISTIVE_SLOT_TEXT = (
+    'Relative resistivity change Delta rho_ij / rho0 per element, one (6, n_elements) array in Voigt order xx, yy, '
+    'zz, yz, xz, xy (tensor components): sigma_dc becomes sigma (I + Delta)^-1, a full tensor (sigma_dc must be '
+    'isotropic where Delta != 0). Written by solid_currents_piezoresistive; each transfer replaces it.')
+
+
+def piezoresistive_coupled(context) -> bool:
+    """Whether an enabled solid_currents_piezoresistive coupling writes this physics' resistivity_change slot."""
+    return any(coupling.enabled and coupling.type == PIEZORESISTIVE_COUPLING
+               and coupling.target == context.physics_spec.name for coupling in context.spec.couplings)
 
 
 # ---- feature callbacks ----
@@ -464,7 +481,9 @@ def _memory_estimate(settings_values, mesh, context):
     operator properties), V and its reactions, the element results and materials, one post-processing chunk, the
     admittance_matrix columns (definition_matrices.admittance_memory_items: host block, cuDSS block solve as its own
     phase), the periodic_condition ties, the dielectric dispersion evaluation of an assembly (dispersion_items; the
-    infinite_elements feature books its own items); device: the float32 element state (uncalibrated)."""
+    infinite_elements feature books its own items), a piezoresistive target's full admittivity tensor (the extra
+    off-diagonal complex128 entries per element, kept with the host) plus definition.piezoresistive_memory; device:
+    the float32 element state (uncalibrated)."""
     from .solver_ac_fem import POST_CHUNK   # lazy: the solver imports cupy
     three_d = mesh.kind == TETRAHEDRON_MESH
     dofs = _unknowns(mesh, settings_values)
@@ -491,10 +510,17 @@ def _memory_estimate(settings_values, mesh, context):
     periodic = len(enabled_periodic(context.physics_spec))
     tie_items = ((f'periodic ties ({periodic} conditions: pair ids, root maps; host int64)',
                   4 * INT64_BYTES * dofs),) if periodic else ()
-    dispersion = dispersion_items(context.spec, elements, 3 if three_d else 2)
-    return MemoryEstimate.from_items(((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * elements),),
-                                     host_items=(factor_items + built_items + (shown_item,) + tie_items + matrix_host
-                                                 + dispersion), **cudss)
+    dimensions = 3 if three_d else 2
+    dispersion = dispersion_items(context.spec, elements, dimensions)
+    strained = piezoresistive_coupled(context)
+    tensor_items = ((f'piezoresistive admittivity tensor (complex128, {dimensions} x {dimensions} per element; the '
+                     'diagonal is counted above)', (dimensions - 1) * dimensions * COMPLEX128_BYTES * elements),
+                    ) if strained else ()
+    estimate = MemoryEstimate.from_items(
+        ((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * elements),),
+        host_items=(factor_items + built_items + (shown_item,) + tie_items + matrix_host + dispersion + tensor_items),
+        **cudss)
+    return combine((estimate, piezoresistive_memory(mesh))) if strained else estimate
 
 
 def dispersion_items(spec, elements, d) -> tuple:
@@ -522,7 +548,8 @@ def _time_estimate(settings_values, mesh, context):
     post-processing and the matrix's reaction products are not estimated."""
     order = element_order(settings_values)
     unknowns = float(_unknowns(mesh, settings_values))
-    rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES)
+    # a piezoresistive target re-assembles and refactorises per transfer, like an operator following a state
+    rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES) or piezoresistive_coupled(context)
     driven = coupling_target(context) or rebuilds
     solves, kind, _ = context.static_solves() if driven else (1.0, 'exact', None)
     columns = matrix_column_count(context.physics_spec)   # admittance_matrix: on the kept factor, no refactor
@@ -590,7 +617,9 @@ _SCALARS_HELP = (
 _PHYSICS_DESCRIPTION = (
     'Frequency-domain electric currents: -div((sigma(omega) + j omega eps0 eps(omega)) grad V) = 0 with phasors '
     'exp(+j omega t) of peak amplitude, conduction and displacement currents in every material (insulators carry '
-    'displacement current only), diagonal tensors per axis (no xy cross terms). sigma_dc / eps_dc are the static '
+    'displacement current only), diagonal tensors per axis (no xy cross terms; sigma a full tensor where '
+    'solid_currents_piezoresistive strains it: a static strain under the small signal). sigma_dc / eps_dc are the '
+    'static '
     'values; dielectric dispersion (isotropic, added to every axis) by material properties: ' + _DISPERSION_FORMULA
     + ', sigma(omega) = sigma_dc / (1 + j omega drude_tau) (constant loss, Debye / Cole-Cole / Havriliak-Negami '
     'relaxation, multi-pole Debye, Lorentz resonances, Drude carriers; the operator is re-assembled per frequency). '
@@ -673,7 +702,11 @@ ELECTRIC_CURRENTS_AC = PhysicsType(
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=dict(CURRENTS_AC_SCHEMA),
-    optional_material_schema=dict(OPTIONAL_DISPERSION_SCHEMA),   # dispersion arrays, when a material sets one
+    # dispersion arrays, when a material sets one; the piezoresistive coefficients, allocated by
+    # solid_currents_piezoresistive (target_material_arrays)
+    optional_material_schema={**OPTIONAL_DISPERSION_SCHEMA, **OPTIONAL_PIEZORESISTIVE_SCHEMA},
+    source_slots={RESISTIVITY_CHANGE_SLOT: ('1', PIEZORESISTIVE_SLOT_TEXT + ' The operator is re-assembled and '
+                                                 'refactorised at the next solve.')},
     state_fields=tuple(CURRENTS_AC_FIELD_INFOS.values()),
     output_fields=tuple({**CURRENTS_AC_FIELD_INFOS, **CURRENTS_AC_3D_FIELD_INFOS}.values()),
     supported_studies=(STATIONARY_STUDY,),
