@@ -314,7 +314,7 @@ def _apply_fixed_potential(ctx, solver, feature_spec, values, selection):
 
 def _apply_current_source(ctx, solver, feature_spec, values, selection):
     """J added to J_applied on the selected cells; a parameter-only density follows a reused sweep build by the
-    difference to the applied value (tensor meshes: the RerunSolver)."""
+    difference to the applied value (every mesh kind: the solvers are RerunSolvers)."""
     source_mask = ctx.domain_mask(selection.entities)
     density = values['density']
     solver.add_source(source_mask, ctx.eval_field(density, mask=source_mask))
@@ -331,7 +331,7 @@ def _apply_current_source(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_coil(ctx, solver, feature_spec, values, selection):
-    """Stranded coil; its current follows a reused sweep build (tensor meshes: the RerunSolver)."""
+    """Stranded coil; its current follows a reused sweep build (set_coil_current, every mesh kind)."""
     coil = solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['turns'], values['current'])
     ctx.follow_parameters(feature_spec.params, values, ('current',),
                           lambda current: solver.set_coil_current(coil, current), solver,
@@ -1113,7 +1113,7 @@ _FEATURES = (
                 params=(Param('density', 'float', 1e6, label='Current density', unit='A/m^2', field_dependent=True,
                               follows_parameters=True,
                               help='Must be finite on the selected cells; a reused sweep build (reuse_build) follows '
-                                   'a parameters-only value (tensor meshes).',
+                                   'a parameters-only value.',
                               tip='Current per area flowing out of the drawing (in axisymmetric models: around the '
                                   'axis).'),),
                 summary='Drives a given current per area through the selected domains.',
@@ -1121,7 +1121,7 @@ _FEATURES = (
     FeatureType('coil', 'Coil', 'domain_condition', 'domain', result_kind='table',
                 params=(Param('current', 'float', 1.0, label='Current', unit='A', follows_parameters=True,
                               help='Per turn, > 0 along +z (axisymmetric: counter-clockwise seen from +z); a reused '
-                                   'sweep build (reuse_build) follows it (tensor meshes).',
+                                   'sweep build (reuse_build) follows it.',
                               tip='Current in each turn of the coil; the sign sets the direction.'),
                         Param('turns', 'int', 1, label='Turns', unit='1', min=1,
                               help='Spread over the selected cross-section.',

@@ -8,8 +8,8 @@ import numpy as np
 from ...core.constants import MU0, TETRAHEDRON_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import last_value, max_relative_error, scaled_worst_result, worst_error
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           RefinementSpec, SolverDefaultsSpec, StudySpec)
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
+                           PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
 from .selftests import _NONLINEAR_SETTINGS as _SATURATION_SETTINGS, _nonlinear_iterations
 from .selftests_3d import (_HELD_POTENTIAL, _SATURATING_CURVES, _SATURATING_MATERIALS, _SATURATING_POTENTIAL,
                            _SATURATING_RUNS, _SLAB_CELL, _SLAB_PERMEABILITY, _SLAB_RANGE, _UNIFORM_FIELD, BISECTIONS,
@@ -267,28 +267,56 @@ _IDENTITY_BOXES = {   # name: ((low cells), (high cells))
 _IDENTITY_PERMEABILITY = {'core': 50.0, 'block': 5.0}
 _IDENTITY_TURNS, _IDENTITY_CURRENT = 50, 0.2            # -, A
 _IDENTITY_TOLERANCE = 1e-9                              # float64 quadrature of one direct solve
+_IDENTITY_SWEEP = [_IDENTITY_CURRENT, -0.5 * _IDENTITY_CURRENT]   # A: the linear run's reused sweep (reuse_build)
 
 
-def _identity_spec(order, backend='cpu'):
-    """Square coil around x with a permeable core and an off-axis block, every face insulation (the corner anchor)."""
+def _identity_spec(order, backend='cpu', sweep=False):
+    """Square coil around x with a permeable core and an off-axis block, every face insulation (the corner anchor);
+    sweep: its current I_coil over _IDENTITY_SWEEP on one reused build (the coil follows, the factor is kept)."""
     geometry = [_box(name, *(tuple(index * _IDENTITY_CELL for index in corner) for corner in corners))
                 for name, corners in _IDENTITY_BOXES.items()]
     geometry.append(GeometrySpec('winding', 'difference', {'base': 'coil_outer', 'subtract': ['coil_inner']}))
-    return _fem_spec(
+    spec = _fem_spec(
         f'3D coil energy identity on tetrahedra ({order})', tuple(count * _IDENTITY_CELL for count in _IDENTITY_CELLS),
         [FeatureSpec('coil', 'coil', ['winding'], {'axis': 'x', 'turns': _IDENTITY_TURNS,
-                                                   'current': _IDENTITY_CURRENT})],
+                                                   'current': 'I_coil' if sweep else _IDENTITY_CURRENT})],
         materials=[MaterialSpec(name, properties={'mu_dc': value}, selection=[name])
                    for name, value in _IDENTITY_PERMEABILITY.items()],
         geometry=geometry, cell=_IDENTITY_CELL, discretization=order, backend=backend)
+    if sweep:
+        spec.parameters = [ParameterSpec('I_coil', _IDENTITY_CURRENT, 'coil current per turn [A]')]
+        spec.study.sweep = SweepSpec('I_coil', list(_IDENTITY_SWEEP), keep_fields=False, reuse_build=True)
+    return spec
+
+
+def _coil_identity(result, current):
+    """Relative errors of W = Lambda I / 2 and L = Lambda / I of one coil table result at current I."""
+    energy, linkage, inductance = (float(result[name]) for name in ('energy', 'flux_linkage', 'inductance'))
+    return {'identity': abs(energy - 0.5 * linkage * current) / energy,
+            'inductance': abs(inductance - linkage / current) / abs(inductance)}
 
 
 def _identity_errors(results):
-    """Relative errors of W = Lambda I / 2 and L = Lambda / I from the coil table result."""
-    result = results.result(_MAGNETIC, 'coil')
-    energy, linkage, inductance = (float(result[name]) for name in ('energy', 'flux_linkage', 'inductance'))
-    return {'identity': abs(energy - 0.5 * linkage * _IDENTITY_CURRENT) / energy,
-            'inductance': abs(inductance - linkage / _IDENTITY_CURRENT) / abs(inductance)}
+    """_coil_identity of the coil table result at _IDENTITY_CURRENT."""
+    return _coil_identity(results.result(_MAGNETIC, 'coil'), _IDENTITY_CURRENT)
+
+
+def _reused_sweep_errors(results):
+    """The reused coil sweep: per value the identity at the swept current and the reported current itself (a coil
+    that did not follow keeps the first value's drive), L equal across the values (one linear operator), one build."""
+    sweep = results.summary()['sweep']
+    if sweep.get('builds') != 1 or sweep.get('failed'):
+        raise AssertionError(f"reused coil sweep: {sweep.get('builds')} builds (expected 1), failed values "
+                             f"{sweep.get('failed')}")
+    rows = results.sweep_result(_MAGNETIC, 'coil')
+    errors = {}
+    for index, (row, current) in enumerate(zip(rows, _IDENTITY_SWEEP)):
+        for name, error in _coil_identity(row, current).items():
+            errors[f'{name}_{index}'] = error
+        errors[f'current_{index}'] = abs(float(row['current']) - current) / abs(current)
+    inductances = [float(row['inductance']) for row in rows]
+    errors['inductance_follow'] = abs(inductances[1] - inductances[0]) / abs(inductances[0])
+    return errors
 
 
 # ---- magnet3d_fem_permeable_sphere (heavy, gmsh) ----
@@ -338,7 +366,7 @@ def _backend_runs():
     """The uniform-field box and the coil on the cpu (host SuperLU; quadratic, and linear as <case>_linear) and the
     quadratic ones on the gpu (Automatic: cuDSS with nvmath-python, else host SuperLU)."""
     return {'uniform_cpu': _uniform_spec('quadratic'), 'uniform_linear': _uniform_spec('linear'),
-            'coil_cpu': _identity_spec('quadratic'), 'coil_linear': _identity_spec('linear'),
+            'coil_cpu': _identity_spec('quadratic'), 'coil_linear': _identity_spec('linear', sweep=True),
             'uniform_gpu': _uniform_spec('quadratic', 'gpu'), 'coil_gpu': _identity_spec('quadratic', 'gpu')}
 
 
@@ -347,9 +375,9 @@ def _check_backends(results_by_name):
     largest one over its tolerance."""
     errors = {run: worst_error(_uniform_errors(results_by_name[run])) for run in ('uniform_cpu', 'uniform_linear')}
     tolerances = {run: _TOLERANCE for run in errors}
-    for run in ('coil_cpu', 'coil_linear'):
-        errors[run] = worst_error(_identity_errors(results_by_name[run]))
-        tolerances[run] = _IDENTITY_TOLERANCE
+    errors['coil_cpu'] = worst_error(_identity_errors(results_by_name['coil_cpu']))
+    errors['coil_linear'] = worst_error(_reused_sweep_errors(results_by_name['coil_linear']))
+    tolerances.update(coil_cpu=_IDENTITY_TOLERANCE, coil_linear=_IDENTITY_TOLERANCE)
     gpu_runs = [case for case in ('uniform', 'coil') if f'{case}_gpu' in results_by_name]
     for case in gpu_runs:
         magnitudes = [_volume(results_by_name[f'{case}_{backend}'], 'B_abs')[0] for backend in ('cpu', 'gpu')]
@@ -422,7 +450,9 @@ FEM_3D_SELFTEST_CASES = (
                      f"{_IDENTITY_PERMEABILITY['block']:g}, every face insulation (the corner anchor dof, no held "
                      'boundary term): Galerkin orthogonality with exact quadrature makes the energy int B^2 / (2 mu0 '
                      'mu) equal Lambda I / 2 of the linkage int T . B / I, L = Lambda / I '
-                     f'({_IDENTITY_TOLERANCE:g}). cpu against gpu: max |B_abs| difference relative to the gpu maximum '
+                     f'({_IDENTITY_TOLERANCE:g}); the linear coil run sweeps its current over {_IDENTITY_SWEEP} A '
+                     'on one reused build (reuse_build: the coil follows, the factor is kept), the identity per value '
+                     'at the swept current, the reported current and L equal across the values. cpu against gpu: max |B_abs| difference relative to the gpu maximum '
                      f'({_TOLERANCE:g}; without a usable GPU the gpu runs are skipped). error = the largest error over '
                      'its tolerance; tolerance 1.'),
         specs=_backend_runs, check=_check_backends, backends=('cpu', 'gpu')),

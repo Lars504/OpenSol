@@ -125,10 +125,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `_external_ring` (2D and 3D) leaves the ring layers of mirror faces free, `system_fem.set_external_field(...,
   mirror_faces=)` and the tetrahedra magnetostatics hold only non-mirror faces, the Kelly natural-edge test excludes
   the held faces. A new type with an applied field goes through the same three calls.
-- RerunSolver (sweep reuse_build): MagneticPhysics follows current_source densities (`add_source` of the difference)
-  and coil currents (`set_coil_current`; the live current is `_coil_currents`, CoilRegion.current stays the build
-  value); magnetic_fields_ac follows `frequency` (`set_frequency`), not its coil values. The triangle and 3D
-  magnetostatics solvers have no hook yet.
+- RerunSolver (sweep reuse_build): every magnetostatics / magnetostatics_3d solver (tensor 2D / 3D, triangles,
+  tetrahedra) follows current_source densities (2D: `add_source` of the difference) and coil currents
+  (`set_coil_current`); magnetic_fields_ac follows `frequency` (`set_frequency`), not its coil values. Tensor 2D keeps
+  the live current in `_coil_currents` (CoilRegion.current stays the build value); the triangle / 3D coil objects are
+  mutable and `current` IS the live value (only set_coil_current writes it; the tetrahedra T cache keys on it). A
+  source / coil change keeps the operator: linear solves reuse the factor, Newton (triangles) starts from the last
+  value's A, the saturation loops from their kept ln nu / ln mu state. Triangles' reset_records also takes the
+  nonlinear magnets back to virgin caps (demagnetisation is the previous value's history, as in a fresh build).
 - Kept preconditioner (`kept_preconditioner.py`, 2D and 3D tensor loops): the pcg's own `_multigrid` stays None (the
   wrapper owns the hierarchy), and the wrapper is no PCGSolver, so the system's anchor check is not deferred to the
   CG's first sync. A new `_assemble` caller inside a loop must `offer_state` first, else nothing is kept. Keeping the

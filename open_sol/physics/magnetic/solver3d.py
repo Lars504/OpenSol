@@ -37,10 +37,10 @@ _PERMEABILITY_NAMES = ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')
 _AXES = 'xyz'
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(eq=False)
 class CoilRegion3D:
     """Runtime object of a stranded coil: axis index (0, 1, 2), turns, current [A] (> 0 counter-clockwise seen from
-    +axis), axial length h [m], T per ampere [1/m] (HOST float64 window array along the axis: read once per assembly
+    +axis; the live value: MagneticPhysics3D.set_coil_current changes it, nothing else may), axial length h [m], T per ampere [1/m] (HOST float64 window array along the axis: read once per assembly
     and per scalars read, so it stays off the device peak; its readers upload it), mirror_factor (2 per model
     mirror plane its winding reaches: its image joins it in series) and the window sides its winding touches."""
     name: str
@@ -367,6 +367,21 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         self._drive_stale = True
         self._source_dirty = True
         return coil
+
+    def set_coil_current(self, coil: CoilRegion3D, current: float) -> None:
+        """Change a coil's current [A] (a reused sweep build): J and the face drive follow; the next step re-solves
+        (the saturation loop from its last state)."""
+        if float(current) == coil.current:
+            return
+        coil.current = float(current)
+        self._write_current_density()
+        self._drive_stale = True
+        self._source_dirty = True
+
+    def reset_records(self) -> None:
+        """RerunSolver (reused sweep build): clear the probe series; the next run re-solves when an input changed."""
+        for probe in self.probes:
+            probe.clear()
 
     def add_bh_curve(self, mask, rows) -> bool:
         """Tabulated anhysteretic B-H curve [(H [A/m], B [T]), ...] (saturation.bh_curve rules) on the window cells
