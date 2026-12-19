@@ -288,12 +288,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   beside a translation (it needs the one rotational sector condition: "Sector band" below), axisymmetric models
   except a z translation, a PML ring on a cut face, Nedelec degree 2 (face dofs would map by 2 x 2 blocks).
 - Combinations refused at build (both orders; the features were written in parallel and share no dof numbering):
-  periodic / sector beside infinite elements (2D system, 3D scalar potential, AC 3D; transient 3D allows it:
-  `periodic_layers`, below) or beside thin layers / gaps /
+  periodic / sector beside infinite elements (2D system, 3D scalar potential, AC 3D, transient 2D; transient 3D allows
+  it: `periodic_layers`, below) or beside thin layers / gaps /
   impedance boundaries on triangles; a periodic_steady_state study beside demagnetizing magnets or superconductors
   (validation and `periodic_fem._refuse`; periodic ties are solved there); the coil impedance matrix beside thin
   layers or periodic ties (2D) / periodic ties (AC 3D); infinite elements beside thin layers / impedance boundaries (AC
-  triangles); external fields or moving conductors beside thin layers / impedance boundaries (transient 3D).
+  and transient triangles); external fields or moving conductors beside thin layers / impedance boundaries
+  (transient 3D).
   Lifting one means wiring the solve numbering of both (split sheet dofs, reduced exterior, P^T .. P) through every
   load, matrix and prolongation of the solver.
 - magnetic_fields_transient: the ties are `_periodic_ties`; `_periodic` is the harmonic-balance PeriodicSteadyState of
@@ -572,8 +573,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   then the window restarts (one reader; saved by solution_state, cleared by reset_records). False for an empty
   window: the coupling hands None and heat keeps its last source.
 - Moving band (`moving_band.py`, feature moving_band, one per physics; planar only, refused beside mirror planes and
-  axisymmetric geometry): the annulus elements leave the FEM (`active` = window minus band; every element array of
-  the solver is over `active`) and an analytic Fourier annulus couples the circle dofs: a dense block whose
+  axisymmetric geometry): the annulus elements leave the FEM (`active` = `_solved_elements()`: window minus band,
+  impedance conductors, infinite layer; every element array of the solver is over `active`) and an analytic Fourier
+  annulus couples the circle dofs: a dense block whose
   rotor-stator part turns with exp(-i n theta); the rotor is never re-meshed, so rotor fields, probes, loops and B / H
   are in the rotor frame. Both circles must be mesh lines and no element may straddle them (build check); no held dof
   on the circles. Harmonics stay <= half the nodes of the coarser circle. Torque = exact -dE_band/dtheta of the
@@ -1021,7 +1023,19 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `fem.magnetostatics.curl_quadrature` blocks), magnetostatics_3d on tetrahedra (scalar potential,
   `FEMDiffusionSystem3D.stretch`) and the Nedelec types magnetic_fields_ac_3d / magnetic_fields_transient_3d
   (`nedelec_common3d`: feature types `INFINITE_ELEMENTS_AC_3D` / `_TRANSIENT_3D` with their own texts, entity rules
-  and memory). NOT magnetic_fields_transient (own one-point curl assembly); tensor meshes have no layer either.
+  and memory), magnetic_fields_transient on triangles (`INFINITE_ELEMENTS_TRANSIENT_2D`, below); tensor meshes have
+  no layer.
+- magnetic_fields_transient (2D): the layer and the `outside` elements leave `active` (`_solved_elements`, as the
+  moving band), so `self.elements` / `_local_dofs` / rule-point arrays never cover them; the layer's constant mapped
+  blocks (`_layer_stiffness`, sigma 0: no mass) join the FEM blocks in ONE block-row list (`_block_rows`,
+  `_blocks_matrix(blocks)`: every operator assembly, periodic_fem's K too, must go through it) and its CSR
+  `_layer_matrix` gives `_constitutive`'s force K_layer r and `layer_energy` (stored energy, AFT energies).
+  `_bind_infinite` (in `_build_linear`, before the band) refuses anything but source-free linear air; external field:
+  `_bind_infinite_external` (lift on inner dofs, `_applied_load`), r = `_layer_values` = A - g with the TRIAL lift
+  f(t_{n+1}) g while a step solves (`_trial_lift`, set in `_attempt`, cleared on accept / release) else the committed
+  `_layer_lift` (saved / restored); the linear rhs adds K_layer g_trial. Refused: periodic / sector, thin layers /
+  gaps / impedance boundaries, a moving band touching the layer or beside an external field, and (periodic_fem
+  `_refuse`) periodic_steady_state with an external field beside the layer.
 - Nedelec types: every `nedelec_blocks_3d` call over solved elements takes its coefficients through
   `NedelecMagnetics3D._mapped(curl, mass)` (SplitCoefficients: `map.curl_coefficient` for the curl term,
   `map.vector_mass_coefficient` for every mass-type term: gauge alpha, j omega sigma), so a new assembly pass that
@@ -1059,7 +1073,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Self-tests `selftests_infinite.py`: cylinder / sphere in B0 against closed forms (1e-2 B0, 3D 3e-2) and the bifilar
   energy (5e-3), each with a truncated-window run that must be >= 2x worse; the Nedelec types against
   magnetostatics_3d with the same cartesian layer (`magnetic_ac_3d_infinite_elements`, registered by
-  definition_ac3d; it also runs the transient type). A spherical layer needs >= 3 P2 elements
+  definition_ac3d; it also runs the transient type); magnetic_fields_transient 2D: a conducting cylinder in a
+  stepped field after ~3 tau (DC limit = the open-space closed form) plus an energy-balance check
+  (`magnetic_transient_infinite_elements`, tolerances uncalibrated). A spherical layer needs >= 3 P2 elements
   across it: with two the mapped dipole is ~10 % too stiff (3D sphere: B inside +3 % of B0).
 
 ## Thin layers, thin gaps, impedance boundaries (`thin_layers.py`; transient: `transient_surfaces.py`)

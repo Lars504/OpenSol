@@ -30,9 +30,11 @@ residual (the AFT force holds the dc law D_0 there, the model being linear in th
 block to K and its rotor-stator coupling as an exact shift between time orders (periodic_band.PeriodicBand, which also
 corrects the preconditioner by Woodbury on the band amplitudes). A linear model reduces order by order to
 magnetic_fields_ac's system (one Newton step, one GMRES iteration on the exact preconditioner; a turning band couples
-the orders, its preconditioner stays exact). Refused: Jiles-Atherton hysteresis (a path-dependent H(B): run the
-time-dependent study to its periodic steady state), demagnetizing magnets, superconductors, a dynamic moving band,
-nonlinear circuit elements (D / S / M / Q), expression waveforms; a ramped start is ignored (a transient). Thin layers
+the orders, its preconditioner stays exact). An infinite-element layer's constant blocks join K (the solver's
+_blocks_matrix) and its force and energy come with _constitutive. Refused: Jiles-Atherton hysteresis (a
+path-dependent H(B): run the time-dependent study to its periodic steady state), demagnetizing magnets,
+superconductors, a dynamic moving band, nonlinear circuit elements (D / S / M / Q), expression waveforms, an external
+field beside infinite elements (its lift moves with time); a ramped start is ignored (a transient). Thin layers
 beside periodic ties stay refused by the solver's layout (_bind_surfaces), saturating laws in laminated cores / litz
 windings by its _bind_dispersive (as in the time-dependent study)."""
 import math
@@ -43,7 +45,6 @@ import numpy as np
 from ...core.circuit_mna import HarmonicResult
 from ...core.constants import DTYPE, MU0
 from ...core.iteration_log import IterationStream, active_log
-from ...fem.assembly import blocks_csr
 from ...fem.indicators import lagrange_at
 from ...fem.interface_layers import edge_trace_mass
 from ...fem.magnetostatics import curl_tangent_blocks
@@ -152,6 +153,10 @@ class PeriodicSteadyState:
         if solver._magnet is not None:
             raise ValueError(f'{label}: a magnet with irreversible demagnetization (magnet_coercivity) in a periodic '
                              'steady-state study: its state depends on the history; run the time-dependent study')
+        if solver._infinite is not None and solver.external is not None:
+            raise ValueError(f"{label}: external_field '{solver.external.name}' beside infinite elements in a periodic "
+                             'steady-state study: the applied field at infinity moves the layer lift with time, which '
+                             'the harmonic balance does not carry; run the time-dependent study')
         if solver.superconductors:
             raise ValueError(f'{label}: a superconductor (E-J power law) in a periodic steady-state study: harmonic '
                              'balance treats only the B-H law as nonlinear; run the time-dependent study')
@@ -403,7 +408,7 @@ class PeriodicSteadyState:
         import scipy.sparse   # lazy (the module imports without scipy)
         solver = self.solver
         n_dofs = solver.dofs.n_dofs
-        self.stiffness = blocks_csr(solver.dofs, solver.elements, solver._linear_blocks)
+        self.stiffness = solver._blocks_matrix(solver._linear_blocks)   # an infinite-element layer's blocks too
         if self.band is not None:   # its angle-mean (standstill: whole) block in every order
             self.stiffness = (self.stiffness + self.band.fixed).tocsr()
         self.mass = solver._mass
@@ -564,8 +569,8 @@ class PeriodicSteadyState:
         for n in range(n_time):
             evaluation = solver._constitutive(samples[n])
             forces[n] = evaluation.force
-            energies[n] = float(evaluation.energy.sum())   # less the dc-law energy of the dispersive elements:
-            if self.dispersive:                            # their stored energy comes per order (_dispersive_values)
+            energies[n] = float(evaluation.energy.sum()) + evaluation.layer_energy   # (+ an infinite-element layer)
+            if self.dispersive:   # less the dc-law energy of the dispersive elements: theirs comes per order
                 energies[n] -= float(evaluation.energy[self.dispersive_positions].sum())
             if tangents is not None:
                 tangent = evaluation.curve_tangent
@@ -666,7 +671,7 @@ class PeriodicSteadyState:
             tangent[..., 0, 0], tangent[..., 0, 1], tangent[..., 1, 1] = mean[..., 0], mean[..., 1], mean[..., 2]
             tangent[..., 1, 0] = mean[..., 1]
             blocks[solver._curve_positions] += curl_tangent_blocks([solver._curve_block], [tangent])[0]
-        stiffness = blocks_csr(solver.dofs, solver.elements, blocks).tocsr()
+        stiffness = solver._blocks_matrix(blocks).tocsr()
         if self.band is not None:
             stiffness = (stiffness + self.band.fixed).tocsr()
         host = solver.host_solver

@@ -2,10 +2,13 @@
 permeable cylinder (planar triangles, magnetostatics and magnetic_fields_ac), a permeable sphere (axisymmetric
 triangles, full and half model on a mirror plane; tetrahedra, gmsh) in a uniform applied field against the closed
 forms, and the energy of a bifilar line in open space; each against the same window truncated without the layer
-(the external field held on its faces, or A = 0), which must be clearly worse. The edge-element types
-(magnetic_fields_ac_3d, magnetic_fields_transient_3d): an air coil and a permeable block in a field with a cartesian
-layer against magnetostatics_3d, the energy identities and transient = AC. cpu backend, Automatic host direct
-solvers. Registered by definition_magnetostatics / definition_ac / definition3d / definition_ac3d."""
+(the external field held on its faces, or A = 0), which must be clearly worse. magnetic_fields_transient (P1): a
+conducting permeable cylinder (planar) and half sphere (axisymmetric, on a mirror plane) in a stepped field, a few
+long backward-Euler steps to the DC limit = the open-space closed forms, and the exact energy balance. The edge-element
+types (magnetic_fields_ac_3d, magnetic_fields_transient_3d): an air coil and a permeable block in a field with a
+cartesian layer against magnetostatics_3d, the energy identities and transient = AC. cpu backend, Automatic host
+direct solvers. Registered by definition_magnetostatics / definition_ac / definition_transient / definition3d /
+definition_ac3d."""
 import math
 
 import numpy as np
@@ -19,6 +22,8 @@ from .selftests import _MAGNETIC, MAGNETOSTATICS_TYPE_NAME, _derived_value, _ene
 from .selftests_3d import MAGNETOSTATICS_3D_TYPE_NAME, _box
 from .selftests_ac import MAGNETIC_AC_TYPE_NAME
 from .selftests_ac_fem3d import MAGNETIC_AC_3D_TYPE_NAME
+from .selftests_transient import TRANSIENT_TYPE_NAME, _scalar_value
+from .selftests_transient import _spec as _transient_model
 
 # Layout (every case): object radius a at the centre of a window of half-width 2.4 a; the layer from 1.6 a to 2.2 a
 # about the centre (a 'cartesian' frame from the inner box of half-width 1.6 a to the window faces); field probes at
@@ -540,4 +545,104 @@ INFINITE_AC_3D_CASES = (
             f'magnetostatics_3d with the same layer ({_NEDELEC_REFERENCE_TOLERANCE:g}). error = the largest error '
             'over its tolerance; tolerance 1.'),
         specs=_nedelec_runs, check=_check_nedelec, heavy=True),
+)
+
+
+# ---- magnetic_fields_transient (P1 triangles): a conducting permeable object in a stepped uniform field ----
+# The layout above with sigma_dc in the object and B0 f(t), f = 1 from t = 0+ ('constant'); the steps are long against
+# the eddy-current time mu0 mu sigma a^2, so after a few of them the field is the magnetostatic open-space one.
+_TRANSIENT_SIGMA = 1e6             # S/m: mu0 mu sigma a^2 = 12.6 us
+_TRANSIENT_STEP = 1e-3             # s, ~80 x that: three backward-Euler steps leave ~(1 / 80)^3 of the eddy field
+_TRANSIENT_STEPS = 3
+_TRANSIENT_TOLERANCE = 3e-2        # |B - B_exact| / B0 inside (P1: element-constant B on a faceted outline)
+_TRANSIENT_BALANCE_TOLERANCE = 1e-8   # |energy_balance_error| / input_energy: one exact linear solve per step
+_TRANSIENT_PROBES = {'centre': (0.0, 0.0), 'inside': (0.5 * _RADIUS, 0.2 * _RADIUS)}
+_TRANSIENT_AXIAL_PROBES = {'inside': (0.3 * _RADIUS, 0.3 * _RADIUS), 'inside_side': (0.6 * _RADIUS, 0.1 * _RADIUS)}
+_TRANSIENT_BALANCE, _TRANSIENT_INPUT = 'balance_error', 'input'
+
+
+def _transient_spec(run):
+    """'cylindrical' / 'truncated': the planar cylinder in B0 x with the ring layer, or the field held on the window
+    edge; 'half': the axisymmetric sphere in B0 z on z >= 0 (symmetry on y_lo, the spherical layer centred on it). B_x,
+    B_y probes inside the object, the energy balance and input as derived values."""
+    half = run == 'half'
+    probes = _TRANSIENT_AXIAL_PROBES if half else _TRANSIENT_PROBES
+    size = (_HALF, _HALF) if half else (2.0 * _HALF, 2.0 * _HALF)
+    centre = (0.0, 0.0) if half else (_HALF, _HALF)
+    field = {'B_x': 0.0, 'B_y': _FIELD} if half else {'B_x': _FIELD, 'B_y': 0.0}
+    geometry = [_circle('core', centre, _RADIUS), *_points(probes, centre)]
+    features = [FeatureSpec('applied', 'external_field', ['all'], {**field, 'waveform': 'constant'}),
+                *(FeatureSpec(f'probe_{name}_{component}', 'probe', [f'p_{name}'], {'component': component})
+                  for name in probes for component in ('B_x', 'B_y'))]
+    if run != 'truncated':
+        geometry += _ring(centre)
+        features.append(_layer_feature('spherical' if half else 'cylindrical', centre))
+    if half:
+        features.append(FeatureSpec('mirror', 'symmetry', ['y_lo']))
+    settings = {'time_step': _TRANSIENT_STEP, 'time_scheme': 'backward_euler'}
+    if half:
+        settings['geometry'] = 'axisymmetric'
+    return _transient_model(
+        f"Self-test: conducting permeable {'sphere' if half else 'cylinder'} in a stepped field, {run} window "
+        f'({TRANSIENT_TYPE_NAME})', size, features, _ELEMENT,
+        [MaterialSpec('air', properties={'mu_dc': 1.0}, selection=['all']),
+         MaterialSpec('core', properties={'mu_dc': _PERMEABILITY, 'sigma_dc': _TRANSIENT_SIGMA}, selection=['core'])],
+        geometry, settings, _TRANSIENT_STEPS * _TRANSIENT_STEP,
+        derived_values=[_scalar_value(_TRANSIENT_BALANCE, 'energy_balance_error'),
+                        _scalar_value(_TRANSIENT_INPUT, 'input_energy')])
+
+
+def _transient_runs():
+    return {run: _transient_spec(run) for run in ('cylindrical', 'truncated', 'half')}
+
+
+def _transient_errors(results, probes, expected_of):
+    """{probe_component: |B - B_exact| / B0} of the last probe samples."""
+    errors = {}
+    for name, offset in probes.items():
+        for component, value in zip(('B_x', 'B_y'), expected_of(offset)):
+            errors[f'{name}_{component}'] = abs(last_value(results, _MAGNETIC, f'probe_{name}_{component}')
+                                                - value) / _FIELD
+    return errors
+
+
+def _check_transient(results_by_name):
+    """The DC-limit fields of the layer runs against the closed forms, the improvement over the truncated window, the
+    energy balance of the layer runs."""
+    errors = {'cylindrical': _transient_errors(results_by_name['cylindrical'], _TRANSIENT_PROBES, _cylinder_field),
+              'half': _transient_errors(results_by_name['half'], _TRANSIENT_AXIAL_PROBES, _axial_offset)}
+    truncated = _transient_errors(results_by_name['truncated'], _TRANSIENT_PROBES, _cylinder_field)
+    checks = SubChecks()
+    for run, run_errors in errors.items():
+        for name, error in run_errors.items():
+            checks.add_error(f'{run}_{name}', error, _TRANSIENT_TOLERANCE)
+    worst_truncated = max(truncated.values())
+    checks.add_error('cylindrical_vs_truncated', max(errors['cylindrical'].values()) / worst_truncated
+                     if worst_truncated > 0.0 else math.inf, _IMPROVEMENT)
+    balances = {}
+    for run in ('cylindrical', 'half'):
+        results = results_by_name[run]
+        balances[run] = abs(_derived_value(results, _TRANSIENT_BALANCE)) / abs(_derived_value(results,
+                                                                                              _TRANSIENT_INPUT))
+        checks.add_error(f'{run}_energy_balance', balances[run], _TRANSIENT_BALANCE_TOLERANCE)
+    return checks.result(truncated_errors=truncated, balances=balances)
+
+
+INFINITE_TRANSIENT_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_infinite_elements',
+        label='Magnetic fields transient: infinite elements, conducting permeable objects in a stepped field',
+        description=(f'magnetic_fields_transient (P1) on uniform {_ELEMENT / _RADIUS:g} a triangles: {_LAYOUT}, the '
+                     f'object also conducting (sigma_dc {_TRANSIENT_SIGMA:g} S/m, mu0 mu sigma a^2 = 12.6 us) and the '
+                     "field a step ('constant' waveform from t = 0+), applied at infinity; "
+                     f'{_TRANSIENT_STEPS} backward-Euler steps of {_TRANSIENT_STEP * 1e3:g} ms reach the DC limit. '
+                     "Runs: planar cylinder in B0 x with the 'cylindrical' ring layer; axisymmetric half sphere in B0 "
+                     'z (z >= 0, symmetry on y_lo crossed normally by the field, the spherical layer centred on it). '
+                     'B_x, B_y probes inside the object against 2 mu / (mu + 1) B0 (cylinder) and 3 mu / (mu + 2) B0 '
+                     f'(sphere), |B - B_exact| / B0 <= {_TRANSIENT_TOLERANCE:g}; the cylinder in the window without '
+                     'the layer (the field held on its edge) must be clearly worse (worst error ratio <= '
+                     f'{_IMPROVEMENT:g}); energy_balance_error / input_energy <= {_TRANSIENT_BALANCE_TOLERANCE:g} in '
+                     'the layer runs (the reduced field in the layer, the lift work). error = the largest error over '
+                     'its tolerance; tolerance 1.'),
+        specs=_transient_runs, check=_check_transient),
 )
