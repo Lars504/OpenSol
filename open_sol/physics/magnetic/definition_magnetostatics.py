@@ -1253,6 +1253,7 @@ def _selftest_cases():
     from .selftests_backend import BACKEND_SELFTEST_CASES
     from .selftests_body_force import BODY_FORCE_SELFTEST_CASES
     from .selftests_fem import FEM_SELFTEST_CASES
+    from .selftests_inductance_matrix import INDUCTANCE_MATRIX_CASES
     from .selftests_infinite import INFINITE_2D_CASES
     from .selftests_library_curves import LIBRARY_CURVE_CASES
     from .selftests_magnet_materials import MAGNETOSTATICS_MAGNET_CASES
@@ -1261,7 +1262,7 @@ def _selftest_cases():
     from .selftests_thin_layers import THIN_GAP_CASES
     return (SELFTEST_CASES + BACKEND_SELFTEST_CASES + FEM_SELFTEST_CASES + MIRROR_FIELD_CASES + INFINITE_2D_CASES
             + THIN_GAP_CASES + MAGNETOSTATICS_MAGNET_CASES + PERIODIC_SYMMETRY_SELFTEST_CASES
-            + BODY_FORCE_SELFTEST_CASES + LIBRARY_CURVE_CASES)
+            + BODY_FORCE_SELFTEST_CASES + LIBRARY_CURVE_CASES + INDUCTANCE_MATRIX_CASES)
 
 
 def register(registry):

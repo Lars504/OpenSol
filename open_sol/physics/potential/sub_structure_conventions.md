@@ -499,7 +499,10 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   its lumped 6-state network solved per step by the same scheme (exact; BE, BDF2 with pulse landings, adaptive BDF2
   on tetrahedra); a ferroelectric capacitor under a sine voltage against the scalar model replayed on the run's own
   steps (exact: uniform field; the replay calls `ferroelectric.ElectricJilesAtherton` itself, the selftest keeps its
-  own copy of the ferro parameter names; one run with ferroelectric_model 'vector'); the point-level models in
+  own copy of the ferro parameter names; one run with ferroelectric_model 'vector'); a lossy capacitor behind a diode
+  and resistor (nonlinear external circuit, PULSE corners on the step grid) against `core.circuit_transient.
+  simulate_transient` with the plates as lumped C || G (fixed backward-Euler steps: the two time grids agree only while
+  no corner splits a step and neither engine retakes a Newton failure); the point-level models in
   `selftests_ferroelectric.py` (vector = component along fixed axes, |P| constant in a rotating field, the numba
   twins); example `potential/maxwell_wagner_two_layer_transient`. Open
   boundaries: `selftests_open_boundaries.py` (a current-charged sphere in an infinite-element layer: phi_n = a_n
