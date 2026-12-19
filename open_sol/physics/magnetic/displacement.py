@@ -1,6 +1,11 @@
-"""Displacement current of the frequency-domain magnetic types (setting displacement_current of magnetic_fields_ac and
-magnetic_fields_ac_3d): the setting name, the validation limits and the solvers' permittivity reads; the complex
-admittivity sigma_dc + j omega eps0 eps_dc then replaces sigma_dc in the eddy term. numpy only (no backend, no model
+"""Displacement current of the magnetic A types (setting displacement_current of magnetic_fields_ac, _ac_3d,
+magnetic_fields_transient and _transient_3d): the setting name, the validation limits, the solvers' permittivity reads
+and the time-domain rate state. Frequency domain: the complex admittivity sigma_dc + j omega eps0 eps_dc replaces
+sigma_dc in the eddy term. Time domain: the eddy term sigma dA/dt gains eps d2A/dt2 (E = -dA/dt), stepped as the
+first-order system A' = R, eps R' + sigma R + curl nu curl A = J with the field's own scheme (backward Euler / variable
+BDF2, core.time_stepping.bdf_coefficients) on both A and the rate R; R is eliminated, so the step matrix is K +
+(c0 / dt) M_sigma + (c0 / dt)^2 M_eps (symmetric positive definite) and the state carries R_n (BDF2 also R_n-1)
+beside A_n (A_n-1): rate_history, displacement_load, acceleration, electric_energy. numpy only (no backend, no model
 imports): the definitions and the solvers share it."""
 import numpy as np
 
@@ -42,3 +47,33 @@ def out_of_plane_permittivity(values, label) -> np.ndarray:
 def absolute_permittivity(relative) -> np.ndarray:
     """eps0 eps_dc [F/m] of relative values (any shape)."""
     return EPS0 * np.asarray(relative, dtype=np.float64)
+
+
+# ---- time domain: the rate state R = dA/dt (both transient types) ----
+def rate_history(weight, weight_previous, rate, previous_rate, label) -> np.ndarray:
+    """w_n R_n + w_previous R_n-1 of the step (the scheme's weights of A applied to the rate state; backward Euler and
+    a restart need R_n only). RuntimeError when the weights need R_n-1 and none is kept."""
+    history = weight * rate
+    if weight_previous:
+        if previous_rate is None:
+            raise RuntimeError(f'{label}: a BDF2 step needs the rate one step back (displacement current), but none is '
+                               'kept')
+        history = history + weight_previous * previous_rate
+    return history
+
+
+def displacement_load(mass, scale, dt, history, rates) -> np.ndarray:
+    """M_eps (scale history + rates) / dt: the step's right-hand side of the displacement term (history = w_n A_n +
+    w_previous A_n-1, rates = rate_history, scale = c0 / dt), so that M_eps acceleration = scale^2 M_eps A_n+1 -
+    this."""
+    return mass @ ((scale * history + rates) / dt)
+
+
+def acceleration(rate, scale, dt, rates) -> np.ndarray:
+    """d2A/dt2 of the step: (c0 R_n+1 - rate_history) / dt with R_n+1 = rate (c0 / dt = scale)."""
+    return scale * rate - rates / dt
+
+
+def electric_energy(mass, rate) -> float:
+    """(1/2) R . M_eps R: the stored electric energy eps |E|^2 / 2 of the rate state (E = -R)."""
+    return 0.5 * float(rate @ (mass @ rate))

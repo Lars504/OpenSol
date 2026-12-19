@@ -460,7 +460,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the loss factor per streamed chunk of `assemble_nedelec_parts_3d`; affine elements only (bind raises on curved ones). Iron makes the
   gauge term relatively larger (~gauge_regularization x mu_r): the small-signal self-test uses 1e-9.
 
-## Displacement current (setting `displacement_current`; magnetic_fields_ac both meshes, magnetic_fields_ac_3d)
+## Displacement current (setting `displacement_current`; magnetic_fields_ac both meshes, magnetic_fields_ac_3d, both transient types)
 - `displacement.py` (numpy + constants only: definitions import it) holds the setting name, the warning thresholds
   and the eps_dc readers. Off by default: with it off nothing reads eps_dc and every operator is the old one.
 - The admittivity sigma_eddy + j omega eps0 eps_dc replaces sigma_eddy in EVERY eddy term: the mass, solid-conductor
@@ -475,8 +475,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - 3D (option a): only on element axes with sigma_eddy > 0. In insulators A is fixed only by the gauge alpha M;
   -omega^2 eps0 M there would turn the operator into the full-wave curl-curl, singular on gradient modes near
   omega^2 eps0 = alpha (low-frequency breakdown). Vacuum displacement in insulators is therefore ignored, and eps_dc
-  != 1 on a window axis with raw sigma_dc = 0 raises (validation `definition_ac.displacement_issues` and
-  `MagneticACFEMPhysics3D._permittivity`), pointing to em_fdfd_3d.
+  != 1 on a window axis with raw sigma_dc = 0 raises (validation `definition_ac.displacement_limit_issues` and
+  `NedelecMagnetics3D._permittivity`, shared by AC 3D and transient 3D), pointing to em_fdfd_3d.
 - 3D solid conductors keep the DC phi0 of G^T M_sigma G (any phi0 with the terminal values is valid); only c =
   M_admittivity g and G_c (complex) are rebuilt per operator build (`_conductor_admittances`, CONDUCTOR_CHUNK
   chunks). `ACSolidConductor3D.dc_conductance` keeps the real binding value for `dc_resistance`: never derive it from
@@ -486,8 +486,23 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - eps_dc arrays (`PERMITTIVITY_ARRAYS` xx / yy, 3D + zz) are optional (`OPTIONAL_MAGNETIC_AC_SCHEMA`,
   `OPTIONAL_PERMITTIVITY_3D_SCHEMA`): allocated only when a material sets eps_dc, unset reads 1. The property name is
   shared with electrostatics, so its Param must match that one field by field (optional, min 1); magnetic never
-  imports physics.potential. The transient types carry neither the arrays nor the setting (no displacement current in
-  transient / harmonic balance).
+  imports physics.potential. The transient schemas carry them too (`OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA`, 3D merged).
+- Time domain (magnetic_fields_transient, _transient_3d; `TRANSIENT_DISPLACEMENT_PARAM` shared): sigma dA/dt + eps
+  d2A/dt2 stepped as A' = R, eps R' + sigma R + K A = J with the field's own scheme on BOTH A and R, R eliminated:
+  step matrix K + s M_sigma + s^2 M_eps (s = c0 / dt, symmetric: the keyed operator caches still hold), right side +
+  M_eps (s history + rate_history) / dt (`displacement.rate_history`, `displacement_load`), R_n+1 = s A_n+1 -
+  history / dt (the existing rate), d2A/dt2 = s R_n+1 - rate_history / dt (`acceleration`). So the state is (A_n,
+  A_n-1, R_n, R_n-1): R_n-1 must be pushed in lockstep with A_n-1 at every accept, cleared with it (reset, dof
+  split) and kept in solution_state ('rate', 'previous_rate', 'displacement'); a backward-Euler restart needs R_n
+  only. A step attempt never touches them (retakes free). Energy: dA . M_eps d2A/dt2 = change of electric_energy (1/2)
+  R . M_eps R + the scheme's rest (numerical_dissipation); an external field's held-row reaction gains M_eps d2A/dt2.
+  J (J_z; 3D J means) includes -eps d2A/dt2, q_eddy / eddy_loss / Lorentz / 3D J probes stay conduction.
+- Where: 2D every FEM element but windings and laminated cores, vacuum included (eps_dc must be 1 in an
+  infinite-element layer); 3D only sigma_eddy > 0 axes (as AC 3D). Refused (validation `transient_displacement_issues`
+  and the solvers' `_bind_permittivity`): solid conductors (their g v / V grad phi0 part has no rate state), moving
+  conductors, a moving band / sliding interface (no rate state moves with them), the periodic_steady_state study
+  (`solve_periodic_steady_state` raises too). Validation limits: `displacement_limit_issues` at f = max(highest periodic
+  drive frequency, 1 / (2 pi time_step)) (`displacement_rate_frequency`).
 - Validation warnings: the window diagonal > lambda / 20 of the insulators (lambda = c0 / (f sqrt(max eps mu)), 3D
   mu only; vacuum always counts): full-wave regime, use em_fdfd_3d; omega eps / sigma (2D also (k L)^2 of the
   insulators) < 1e-6 everywhere: no effect. Memory: `displacement_memory_items` (FLOAT64 + COMPLEX128 per component
@@ -1575,6 +1590,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   not the time step), `selftests_transient3d_motion.py` (a square bar spinning in a transverse field: the low-Rm drag
   torque -sigma omega B0^2 L w^4 / 12; Rm 6e-4, so the reaction field's error stays below the 1e-4 tolerance; and the
   streamline term at the function level, no run).
+- `selftests_transient_displacement.py` (definition_transient): the displacement helpers' rate-state weights on a
+  quadratic A(t) over uneven steps (no run; they are the 3D solver's too, so 3D has no run of its own), and a 2D
+  ferrite slab (the AC displacement slab's material) in a sine external field against the phasor A = -B0 L sinh(gamma
+  x) / sinh(gamma L) (tolerance set before a first run: uncalibrated).
 - `selftests_core_loss.py` (registered by definition_ac and definition_ac3d) and `selftests_transient_motion.py`
   (definition_transient): air in a held external field gives an exactly uniform B, so the AC core-loss totals are
   checked against density x volume at round-off; the pendulum / synchronous rotor use a weak magnet (B_r 0.01 T in

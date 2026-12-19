@@ -38,6 +38,13 @@ motional EMF e of v x B; the nonsymmetric C (and a streamline term) join the ele
 eddy loss is the full int J^2 / sigma dV, the streamline term's work numerical dissipation. Never beside a moving band,
 periodic ties or the periodic steady state.
 
+Displacement current (displacement_current, displacement module header): eps0 eps_dc d2A/dt2 beside sigma dA/dt in
+every FEM element but windings and laminated cores, stepped as A' = R, eps R' + sigma R + K A = J with the field's
+scheme on both A and R (R eliminated: the step matrix gains (c0 / dt)^2 M_eps and stays symmetric; the rate state R_n,
+R_n-1 rides with A_n, A_n-1 through retakes, restarts and snapshots). The balance gains electric_energy (1/2) R .
+M_eps R, the scheme's damping of it is numerical_dissipation; J_z includes -eps d2A/dt2. Never beside solid or moving
+conductors, a moving band or the periodic steady state (_bind_permittivity).
+
 Nonlinear permanent magnets (magnet_law.MagnetLaw, curve index MAGNET where magnet_coercivity > 0): H(B) along the
 easy axis with the knee, the recoil permeability across, tangent and energy per rule point; the irreversible caps are
 committed after each accepted step (_commit_magnets: the jump of the stored energy at the accepted B is booked as
@@ -106,13 +113,15 @@ from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor, stranded_resistance
 from .core_loss import CoreLossRegion, CoreLossSet, TimeDomainCoreLoss
+from .displacement import (absolute_permittivity, acceleration, displacement_load, electric_energy,
+                           out_of_plane_permittivity, permittivity_columns, rate_history)
 from .foster_series import FIT_TOLERANCE, FosterSeries, check_band
 from .homogenization import WINDINGS, litz_conductivity, litz_winding
 from .hysteresis import JA_PARAMETERS, JilesAtherton
 from .magnet_law import (MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION, magnet_law_from_arrays,
                          magnetize_ja)
-from .materials import (JA_INITIAL_ARRAYS, MAGNETIC_TRANSIENT_SCHEMA, MAGNETIZATION_SCALE_ARRAY, REMANENCE_ARRAYS,
-                        SATURATION_ARRAY, TRANSIENT_OPERATOR_ARRAYS)
+from .materials import (JA_INITIAL_ARRAYS, MAGNETIC_TRANSIENT_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMITTIVITY_ARRAYS,
+                        REMANENCE_ARRAYS, SATURATION_ARRAY, TRANSIENT_OPERATOR_ARRAYS)
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .motion2d import (bind_region, motion_terms, moving_conductor_2d, part_forces, record_outputs,
                        region_scalars)
@@ -158,7 +167,8 @@ _SIDE_NORMALS = {'x_lo': (-1.0, 0.0), 'x_hi': (1.0, 0.0), 'y_lo': (0.0, -1.0), '
 ENERGY_NAMES = ('hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
                 'numerical_dissipation', 'surface_loss_energy',   # thin layers and impedance boundaries
                 'homogenized_loss_energy',   # laminated cores (sheet eddy currents) and litz proximity loss
-                'mechanical_power', 'mechanical_energy')   # moving conductors: int v . (J x B) dV, its dt sum
+                'mechanical_power', 'mechanical_energy',   # moving conductors: int v . (J x B) dV, its dt sum
+                'electric_energy')   # displacement_current: (1/2) int eps |dA/dt|^2 dV (stored, a term of the balance)
 
 
 def _rest_energies() -> dict:
@@ -168,8 +178,10 @@ def _rest_energies() -> dict:
 # A solved, not yet accepted step (_attempt -> _accept / _discard): its end time, dt, A at the start, the scheme history
 # (w_n A_n + w_previous A_n-1) and c0 / dt, the converged A, conductor border w, _Evaluation, rotor angle and speed,
 # prescribed load (with the surface terms' history load), the committed circuit currents of the coils (restored by
-# _discard) and the impedance branch histories of the surface terms (TransientSurfaces.step_load; None without)
-_Step = namedtuple('_Step', 'time dt start history scale values border evaluation theta speed load currents surface')
+# _discard), the impedance branch histories of the surface terms (TransientSurfaces.step_load; None without) and the
+# rate history w_n R_n + w_previous R_n-1 of the displacement current (displacement.rate_history; None without)
+_Step = namedtuple('_Step', 'time dt start history scale values border evaluation theta speed load currents surface '
+                   'rates')
 _CachedOperator = namedtuple('_CachedOperator', 'fem_operator matrix_free factor revision')   # a kept c0 / dt operator
 
 
@@ -382,11 +394,13 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
     def __init__(self, domain, time_step: float, thickness: float = 1.0, nonlinear_tolerance: float = 1e-8,
                  nonlinear_max_iterations: int = 30, host_solver=None, axisymmetric=False,
                  time_scheme='backward_euler', hysteresis_model='component', adaptive_time_step=False,
-                 time_tolerance=DEFAULT_TIME_TOLERANCE, periodic_study=False):
+                 time_tolerance=DEFAULT_TIME_TOLERANCE, periodic_study=False, displacement=False):
         if not (math.isfinite(time_step) and time_step > 0.0):
             raise ValueError(f'{self.type_label} needs a finite time_step > 0 s, got {time_step}')
         if not (math.isfinite(thickness) and thickness > 0.0):
             raise ValueError(f'{self.type_label}: thickness must be finite and > 0 m, got {thickness}')
+        # displacement_current: eps d2A/dt2 beside sigma dA/dt in the eddy elements (_bind_permittivity)
+        self.displacement = bool(displacement)
         if not (nonlinear_tolerance > 0.0 and int(nonlinear_max_iterations) >= 1):
             raise ValueError(f'{self.type_label}: needs nonlinear_tolerance > 0 and nonlinear_max_iterations >= 1')
         if time_scheme not in TIME_SCHEMES:
@@ -480,6 +494,12 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self.values = np.zeros(self.dofs.n_dofs)
         self._previous = None        # A one step back (BDF2 history) and that step's dt
         self._dt_previous = None
+        # displacement current (_bind_permittivity; None without): eps0 eps_dc per FEM element (0 in windings and
+        # laminated cores), its P1 mass blocks and CSR M_eps, the committed rate R_n = dA/dt (None: at rest, 0) and
+        # R_n-1 (BDF2 history; None before the first step), the step's load M_eps (c0 / dt history + rates) / dt
+        self._permittivity = self._permittivity_blocks = self._permittivity_mass = None
+        self._rate = self._previous_rate = None
+        self._displacement_load = None
         self.time = 0.0
         self.n_steps = 0
         self._newton_iterations = 0
@@ -629,6 +649,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if names & (TRANSIENT_OPERATOR_ARRAYS | set(REMANENCE_ARRAYS) | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}
                     | set(MAGNET_ARRAYS)):
             self._linear_dirty = True   # a magnet parameter change (temperature) keeps the caps
+        if self.displacement and names & set(PERMITTIVITY_ARRAYS):
+            self._linear_dirty = True   # M_eps (the rate state keeps its meaning)
 
     def reset_records(self) -> None:
         """RerunSolver (reused sweep build): back to rest at t = 0 (A, BDF history, hysteresis state, energies,
@@ -641,6 +663,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             recorder.clear()
         self.values = np.zeros(self.dofs.n_dofs)
         self._previous = self._dt_previous = None
+        self._rate = self._previous_rate = None
         self.time = 0.0
         self.n_steps = 0
         self._energies = _rest_energies()
@@ -914,6 +937,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         _work); per core_loss <feature>_loss [W], a
         harmonic_analysis's <feature>_steady / _steady_time / _change, per thin layer / impedance boundary
         <feature>_loss [W] of the latest step and with them surface_loss_energy [J] (their cumulative loss, a term of
+        the balance), with displacement_current electric_energy [J] (the stored (1/2) int eps |dA/dt|^2 dV, a term of
         the balance), per laminated core <feature>_loss [W] (sheet eddy currents) and per litz coil
         <coil>_proximity_loss and <coil>_ohmic_loss [W] (R_dc and skin effect: the strand ladder) of the latest step,
         whole model, with homogenized_loss_energy [J] (the cores' and proximity losses summed over time, a term of the
@@ -933,12 +957,15 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if not self.moving:
             values.pop('mechanical_power', None)
             values.pop('mechanical_energy', None)
+        if not self.displacement:
+            values.pop('electric_energy')
         rotor_work = 0.0 if self.band is None else self.band.mechanical_work
         values['energy_balance_error'] = (values['input_energy'] - values['magnetic_energy'] - rotor_work
                                           - values['hysteresis_energy'] - values['eddy_energy']
                                           - values['numerical_dissipation'] - values.get('surface_loss_energy', 0.0)
                                           - values.get('homogenized_loss_energy', 0.0)
-                                          - values.get('mechanical_energy', 0.0))
+                                          - values.get('mechanical_energy', 0.0)
+                                          - values.get('electric_energy', 0.0))
         values.update(region_scalars(self.moving, self.mirror_faces, self.domain.mesh.window, self.axisymmetric,
                                      work=True))
         scale = factor * self.depth
@@ -994,6 +1021,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         harmonic balance (periodic_fem.PeriodicSteadyState; options: its keyword arguments, PERIODIC_OPTIONS) from
         rest; -> its PeriodicOutcome (one label per stored sample of the period)."""
         from .periodic_fem import PeriodicSteadyState   # lazy: only the periodic study needs it
+        if self.displacement:
+            raise ValueError(f'{self._label()}: displacement_current beside the periodic_steady_state study: the '
+                             'harmonic balance takes no displacement term (use magnetic_fields_ac, or step in time)')
         if self.moving:
             raise ValueError(f"{self._label()}: moving conductor(s) {', '.join(r.name for r in self.moving)} beside "
                              'the periodic_steady_state study: the harmonic balance does not take the motion term '
@@ -1596,6 +1626,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         state = {'values': self.values.copy(), 'time': self.time, 'n_steps': self.n_steps,
                  'previous': None if self._previous is None else self._previous.copy(),
                  'dt_previous': self._dt_previous,
+                 'displacement': self.displacement,
+                 'rate': None if self._rate is None else self._rate.copy(),
+                 'previous_rate': None if self._previous_rate is None else self._previous_rate.copy(),
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'energies': dict(self._energies), 'last_H': self._last_H.copy(), 'last_B': self._last_B.copy(),
                  'last_mean_B': self._last_mean_B.copy(), 'last_energy': self._last_energy.copy(),
@@ -1631,6 +1664,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self.time, self.n_steps = state['time'], state['n_steps']
         self._previous = None if state['previous'] is None else state['previous'].copy()
         self._dt_previous = state['dt_previous']
+        if state.get('displacement', False) != self.displacement:
+            raise ValueError(f'{self._label()}: the saved state and this run differ in displacement_current')
+        self._rate = None if state.get('rate') is None else state['rate'].copy()
+        self._previous_rate = None if state.get('previous_rate') is None else state['previous_rate'].copy()
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
         self._energies = dict(state['energies'])
         loss_energy, self._loss_time = state['loss_window']
@@ -1765,6 +1802,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         present = self.domain.materials.property_names()
         names += [name for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS, SATURATION_ARRAY, *MAGNET_ARRAYS,
                                     *JA_INITIAL_ARRAYS) if name in present]
+        if self.displacement:
+            names += [name for name in PERMITTIVITY_ARRAYS if name in present]
         return {name: getattr(self.domain.materials, name) for name in names}
 
     def _host_material(self, name):
@@ -2198,13 +2237,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if self.band is not None:
             self._bind_band(winding, names)
         self._bind_core_losses()
-        if self.axisymmetric:
-            self._mass_blocks = np.einsum('wq,qi,qj->wij', self._weights * self._sigma_eddy[:, None],
-                                          self._basis_values, self._basis_values)
-        else:   # exact P1: sigma area / 12 (1 + delta_ij)
-            self._mass_blocks = (self._sigma_eddy * self._measure / 12.0)[:, None, None] * (np.ones((3, 3))
-                                                                                            + np.eye(3))
+        self._mass_blocks = self._scalar_mass_blocks(self._sigma_eddy)
         self._mass = blocks_csr(self.dofs, self.elements, self._mass_blocks)
+        self._bind_permittivity(winding)
         self._bind_conductors(winding)
         self._bind_superconductors(winding)
         self._bind_motion(winding)
@@ -2232,6 +2267,67 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._remanent_load = (0.0 if self._nonlinear or self._linear_remanence is None
                                else -self._constitutive(zero, lift=zero).force)
         self._linear_dirty = False
+
+    def _scalar_mass_blocks(self, coefficient) -> np.ndarray:
+        """(w, 3, 3) int c phi_i phi_j dV per depth of a per-element coefficient c (w,) on the FEM elements: planar the
+        exact P1 c area / 12 (1 + delta_ij), axisymmetric the curl rule (weights x r)."""
+        if self.axisymmetric:
+            return np.einsum('wq,qi,qj->wij', self._weights * coefficient[:, None], self._basis_values,
+                             self._basis_values)
+        return (coefficient * self._measure / 12.0)[:, None, None] * (np.ones((3, 3)) + np.eye(3))
+
+    def _bind_permittivity(self, winding) -> None:
+        """displacement_current: eps0 eps_dc of the FEM elements (an unset eps_dc reads 1: vacuum takes it too; 0 in
+        the coil windings and laminated cores, like sigma_eddy), its mass blocks and CSR M_eps (displacement module
+        header: the step matrix gains (c0 / dt)^2 M_eps). Refuses (ValueError) solid conductors (the rate state has no
+        g v part), moving conductors and a moving band (the motion terms and the band annulus carry no rate state),
+        the periodic_steady_state study (the harmonic balance takes no displacement term) and eps_dc != 1 in an
+        infinite-element layer or beyond it (quasi-static empty space: no displacement current there);
+        NotImplementedError for eps_dc_xx != eps_dc_yy. Thin layers' sheets carry none."""
+        self._permittivity = self._permittivity_blocks = self._permittivity_mass = None
+        if not self.displacement:
+            return
+        label = self._label()
+        refused = [(self.periodic_study, 'the periodic_steady_state study (the harmonic balance takes no displacement '
+                                         'term; use magnetic_fields_ac)'),
+                   (bool(self.conductors), 'solid conductors (their g v drive has no rate state)'),
+                   (bool(self.moving), 'moving conductors (the motional term has no rate state)'),
+                   (self.band is not None, 'a moving band (its annulus is left out of the FEM)')]
+        for present, what in refused:
+            if present:
+                raise ValueError(f'{label}: displacement_current beside {what}: not built')
+        materials = self.domain.materials
+        window = self.window
+        values = permittivity_columns(
+            materials, PERMITTIVITY_ARRAYS,
+            lambda name: np.where(window, np.asarray(to_host(getattr(materials, name)),
+                                                     dtype=np.float64).reshape(-1), 1.0), label)
+        eps = np.ones(window.size) if values is None else out_of_plane_permittivity(values, label)
+        if (eps[self._layer_mask()] != 1.0).any():
+            raise ValueError(f'{label}: eps_dc is not 1 in the infinite-element layer or beyond it: the layer '
+                             'represents quasi-static empty space; keep dielectrics inside it')
+        self._permittivity = absolute_permittivity(np.where((winding | self._laminated)[self.elements], 0.0,
+                                                            eps[self.elements]))
+        self._permittivity_blocks = self._scalar_mass_blocks(self._permittivity)
+        self._permittivity_mass = blocks_csr(self.dofs, self.elements, self._permittivity_blocks)
+
+    def _committed_rate(self) -> np.ndarray:
+        """R_n = dA/dt of the last accepted step (0 at rest)."""
+        return np.zeros(self.dofs.n_dofs) if self._rate is None else self._rate
+
+    def _mass_term(self, values, scale) -> np.ndarray:
+        """scale M_sigma A (+ scale^2 M_eps A with the displacement current) of the step residual."""
+        term = scale * (self._mass @ values)
+        if self._permittivity_mass is not None:
+            term += (scale * scale) * (self._permittivity_mass @ values)
+        return term
+
+    def _mass_history(self, history, dt) -> np.ndarray:
+        """M_sigma history / dt (+ the step's displacement load, _attempt) of the step's right-hand side."""
+        rows = self._mass @ history / dt
+        if self._displacement_load is not None:
+            rows += self._displacement_load
+        return rows
 
     def _bind_surfaces(self) -> None:
         """Lay out the thin layers, gaps and impedance boundaries once after they were added (before the first step):
@@ -2300,6 +2396,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._set_active(active)
         self.values = np.zeros(self.dofs.n_dofs)
         self._previous = self._dt_previous = None
+        self._rate = self._previous_rate = None
         for boundary in self.boundaries:
             boundary.load = self._boundary_load(boundary.sides)
         points = self.dofs.dof_points()
@@ -2405,6 +2502,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             held[ids] = True
             external.dofs, external.profile = ids, profile
         pin = (not held[self._local_dofs].any() and not (self._sigma_eddy > 0.0).any() and self._sc is None
+               and self._permittivity_mass is None
                and (self._surfaces is None or not self._surfaces.anchors))
         if self._periodic_ties is not None:
             self._check_periodic_edges()
@@ -2850,6 +2948,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         scale (DispersiveRegion.blocks), the moving conductors' C and streamline blocks (_bind_motion; nonsymmetric).
         evaluation: None for a linear model."""
         blocks = self._linear_blocks + scale * self._mass_blocks
+        if self._permittivity_blocks is not None:   # displacement current: (c0 / dt)^2 M_eps
+            blocks += (scale * scale) * self._permittivity_blocks
         for region in self._dispersive:
             blocks[region.positions] += region.blocks(scale)
         for part, rows in zip(self._motion_parts, self._motion_rows):
@@ -3087,6 +3187,11 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             surface_load, surface = self._surfaces.step_load(scale, dt, history, weight, weight_previous)
             load = load + surface_load
         self._step_context = (dt, c0, history, held, coefficients)
+        rates = None
+        if self._permittivity_mass is not None:   # the rate's history and the step's displacement load
+            rates = rate_history(weight, weight_previous, self._committed_rate(), self._previous_rate,
+                                 self._label())
+            self._displacement_load = displacement_load(self._permittivity_mass, scale, dt, history, rates)
         self._begin_dispersive(scale, dt, weight, weight_previous, history)
         currents = [coil.circuit_current for coil in self.coils]
         if self._sc is not None:   # J_c (Kim) at the step-start B: a one-step lag
@@ -3106,7 +3211,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             self._release_step(currents)
             raise
         return _Step(time, dt, start, history, scale, values, border, evaluation, theta, speed, load, currents,
-                     surface)
+                     surface, rates)
 
     def _accept(self, step) -> tuple:
         """Accept an _attempt: commit the hysteresis trial, the circuit (returns its switches flipped at the step end,
@@ -3116,8 +3221,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         flipped = () if self.circuit is None else self.circuit.commit()
         self._set_conductors(step.values, step.history, step.time, step.dt, step.scale, step.border)
         self._finish_step(step.values, step.start, step.history, step.evaluation, step.time, step.dt, step.scale,
-                          step.theta, step.speed, step.load, step.surface)
+                          step.theta, step.speed, step.load, step.surface, step.rates)
         self._trial_lift = None   # committed by _finish_step
+        self._displacement_load = None
         self._commit_magnets(step.evaluation)
         if self._sc is not None:
             self._sc.clear_step()
@@ -3137,6 +3243,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         """End an attempt that is not accepted: the step context of the superconductors, the coils' circuit
         currents."""
         self._trial_lift = None
+        self._displacement_load = None
         if self._sc is not None:
             self._sc.clear_step()
         self._end_dispersive()
@@ -3146,8 +3253,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
     def _base_residual(self, evaluation, values, scale, mass_history, load) -> np.ndarray:
         """R0 = F(A) + scale M A - M history / dt - prescribed loads (n_dofs): the residual without the bordered
         conductors, the circuit currents and the band (affine terms the Newton update solves exactly). The surface
-        terms' force at A joins it (their history load is in `load`), and the moving conductors' (C + K_upwind) A."""
-        residual = evaluation.force + scale * (self._mass @ values) - mass_history - load
+        terms' force at A joins it (their history load is in `load`), and the moving conductors' (C + K_upwind) A. With
+        the displacement current M A gains scale M_eps A and mass_history the step's displacement load
+        (_mass_term, _mass_history)."""
+        residual = evaluation.force + self._mass_term(values, scale) - mass_history - load
         if evaluation.current_force is not None:
             residual += evaluation.current_force
         if self._surfaces is not None:
@@ -3162,7 +3271,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         floor is FIELD_ROUNDING x the sizes of the terms that cancel: force, eddy mass terms, loads, conductor rows, and
         on Jiles-Atherton elements B / mu0 and M (largest |B| now or accepted, x int |curl phi|): where the drive passes
         0, B and M stay large while loads and forces vanish."""
-        mass_term = scale * (self._mass @ values)
+        mass_term = self._mass_term(values, scale)
         residual = evaluation.force + mass_term - mass_history - load   # R0 (_base_residual)
         current_size = 0.0
         if evaluation.current_force is not None:
@@ -3226,7 +3335,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
     def _linear_load(self, time, dt, scale, history, load, guess) -> np.ndarray:
         """Right-hand side of a linear model's step (the free rows, then the conductor rows), the held values of `guess`
         moved to it; it does not depend on the rotor angle (no band circle dof is held but at A = 0: _bind_held)."""
-        rows = self._mass @ history / dt + load + self._remanent_load
+        rows = self._mass_history(history, dt) + load + self._remanent_load
         if self._trial_lift is not None:   # the layer force K_layer (A - g): its lift part moves to the right side
             rows = rows + self._layer_matrix @ self._trial_lift
         if self._dispersive_load is not None:   # the history part of the dispersive laws (nonlinear: in the force)
@@ -3296,7 +3405,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         values = guess.copy()
         border = np.zeros(len(self._bordered))
         free = self._free
-        mass_history = self._mass @ history / dt
+        mass_history = self._mass_history(history, dt)
         border_rhs = self._border_load(time, dt, history)
         evaluation = self._constitutive(values)
         band_matrix = None
@@ -3398,7 +3507,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                                 f'{residual:.3g} rad above angle_tolerance {band.angle_tolerance:.3g}); use a smaller '
                                 'time_step or a larger angle_tolerance')
 
-    def _finish_step(self, values, start, history, evaluation, time, dt, scale, theta, speed, load, surface=None):
+    def _finish_step(self, values, start, history, evaluation, time, dt, scale, theta, speed, load, surface=None,
+                     rates=None):
         """Energies, coil values, element fields, B-H loops, rotor, core-loss and harmonic windows of an accepted
         step. Bookkeeping per depth (x depth into _energies; scalars x the window mirror factor), exact for either
         scheme up to the solve residual: dA . R(A_n+1) vanishes on the free rows, so input = sum I dA . load (coils) +
@@ -3421,7 +3531,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         the modelled region) - dg . K_layer r_n+1, which the right-point work loses (dA . K_layer r = dr . K_layer r +
         dg . K_layer r), and the committed lift moves to g(t_n+1). Moving conductors: dA . C A = dt (their motional
         loss + mechanical power) + (dA - dt dA/dt) . C A (the BDF2 remainder), the streamline work dA . K_upwind A is
-        dissipation."""
+        dissipation. Displacement current (`rates`: the step's rate history): its work dA . M_eps d2A/dt2 splits into
+        the change of the electric energy (1/2) R . M_eps R (electric_energy, R = dA/dt) and the rest (numerical
+        dissipation); J_z gains -eps d2A/dt2 (q_eddy stays ohmic); R_n+1 and R_n are committed."""
         depth = self.depth
         rate = scale * values - history / dt
         change = values - start
@@ -3431,6 +3543,13 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             supplied += boundary.factor(time) * float(boundary.load @ change)
         mass_rate = self._mass @ rate
         loss = float(rate @ mass_rate)   # int sigma (g v - dA/dt)^2 dV per depth
+        displacement = None   # M_eps d2A/dt2 (n_dofs) with the displacement current
+        if self._permittivity_mass is not None:
+            step_acceleration = acceleration(rate, scale, dt, rates)
+            displacement = self._permittivity_mass @ step_acceleration
+            electric_change = (electric_energy(self._permittivity_mass, rate)
+                               - electric_energy(self._permittivity_mass, self._committed_rate()))
+            self._energies['electric_energy'] += depth * electric_change
         drive_load = np.zeros(self.dofs.n_dofs)
         for conductor in self.conductors:
             loss += conductor.drive_value * (conductor.conductance * conductor.drive_value
@@ -3466,6 +3585,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if self.external is not None:   # dA_held . R_held of the full residual (held rows only)
             ids = self.external.dofs
             residual = evaluation.force[ids] + mass_rate[ids] - load[ids]
+            if displacement is not None:
+                residual += displacement[ids]
             if evaluation.current_force is not None:
                 residual += evaluation.current_force[ids]
             if self._surfaces is not None:
@@ -3492,6 +3613,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 right_work -= lift_work
                 supplied += self.external.factor(time) * float(self._applied_load @ change) - lift_work
         dissipation = right_work - stored_change - hysteresis_work + remainder
+        if displacement is not None:   # dA . M_eps d2A/dt2 = the electric energy change + the scheme's dissipation
+            dissipation += float(change @ displacement) - electric_change
         if self.band is not None:
             band_energy = depth * self.band.energy_of(values, theta)
             frozen = depth * self.band.energy_of(start, theta)
@@ -3543,6 +3666,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         local_rate = rate[self._local_dofs]
         mean_rate = np.einsum('wn,wn->w', self._basis, local_rate) / self._measure
         density[elements] += self._sigma_eddy * (self._mean_drive * drive - mean_rate)
+        if displacement is not None:   # the displacement current density -eps d2A/dt2 (element mean)
+            density[elements] -= self._permittivity * np.einsum('wn,wn->w', self._basis,
+                                                                step_acceleration[self._local_dofs]) / self._measure
         q_eddy = np.zeros(count)
         if self.axisymmetric:   # the rule of the mass and coupling: sum q_eddy V = the loss above
             gap = drive[:, None] * self._drive_points - local_rate @ self._basis_values.T
@@ -3601,6 +3727,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if lift is not None:
             self._layer_lift = lift
         self._previous, self._dt_previous = start, dt
+        if displacement is not None:
+            self._previous_rate, self._rate = self._committed_rate(), rate
         self.values = values
         self.time = time
         self.n_steps += 1

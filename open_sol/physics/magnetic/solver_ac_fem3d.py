@@ -45,7 +45,7 @@ from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_s
 from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
 from .coils_general3d import coil_per_ampere, open_terminal
 from .core_loss import CORE_LOSS_COMPONENTS, CoreLossRegion, CoreLossSet, peak_flux_density
-from .displacement import absolute_permittivity, permittivity_columns
+from .displacement import absolute_permittivity
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .homogenization import (LAMINATION_NORMALS_3D, LaminationRegion, laminated_reluctivities_3d,
                              litz_axial_permeability, litz_conductivity, litz_proximity_permeability,
@@ -1082,24 +1082,6 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             self._bind_conductor(index, conductor, sigma_eddy, winding, gradient_matrix, lagrange)
             conductor.dc_conductance = conductor.conductance
         self._binding = (key, sigma_eddy.copy(), self._face_kind.copy())
-
-    def _permittivity(self, sigma):
-        """(n_elements, 3) eps_dc per axis (1 off the window), None when no material set eps_dc (vacuum); ValueError
-        where eps_dc != 1 on a window element axis with sigma_dc = 0 (an insulator: no displacement current there in
-        this A formulation)."""
-        materials = self.domain.materials
-        window = self.window
-        values = permittivity_columns(materials, PERMITTIVITY_3D_ARRAYS,
-                                      lambda name: np.where(window, self._host_material(name), 1.0), self._label())
-        if values is None:
-            return None
-        insulating = window[:, None] & (sigma == 0.0)
-        if (values[insulating] != 1.0).any():
-            raise ValueError(f'{self._label()}: eps_dc != 1 on an insulator (sigma_dc = 0 on that axis): with '
-                             'displacement_current the A formulation adds the displacement current only where '
-                             'sigma_dc > 0 (in insulators A is fixed only by the gauge regularisation); keep eps_dc '
-                             'unset there or model the dielectric with em_fdfd_3d (full wave)')
-        return values
 
     def _conductor_admittances(self, admittivity) -> None:
         """displacement_current: each solid conductor's coupling c = M g and conductance G_c = g . c (complex) of the
