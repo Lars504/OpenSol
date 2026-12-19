@@ -65,7 +65,7 @@ _ENTITY_LISTINGS = {'domain': domain_entities, 'boundary': boundary_entities, 'p
 _ONE_MESH_STUDIES = (THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES, NONLINEAR_STUDY)
 _GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh program (MeshSpec.mesher 'gmsh'), else the PATH
 # physics types that honour geometry_order 2 (TetrahedronMesh.edge_midpoints): the Nedelec path of fem.assembly3d, and
-# the boundary panels / ray walls of acoustics.surface3d (sub-triangles on the P2 faces); every Lagrange assembler
+# the boundary panels / ray walls of fem.surface_triangles (sub-triangles on the P2 faces); every Lagrange assembler
 # (heat, potential, elasticity, magnetostatics, ...) stays affine
 _CURVED_GEOMETRY_TYPES = ('em_fdfd_3d', 'pressure_acoustics_bem_3d', 'ray_acoustics_3d')
 

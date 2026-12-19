@@ -1,8 +1,8 @@
-"""Laplace single-layer boundary elements of conductors in a homogeneous dielectric (electrostatics_bem): flat
-triangles (3D) or straight segments (planar 2D) carrying a constant charge density each, the lower triangle of the
-symmetric Galerkin matrix (analytic inner integrals of near pairs, optional image panels of a grounded plane), its
-Cholesky solve, and the potential / field sums of panel charges at points; host numpy (scipy.linalg inside
-functions)."""
+"""Laplace boundary elements on flat panels (triangles in 3D, straight segments in planar 2D): the single-layer
+Galerkin matrix of constant panel densities (the lower triangle for electrostatics_bem's conductors, or full row
+blocks; analytic inner integrals of near pairs, optional image panels of a grounded plane), its Cholesky solve, the
+potential / field sums of panel charges at points, and for P1 traces (the FEM-BEM exterior of fem.bem_coupling) the
+double layer of linear densities, the surface curls and the trace mass; host numpy (scipy inside functions)."""
 # Kernels K = 1 / r (3D) and K = ln r (2D), r = |x - y|, R = x - y. Per panel j the integrals I_j(x) = int_j K dS_y and
 # F_j(x) = int_j R / r^d dS_y (3D: F = -grad_x I, 2D: F = +grad_x I) are analytic for every x off the panel's edges:
 #   3D (Wilton et al. 1984; the van Oosterom-Strackee solid angle; the same formulas as acoustics.bem3d): with the
@@ -256,26 +256,30 @@ def _self_integrals(panels, rows):
     return _analytic_pairs(panels, panels, rows, rows, 'self')
 
 
-def _pair_block(target, source, low, high, own, out, scale, counts):
-    """out (high - low, high) += scale x I(target rows low..high, source panels 0..high): far entries by the
-    centroid rule, entries i >= j below FAR_FACTOR by their tier (module header)."""
+def _pair_block(target, source, low, high, own, out, scale, counts, lower=True):
+    """out (high - low, end) += scale x I(target rows low..high, source panels 0..end): far entries by the centroid
+    rule, entries below FAR_FACTOR by their tier (module header); lower: end = high and only i >= j are listed (the
+    rest stays the centroid rule), else end = every source panel and every near pair is listed."""
     dimensions = target.dimensions
-    centroid_t, centroid_s = target.centroid[low:high], source.centroid[:high]
+    end = high if lower else source.count
+    centroid_t, centroid_s = target.centroid[low:high], source.centroid[:end]
     r2 = np.zeros(out.shape)
     for axis in range(dimensions):
         difference = centroid_t[:, axis, None] - centroid_s[None, :, axis]
         r2 += difference * difference
         del difference
-    size = np.maximum(target.diameter[low:high, None], source.diameter[None, :high])
+    size = np.maximum(target.diameter[low:high, None], source.diameter[None, :end])
     ratio2 = r2 / (size * size)
     del size
     with np.errstate(divide='ignore', invalid='ignore'):
         values = _kernel(r2, dimensions)
     del r2
     values *= target.measure[low:high, None]
-    values *= source.measure[None, :high]
+    values *= source.measure[None, :end]
     row_index = np.arange(low, high)
-    listed = (ratio2 < FAR_FACTOR * FAR_FACTOR) & (np.arange(high)[None, :] <= row_index[:, None])
+    listed = ratio2 < FAR_FACTOR * FAR_FACTOR
+    if lower:
+        listed &= np.arange(end)[None, :] <= row_index[:, None]
     local, columns = np.nonzero(listed)
     del listed
     tier_ratio = np.sqrt(ratio2[local, columns])
@@ -321,6 +325,162 @@ def galerkin_lower(panels, *, scale, image=None, shift=0.0, counts=None) -> np.n
         if image is not None:
             _pair_block(panels, image, low, high, False, out, -float(scale), counts)
     return matrix
+
+
+def galerkin_rows(target, source, low, high, *, own, counts=None) -> np.ndarray:
+    """C-ordered float64 (high - low, source.count) of the unit-kernel Galerkin integrals I_ij = int_i int_j K (K = 1 / r
+    in 3D, ln r in 2D) of target panels low..high against every source panel, all tiers listed (module header); own:
+    the sources are the targets (their diagonal takes the 'self' tier). counts (dict, updated): listed pairs per
+    tier."""
+    out = np.zeros((high - low, source.count))
+    _pair_block(target, source, low, high, own, out, 1.0, {} if counts is None else counts, lower=False)
+    return out
+
+
+# ---- P1 traces on flat panels: double layer, surface curls, mass (fem.bem_coupling) ----
+# A P1 trace is linear on each flat panel: u = sum_c u_c lambda_c with the panel's barycentric (2D: end) functions;
+# corner_dofs (n, k) number the corners in a trace numbering of n_dofs. Normals follow the corner order: 3D the
+# counter-clockwise normal (c1 - c0) x (c2 - c0), 2D the left normal (-t_y, t_x) of t = (c1 - c0) / L, as
+# triangle_integrals / segment_integrals use them; a coupling orients every panel outward (fem.bem_coupling).
+# Double layer of a linear density on a flat panel (unit kernel: x 1 / (4 pi) in 3D, 1 / (2 pi) in 2D is the double
+# layer of the Laplace kernel): with w = (x - y_0).n (constant on the panel), F = int R / r^d of the panel integrals,
+# its normal part F.n = int w / r^d and in-plane part F_t = int (p - y) / r^d (p = x projected on the plane):
+#   int lambda_c(y) w / r^d dS_y = lambda_c(x) F.n - w grad lambda_c . F_t   (lambda_c linear, its gradient in-plane),
+# 0 for points in the panel's plane (the principal value on the panel; the kernel vanishes off it in that plane).
+IN_PLANE_RTOL = 1e-10   # |w| below this x the panel diameter: a point in the panel's plane (double layer 0)
+
+
+def panel_normals(panels) -> np.ndarray:
+    """(n, d) unit normals of the corner order (module comment above)."""
+    return _corner_normals(panels.corners)
+
+
+def _corner_normals(corners) -> np.ndarray:
+    if corners.shape[2] == 3:
+        normal = _cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        return normal / np.sqrt(_dot(normal, normal))[:, None]
+    side = corners[:, 1] - corners[:, 0]
+    tangent = side / np.sqrt(_dot(side, side))[:, None]
+    return np.stack([-tangent[:, 1], tangent[:, 0]], axis=-1)
+
+
+def _corner_gradients(corners) -> np.ndarray:
+    """(p, k, d) in-plane gradients of the corner functions of flat panels (p, k, d)."""
+    if corners.shape[2] == 3:
+        normal = _cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        double_area2 = _dot(normal, normal)
+        # grad lambda_i = n x e_i / (2 A), e_i = c_{i+2} - c_{i+1}; with n = N / |N|, 2 A = |N|: N x e_i / |N|^2
+        return np.stack([_cross(normal, corners[:, (i + 2) % 3] - corners[:, (i + 1) % 3]) / double_area2[:, None]
+                         for i in range(3)], axis=1)
+    side = corners[:, 1] - corners[:, 0]
+    slope = side / _dot(side, side)[:, None]   # t / L
+    return np.stack([-slope, slope], axis=1)
+
+
+def linear_double_layer(x, corners) -> np.ndarray:
+    """(p, k) int_j lambda_c(y) (x - y).n_j / r^d dS_y of flat panels corners (p, k, d) (n_j of the corner order) at
+    points x (p, d), paired (module comment above); 0 for points in the panel's plane."""
+    _, field = panel_integrals(x, corners, True)
+    normal = _corner_normals(corners)
+    w = _dot(x - corners[:, 0], normal)
+    normal_part = _dot(field, normal)
+    tangential = field - normal_part[:, None] * normal
+    gradients = _corner_gradients(corners)
+    values = 1.0 / corners.shape[1] + np.einsum('pkd,pd->pk', gradients, x - corners.mean(axis=1))
+    out = values * normal_part[:, None] - w[:, None] * np.einsum('pkd,pd->pk', gradients, tangential)
+    edges = corners[:, (*range(1, corners.shape[1]), 0)] - corners
+    diameter = np.sqrt(np.max(np.sum(edges * edges, axis=-1), axis=1))
+    out[np.abs(w) <= IN_PLANE_RTOL * diameter] = 0.0
+    return out
+
+
+def _incidence(corner_dofs, n_dofs, weights):
+    """CSR (n, n_dofs) with weights (n, k) at (j, corner_dofs[j, c]) (the corners of a panel are distinct dofs)."""
+    from scipy.sparse import csr_matrix
+    corner_dofs = np.asarray(corner_dofs, dtype=np.int64)
+    n, k = corner_dofs.shape
+    return csr_matrix((np.asarray(weights, dtype=np.float64).ravel(),
+                       (np.repeat(np.arange(n, dtype=np.int64), k), corner_dofs.ravel())), shape=(n, int(n_dofs)))
+
+
+def trace_mass(panels, corner_dofs, n_dofs):
+    """CSR (n, n_dofs) M_jc = int_j lambda_c (P0 test x P1 trial: measure / k per corner)."""
+    k = panels.corners.shape[1]
+    return _incidence(corner_dofs, n_dofs, np.repeat((panels.measure / k)[:, None], k, axis=1))
+
+
+def surface_curls(panels, corner_dofs, n_dofs) -> tuple:
+    """CSRs (n, n_dofs), one per component, of the surface curl of the P1 trace on each flat panel: 3D n x grad
+    lambda_i = (c_{i+1} - c_{i+2}) / (2 A) (three components), 2D the tangential derivative d lambda / ds along the
+    corner order (one: -1 / L, +1 / L). Constant per panel; a trace constant on a panel set has curl 0."""
+    corners = panels.corners
+    if corners.shape[2] == 2:
+        inverse = 1.0 / panels.measure
+        return (_incidence(corner_dofs, n_dofs, np.stack([-inverse, inverse], axis=1)),)
+    double_area = 2.0 * panels.measure
+    curls = np.stack([(corners[:, (i + 1) % 3] - corners[:, (i + 2) % 3]) / double_area[:, None] for i in range(3)],
+                     axis=1)   # (n, 3 corners, 3 components)
+    return tuple(_incidence(corner_dofs, n_dofs, curls[:, :, axis]) for axis in range(3))
+
+
+def double_layer_rows(target, source, source_dofs, n_dofs, low, high, *, own, counts=None) -> np.ndarray:
+    """C-ordered float64 (high - low, n_dofs): row i = int_{target i} sum_j int_{source j} lambda_c(y) (x - y).n_j /
+    r^d dS_y dS_x summed into the trace dofs source_dofs[j, c] (P0 test, P1 trial, unit kernel: module comment above);
+    far pairs (>= FAR_FACTOR) by the centroid rule (lambda = 1 / k), nearer ones by the 'touch' / 'near' rule on panel
+    i x the analytic inner integral (linear_double_layer); own: the sources are the targets (their diagonal is 0, a
+    panel sees itself in its plane). counts (dict, updated): listed pairs per tier ('dl_touch', 'dl_near')."""
+    counts = {} if counts is None else counts
+    dimensions, k = target.dimensions, source.corners.shape[1]
+    source_dofs = np.asarray(source_dofs, dtype=np.int64)
+    rows = high - low
+    normal = panel_normals(source)
+    centroid_t = target.centroid[low:high]
+    r2 = np.zeros((rows, source.count))
+    w = np.zeros((rows, source.count))
+    for axis in range(dimensions):
+        difference = centroid_t[:, axis, None] - source.centroid[None, :, axis]
+        r2 += difference * difference
+        w += difference * normal[None, :, axis]
+        del difference
+    size = np.maximum(target.diameter[low:high, None], source.diameter[None, :])
+    ratio2 = r2 / (size * size)
+    del size
+    with np.errstate(divide='ignore', invalid='ignore'):
+        kernel = w / (r2 * np.sqrt(r2) if dimensions == 3 else r2)
+    del w, r2
+    kernel *= target.measure[low:high, None]
+    kernel *= (source.measure / k)[None, :]
+    listed = ratio2 < FAR_FACTOR * FAR_FACTOR
+    kernel[listed] = 0.0
+    incidence = _incidence(source_dofs, n_dofs, np.ones(source_dofs.shape))
+    out = np.ascontiguousarray((incidence.T @ kernel.T).T)
+    del kernel
+    local, columns = np.nonzero(listed)
+    del listed
+    tier_ratio = np.sqrt(ratio2[local, columns])
+    del ratio2
+    if own:
+        keep = columns != local + low
+        local, columns, tier_ratio = local[keep], columns[keep], tier_ratio[keep]
+    if not local.size:
+        return out
+    exact = np.empty((local.size, k))
+    for tier, mask in (('touch', tier_ratio < TOUCH_FACTOR), ('near', tier_ratio >= TOUCH_FACTOR)):
+        pick = np.flatnonzero(mask)
+        if not pick.size:
+            continue
+        counts[f'dl_{tier}'] = counts.get(f'dl_{tier}', 0) + int(pick.size)
+        bary, weights = rule(dimensions, tier)
+        q = weights.size
+        for part in _batches(pick.size, q):
+            index = pick[part]
+            x = _points(bary, target.corners[local[index] + low]).reshape(-1, dimensions)
+            values = linear_double_layer(x, np.repeat(source.corners[columns[index]], q, axis=0))
+            exact[index] = (np.einsum('mqk,q->mk', values.reshape(-1, q, k), weights)
+                            * target.measure[local[index] + low][:, None])
+    flat = local[:, None] * int(n_dofs) + source_dofs[columns]
+    out += np.bincount(flat.ravel(), weights=exact.ravel(), minlength=rows * int(n_dofs)).reshape(rows, int(n_dofs))
+    return out
 
 
 def cholesky_columns(matrix, rhs) -> np.ndarray:

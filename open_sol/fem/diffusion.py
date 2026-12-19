@@ -99,6 +99,7 @@ class FEMDiffusionSystemCommon:
         self.periodic = None
         self.reduction = None
         self.stretch = None   # fem.infinite_elements.InfiniteElementMap of an infinite-element layer, or None
+        self.exterior = None  # fem.bem_coupling.ExteriorBlock of a FEM-BEM exterior (set_exterior_block), or None
         self._capacity_diagonal = None   # lumped / nodal capacity of the last assembly per system dof (None: none)
         # optional extra operator term: extra_operator(element ids, their dofs (m, n_local) in the assembly numbering,
         # n_dofs, the (n_elements, d, d) tensor) -> host CSR (n_dofs, n_dofs) added to every assembly (heat_fluid's
@@ -396,6 +397,8 @@ class FEMDiffusionSystemCommon:
         if self.stretch is not None:
             raise ValueError(f'{self.label()}: one infinite-element layer per system (select every part of it in one '
                              'feature)')
+        if self.exterior is not None:
+            raise ValueError(f'{self.label()}: infinite elements and a BEM exterior are two open boundaries; keep one')
         if mapping.dimensions != dimensions or np.shape(mapping.layer) != (mesh.n_elements,):
             raise ValueError(f'{self.label()}: the infinite-element map is not one of this {dimensions}D mesh')
         entity_dofs = self.full.edge_dofs if dimensions == 2 else self.full.face_dofs
@@ -411,6 +414,34 @@ class FEMDiffusionSystemCommon:
         self.add_fixed_dofs(ids, 0.0)
         self.operator_dirty = True
         return ids
+
+    # ---- FEM-BEM exterior (fem.bem_coupling) ----
+    def set_exterior_block(self, block) -> None:
+        """Make `block` (fem.bem_coupling.ExteriorBlock on this mesh's full numbering; None: none) the exterior: its
+        coefficient x unit Steklov block joins every assembled operator on its trace dofs (dense: n^2 entries in the
+        pattern and the factor; symmetric, so the solvers' symmetry holds), anchoring them when block.anchors. Not
+        beside an infinite-element layer; at assembly every trace dof must be active (a solved element beside the
+        exterior faces) and none split by an interface layer (ValueError / NotImplementedError there)."""
+        if block is not None:
+            if self.stretch is not None:
+                raise ValueError(f'{self.label()}: a BEM exterior and infinite elements are two open boundaries; keep '
+                                 'one')
+            ids = np.asarray(block.full_ids, dtype=np.int64)
+            if ids.size and (ids.min() < 0 or ids.max() >= self.full.n_dofs):
+                raise ValueError(f'{self.label()}: the exterior block has trace dofs outside 0 .. '
+                                 f'{self.full.n_dofs - 1}')
+        self.exterior = block
+        self.operator_dirty = True
+
+    def _exterior_term(self, kept, key, positions, n_dofs):
+        """Kept CSR (n_dofs, n_dofs) of the exterior block with its trace dofs at `positions` (kept while key, the
+        assembly numbering, and the block object repeat; a new coefficient is a new block)."""
+        block = self.exterior
+        split = self.interface_split
+        if split is not None and np.isin(block.full_ids, split.origin).any():
+            raise NotImplementedError(f'{self.label()}: an interface layer splits dofs on the BEM exterior boundary '
+                                      '(keep films / contact layers off the exterior faces)')
+        return kept.term('exterior', (key, block), lambda: block.csr(positions, n_dofs))
 
     def free_ids(self) -> np.ndarray:
         """Full-mesh ids of the free dofs of the last assembly (the reduced unknowns, in their order)."""
@@ -792,6 +823,16 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
                 anchoring = robin_anchoring(edges, condition)
                 first, second = side_members(mesh.edge_elements[anchoring], inside)
                 anchored_dofs[dofs.edge_dofs(anchoring[first | second])] = True
+        if self.exterior is not None:   # FEM-BEM exterior: a dense block on its trace dofs (fem.bem_coupling)
+            ids = self.exterior.full_ids
+            position = np.minimum(np.searchsorted(dofs.global_ids, ids), dofs.n_dofs - 1)
+            if not np.array_equal(dofs.global_ids[position], ids):
+                raise ValueError(f'{self.label()}: {int(np.sum(dofs.global_ids[position] != ids)):,} dofs of the BEM '
+                                 'exterior boundary lie in no solved element: the elements beside the exterior faces '
+                                 'must conduct / hold the field')
+            terms.append(self._exterior_term(kept, dofs, position, dofs.n_dofs))
+            if self.exterior.anchors:
+                anchored_dofs[position] = True
         if self.extra_operator is not None:   # zero row sums assumed: it anchors nothing
             terms.append(self.extra_operator(dofs.elements, dofs.element_dofs, dofs.n_dofs, tensor))
         terms.extend(self._interface_terms(kept, dofs, dofs, None, axisymmetric))   # zero row sums: no anchor

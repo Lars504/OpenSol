@@ -229,6 +229,15 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
                 terms.append(kept.term(f'robin {index}', (faces, condition.h),
                                        lambda: assemble_face_mass_3d(full, faces, condition.h)))
                 anchored_dofs[full.face_dofs(robin_anchoring(faces, condition))] = True
+        if self.exterior is not None:   # FEM-BEM exterior: a dense block on its trace dofs (fem.bem_coupling)
+            ids = self.exterior.full_ids
+            if not active_dofs[ids].all():
+                missing = int(np.sum(~active_dofs[ids]))
+                raise ValueError(f'{self.label()}: {missing:,} dofs of the BEM exterior boundary lie in no solved '
+                                 'element: the elements beside the exterior faces must conduct / hold the field')
+            terms.append(self._exterior_term(kept, full, ids, full.n_dofs))
+            if self.exterior.anchors:
+                anchored_dofs[ids] = True
         if self.extra_operator is not None:   # FEMDiffusionSystemCommon.extra_operator; zero row sums: no anchor
             elements = np.flatnonzero(active)
             terms.append(self.extra_operator(elements, full.element_dofs[elements], full.n_dofs, tensor))

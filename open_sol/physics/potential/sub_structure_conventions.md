@@ -426,8 +426,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   element is a panel; the rest of the mesh is display only (fields sampled there). No materials, no multi-dielectric,
   no model mirror planes (validation refuses them: draw the whole structure); a conductor face on the window boundary
   (open surface) and two touching conductors are refused at finalize.
-- Galerkin single layer, P0 charge per flat panel (3D: acoustics `surface3d.surface_triangles` splits the (curved) faces
-  4^panel_refinement; 2D: 2^panel_refinement chords of the P2 edge). The matrix is assembled as the LOWER triangle
+- Galerkin single layer, P0 charge per flat panel (3D: `fem/surface_triangles.surface_triangles` splits the (curved)
+  faces 4^panel_refinement; 2D: 2^panel_refinement chords of the P2 edge). The matrix is assembled as the LOWER triangle
   only and Cholesky-factored in place (`cho_factor(matrix.T, lower=False, overwrite_a=True)` reads it as the upper
   triangle of the F-ordered view): one n x n float64 alive. Dense only (no ACA): max_panels (default 20,000) and the
   host-memory check refuse larger systems before allocating.
@@ -441,6 +441,23 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   touching conductor is a short, refused); fields at or below the plane read 0. 3D without it: ground at infinity.
 - Compute is host numpy / scipy on every backend; the fields (V, E, sigma_s) are copied to the solver's xp arrays for
   rendering. sigma_s lives on the conductor elements next to their panels (area mean), V / E on dielectric elements.
+
+## BEM exterior (`definition_bem_exterior.py` feature, FEMPotentialMixin.set_bem_exterior; kernels `fem/bem_coupling.py`)
+- electrostatics / electric_currents on triangles (planar) and tetrahedra: the selected window faces (none: all) open
+  onto a homogeneous unbounded medium; the dense Steklov block is built in `_before_assembly` (`_update_exterior`),
+  BEFORE the voltage-reference check (a 3D exterior anchors: has_voltage_reference and definition `_has_anchor` count
+  it; planar 2D holds the net flux at 0 and does not). Kept while the plane signs repeat; a coefficient change re-scales
+  the cached unit block (set_exterior_coefficient, follows_parameters).
+- Exterior faces: Neumann 0 in the FEM and set_face_bc raises on them (like periodic faces); held / drive regions there
+  are refused. The other window faces are infinite planes by images: Neumann 0 (+1) or Dirichlet at the reference (-1)
+  only, at most one per axis, no tied electrode. Plane VALUES are re-checked every `_re_solve` (value-only changes skip
+  assembly); a kind change re-assembles and rebuilds the block.
+- A grounded plane's voltage region: held_flux counts the window part of the plane only; fem_terminal_matrix skips its
+  column and fills its row (balance) and column (uniform state) in `_plane_balance`, refusing other references
+  (electrolyte, Robin / Stern) and two regions on grounded planes.
+- Mutually exclusive with infinite_elements and periodic_condition (both orders raise); not axisymmetric, not on a
+  moving mesh; every trace dof must be active (an insulator beside an exterior face raises at assembly).
+- exterior_flux(): the flux into the exterior from the block's row sums (drawn window, no mirror factor).
 
 ## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`)
 - PotentialPhysics designs the kind's xx / yy coefficient arrays (sigma_dc or eps_dc; the coefficient carries

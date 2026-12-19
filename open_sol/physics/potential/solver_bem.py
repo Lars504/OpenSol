@@ -285,7 +285,7 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
     def _surface_3d(self) -> tuple:
         """(corners (n, 3, 3), conductor element per panel) of every face between a conductor element and a
         non-conductor element, split 4^panel_refinement times on the (curved) face."""
-        from ..acoustics.surface3d import surface_triangles   # generic surface splitting (numpy + fem only)
+        from ...fem.surface_triangles import surface_triangles
         faces, element = self._surface_entities(self.mesh.face_elements, 'faces')
         surface = surface_triangles(self.mesh, faces, element, self.panel_refinement)
         return surface.corners, element[surface.face_row]
