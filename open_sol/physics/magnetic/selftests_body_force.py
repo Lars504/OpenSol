@@ -1,57 +1,225 @@
-"""Self-test of the magnetic force_calculation (model.definition_force over body_force.py): the pull of an iron plate
-across a uniform air gap, F = B^2 A / (2 mu0), on triangles (magnetostatics). magnetic_fields_transient /
-magnetic_fields_transient_3d take the same reader and surface totals per step (ForceSeries), so this static case
-covers their stress path. Specs built fresh; registered by definition_magnetostatics."""
-from ...core.constants import MU0, TRIANGLE_MESH
+"""Self-tests of the magnetic force_calculation (model.definition_force over body_force.py): the pull of an iron plate
+across a uniform air gap, F = B^2 A / (2 mu0), on triangles (magnetostatics; magnetic_fields_ac: the time average, half
+the static pull at the peak field) and on Kuhn tetrahedra (magnetostatics_3d, the gap between two ideal-iron poles),
+and the torque on a tilted permeable elliptic cylinder in a uniform field (magnetostatics, triangles, infinite
+elements) against the demagnetisation-factor closed form. magnetic_fields_transient / magnetic_fields_transient_3d
+take the same reader and surface totals per step (ForceSeries), so the static cases cover their stress path. Specs
+built fresh; registered by definition_magnetostatics (BODY_FORCE_SELFTEST_CASES), definition_ac
+(BODY_FORCE_AC_SELFTEST_CASES) and definition3d (BODY_FORCE_3D_SELFTEST_CASES)."""
+import math
+
+from ...core.constants import MU0, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import worst_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           PhysicsSpec, SolverDefaultsSpec, StudySpec)
+                           PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import _MAGNETIC, _RUN, MAGNETOSTATICS_TYPE_NAME
+from .selftests_3d import MAGNETOSTATICS_3D_TYPE_NAME, _box
+from .selftests_ac import MAGNETIC_AC_TYPE_NAME
+from .selftests_infinite import _ELEMENT as _OPEN_ELEMENT, _HALF, _RADIUS, _circle, _layer_feature, _ring
 
-# magnet_force_gap: iron plates (mu_dc _PERMEABILITY) spanning the window width W at the bottom (y 0..a) and top (y
-# H - a..H), an air gap d between; external_field B_y = B holds A = -B x on the window edges, so B = B_y uniform
-# everywhere (normal B continuous, H_x = 0): exact on P2 triangles. The top plate's stress: the gap elements beside its
-# lower face (T_yy = B^2 / (2 mu0), S = -W) and its own on the window faces (y_hi: B^2 / (2 mu0 mu_r), S = +W; the
-# x faces cancel), so F_y = -(B^2 W / (2 mu0)) (1 - 1 / mu_r) per unit depth, F_x = 0, torque_z 0 about (W / 2, 0).
+_SUFFIXES_2D = ('force_x', 'force_y', 'torque_z')
+_SUFFIXES_3D = ('force_x', 'force_y', 'force_z', 'torque_x', 'torque_y', 'torque_z')
+
+
+def _force_values(feature, suffixes):
+    """DerivedValueSpecs '<feature>_<suffix>' of the force_calculation scalars (operation 'expression')."""
+    return [DerivedValueSpec(f'{feature}_{suffix}', f'{_MAGNETIC}_{feature}_{suffix}', [], 'expression')
+            for suffix in suffixes]
+
+
+def _derived(results_by_name, names):
+    derived = results_by_name[_RUN].summary()['derived']
+    return {name: float(derived[name]) for name in names}
+
+
+# magnet_force_gap / magnet_ac_force_gap: iron plates (mu_dc _PERMEABILITY) spanning the window width W at the bottom
+# (y 0..a) and top (y H - a..H), an air gap d between; external_field B_y = B holds A = -B x on the window edges, so
+# B = B_y uniform everywhere (normal B continuous, H_x = 0): exact on P2 triangles. The top plate's stress: the gap
+# elements beside its lower face (T_yy = B^2 / (2 mu0), S = -W) and its own on the window faces (y_hi: B^2 / (2 mu0
+# mu_r), S = +W; the x faces cancel), so F_y = -(B^2 W / (2 mu0)) (1 - 1 / mu_r) per unit depth, F_x = 0, torque_z 0
+# about (W / 2, 0). magnetic_fields_ac: no conductor (sigma 0), so the solve is the static one with B the peak
+# phasor at phase 0; the time average 1/2 Re(H B*) is half the static pull at the peak field.
 _WIDTH = 1e-3                      # m, W
 _PLATE = 0.2e-3                    # m, a
 _GAP = 0.6e-3                      # m, d
 _ELEMENT = 1e-4                    # m, uniform triangle size (every edge on a mesh line)
-_FIELD = 0.5                       # T, B
+_FIELD = 0.5                       # T, B (magnetic_fields_ac: the peak)
 _PERMEABILITY = 1000.0             # mu_dc of the plates
-_TOLERANCE = 1e-5                  # relative; float32 field storage, host SuperLU
+_AC_FREQUENCY = 50.0               # Hz; no conductor, so it only names the phasor
+_TOLERANCE = 1e-5                  # relative; float32 (complex64) field storage, host SuperLU
 _FORCE = -_FIELD ** 2 * _WIDTH / (2.0 * MU0) * (1.0 - 1.0 / _PERMEABILITY)   # N/m along y (toward the bottom plate)
 
 
-def _gap_spec():
+def _gap_spec(type_name=MAGNETOSTATICS_TYPE_NAME, settings=None):
     height = 2.0 * _PLATE + _GAP
     return ModelSpec(
-        title='Self-test: magnetic pull across an air gap (magnetostatics, triangles)',
+        title=f'Self-test: magnetic pull across an air gap ({type_name}, triangles)',
         domain=DomainSpec(size_x=_WIDTH, size_y=height),
         geometry=[GeometrySpec('bottom', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _WIDTH, 'y1': _PLATE}),
                   GeometrySpec('top', 'rectangle', {'x0': 0.0, 'y0': height - _PLATE, 'x1': _WIDTH, 'y1': height})],
         materials=[MaterialSpec('iron', properties={'mu_dc': _PERMEABILITY}, selection=['bottom', 'top'])],
-        physics=[PhysicsSpec(_MAGNETIC, MAGNETOSTATICS_TYPE_NAME, settings={'discretization': 'quadratic'},
+        physics=[PhysicsSpec(_MAGNETIC, type_name, settings={'discretization': 'quadratic', **(settings or {})},
                              features=[FeatureSpec('applied', 'external_field', ['all'], {'B_x': 0.0, 'B_y': _FIELD}),
                                        FeatureSpec('pull', 'force_calculation', ['top'],
                                                    {'reference_x': 0.5 * _WIDTH, 'reference_y': 0.0})])],
         meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ELEMENT)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
         study=StudySpec(type=STATIONARY_STUDY),
-        derived_values=[DerivedValueSpec(name, f'{_MAGNETIC}_pull_{name}', [], 'expression')
-                        for name in ('force_x', 'force_y', 'torque_z')])
+        derived_values=_force_values('pull', _SUFFIXES_2D))
+
+
+def _gap_result(results_by_name, expected):
+    """force_y against expected, force_x and torque_z (about the plate centre line) against 0; error = the largest
+    relative deviation."""
+    values = _derived(results_by_name, [f'pull_{suffix}' for suffix in _SUFFIXES_2D])
+    force_x, force_y, torque = values['pull_force_x'], values['pull_force_y'], values['pull_torque_z']
+    errors = {'force_y': abs(force_y / expected - 1.0), 'force_x': abs(force_x / expected),
+              'torque_z': abs(torque / (expected * _WIDTH))}
+    return worst_result(errors, _TOLERANCE, force_x=force_x, force_y=force_y, torque_z=torque,
+                        expected_force_y=expected)
 
 
 def _check_gap(results_by_name):
-    """force_y against the closed form, force_x and torque_z (about the plate centre line) against 0; error = the
-    largest relative deviation."""
-    derived = results_by_name[_RUN].summary()['derived']
-    force_x, force_y, torque = (float(derived[name]) for name in ('force_x', 'force_y', 'torque_z'))
-    errors = {'force_y': abs(force_y / _FORCE - 1.0), 'force_x': abs(force_x / _FORCE),
-              'torque_z': abs(torque / (_FORCE * _WIDTH))}
-    return worst_result(errors, _TOLERANCE, force_x=force_x, force_y=force_y, torque_z=torque,
-                        expected_force_y=_FORCE)
+    return _gap_result(results_by_name, _FORCE)
+
+
+def _check_ac_gap(results_by_name):
+    """The time average: half the static pull at the peak field."""
+    return _gap_result(results_by_name, 0.5 * _FORCE)
+
+
+# magnet3d_force_gap: Kuhn tetrahedra of _CELL_3D (the builtin mesher), window W x W in x, y; along z an ideal-iron
+# pole (one cell, Omega = _POLE_POTENTIAL), an air gap d, the iron plate (mu_dc _PERMEABILITY, a thick, the body) and an
+# ideal-iron pole at Omega = 0 (one cell) touching it; the side faces insulated (n . B = 0). B = B_z uniform:
+# mu0 Omega_0 / (d + a / mu_r) (series reluctance), exact on P1 (phi_m linear in z per layer, every interface on a
+# cell face). The plate's stress: the gap elements beside its lower face (T_zz = B^2 / (2 mu0), S = -W^2), the held
+# pole above (B = H = 0 read there: the mu -> infinity limit of its stress, B H / 2 -> 0) and its own on the window
+# side faces (T_xx = T_yy = -B^2 / (2 mu0 mu_r), opposite faces cancel), so F_z = -B^2 W^2 / (2 mu0): the ideal-iron
+# pull F = B^2 A / (2 mu0); F_x = F_y = 0 and every torque component 0 about (W / 2, W / 2, 0) (uniform tractions:
+# the face sums of the first moments are exact).
+_CELL_3D = 1e-4                    # m, Kuhn cubes
+_SIDE_CELLS = 3                    # W = 3 cells
+_LAYER_CELLS = (1, 4, 2, 1)        # bottom pole, gap d, plate a, top pole (cells along z)
+_POLE_POTENTIAL = 100.0            # A, Omega of the bottom pole
+
+
+def _layers_3d():
+    """z bounds [m] of the bottom pole, the gap, the plate, the top pole."""
+    edges = [0.0]
+    for count in _LAYER_CELLS:
+        edges.append(edges[-1] + count * _CELL_3D)
+    return list(zip(edges[:-1], edges[1:]))
+
+
+def _gap_3d_expected():
+    """F_z [N] of the plate: -B^2 W^2 / (2 mu0), B = mu0 Omega_0 / (d + a / mu_r)."""
+    _, gap, plate, _ = _layers_3d()
+    flux = MU0 * _POLE_POTENTIAL / ((gap[1] - gap[0]) + (plate[1] - plate[0]) / _PERMEABILITY)
+    side = _SIDE_CELLS * _CELL_3D
+    return -flux ** 2 * side ** 2 / (2.0 * MU0)
+
+
+def _gap_3d_spec():
+    side = _SIDE_CELLS * _CELL_3D
+    bottom, _, plate, top = _layers_3d()
+    return ModelSpec(
+        title='Self-test: magnetic pull across an air gap between ideal-iron poles (magnetostatics_3d, tetrahedra)',
+        domain=DomainSpec(size_x=side, size_y=side, size_z=top[1]),
+        geometry=[_box('bottom_pole', (0.0, 0.0, bottom[0]), (side, side, bottom[1])),
+                  _box('plate', (0.0, 0.0, plate[0]), (side, side, plate[1])),
+                  _box('top_pole', (0.0, 0.0, top[0]), (side, side, top[1]))],
+        materials=[MaterialSpec('iron', properties={'mu_dc': _PERMEABILITY}, selection=['plate'])],
+        physics=[PhysicsSpec(_MAGNETIC, MAGNETOSTATICS_3D_TYPE_NAME, settings={'discretization': 'linear'},
+                             features=[FeatureSpec('drive', 'ideal_iron', ['bottom_pole'],
+                                                   {'potential': _POLE_POTENTIAL}),
+                                       FeatureSpec('ground', 'ideal_iron', ['top_pole'], {'potential': 0.0}),
+                                       FeatureSpec('pull', 'force_calculation', ['plate'],
+                                                   {'reference_x': 0.5 * side, 'reference_y': 0.5 * side,
+                                                    'reference_z': 0.0})])],
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_CELL_3D, mesher='builtin')],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=_force_values('pull', _SUFFIXES_3D))
+
+
+def _check_gap_3d(results_by_name):
+    """force_z against the closed form; force_x / _y against 0 (/ F_z), the torques against 0 (/ (F_z W))."""
+    expected = _gap_3d_expected()
+    side = _SIDE_CELLS * _CELL_3D
+    values = _derived(results_by_name, [f'pull_{suffix}' for suffix in _SUFFIXES_3D])
+    errors = {'force_z': abs(values['pull_force_z'] / expected - 1.0),
+              **{suffix: abs(values[f'pull_{suffix}'] / expected) for suffix in ('force_x', 'force_y')},
+              **{suffix: abs(values[f'pull_{suffix}'] / (expected * side))
+                 for suffix in ('torque_x', 'torque_y', 'torque_z')}}
+    return worst_result(errors, _TOLERANCE, expected_force_z=expected, **values)
+
+
+# magnet_torque_ellipse: an elliptic cylinder (semi-axes a > b, mu_r) with its long axis tilted _TILT counter-clockwise
+# from a uniform field B0 along +x, in the infinite-element window of selftests_infinite (half-width 2.4 a, cylindrical
+# layer 1.6 a .. 2.2 a, 0.1 a elements). Open space: the inside field is uniform, H_i = H0_i / (1 + chi N_i) along the
+# principal axes with the 2D demagnetisation factors N_a = b / (a + b), N_b = a / (a + b) (chi = mu_r - 1), so the
+# torque per unit length T_z = mu0 (m x H0)_z, m = chi H_i pi a b, is
+#   T_z = (pi a b B0^2 / mu0) sin(theta) cos(theta) chi^2 (N_b - N_a) / ((1 + chi N_a) (1 + chi N_b)),
+# theta = -_TILT the field's angle from the long axis (= dW'/dphi of the co-energy at fixed H0, phi the body's turn:
+# negative, turning the long axis toward the field). The body selected is an air circle 'shell' (radius 1.3 a)
+# holding the ellipse: the force on body + air is the ellipse's, and its stress is read on a smooth outline of low
+# curvature. Error budget: the stress is read at the element means beside the outline, ~h / 3 outside it (a scale
+# error ~h / (3 R) ~ 1 % at the 0.04 a shell elements), the infinite-element field ~1 % (the cylinder case's probe
+# tolerance, ~2 % on a quadratic quantity), the faceted ellipse (~0.1 % of its area): tolerance 5 %. The torque read
+# on the ellipse's own outline (first order in h times its tip curvature a / b^2) is recorded, not checked.
+_ELLIPSE = (_RADIUS, 0.5 * _RADIUS)        # m, semi-axes a (long) and b
+_TILT = 30.0                               # deg, long axis counter-clockwise from +x (the field)
+_TORQUE_PERMEABILITY = 10.0                # mu_dc of the ellipse
+_TORQUE_FIELD = 1e-3                       # T, B0 along +x
+_SHELL_RADIUS = 1.3 * _RADIUS              # m, the selected air circle around the ellipse
+_SHELL_ELEMENT = 0.04 * _RADIUS            # m, triangles inside the shell (0.1 a elsewhere, growth 1.3)
+_TORQUE_TOLERANCE = 5e-2                   # relative torque_z
+
+
+def _ellipse_torque():
+    """T_z [N] per unit length of the tilted elliptic cylinder in open space (the closed form above)."""
+    a, b = _ELLIPSE
+    chi = _TORQUE_PERMEABILITY - 1.0
+    n_a, n_b = b / (a + b), a / (a + b)
+    theta = math.radians(-_TILT)
+    return (math.pi * a * b * _TORQUE_FIELD ** 2 / MU0 * math.sin(theta) * math.cos(theta)
+            * chi ** 2 * (n_b - n_a) / ((1.0 + chi * n_a) * (1.0 + chi * n_b)))
+
+
+def _torque_spec():
+    size = 2.0 * _HALF
+    centre = (_HALF, _HALF)
+    reference = {'reference_x': _HALF, 'reference_y': _HALF}
+    return ModelSpec(
+        title='Self-test: torque on a tilted permeable elliptic cylinder in a uniform field (magnetostatics)',
+        domain=DomainSpec(size_x=size, size_y=size),
+        geometry=[GeometrySpec('core', 'ellipse', {'cx': _HALF, 'cy': _HALF, 'a': _ELLIPSE[0], 'b': _ELLIPSE[1],
+                                                   'angle': _TILT}),
+                  _circle('shell', centre, _SHELL_RADIUS), *_ring(centre)],
+        materials=[MaterialSpec('core', properties={'mu_dc': _TORQUE_PERMEABILITY}, selection=['core'])],
+        physics=[PhysicsSpec(_MAGNETIC, MAGNETOSTATICS_TYPE_NAME, settings={'discretization': 'quadratic'},
+                             features=[FeatureSpec('applied', 'external_field', ['all'],
+                                                   {'B_x': _TORQUE_FIELD, 'B_y': 0.0}),
+                                       _layer_feature('cylindrical', centre),
+                                       FeatureSpec('enclosed', 'force_calculation', ['shell'], reference),
+                                       FeatureSpec('direct', 'force_calculation', ['core'], reference)])],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=_OPEN_ELEMENT,
+                         refinements=[RefinementSpec('shell', _SHELL_ELEMENT)])],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=_force_values('enclosed', _SUFFIXES_2D) + _force_values('direct', _SUFFIXES_2D))
+
+
+def _check_torque(results_by_name):
+    """torque_z of 'enclosed' (the shell) against the closed form (relative); its forces (~0) and the totals of
+    'direct' (the ellipse's own outline) recorded."""
+    expected = _ellipse_torque()
+    values = _derived(results_by_name,
+                      [f'{body}_{suffix}' for body in ('enclosed', 'direct') for suffix in _SUFFIXES_2D])
+    errors = {'torque_z': abs(values['enclosed_torque_z'] / expected - 1.0)}
+    return worst_result(errors, _TORQUE_TOLERANCE, expected_torque_z=expected,
+                        direct_torque_error=values['direct_torque_z'] / expected - 1.0, **values)
 
 
 BODY_FORCE_SELFTEST_CASES = (
@@ -69,4 +237,52 @@ BODY_FORCE_SELFTEST_CASES = (
                      f'{_TOLERANCE:g}.'),
         specs=lambda: {_RUN: _gap_spec()},
         check=_check_gap),
+    SelfTestCase(
+        name='magnet_torque_ellipse', label='Magnetostatics: torque on a tilted permeable elliptic cylinder',
+        description=(f'force_calculation torque_z on an elliptic cylinder (semi-axes {_ELLIPSE[0] * 1e3:g} / '
+                     f'{_ELLIPSE[1] * 1e3:g} mm, mu_dc {_TORQUE_PERMEABILITY:g}) tilted {_TILT:g} deg from a uniform '
+                     f'external_field B_x = {_TORQUE_FIELD:g} T, cylindrical infinite-element layer (window half-width '
+                     f'{_HALF * 1e3:g} mm), P2 triangles of {_OPEN_ELEMENT * 1e3:g} mm, {_SHELL_ELEMENT * 1e3:g} mm '
+                     f'inside the selected air circle of radius {_SHELL_RADIUS * 1e3:g} mm holding the ellipse, host '
+                     'SuperLU. Reference: the open-space torque per unit length from the 2D demagnetisation factors '
+                     'N_a = b / (a + b), N_b = a / (a + b): T_z = (pi a b B0^2 / mu0) sin(theta) cos(theta) chi^2 '
+                     '(N_b - N_a) / ((1 + chi N_a) (1 + chi N_b)), theta the field angle from the long axis (negative '
+                     'here: the long axis turns toward the field). Error budget: the stress read ~h / 3 outside the '
+                     'circle (~1 %), the infinite-element field (~2 % on the quadratic torque), the faceted ellipse. '
+                     'The forces and the torque read on the ellipse outline itself are recorded, not checked. error = '
+                     f'|T_z / T_ref - 1|, tolerance {_TORQUE_TOLERANCE:g}.'),
+        specs=lambda: {_RUN: _torque_spec()},
+        check=_check_torque),
+)
+
+BODY_FORCE_AC_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnet_ac_force_gap', label='Magnetic AC: time-averaged pull of an iron plate across an air gap',
+        description=('magnetic_fields_ac force_calculation on the magnet_force_gap layout (iron plates mu_dc '
+                     f'{_PERMEABILITY:g}, no conductor) at {_AC_FREQUENCY:g} Hz, external_field peak B_y = '
+                     f'{_FIELD:g} T (phase 0; A held on the window edges, B uniform, exact on P2), {_ELEMENT * 1e3:g} '
+                     'mm triangles, host SuperLU. The phasor solve is the static one, so the time average 1/2 Re(H '
+                     'B*) of the stress is half the static pull at the peak field: reference F_y = -(B^2 W / (4 mu0)) '
+                     '(1 - 1 / mu_r) per unit depth, force_x 0, torque_z 0 about the plate centre line. error = the '
+                     'largest relative deviation (force_x / F_y, torque_z / (F_y W)), tolerance '
+                     f'{_TOLERANCE:g}.'),
+        specs=lambda: {_RUN: _gap_spec(MAGNETIC_AC_TYPE_NAME, {'frequency': _AC_FREQUENCY})},
+        check=_check_ac_gap),
+)
+
+BODY_FORCE_3D_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnet3d_force_gap', label='Magnetostatics 3D: pull of an iron plate across a gap on tetrahedra',
+        description=('magnetostatics_3d force_calculation on Kuhn tetrahedra (builtin mesher, '
+                     f'{_CELL_3D * 1e3:g} mm cubes, P1, host SuperLU): a {_SIDE_CELLS * _CELL_3D * 1e3:g} mm square '
+                     f'column along z of an ideal-iron pole at Omega = {_POLE_POTENTIAL:g} A, a '
+                     f'{_LAYER_CELLS[1] * _CELL_3D * 1e3:g} mm air gap, the iron plate (mu_dc {_PERMEABILITY:g}, '
+                     f'{_LAYER_CELLS[2] * _CELL_3D * 1e3:g} mm, the body) and an ideal-iron pole at Omega = 0 touching '
+                     'it, side faces insulated: B = mu0 Omega_0 / (d + a / mu_r) uniform along z, exact on P1. '
+                     'Reference F_z = -B^2 A / (2 mu0) (the gap stress on the lower face; the held pole above reads '
+                     "B = H = 0, the mu -> infinity limit of its stress; the plate's own stress on the side window "
+                     'faces cancels), force_x / _y 0, every torque 0 about the column axis. error = the largest '
+                     f'relative deviation (forces / F_z, torques / (F_z W)), tolerance {_TOLERANCE:g}.'),
+        specs=lambda: {_RUN: _gap_3d_spec()},
+        check=_check_gap_3d),
 )

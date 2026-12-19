@@ -239,8 +239,19 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   are the lab's) as is; mixed refused. The whole 2D rotor (its faces all on the band circle) reads the annulus: the
   full-circle integral is frame-free. Not in the 2D periodic steady-state study (validation; no steps).
 - Beside a periodic cut only the torque about the rotation axis (and the axial force) survive the sector join; a
-  translation cut is refused. Self-test `selftests_body_force.py` (iron plate across a uniform gap, triangles,
-  magnetostatics): the reader and surface path the transient types share; the series bookkeeping is not checked.
+  translation cut is refused.
+- Self-tests `selftests_body_force.py` (three tuples: definition_magnetostatics, definition_ac, definition3d): the iron
+  plate across a uniform gap on triangles, magnetostatics (`magnet_force_gap`) and magnetic_fields_ac without a
+  conductor (`magnet_ac_force_gap`: the time average = half the static pull at the peak external field), and on Kuhn
+  tetrahedra between two ideal-iron poles (`magnet3d_force_gap`, P1: the plate touches the Omega = 0 pole, whose held
+  elements read B = H = 0, so F = B^2 A / (2 mu0) with no 1 - 1 / mu_r; a 3D external_field holds phi_m on every
+  window face, side faces of a spanning plate too, so it cannot carry the 2D layout): exact, 1e-5, every
+  torque component 0. The one non-zero torque, `magnet_torque_ellipse` (tilted elliptic cylinder, infinite-element
+  window, 2D demagnetisation factors), selects an air circle around the body: the stress is read at the element means
+  ~h / 3 outside the outline, an error ~h kappa, large on the ellipse's own tips (recorded as `direct`, not checked);
+  tolerance 5e-2. The transient series bookkeeping and the magnetic_fields_ac_3d reader are not checked. Types without
+  force_calculation (magnetic_fields_h_transient(_3d), magnetostrictive_vibration) are refused by validation
+  (unknown feature type), never read as zero.
 
 ## Triangle meshes (MagneticFEMPhysics, MagneticACFEMPhysics)
 - Unknown A itself (planar A_z, axisymmetric A_phi), NOT psi: P1 cannot hold psi = B r^2 / 2 and int (nu / r) |grad

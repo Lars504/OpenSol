@@ -801,12 +801,13 @@ MAGNETOSTATICS_3D = PhysicsType(
 def _selftest_cases():
     """The 3D (tensor and tetrahedra) magnetostatics SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_3d import SELFTEST_CASES_3D
+    from .selftests_body_force import BODY_FORCE_3D_SELFTEST_CASES
     from .selftests_coils3d import COILS_3D_SELFTEST_CASES
     from .selftests_fem3d import FEM_3D_SELFTEST_CASES
     from .selftests_infinite import INFINITE_3D_CASES
     from .selftests_thin_layers import THIN_LAYER_3D_CASES
     return (*SELFTEST_CASES_3D, *FEM_3D_SELFTEST_CASES, *INFINITE_3D_CASES, *THIN_LAYER_3D_CASES,
-            *COILS_3D_SELFTEST_CASES)
+            *COILS_3D_SELFTEST_CASES, *BODY_FORCE_3D_SELFTEST_CASES)
 
 
 def register(registry):
