@@ -653,9 +653,14 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   rho with the 2D segment closed forms and Gauss the rest ('ring' rule, RING_INNER_POINTS); the self pair is the
   'self' outer rule x ring_integrals (never the planar closed form); the product / centroid tiers weight by r / r_c.
   Every dispatch goes through `_pair_kernel` / `_point_kernel` / `_radial_weights`: a new tier must handle ring
-  panels there, and RING_RULE_POINTS (imported by the electrostatics_bem estimators) follows the rules. Images: only
-  the ground plane z = const (axis 1); a mirror in r is refused. galerkin_rows / double_layer_rows refuse ring panels
-  (`_flat_only`): the FEM-BEM exterior is planar / 3D only.
+  panels there, and RING_RULE_POINTS (imported by the electrostatics_bem and bem_exterior estimators) follows the
+  rules. Images: only planes z = const (axis 1); a mirror in r is refused. A ring panel's `measure` is its ring area:
+  per-length quantities (surface_curls' d/ds) take `diameter` (= L), per-corner weights `corner_moments` (not
+  measure / 2). The FEM-BEM exterior's ring operators (module header): `cosine=True` threads Maue's cos(phi) kernel
+  f1 through the same tiers (galerkin_rows only; never the H-matrix or electrostatics_bem), and the ring double layer
+  swaps roles (outer rule on the SOURCE panel, ring_integrals of the target, `on_panel` principal value for the self
+  pair). The ring field's remainder keeps a ln rho / r curvature term integrated by Gauss as it is (near points, DL
+  self pairs): a tighter field needs its subtraction (the coefficient (4 r' / R+^2) grad_x R+), not a finer rule.
 
 - H-matrix (`bem_hmatrix.py`; electrostatics_bem method 'aca' only, the FEM-BEM exterior stays dense): everything
   inside is in cluster order (`ClusterTree.order`), products and `solve` take / return panel order. Blocks are stored
@@ -685,6 +690,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   every BEM; `surface_mesh.py` is unrelated.
 
 ## FEM-BEM exterior (`bem_coupling.py`; runtime: physics/potential bem_exterior)
+- Axisymmetric (r, z) (`exterior_surface(axisymmetric=True)`, ring panels): the 3D formulation on rings, W by Maue
+  with the cosine kernel (a second Galerkin pass per set), the block divided by RING_ANGLE (per radian like the FEM's
+  x r integrals; `ExteriorBlock.axisymmetric`, set_exterior_block refuses a mismatch). x_lo on the axis (`on_axis`)
+  is neither a side nor a plane: callers leave it out of both; planes z = const only.
 - Symmetric Costabel coupling: D = W + B^T V^-1 B per unit exterior coefficient, B = M / 2 - K (P0 test, P1 trial on
   the window-face trace; P2 faces split at their chord midpoints, so the hats sit on the P2 dofs: a variational
   crime). The block is SPD (3D) / PSD with D 1 = 0 projected (planar 2D zero net flux gauge, V shifted by ln R0 of

@@ -1,15 +1,15 @@
-"""The 'bem_exterior' feature of electrostatics and electric_currents on triangles (planar 2D) and tetrahedra: exact
-open space beyond the selected window faces by a FEM-BEM coupling (fem.bem_coupling; solver side FEMPotentialMixin.
-set_bem_exterior, set_exterior_applied_field), optionally in a uniform applied field: Params, texts, application,
-validation, memory and build-time estimates and the solve-method sentence. Rectangular cells and axisymmetric models
-take none."""
+"""The 'bem_exterior' feature of electrostatics and electric_currents on triangles (planar 2D or axisymmetric (r, z))
+and tetrahedra: exact open space beyond the selected window faces by a FEM-BEM coupling (fem.bem_coupling; solver side
+FEMPotentialMixin.set_bem_exterior, set_exterior_applied_field), optionally in a uniform applied field: Params, texts,
+application, validation, memory and build-time estimates and the solve-method sentence. Rectangular cells take
+none."""
 import math
 
 from ...core import time_estimate as te
 from ...core.constants import FACES, FACES_3D, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
 from ...fem.bem_coupling import (MAX_BOUNDARY_DOFS, exterior_bytes, exterior_flops, exterior_pair_bytes,
-                                 factor_fill_bytes)
+                                 exterior_ring_functions, factor_fill_bytes)
 from ...model.definition_helpers import element_order, is_axisymmetric, numpy_calls
 from ...model.definition_infinite import INFINITE_ELEMENTS_FEATURE
 from ...model.definition_periodic import PERIODIC_FEATURE
@@ -23,6 +23,7 @@ _COEFFICIENT = {'currents': 'sigma_exterior', 'electrostatics': 'eps_r_exterior'
 _DOF_LIMIT = 50_000
 _FACE_AREA = math.sqrt(3.0) / 4.0   # x h^2: an equilateral face of edge h
 _SYMMETRY_FEATURE = 'symmetry'
+_AXIS_FACE = 'x_lo'   # axisymmetric (r, z): the axis r = 0, no surface (neither an exterior face nor an image plane)
 
 
 # ---- params ----
@@ -59,7 +60,8 @@ _APPLIED_HELP = (
     'the exterior must fit it: E0 parallel to an insulating plane (no condition, symmetry), normal to a grounded one '
     '(0 V voltage) with applied_potential - E0 . x = 0 on it (a grounded x_lo at x = 0: applied_potential 0). Planar '
     '2D: x / y only, and without a grounded plane the potential level stays free (a voltage reference is still '
-    'needed). Follows reuse_build (a new right-hand side, no re-assembly).')
+    'needed). Axisymmetric (r, z): applied_field_y only (along the axis z; a grounded plane z = const needs it, an '
+    'insulating one cannot take it). Follows reuse_build (a new right-hand side, no re-assembly).')
 _APPLIED_PARAMS = tuple(
     Param(f'applied_field_{axis}', 'float', 0.0, label=f'Applied field, {axis} component', unit='V/m',
           follows_parameters=True, help=_APPLIED_HELP.format(axis=axis),
@@ -68,8 +70,9 @@ _APPLIED_PARAMS = tuple(
     Param('applied_potential', 'float', 0.0, label='Applied potential at the origin', unit='V',
           follows_parameters=True,
           help='Potential of the applied field at the coordinate origin (x = y = z = 0): far away the potential tends '
-               'to applied_potential - E0 . x. With the field 0 and this value set, 3D: the potential at infinity '
-               '(planar 2D: no effect). A grounded plane outside the exterior needs the applied potential 0 V on it.',
+               'to applied_potential - E0 . x. With the field 0 and this value set, 3D and axisymmetric: the potential '
+               'at infinity (planar 2D: no effect). A grounded plane outside the exterior needs the applied potential '
+               '0 V on it.',
           tip='Potential of the imposed far field at the coordinate origin.'),)
 _APPLIED_NAMES = tuple(param.name for param in _APPLIED_PARAMS)
 
@@ -86,7 +89,7 @@ def _apply(kind):
             raise ValueError(f"{BEM_EXTERIOR_FEATURE} '{feature_spec.name}' needs a triangle or tetrahedron mesh")
         faces = tuple(selection.outer_faces) if selection is not None and selection.outer_faces else None
         if faces is None:
-            faces = FACES_3D if ctx.domain.grid_kind == TETRAHEDRON_MESH else FACES
+            faces = _window_faces(ctx.domain.grid_kind == TETRAHEDRON_MESH, getattr(solver, 'axisymmetric', False))
         setter(faces, values[name], max_boundary_dofs=values['max_boundary_dofs'])
         ctx.follow_parameters(feature_spec.params, values, (name,), solver.set_exterior_coefficient, solver,
                               f"feature '{feature_spec.name}'")
@@ -112,10 +115,16 @@ def _entities(spec, selection) -> set:
         return set()
 
 
-def exterior_faces(spec, feature) -> tuple:
+def _window_faces(three_d, axisymmetric) -> tuple:
+    """The window faces that are surfaces: FACES_3D / FACES, axisymmetric without the axis x_lo."""
+    window = FACES_3D if three_d else FACES
+    return tuple(face for face in window if not (axisymmetric and face == _AXIS_FACE))
+
+
+def exterior_faces(spec, feature, axisymmetric=False) -> tuple:
     """(exterior faces, plane faces) of a bem_exterior feature: its selected outer faces (none: every window face) and
-    the other window faces (infinite planes by images)."""
-    window = FACES_3D if spec.is_3d else FACES
+    the other window faces (infinite planes by images); axisymmetric: the axis x_lo is neither."""
+    window = _window_faces(spec.is_3d, axisymmetric)
     selected = _entities(spec, feature.selection) & set(window)
     faces = tuple(face for face in window if face in selected) or window
     return faces, tuple(face for face in window if face not in faces)
@@ -145,9 +154,9 @@ def _plane_problem(vctx, physics_type, feature) -> str | None:
 
 
 def _issues(kind):
-    """validate hook: one per physics; no axisymmetric model, infinite elements or periodic conditions; no other
-    feature on an exterior face; plane faces (the window faces it leaves out) one per axis, insulating (nothing,
-    symmetry) or grounded (a 0 V voltage)."""
+    """validate hook: one per physics; no infinite elements or periodic conditions; no other feature on an exterior
+    face; plane faces (the window faces it leaves out) one per axis, insulating (nothing, symmetry) or grounded (a 0 V
+    voltage); axisymmetric: not the axis x_lo, planes z = const only."""
     def issues_of(vctx, physics_spec, feature_spec, values):
         path = feature_path(physics_spec, feature_spec)
         issues = []
@@ -157,14 +166,24 @@ def _issues(kind):
                                                'already sets it (select all its faces in one feature)'))
         physics_type = vctx.registry.physics_type(physics_spec.type)
         settings = vctx.values(physics_type.settings, physics_spec.settings) or {}
-        if is_axisymmetric(settings):
-            issues.append(Issue('error', path, 'the BEM exterior is planar 2D or 3D (no axisymmetric kernel)'))
+        axisymmetric = is_axisymmetric(settings)
         for feature in physics_spec.features:
             if feature.enabled and feature.type in (INFINITE_ELEMENTS_FEATURE, PERIODIC_FEATURE):
                 issues.append(Issue('error', path, f"{feature.type} '{feature.name}' beside a BEM exterior: keep one "
                                                    'open boundary (the exterior images the other window faces as '
                                                    'infinite planes, which a periodic cell has not)'))
-        faces, planes = exterior_faces(vctx.spec, feature_spec)
+        faces, planes = exterior_faces(vctx.spec, feature_spec, axisymmetric)
+        if axisymmetric:
+            if _AXIS_FACE in _entities(vctx.spec, feature_spec.selection):
+                issues.append(Issue('error', path, f'{_AXIS_FACE} is the axis r = 0 in axisymmetric geometry, no '
+                                                   'surface: leave it out (the faces z = const close the exterior '
+                                                   'boundary there)'))
+            radial = [face for face in planes if face[0] == 'x']
+            if radial:
+                issues.append(Issue('error', path, f"{', '.join(radial)} (r = const) lies outside the exterior "
+                                                   'faces: an axisymmetric exterior takes infinite planes z = const '
+                                                   'only (y_lo / y_hi; a mirror in r is no surface of revolution): '
+                                                   'select it'))
         axes = [face[0] for face in planes]
         doubled = sorted({axis for axis in axes if axes.count(axis) > 1})
         if doubled:
@@ -187,19 +206,23 @@ def _issues(kind):
                     issues.append(Issue('error', path, f"{feature.type} '{feature.name}' on {', '.join(on_plane)}: "
                                                        'a window face outside the exterior is an infinite plane; it '
                                                        f'takes no {problem}'))
-        issues.extend(Issue('error', path, text) for text in _applied_problems(vctx, physics_spec, planes, values))
+        issues.extend(Issue('error', path, text)
+                      for text in _applied_problems(vctx, physics_spec, planes, values, axisymmetric))
         return issues
     return issues_of
 
 
-def _applied_problems(vctx, physics_spec, planes, values) -> list:
+def _applied_problems(vctx, physics_spec, planes, values, axisymmetric=False) -> list:
     """The applied field against the planes (set_exterior_applied_field checks the potential level at the solve): no
-    z component in 2D, parallel to an insulating plane, normal to a grounded one (a face of an enabled voltage
-    feature)."""
+    z component in 2D, no r (x) component axisymmetric, parallel to an insulating plane, normal to a grounded one (a
+    face of an enabled voltage feature)."""
     field = {axis: float((values or {}).get(f'applied_field_{axis}') or 0.0) for axis in 'xyz'}
     problems = []
     if not vctx.spec.is_3d and field['z']:
         problems.append('applied_field_z needs a 3D model (planar 2D: x / y only)')
+    if axisymmetric and field['x']:
+        problems.append('an axisymmetric applied field lies along the axis: applied_field_x (radial) must be 0, '
+                        'applied_field_y is the z component')
     grounded = set()
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'voltage':
@@ -229,17 +252,17 @@ def _surface(faces, extent, three_d) -> float:
     return total
 
 
-def _sizes(faces, mesh, order) -> tuple:
+def _sizes(faces, planes, mesh, order) -> tuple:
     """(panels, trace dofs, image sets) guessed for exterior faces on a mesh estimate: facets at the largest element
-    size (meshes coarsen outward), P2 split 2x (2D) / 4x (3D); trace dofs ~ panels (2D) / panels / 2 (3D)."""
+    size (meshes coarsen outward), P2 split 2x (2D, rings too) / 4x (3D); trace dofs ~ panels (2D) / panels / 2 (3D);
+    2^planes sets."""
     three_d = getattr(mesh, 'kind', TRIANGLE_MESH) == TETRAHEDRON_MESH
     extent = getattr(mesh, 'extent', None)
     spacing = float(getattr(mesh, 'dx_max', 0.0) or 0.0)
     if not extent or not spacing > 0.0:
         return 0.0, 0.0, 1
     size = _surface(faces, extent, three_d)
-    window = FACES_3D if three_d else FACES
-    n_sets = 2 ** (len(window) - len(faces))
+    n_sets = 2 ** len(planes)
     if three_d:
         panels = size / (_FACE_AREA * spacing * spacing) * (4.0 if order == 2 else 1.0)
         return panels, 0.5 * panels, n_sets
@@ -254,8 +277,8 @@ def _memory(values, n_selected_cells, mesh, context):
     features = enabled_exterior(context.physics_spec)
     if not features or getattr(mesh, 'kind', None) not in GRIDS:
         return MemoryEstimate()
-    faces, _ = exterior_faces(context.spec, features[0])
-    panels, dofs, _ = _sizes(faces, mesh, 2)
+    faces, planes = exterior_faces(context.spec, features[0], is_axisymmetric(context.physics_spec.settings))
+    panels, dofs, _ = _sizes(faces, planes, mesh, 2)
     return MemoryEstimate.from_items(host_items=(
         ('BEM exterior build peak (single layer, Schur rows, hypersingular block; float64)',
          exterior_bytes(panels, dofs)),
@@ -266,18 +289,24 @@ def _memory(values, n_selected_cells, mesh, context):
 def exterior_build_time(settings_values, mesh, context, shapes):
     """build_time_estimate part: the pair integrals (single / double layer, curl products over every image set), the
     dense Cholesky and Schur products, and the block's fill in the first factorisation (n^3 / 3); sizes guessed from
-    the window extent and the largest element size (_sizes)."""
+    the window extent and the largest element size (_sizes); axisymmetric: ring panels, their complete elliptic
+    integrals (bem_coupling.exterior_ring_functions, priced as electrostatics_bem's ring entries:
+    definition_bem.elliptic_parts) and the cosine Galerkin pass."""
+    from .definition_bem import elliptic_parts
     features = enabled_exterior(context.physics_spec)
     if not features or mesh.kind not in GRIDS:
         return te.TimeEstimate()
-    faces, _ = exterior_faces(context.spec, features[0])
-    panels, dofs, n_sets = _sizes(faces, mesh, element_order(settings_values))
+    ring = is_axisymmetric(settings_values)
+    faces, planes = exterior_faces(context.spec, features[0], ring)
+    panels, dofs, n_sets = _sizes(faces, planes, mesh, element_order(settings_values))
     if not panels:
         return te.TimeEstimate(not_estimated=('BEM exterior (no window extent or element size)',))
     flops = exterior_flops(panels, dofs, n_sets) + dofs ** 3 / 3.0
+    elliptic = elliptic_parts(exterior_ring_functions(panels, n_sets)) if ring else ()
     return te.TimeEstimate((te.TimeItem('BEM exterior: pair integrals, dense Cholesky and Schur block', 'build', 1.0,
-                                        'exact', (te.HostStream(exterior_pair_bytes(panels, n_sets)),
-                                                  te.DenseFlops(flops, host=True), numpy_calls(80 * n_sets))),))
+                                        'exact', (te.HostStream(exterior_pair_bytes(panels, n_sets, ring)),
+                                                  te.DenseFlops(flops, host=True),
+                                                  numpy_calls((120 if ring else 80) * n_sets), *elliptic)),))
 
 
 def with_exterior_build_time(build_time):
@@ -312,21 +341,25 @@ def _description(kind) -> str:
         'FEM-BEM coupling (fem.bem_coupling): beyond the selected outer faces (none selected: every window face) lies '
         f'a homogeneous unbounded medium of {_MEDIUM[kind]}; its Laplace exterior is solved exactly by boundary '
         'elements on those faces (symmetric Costabel coupling: single layer, double layer and hypersingular operators '
-        'of P1 traces on flat panels, P2 faces split at their midpoints) and enters the FEM matrix as one dense '
-        'symmetric block on the face dofs (no extra unknowns; 8 n^2 bytes, refused beyond max_boundary_dofs or the '
-        'free host memory). An alternative to infinite elements without a layer to mesh: the window can hug the '
+        'of P1 traces on flat or ring panels, P2 faces split at their midpoints) and enters the FEM matrix as one '
+        'dense symmetric block on the face dofs (no extra unknowns; 8 n^2 bytes, refused beyond max_boundary_dofs or '
+        'the free host memory). An alternative to infinite elements without a layer to mesh: the window can hug the '
         'structure. The other window faces are infinite planes by images, at most one per axis: insulating (no '
         'condition, or a symmetry face) or grounded (a voltage feature at 0 V: the reference; its '
-        f'{flux} result counts the window part of the plane only, {matrix} balances the whole plane). 3D: the '
-        f'potential is 0 at infinity (a voltage reference: the {flux} to infinity leaves the terminal balance there). '
-        f'Planar 2D: the net {flux} into the exterior is held at 0 (a net line {flux} has a potential growing like '
-        'ln r) and the potential at infinity is free, so a voltage reference is needed (a voltage feature, or a '
-        'grounded plane). applied_field_x / _y / _z and applied_potential impose a uniform field from far away (V -> '
-        'applied_potential - E0 . x at infinity: a dielectric or a conductor in a uniform field); the exterior carries '
-        'only the scattered part, the incident potential enters the right-hand side, and it must fit the planes '
-        '(parallel to an insulating one, normal to a grounded one and 0 V on it). The elements beside the exterior '
-        'faces must be solved (conducting / dielectric). Not with '
-        'infinite elements, periodic conditions, other conditions on the exterior faces, axisymmetric models, moving '
+        f'{flux} result counts the window part of the plane only, {matrix} balances the whole plane). 3D and '
+        f'axisymmetric: the potential is 0 at infinity (a voltage reference: the {flux} to infinity leaves the '
+        'terminal balance there). Axisymmetric (r, z): ring panels (the 3D exterior of the bodies of revolution: the '
+        'single layer, double layer and hypersingular operators averaged over the rings, complete elliptic '
+        'integrals); x_lo is the axis (no face: the faces z = const close the boundary there), so the exterior holds '
+        'x_hi and the y faces it is given, the planes are z = const only, the applied field is axial '
+        f'(applied_field_y), and the {flux} is that of the whole rings. Planar 2D: the net {flux} into the exterior '
+        f'is held at 0 (a net line {flux} has a potential growing like ln r) and the potential at infinity is free, '
+        'so a voltage reference is needed (a voltage feature, or a grounded plane). applied_field_x / _y / _z and '
+        'applied_potential impose a uniform field from far away (V -> applied_potential - E0 . x at infinity: a '
+        'dielectric or a conductor in a uniform field); the exterior carries only the scattered part, the incident '
+        'potential enters the right-hand side, and it must fit the planes (parallel to an insulating one, normal to a '
+        'grounded one and 0 V on it). The elements beside the exterior faces must be solved (conducting / '
+        'dielectric). Not with infinite elements, periodic conditions, other conditions on the exterior faces, moving '
         'meshes or rectangular cells; one per physics.')
 
 

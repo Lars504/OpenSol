@@ -835,14 +835,14 @@ _SCALAR_OUTPUTS_HELP = {
 
 
 # ---- validation helpers (CPU only) ----
-def _has_anchor(vctx, physics_spec):
+def _has_anchor(vctx, physics_spec, settings_values=None):
     """True when an enabled voltage or terminal feature with drive voltage (definition_terminals.anchors: a floating /
     charge / current-driven one does not fix the level), an enabled electrolyte with ions or infinite elements exist,
-    an antiperiodic phi wrap / periodic_condition fixes the level (no constant mode), or a 3D bem_exterior (ground at
-    infinity; planar 2D holds the net flux instead)."""
+    an antiperiodic phi wrap / periodic_condition fixes the level (no constant mode), or a 3D or axisymmetric
+    (settings_values) bem_exterior (ground at infinity; planar 2D holds the net flux instead)."""
     if antiperiodic_wrap(vctx) or has_infinite_elements(physics_spec) or antiperiodic_cut(vctx, physics_spec):
         return True
-    if vctx.spec.is_3d and enabled_exterior(physics_spec):
+    if (vctx.spec.is_3d or is_axisymmetric(settings_values)) and enabled_exterior(physics_spec):
         return True
     return any(anchors(feature) or _electrolyte_anchors(vctx, feature) for feature in physics_spec.features)
 
@@ -956,7 +956,8 @@ def _make_validate(kind):
         path = ('physics', physics_spec.name)
         issues = []
         order = azimuthal_order_of(settings_values)
-        if not _has_anchor(vctx, physics_spec) and not order:   # an order m != 0 anchors by its m^2 / r^2 term
+        # an order m != 0 anchors by its m^2 / r^2 term
+        if not _has_anchor(vctx, physics_spec, settings_values) and not order:
             alternatives = 'a Voltage boundary condition, a Terminal or an Electrolyte' if KINDS[kind].with_ions \
                 else 'a Voltage boundary condition or a Terminal'
             floating = ('; floating / charge / current-driven electrodes do not fix the level, they need such a '
