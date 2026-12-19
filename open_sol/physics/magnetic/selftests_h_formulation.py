@@ -1,15 +1,16 @@
 """Self-tests of magnetic_fields_h_transient (h_formulation.py): the transport AC loss of a round superconducting wire
 (E-J power law) against an independent 1D power-law solution of the same wire, Norris's critical-state value and the
 energy balance; the magnetisation AC loss of a long superconducting cylinder in an axial field (axisymmetric, a half
-model on a symmetry plane) against an independent 1D power-law solution in r (Bean's closed form reported). Registered
-by definition_h (H_FORMULATION_SELFTEST_CASES)."""
+model on a symmetry plane) against an independent 1D power-law solution in r (Bean's closed form reported); a uniform
+applied field over a saturating window (planar bh_curve table, axisymmetric J_s curve) relaxing to B = B(H0) with the
+stored energy (H0 B(H0) - W(H0)) V. Registered by definition_h (H_FORMULATION_SELFTEST_CASES)."""
 import math
 
 from ...core.constants import MU0, TRIANGLE_MESH
 from ...model.schema import GLOBAL_DERIVED_OPERATION, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks
-from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           RefinementSpec, SolverDefaultsSpec, StudySpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
 
 H_TYPE_NAME = 'magnetic_fields_h_transient'   # = definition_h.MAGNETIC_H_TYPE_NAME (not imported)
 _PHYSICS = 'magnetic'
@@ -212,6 +213,87 @@ def _check_rod(results_by_name):
     return checks.result(penetration_field_A_per_m=_CRITICAL * _ROD_RADIUS, bean_cycle_loss_J=_bean_cylinder_loss())
 
 
+# ---- magnetic_h_saturable_uniform_field ----
+_SAT_SQUARE, _SAT_CELL = 0.01, 2.5e-3            # m: planar window side, triangle size
+_SAT_TABLE = ((100.0, 0.5), (300.0, 1.0), (1000.0, 1.4), (5000.0, 1.7))   # bh_curve rows (H [A/m], B [T])
+_SAT_FIELD = (360.0, 480.0)                      # A/m: planar H0 (|H0| = 600: inside the 300 - 1000 segment)
+_SAT_RADIUS, _SAT_HEIGHT, _SAT_AXIAL_CELL = 5e-3, 5e-3, 1.25e-3   # m: axisymmetric window r <= R, z in [0, h]
+_SAT_PERMEABILITY, _SAT_POLARIZATION, _SAT_AXIAL = 1000.0, 1.5, 2000.0   # mu_dc, J_s [T], axial H0 [A/m]
+_SAT_STEP, _SAT_STEPS = 1e-3, 6                  # s, backward-Euler steps (eddy time mu L^2 / rho_air ~ 0.1 us)
+_SAT_TOLERANCE = 1e-6                            # relative: the Newton tolerance (1e-9) and the relaxation
+_SAT_FLUX_TOLERANCE = 1e-5                       # relative: the float32 element field
+_SAT_BALANCE_TOLERANCE = 1e-6                    # |energy_balance_error| / input_energy
+
+
+def _table_stored_energy(field_strength) -> tuple:
+    """(B(H0) [T], stored energy density H0 B - int_0^H0 B dH [J/m^3]) of _SAT_TABLE (linear between the rows from
+    the origin; H0 below the last row), by the trapezoid rule over the segments (exact for the linear segments)."""
+    nodes = ((0.0, 0.0),) + _SAT_TABLE
+    coenergy = 0.0
+    for (low_h, low_b), (high_h, high_b) in zip(nodes[:-1], nodes[1:]):
+        if field_strength <= high_h:
+            flux = low_b + (high_b - low_b) * (field_strength - low_h) / (high_h - low_h)
+            coenergy += 0.5 * (low_b + flux) * (field_strength - low_h)
+            return flux, field_strength * flux - coenergy
+        coenergy += 0.5 * (low_b + high_b) * (high_h - low_h)
+    raise ValueError(f'H0 = {field_strength} A/m lies beyond the table')
+
+
+def _saturable_spec(axisymmetric):
+    """The window filled with the saturating material, every face at the default (axisymmetric: x_lo the axis), a
+    constant external_field H0 = B0 / mu0 held there, a B_y probe; no conductor (air_resistivity only)."""
+    if axisymmetric:
+        size, cell, flux = (_SAT_RADIUS, _SAT_HEIGHT), _SAT_AXIAL_CELL, (0.0, MU0 * _SAT_AXIAL)
+        properties = {'mu_dc': _SAT_PERMEABILITY, 'saturation_polarization': _SAT_POLARIZATION}
+        settings = {'geometry': 'axisymmetric'}
+    else:
+        size, cell, flux = (_SAT_SQUARE, _SAT_SQUARE), _SAT_CELL, tuple(MU0 * value for value in _SAT_FIELD)
+        properties = {'bh_curve': [list(row) for row in _SAT_TABLE]}
+        settings = {'thickness': 1.0}
+    features = [FeatureSpec('applied', 'external_field', ['all'], {'B_x': flux[0], 'B_y': flux[1],
+                                                                   'waveform': 'constant'}),
+                FeatureSpec('centre_B', 'probe', ['centre_point'], {'component': 'B_y'})]
+    return ModelSpec(
+        title=f"Saturating {'cylinder in an axial' if axisymmetric else 'square in an oblique'} constant field (H "
+              'formulation, co-energy exactness)',
+        domain=DomainSpec(size_x=size[0], size_y=size[1]),
+        geometry=[GeometrySpec('core', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': size[0], 'y1': size[1]}),
+                  GeometrySpec('centre_point', 'point', {'x': 0.53 * size[0], 'y': 0.47 * size[1]})],
+        materials=[MaterialSpec('iron', properties=properties, selection=['core'])],
+        physics=[PhysicsSpec(_PHYSICS, H_TYPE_NAME, settings={**settings, 'time_step': _SAT_STEP,
+                                                              'nonlinear_tolerance': 1e-9,
+                                                              'nonlinear_max_iterations': 100},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=cell)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _SAT_STEP * _SAT_STEPS}),
+        derived_values=[_value('W_mag', 'magnetic_energy'), _value('E_in', 'input_energy'),
+                        _value('balance_error', 'energy_balance_error')])
+
+
+def _check_saturable(results_by_name):
+    """Per run: magnetic_energy = (H0 B(H0) - W(H0)) x the window volume (planar area x thickness 1 m, axisymmetric
+    pi R^2 h), the probed B_y = B(H0) H0_y / |H0|, the energy balance."""
+    from .selftests_h_formulation3d import saturated_stored_energy
+    checks = SubChecks()
+    planar_field = math.hypot(*_SAT_FIELD)
+    cases = {'planar': (_table_stored_energy(planar_field), _SAT_SQUARE ** 2, _SAT_FIELD[1] / planar_field),
+             'axisymmetric': (saturated_stored_energy(_SAT_AXIAL, _SAT_PERMEABILITY, _SAT_POLARIZATION),
+                              math.pi * _SAT_RADIUS ** 2 * _SAT_HEIGHT, 1.0)}
+    expected = {}
+    for name, ((flux_density, density), volume, share) in cases.items():
+        results = results_by_name[name]
+        derived = results.summary()['derived']
+        expected[f'{name}_energy_expected_J'] = density * volume
+        checks.add_relative(f'{name}_magnetic_energy', float(derived['W_mag']), density * volume, _SAT_TOLERANCE)
+        probe = results.result(_PHYSICS, 'centre_B')['values']
+        checks.add_error(f'{name}_probe_B_y', abs(float(probe[-1]) - flux_density * share) / flux_density,
+                         _SAT_FLUX_TOLERANCE)
+        checks.add_error(f'{name}_energy_balance', abs(float(derived['balance_error'])) / abs(float(derived['E_in'])),
+                         _SAT_BALANCE_TOLERANCE)
+    return checks.result(**expected)
+
+
 H_FORMULATION_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h_norris_round_wire',
@@ -245,4 +327,22 @@ H_FORMULATION_SELFTEST_CASES = (
                      '/ J_c per length is only reported (below E_c the current creeps under J_c and the loss lies '
                      f'above it); |energy_balance_error| / loss_energy <= {_BALANCE_TOLERANCE:g}.'),
         specs=lambda: {'run': _rod_spec()}, check=_check_rod),
+    SelfTestCase(
+        name='magnetic_h_saturable_uniform_field',
+        label='Magnetic fields, H formulation: a saturating material in a uniform applied field (planar table, '
+              'axisymmetric J_s curve)',
+        description=('magnetic_fields_h_transient, two runs on uniform triangles, no conductor (air_resistivity '
+                     f'only), a constant external_field held on every face, {_SAT_STEPS} backward-Euler steps of '
+                     f"{_SAT_STEP:g} s, Newton tolerance 1e-9. 'planar': a {_SAT_SQUARE * 1e3:g} mm square "
+                     f'({_SAT_CELL * 1e3:g} mm triangles) filled with a bh_curve material {list(_SAT_TABLE)}, H0 = '
+                     f"{_SAT_FIELD} A/m (within a segment). 'axisymmetric': a cylinder r <= {_SAT_RADIUS * 1e3:g} mm, "
+                     f'z in [0, {_SAT_HEIGHT * 1e3:g}] mm ({_SAT_AXIAL_CELL * 1e3:g} mm triangles, x_lo the axis) of '
+                     f'mu_dc {_SAT_PERMEABILITY:g}, saturation_polarization {_SAT_POLARIZATION:g} T in an axial H0 = '
+                     f'{_SAT_AXIAL:g} A/m (the knee). Each relaxes to the uniform B(H0): magnetic_energy = (H0 B(H0) '
+                     f'- W(H0)) V, W the co-energy int_0^H0 B dH (relative {_SAT_TOLERANCE:g}: the saturable point '
+                     'quadrature, planar and r-weighted, and the stored energy int H dB), the probed B_y = B(H0) '
+                     f'H0_y / |H0| (relative {_SAT_FLUX_TOLERANCE:g}: float32), |energy_balance_error| / input_energy '
+                     f'<= {_SAT_BALANCE_TOLERANCE:g}. Tolerances set before a first run (uncalibrated).'),
+        specs=lambda: {'planar': _saturable_spec(False), 'axisymmetric': _saturable_spec(True)},
+        check=_check_saturable),
 )

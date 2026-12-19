@@ -10,9 +10,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   then magnetostatics_3d (own per-axis mu_dc Params, the 2D saturation / bh_curve / nonlinear settings objects), then
   magnetic_fields_ac_3d (tetrahedra only), then magnetic_fields_transient (triangles only, `definition_transient.py`).
   magnetic_fields_transient_3d (tetrahedra only, `definition_transient3d.py`), then magnetic_fields_h_transient
-  (`definition_h.py`, planar or axisymmetric triangles; it reuses the mu_dc / sigma_dc Params and the superconductor FeatureType of
-  `definition_magnets.superconductor_feature(grids, description=)`), then magnetic_fields_h_transient_3d
-  (`definition_h3d.py`, tetrahedra; the magnetostatics_3d mu_dc and AC 3D sigma_dc Params), then magnetostrictive_vibration
+  (`definition_h.py`, planar or axisymmetric triangles; it reuses the mu_dc / sigma_dc Params, the magnetostatics J_s /
+  bh_curve Params with H-formulation help texts and the superconductor FeatureType of
+  `definition_magnets.superconductor_feature(grids, description=)`; its saturation helpers `h_saturation_issues`,
+  `add_h_bh_curves`, `h_saturable_fraction` are public for the 3D type), then magnetic_fields_h_transient_3d
+  (`definition_h3d.py`, tetrahedra; the magnetostatics_3d mu_dc, J_s and bh_curve and AC 3D sigma_dc Params), then
+  magnetostrictive_vibration
   (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params). Both transient
   types also register `definition_machine`'s machine_outputs / machine_series (rotating-machine post-processing).
   `selftests_coupled.py` is registered by coupling/definitions_magnetic, `selftests_curie.py` by
@@ -1325,8 +1328,24 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   line search holds because the re-solve error is <= 1 % of tolerance x max |h| < 1 % of |update| before convergence.
   Every failure raises FieldNotConverged, which `_advance` turns into StepController.newton_failed (also without
   adaptive steps: a quarter step, growing back); the run stops only below min_step.
-- A linear model (no superconductor) keeps its factor while c0 / dt holds (`_linear_key`); invalidate it on any
-  material or face change (`_built` False rebuilds; the Kim J_c lag uses `_mean_flux` of the last accepted step).
+- A linear model (no superconductor, no saturable element) keeps its factor while c0 / dt holds (`_linear_key`);
+  invalidate it on any material or face change (`_built` False rebuilds; the Kim J_c lag uses `_mean_flux` of the last
+  accepted step).
+- Saturation (both H types; `h_saturation.SaturableMass`, curves `saturation.*_coenergy_terms`, H-indexed: never invert
+  the A types' B-indexed terms): the saturating elements (J_s > 0 with mu_dc > 1, or a bh_curve region) leave M (their
+  mu blocks / mu are zeroed in the linear mass, 3D the mass data of group 0) and enter Phi through the point term at a
+  rule exact for the Whitney mass (planar degree 2, axisymmetric degree 3 with r in the point weights, tetrahedra
+  degree 2): with a constant curve the point sums are the exact mass, so a new element pass must keep that rule. Every
+  quantity that read M for the magnetic part now needs the point term too: the residual (`_magnetic` forces), the
+  tangent (2D `_tangent` blocks, 3D its own pattern group, the last one), the line search (`line_terms`: the curve along
+  the direction, relative to alpha = 0 since slope0 already holds it), the stored energy (H . B - W, not h^T M h / 2)
+  and the work in `_accept`, the element B (point mean) of the fields and of Kim's J_c. The BDF history is of B:
+  `_flux_history` re-evaluates B(H) of the kept h of the last two steps (single-valued curve: no per-point B state to
+  save or restore). `_nonlinear` means superconductors or saturation (3D: `_superconducting` for the power-law parts).
+  Refused: J_s beside differing mu_dc axes (build ValueError, validation error via `definition_h.h_saturation_issues`),
+  a table beside J_s (refuse_curve_conflicts); no hysteresis / remanence / Curie properties exist in these types. The
+  external field is held as H_t (n x H) whatever the face material, so saturable elements on held faces are well
+  defined (the feature's B is mu0 x the applied H, not the B there).
 - Energies per depth inside, x depth (thickness / 2 pi) x the window mirror factor in `scalars`; the balance error is
   dt (-lambda . I - h_free . r_free): it measures the Newton residual outside span C, so keep the multiplier the
   least-squares one of the converged residual.
@@ -1337,7 +1356,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   structure: keep the two in step when changing either. Unknowns: Whitney circulations on `nedelec_dofs_3d(mesh, 1)`
   (dof = mesh edge, lower -> higher node, no signs: tets keep ascending nodes); J = curl H per element; B / H are
   element means of the Whitney field ((grad L_b - grad L_a) / 4).
-- Scope: linear diagonal mu only, straight elements (curved raises), no PML shell use (window elements only; a hole in
+- Scope: linear diagonal mu or isotropic saturation (bullet "Saturation" of the 2D type), straight elements (curved raises), no PML shell use (window elements only; a hole in
   the window boundary raises), no closed conductor rings (a ring's net current needs a thick cut / the air's first
   cohomology; a conductor feature with no window-side patch raises).
 - No gauge: rho_air in every non-conducting element makes (c0 / dt) M + curl^T rho curl SPD, and the gradient part of
@@ -1470,12 +1489,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   against a 1D power-law solution in the enclosed current u(r) and against Norris (looser: at E ~ E_c the power law
   carries J slightly above J_c, so its loss lies below Bean's); an axisymmetric cylinder in an axial field filling a
   two-row window above a y_lo symmetry plane (the axis, the r weights, the even mirror hold and the image factor in one
-  run) against a 1D power-law solution in r (Bean only reported, as for the A slab). Tolerances set before a first
-  run (uncalibrated).
-- `selftests_h_formulation3d.py` (definition_h3d), one case of two cheap runs: a copper slab filling the window (PMC x,
+  run) against a 1D power-law solution in r (Bean only reported, as for the A slab); a cheap case of a saturating
+  window (planar bh_curve, axisymmetric J_s) in a held uniform field: the relaxed B(H0) and the stored energy (H0 B -
+  W) V (the table's reference integrates the rows itself, the J_s one is
+  `selftests_h_formulation3d.saturated_stored_energy`: neither calls saturation.py). Tolerances set before a first run
+  (uncalibrated).
+- `selftests_h_formulation3d.py` (definition_h3d), one case of three cheap runs: a copper slab filling the window (PMC x,
   insulation y, z faces holding a sine H_x; BDF2) against the 1D skin-effect loss per cycle, and a conducting block in
   a constant oblique field held on every face (the uniform-field relaxation: magnetic energy = (1/2) B0^2 / mu0 V checks
-  the Whitney mass, no final loss, zero moment, probed B_y). Superconductors are not exercised (a 3D SC case is not
+  the Whitney mass, no final loss, zero moment, probed B_y), plus the same field over a cube of J_s material (the
+  co-energy stored energy, probed B(H0)). Superconductors are not exercised (a 3D SC case is not
   compute-light). A second case of three runs: a square bar crossing the window with a DC-stepped transport current
   (uniform J = I / A, Joule loss and the reaction voltage at steady state: exact on any mesh, so 5 mm cubes; the field
   outside is not checked), the same bar as a half model on a symmetry plane (joined conductor), and the uniform run on

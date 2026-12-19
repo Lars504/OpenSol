@@ -11,27 +11,34 @@ E = E_c (|J| / J_c)^n sign(J) (Kim J_c(B) = J_c0 / (1 + |B| / B_0) at the elemen
 lag), normal conductors E = J / sigma_dc (the sigma_dc_xx array is the out-of-plane conductivity), every other
 element (air, iron, insulators) E = rho_air J with the air_resistivity setting (default 1 Ohm m: the usual floor; its
 eddy time mu0 L^2 / rho_air is far below any step, and it keeps the curl-curl term definite, so the factor is SPD).
-mu = mu0 mu_dc_xx / mu_dc_yy (linear, diagonal) in the Whitney mass. Element weights w_K: planar |K| (per depth: x
+mu = mu0 mu_dc_xx / mu_dc_yy (linear, diagonal) in the Whitney mass; saturating elements (saturation_polarization > 0
+with mu_dc > 1, isotropic, or a bh_curve: add_bh_curve) follow B = mu(|H|) H (h_saturation.SaturableMass: the
+co-energy term (1 / dt) sum_q w_q [c0 W(H_q) - B_hist . H_q] at the points of a rule exact for their Whitney mass,
+planar degree 2, axisymmetric degree 3 with r in the weights; B_hist the BDF history of B, not H), out of M.
+Anisotropic saturation, hysteresis and remanence are not modelled (J_s with differing mu_dc axes raises; the type has
+no ja_* / remanence properties). The external field is held as H_t whatever the material on the face, so a saturable
+element there is well defined (its B is B(H), not the B0 of the feature). Element weights w_K: planar |K| (per depth: x
 thickness in the scalars), axisymmetric int r dA = r_c |K| per radian (x 2 pi): the r-weighted Whitney mass (exact
 cubic moments of the barycentrics), the curl term w_K E c and tangent w_K dE/dJ c c^T, so the r weights live in the
 element blocks and a step costs the same as planar. The axis x_lo (r = 0) is natural: its edges (H_z) stay free, the
 boundary term vanishes with r, and H_r on the axis needs no condition (its r-weighted energy vanishes there).
 
 Per step (backward Euler, or variable BDF2 dH/dt ~ (c0 h - hist) / dt, core.time_stepping) the field minimises the
-convex Phi(h) = (c0 / 2 dt) h^T M h - h^T M hist / dt + sum_K w_K U(J_K) (U' = E) over the free edges subject to the
+convex Phi(h) = (c0 / 2 dt) h^T M h - h^T M hist / dt + Phi_mag(h) + sum_K w_K U(J_K) (U' = E) over the free edges
+(Phi_mag: the saturable elements' co-energy term, 0 without them) subject to the
 transport constraints C_c^T h = I_c(t) (C_c: sigma x the element curl signs summed over conductor c, +-1 on its
 boundary edges: the circulation of H around it, axisymmetric the ring current through its (r, z) section). Newton with
 one Lagrange multiplier per conductor (Schur complement on the SPD tangent: Z = K^-1 C, S = C^T Z, lambda = S^-1 (C^T
 u - g), dh = u - Z lambda; one real LDL^T through the 'linear' sparse_direct role, held rows replaced by the identity; a
 changed tangent is first re-solved by CG on the kept factor (circuit.RecycledFactor reuse_tolerance =
 newton_reuse_tolerance: estimated error <= 1 % of nonlinear_tolerance x max |h|), refactorised when that fails or
-stalls), the dE/dJ tangent scalar per element. The first iteration of a step lifts the field onto the new
-currents (h += Z S^-1 (I - C^T h)). Line search: the exact minimum of the convex Phi along dh (safeguarded 1D Newton
-on dPhi/dalpha, steps up to ALPHA_MAX: the slow side of a steep power law is accelerated). Converged when the full
-Newton step is <= nonlinear_tolerance x max |h|. A failure (iteration limit, no descent, a non-finite law) raises
-FieldNotConverged and the step is retaken shorter (StepController.newton_failed). A linear model (no superconductor)
-solves once per step and keeps its factor while c0 / dt holds. adaptive_time_step: bdf_local_error of h (rtol
-time_tolerance, atol rtol x the peak |h|).
+stalls), the dE/dJ tangent scalar per element, the saturable elements' (c0 / dt) sum_q w_q W_i . dB/dH W_j. The first
+iteration of a step lifts the field onto the new currents (h += Z S^-1 (I - C^T h)). Line search: the exact minimum of
+the convex Phi along dh (safeguarded 1D Newton on dPhi/dalpha, steps up to ALPHA_MAX: the slow side of a steep power law
+is accelerated). Converged when the full Newton step is <= nonlinear_tolerance x max |h|. A failure (iteration limit, no
+descent, a non-finite law) raises FieldNotConverged and the step is retaken shorter (StepController.newton_failed). A
+linear model (no superconductor, no saturable element) solves once per step and keeps its factor while c0 / dt holds.
+adaptive_time_step: bdf_local_error of h (rtol time_tolerance, atol rtol x the peak |h|).
 
 Boundary (outer window edges): faces without a feature hold H_t = the applied field: B0 / mu0 f(t) of an
 external_field (exact edge circulation (B0 / mu0) . (p_hi - p_lo); axisymmetric axial only) plus per transport
@@ -50,11 +57,12 @@ magnetisation that of the joined region. A conductor reaching an even plane join
 current is that of the joined conductor, the drawn part carries current / 2 per plane, one voltage); one reaching an
 odd plane raises; a driven conductor between two planes on one axis (an infinite row of images) raises.
 
-Energy per accepted step (per depth, x depth and the window mirror factor in the scalars): input = dt (-sum lambda_c
-I_c + h_held^T R_held), loss = dt sum w_K E J, magnetic W = (1/2) h^T M h, numerical dissipation h^T M (c0 h - hist) -
-dW (backward Euler: (1/2) dh^T M dh); energy_balance_error = input - W - loss - dissipation (the Newton residual
-outside span C). The transport voltage V_c = -lambda_c x depth (lambda_c the least-squares multiplier of the converged
-residual), its power V I."""
+Energy per accepted step (per depth, x depth and the window mirror factor in the scalars): input = dt (-sum lambda_c I_c
++ h_held^T R_held), loss = dt sum w_K E J, magnetic W = (1/2) h^T M h + the saturable points' int H dB = H . B - W(H)
+(not mu H^2 / 2), numerical dissipation h^T M (c0 h - hist) + sum_q w_q H . (c0 B - B_hist) - dW (backward Euler,
+linear: (1/2) dh^T M dh); energy_balance_error = input - W - loss - dissipation (the Newton residual outside span C).
+The transport voltage V_c = -lambda_c x depth (lambda_c the least-squares multiplier of the converged residual), its
+power V I."""
 import math
 from collections import namedtuple
 from dataclasses import dataclass, field
@@ -72,12 +80,15 @@ from ...fem.assembly import blocks_csr, scatter_local
 from ...fem.diffusion import window_face_edges
 from ...fem.dofs import lagrange_dofs, nedelec_dofs
 from ...fem.mesher import window_inset
+from ...fem.quadrature import triangle_rule
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.sparse_direct import SparseDirectSolver
 from .circuit import RecycledFactor, newton_reuse_tolerance
-from .materials import MAGNETIC_AC_SCHEMA
+from .h_saturation import SaturableMass, saturating_elements
+from .materials import MAGNETIC_AC_SCHEMA, SATURATION_ARRAY
 from .mirror_fields import check_external_field
 from .renderer import MAGNETIC_H_FIELD_INFOS
+from .saturation import bh_curve
 from .superconductor import SuperconductorRegion, cycle_energy
 from .waveforms import as_waveform, common_period, waveform_value
 
@@ -98,8 +109,10 @@ ENERGY_NAMES = ('input_energy', 'magnetic_energy', 'loss_energy', 'loss_power', 
 _A, _B = np.array([1, 2, 0]), np.array([2, 0, 1])
 
 # An attempted step (_attempt -> _accept): end time, dt, the converged h, history (w_n h_n + w_prev h_n-1), c0 / dt,
-# element J and E, the conductor currents and multipliers, the held reaction power h_held^T R_held, Newton iterations
-_HStep = namedtuple('_HStep', 'time dt values history scale current field currents multipliers held_power iterations')
+# element J and E, the conductor currents and multipliers, the held reaction power h_held^T R_held, Newton iterations,
+# the saturable elements' (stored energy, magnetic work dt h . r_mag, element-mean B (p, 2)) or None without them
+_HStep = namedtuple('_HStep', 'time dt values history scale current field currents multipliers held_power iterations '
+                              'saturable')
 
 
 class FieldNotConverged(RuntimeError):
@@ -238,6 +251,8 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._bind_mirror_masks()
         self.superconductors, self.conductors, self.probes = [], [], []
         self.external = None
+        self._bh_curves = []          # (host bool mesh-element mask, saturation.BHCurve), later wins
+        self._saturable = None        # h_saturation.SaturableMass of the saturating elements (build), None: linear mu
         self._built = False
         self._linear_key = None       # (c0 / dt, operator, revision) of the kept factor of a linear model
         self._response_cache = None   # (revision, Z rows, S) of the conductor responses
@@ -268,7 +283,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._build()
 
     def materials_changed(self, names) -> None:
-        if set(names) & set(self.material_schema):
+        if set(names) & (set(self.material_schema) | {SATURATION_ARRAY}):
             self._built = False
             self._linear_key = None
 
@@ -445,6 +460,18 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._built = False
         return self.external
 
+    def add_bh_curve(self, mask, rows) -> bool:
+        """Tabulated anhysteretic B-H curve (saturation.bh_curve rules) on the masked window elements: isotropic B =
+        mu(|H|) H, mu_dc ignored there; a later curve wins shared elements. False when the mask covers no window
+        element."""
+        curve = bh_curve(rows)
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        if not elements.any():
+            return False
+        self._bh_curves.append((elements, curve))
+        self._built = False
+        return True
+
     def add_superconductor(self, name, mask, critical_current, power_index=25.0, critical_field=1e-4,
                            kim_field=0.0) -> SuperconductorRegion:
         """E = E_c (|J| / J_c)^n sign(J) over the masked window elements (J_c0 [A/m^2], n, E_c [V/m], Kim B_0 [T], 0:
@@ -533,6 +560,8 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._area = area
         self._weight = weight                                               # w_K (per depth unit)
         self._signs = signs
+        self._grads = grads                                                 # (m, 3, 2) grad lambda (saturable points)
+        self._corner_radius = radius if self.axisymmetric else None         # (m, 3) r of the corners
         self._mass_x, self._mass_y = whitney_mass(0), whitney_mass(1)
         self._curl_weights = self._curl_sign * signs / area[:, None]        # J_K = sum_k c_k h_k
         self._curl_outer = (weight / area ** 2)[:, None, None] * outer      # w_K c c^T
@@ -554,6 +583,9 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: sigma_dc must be finite and >= 0')
         self._mu = MU0 * np.stack([mu_xx, mu_yy], axis=1)                 # (m, 2)
         self._mass_blocks = MU0 * (mu_xx[:, None, None] * self._mass_x + mu_yy[:, None, None] * self._mass_y)
+        self._saturable = self._bind_saturable(mu_xx, mu_yy)
+        if self._saturable is not None:   # their magnetic term is the quadrature one: M holds the linear elements only
+            self._mass_blocks[self._saturable.positions] = 0.0
         self._mass = blocks_csr(self.dofs, self._rows, self._mass_blocks).tocsr()
         superconducting = np.zeros(self.elements.size, dtype=bool)
         for region in self.superconductors:
@@ -566,7 +598,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             superconducting[region.positions] = True
         self._rho = np.where(sigma > 0.0, 1.0 / np.where(sigma > 0.0, sigma, 1.0), self.air_resistivity)
         self._rho[superconducting] = 0.0
-        self._nonlinear = bool(self.superconductors)
+        self._nonlinear = bool(self.superconductors) or self._saturable is not None
         positions = [region.positions for region in self.superconductors]
         self._sc_positions = np.concatenate(positions) if positions else np.zeros(0, dtype=np.int64)
         self._sc_index = np.concatenate([np.full(p.size, r.power_index) for p, r in
@@ -578,6 +610,30 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._region_faces = [self._touched(region.positions) for region in (*self.superconductors, *self.conductors)]
         self._built = True
         self._linear_key = None
+
+    def _bind_saturable(self, mu_xx, mu_yy):
+        """SaturableMass of the saturating window elements (J_s > 0 with mu_dc > 1, isotropic; bh_curve masks), None
+        without one: the Whitney functions at the points of the rule exact for the (r-weighted) Whitney mass (planar
+        degree 2, axisymmetric degree 3: r is linear), weights 2 |K| w_q (x r_q axisymmetric)."""
+        polarization = (self._host_material(SATURATION_ARRAY)
+                        if SATURATION_ARRAY in self.domain.materials.property_names() else None)
+        tables = [(mask[self.elements], curve) for mask, curve in self._bh_curves]
+        positions, curve_index = saturating_elements(self._label(), np.stack([mu_xx, mu_yy], axis=1), polarization,
+                                                     tables)
+        if positions.size == 0:
+            return None
+        rule = triangle_rule(3 if self.axisymmetric else 2)
+        xi, eta = rule.points[:, 0], rule.points[:, 1]
+        lam = np.stack([1.0 - xi - eta, xi, eta], axis=1)                  # (q, 3) barycentric (symmetric rule)
+        grads = self._grads[positions]
+        basis = self._signs[positions][:, None, :, None] * (lam[None, :, _A, None] * grads[:, None, _B, :]
+                                                            - lam[None, :, _B, None] * grads[:, None, _A, :])
+        weights = 2.0 * self._area[positions, None] * rule.weights[None, :]
+        if self.axisymmetric:
+            weights = weights * (self._corner_radius[positions] @ lam.T)   # x r at the points
+        return SaturableMass(positions, self._element_dofs[positions], basis, weights, mu_xx[positions],
+                             np.zeros(positions.size) if polarization is None else polarization[positions],
+                             curve_index, [curve for _, curve in tables], self._label())
 
     def _bind_mirror_masks(self) -> None:
         """Dof masks of the even (+1: H_t = 0 held) and odd (-1: natural) model mirror planes."""
@@ -858,10 +914,13 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
     def _current(self, values) -> np.ndarray:
         return np.einsum('mk,mk->m', values[self._element_dofs], self._curl_weights)
 
-    def _tangent(self, scale, slope):
-        """The SPD tangent (c0 / dt) M + sum w_K dE/dJ c c^T with the held rows and columns replaced by the
-        identity (x the mean free diagonal)."""
-        blocks = (scale * self._mass_blocks + slope[:, None, None] * self._curl_outer) * self._block_mask
+    def _tangent(self, scale, slope, magnetic=None):
+        """The SPD tangent (c0 / dt) (M + the saturable elements' sum_q w_q W_i . dB/dH W_j) + sum w_K dE/dJ c c^T
+        with the held rows and columns replaced by the identity (x the mean free diagonal)."""
+        blocks = scale * self._mass_blocks + slope[:, None, None] * self._curl_outer
+        if magnetic is not None:
+            blocks[self._saturable.positions] += scale * self._saturable.tangent(magnetic[1])
+        blocks *= self._block_mask
         matrix = blocks_csr(self.dofs, self._rows, blocks).tocsr()
         diagonal = matrix.diagonal()
         if self._held.size:
@@ -880,6 +939,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             history = history + weight_previous * self._history[1][1]
         scale = c0 / dt
         mass_history = (self._mass @ history) / dt
+        flux_history = self._flux_history(weight, weight_previous, dt)
         critical = self._critical()
         values = self.values.copy()
         values[self._held] = self._held_values(time)
@@ -892,15 +952,17 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             iterations += 1
             current = self._current(values)
             electric, slope = self._law(current, critical)
-            residual = self._residual(values, scale, mass_history, electric)
-            matrix, revision = self._operator(scale, slope)
+            magnetic = self._magnetic(values, scale, flux_history)
+            residual = self._residual(values, scale, mass_history, electric, magnetic)
+            matrix, revision = self._operator(scale, slope, magnetic)
             if not lifted:   # onto the new transport currents along the inductive (K-orthogonal) correction
                 responses, schur = self._responses(matrix, revision)
                 values = values + responses.T @ np.linalg.solve(schur, currents - columns @ values)
                 lifted = True
                 current = self._current(values)
                 electric, slope = self._law(current, critical)
-                residual = self._residual(values, scale, mass_history, electric)
+                magnetic = self._magnetic(values, scale, flux_history)
+                residual = self._residual(values, scale, mass_history, electric, magnetic)
             free_residual = np.where(self._free, residual, 0.0)
             # a kept-factor re-solve is judged against the state (max |h|: the convergence test's scale)
             update = self._factor.solve(matrix, -free_residual, revision,
@@ -921,7 +983,8 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                 values = values + update
                 converged = True
                 break
-            alpha = self._line_search(values, update, current, electric, free_residual, scale, critical, time)
+            alpha = self._line_search(values, update, current, electric, free_residual, scale, critical, time,
+                                      magnetic)
             values = values + alpha * update
         self._newton_iterations += iterations
         if not converged:
@@ -929,23 +992,61 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                                     f't = {time:.9g} s (dt {dt:.3g} s)')
         current = self._current(values)
         electric, _ = self._law(current, critical)
-        residual = self._residual(values, scale, mass_history, electric)
+        magnetic = self._magnetic(values, scale, flux_history)
+        residual = self._residual(values, scale, mass_history, electric, magnetic)
         free_residual = np.where(self._free, residual, 0.0)
         multipliers = (-(columns @ free_residual) / self._counts if columns.shape[0] else np.zeros(0))
         held_power = float(values[self._held] @ residual[self._held])
+        saturable = None
+        if magnetic is not None:
+            field, terms, forces = magnetic
+            mass = self._saturable
+            saturable = (mass.stored_energy(field, terms), dt * mass.work(field, forces), mass.mean_flux(terms))
         return _HStep(time, dt, values, history, scale, current, electric, currents, multipliers, held_power,
-                      iterations)
+                      iterations, saturable)
 
-    def _residual(self, values, scale, mass_history, electric) -> np.ndarray:
+    def _flux_history(self, weight, weight_previous, dt):
+        """B_hist / dt (p, q, 2) at the saturable points: the BDF history combines B, not H (w_n B(H_n) + w_prev
+        B(H_n-1)), B re-evaluated from the kept h of those steps (single-valued curve); None without saturable
+        elements."""
+        mass = self._saturable
+        if mass is None:
+            return None
+        flux = weight * mass.terms(mass.field(self.values)).flux
+        if weight_previous:
+            flux = flux + weight_previous * mass.terms(mass.field(self._history[1][1])).flux
+        return flux / dt
+
+    def _magnetic(self, values, scale, flux_history):
+        """(point H, h_saturation.CurvePoints, point forces (c0 B - B_hist) / dt) of the saturable elements at h;
+        None without them."""
+        mass = self._saturable
+        if mass is None:
+            return None
+        field = mass.field(values)
+        terms = mass.terms(field)
+        return field, terms, scale * terms.flux - flux_history
+
+    def _saturable_energy(self, values) -> float:
+        """Stored energy int H dB of the saturable elements at h (0 without them)."""
+        mass = self._saturable
+        if mass is None:
+            return 0.0
+        field = mass.field(values)
+        return mass.stored_energy(field, mass.terms(field))
+
+    def _residual(self, values, scale, mass_history, electric, magnetic=None) -> np.ndarray:
         residual = scale * (self._mass @ values) - mass_history
         residual += scatter_local(self.dofs.n_dofs, self._element_dofs,
                                   (self._weight * electric)[:, None] * self._curl_weights)
+        if magnetic is not None:
+            residual += scatter_local(self.dofs.n_dofs, self._saturable.dofs, self._saturable.forces(magnetic[2]))
         if not np.all(np.isfinite(residual)):
             raise FieldNotConverged(f'{self._label()}: non-finite residual (the power law overflowed: |J| >> J_c; '
                                     'a shorter step)')
         return residual
 
-    def _operator(self, scale, slope) -> tuple:
+    def _operator(self, scale, slope, magnetic=None) -> tuple:
         """(tangent, revision): a linear model keeps its operator while c0 / dt holds."""
         if not np.all(np.isfinite(slope)):
             raise FieldNotConverged(f'{self._label()}: non-finite dE/dJ (the power law overflowed): a shorter step')
@@ -957,7 +1058,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             self._linear_key = (scale, matrix, self._revision)
             return matrix, self._revision
         self._revision += 1
-        return self._tangent(scale, slope), self._revision
+        return self._tangent(scale, slope, magnetic), self._revision
 
     def _responses(self, matrix, revision) -> tuple:
         """(Z = K^-1 C as rows (k, n), S = C^T Z (k, k)) of the operator of `revision` (cached per revision)."""
@@ -971,9 +1072,11 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._response_cache = (revision, responses, schur)
         return responses, schur
 
-    def _line_search(self, values, update, current, electric, free_residual, scale, critical, time) -> float:
+    def _line_search(self, values, update, current, electric, free_residual, scale, critical, time,
+                     magnetic=None) -> float:
         """Exact minimum of the convex Phi along the update: safeguarded 1D Newton on dPhi/dalpha = slope0 + alpha
-        dh^T (c0/dt) M dh + sum w_K dJ (E(J + alpha dJ) - E(J)), bracket grown to ALPHA_MAX."""
+        dh^T (c0/dt) M dh + sum w_K dJ (E(J + alpha dJ) - E(J)) + (c0/dt) sum_q w_q dH . (B(H + alpha dH) - B(H)) (the
+        saturable points: the co-energy W along the direction), bracket grown to ALPHA_MAX."""
         slope0 = float(update @ free_residual)
         if not slope0 < 0.0:
             raise FieldNotConverged(f'{self._label()}: the Newton update is no descent direction at t = {time:.9g} s '
@@ -981,6 +1084,9 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         curvature = scale * float(update @ (self._mass @ update))
         change = self._current(update)
         weighted = self._weight * change
+        if magnetic is not None:
+            mass, point_field, point_flux = self._saturable, magnetic[0], magnetic[1].flux
+            point_change = mass.field(update)
 
         def derivatives(alpha):
             self._line_search_evaluations += 1
@@ -988,6 +1094,9 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             with np.errstate(over='ignore', invalid='ignore'):
                 first = slope0 + alpha * curvature + float(weighted @ (trial_field - electric))
                 second = curvature + float((weighted * change) @ trial_slope)
+            if magnetic is not None:
+                along, bend = mass.line_terms(point_field, point_change, point_flux, alpha)
+                first, second = first + scale * along, second + scale * bend
             return (first if math.isfinite(first) else math.inf), second
 
         low, high = 0.0, 1.0
@@ -1017,9 +1126,12 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
     def _accept(self, step) -> None:
         """Commit the step: h, history, energies, region records, element fields."""
         mass_values = self._mass @ step.values
-        energy_old = 0.5 * float(self.values @ (self._mass @ self.values))
+        energy_old = 0.5 * float(self.values @ (self._mass @ self.values)) + self._saturable_energy(self.values)
         energy_new = 0.5 * float(step.values @ mass_values)
         work = float(step.values @ (step.scale * mass_values - (self._mass @ step.history) / step.dt)) * step.dt
+        if step.saturable is not None:   # int H dB = H . B - W and the work H . (c0 B - B_hist) of the saturable points
+            energy_new += step.saturable[0]
+            work += step.saturable[1]
         density = step.field * step.current                     # W/m^3 per window element
         power = float(self._weight @ density)
         transport = float(-(step.multipliers @ step.currents)) if step.multipliers.size else 0.0
@@ -1047,6 +1159,8 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
     def _set_fields(self, step, density) -> None:
         mean_field = np.einsum('mk,mkc->mc', step.values[self._element_dofs], self._mean_operator)
         flux = self._mu * mean_field
+        if step.saturable is not None:   # the (r-weighted) point mean of B(H)
+            flux[self._saturable.positions] = step.saturable[2]
         self._mean_flux = flux
         ratio = np.zeros(self.elements.size)
         if self._sc_positions.size:

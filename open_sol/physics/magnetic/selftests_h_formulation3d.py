@@ -1,7 +1,9 @@
 """Self-tests of magnetic_fields_h_transient_3d (h_formulation3d.py, builtin Kuhn tetrahedra). Case one, two runs: the
 eddy-current AC loss of a copper slab in a sine field tangential to its faces against the closed-form 1D skin-effect
 loss (BDF2), and a constant oblique applied field over a window with a conducting block relaxing to the exact uniform
-field (the magnetic energy (1/2) B0^2 / mu0 V, no final loss, no moment, the element B); the energy balance of both.
+field (the magnetic energy (1/2) B0^2 / mu0 V, no final loss, no moment, the element B); the same applied field over a
+saturating (J_s) cube relaxing to B = B(H0) (the stored energy (H0 B(H0) - W(H0)) V of the co-energy W); the energy
+balance of all three.
 Case two, three runs: a DC-stepped transport current through a straight bar crossing the window (the uniform J = I / A,
 the Joule loss I^2 L / (sigma A) and the voltage I L / (sigma A) after the L/R transient), the same bar as a half model
 on a symmetry plane (the joined conductor's totals), and the uniform-field run on half the cube with a symmetry plane
@@ -43,6 +45,9 @@ _ENERGY_TOLERANCE = 1e-7               # relative: the factor's round-off in the
 _FLUX_TOLERANCE = 1e-5                 # relative to |B0|: the float32 element field
 _ZERO_TOLERANCE = 1e-8                 # final loss_power x duration / magnetic energy, |moment| / (|H0| V)
 _BALANCE_TOLERANCE = 1e-6              # |energy_balance_error| / loss_energy (slab), / input_energy (uniform)
+# ---- run 'saturable': the 'uniform' field held over a cube filled with a J_s material (air floor: no conductor) ----
+_SAT_PERMEABILITY, _SAT_POLARIZATION = 1000.0, 1.5   # mu_dc, J_s [T]: H0 = |B0| / mu0 = 2.1 kA/m sits at the knee
+_SAT_TOLERANCE = 1e-6                  # relative: the Newton tolerance (1e-9) and the relaxation (eddy time ~ 2 us)
 # ---- runs 'wire' / 'wire_half': a square bar along z through a 5 x 5 x 1 cm window, I held from t = 0+ ----
 _WIRE_WINDOW = (0.05, 0.05, 0.01)      # m: the bar crosses z_lo -> z_hi (current along +z)
 _WIRE_CELL = 0.005                     # m: 10 x 10 x 2 Kuhn cubes (the half model 5 x 10 x 2)
@@ -117,6 +122,37 @@ def _uniform_spec():
                   *(_value(f'm_{axis}', f'magnetic_moment_{axis}') for axis in 'xyz')])
 
 
+def _saturable_spec():
+    """The 'uniform' run with the whole cube of saturation_polarization material, no conductor (air_resistivity
+    only): every face holds H0 = B0 / mu0 (the H formulation holds H_t), the cube relaxes to B = B(H0) along H0."""
+    features = [FeatureSpec('applied', 'external_field', ['all'],
+                            {'B_x': _UNIFORM_FLUX[0], 'B_y': _UNIFORM_FLUX[1], 'B_z': _UNIFORM_FLUX[2],
+                             'waveform': 'constant'}),
+                FeatureSpec('centre_B', 'probe', ['centre_point'], {'component': 'B_y'})]
+    geometry = [_box('core', (0.0, 0.0, 0.0), (_CUBE, _CUBE, _CUBE)),
+                GeometrySpec('centre_point', 'point', dict(zip('xyz', _PROBE_POINT)))]
+    return _spec('Saturating cube in a constant oblique field (3D H formulation, co-energy exactness)',
+                 (_CUBE, _CUBE, _CUBE), _CUBE_CELL, geometry,
+                 [MaterialSpec('iron', properties={'mu_dc': _SAT_PERMEABILITY,
+                                                   'saturation_polarization': _SAT_POLARIZATION},
+                               selection=['core'])], features,
+                 {'time_step': _UNIFORM_STEP, 'time_scheme': 'backward_euler', 'nonlinear_tolerance': 1e-9,
+                  'nonlinear_max_iterations': 100}, _UNIFORM_STEP * _UNIFORM_STEPS,
+                 [_value('W_mag', 'magnetic_energy'), _value('E_in', 'input_energy'),
+                  _value('balance_error', 'energy_balance_error')])
+
+
+def saturated_stored_energy(field_strength, permeability, polarization) -> tuple:
+    """(B(H0) [T], stored energy density int_0^B H dB = H0 B - W(H0) [J/m^3]) of the Frohlich-Kennelly curve B = mu0
+    H + J_s a H / (1 + a H), a = mu0 (mu_dc - 1) / J_s, written out independently of saturation.py (W = mu0 H^2 / 2 +
+    J_s (a H - ln(1 + a H)) / a)."""
+    slope = MU0 * (permeability - 1.0) / polarization
+    scaled = slope * field_strength
+    flux = MU0 * field_strength + polarization * scaled / (1.0 + scaled)
+    coenergy = 0.5 * MU0 * field_strength ** 2 + polarization * (scaled - math.log1p(scaled)) / slope
+    return flux, field_strength * flux - coenergy
+
+
 def _wire_spec(half):
     """The bar with a conductor feature carrying I from t = 0+ (constant waveform), every outer face at the default
     (the line field of the current); half: the window and bar cut at x = 0.025 m with a symmetry feature on x_hi (the
@@ -181,7 +217,18 @@ def _check(results_by_name):
     checks.add_error('uniform_probe_B_y', abs(float(values[-1]) - _UNIFORM_FLUX[1]) / flux, _FLUX_TOLERANCE)
     checks.add_error('uniform_energy_balance', abs(float(uniform['balance_error'])) / abs(float(uniform['E_in'])),
                      _BALANCE_TOLERANCE)
-    return checks.result(slab_cycle_loss_expected_J=_slab_cycle_loss(), uniform_energy_expected_J=energy)
+    results = results_by_name['saturable']
+    saturable = results.summary()['derived']
+    flux_density, density = saturated_stored_energy(flux / MU0, _SAT_PERMEABILITY, _SAT_POLARIZATION)
+    saturated = density * volume
+    checks.add_relative('saturable_magnetic_energy', float(saturable['W_mag']), saturated, _SAT_TOLERANCE)
+    values = np.asarray(results.result(_PHYSICS, 'centre_B')['values'], dtype=np.float64)
+    expected_flux = flux_density * _UNIFORM_FLUX[1] / flux
+    checks.add_error('saturable_probe_B_y', abs(float(values[-1]) - expected_flux) / flux_density, _FLUX_TOLERANCE)
+    checks.add_error('saturable_energy_balance',
+                     abs(float(saturable['balance_error'])) / abs(float(saturable['E_in'])), _BALANCE_TOLERANCE)
+    return checks.result(slab_cycle_loss_expected_J=_slab_cycle_loss(), uniform_energy_expected_J=energy,
+                         saturable_energy_expected_J=saturated, saturable_flux_expected_T=flux_density)
 
 
 def _check_transport(results_by_name):
@@ -220,9 +267,10 @@ def _check_transport(results_by_name):
 H3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h3d_slab_and_uniform_field',
-        label='Magnetic fields, H formulation 3D: skin-effect loss of a copper slab and a uniform applied field',
+        label='Magnetic fields, H formulation 3D: skin-effect loss of a copper slab and a uniform applied field '
+              '(linear and saturating)',
         description=(
-            f"magnetic_fields_h_transient_3d on builtin Kuhn tetrahedra, two runs. 'slab': copper (sigma "
+            f"magnetic_fields_h_transient_3d on builtin Kuhn tetrahedra, three runs. 'slab': copper (sigma "
             f'{_SLAB_SIGMA:g} S/m) filling a {_SLAB_SIZE[0] * 1e3:g} x {_SLAB_SIZE[1] * 1e3:g} x '
             f'{_SLAB_SIZE[2] * 1e3:g} mm window ({_SLAB_CELL * 1e3:g} mm cubes), perfect_magnetic_conductor on x_lo / '
             'x_hi, magnetic_insulation on y_lo / y_hi, an external_field B_x = mu0 H_m sin(2 pi f t) held on z_lo / '
@@ -236,8 +284,15 @@ H3D_SELFTEST_CASES = (
             f'{_ENERGY_TOLERANCE:g}: the Whitney mass), the final loss_power x duration / that and |magnetic_moment| / (|H0| '
             f'V) <= '
             f'{_ZERO_TOLERANCE:g}, the probed element B_y = B0_y (relative to |B0| {_FLUX_TOLERANCE:g}: float32), '
-            f'|energy_balance_error| / input_energy <= {_BALANCE_TOLERANCE:g}. Superconductors are not exercised.'),
-        specs=lambda: {'slab': _slab_spec(), 'uniform': _uniform_spec()}, check=_check),
+            f"|energy_balance_error| / input_energy <= {_BALANCE_TOLERANCE:g}. 'saturable': the 'uniform' run with the "
+            f'whole cube of a saturating material (mu_dc {_SAT_PERMEABILITY:g}, saturation_polarization '
+            f'{_SAT_POLARIZATION:g} T: B = mu0 H + J_s a H / (1 + a H)) and no conductor (air_resistivity only), '
+            'Newton tolerance 1e-9: the held H0 = B0 / mu0 relaxes to the uniform B(H0), magnetic_energy = (H0 B(H0) - '
+            f'W(H0)) V with W the co-energy (relative {_SAT_TOLERANCE:g}: the saturable point quadrature and the '
+            f'stored energy int H dB), the probed B_y = B(H0) H0_y / |H0| (relative {_FLUX_TOLERANCE:g}), the energy '
+            'balance. Superconductors are not exercised.'),
+        specs=lambda: {'slab': _slab_spec(), 'uniform': _uniform_spec(), 'saturable': _saturable_spec()},
+        check=_check),
     SelfTestCase(
         name='magnetic_h3d_transport_and_mirror',
         label='Magnetic fields, H formulation 3D: DC transport current through a bar (full and half model) and a '

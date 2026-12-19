@@ -3,6 +3,9 @@ magnetics on tetrahedra, with model mirror planes: E-J power-law superconductors
 through conductors crossing the window, a uniform applied field; settings, materials, features, validation, estimates,
 scalars) and its selftest loader; registered through definition.py. The create builds MagneticHTransientFEMPhysics3D
 (h_formulation3d.py) with the model mirror faces. Imports no cupy at module level."""
+import math
+from dataclasses import replace
+
 from ...core import time_estimate as te
 from ...core.constants import MU0, TETRAHEDRON_MESH
 from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES,
@@ -10,7 +13,7 @@ from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_E
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, enabled_feature_entities, face_conflicts,
                                          linear_solver_cudss, mirror_feature_issues, numpy_calls, plain_number,
-                                         validate_points_inside)
+                                         selected_material_data, validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
@@ -20,10 +23,12 @@ from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .circuit import kept_factor_krylov_item, kept_factor_newton_work, newton_reuse_tolerance
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES
+from .definition_h import (H_BH_CURVE_HELP, H_OPTIONAL_MATERIAL_SCHEMA, H_SATURATION_HELP, add_h_bh_curves,
+                           h_saturable_fraction, h_saturates, h_saturation_issues)
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .definition_magnets import superconductor_feature
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
-from .materials import MAGNETIC_AC_3D_SCHEMA
+from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_3D_SCHEMA, SATURATION_ARRAY
 from .renderer import MAGNETIC_H_3D_FIELD_INFOS
 from .superconductor import SUPERCONDUCTOR_FEATURE
 
@@ -90,9 +95,13 @@ _SETTINGS = (
           tip='Most Newton iterations per step before the step is retaken shorter.'),
 )
 
+_PERMEABILITY_NAMES = ('mu_dc', 'mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')
 _MATERIAL_PROPERTIES = (
     *MAGNETOSTATICS_3D_MATERIAL_PROPERTIES[:4],   # mu_dc, mu_dc_xx, mu_dc_yy, mu_dc_zz (shared Param objects)
     *MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES,      # sigma_dc, sigma_dc_xx, _yy, _zz
+    *(replace(param, help=H_SATURATION_HELP if param.name == SATURATION_ARRAY else H_BH_CURVE_HELP)
+      for param in MAGNETOSTATICS_3D_MATERIAL_PROPERTIES if param.name in (SATURATION_ARRAY, BH_CURVE_PROPERTY)),
+    *(param for param in MAGNETOSTATICS_3D_MATERIAL_PROPERTIES if param.name == 'use_library_curve'),
 )
 
 
@@ -177,10 +186,12 @@ def _validate_h3d(vctx, physics_spec, settings_values):
     """Face conflicts; the mirror planes (mirror_plane_issues: own symmetry faces take no other face feature, a warning
     per plane of another physics no face feature sets); at most one external field; a transport current beside a face
     feature on a face that is no mirror plane, or between two mirror planes on one axis (errors); scipy; a cusolver_qr
-    node; the host direct size limits; the air-resistivity conditioning (warning)."""
+    node; the host direct size limits; the air-resistivity conditioning (warning); the saturation material rules
+    (definition_h.h_saturation_issues, once per model)."""
     path = ('physics', physics_spec.name)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     issues = face_conflicts(vctx, physics_spec, _FACE_FEATURES, path)
+    issues.extend(h_saturation_issues(vctx, physics_spec, MAGNETIC_H3D_TYPE_NAME, _PERMEABILITY_NAMES))
     issues.extend(mirror_plane_issues(vctx, physics_spec, _FACE_FEATURES, choose_text=_CHOOSE_PARITY))
     mirrors = mirror_faces(vctx.spec, physics_spec.name)
     driven = _driven(vctx, physics_spec)
@@ -234,8 +245,9 @@ def _validate_h3d(vctx, physics_spec, settings_values):
 
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
-    """MagneticHTransientFEMPhysics3D with the build's 'linear' runtime and the model mirror faces
-    (core.mirror.mirror_faces, this physics' signs: +1 n x H = 0 held, -1 natural)."""
+    """MagneticHTransientFEMPhysics3D with the build's 'linear' runtime, the model mirror faces
+    (core.mirror.mirror_faces, this physics' signs: +1 n x H = 0 held, -1 natural) and one add_bh_curve per material
+    region with a bh_curve."""
     from .h_formulation3d import MagneticHTransientFEMPhysics3D   # lazy: the solver imports cupy
     solver = MagneticHTransientFEMPhysics3D(ctx.domain, values['time_step'],
                                             air_resistivity=values['air_resistivity'],
@@ -246,6 +258,7 @@ def _create(ctx, physics_spec, values):
                                             adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING],
                                             time_tolerance=values[TIME_TOLERANCE_SETTING])
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
+    add_h_bh_curves(ctx, solver)
     return solver
 
 
@@ -280,6 +293,11 @@ _ELEMENT_RESULTS = _N_FIELDS + 6   # host float64 per mesh element: the fields a
 # per transport conductor, float64 per dof (upper figure: held and rim edges <= dofs): its held profile, the line
 # profile temporaries of one image (projected ends, angles), the full-length check vector, the rim loops
 _CONDUCTOR_DOF_VALUES = 12
+# float64 per saturable element (h_saturation.SaturableMass, 4 points, 6 Whitney functions of 3 components): the
+# functions at the points (72), weights (4), mu / J_s / dofs (8); one Newton pass: point H, B, direction, B history,
+# the line-search change (5 x 12), |H|, mu, mu_d, W (4 x 4), the tangent's weighted functions and projections (72 + 24),
+# blocks (36), forces (6), a line-search trial's terms (12 + 16)
+SATURABLE_ELEMENT_VALUES_3D = 326
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -287,8 +305,9 @@ def _memory_estimate(settings_values, mesh, context):
     cudss_ldlt_estimate_items at 8 B on the 3D fill law), the pattern and its data arrays, the full mass and the reduced
     tangent, the element and dof arrays, one build chunk, the superconductors' tangent arrays (all elements: an upper
     figure), the transport conductors' held profiles (no Schur columns: the held boundary carries their currents), the
-    element results, with superconductors the kept-factor CG vectors (circuit.kept_factor_krylov_item); device: the
-    float32 element fields (uncalibrated)."""
+    element results, with superconductors or saturable materials the kept-factor CG vectors
+    (circuit.kept_factor_krylov_item), the saturable elements' point arrays (definition_h.h_saturable_fraction of the
+    elements: SATURABLE_ELEMENT_VALUES_3D); device: the float32 element fields (uncalibrated)."""
     from .h_formulation3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
     dofs = _unknowns(mesh)
     elements = int(mesh.n_elements)
@@ -319,6 +338,10 @@ def _memory_estimate(settings_values, mesh, context):
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     if _kept_factor_reuse(settings_values, context):   # the Newton tangents re-solved by CG on the kept factor
         built_items += (kept_factor_krylov_item(dofs),)
+    saturable = int(math.ceil(h_saturable_fraction(context, mesh) * elements))
+    if saturable:
+        built_items += (('saturable elements: Whitney functions, weights and curve terms at the points (host float64)',
+                         SATURABLE_ELEMENT_VALUES_3D * FLOAT64_BYTES * saturable + 36 * INT64_BYTES * saturable),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
 
 
@@ -331,6 +354,12 @@ _ACCEPT_BYTES_PER_ELEMENT = 1000             # _accept / _set_fields: energies, 
 _CONDUCTOR_BYTES_PER_DOF = 48                # per conductor and step: its held values and voltage (profile x residual)
 _ITERATION_NUMPY_CALLS = 60
 _ACCEPT_NUMPY_CALLS = 120
+# per saturable element: one curve evaluation with the point field and forces (the functions, H, |H|, the curve
+# terms, B, the direction, the forces) and the tangent blocks with their pattern scatter (weighted functions,
+# projections, two products, the group add)
+_SATURABLE_ITERATION_BYTES = 8 * (72 + 5 * 12 + 6 * 4) + 8 * (2 * 72 + 24 + 2 * 36) + 36 * 8 * 2
+_SATURABLE_LAW_BYTES = 8 * (72 + 4 * 12 + 6 * 4)   # one line-search evaluation: the trial field, terms, two sums
+_SATURABLE_NUMPY_CALLS = 40
 
 # per CG iteration of a kept-factor re-solve (circuit.RecycledFactor): float64 edge vector passes (the update,
 # residual, direction, three dots, the norm) and numpy calls besides its CSR product and back-substitution
@@ -338,17 +367,25 @@ _CG_VECTOR_PASSES = 12
 _CG_NUMPY_CALLS = 10
 
 
+def _nonlinear(context) -> bool:
+    """Superconductors or a saturating material (Newton per step)."""
+    return bool(_enabled(context, SUPERCONDUCTOR_FEATURE)) or bool(context.material_sets(SATURATION_ARRAY)
+                                                                   or context.material_sets(BH_CURVE_PROPERTY))
+
+
 def _kept_factor_reuse(settings_values, context) -> bool:
-    """Whether the Newton tangents re-solve by CG on the kept factor (superconductors, a recyclable host factor: not
-    cuDSS, a nonlinear_tolerance with a circuit.newton_reuse_tolerance)."""
+    """Whether the Newton tangents re-solve by CG on the kept factor (superconductors or a saturating material, a
+    recyclable host factor: not cuDSS, a nonlinear_tolerance with a circuit.newton_reuse_tolerance)."""
     tolerance = (settings_values or {}).get('nonlinear_tolerance', 1e-6)
-    return (bool(_enabled(context, SUPERCONDUCTOR_FEATURE)) and not linear_solver_cudss(context.solvers)
+    return (_nonlinear(context) and not linear_solver_cudss(context.solvers)
             and isinstance(tolerance, (int, float)) and newton_reuse_tolerance(tolerance) is not None)
 
 
 def _time_estimate(settings_values, mesh, context):
-    """Per time step (dt_limit = time_step): with superconductors NEWTON_ITERATIONS_GUESS Newton iterations, each a
-    tangent assembly (all elements as superconducting: an upper figure), two residual passes and one solve (on a
+    """Per time step (dt_limit = time_step): with superconductors or saturable materials NEWTON_ITERATIONS_GUESS
+    Newton iterations (the saturable elements' point evaluations, tangent blocks and line-search terms on
+    definition_h.h_saturable_fraction of the elements), each a tangent assembly (with superconductors all elements as
+    superconducting: an upper figure), two residual passes and one solve (on a
     recyclable host factor about one factorisation per step and CG re-solves on the kept factor:
     circuit.kept_factor_newton_work; on cuDSS a factorisation each), a line search of LINE_SEARCH_EVALUATIONS_GUESS
     law evaluations; a linear model one solve per step on a factor kept while c0 / dt holds (factorised once, twice
@@ -360,13 +397,15 @@ def _time_estimate(settings_values, mesh, context):
     entries = float(_entries(mesh))
     time_step = float(settings_values['time_step'])
     bdf2 = settings_values.get('time_scheme') == 'bdf2'
-    nonlinear = bool(_enabled(context, SUPERCONDUCTOR_FEATURE))
+    superconducting = bool(_enabled(context, SUPERCONDUCTOR_FEATURE))
+    nonlinear = _nonlinear(context)
+    saturable = h_saturable_fraction(context, mesh) * elements
     conductors = float(len(_enabled(context, 'conductor')))
     iterations = float(NEWTON_ITERATIONS_GUESS) if nonlinear else 1.0
     kind = 'guess' if nonlinear else 'exact'
     counter = ('solvers', context.name, 'counters', 'newton_iterations')
     csr_entry_bytes = FLOAT64_BYTES + te.INDEX_BYTES
-    tangent_elements = elements if nonlinear else 0.0
+    tangent_elements = elements if superconducting else 0.0
     items = [
         te.TimeItem('tangent assembly', 'iteration', iterations if nonlinear else (2.0 if bdf2 else 1.0),
                     kind, (te.HostStream(_TANGENT_BYTES_PER_SC_ELEMENT * tangent_elements
@@ -381,12 +420,24 @@ def _time_estimate(settings_values, mesh, context):
                                    + _CONDUCTOR_BYTES_PER_DOF * conductors * unknowns),
                      numpy_calls(_ACCEPT_NUMPY_CALLS), te.Transfer(_N_FIELDS * FLOAT32_BYTES * elements)),
                     per_step=True)]
-    if nonlinear:
+    if superconducting:
         items.append(te.TimeItem('line search (law evaluations)', 'iteration',
                                  iterations * LINE_SEARCH_EVALUATIONS_GUESS, 'guess',
                                  (te.HostStream(_LAW_BYTES_PER_SC_ELEMENT * elements), numpy_calls(12)),
                                  per_step=True,
                                  counter=('solvers', context.name, 'counters', 'line_search_evaluations')))
+    if saturable:
+        items.extend((
+            te.TimeItem('saturable points: curve, forces and tangent blocks', 'iteration', iterations, 'guess',
+                        (te.HostStream(_SATURABLE_ITERATION_BYTES * saturable), numpy_calls(_SATURABLE_NUMPY_CALLS)),
+                        per_step=True, counter=counter),
+            te.TimeItem('saturable points: line-search curve evaluations', 'iteration',
+                        iterations * LINE_SEARCH_EVALUATIONS_GUESS, 'guess',
+                        (te.HostStream(_SATURABLE_LAW_BYTES * saturable), numpy_calls(12)), per_step=True,
+                        counter=('solvers', context.name, 'counters', 'line_search_evaluations')),
+            # per step: the B history (2 with bdf2), the old and new stored energies
+            te.TimeItem('saturable points: B history and stored energies', 'step', 4.0 if bdf2 else 3.0, 'exact',
+                        (te.HostStream(_SATURABLE_LAW_BYTES * saturable), numpy_calls(12)), per_step=True)))
     on_cudss = linear_solver_cudss(context.solvers)
     solves, factorizations = iterations, iterations if nonlinear else (2.0 if bdf2 else 1.0)
     if nonlinear and _kept_factor_reuse(settings_values, context):   # about one factorisation per step, CG re-solves
@@ -428,8 +479,13 @@ def _scalar_outputs(settings_values, physics_spec):
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     scheme = ('second-order backward differences' if (settings_values or {}).get('time_scheme') == 'bdf2'
               else 'backward Euler')
+    saturating = [material.name for material, properties, _ in selected_material_data(spec)
+                  if h_saturates(properties, parameters)]
+    curves = (f' Saturation of {", ".join(saturating)} enters the Newton loop as the co-energy of its B-H curve.'
+              if saturating else '')
     return (f'Lowest-order edge (Whitney) elements on tetrahedra for the magnetic field, {scheme} in time with a Newton '
-            'loop per step on the superconductors; transport currents held by the field on the outer faces.', [])
+            'loop per step on the superconductors and saturating materials; transport currents held by the field on '
+            f'the outer faces.{curves}', [])
 
 
 # ---- texts ----
@@ -494,10 +550,11 @@ _SC_DESCRIPTION = (
 _PROBE_DESCRIPTION = 'An element value (B, H, J, E, q_loss or J_ratio) at the point after every step.'
 _SCALARS_HELP = (
     'Energy bookkeeping (cumulative, J; with model mirror planes x 2 per plane: the images count): input_energy = sum dt '
-    'h_held . R_held (the work of the held boundary field, the transport drives V I included); magnetic_energy = (1/2) '
-    'int mu H^2 dV; loss_energy = int int E . J dV dt (superconductors, normal conductors and the air resistivity); '
+    'h_held . R_held (the work of the held boundary field, the transport drives V I included); magnetic_energy = int H '
+    'dB dV ((1/2) mu H^2 in linear elements, H . B - W(H) with W the co-energy in saturating ones); loss_energy = '
+    'int int E . J dV dt (superconductors, normal conductors and the air resistivity); '
     'loss_power [W] at the latest step; numerical_dissipation = the algorithmic loss of the time scheme ((1/2) dH . mu '
-    'dH per backward-Euler step); energy_balance_error = input_energy - magnetic_energy - loss_energy - '
+    'dH per linear backward-Euler step); energy_balance_error = input_energy - magnetic_energy - loss_energy - '
     'numerical_dissipation (the Newton residual). cycle_loss [J]: the window loss over the last whole common drive '
     'period (0 before one); magnetic_moment_x / _y / _z [A m^2]: (1/2) int (r - c) x J dV over the window about its '
     'centre (air currents included; of the unfolded window, nan with two mirror planes on one axis). Per enabled '
@@ -515,8 +572,9 @@ _PHYSICS_DESCRIPTION = (
     'count the images. Backward Euler or BDF2, optional adaptive steps; Newton with an exact line search per step, a '
     'failed step retaken shorter. Outputs: B, H, J, E, the loss density and J / J_c per element; the AC loss per '
     'cycle, instantaneous loss and magnetisation per superconductor and conductor, transport voltages, the window '
-    'magnetic moment, the energy balance. Not supported: closed conductor rings with a net current (no cuts), '
-    'nonlinear permeability, curved elements; refused: tensor and triangle meshes.')
+    'magnetic moment, the energy balance. Permeability: linear (diagonal mu_dc) or saturating (saturation_polarization '
+    'or a bh_curve: isotropic anhysteretic B(H), Newton on the step co-energy). Not supported: closed conductor rings '
+    'with a net current (no cuts), hysteresis, remanence, curved elements; refused: tensor and triangle meshes.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 3D by the H formulation, for superconductors (E-J power law) and '
                     'conductors in an applied field or with transport currents: AC losses, magnetisation and voltages.')
 
@@ -581,6 +639,7 @@ MAGNETIC_FIELDS_H_TRANSIENT_3D = PhysicsType(
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=dict(MAGNETIC_AC_3D_SCHEMA),
+    optional_material_schema=dict(H_OPTIONAL_MATERIAL_SCHEMA),
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     supported_studies=(TIME_DEPENDENT_STUDY,),
