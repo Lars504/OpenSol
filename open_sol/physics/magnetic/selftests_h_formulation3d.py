@@ -7,7 +7,11 @@ balance of all three.
 Case two, three runs: a DC-stepped transport current through a straight bar crossing the window (the uniform J = I / A,
 the Joule loss I^2 L / (sigma A) and the voltage I L / (sigma A) after the L/R transient), the same bar as a half model
 on a symmetry plane (the joined conductor's totals), and the uniform-field run on half the cube with a symmetry plane
-(the energy of the whole cube). Registered by definition_h3d (H3D_SELFTEST_CASES)."""
+(the energy of the whole cube).
+Case three, two runs: a superconducting slab one cube thick transversely (the copper-slab faces) in a field rising
+over a quarter period to half its penetration field, constant J_c and Kim J_c(B): energy, loss and magnetisation against
+an independent 1D power-law solution, the magnetisation against Bean (-Kim) loosely, the energy balance (the Newton
+residual). Registered by definition_h3d (H3D_SELFTEST_CASES)."""
 import cmath
 import math
 
@@ -264,6 +268,129 @@ def _check_transport(results_by_name):
     return checks.result(wire_loss_expected_W=_WIRE_CURRENT ** 2 * resistance, half_cube_energy_expected_J=energy)
 
 
+# ---- magnetic_h3d_superconducting_slab: a slab one cube thick transversely, H_x rising to H_m < H_p ----
+# The copper-slab layout (PMC x faces, insulation y faces, the applied H_x held on z_lo / z_hi): H_x(z), J_y, E_y. Its
+# current crosses the insulation y faces (no return path in the window), so the moment 1/2 int (r - r_c) x J dV / V
+# counts HALF of the slab magnetisation <H> - H_a (a closed loop's far-end returns would give the other half).
+_SC_THICKNESS = 2e-3                   # m: the slab z in [0, d] filling the window
+_SC_CELL = 5e-5                        # m: 1 x 1 x 40 Kuhn cubes (240 tetrahedra; ~10 cells across the flux front)
+_SC_CRITICAL, _SC_INDEX, _SC_CRITICAL_FIELD = 1e8, 25.0, 1e-4   # J_c0 [A/m^2], n, E_c [V/m]
+_SC_PENETRATION = 0.5 * _SC_CRITICAL * _SC_THICKNESS            # H_p = J_c d / 2 [A/m] (Bean, no Kim)
+_SC_FIELD = 0.5 * _SC_PENETRATION      # H_m [A/m]
+_SC_KIM_FIELD = 0.05                   # T: Kim B_0 of the 'kim' run (J_c at the surface 0.44 J_c0; front ~0.8 d / 2)
+# H_a = H_m sin(2 pi f t) over a quarter period (monotonic 0 -> H_m): 1 Hz puts the surface E near E_c (mu0 omega H_m^2
+# / 2 J_c), as magnetic_h_bean_cylinder_axial
+_SC_FREQUENCY, _SC_STEPS = 1.0, 100    # Hz, backward-Euler steps over the quarter period
+_SC_REFERENCE_CELLS, _SC_REFERENCE_SAMPLES = 200, 1000   # 1D reference: cells over d / 2, loss samples
+# against the 1D power-law solution: ~10 cells across the front, one transverse cube (the Whitney field of a 1D H_x(z)
+# needs transverse parts) and the steps; 'kim' also the one-step lag of J_c(B) (~1 % of J_c per step early on)
+_SC_TOLERANCE, _SC_KIM_TOLERANCE = 0.05, 0.07
+_SC_BEAN_TOLERANCE = 0.2               # Bean (-Kim) closed form: flux creep at n = 25 moves the power law off it
+_SC_BALANCE_TOLERANCE = 1e-4           # |energy_balance_error| / loss_energy (the Newton residual, tolerance 1e-8)
+_SC_REGION_TOLERANCE = 1e-9            # tape_energy against loss_energy (the window is the superconductor)
+_SC_RUNS = {'power_law': 0.0, 'kim': _SC_KIM_FIELD}
+
+
+def _superconducting_slab_spec(kim_field):
+    """The slab filling the window, superconductor over it (Kim B_0 = kim_field, 0: J_c constant), the copper-slab
+    faces, B_x = mu0 H_m sin(2 pi f t) held on z_lo / z_hi over a quarter period."""
+    features = [FeatureSpec('sides', 'perfect_magnetic_conductor', ['x_lo', 'x_hi']),
+                FeatureSpec('walls', 'magnetic_insulation', ['y_lo', 'y_hi']),
+                FeatureSpec('applied', 'external_field', ['all'],
+                            {'B_x': MU0 * _SC_FIELD, 'B_y': 0.0, 'B_z': 0.0, 'waveform': 'sine',
+                             'frequency': _SC_FREQUENCY, 'phase': 0.0}),
+                FeatureSpec('tape', 'superconductor', ['slab'],
+                            {'critical_current_density': _SC_CRITICAL, 'power_index': _SC_INDEX,
+                             'critical_field': _SC_CRITICAL_FIELD, 'kim_field': kim_field})]
+    size = (_SC_CELL, _SC_CELL, _SC_THICKNESS)
+    quarter = 0.25 / _SC_FREQUENCY
+    return _spec(f"Superconducting slab in a rising field ({'Kim J_c(B)' if kim_field else 'constant J_c'}; 3D H "
+                 'formulation, E-J power law)', size, _SC_CELL, [_box('slab', (0.0, 0.0, 0.0), size)], [], features,
+                 {'time_step': quarter / _SC_STEPS, 'time_scheme': 'backward_euler', 'nonlinear_tolerance': 1e-8,
+                  'nonlinear_max_iterations': 100}, quarter,
+                 [_value('W_mag', 'magnetic_energy'), _value('E_loss', 'loss_energy'), _value('E_in', 'input_energy'),
+                  _value('balance_error', 'energy_balance_error'), _value('E_tape', 'tape_energy'),
+                  _value('M_x', 'tape_magnetization_x')])
+
+
+def _power_law_slab(kim_field) -> tuple:
+    """(stored energy [J/m^3], loss [J/m^3], magnetisation <H> - H_a [A/m]) at the end of the quarter period by an
+    independent 1D solution of the same power law on the half slab: H_x at the nodes s_i = i ds from the midplane (s_0,
+    natural: E = 0 there by symmetry) to the surface (s_N held at H_a(t)), J = dH/ds per cell, J_c per cell at its mean
+    B = mu0 |H| (Kim, no lag), the flux balance mu0 V_i dH_i/dt = E_i - E_(i-1) over the dual cells (V_0 = ds / 2);
+    adaptive LSODA."""
+    from scipy.integrate import solve_ivp
+    half = 0.5 * _SC_THICKNESS
+    width = half / _SC_REFERENCE_CELLS
+    volumes = np.full(_SC_REFERENCE_CELLS, width)
+    volumes[0] = 0.5 * width
+    omega = 2.0 * math.pi * _SC_FREQUENCY
+    end = 0.25 / _SC_FREQUENCY
+
+    def state(time, inner):   # inner: H / H_m at the free nodes 0 .. N - 1
+        levels = np.append(inner, math.sin(omega * time)) * _SC_FIELD
+        current = np.diff(levels) / width
+        critical = (_SC_CRITICAL / (1.0 + MU0 * np.abs(0.5 * (levels[1:] + levels[:-1])) / kim_field) if kim_field
+                    else _SC_CRITICAL)
+        ratio = current / critical
+        return levels, current, _SC_CRITICAL_FIELD * np.abs(ratio) ** (_SC_INDEX - 1.0) * ratio
+
+    def rate(time, inner):
+        electric = state(time, inner)[2]
+        return np.diff(np.concatenate(([0.0], electric))) / (MU0 * volumes * _SC_FIELD)
+
+    times = np.linspace(0.0, end, _SC_REFERENCE_SAMPLES + 1)
+    solution = solve_ivp(rate, (0.0, end), np.zeros(_SC_REFERENCE_CELLS), method='LSODA', t_eval=times, lband=1,
+                         uband=1, rtol=1e-7, atol=1e-9, max_step=end / _SC_STEPS)
+    if not solution.success:
+        raise RuntimeError(f'the 1D power-law slab reference failed: {solution.message}')
+    power = np.empty(times.size)
+    for index, time in enumerate(times):
+        _, current, electric = state(time, solution.y[:, index])
+        power[index] = width * float(current @ electric)
+    loss = float(np.sum(0.5 * (power[1:] + power[:-1]) * np.diff(times)))
+    levels = state(end, solution.y[:, -1])[0]
+    low, high = levels[:-1], levels[1:]
+    stored = 0.5 * MU0 * width * float(np.sum(low * low + low * high + high * high)) / 3.0
+    mean = width * float(np.sum(0.5 * (low + high))) / half
+    return stored / half, loss / half, mean - float(levels[-1])
+
+
+def _bean_magnetization(kim_field) -> float:
+    """Bean's (kim_field 0) or the Bean-Kim critical-state magnetisation <H> - H_m of the slab after the monotonic rise
+    to H_m (virgin state): <H> = (H_m^2 / 2 + mu0 H_m^3 / (3 B_0)) / (J_c0 d / 2), i.e. -H_m + H_m^2 / (2 H_p) without
+    Kim."""
+    kim = MU0 * _SC_FIELD ** 3 / (3.0 * kim_field) if kim_field else 0.0
+    return (0.5 * _SC_FIELD ** 2 + kim) / (0.5 * _SC_CRITICAL * _SC_THICKNESS) - _SC_FIELD
+
+
+def _check_superconducting_slab(results_by_name):
+    """Per run: magnetic_energy and loss_energy per volume and 2 x tape_magnetization_x against the 1D power-law
+    solution, the magnetisation against Bean (-Kim) (order check), the energy balance, tape_energy = loss_energy."""
+    checks = SubChecks()
+    volume = _SC_CELL * _SC_CELL * _SC_THICKNESS
+    expected = {}
+    for name, kim_field in _SC_RUNS.items():
+        derived = results_by_name[name].summary()['derived']
+        stored, loss, magnetization = _power_law_slab(kim_field)
+        bean = _bean_magnetization(kim_field)
+        tolerance = _SC_KIM_TOLERANCE if kim_field else _SC_TOLERANCE
+        measured = 2.0 * float(derived['M_x'])   # the open slab: the moment counts half of <H> - H_a
+        checks.add_relative(f'{name}_magnetic_energy', float(derived['W_mag']) / volume, stored, tolerance)
+        checks.add_relative(f'{name}_loss_energy', float(derived['E_loss']) / volume, loss, tolerance)
+        checks.add_relative(f'{name}_magnetization', measured, magnetization, tolerance)
+        checks.add_relative(f'{name}_magnetization_bean', measured, bean, _SC_BEAN_TOLERANCE)
+        losses = float(derived['E_loss'])
+        checks.add_error(f'{name}_energy_balance', abs(float(derived['balance_error'])) / abs(losses),
+                         _SC_BALANCE_TOLERANCE)
+        checks.add_error(f'{name}_region_energy', abs(float(derived['E_tape']) - losses) / abs(losses),
+                         _SC_REGION_TOLERANCE)
+        expected.update({f'{name}_energy_expected_J_per_m3': stored, f'{name}_loss_expected_J_per_m3': loss,
+                         f'{name}_magnetization_expected_A_per_m': magnetization,
+                         f'{name}_bean_magnetization_A_per_m': bean})
+    return checks.result(penetration_field_A_per_m=_SC_PENETRATION, **expected)
+
+
 H3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h3d_slab_and_uniform_field',
@@ -290,7 +417,7 @@ H3D_SELFTEST_CASES = (
             'Newton tolerance 1e-9: the held H0 = B0 / mu0 relaxes to the uniform B(H0), magnetic_energy = (H0 B(H0) - '
             f'W(H0)) V with W the co-energy (relative {_SAT_TOLERANCE:g}: the saturable point quadrature and the '
             f'stored energy int H dB), the probed B_y = B(H0) H0_y / |H0| (relative {_FLUX_TOLERANCE:g}), the energy '
-            'balance. Superconductors are not exercised.'),
+            'balance. Superconductors: magnetic_h3d_superconducting_slab.'),
         specs=lambda: {'slab': _slab_spec(), 'uniform': _uniform_spec(), 'saturable': _saturable_spec()},
         check=_check),
     SelfTestCase(
@@ -315,4 +442,30 @@ H3D_SELFTEST_CASES = (
             'bar is not checked (the 5 mm cells resolve 1 / r poorly there).'),
         specs=lambda: {'wire': _wire_spec(False), 'wire_half': _wire_spec(True), 'half_cube': _half_cube_spec()},
         check=_check_transport),
+    SelfTestCase(
+        name='magnetic_h3d_superconducting_slab',
+        label='Magnetic fields, H formulation 3D: superconducting slab in a rising field (power law, Kim J_c, '
+              'Newton)',
+        description=(
+            f"magnetic_fields_h_transient_3d on builtin Kuhn tetrahedra, two runs: a slab of thickness d = "
+            f'{_SC_THICKNESS * 1e3:g} mm along z filling a {_SC_CELL * 1e6:g} um x {_SC_CELL * 1e6:g} um x d window '
+            f'(1 x 1 x {round(_SC_THICKNESS / _SC_CELL)} cubes, {6 * round(_SC_THICKNESS / _SC_CELL)} tetrahedra), a '
+            f'superconductor over it (J_c0 {_SC_CRITICAL:g} A/m^2, n {_SC_INDEX:g}, E_c {_SC_CRITICAL_FIELD:g} V/m: '
+            f'H_p = J_c0 d / 2 = {_SC_PENETRATION:g} A/m), perfect_magnetic_conductor on x_lo / x_hi, '
+            'magnetic_insulation on y_lo / y_hi and an external_field B_x = mu0 H_m sin(2 pi f t) held on z_lo / z_hi '
+            f'(H_m = {_SC_FIELD / _SC_PENETRATION:g} H_p, f {_SC_FREQUENCY:g} Hz) over a quarter period (the '
+            f'monotonic rise from the virgin state, below full penetration) in {_SC_STEPS} backward-Euler steps, '
+            "Newton tolerance 1e-8: the 1D slab H_x(z), J_y. 'power_law': J_c constant; 'kim': Kim J_c = J_c0 / (1 + "
+            f"|B| / B_0), B_0 = {_SC_KIM_FIELD:g} T (one step lag). Per run at the end: magnetic_energy and "
+            'loss_energy per volume and the magnetisation <H> - H_a = 2 x tape_magnetization_x (the current crosses '
+            'the insulation y faces: the moment 1/2 int r x J counts half of it) against an independent 1D power-law '
+            f'solution of the half slab ({_SC_REFERENCE_CELLS} cells, Kim at the cell-mean B, adaptive steps; relative '
+            f'{_SC_TOLERANCE:g}, kim {_SC_KIM_TOLERANCE:g}: the cells, the single transverse cube, the steps and the '
+            "lag), the magnetisation against Bean's -H_m + H_m^2 / (2 H_p) or the Bean-Kim (H_m^2 / 2 + mu0 H_m^3 / "
+            f'(3 B_0)) / (J_c0 d / 2) - H_m (an order check, relative {_SC_BEAN_TOLERANCE:g}: flux creep at n = '
+            f'{_SC_INDEX:g}), |energy_balance_error| / loss_energy <= {_SC_BALANCE_TOLERANCE:g} (the Newton residual: '
+            'the line search and the step bookkeeping), tape_energy = loss_energy (relative '
+            f'{_SC_REGION_TOLERANCE:g}). Tolerances set before a first run (uncalibrated).'),
+        specs=lambda: {name: _superconducting_slab_spec(kim_field) for name, kim_field in _SC_RUNS.items()},
+        check=_check_superconducting_slab),
 )

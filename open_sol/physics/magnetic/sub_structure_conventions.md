@@ -1286,7 +1286,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `TensorDispersiveRegion`): one region per laminated core / litz coil with per-element frames R (rows = local axes)
   and `SeriesPart`s on local axes (lamination: in-plane axes 0, 1 the sheet series, axis 2 static mu_n; litz: (t1, t2)
   the proximity RATE series, d the axial LEVEL series `litz_axial_series`; d from `TransientCoil3D.directions`, a
-  zero-current element takes the coil axis). Curve index DISPERSIVE -5 in 3D too: excluded from the linear curl data
+  zero-current element takes the coil axis: on Kuhn cubes the axis-coil ramp leaves the prism away from the hole
+  corner of the two ring corners off the cube diagonal current-free, so those strands run along the axis). Curve index
+  DISPERSIVE -5 in 3D too: excluded from the linear curl data
   and the Newton set, but `_linear_elements` includes it so `_publish` treats them as linear and then ZEROES their
   ENERGY / RIGHT_WORK / FIELD_MAGNITUDE integrals and field; `_publish_dispersive` redoes them at the region rule
   (`_region_degree` = max(1, 2 (order - 1)): exact for the curl products, 1 point linear, 4 quadratic) where the branch
@@ -1480,7 +1482,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   x the drawn one; nan with two reached planes on one axis.
 - Scalars: energies and the balance as 2D (no depth factor) x window_mirror_factor, window cycle_loss and
   magnetic_moment (of the unfolded window, about its centre, air currents included), per superconductor / conductor
-  _magnetization_x / _y / _z per volume of the joined region, per conductor _current (joined) and _voltage.
+  _magnetization_x / _y / _z per volume of the joined region, per conductor _current (joined) and _voltage. The
+  moment is 1/2 int r x J: a current leaving through insulation faces (a 1D slab) shows HALF of <H> - H_a.
 
 ## Curie law (`curie.py`, coupling heat_magnetic_curie in coupling/definitions_curie)
 - Scaling law only (no temperature axis on MaterialTable): M_s(T) / M_s(T_ref) = s =
@@ -1512,7 +1515,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   definition_transient): 8-triangle 1D cuts with uniform B, so the FEM equals a scalar replay of the series
   (`_replay`); a lamination step against the exact sheet series, a litz bundle against the classical proximity loss
   (uncalibrated as well); TRANSIENT_HOMOGENIZATION_3D_CASES (registered by definition_transient3d): the same
-  lamination step on a 48-tetrahedron Kuhn box (uniform B_x). No 3D litz self-test (not compute-light).
+  lamination step on a 48-tetrahedron Kuhn box (uniform B_x); the litz tensor law without a run (the region built as
+  `_bind_dispersive` builds it against homogenization.py's AC laws); a litz ring (5 x 5 x 1 cubes, zero current) under a
+  field step along the coil axis: H stays uniform whatever the per-element law, so each probe follows the replay of
+  its law (the fill from the ramp's exact mean section 8 cell^2 / (6 + sqrt(2))).
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
   the run's cells (`_planar_line_solution`, `_axisymmetric_line_solution` with the doubled axis conductance), float64
   CG 1e-12, tolerance 1e-6; circuit-row / Poynting identities enter the error scaled by 1e-6 / 1e-10. Triangles
@@ -1600,12 +1606,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   insulation y, z faces holding a sine H_x; BDF2) against the 1D skin-effect loss per cycle, and a conducting block in
   a constant oblique field held on every face (the uniform-field relaxation: magnetic energy = (1/2) B0^2 / mu0 V checks
   the Whitney mass, no final loss, zero moment, probed B_y), plus the same field over a cube of J_s material (the
-  co-energy stored energy, probed B(H0)). Superconductors are not exercised (a 3D SC case is not
-  compute-light). A second case of three runs: a square bar crossing the window with a DC-stepped transport current
+  co-energy stored energy, probed B(H0)). A second case of three runs: a square bar crossing the window with a DC-stepped transport current
   (uniform J = I / A, Joule loss and the reaction voltage at steady state: exact on any mesh, so 5 mm cubes; the field
   outside is not checked), the same bar as a half model on a symmetry plane (joined conductor), and the uniform run on
-  half the cube with the field normal to its symmetry plane (the image factor of the energy). Tolerances set before a
-  first run (uncalibrated).
+  half the cube with the field normal to its symmetry plane (the image factor of the energy). A third case: a
+  superconducting slab one cube thick transversely (the copper-slab faces, 240 tetrahedra) under a quarter sine rising
+  to H_p / 2, constant J_c and Kim, against a 1D power-law solution (energy, loss, 2 x magnetisation) and Bean (-Kim)
+  loosely, plus the energy balance (the Newton residual). Tolerances set before a first run (uncalibrated).
 - `selftests_curie.py` (coupling/definitions_curie): the law, the scaled tables against tables rebuilt with B - mu0 H
   x s and the AC effective reluctivity of the rebuilt table (no run); a 1D core between two current sheets (P2,
   linear A: exact) from iron to air above T_c, and a magnet with all faces PMC (B = B_r(T)) in
