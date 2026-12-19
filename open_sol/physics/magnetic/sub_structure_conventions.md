@@ -1633,10 +1633,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   not the time step), `selftests_transient3d_motion.py` (a square bar spinning in a transverse field: the low-Rm drag
   torque -sigma omega B0^2 L w^4 / 12; Rm 6e-4, so the reaction field's error stays below the 1e-4 tolerance; and the
   streamline term at the function level, no run).
-- `selftests_transient_displacement.py` (definition_transient): the displacement helpers' rate-state weights on a
-  quadratic A(t) over uneven steps (no run; they are the 3D solver's too, so 3D has no run of its own), and a 2D
-  ferrite slab (the AC displacement slab's material) in a sine external field against the phasor A = -B0 L sinh(gamma
-  x) / sinh(gamma L) (tolerance set before a first run: uncalibrated).
+- Displacement current: one ferrite (constants in `selftests_ac.py`, shared by every 2D case) for the tensor
+  `magnet_ac_displacement_slab` (exact discrete tridiagonal with the admittivity on the diagonal, 1e-6), the triangle
+  `magnet_ac_fem_displacement_slab` and the 2D transient slab. `selftests_transient_displacement.py`: the rate-state
+  weights on a quadratic A(t) over uneven steps (no run; shared by both transient types), the 2D ferrite slab in a sine
+  external field against the phasor A = -B0 L sinh(gamma x) / sinh(gamma L) (definition_transient), and
+  `magnetic_transient_3d_displacement_slab` (TRANSIENT_DISPLACEMENT_3D_CASES, definition_transient3d): the
+  magnetic_ac_3d_displacement_slab layout stepped (BDF2, 100 steps per period, 5 periods: the ferrite's free modes ring
+  down as exp(-sigma t / 2 eps)), its order-1 amplitude against that AC 3D run on the same mesh, the phase against the
+  1D phasor. Tolerances set before a first run (uncalibrated).
 - `selftests_core_loss.py` (registered by definition_ac, definition_ac3d and definition_transient3d) and
   `selftests_transient_motion.py` (definition_transient): air in a held external field gives an exactly uniform B, so
   the AC core-loss totals are checked against density x volume at round-off; the 3D transient twin holds B along a
@@ -1682,7 +1687,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   definition_transient, definition_transient3d and definition3d): thin features in air are exact in P2 / Nedelec 2
   (linear A), so their closed-form tolerance is 1e-5; the thin-shell formula is compared with the exact Bessel shell
   at O(d / R), the C-core thin gap with a meshed gap
-  at the fringing size (5 %); the 3D magnetic shell needs gmsh (heavy, skipped without). Their heat transfer:
+  at the fringing size (5 %); the 3D magnetic shell needs gmsh (heavy, skipped without). thin_gap in
+  magnetic_fields_ac / magnetic_fields_transient (`magnet_ac_fem_thin_gap`, `magnetic_transient_thin_gap`): a flux-held
+  iron slab with the gap across it (A stays linear: the energy is the series-reluctance one exactly, 1e-5) and the
+  thin-gap C-core on coarse cells against magnetostatics on the same mesh and order (no conductor: AC energy x 2 and
+  inductance, the transient's magnetic_energy and flux linkage at constant current, 1e-6; the transient is P1, so its
+  static twin runs 'linear'). Their heat transfer:
   `magnet_induction_heating_surface_losses` (selftests_coupled: the same 1D layout with heat, imports its helpers).
   The transient cases compare the FEM with a replay of the same discrete recursion (2-node sheet; the fit's scalar
   `replay_step_response`), so their 1e-5 is exact; the continuous references (tau, 2 sqrt(t / pi)) are loose. The 3D

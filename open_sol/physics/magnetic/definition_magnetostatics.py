@@ -258,7 +258,8 @@ _THIN_GAP_DESCRIPTION = (
     "material drawn around the line is not reduced by d (keep d small against the core). Mesh the line's edges like "
     'the rest of the flux path; a gap end inside iron leaves the fringing of the real gap ends out. '
     'magnetic_fields_ac: the same term with the complex nu; magnetic_fields_transient: the same constant term (its '
-    'energy joins magnetic_energy; not in a periodic_steady_state study); not on a thin_layer edge.')
+    'energy joins magnetic_energy; the periodic_steady_state study adds it to every harmonic); not on a thin_layer '
+    'edge.')
 _PROBE_DESCRIPTION = ('A (planar A_z, axisymmetric A_phi) [T m] of the cell containing the point, one sample per '
                       're-solve plus one at the end (stationary: per fixed-point iteration, all at t = 0); triangle '
                       'mesh: at the mesh node of the point, once per solve.')

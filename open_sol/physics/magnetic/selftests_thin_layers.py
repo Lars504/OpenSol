@@ -1,14 +1,15 @@
 """Self-tests of the thin-region features (thin_layers.py, transient_surfaces.py): magnetic_fields_ac on triangles (a
-thin conducting sheet against its closed-form 1D two-port and a resolved slab, the shielding of a thin cylindrical
-shell against the thin-shell formula and the exact Bessel shell over d / delta, the Leontovich impedance boundary
-against the closed form, |H_t|^2 / (2 sigma delta) and a resolved conductor), magnetostatics on triangles (thin_gap
-against a meshed gap in a linear C-core), magnetic_fields_ac_3d (impedance and one-sided sheet on an outer face against
-the 1D phasor solution; an interior sheet on doubled edge dofs shielding a closed gap against the closed-form slab
-transfer), magnetostatics_3d (thin magnetic spherical shell on gmsh tetrahedra, heavy) and
-magnetic_fields_transient (a sheet and a fitted impedance half-space under a field step against their replayed
-recursions, tau = mu0 sigma d L and 2 sqrt(t / pi)) and magnetic_fields_transient_3d (the same two references on a
-tiny Kuhn box: an interior sheet on doubled edge dofs and an outer-face impedance boundary). cpu backend. Registered by
-definition_ac, definition_magnetostatics, definition_ac3d, definition3d, definition_transient and
+thin conducting sheet against its closed-form 1D two-port and a resolved slab, the shielding of a thin cylindrical shell
+against the thin-shell formula and the exact Bessel shell over d / delta, the Leontovich impedance boundary against the
+closed form, |H_t|^2 / (2 sigma delta) and a resolved conductor; thin_gap across a flux-held iron slab against the
+series-reluctance energy and the thin-gap C-core against magnetostatics), magnetostatics on triangles (thin_gap against
+a meshed gap in a linear C-core), magnetic_fields_ac_3d (impedance and one-sided sheet on an outer face against the 1D
+phasor solution; an interior sheet on doubled edge dofs shielding a closed gap against the closed-form slab transfer),
+magnetostatics_3d (thin magnetic spherical shell on gmsh tetrahedra, heavy) and magnetic_fields_transient (a sheet and a
+fitted impedance half-space under a field step against their replayed recursions, tau = mu0 sigma d L and 2 sqrt(t /
+pi); the thin_gap slab and C-core as for magnetic_fields_ac) and magnetic_fields_transient_3d (the same two references
+on a tiny Kuhn box: an interior sheet on doubled edge dofs and an outer-face impedance boundary). cpu backend.
+Registered by definition_ac, definition_magnetostatics, definition_ac3d, definition3d, definition_transient and
 definition_transient3d."""
 import cmath
 import math
@@ -16,8 +17,8 @@ import math
 import numpy as np
 
 from ...core.constants import MU0, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import SubChecks, last_value, scaled_worst_result
+from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.selftest_helpers import SubChecks, float32_value, last_value, scaled_worst_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import (_LENGTH, _MAGNETIC, _Y_MIRROR_FACTOR, MAGNETOSTATICS_TYPE_NAME, _band_rectangle,
@@ -366,6 +367,135 @@ def _check_gap(results_by_name):
     ideal_gap_energy = MU0 * (200 * 1.0) ** 2 * 10e-3 / (2.0 * _GAP)   # (N I)^2 / (2 R_gap) per m, R = g / (mu0 w)
     return scaled_worst_result(errors, dict.fromkeys(errors, _GAP_TOLERANCE), values=values,
                                ideal_gap_energy=ideal_gap_energy)
+
+
+# ---- thin_gap in magnetic_fields_ac and magnetic_fields_transient (magnet_ac_fem_thin_gap,
+# magnetic_transient_thin_gap) ----
+# 'slab': the 1D layout above (_LENGTH x _HEIGHT, symmetry y faces: totals x 4) filled with linear iron, external_field
+# B_y = B0 held on the x faces (A = -B0 x: the flux B0 L per depth through every line across y) and a thin_gap on the
+# line y = H / 2 across the whole window (its ends on the held x faces). A stays linear (the gap's weak term (d / mu)
+# int dA/ds dv/ds vanishes on the free rows for linear A), exact in P1 / P2, and the stored energy is that of the series
+# reluctances: W = Phi^2 (R_iron + R_gap) / 2 = B0^2 L (H / mu_iron + d / mu_gap) / 2 per depth (AC: the time average,
+# half of it). 'c_core' / 'static': the thin-gap C-core of magnet_fem_thin_gap on coarse cells (its gap refinement
+# dropped) as the type and as magnetostatics on the same mesh and order: no conductor, so the AC phasor and every
+# transient step are the static field (the gap ~60 % of the circuit reluctance): energy and coil_go inductance / flux
+# linkage agree to round-off.
+_GAP_SLAB_IRON_MU = 1000.0     # mu_dc of the iron filling the slab window
+_GAP_SLAB_THICKNESS = 2e-7     # m
+_GAP_SLAB_GAP_MU = 2.0         # gap relative_permeability: d / mu_gap = 5 x the iron's H / mu_iron (2e-8 m)
+_GAP_SLAB_FIELD = 1e-3         # T, the held B_y
+_GAP_STATIC_TOLERANCE = 1e-6   # one mesh, one stiffness: host float64 direct solves (float32 field storage aside)
+_GAP_FREQUENCY = 50.0          # Hz (AC)
+_GAP_DT, _GAP_STEPS = 1e-3, 2  # s, steps (transient: no conductor, every step solves the static field)
+
+
+def _gap_slab_spec(spec_builder, applied_params):
+    """The iron slab with the held B_y and the thin gap; spec_builder(title, features, materials, geometry) -> spec."""
+    features = [FeatureSpec('applied', 'external_field', ['all'],
+                            {'B_x': 0.0, 'B_y': _GAP_SLAB_FIELD, **applied_params}),
+                _mirror_y(),
+                FeatureSpec('gap', 'thin_gap', ['gap_line'], {'thickness': _GAP_SLAB_THICKNESS,
+                                                              'relative_permeability': _GAP_SLAB_GAP_MU})]
+    return spec_builder(
+        'Self-test: thin gap across a flux-held iron slab', features,
+        [MaterialSpec('iron', properties={'mu_dc': _GAP_SLAB_IRON_MU}, selection=['slab'])],
+        [_band('slab', 0.0, _LENGTH),
+         GeometrySpec('gap_line', 'line', {'x0': 0.0, 'y0': 0.5 * _HEIGHT, 'x1': _LENGTH, 'y1': 0.5 * _HEIGHT})])
+
+
+def _gap_slab_energy():
+    """Static stored energy [J per m of depth] of the slab x 4 (y mirror images): B0^2 L (H / mu_iron + d / mu_gap) /
+    (2 mu0); the iron share alone for orientation."""
+    iron = _HEIGHT / float32_value(_GAP_SLAB_IRON_MU)
+    scale = _Y_MIRROR_FACTOR * _GAP_SLAB_FIELD ** 2 * _LENGTH / (2.0 * MU0)
+    return scale * (iron + _GAP_SLAB_THICKNESS / _GAP_SLAB_GAP_MU), scale * iron
+
+
+def _gap_core_spec(type_name, settings, coil_params=None, study=None, values=None):
+    """The thin-gap C-core of magnet_fem_thin_gap as type_name with settings (coil params added; study and derived
+    values replaced when given) on coarse cells: the gap refinement dropped, so the runs of a case share the mesh."""
+    spec = _c_core_spec('thin')
+    spec.title = f'Self-test: C-core with a thin {_GAP * 1e3:g} mm gap, coarse cells ({type_name})'
+    physics = spec.physics[0]
+    physics.type = type_name
+    physics.settings = dict(settings)
+    for feature in physics.features:
+        if feature.type == 'coil':
+            feature.params.update(coil_params or {})
+    spec.meshes[0].refinements = []
+    if study is not None:
+        spec.study = study
+    if values is not None:
+        spec.derived_values = list(values)
+    return spec
+
+
+def _ac_gap_specs():
+    """'slab' (P2), 'c_core' (P2, _GAP_FREQUENCY) and its magnetostatics twin 'static'."""
+    order = {'discretization': 'quadratic'}
+
+    def ac_slab(title, features, materials, geometry):
+        return _ac_model(title + ' (magnetic_fields_ac)', features, materials, geometry, _GAP_FREQUENCY,
+                         [_scalar_value('W', f'{_MAGNETIC}_energy')], _FIELD_ELEMENT)
+
+    return {'slab': _gap_slab_spec(ac_slab, {}),
+            'c_core': _gap_core_spec(MAGNETIC_AC_TYPE_NAME, {'frequency': _GAP_FREQUENCY, **order}),
+            'static': _gap_core_spec(MAGNETOSTATICS_TYPE_NAME, order)}
+
+
+def _check_ac_gap(results_by_name):
+    """Slab: the time-averaged energy against half the series-reluctance energy; C-core: 2 x the AC energy and the AC
+    coil_go inductance against magnetostatics on the same mesh."""
+    slab_energy, iron_energy = _gap_slab_energy()
+    core, static = results_by_name['c_core'], results_by_name['static']
+    measured = {name: _derived_value(core, name) for name in ('W', 'L')}
+    errors = {'slab_energy': _relative(_derived_value(results_by_name['slab'], 'W'), 0.5 * slab_energy),
+              'core_energy': _relative(2.0 * measured['W'], _derived_value(static, 'W')),
+              'core_inductance': _relative(measured['L'], _derived_value(static, 'L'))}
+    tolerances = {'slab_energy': _EXACT_TOLERANCE, 'core_energy': _GAP_STATIC_TOLERANCE,
+                  'core_inductance': _GAP_STATIC_TOLERANCE}
+    return scaled_worst_result(errors, tolerances, slab_static_energy=slab_energy, slab_iron_only_energy=iron_energy,
+                               core=measured, static={name: _derived_value(static, name) for name in ('W', 'L')})
+
+
+def _transient_gap_specs():
+    """'slab' (the held field stepped on, two steps) and 'c_core' (constant coil currents, two steps), P1 (the
+    transient's order), and the magnetostatics twin 'static' in P1."""
+    from .selftests_transient import TRANSIENT_TYPE_NAME
+    settings = {'time_step': _GAP_DT, 'time_scheme': 'backward_euler'}
+    values = [_scalar_value('W', f'{_MAGNETIC}_magnetic_energy'),
+              _scalar_value('E_balance', f'{_MAGNETIC}_energy_balance_error'),
+              _scalar_value('E_input', f'{_MAGNETIC}_input_energy')]
+
+    def transient_slab(title, features, materials, geometry):
+        from .selftests_transient import _spec as _transient_spec
+        return _transient_spec(title + ' (magnetic_fields_transient)', (_LENGTH, _HEIGHT), features, _FIELD_ELEMENT,
+                               materials, geometry, settings, _GAP_STEPS * _GAP_DT, derived_values=values)
+
+    study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _GAP_STEPS * _GAP_DT})
+    core_values = [_scalar_value('W', f'{_MAGNETIC}_magnetic_energy'),
+                   _scalar_value('L', f'{_MAGNETIC}_coil_go_flux_linkage')]
+    return {'slab': _gap_slab_spec(transient_slab, {'waveform': 'constant'}),
+            'c_core': _gap_core_spec(TRANSIENT_TYPE_NAME, settings, {'waveform': 'constant'}, study, core_values),
+            'static': _gap_core_spec(MAGNETOSTATICS_TYPE_NAME, {'discretization': 'linear'})}
+
+
+def _check_transient_gap(results_by_name):
+    """Slab: magnetic_energy against the series-reluctance energy and the energy balance; C-core: magnetic_energy and
+    the coil_go flux linkage (1 A: the inductance) against magnetostatics on the same mesh."""
+    slab_energy, iron_energy = _gap_slab_energy()
+    slab, core, static = (results_by_name[name] for name in ('slab', 'c_core', 'static'))
+    derived = slab.summary()['derived']
+    supplied = float(derived['E_input'])
+    errors = {'slab_energy': _relative(float(derived['W']), slab_energy),
+              'slab_energy_balance': abs(float(derived['E_balance'])) / abs(supplied),
+              'core_energy': _relative(_derived_value(core, 'W'), _derived_value(static, 'W')),
+              'core_flux_linkage': _relative(_derived_value(core, 'L'), _derived_value(static, 'L'))}
+    tolerances = {'slab_energy': _EXACT_TOLERANCE, 'slab_energy_balance': _STEP_BALANCE_TOLERANCE,
+                  'core_energy': _GAP_STATIC_TOLERANCE, 'core_flux_linkage': _GAP_STATIC_TOLERANCE}
+    return scaled_worst_result(errors, tolerances, slab_iron_only_energy=iron_energy, slab_input_energy=supplied,
+                               core={name: _derived_value(core, name) for name in ('W', 'L')},
+                               static={name: _derived_value(static, name) for name in ('W', 'L')})
 
 
 # ---- magnetic_ac_3d_surface_terms: impedance and one-sided sheet on an outer face (1D, exact in degree 2) ----
@@ -831,6 +961,21 @@ THIN_LAYER_AC_CASES = (
                      'error = the largest error over its tolerance; tolerance 1.'),
         specs=_sheet_specs, check=_check_sheet),
     SelfTestCase(
+        name='magnet_ac_fem_thin_gap',
+        label='Magnetic fields AC on triangles: thin gap in series with iron (slab and C-core)',
+        description=('magnetic_fields_ac, P2, no conductor (the phasor is the static field). slab: the 1D layout (1 x '
+                     f'{_HEIGHT * 1e3:g} mm, symmetry y faces, {_FIELD_ELEMENT * 1e6:g} um triangles) filled with '
+                     f'iron (mu_dc {_GAP_SLAB_IRON_MU:g}), external_field B_y = {_GAP_SLAB_FIELD:g} T held on the x '
+                     f'faces, a thin_gap (d = {_GAP_SLAB_THICKNESS * 1e6:g} um, mu_r {_GAP_SLAB_GAP_MU:g}) on the line '
+                     'across the window at mid height: A stays linear (exact), the time-averaged energy against half '
+                     'the series-reluctance energy B0^2 L (H / mu_iron + d / mu_gap) / 2 (x 4: the y mirror images; '
+                     f'the gap 5 / 6 of it), relative {_EXACT_TOLERANCE:g}. c_core: the thin-gap C-core of '
+                     f'magnet_fem_thin_gap on {_GAP_ELEMENT[0] * 1e3:g} mm cells (no gap refinement) at '
+                     f'{_GAP_FREQUENCY:g} Hz against magnetostatics on the same mesh: 2 x the energy and the coil_go '
+                     f'inductance, relative {_GAP_STATIC_TOLERANCE:g}. error = the largest error over its tolerance; '
+                     'tolerance 1.'),
+        specs=_ac_gap_specs, check=_check_ac_gap),
+    SelfTestCase(
         name='magnet_ac_fem_thin_shell', label='Magnetic fields AC on triangles: shielding by a thin cylindrical shell',
         description=(f'Axisymmetric: a copper thin_layer (d = {_SHELL_THICKNESS * 1e6:g} um) on the outline r = '
                      f'{_SHELL_RADIUS * 1e3:g} mm of the core, psi held on the ring r in [{_SHELL_RING[0] * 1e3:g}, '
@@ -913,6 +1058,23 @@ THIN_LAYER_3D_CASES = (
 )
 
 THIN_LAYER_TRANSIENT_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_thin_gap',
+        label='Transient magnetics: thin gap in series with iron (slab and C-core)',
+        description=('magnetic_fields_transient (P1), no conductor: every backward-Euler step '
+                     f'({_GAP_STEPS} of {_GAP_DT:g} s, drives stepped on at t = 0+) solves the static field. slab: '
+                     f'the 1D layout (1 x {_HEIGHT * 1e3:g} mm, symmetry y faces, {_FIELD_ELEMENT * 1e6:g} um '
+                     f'triangles) filled with iron (mu_dc {_GAP_SLAB_IRON_MU:g}), external_field B_y = '
+                     f'{_GAP_SLAB_FIELD:g} T held on the x faces, a thin_gap (d = {_GAP_SLAB_THICKNESS * 1e6:g} um, '
+                     f'mu_r {_GAP_SLAB_GAP_MU:g}) across the window at mid height: A linear (exact), magnetic_energy '
+                     'against the series-reluctance energy B0^2 L (H / mu_iron + d / mu_gap) / 2 (x 4: the y mirror '
+                     f'images; the gap 5 / 6 of it), relative {_EXACT_TOLERANCE:g}, |energy_balance_error| / '
+                     f'input_energy {_STEP_BALANCE_TOLERANCE:g}. c_core: the thin-gap C-core of magnet_fem_thin_gap on '
+                     f'{_GAP_ELEMENT[0] * 1e3:g} mm cells (no gap refinement), constant coil currents, against '
+                     'magnetostatics (linear) on the same mesh: magnetic_energy and the coil_go flux linkage (1 A: '
+                     f'the inductance), relative {_GAP_STATIC_TOLERANCE:g}. error = the largest error over its '
+                     'tolerance; tolerance 1.'),
+        specs=_transient_gap_specs, check=_check_transient_gap),
     SelfTestCase(
         name='magnetic_transient_thin_sheet_step',
         label='Transient magnetics: thin conducting sheet under a field step',
