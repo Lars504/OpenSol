@@ -933,6 +933,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     impedance boundaries (one dof split), a moving_conductor in the rotor, mirror planes not normal to the axis (a plane
     containing the axis would mirror the spin), a periodic sector about another axis or a
     translation across the axis, infinite elements touching the rotor, rotor and stator sharing nodes off the surface.
+  - Scripts only, no example: no model-file mesh yields the N-segment surface. Builtin Kuhn cubes are not
+    invariant under a quarter turn (their diagonals), swept meshes split prisms by node-index keys and gmsh gives no
+    equal segments; only `polar_prism_mesh` (passed in by the self-tests) does. A mesher option for it would unlock one.
 
 ## Machine outputs (`machine_outputs.py` + `definition_machine.py`; both transient types with a rotor)
 - Features `machine_outputs` (table + `<feature>_<quantity>` scalars, a ScalarFeature) and `machine_series`

@@ -1,0 +1,87 @@
+{
+  "title": "Copper sphere in a uniform alternating field, eighth model in open space (magnetic fields AC 3D, infinite elements, analytic)",
+  "description": "An alternating uniform field induces eddy currents in a copper sphere; one eighth of it is modelled in a small window whose outer shell stands in for endless space. Loss and field are checked against the exact solution over frequency, from the low-frequency limit to a skin depth of 0.4 radii.\n\n### Model\n- `magnetic_fields_ac_3d` on quadratic edge elements (complex vector potential, one direct solve per frequency): a copper sphere of radius `a_s` = 5 mm (`sigma_s` = 5.8e7 S/m) in a uniform field `B0` = 1 mT along z (peak).\n- Eighth model: the sphere centre sits on the domain corner. `x_lo` and `y_lo` are `antisymmetry` planes (the field runs along them, the eddy currents cross them), `z_lo` is a `symmetry` plane (the field crosses it, the currents run along it). Loss and energy count all eight images.\n- `open_space` (infinite_elements, spherical): the shell `layer`, 1.6 to 2.2 radii from the centre, is stretched so that its outer surface lies infinitely far away; the window reaches 2.4 radii. `applied` (external_field) applies the field there, at infinity.\n- Mesh: gmsh (needs the gmsh program: `OPEN_SOL_GMSH` or the PATH), elements of 0.15 radii in the sphere, 0.25 radii in the air around it, 0.2 radii in the shell (three across it), up to 0.4 radii in the corners beyond. cpu.\n- Sweep f = 50, 250, 1000 Hz: skin depth delta = 9.3, 4.2, 2.1 mm, a / delta = 0.54, 1.2, 2.4.\n\n### Analytic\nWith x = (1 - j) a / delta (time factor exp(j omega t)) and F = 1 - 3 / x^2 + 3 cos(x) / (x sin(x)):\n- Outside, the applied field plus a dipole: B = B0 z - (F / 2) B0 (a / r)^3 (3 cos(theta) r_hat - z), so B_z = B0 (1 - F (a / r)^3 (3 cos^2 theta - 1) / 2) and B_rho = -(3 / 2) F B0 (a / r)^3 sin(theta) cos(theta), both complex.\n- Loss (time average): P = 2 pi^2 f a^3 B0^2 Im(F) / mu0; at low frequency P = pi omega^2 sigma a^5 B0^2 / 15 (3.7 uW at 50 Hz), at high frequency F tends to 1 (the sphere expels the field) and P grows as sqrt(f).\n\n### Derived values tab\nThe probes read |B| (the length of the complex field vector) 1.3 radii from the centre, at 45 degrees between the x and y axes.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `P_eddy` | eddy loss of the whole sphere [W] | tolerance 5 % |\n| `B_pole` | field 15 degrees from the z axis | tolerance 3 % |\n| `B_side` | field 75 degrees from the z axis | tolerance 3 % |\n\nThe faceted sphere surface makes the loss about 1 % low at every frequency (the loss grows as a^5); at 1 kHz the sphere holds 2.8 quadratic elements per skin depth, which adds about 2 % more. The probe tolerances cover the faceted sphere and the mapped dipole in a shell of three quadratic elements (as in the magnetostatic permeable sphere, `permeable_sphere_open_space_3d`).\n\n### Sweep tab\n`P_eddy` against f with the exact curve (logarithmic axes): slope 2 at low frequency, bending towards slope 1/2 once the skin depth falls below the radius.\n\n### Field tab\n`J_abs` crowds into a skin under the equator as f rises (the currents circle the z axis); `B_abs`, inside the shell, the field in the stretched coordinates rather than the physical one.\n\n### Notes\nThe model is the conducting counterpart of `permeable_sphere_open_space_3d`: there the field is drawn in, here pushed out. Setting `sigma_s` to 1e3 makes F tiny and the probes read B0 (the dipole vanishes), a quick check of the open-space boundary alone.",
+  "version": 2,
+  "parameters": [
+    {"name": "f", "expression": 250.0, "description": "frequency [Hz]; swept 50 Hz .. 1 kHz"},
+    {"name": "B0", "expression": 0.001, "description": "uniform applied field along z, peak [T]"},
+    {"name": "sigma_s", "expression": 5.8e7, "description": "conductivity of the sphere (copper) [S/m]"},
+    {"name": "a_s", "expression": "5*mm", "description": "radius of the sphere [m]"},
+    {"name": "r_in", "expression": "1.6*a_s", "description": "inner radius of the stretched shell [m]"},
+    {"name": "r_out", "expression": "2.2*a_s", "description": "outer radius of the stretched shell, infinitely far away in the model [m]"},
+    {"name": "L_box", "expression": "2.4*a_s", "description": "side of the eighth-model window (sphere centre at the corner) [m]"},
+    {"name": "h_max", "expression": "0.4*a_s", "description": "largest element size, in the corners beyond the shell [m]"},
+    {"name": "h_sphere", "expression": "0.15*a_s", "description": "element size in the sphere [m]"},
+    {"name": "h_inner", "expression": "0.25*a_s", "description": "element size inside the shell, around the sphere [m]"},
+    {"name": "h_layer", "expression": "0.2*a_s", "description": "element size in the shell: three elements across it [m]"},
+    {"name": "delta", "expression": "1/sqrt(pi*f*mu0_const*sigma_s)", "description": "skin depth in the sphere [m]"},
+    {"name": "x_a", "expression": "a_s/delta", "description": "radius over skin depth"},
+    {"name": "r_p", "expression": "1.3*a_s", "description": "distance of the probes from the centre [m]"},
+    {"name": "rho_p", "expression": "(a_s/r_p)**3", "description": "decay (a / r)^3 of the dipole field at the probes"},
+    {"name": "th_pole", "expression": "15*pi/180", "description": "angle of the probe p_pole from the z axis [rad]"},
+    {"name": "th_side", "expression": "75*pi/180", "description": "angle of the probe p_side from the z axis [rad]"}
+  ],
+  "domain": {"size_x": "L_box", "size_y": "L_box", "size_z": "L_box"},
+  "geometry": [
+    {"name": "sphere", "kind": "sphere", "params": {"cx": 0.0, "cy": 0.0, "cz": 0.0, "r": "a_s"}},
+    {"name": "layer_outer", "kind": "sphere", "params": {"cx": 0.0, "cy": 0.0, "cz": 0.0, "r": "r_out"}},
+    {"name": "layer_hole", "kind": "sphere", "params": {"cx": 0.0, "cy": 0.0, "cz": 0.0, "r": "r_in"}},
+    {"name": "layer", "kind": "difference", "params": {"base": "layer_outer", "subtract": ["layer_hole"]}},
+    {"name": "p_pole", "kind": "point",
+     "params": {"x": "r_p*sin(th_pole)/sqrt(2)", "y": "r_p*sin(th_pole)/sqrt(2)", "z": "r_p*cos(th_pole)"}},
+    {"name": "p_side", "kind": "point",
+     "params": {"x": "r_p*sin(th_side)/sqrt(2)", "y": "r_p*sin(th_side)/sqrt(2)", "z": "r_p*cos(th_side)"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"mu_dc": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "copper", "library": null, "properties": {"mu_dc": 1.0, "sigma_dc": "sigma_s"}, "dispersion": null,
+     "selection": ["sphere"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_ac_3d",
+      "settings": {"frequency": "f", "discretization": "quadratic"},
+      "features": [
+        {"name": "side_planes", "type": "antisymmetry", "selection": ["x_lo", "y_lo"], "params": {},
+         "enabled": true},
+        {"name": "mid_plane", "type": "symmetry", "selection": ["z_lo"], "params": {}, "enabled": true},
+        {"name": "applied", "type": "external_field", "selection": ["all"],
+         "params": {"B_x": 0.0, "B_y": 0.0, "B_z": "B0"}, "enabled": true},
+        {"name": "open_space", "type": "infinite_elements", "selection": ["layer"],
+         "params": {"geometry_type": "spherical", "center_x": 0.0, "center_y": 0.0, "center_z": 0.0,
+                    "pole_distance": 0.0}, "enabled": true},
+        {"name": "probe_pole", "type": "probe", "selection": ["p_pole"], "params": {"component": "B_abs"},
+         "enabled": true},
+        {"name": "probe_side", "type": "probe", "selection": ["p_side"], "params": {"component": "B_abs"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"kind": "tetrahedra", "mode": "nonuniform", "dx": "h_max", "max_ratio": 1.3, "mesher": "gmsh",
+           "refinements": [{"object": "sphere", "dx": "h_sphere"}, {"object": "layer_hole", "dx": "h_inner"},
+                           {"object": "layer_outer", "dx": "h_layer"}]},
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.J_abs", "magnetic.B_abs"],
+            "sweep": {"parameter": "f", "values": [50.0, 250.0, 1000.0]}},
+  "derived_values": [
+    {"name": "P_eddy", "expression": "magnetic_eddy_loss", "selection": [], "operation": "expression",
+     "reference": "2*pi**2*f*a_s**3*B0**2/mu0_const*im(1 - 3/((1 - 1j)*x_a)**2 + 3*cos((1 - 1j)*x_a)/((1 - 1j)*x_a*sin((1 - 1j)*x_a)))",
+     "tolerance": 0.05},
+    {"name": "B_pole", "expression": "values", "selection": [], "operation": "last", "source": "magnetic.probe_pole",
+     "reference": "B0*sqrt(abs(1 - rho_p*(1 - 3/((1 - 1j)*x_a)**2 + 3*cos((1 - 1j)*x_a)/((1 - 1j)*x_a*sin((1 - 1j)*x_a)))*(3*cos(th_pole)**2 - 1)/2)**2 + abs(1.5*rho_p*(1 - 3/((1 - 1j)*x_a)**2 + 3*cos((1 - 1j)*x_a)/((1 - 1j)*x_a*sin((1 - 1j)*x_a)))*sin(th_pole)*cos(th_pole))**2)",
+     "tolerance": 0.03},
+    {"name": "B_side", "expression": "values", "selection": [], "operation": "last", "source": "magnetic.probe_side",
+     "reference": "B0*sqrt(abs(1 - rho_p*(1 - 3/((1 - 1j)*x_a)**2 + 3*cos((1 - 1j)*x_a)/((1 - 1j)*x_a*sin((1 - 1j)*x_a)))*(3*cos(th_side)**2 - 1)/2)**2 + abs(1.5*rho_p*(1 - 3/((1 - 1j)*x_a)**2 + 3*cos((1 - 1j)*x_a)/((1 - 1j)*x_a*sin((1 - 1j)*x_a)))*sin(th_side)*cos(th_side))**2)",
+     "tolerance": 0.03}
+  ],
+  "analytic_curves": [
+    {"name": "P_eddy_exact", "target": "sweep", "series": "P_eddy",
+     "expression": "2*pi**2*f*a_s**3*B0**2/mu0_const*im(1 - 3/((1 - 1j)*x_a)**2 + 3*cos((1 - 1j)*x_a)/((1 - 1j)*x_a*sin((1 - 1j)*x_a)))"}
+  ]
+}

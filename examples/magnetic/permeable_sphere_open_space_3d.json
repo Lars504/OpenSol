@@ -1,0 +1,78 @@
+{
+  "title": "Permeable sphere in a uniform field, eighth model in open space (magnetostatics 3D, infinite elements, analytic)",
+  "description": "A permeable sphere draws in a uniform magnetic field; one eighth of it is modelled in a small window whose outer shell stands in for endless space, checked against the exact solution.\n\n### Model\n- `magnetostatics_3d` on quadratic tetrahedra (the scalar potential): a sphere of radius `a_s` = 1 mm and relative permeability `mu_r` = 10 in a uniform field `B0` = 1 mT along z.\n- Eighth model: the sphere centre sits on the domain corner. `x_lo` and `y_lo` keep the default magnetic insulation (the field runs along them), `mid_plane` (symmetry) on `z_lo` is crossed by the field at right angles.\n- The sphere disturbs the field over many radii, yet the window reaches only 2.4 radii from its centre. `open_space` (infinite_elements, spherical) makes that possible: in the shell `layer`, 1.6 to 2.2 radii from the centre, the coordinates are stretched so that its outer surface lies infinitely far away. The window corners beyond it are held at the far field.\n- `applied` (external_field): with the layer, the field far away from the sphere.\n- Mesh: gmsh (needs the gmsh program: `OPEN_SOL_GMSH` or the PATH), elements of at most 0.18 radii inside the layer, 0.2 radii in it (three quadratic elements across it), 0.3 radii in the corners beyond. cpu.\n\n### Analytic\nWith K = (mu_r - 1) / (mu_r + 2), the distance r from the centre and the angle theta from the z axis:\n- Inside, uniform and along z: B = 3 mu_r / (mu_r + 2) B0 = 2.5 B0.\n- Outside, the applied field plus a dipole: B_z = B0 (1 + K (a / r)^3 (3 cos^2 theta - 1)), B_rho = 3 B0 K (a / r)^3 sin theta cos theta (rho the distance from the z axis).\n- However good the material, the field inside never passes 3 B0: the shape sets the limit.\n\n### Derived values tab\nThe probes read |B|; the two outer ones lie 1.3 radii from the centre, at 45 degrees between the x and y axes.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `B_core` | field inside the sphere | tolerance 1.2 % |\n| `B_pole` | field 15 degrees from the z axis, strengthened by the sphere | tolerance 1.8 % |\n| `B_side` | field 75 degrees from the z axis, weakened because the sphere draws it in | tolerance 4 % |\n\nThe tolerances are 3e-2 B0 over each reference: the faceted sphere surface and the mapped dipole in a shell of three quadratic elements (with two elements across it the exterior comes out about 10 % too stiff and the core field 3 % of B0 high).\n\n### Field tab\n`B_abs`. Inside the layer the plot shows the field in the stretched coordinates, not the physical field.\n\n### Notes\nDisable `open_space` to see what it does: the applied field is then held on every window face but the symmetry plane, also on `x_lo` / `y_lo` right beside the sphere, where its dipole field is strong, and the probes miss by far more.",
+  "version": 2,
+  "parameters": [
+    {"name": "B0", "expression": 0.001, "description": "uniform field far from the sphere, along z [T]"},
+    {"name": "mu_r", "expression": 10, "description": "relative permeability of the sphere"},
+    {"name": "a_s", "expression": "1*mm", "description": "radius of the sphere [m]"},
+    {"name": "r_in", "expression": "1.6*a_s", "description": "inner radius of the stretched shell [m]"},
+    {"name": "r_out", "expression": "2.2*a_s", "description": "outer radius of the stretched shell, infinitely far away in the model [m]"},
+    {"name": "L_box", "expression": "2.4*a_s", "description": "side of the eighth-model window (sphere centre at the corner) [m]"},
+    {"name": "h_max", "expression": "0.3*a_s", "description": "largest element size, in the corners beyond the shell [m]"},
+    {"name": "h_inner", "expression": "0.18*a_s", "description": "element size inside the shell (sphere included) [m]"},
+    {"name": "h_layer", "expression": "0.2*a_s", "description": "element size in the shell: three elements across it [m]"},
+    {"name": "K_s", "expression": "(mu_r - 1)/(mu_r + 2)", "description": "strength of the sphere's dipole, 0 (air) to 1 (ideal iron)"},
+    {"name": "r_p", "expression": "1.3*a_s", "description": "distance of the two outer probes from the centre [m]"},
+    {"name": "rho_p", "expression": "(a_s/r_p)**3", "description": "decay (a / r)^3 of the dipole field at the outer probes"},
+    {"name": "th_pole", "expression": "15*pi/180", "description": "angle of the probe p_pole from the z axis [rad]"},
+    {"name": "th_side", "expression": "75*pi/180", "description": "angle of the probe p_side from the z axis [rad]"}
+  ],
+  "domain": {"size_x": "L_box", "size_y": "L_box", "size_z": "L_box"},
+  "geometry": [
+    {"name": "sphere", "kind": "sphere", "params": {"cx": 0.0, "cy": 0.0, "cz": 0.0, "r": "a_s"}},
+    {"name": "layer_outer", "kind": "sphere", "params": {"cx": 0.0, "cy": 0.0, "cz": 0.0, "r": "r_out"}},
+    {"name": "layer_hole", "kind": "sphere", "params": {"cx": 0.0, "cy": 0.0, "cz": 0.0, "r": "r_in"}},
+    {"name": "layer", "kind": "difference", "params": {"base": "layer_outer", "subtract": ["layer_hole"]}},
+    {"name": "p_core", "kind": "point", "params": {"x": "0.3*a_s", "y": "0.3*a_s", "z": "0.3*a_s"}},
+    {"name": "p_pole", "kind": "point",
+     "params": {"x": "r_p*sin(th_pole)/sqrt(2)", "y": "r_p*sin(th_pole)/sqrt(2)", "z": "r_p*cos(th_pole)"}},
+    {"name": "p_side", "kind": "point",
+     "params": {"x": "r_p*sin(th_side)/sqrt(2)", "y": "r_p*sin(th_side)/sqrt(2)", "z": "r_p*cos(th_side)"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"mu_dc": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "core", "library": null, "properties": {"mu_dc": "mu_r"}, "dispersion": null, "selection": ["sphere"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetostatics_3d",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "mid_plane", "type": "symmetry", "selection": ["z_lo"], "params": {}, "enabled": true},
+        {"name": "applied", "type": "external_field", "selection": ["all"],
+         "params": {"B_x": 0.0, "B_y": 0.0, "B_z": "B0"}, "enabled": true},
+        {"name": "open_space", "type": "infinite_elements", "selection": ["layer"],
+         "params": {"geometry_type": "spherical", "center_x": 0.0, "center_y": 0.0, "center_z": 0.0,
+                    "pole_distance": 0.0}, "enabled": true},
+        {"name": "probe_core", "type": "probe", "selection": ["p_core"], "params": {"component": "B_abs"},
+         "enabled": true},
+        {"name": "probe_pole", "type": "probe", "selection": ["p_pole"], "params": {"component": "B_abs"},
+         "enabled": true},
+        {"name": "probe_side", "type": "probe", "selection": ["p_side"], "params": {"component": "B_abs"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"kind": "tetrahedra", "mode": "nonuniform", "dx": "h_max", "max_ratio": 1.3, "mesher": "gmsh",
+           "refinements": [{"object": "layer_hole", "dx": "h_inner"}, {"object": "layer_outer", "dx": "h_layer"}]},
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.B_abs", "magnetic.phi_m"], "sweep": null},
+  "derived_values": [
+    {"name": "B_core", "expression": "values", "selection": [], "operation": "last", "source": "magnetic.probe_core",
+     "reference": "3*mu_r/(mu_r + 2)*B0", "tolerance": 0.012},
+    {"name": "B_pole", "expression": "values", "selection": [], "operation": "last", "source": "magnetic.probe_pole",
+     "reference": "B0*sqrt((1 + K_s*rho_p*(3*cos(th_pole)**2 - 1))**2 + (3*K_s*rho_p*sin(th_pole)*cos(th_pole))**2)",
+     "tolerance": 0.018},
+    {"name": "B_side", "expression": "values", "selection": [], "operation": "last", "source": "magnetic.probe_side",
+     "reference": "B0*sqrt((1 + K_s*rho_p*(3*cos(th_side)**2 - 1))**2 + (3*K_s*rho_p*sin(th_side)*cos(th_side))**2)",
+     "tolerance": 0.04}
+  ],
+  "analytic_curves": []
+}

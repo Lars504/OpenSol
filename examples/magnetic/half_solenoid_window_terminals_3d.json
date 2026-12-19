@@ -1,0 +1,82 @@
+{
+  "title": "Short thick solenoid drawn as a half with its leads on a window side: field on the axis (magnetostatics 3D, computed coil path, analytic)",
+  "description": "A short solenoid of many turns in open space, drawn as one quarter: the current path through the half winding is computed between its two ends on a window side, and the field on the coil axis is checked against the exact formula.\n\n### Model\n- `magnetostatics_3d` on quadratic tetrahedra: a solenoid of 100 turns carrying 1 A, winding radii `a_c` = 3 mm and `b_c` = 4.5 mm, length 2 `h_c` = 7 mm, axis along z through x = 0, y = `y_c`.\n- Only x >= 0 and z >= 0 are drawn. `mid_plane` (symmetry) on `z_lo` is the coil's mid-plane, crossed by the field at right angles; the coil reaches it, so it joins its mirror image in series (`mirror_factor` 2 in the `coil` table). `x_lo` keeps the default magnetic insulation: the field runs along it and the current crosses it.\n- `coil` with path 'computed' and terminals 'window_face': the half winding is a U whose two ends lie on `x_lo`. A current-flow solve between the ends gives the current direction (distribution 'uniform': the same current density everywhere, as in a stranded winding); the current enters at the end towards -y (`cut_side`), so it circles the +z axis counter-clockwise and the field in the hole points along +z.\n- `open_space` (infinite_elements, spherical) about the axis point on the mid-plane: the shell `layer` from 11 to 15 mm is stretched to infinity, so the window needs to reach only 15 mm from the coil centre. The coil's drive field must stay clear of the shell (a build error otherwise).\n- Mesh: gmsh (needs the gmsh program: `OPEN_SOL_GMSH` or the PATH), the curved winding faces followed; 0.5 mm elements in the coil, 1.3 mm elsewhere (three quadratic elements across the shell). cpu.\n\n### Analytic\nOn the axis of a thick solenoid with uniform current density J = N I / (2 h (b - a)), at the height z from its centre, F(s) = ln((b + sqrt(b^2 + s^2)) / (a + sqrt(a^2 + s^2))):\n- B_z(z) = (mu0 J / 2) [(h + z) F(h + z) + (h - z) F(h - z)], the sum of the current loops of all radii and heights.\n- At the centre: B = mu0 J h F(h), 12.3 mT here, about 70 % of the long-solenoid value mu0 N I / (2 h).\n\n### Derived values tab\nThe probes read |B| 0.05 mm from the axis, just inside the drawn half; there the field differs from the axis value by less than 1e-3.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `B_mid` | field at the coil centre | tolerance 2 % |\n| `B_end` | field in the end plane of the winding, z = h | tolerance 2 % |\n| `B_out` | field half a coil length beyond it, z = 1.5 h | tolerance 3 % |\n| `L_half` | inductance reported for the drawn half winding with its z image [H]: the flux linkage of the half in the whole coil's field, half the inductance of the whole coil | not checked |\n\nWhat sets the tolerances: the return field through a shell of three quadratic elements (the infinite-element self-tests keep a permeable sphere within 3e-2 of B0), the winding surfaces drawn as flat facets, and the current density constant per element; `B_out` is the smallest field, 0.36 of the centre value.\n\n### Field tab\n`B_abs`, and `J_y`, the current density along y, largest in the part of the winding farthest from `x_lo`. Inside the shell the plot shows the field in the stretched coordinates.\n\n### Notes\nThe same coil drawn whole needs terminal 'cut' (a plane crossing the closed ring); the half model with its leads on `x_lo` needs that side to stay magnetic insulation, and no external field may hold it.",
+  "version": 2,
+  "parameters": [
+    {"name": "N_turns", "expression": 100, "description": "turns of the whole coil"},
+    {"name": "I0", "expression": 1.0, "description": "current per turn [A]"},
+    {"name": "a_c", "expression": "3*mm", "description": "inner radius of the winding [m]"},
+    {"name": "b_c", "expression": "4.5*mm", "description": "outer radius of the winding [m]"},
+    {"name": "h_c", "expression": "3.5*mm", "description": "half the coil length (the drawn part, z >= 0) [m]"},
+    {"name": "J_c", "expression": "N_turns*I0/(2*h_c*(b_c - a_c))", "description": "current density in the winding [A/m^2]"},
+    {"name": "y_c", "expression": "15*mm", "description": "y of the coil axis [m]"},
+    {"name": "r_in", "expression": "11*mm", "description": "inner radius of the stretched shell [m]"},
+    {"name": "r_out", "expression": "15*mm", "description": "outer radius of the stretched shell, infinitely far away in the model [m]"},
+    {"name": "h_max", "expression": "1.3*mm", "description": "largest element size: three elements across the shell [m]"},
+    {"name": "h_coil", "expression": "0.5*mm", "description": "element size in the coil (winding and hole) [m]"},
+    {"name": "x_p", "expression": "0.05*mm", "description": "distance of the probes from the axis [m]"},
+    {"name": "z_mid", "expression": "0.05*mm", "description": "height of the centre probe above the mid-plane [m]"},
+    {"name": "z_out", "expression": "1.5*h_c", "description": "height of the probe beyond the winding [m]"},
+    {"name": "B_mid_exact", "expression": "mu0_const*J_c/2*((h_c + z_mid)*log((b_c + sqrt(b_c**2 + (h_c + z_mid)**2))/(a_c + sqrt(a_c**2 + (h_c + z_mid)**2))) + (h_c - z_mid)*log((b_c + sqrt(b_c**2 + (h_c - z_mid)**2))/(a_c + sqrt(a_c**2 + (h_c - z_mid)**2))))", "description": "axis field at z_mid [T]"},
+    {"name": "B_end_exact", "expression": "mu0_const*J_c*h_c*log((b_c + sqrt(b_c**2 + 4*h_c**2))/(a_c + sqrt(a_c**2 + 4*h_c**2)))", "description": "axis field in the end plane z = h_c [T]"},
+    {"name": "B_out_exact", "expression": "mu0_const*J_c/2*((h_c + z_out)*log((b_c + sqrt(b_c**2 + (h_c + z_out)**2))/(a_c + sqrt(a_c**2 + (h_c + z_out)**2))) + (h_c - z_out)*log((b_c + sqrt(b_c**2 + (h_c - z_out)**2))/(a_c + sqrt(a_c**2 + (h_c - z_out)**2))))", "description": "axis field at z_out [T]"}
+  ],
+  "domain": {"size_x": "r_out", "size_y": "2*r_out", "size_z": "r_out"},
+  "geometry": [
+    {"name": "coil_outer", "kind": "cylinder_z", "params": {"cx": 0.0, "cy": "y_c", "r": "b_c", "z0": 0.0, "z1": "h_c"}},
+    {"name": "coil_inner", "kind": "cylinder_z", "params": {"cx": 0.0, "cy": "y_c", "r": "a_c", "z0": 0.0, "z1": "h_c"}},
+    {"name": "winding", "kind": "difference", "params": {"base": "coil_outer", "subtract": ["coil_inner"]}},
+    {"name": "layer_outer", "kind": "sphere", "params": {"cx": 0.0, "cy": "y_c", "cz": 0.0, "r": "r_out"}},
+    {"name": "layer_hole", "kind": "sphere", "params": {"cx": 0.0, "cy": "y_c", "cz": 0.0, "r": "r_in"}},
+    {"name": "layer", "kind": "difference", "params": {"base": "layer_outer", "subtract": ["layer_hole"]}},
+    {"name": "p_mid", "kind": "point", "params": {"x": "x_p", "y": "y_c", "z": "z_mid"}},
+    {"name": "p_end", "kind": "point", "params": {"x": "x_p", "y": "y_c", "z": "h_c"}},
+    {"name": "p_out", "kind": "point", "params": {"x": "x_p", "y": "y_c", "z": "z_out"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"mu_dc": 1.0}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetostatics_3d",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "mid_plane", "type": "symmetry", "selection": ["z_lo"], "params": {}, "enabled": true},
+        {"name": "coil", "type": "coil", "selection": ["winding"],
+         "params": {"axis": "z", "current": "I0", "turns": "N_turns", "path": "computed", "terminal": "window_face",
+                    "terminal_face": "x_lo", "cut_side": "-y", "distribution": "uniform"},
+         "enabled": true},
+        {"name": "open_space", "type": "infinite_elements", "selection": ["layer"],
+         "params": {"geometry_type": "spherical", "center_x": 0.0, "center_y": "y_c", "center_z": 0.0,
+                    "pole_distance": 0.0}, "enabled": true},
+        {"name": "probe_mid", "type": "probe", "selection": ["p_mid"], "params": {"component": "B_abs"},
+         "enabled": true},
+        {"name": "probe_end", "type": "probe", "selection": ["p_end"], "params": {"component": "B_abs"},
+         "enabled": true},
+        {"name": "probe_out", "type": "probe", "selection": ["p_out"], "params": {"component": "B_abs"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"kind": "tetrahedra", "mode": "nonuniform", "dx": "h_max", "max_ratio": 1.3, "mesher": "gmsh",
+           "refinements": [{"object": "coil_outer", "dx": "h_coil"}]},
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.B_abs", "magnetic.J_y"],
+            "sweep": null},
+  "derived_values": [
+    {"name": "B_mid", "expression": "values", "selection": [], "operation": "last", "source": "magnetic.probe_mid",
+     "reference": "B_mid_exact", "tolerance": 0.02},
+    {"name": "B_end", "expression": "values", "selection": [], "operation": "last", "source": "magnetic.probe_end",
+     "reference": "B_end_exact", "tolerance": 0.02},
+    {"name": "B_out", "expression": "values", "selection": [], "operation": "last", "source": "magnetic.probe_out",
+     "reference": "B_out_exact", "tolerance": 0.03},
+    {"name": "L_half", "expression": "magnetic_coil_inductance", "selection": [], "operation": "expression"}
+  ],
+  "analytic_curves": []
+}

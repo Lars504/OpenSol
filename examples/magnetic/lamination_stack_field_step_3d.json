@@ -1,0 +1,78 @@
+{
+  "title": "Field step on a laminated steel block: homogenised lamination eddy currents (magnetic fields transient 3D, laminated core, analytic)",
+  "description": "A tangential field is switched on at t = 0 along a block of laminated steel. The sheets are far thinner than any sensible mesh, so the block is one homogenised material: the flux soaks into each sheet with the sheet's own diffusion time, and the mesh only has to carry the uniform mean field.\n\n### Model\n- `magnetic_fields_transient_3d` on a builtin `tetrahedra` mesh (0.25 mm cube cells, a 2 x 2 x 2 cube box, 48 tetrahedra), linear edge elements, BDF2 (its first step backward Euler), gauge regularisation 1e-9.\n- `stack` (laminated_core) on the whole box `block`: sheets normal to z, thickness `d_sheet` = 0.5 mm, stacking factor `F_stack` = 0.95, 4 exact sheet modes plus a lumped tail. Material `steel`: mu_r 1000, sigma 2e6 S/m.\n- `applied`: H_x = `H0` = 100 A/m on `z_hi`, waveform 'constant' (a step at t = 0+). `sides`: perfect magnetic conductor on the x faces; `walls`: insulation on the y faces and `z_lo`. The mean field B_x is then uniform in the box (A_y linear in z, exact on linear edge elements): the whole model is the sheet law.\n- 100 steps of 2 us; the sheet time constant tau = mu0 mu_r sigma d^2 / 4 = 157 us, its slowest mode decays in tau / q_1^2 = 64 us.\n\n### Analytic\nThe exact 1D diffusion through a sheet held at H0 on both faces, averaged over the stack (q_k = (k - 1/2) pi):\n- B(t) = mu0 H0 ((1 - F) + F mu_r (1 - sum_k 2 / q_k^2 exp(-q_k^2 t / tau))): the gaps between the sheets (1 - F) take their flux at once, the steel follows with the sheet's modes.\n- Loss: P = F V (8 H0^2 / (sigma d^2)) sum_k exp(-2 q_k^2 t / tau). From t = 50 dt on, only the first mode matters (the second is below 1e-6 of it).\n\n### Probes tab\n`flux` (B_x) against `flux_exact`, drawn from t = 50 dt: the early steps hold the fast sheet modes only as well as the lumped tail and a 2 us step allow.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `B_mid` | B_x at t = 50 dt (100 us) | tolerance 1e-2 |\n| `B_end` | B_x at t_end (200 us) | tolerance 1e-2 |\n| `P_stack` | lamination eddy loss of the box at t_end [W] | tolerance 1e-2 |\n| `E_stack` | lamination loss energy over the run [J] | not checked |\n| `balance` | energy balance error over the energy supplied | 0, tolerance 1e-6 |\n\nThe space discretisation adds nothing (the mean field is uniform); what remains is BDF2 on the slowest mode (dt / (tau / q_1^2) = 0.03, a few 1e-4 over the run) and the backward-Euler first step, about 5e-4 of the mode's amplitude, twice that on the quadratic loss. 1e-2 is the self-test's bound on B.\n\n### Field tab\n`B_abs`: uniform over the box, rising to 0.95 x 1000 x mu0 H0 = 0.12 T.\n\n### Notes\nThe sheet thickness enters only through tau and the loss: halve `d_sheet` and the flux settles four times faster with a quarter of the peak loss density. Disable `stack` and the block is solid steel: the whole box is then one conductor whose eddy currents the two-cell mesh cannot resolve, and the analytic values no longer apply.",
+  "version": 2,
+  "parameters": [
+    {"name": "H0", "expression": 100.0, "description": "applied tangential field after the step [A/m]"},
+    {"name": "mu_s", "expression": 1000.0, "description": "relative permeability of the steel"},
+    {"name": "sigma_s", "expression": 2e6, "description": "conductivity of the steel [S/m]"},
+    {"name": "d_sheet", "expression": "0.5*mm", "description": "sheet thickness [m]"},
+    {"name": "F_stack", "expression": 0.95, "description": "stacking factor: steel fraction of the stack"},
+    {"name": "L_box", "expression": "0.5*mm", "description": "side of the cube block [m]"},
+    {"name": "h_el", "expression": "0.25*mm", "description": "cube cell size of the builtin tetrahedra [m]"},
+    {"name": "tau", "expression": "mu0_const*mu_s*sigma_s*d_sheet**2/4", "description": "sheet diffusion time constant [s]"},
+    {"name": "dt_step", "expression": 2e-6, "description": "time step [s]"},
+    {"name": "t_mid", "expression": "50*dt_step", "description": "first checked time [s]"},
+    {"name": "t_end", "expression": "100*dt_step", "description": "run duration [s]"}
+  ],
+  "domain": {"size_x": "L_box", "size_y": "L_box", "size_z": "L_box"},
+  "geometry": [
+    {"name": "block", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "L_box", "y1": "L_box",
+                                                "z1": "L_box"}},
+    {"name": "probe_point", "kind": "point", "params": {"x": "0.1*mm", "y": "0.16*mm", "z": "0.33*mm"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null, "properties": {"mu_dc": "mu_s", "sigma_dc": "sigma_s"}, "dispersion": null,
+     "selection": ["block"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient_3d",
+      "settings": {"time_step": "dt_step", "time_scheme": "bdf2", "discretization": "linear",
+                   "gauge_regularization": 1e-9},
+      "features": [
+        {"name": "sides", "type": "perfect_magnetic_conductor", "selection": ["x_lo", "x_hi"], "params": {},
+         "enabled": true},
+        {"name": "walls", "type": "magnetic_insulation", "selection": ["y_lo", "y_hi", "z_lo"], "params": {},
+         "enabled": true},
+        {"name": "applied", "type": "magnetic_field", "selection": ["z_hi"],
+         "params": {"H_x": "H0", "H_y": 0.0, "H_z": 0.0, "waveform": "constant"}, "enabled": true},
+        {"name": "stack", "type": "laminated_core", "selection": ["block"],
+         "params": {"normal": "z", "stacking_factor": "F_stack", "thickness": "d_sheet", "n_modes": 4},
+         "enabled": true},
+        {"name": "flux", "type": "probe", "selection": ["probe_point"], "params": {"component": "B_x"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"kind": "tetrahedra", "mode": "uniform", "dx": "h_el", "mesher": "builtin"},
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end"}, "stored_fields": ["magnetic.B_abs"],
+            "sweep": null},
+  "derived_values": [
+    {"name": "B_mid", "expression": "values", "selection": [], "operation": "at", "source": "magnetic.flux",
+     "at": "t_mid",
+     "reference": "mu0_const*H0*((1 - F_stack) + F_stack*mu_s*(1 - 2/(0.5*pi)**2*exp(-(0.5*pi)**2*t_mid/tau) - 2/(1.5*pi)**2*exp(-(1.5*pi)**2*t_mid/tau) - 2/(2.5*pi)**2*exp(-(2.5*pi)**2*t_mid/tau)))",
+     "tolerance": 1e-2},
+    {"name": "B_end", "expression": "values", "selection": [], "operation": "last", "source": "magnetic.flux",
+     "reference": "mu0_const*H0*((1 - F_stack) + F_stack*mu_s*(1 - 2/(0.5*pi)**2*exp(-(0.5*pi)**2*t_end/tau) - 2/(1.5*pi)**2*exp(-(1.5*pi)**2*t_end/tau) - 2/(2.5*pi)**2*exp(-(2.5*pi)**2*t_end/tau)))",
+     "tolerance": 1e-2},
+    {"name": "P_stack", "expression": "magnetic_stack_loss", "selection": [], "operation": "expression",
+     "reference": "F_stack*L_box**3*8*H0**2/(sigma_s*d_sheet**2)*(exp(-2*(0.5*pi)**2*t_end/tau) + exp(-2*(1.5*pi)**2*t_end/tau))",
+     "tolerance": 1e-2},
+    {"name": "E_stack", "expression": "magnetic_homogenized_loss_energy", "selection": [], "operation": "expression"},
+    {"name": "balance", "expression": "magnetic_energy_balance_error/magnetic_input_energy", "selection": [],
+     "operation": "expression", "reference": 0, "tolerance": 1e-6}
+  ],
+  "analytic_curves": [
+    {"name": "flux_exact", "target": "magnetic.flux",
+     "expression": "where(t > 49.5*dt_step, mu0_const*H0*((1 - F_stack) + F_stack*mu_s*(1 - 2/(0.5*pi)**2*exp(-(0.5*pi)**2*t/tau) - 2/(1.5*pi)**2*exp(-(1.5*pi)**2*t/tau) - 2/(2.5*pi)**2*exp(-(2.5*pi)**2*t/tau))), sqrt(-1.0))",
+     "tolerance": 1e-2}
+  ]
+}
