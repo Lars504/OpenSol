@@ -39,7 +39,7 @@ from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, periodic_mesh_axes
 from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLTZMANN_EXPONENT, MAX_SPECIES_FIELDS,
                           debye_length, ionic_strength, screening_coefficient, stern_capacitance)
-from .renderer import (DESIGN_DENSITY_INFO, MHD_FIELD_INFOS, THREE_D_FIELD_INFOS, CurrentsRenderer,
+from .renderer import (DESIGN_DENSITY_INFO, MHD_FIELD_INFOS_3D, THREE_D_FIELD_INFOS, CurrentsRenderer,
                        ElectrostaticsRenderer)
 from .selftests import THERMO_OPTIC_HEATER_DESCRIPTION, THERMO_OPTIC_HEATER_LABEL, thermo_optic_heater_spec
 from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES,
@@ -51,7 +51,8 @@ from .piezoresistive import (GAUGE_FACTOR_ARRAY, OPTIONAL_PIEZORESISTIVE_SCHEMA,
                              PIEZORESISTIVE_COUPLING, RESISTIVITY_CHANGE_SLOT,
                              piezoresistive_coupled)
 from .solver_fem import FEMHeldRegion, FEMPotentialPhysics
-from .mhd import EMF_COUPLING as MHD_EMF_COUPLING, MOTIONAL_DRIVE_ROWS, MOTIONAL_DRIVE_SLOT, motional_memory_items
+from .mhd import (EMF_COUPLING as MHD_EMF_COUPLING, FEM_HOST_ELEMENT_VALUES, MOTIONAL_DRIVE_ROWS, MOTIONAL_DRIVE_SLOT,
+                  motional_fem_memory_items, motional_memory_items)
 from .solver_fem3d import FEMHeldRegion3D, FEMPotentialPhysics3D
 from .forces import ELECTROSTATIC_FORCE_FEATURE
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
@@ -370,10 +371,12 @@ _PIEZORESISTIVE_SLOT_DOC = {RESISTIVITY_CHANGE_SLOT: (
     'full tensor, at the next assembly (re-factorised). Written by solid_currents_piezoresistive; each transfer '
     'replaces it.')}
 _MOTIONAL_SLOT_DOC = {MOTIONAL_DRIVE_SLOT: (
-    'V/m, T', f'One ({MOTIONAL_DRIVE_ROWS}, nx, ny) float32 array: rows 0-2 the motional EMF u x B [V/m], rows 3-5 '
-    'the flux density B [T] (tensor meshes, planar 2D only). The in-plane EMF drives the potential (-div(sigma grad V) '
-    '= -div(sigma u x B), J = sigma (E + u x B)); (u x B)_z gives J_z; B gives the fields lorentz_force_x / _y = '
-    '(J x B)_x / _y. Written by flow_currents_motional_emf (which enables it); each transfer replaces it.')}
+    'V/m, T', f'One ({MOTIONAL_DRIVE_ROWS}, nx, ny) float32 array on planar 2D tensor meshes, ({MOTIONAL_DRIVE_ROWS}, '
+    'n_elements) on tetrahedra: rows 0-2 the motional EMF u x B [V/m], rows 3-5 the flux density B [T]. 2D: the '
+    'in-plane EMF drives the potential (-div(sigma grad V) = -div(sigma u x B), J = sigma (E + u x B)); (u x B)_z '
+    'gives J_z; B gives the fields lorentz_force_x / _y = (J x B)_x / _y. Tetrahedra: the load int sigma (u x B) . '
+    'grad v, J = sigma (E + u x B), lorentz_force_x / _y / _z per element. Written by flow_currents_motional_emf (which '
+    'enables it); each transfer replaces it. Not on triangles.')}
 _PROBE_DESCRIPTION = ('Potential (V) of the cell containing the point. time_dependent: one sample per re-solve plus '
                       'one at the end (V holds in between; electrostatics with a waveform: one per step at its end '
                       'time); stationary and the frequency-domain background stage: one per fixed-point iteration, '
@@ -1117,6 +1120,17 @@ _MOTIONAL_ITEM = 'motional drive, J_z and Lorentz force per solve (motional_driv
 _MOTIONAL_READS, _MOTIONAL_WRITES = 30, 16
 
 
+_MOTIONAL_FEM_ITEM = 'motional load, current and Lorentz force per solve (motional_drive slot)'
+
+
+def _motional_fem_memory(mesh, order):
+    """mhd.motional_fem_memory_items on tetrahedra: the drive and force arrays (build), the coupling's buffers (first
+    transfer), the host work of one solve plus the load temporaries (fem.diffusion.gradient_load_estimates)."""
+    build, run, host = motional_fem_memory_items(int(mesh.n_elements))
+    load, _ = gradient_load_estimates(mesh, order, 'motional load temporaries (host float64, per solve)')
+    return MemoryEstimate.from_items(build, run_items=run, host_items=host + load)
+
+
 def _motional_memory(mesh, window_cells, solve_bytes):
     """mhd.motional_memory_items: the drive, J_z and force arrays (build), the coupling buffers (first transfer), the
     rhs and publish temporaries per solve."""
@@ -1162,6 +1176,8 @@ def _make_memory_estimate(kind):
                 parts.append(_seebeck_memory(mesh, order))
             if piezoresistive_coupled(context):
                 parts.append(piezoresistive_memory(mesh))
+            if kind == 'currents' and mesh.kind == TETRAHEDRON_MESH and _motional_coupled(context):
+                parts.append(_motional_fem_memory(mesh, order))
             return _with_potential_method(combine(parts), kind, settings_values, context,
                                           follows_state, unknowns, _FEM_UNKNOWNS_TEXTS[order], entries,
                                           fem_order=order, swept=swept,
@@ -1432,6 +1448,14 @@ def _make_time_estimate(kind):
                 linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
                     _SEEBECK_LOAD_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit,
                     per_step=rhs.per_step, counter=rhs.counter),))))
+            if kind == 'currents' and mesh.kind == TETRAHEDRON_MESH and _motional_coupled(context):
+                # the MHD load, J x B and checks beside every solve (host float64; one read of the flow speed)
+                rhs = next(item for item in linear.items if item.label == te.DIFFUSION_RHS_ITEM)
+                _, ops = gradient_load_estimates(mesh, element_order(settings_values), '')
+                stream = te.HostStream(FLOAT64_BYTES * float(mesh.n_elements) * FEM_HOST_ELEMENT_VALUES)
+                linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
+                    _MOTIONAL_FEM_ITEM, 'solve', rhs.count, rhs.count_kind, (*ops, stream, te.PythonCalls(60)),
+                    limit=rhs.limit, per_step=rhs.per_step, counter=rhs.counter),))))
             if piezoresistive_coupled(context):   # transform + tensors beside each re-assembly (bounded by solves)
                 rhs = next(item for item in linear.items if item.label == te.DIFFUSION_RHS_ITEM)
                 stream = FLOAT64_BYTES * float(mesh.n_elements) * (
@@ -1756,9 +1780,10 @@ def _potential_physics_type(kind):
         optional_material_schema=dict(OPTIONAL_POCKELS_SCHEMA) if kind == 'electrostatics' else {
             **OPTIONAL_SEEBECK_SCHEMA, **OPTIONAL_PIEZORESISTIVE_SCHEMA},
         state_fields=state_infos,
-        # E_z, z flux, zz: 3D only (J_z also 2D with a motional drive, as the Lorentz force fields: MHD couplings)
+        # E_z, z flux, zz: 3D only (J_z also 2D with a motional drive, as the Lorentz force fields: MHD couplings;
+        # lorentz_force_z on tetrahedra only)
         output_fields=field_infos + tuple(THREE_D_FIELD_INFOS[kind].values()) + (
-            tuple(MHD_FIELD_INFOS.values()) if kind == 'currents' else ()),
+            tuple(MHD_FIELD_INFOS_3D.values()) if kind == 'currents' else ()),
         source_slots={spec.slot: _SLOT_DOCS[kind],
                       **({**_SEEBECK_SLOT_DOC, **_PIEZORESISTIVE_SLOT_DOC, **_MOTIONAL_SLOT_DOC}
                          if kind == 'currents' else {})},

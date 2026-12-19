@@ -152,8 +152,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   scalar_outputs must pass dimensions= through to `with_force_scalars`' function (it is the outermost one).
 
 ## Motional EMF / inductionless MHD (`mhd.py`; couplings in `coupling/definitions_mhd.py`)
-- Tensor-grid planar electric_currents only (`enable_motional_emf`, called by the EMF coupling's create, refuses the
-  rest: element meshes, axisymmetric, polar, electrostatics, sigma_dc_xy != 0, drive_regions). The in-plane u x B is a
+- Tensor-grid planar electric_currents (`enable_motional_emf`, called by the EMF coupling's create, refuses the
+  rest: triangles, axisymmetric, polar, electrostatics, sigma_dc_xy != 0, drive_regions). The in-plane u x B is a
   face drive (core.fv_diffusion_3d face_drive_terms_3d, 2D windows): the rhs divergence and the published J use the
   same face terms (recomputed in add_centre_flux, so nothing window-sized lives through the solve); changing one
   without the other breaks div J = 0 at the walls.
@@ -164,6 +164,14 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - An in-plane J crossing an in-plane B (or B_z with in-plane B) gives f_z the planar flow cannot take: raised in
   `_check` when > 1e-3 of the in-plane force. Non-finite stats raise (diverging loop). The Rm warning goes once into
   runtime_warnings. lorentz_force_x / _y and J_z are renderer fields only while the drive is enabled.
+- Tetrahedra (`MotionalCurrentsFEM3D`, FEMPotentialPhysics3D.enable_motional_emf: electric_currents only,
+  circuit 'open', no mirror_faces): the slot is (6, n_elements) per-element u x B and B. The drive is a Seebeck-like
+  gradient load sigma (u x B) . grad v (`system.gradient_load`, element-constant vectors through `operator_tensor()`);
+  the published J uses the same flux, so floating / current-driven electrode reactions include it like the Seebeck
+  EMF. Motional and Seebeck on one physics raise (one extra load); the infinite-element layer raises. q_joule there
+  is the exact element mean of |J|^2 / sigma (dissipation density + 2 (sigma e) . E + e . sigma e), lorentz_force_x
+  / _y / _z = J x B per element, zeroed in the infinite layer. Fluid elements (stats, Rm) are those with the painted
+  partner viscosity > 0. solution_state carries the force (host copy).
 
 ## Breakdown integral (`breakdown.py`, over core.field_lines)
 - electrostatics only (every mesh kind, Cartesian 2D / tetrahedra); a ScalarFeature evaluated on read, kept per digest

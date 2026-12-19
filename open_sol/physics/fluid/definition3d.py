@@ -22,6 +22,7 @@ from .phase_field3d import N_PHASE_DERIVATIVES, PHASE_FIELD_LAUNCHES
 from .solver3d import MULTIPHASE_MODELS, PROBE_QUANTITIES_3D, TURBULENCE_MODELS, VISCOSITY_MODELS, FluidPhysics3D
 
 FLUID_3D_TYPE_NAME = 'fluid_flow_3d'   # = selftests3d.FLUID_3D_TYPE_NAME
+_LORENTZ_FORCE_COUPLING = 'currents_flow_lorentz_force'   # = physics.potential.mhd.FORCE_COUPLING (not imported)
 STEPPER_ROLE_3D = SolverRole('general', 'explicit_kernels', precisions=('single',))
 _BOUNDARY_FEATURES = frozenset({'wall', 'slip_wall', 'inlet_velocity', 'pressure', 'periodic'})
 _FACE_FEATURE_KINDS = {'wall': 'wall', 'slip_wall': 'slip', 'inlet_velocity': 'inlet', 'pressure': 'pressure',
@@ -837,6 +838,10 @@ def _memory_estimate(settings_values, mesh, context):
     force_items = (('wall-row table of the solid force (int32, wall rows approximate)', 4),) if force_table else ()
     if any(feature.enabled and feature.type == 'initial_turbulence' for feature in context.physics_spec.features):
         force_items += (('initial k, epsilon until the start (2 x float32)', 2 * FLOAT32_BYTES),)
+    if any(coupling.enabled and coupling.type == _LORENTZ_FORCE_COUPLING and coupling.target == context.physics_spec.name
+           for coupling in context.spec.couplings):   # MHD: the force moved from the currents' tetrahedra, per axis
+        force_items += (('Lorentz force moved from the tetrahedra and its contributor buffers (6 x float32)',
+                         6 * FLOAT32_BYTES),)
     return lattice_memory_3d(settings_values, mesh, context, kinematic,
                              extra_items=turbulence_memory_items(settings_values)
                              + multiphase_memory_items(settings_values) + porous_items + force_items,
