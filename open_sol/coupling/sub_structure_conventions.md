@@ -140,12 +140,14 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   backward writer reads its target's own B (`reads_target`, B_abs in its source_fields), so it is a loop-back in any
   physics order. Not beside the older writer of the same arrays (validation error).
 - Curie (`definitions_curie.py`; law and writer `physics/magnetic/curie.py`, rules in the magnetic sub file):
-  heat_magnetic_curie (heat -> every magnetic type, same mesh, element T) is a material writer like the magneto-elastic
-  law ones: host float64 (n_properties, n_items) transfer values (relaxed / Anderson-mixed in a stationary loop with
-  loss -> heat couplings), the Curie arrays and `magnetization_scale` allocated through `target_material_arrays`.
+  heat_magnetic_curie (heat -> the six A / scalar-potential magnetic types, same mesh, element T) is a material
+  writer like the magneto-elastic law ones: host float64 (n_properties, n_items) transfer values (relaxed /
+  Anderson-mixed in a stationary loop with loss -> heat couplings), the Curie arrays and `magnetization_scale`
+  allocated through `target_material_arrays`.
   At most one per target and not beside another writer of mu_dc / remanence (validation error).
   `CouplingType.rewrites_materials` (set here) makes `definition_helpers.material_follows_state` true for the target,
   so its estimators count the rebuilds / refactorisations a writer causes; a new material writer should set it.
+  Self-tests: `physics/magnetic/selftests_curie.py` (registered here; cases in the magnetic sub file "Curie law").
 - Thermoelectric (`definitions_thermoelectric.py`, weak forms in its header): heat_currents_seebeck (heat ->
   electric_currents 'temperature_gradient', allocates the `seebeck` array through `target_material_arrays`: no
   material property triggers it) and currents_heat_peltier (electric_currents -> heat 'thermoelectric_flux'). Both
@@ -158,6 +160,9 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   is currents_transient_heat_joule, picked per source type by `_validate_peltier`); not electric_currents_ac (a
   static drive has no phasor). heat_currents_seebeck is an initial transfer (runner bullet above): the currents' t0
   state and first step carry heat's start grad T; currents -> heat stays one step behind at t0.
+  Self-test `selftests_thermoelectric.py` (tetrahedra: open-circuit EMF and driven Peltier / cooling totals of a
+  couple, exact on P1 with held junctions on mesh planes); triangles by the examples
+  `multiphysics/analytic_thermocouple_emf` and `analytic_peltier_cooler(_transient)`; tensor meshes are refused.
 - Piezoresistive (`definitions_piezoresistive.py`; law, transform and conductivity in
   `physics/potential/piezoresistive.py`): solid_currents_piezoresistive (solid_mechanics / _3d -> electric_currents
   'resistivity_change', one float32 (6, n_elements) Voigt slot: same-mesh, element meshes only, like the

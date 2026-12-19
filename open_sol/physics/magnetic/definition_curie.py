@@ -20,9 +20,10 @@ _LAW_TEXT = (
     'T_c (the easy axis and magnet law stay; irreversible demagnetisation past the knee is kept). Not with '
     'Jiles-Atherton hysteresis (ja_ms) or a state-dependent magnetic property in the same material.')
 CURIE_PARAMS = (
-    Param(CURIE_TEMPERATURE, 'float', None, label='Curie temperature', unit='K', min=0.0, min_exclusive=True,
+    Param(CURIE_TEMPERATURE, 'float', None, label='Curie temperature', unit='K', min=0.0,
           optional=True, field_dependent=True, expands_to=(CURIE_TEMPERATURE,),
-          help=_LAW_TEXT + ' curie_temperature: T_c. Unset: the material does not follow the temperature. Typical '
+          help=_LAW_TEXT + ' curie_temperature: T_c. Unset or 0: the material does not follow the temperature (0 '
+               'also switches off a library entry\'s value). Typical '
                '(unverified): iron 1043, low-carbon steel ~1040, 3 % silicon steel ~1013, 49 % cobalt-iron ~1210, '
                'MnZn ferrite 470 - 520, NiZn ferrite 400 - 600 by grade, NdFeB 583 - 610, SmCo ~1100.',
           tip='Temperature at which the material stops being magnetic; empty means the magnetic properties do not '
@@ -63,6 +64,13 @@ CURIE_PARAMS = (
           tip='Fractional change of the coercivity per kelvin, for example -0.006 for neodymium magnets; empty means '
               'it follows the Curie law.'),
 )
+# PhysicsType.ignored_material_properties of the magnetic types heat_magnetic_curie cannot target (H formulation,
+# magnetostrictive_vibration): validation refuses a user-set curie_temperature > 0 unless another present type reads
+# it (then a warning), and warns for a library entry's (curie_temperature 0 silences it)
+IGNORED_CURIE = {CURIE_TEMPERATURE: (
+    'this type has no Curie law (heat_magnetic_curie cannot target it), so its magnetic values stay those at the '
+    'reference temperature whatever the heat physics computes; the law runs in magnetostatics, magnetic_fields_ac, '
+    'magnetic_fields_transient and their 3D types')}
 
 
 def curie_coupled(spec, physics_name) -> bool:

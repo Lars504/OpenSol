@@ -22,6 +22,7 @@ from ..mechanics.definition_beam import resonance_table_feature
 from ..mechanics.definition_common import DENSITY_PARAM, LOSS_PROPERTIES
 from ..mechanics.material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
+from .definition_curie import IGNORED_CURIE
 from .definition_magnetostatics import MAGNETOSTATICS_MATERIAL_PROPERTIES
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, library_curve_note
 from .materials import BH_CURVE_PROPERTY, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY
@@ -436,7 +437,7 @@ MAGNETOSTRICTIVE_VIBRATION = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
-    ignored_material_properties=dict(IGNORED_MAGNET_LAW_NO_REMANENCE),
+    ignored_material_properties={**IGNORED_MAGNET_LAW_NO_REMANENCE, **IGNORED_CURIE},
     material_schema=dict(MATERIAL_SCHEMA),
     optional_material_schema={name: (0.0, (name,)) for name in (SATURATION_ARRAY, *MAGNETOSTRICTION_ARRAYS)},
     output_fields=tuple(FIELD_INFOS.values()),

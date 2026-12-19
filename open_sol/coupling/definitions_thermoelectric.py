@@ -259,10 +259,18 @@ PELTIER_TYPE = CouplingType(
     mesh_transfer=None)
 
 
+def _selftest_cases():
+    """The thermoelectric SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
+    from .selftests_thermoelectric import THERMOELECTRIC_CASES
+    return THERMOELECTRIC_CASES
+
+
 def register(registry, physics):
-    """heat_currents_seebeck and currents_heat_peltier when heat and electric_currents are registered (physics:
-    definitions.RegisteredPhysics; electric_currents_transient registers with electric_currents, one package)."""
+    """heat_currents_seebeck and currents_heat_peltier, then their selftest loader, when heat and electric_currents
+    are registered (physics: definitions.RegisteredPhysics; electric_currents_transient registers with
+    electric_currents, one package)."""
     if HEAT_TYPE_NAME not in physics.names or CURRENTS_TYPE_NAME not in physics.names:
         return
     registry.register_coupling(SEEBECK_TYPE)
     registry.register_coupling(PELTIER_TYPE)
+    registry.register_selftests(_selftest_cases)

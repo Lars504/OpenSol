@@ -79,7 +79,9 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   sigma_dc(heat_T) expression for the user to write (the magnets' remanence / coercivity coefficients are Curie-law
   properties, below).
 - `curie_temperature` (magnetic dict, K) of the soft steels / ferrites is read only with heat_magnetic_curie (its
-  arrays are allocated by the coupling); the values are typical, unverified (the description says so).
+  arrays are allocated by the coupling); the values are typical, unverified (the description says so). The
+  H-formulation types and magnetostrictive_vibration warn for it (no Curie law there); curie_temperature 0 on the
+  material is the opt-out.
 - Permanent magnets (`ndfeb_n42`, `smco_2_17`) hold no remanence: remanence_x / _y carry the model's direction, so a
   library value would add silently to a user's other component; B_r stands in the description and the model sets
   both components. They do hold magnet_coercivity (the nonlinear magnet law), so a model selecting one without a
