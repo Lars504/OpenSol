@@ -814,8 +814,8 @@ _SCALAR_OUTPUTS_HELP = {
                 "physics, an EM bc_<face> symmetric / antisymmetric): the unfolded structure's value, x 2 per mirror "
                 'plane the voltage face or terminal touches (a face on the opposite side does not touch). '
                 'voltage_<feature> (V) per enabled voltage / terminal with drive floating or current: its solved '
-                'potential. exterior_current (A/m; 3D: A; axisymmetric: A) with a bem_exterior or infinite_elements '
-                '(element meshes): the current the window sends into the unbounded exterior / to infinity (> 0 out; '
+                'potential. exterior_current (A/m; 3D: A; axisymmetric: A) with a bem_exterior (element meshes) or '
+                'infinite_elements: the current the window sends into the unbounded exterior / to infinity (> 0 out; '
                 'x 2 per model mirror plane; planar 2D bem_exterior without a grounded plane ~0, its net flux is '
                 'held at 0).',
     'electrostatics': 'charge_<feature> (C/m; axisymmetric and 3D: C) per enabled voltage / terminal: its table '
@@ -828,7 +828,7 @@ _SCALAR_OUTPUTS_HELP = {
                       '(m; bulk, linearised, at the mean eps_dc of its cells), constants of the build. Under a mirror '
                       "plane of the model (as currents): the unfolded structure's value, x 2 per mirror plane the "
                       'voltage face or terminal touches. exterior_charge (C/m; 3D and axisymmetric: C) with a '
-                      'bem_exterior or infinite_elements (element meshes): the electric flux the window sends into the '
+                      'bem_exterior (element meshes) or infinite_elements: the electric flux the window sends into the '
                       'unbounded exterior / to infinity (> 0 out), the net charge it encloses seen from outside (x 2 '
                       'per model mirror plane; planar 2D bem_exterior without a grounded plane ~0, held at 0).',
 }
@@ -1587,7 +1587,8 @@ _TRIANGLE_DESCRIPTION = (
     'Gauss balance); E, J / D and q_joule are element means (q_joule integrates to V * I); electrolytes linear only '
     '(none in terminal elements; a selected voltage object carries ions); no waveforms or azimuthal_order. Element '
     'meshes (2D and 3D) take infinite_elements (open space, ground at infinity) and periodic_condition (periodic / '
-    'antiperiodic / sector ties) features.')
+    "antiperiodic / sector ties) features; planar Cartesian rectangular cells take infinite_elements as a 'cartesian' "
+    'frame of cells.')
 _TETRAHEDRA_TEXTS = {   # kind -> (coefficient prefix, flux feature, held quantity, unit, outputs, z flux, balance)
     'currents': ('sigma_dc', 'current_density', 'current', 'A', 'J_x / J_y and q_joule', 'J_z',
                  '; the integral of q_joule equals the sum of V * I'),

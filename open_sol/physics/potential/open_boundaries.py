@@ -1,10 +1,11 @@
 """Open boundaries of the potential types on element meshes: the 'infinite_elements' and 'periodic_condition' features
-of electrostatics / electric_currents (triangles and tetrahedra), electric_currents_ac and electric_currents_transient,
+of electrostatics / electric_currents (triangles and tetrahedra; infinite_elements also a 'cartesian' frame of planar
+rectangular cells, solver.PotentialPhysics.set_infinite_elements), electric_currents_ac and electric_currents_transient,
 over the shared factories of
 model.definition_infinite / model.definition_periodic (Params, shared validation, create-time periodic application)
 with the potential texts, validation, memory items and solve-method text, plus the host numpy helpers the solvers call
 (periodic dof pairs, the stretch-commutes-with-the-cut check, dofs / nodes inside the layer, the DC layer-content
-check). Rectangular cells take neither feature (a polar domain's angle_wrap covers sectors / periodic angles there).
+check). Rectangular cells take no periodic_condition (a polar domain's angle_wrap covers sectors / periodic angles).
 The solvers import the helpers inside their methods (this module imports the model layer)."""
 # Infinite elements: the layer's outer surface (and the elements beyond it) is ground at infinity, V = 0 (a grounded
 # enclosure at a finite pole distance): a voltage reference. Planar 2D: a net line charge / current has a potential
@@ -17,10 +18,10 @@ from dataclasses import replace
 
 import numpy as np
 
-from ...core.constants import FACES, FACES_3D, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.constants import FACES, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import BOOL_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate
 from ...model.definition_helpers import is_axisymmetric
-from ...model.definition_infinite import INFINITE_ELEMENTS_FEATURE, infinite_elements_feature_type
+from ...model.definition_infinite import INFINITE_ELEMENTS_FEATURE, infinite_elements_feature_type, tensor_layer_memory
 from ...model.definition_periodic import PERIODIC_FEATURE, enabled_periodic, periodic_faces, periodic_feature_type
 from ...model.geometry import expand_entities
 from ...model.schema import Issue
@@ -126,6 +127,14 @@ _FIELDS_IN_LAYER = {
 }
 
 
+TENSOR_KINDS = ('currents', 'electrostatics')   # kinds whose rectangular-cell solver (PotentialPhysics) takes the layer
+_TENSOR_TEXT = (
+    "; on planar Cartesian rectangular cells a 'cartesian' frame only (the window minus one inner box of cells, each "
+    'reached side stretched through the cell lengths along it and the face areas across it; cell values act as '
+    'nodes, the outermost half cell ending at the outer face held at V = 0; any diagonal sigma_dc / eps_dc in the '
+    'layer; no conformal boundaries or motional EMF beside it)')
+
+
 def _infinite_description(kind) -> str:
     type_name, _, quantity, example = _KIND_TEXTS[kind]
     refused = {'ac': 'grounds and terminals', 'transient': 'grounds, terminals and current sources'}.get(
@@ -152,7 +161,7 @@ def _infinite_description(kind) -> str:
         'grounded ring at a finite distance) or balance them. Beside a periodic condition the stretch must repeat '
         "across the cut (build error otherwise: a translation with a 'cartesian' layer off the periodic faces, a "
         f'rotation with a radial layer about the rotation centre). One per physics; {type_name} on triangles and '
-        'tetrahedra only (rectangular cells: a polar domain with angle_wrap covers sectors and periodic angles).')
+        f'tetrahedra{_TENSOR_TEXT if kind in TENSOR_KINDS else " only"}.')
 
 
 _INFINITE_SUMMARY = ('Turns the selected outer layer of the model into open space reaching to infinity, grounded '
@@ -283,7 +292,7 @@ def _infinite_issues(kind):
 # ---- apply, memory ----
 def _apply_infinite(ctx, solver, feature_spec, values, selection):
     """solver.set_infinite_elements(layer mask, geometry_type, centre (2D: x, y; 3D: x, y, z), axis=, pole_distance=)
-    on triangles and tetrahedra alike."""
+    on triangles, tetrahedra and rectangular cells alike."""
     centre = (values['center_x'], values['center_y'])
     if ctx.domain.grid_kind == TETRAHEDRON_MESH:
         centre += (values['center_z'],)
@@ -302,6 +311,8 @@ def _infinite_memory(kind):
     element: an upper figure); electric_currents_transient the two real diagonal tensors (sigma and eps0 eps, float64
     d x d per element, at each host build; its totals read the stretched operators themselves)."""
     def estimate(values, n_selected_cells, mesh):
+        if getattr(mesh, 'kind', None) == TENSOR_MESH:
+            return tensor_layer_memory(mesh)
         elements = int(getattr(mesh, 'n_elements', 0))
         items = [('infinite-element masks (host bool)', 3 * BOOL_BYTES * elements),
                  ('infinite-element layer node and held dof ids (int64)', 2 * INT64_BYTES * elements)]
@@ -324,11 +335,12 @@ def _infinite_memory(kind):
 
 def infinite_elements_feature(kind):
     """The 'infinite_elements' FeatureType of a potential kind ('currents', 'electrostatics', 'ac' or 'transient'), on
-    triangles and tetrahedra: the shared Params with the 3D centre and axis (read in 3D only), default
-    'cylindrical'."""
+    triangles and tetrahedra (TENSOR_KINDS also on rectangular cells): the shared Params with the 3D centre and axis
+    (read in 3D only), default 'cylindrical'."""
     feature = infinite_elements_feature_type(
         three_d=True, summary=_INFINITE_SUMMARY, description=_infinite_description(kind), apply=_apply_infinite,
-        validate=_infinite_issues(kind), memory_estimate=_infinite_memory(kind), grids=GRIDS)
+        validate=_infinite_issues(kind), memory_estimate=_infinite_memory(kind),
+        grids=(TENSOR_MESH, *GRIDS) if kind in TENSOR_KINDS else GRIDS)
     params = tuple(replace(param, default='cylindrical') if param.name == 'geometry_type' else param
                    for param in feature.params)
     return replace(feature, params=params)

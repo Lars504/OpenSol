@@ -580,6 +580,19 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   `infinity_reaction()` sums the reaction over the dofs those two conditions own (`_dof_owner` sequences, so a later
   condition's shared dof counts there): the flux from infinity; keep the handle pair (`_infinite_conditions`) if the
   holds change.
+- Rectangular cells (`tensor_layer_stretch` -> `TensorLayerStretch`, runtime `TensorInfiniteLayer`; the 2D tensor
+  magnetostatics / potential solvers): the 'cartesian' map only, F = diag(g_x, g_y), put into the FV geometry instead
+  of a coefficient (module notes): half-cell ratios along an axis (lengths 1 / g) and transverse face-area factors
+  (g of the other axis), so any diagonal c is stretched unchanged and cell volumes stay physical (no volume terms in
+  the layer). Cell values act as P1 nodes: a link's resistance is link^2 / int(1 / g) split equally over its halves,
+  a modelled cell keeps ratio 1 (its half belongs to it), the outermost half runs from the last centre to the outer
+  face (pole there at pole_distance 0, the face held at 0); transverse area = mapped width int g, the outermost
+  cell's outer half weighted by the linear profile ((w - s) / (w - s_c))^2 (int g alone diverges at the pole). The
+  layer must be exactly the window minus one inner box of cells (sides without layer cells stay unstretched);
+  anything else raises pointing to the triangle mesh. Accuracy follows the P1 note: ~10 cells across the layer for
+  the 2D dipole tail; with 1-2 cells the exterior is too stiff. Owners re-bind after every prepare (the system drops
+  the stretch), zero their derived cell fields in the layer (`zero_fields`) and route face BCs through
+  `checked_face_bc`.
 - A planar 2D layer holds no net line charge with the outer surface at infinity: ln r' diverges there (and the natural
   condition would force zero total flux). Fix u = 0 there only for charge-neutral fields (dipoles); a monopole needs a
   finite pole (pole_distance > thickness) with a held value, or a held electrode taking the charge.

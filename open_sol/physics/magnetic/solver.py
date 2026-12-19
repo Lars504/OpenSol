@@ -95,6 +95,8 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
     _probe_field = 'A'
     _probe_label = 'vector potential probe'
     coordinate_grids = ('cartesian',)       # B, H, coils and face sources read Cartesian cell widths
+    _infinite = None                # fem.infinite_elements.TensorInfiniteLayer of set_infinite_elements (planar only)
+    _external_field_set = False     # set_external_field ran (no infinite-element layer beside it on rectangular cells)
 
     def __init__(self, domain, axisymmetric: bool = False, tol: float = 1e-8, max_iter: int = 5000,
                  compute_residual: bool = False, precision: str = 'float64', nonlinear_tolerance: float = 1e-6,
@@ -213,6 +215,8 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
             lower[0] = 1.0   # the axis half cell: conductance_factor 2 of the x_lo BCSide (exact: ratio 1 / 2)
             system.set_half_cell_ratios(0, lower, upper)
             self._half_x = (widths * lower, widths * upper)
+        if self._infinite is not None:   # system.prepare dropped the stretch
+            self._infinite.bind(system)
 
     def finalize(self) -> None:
         """Assemble once (fails early on non-positive permeability or a floating region)."""
@@ -232,8 +236,10 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the operator or a source changed (always at the first call; a saturation loop when a
         material sets saturation_polarization or a B-H curve); probes sample after a re-solve and at every dt = inf
-        call, never on unchanged time steps."""
+        call, never on unchanged time steps. With an infinite-element layer its contents are checked first."""
         system = self.system
+        if self._infinite is not None and (system.operator_dirty or self._source_dirty or system.n_solves == 0):
+            self._check_infinite_layer()
         quasi_static_step(t, dt, system.operator_dirty or self._source_dirty or system.n_solves == 0, self._re_solve,
                           self._record_probes)
 
@@ -303,7 +309,82 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         if self._axisymmetric and face == 'x_lo':
             raise ValueError(f"magnetostatics '{self.name}': x_lo is the symmetry axis in axisymmetric geometry "
                              '(psi = r A_phi = 0 there); its condition is fixed')
-        super().set_face_bc(face, bc)
+        super().set_face_bc(face, self._layer_face_bc(face, bc))
+
+    def set_face_value(self, face: str, bc: BCSide) -> None:
+        """As DiffusionPhysicsBase; a face the infinite-element layer reaches stays at A = 0 (set_face_bc)."""
+        super().set_face_value(face, self._layer_face_bc(face, bc))
+
+    def _layer_face_bc(self, face, bc):
+        """bc, or A = 0 on a face the infinite-element layer reaches (only insulation / Neumann 0 accepted there)."""
+        if self._infinite is None:
+            return bc
+        self._check_face_bc(face, bc)
+        return self._infinite.checked_face_bc(face, bc, BCSide('dirichlet', value=0.0))
+
+    def set_infinite_elements(self, mask, kind: str, center, pole_distance: float = 0.0):
+        """Cartesian infinite-element layer on the masked window cells (fem.infinite_elements.TensorInfiniteLayer):
+        the window minus one inner box of cells, each reached side stretched by s -> s P / (P - s) (P = pole_distance,
+        0 = the side's thickness) through half-cell ratios and transverse face areas, its outer faces at A = 0 (the
+        far field). center is unused (a frame has none). Planar only; one per physics, after set_mirror_faces (a
+        mirror face cannot be stretched); no external field beside it (its applied-at-infinity reduction is built on
+        triangles only). The layer stays source-free air (checked before each changed solve); B, H and w_mag read 0
+        there, A is the stretched-coordinate value; energy and linkages include it. Returns the TensorLayerStretch."""
+        label = f"{self.type_label} '{self.name}'"
+        if kind != 'cartesian':
+            raise ValueError(f"{label}: rectangular cells take a 'cartesian' infinite-element layer (a frame of cells "
+                             f'around an inner box) only, got {kind!r}: a ring / shell layer needs a triangle mesh')
+        if self._axisymmetric:
+            raise NotImplementedError(f'{label}: an axisymmetric infinite-element layer on rectangular cells is not '
+                                      'built (the psi form already holds the half-cell ratios along r): use a triangle '
+                                      'mesh')
+        if self._infinite is not None:
+            raise ValueError(f'{label}: one infinite-element layer per physics (select every part of the frame in '
+                             'one feature)')
+        if self._external_field_set:
+            raise NotImplementedError(f'{label}: an external field beside an infinite-element layer is applied at '
+                                      'infinity, which is built on triangle meshes only')
+        from ...fem.infinite_elements import TensorInfiniteLayer
+        system = self.system
+        layer = TensorInfiniteLayer(system, system.window_mask(mask, 'infinite-element layer'), pole_distance, label)
+        mirrored = sorted(set(layer.faces) & set(self.mirror_faces))
+        if mirrored:
+            raise ValueError(f"{label}: the infinite-element layer reaches {', '.join(mirrored)}, a model mirror plane "
+                             '(it cannot be stretched): leave the mirror sides out of the layer')
+        for face in layer.faces:
+            setattr(self.bcs, face, layer.checked_face_bc(face, getattr(self.bcs, face),
+                                                          BCSide('dirichlet', value=0.0)))
+        layer.bind(system)
+        self._infinite = layer
+        self._remanence_stale = True
+        return layer.stretch
+
+    def _check_infinite_layer(self):
+        """ValueError when the infinite-element layer holds anything but source-free linear air: mu_dc != 1,
+        remanence, saturation_polarization, a B-H curve, a current (applied or coupled) or a held cell (one host
+        read)."""
+        layer = self._infinite.mask
+        xp = self.xp
+        materials = self.domain.materials
+        names = materials.property_names()
+        window = self.system.window
+        checks = {'mu_dc != 1': (materials.mu_dc_xx[window] != 1) | (materials.mu_dc_yy[window] != 1),
+                  'a current (coil, current source or coupled current)':
+                      (self._applied_source_window != 0) | (self._source_window != 0),
+                  'a held potential (fixed_potential)': self.system.fixed_user}
+        for name in REMANENCE_ARRAYS:
+            if name in names:
+                checks[name] = getattr(materials, name)[window] != 0
+        if SATURATION_ARRAY in names:
+            checks['saturation_polarization'] = materials.saturation_polarization[window] > 0
+        for index, (mask, _) in enumerate(self._bh_curves):
+            checks[f'B-H curve {index + 1}'] = mask
+        found = to_host(xp.stack([xp.any(layer & value) for value in checks.values()]))
+        bad = [name for name, hit in zip(checks, found) if hit]
+        if bad:
+            raise ValueError(f"{self.type_label} '{self.name}': the infinite-element layer must be source-free linear "
+                             f"air, but it holds {', '.join(bad)}: keep materials, coils and held regions inside the "
+                             'modelled region')
 
     def add_fixed_potential(self, mask, value) -> None:
         """Hold the unknown (planar A_z [T m], axisymmetric psi = r A_phi [T m^2]; scalar or full-grid array) on the
@@ -366,7 +447,11 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         plane at the external potential evaluated at their faces toward the free cells (axisymmetric: B_y = B_z only,
         x_lo is the axis); a mirror plane keeps its own face condition, the potential's reference point lies on every
         odd plane (mirror_fields). After set_mirror_faces; ValueError when the field does not fit a mirror plane."""
+        if self._infinite is not None:
+            raise NotImplementedError(f"{self.type_label} '{self.name}': an external field beside an infinite-element "
+                                      'layer is applied at infinity, which is built on triangle meshes only')
         values, mask = self._external_ring(float(B_x), float(B_y))
+        self._external_field_set = True
         system = self.system
         system.set_fixed(self.xp.asarray(mask), self.xp.asarray(values, dtype=system.dtype))
 
@@ -741,6 +826,8 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
             cells, density = saturated
             B_x[cells] = density
         fields.w_mag[window] = B_x
+        if self._infinite is not None:   # stretched-coordinate values in the layer: read 0 (as on triangles)
+            self._infinite.zero_fields(*(getattr(fields, name)[window] for name in _DERIVED_FIELDS))
         for destination, source in self._derived_pml_copies:
             xp.copyto(destination, source)
 

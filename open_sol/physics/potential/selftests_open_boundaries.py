@@ -8,14 +8,16 @@ a (sigma + j omega eps0 eps) of the half model, the layer's share of joule_loss 
 of electrode strips between layers whose second current path runs across the periodic cut (electric_currents_ac, planar
 triangles: Y = G + j omega C exact) and, for electric_currents_transient, the same sphere charged by a constant current
 (C = tau G, also in the stretched layer, makes phi_n = a_n phi_DC exactly: the backward-Euler recursion of a_n) plus the
-periodic column cell switched onto a voltage (uniform field per column: exact). Specs built fresh, cpu backend,
+periodic column cell switched onto a voltage (uniform field per column: exact); on rectangular cells, two square
+conductors at +-V0 in a cartesian frame layer (electrostatics: the two-cylinder charge with the square's capacitance
+radius, against the truncated window). Specs built fresh, cpu backend,
 Automatic solvers; registered by definition (electrostatics cases), definition_ac (the AC cases) and
 definition_transient (the transient case)."""
 import math
 
 from ...core.constants import EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import SubChecks, float32_value, last_value
+from ...model.selftest_helpers import SubChecks, float32_value, last_value, relative_error, with_exact_cg
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshAxisSpec,
                            MeshSegmentSpec, MeshSpec, ModelSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec)
 from .selftests_ac import _EXACT as _AC_EXACT, _add_circuit_checks, _admittivity, _derived, _spec, _terminal
@@ -63,6 +65,26 @@ _OCTANT_PROBE = 1.35 * _RADIUS     # m, r_p
 _OCTANT_CAPACITANCE_TOLERANCE = 0.1   # relative: staircase sphere (+ a few %) and the P2 upper bound
 _OCTANT_FAR_FIELD_TOLERANCE = 3e-2    # |4 pi eps0 r_p V_p / Q - 1|: P2 at h = 0.15 a, three layer cells
 _OCTANT_GAUSS = 1e-6               # |Q_infinity / Q - 1| (host direct solve, float64 reactions)
+
+# Square pair on rectangular cells (potential_tensor_infinite_square_pair): uniform cells h, two square terminals of
+# side s at +-V0, centres d = 3 s apart along x through the centre of a square window of half-width 2 d, vacuum;
+# 'infinite': a cartesian frame layer of 10 cells beyond the inner box (pole_distance 0; the balanced pair sends no net
+# charge to infinity, so the planar ln r warning of voltage electrodes does not bite), 'truncated': the window faces
+# held at 0 V.
+# Every edge on a cell edge (held cells are ideal: the conductor surface is their outer faces). Closed form: the
+# charge per metre of the +V0 square Q = 2 V0 pi eps0 / acosh(d / (2 a)), a = s Gamma(1/4)^2 / (4 pi^(3/2)) = 0.59017 s
+# the capacitance radius of a square: its exterior map z = a (zeta + c3 zeta^-3 + ...) has no zeta^-1 term (fourfold
+# symmetry), so the square's dipole response to the other's field is the circle's of radius a and the two-cylinder
+# formula holds up to the quadrupole response, ~(a / d)^4 = 1.5e-3 relative. The truncated box raises Q by ~8 %
+# (grounded-circle estimate 2 (d / 2 R)^2 / acosh); the layer is expected at ~1 % (the FV corner singularities of the
+# squares at 10 cells per side, P1 links across 10 layer cells). The charge to infinity is 0 by antisymmetry.
+_PAIR_CELL = 1e-5                  # m, h
+_PAIR_SIDE, _PAIR_SPACING = 10, 30   # cells, s and d
+_PAIR_INNER, _PAIR_HALF = 50, 60   # cells, half-widths of the inner box and of the window
+_PAIR_VOLTAGE = 1.0                # V, V0 (the squares at +-V0)
+_PAIR_TOLERANCE = 3e-2             # relative Q with the layer (not calibrated)
+_PAIR_IMPROVEMENT = 0.5            # error with the layer / truncated error must stay below it
+_PAIR_GAUSS = 1e-6                 # |Q_infinity| / Q (antisymmetry, CG to 1e-12)
 
 # AC sphere: lossy medium everywhere (sigma ~ omega eps0 eps at the frequency)
 _AC_SIGMA, _AC_EPS = 1e-3, 80.0
@@ -223,6 +245,67 @@ def _check_octant(results_by_name):
     checks.add_relative('far_field', probe, far_field, _OCTANT_FAR_FIELD_TOLERANCE)
     checks.add_relative('charge_to_infinity', float(results.summary()['derived']['Q_infinity']), charge, _OCTANT_GAUSS)
     return checks.result(expected_capacitance=expected)
+
+
+# ---- electrostatics: square pair on rectangular cells ----
+def _square_pair_charge():
+    """Q [C/m] of the +V0 square: 2 V0 pi eps0 / acosh(d / (2 a)), a = s Gamma(1/4)^2 / (4 pi^(3/2))."""
+    radius = _PAIR_SIDE * _PAIR_CELL * math.gamma(0.25) ** 2 / (4.0 * math.pi ** 1.5)
+    return 2.0 * _PAIR_VOLTAGE * math.pi * EPS0 / math.acosh(_PAIR_SPACING * _PAIR_CELL / (2.0 * radius))
+
+
+def _square_pair_spec(run):
+    """'infinite' / 'truncated' (module comment): terminals 'plus' / 'minus' on 'square_plus' / 'square_minus', the
+    cartesian frame 'layer' = window - inner box (with the charge to infinity Q_infinity) or voltage 'ground' (0 V) on
+    the four faces; uniform rectangular cells, float64 CG to 1e-12."""
+    cell = _PAIR_CELL
+    size, centre, inner = 2.0 * _PAIR_HALF * cell, _PAIR_HALF * cell, _PAIR_INNER * cell
+
+    def square(name, offset):
+        x0 = (_PAIR_HALF + offset - _PAIR_SIDE // 2) * cell
+        y0 = (_PAIR_HALF - _PAIR_SIDE // 2) * cell
+        return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': y0, 'x1': x0 + _PAIR_SIDE * cell,
+                                                'y1': y0 + _PAIR_SIDE * cell})
+    geometry = [square('square_plus', -_PAIR_SPACING // 2), square('square_minus', _PAIR_SPACING // 2)]
+    features = [FeatureSpec('plus', 'terminal', ['square_plus'], {'voltage': _PAIR_VOLTAGE}),
+                FeatureSpec('minus', 'terminal', ['square_minus'], {'voltage': -_PAIR_VOLTAGE})]
+    derived = []
+    if run == 'infinite':
+        geometry += [GeometrySpec('frame', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': size, 'y1': size}),
+                     GeometrySpec('inner_box', 'rectangle', {'x0': centre - inner, 'y0': centre - inner,
+                                                             'x1': centre + inner, 'y1': centre + inner}),
+                     GeometrySpec('layer', 'difference', {'base': 'frame', 'subtract': ['inner_box']})]
+        features.append(FeatureSpec('open_space', 'infinite_elements', ['layer'],
+                                    {'geometry_type': 'cartesian', 'center_x': centre, 'center_y': centre}))
+        derived.append(DerivedValueSpec('Q_infinity', f'{_ELECTROSTATICS}_exterior_charge', operation='expression'))
+    else:
+        features.append(FeatureSpec('ground', 'voltage', ['x_lo', 'x_hi', 'y_lo', 'y_hi'], {'voltage': 0.0}))
+    return with_exact_cg(ModelSpec(
+        title=f'Self-test: two square conductors at +-V0 on rectangular cells, {run} window (electrostatics)',
+        domain=DomainSpec(size_x=size, size_y=size), geometry=geometry,
+        materials=[MaterialSpec('vacuum', properties={'eps_dc': 1.0}, selection=['all'])],
+        physics=[PhysicsSpec(_ELECTROSTATICS, _ELECTROSTATICS, features=features)],
+        mesh=MeshSpec(mode='uniform', dx=cell), solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=STATIONARY_STUDY), derived_values=derived))
+
+
+def _check_square_pair(results_by_name):
+    """The +V0 square's charge with the layer against the closed form, its error against the truncated window's, both
+    squares' charges opposite, and the charge to infinity 0."""
+    expected = _square_pair_charge()
+    charges = {run: float(results_by_name[run].result(_ELECTROSTATICS, 'plus')['charge'])
+               for run in ('infinite', 'truncated')}
+    infinite, truncated = (relative_error(charges[run], expected) for run in ('infinite', 'truncated'))
+    results = results_by_name['infinite']
+    checks = SubChecks()
+    checks.add_error('charge', infinite, _PAIR_TOLERANCE, value=charges['infinite'], expected=expected)
+    checks.add_error('vs_truncated', infinite / truncated if truncated > 0.0 else math.inf, _PAIR_IMPROVEMENT,
+                     truncated_charge=charges['truncated'], truncated_error=truncated)
+    checks.add_relative('antisymmetric', -float(results.result(_ELECTROSTATICS, 'minus')['charge']),
+                        charges['infinite'], _PAIR_GAUSS)
+    checks.add_error('charge_to_infinity', abs(float(results.summary()['derived']['Q_infinity'])) / abs(expected),
+                     _PAIR_GAUSS)
+    return checks.result(expected_charge=expected)
 
 
 # ---- electric_currents_ac: sphere in a lossy medium ----
@@ -426,6 +509,19 @@ OPEN_BOUNDARY_SELFTEST_CASES = (
                      f'of any near-sphere; tolerance {_OCTANT_FAR_FIELD_TOLERANCE:g}) and the exterior_charge (to '
                      f'infinity) against Q (Gauss, {_OCTANT_GAUSS:g}).'),
         specs=lambda: {'octant': _octant_spec()}, check=_check_octant),
+    SelfTestCase(
+        name='potential_tensor_infinite_square_pair',
+        label='Electrostatics on rectangular cells: cartesian infinite elements, two square conductors',
+        description=(f'Planar, vacuum, uniform {_PAIR_CELL * 1e6:g} um cells h: two square terminals of side s = '
+                     f'{_PAIR_SIDE} h at +-{_PAIR_VOLTAGE:g} V, centres d = {_PAIR_SPACING} h apart, in a window of '
+                     f'half-width {_PAIR_HALF} h with a cartesian frame layer beyond the inner box of half-width '
+                     f'{_PAIR_INNER} h (pole_distance 0; every edge on a cell edge). The charge per metre of the + '
+                     'square against 2 V0 pi eps0 / acosh(d / (2 a)), a = s Gamma(1/4)^2 / (4 pi^(3/2)) (the '
+                     'capacitance radius of a square, which also gives its dipole response), relative '
+                     f'{_PAIR_TOLERANCE:g} (not calibrated); the window without the layer (faces at 0 V, ~8 % high) '
+                     f'must be >= 1 / {_PAIR_IMPROVEMENT:g} x worse; the two charges opposite and the exterior_charge '
+                     f'(to infinity) 0 to {_PAIR_GAUSS:g} of Q.'),
+        specs=lambda: {run: _square_pair_spec(run) for run in ('infinite', 'truncated')}, check=_check_square_pair),
 )
 
 OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES = (

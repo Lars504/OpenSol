@@ -159,6 +159,14 @@ class MagneticACPhysics(MagneticPhysics):
                                            nonlinear_relaxation)
                        if self.nonlinearity == EFFECTIVE_CURVE else None)
 
+    def set_infinite_elements(self, mask, kind: str, center, pole_distance: float = 0.0):
+        """Not built on rectangular cells (the complex AC operator, ac_operator, does not read the stretched FV
+        geometry of MagneticPhysics.set_infinite_elements): NotImplementedError; triangles (MagneticACFEMPhysics)
+        have it."""
+        raise NotImplementedError(f"magnetic_fields_ac '{self.name}': no infinite-element layer on rectangular cells "
+                                  '(the complex AC operator does not read the stretched geometry): use a triangle '
+                                  'mesh')
+
     # --- PhysicsSolver contract ---------------------------------------------
 
     @property

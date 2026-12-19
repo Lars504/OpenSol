@@ -3,7 +3,9 @@ modelled region onto the unbounded exterior by the rational depth map s -> s P /
 cylindrical about an axis or in the plane, spherical about a centre), with the mapped points and Jacobian F = dx'/dx at
 quadrature points, the scalar-Laplace tensor factor det F F^-1 C F^-T, the 3D Nedelec (H(curl)) factors F^T nu F / det F
 (curl-curl) and det F F^-1 sigma F^-T (vector mass), and the 2D curl (Piola) transform of planar A_z / axisymmetric
-A_phi; infinite_element_map derives a map from a mesh and the layer's elements. Host numpy."""
+A_phi; infinite_element_map derives a map from a mesh and the layer's elements. Rectangular cells (2D tensor-grid
+FV): tensor_layer_stretch / TensorInfiniteLayer, the cartesian map as half-cell ratios and transverse face areas. Host
+numpy."""
 # Map (decisions): s = the depth into the layer from its inner surface (an inner box face, or the inner radius r0 of a
 # radial part), P = the pole distance >= the layer thickness w: s' = s P / (P - s), ds'/ds = (P / (P - s))^2. The
 # slope is 1 at s = 0 and the tangential factor r' / r is 1 there, so F = I across the inner surface (no metric jump
@@ -35,6 +37,7 @@ A_phi; infinite_element_map derives a map from a mesh and the layer's elements. 
 # sigma diag(1 / g, g, g). The layer's field values (dofs, probes, displays) are the pulled-back A and B = curl A =
 # J F^-1 B', not the physical A' / B' at the mapped point. Gauge / mass terms on the layer take the same mass factor
 # (they are int A' . alpha A').
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -533,3 +536,217 @@ def _check_layer_depths(mapping, points, element_nodes, tolerance, label) -> Non
             raise ValueError(f'{label}: {int(between.sum())} element(s) beyond the region around the centre are '
                              'neither in the layer nor beyond its outer surface: the layer must be a closed shell '
                              '(add those parts to its selection)')
+
+
+# ---- rectangular cells (the 2D tensor-grid DiffusionSystem physics) ----
+# A 'cartesian' layer on rectangular cells is the same separable map per axis, F = diag(g_x(x), g_y(y)), built into the
+# FV geometry instead of a coefficient (TensorLayerStretch; core.fv_diffusion.DiffusionSystem.set_coordinate_stretch):
+# the scalar operator det F F^-1 C F^-T = diag(c_xx g_y / g_x, c_yy g_x / g_y) is, cell by cell, a length 1 / g_x along
+# x (half-cell ratios) times an area g_y across it (transverse face-area factors), so any diagonal c works unchanged.
+# Cell values are treated as P1 nodes in the layer: a link between two centres (and the outermost half, from the last
+# centre to the outer face held at 0) has the resistance (link length)^2 / int_link (1 / g) of a field linear in the
+# depth s (exact for the far field of a 2D dipole near the pole, u ~ P - s, as the element layer's P1 / P2), split
+# equally over the link's two halves (a modelled cell keeps its own half: its ratio stays 1); a cell's transverse area
+# is int_cell g (the mapped width), except the outer half of the outermost cell, which takes int g ((w - s) / (w -
+# s_c))^2 (the same linear profile down to 0 at the face: finite where int g diverges at the pole). The outer faces the
+# layer reaches are held at 0 (ground at infinity, or the grounded box at w P / (P - w) for a finite pole).
+@dataclass(frozen=True, eq=False)
+class TensorLayerStretch:
+    """Cartesian infinite-element layer of a 2D rectangular-cell window (module notes above): layer host bool (wx, wy)
+    of its cells, inner (i0, i1, j0, j1) the half-open index box of the modelled region, bounds (x_lo, y_lo, x_hi, y_hi)
+    of that box [m] from the window's lower corner, poles / thickness {face: P / w [m]} of the faces the layer reaches,
+    half_ratios per axis (lower (n,), upper (n,)) and area_factors per axis (n,) (host float64, 1 off the layer), as
+    DiffusionSystem.set_coordinate_stretch takes them."""
+    layer: np.ndarray
+    inner: tuple
+    bounds: tuple
+    poles: dict
+    thickness: dict
+    half_ratios: tuple
+    area_factors: tuple
+
+    @property
+    def layer_faces(self) -> tuple:
+        """Window faces the layer reaches (stretched, held at 0)."""
+        return tuple(sorted(self.poles))
+
+
+def _axis_stretch(widths, low, high, pole_distance, axis_name, label):
+    """(lower ratios, upper ratios, area factors (n,), {face: pole}, {face: thickness}) along one axis of cell widths
+    (n,) [m] whose cells low..high - 1 are the modelled region (cells before / after it: the layer's lo / hi side)."""
+    widths = np.asarray(widths, dtype=np.float64)
+    count = widths.size
+    edges = np.concatenate(([0.0], np.cumsum(widths)))
+    centres = 0.5 * (edges[:-1] + edges[1:])
+    sides = {}   # 'lo' / 'hi' -> (sign, inner edge, pole)
+    poles, thickness = {}, {}
+    for side, present, edge, width in (('lo', low > 0, edges[low], edges[low] - edges[0]),
+                                       ('hi', high < count, edges[high], edges[-1] - edges[high])):
+        if not present:
+            continue
+        if pole_distance > 0.0 and pole_distance < width * (1.0 - 1e-9):
+            raise ValueError(f'{label}: pole distance {pole_distance:.6g} m is shorter than the layer thickness '
+                             f'{width:.6g} m ({axis_name}_{side}): give >= the thickness, or 0 (outer surface at '
+                             'infinity)')
+        pole = float(max(pole_distance, width)) if pole_distance > 0.0 else float(width)
+        sides[side] = (-1.0 if side == 'lo' else 1.0, float(edge), pole)
+        poles[f'{axis_name}_{side}'] = pole
+        thickness[f'{axis_name}_{side}'] = float(width)
+
+    def depth_range(side, x_a, x_b):
+        """Depths (s_near, s_far) into `side` of the part of [x_a, x_b] beyond its inner edge (None: none)."""
+        sign, edge, _ = sides[side]
+        s_a, s_b = sign * (x_a - edge), sign * (x_b - edge)
+        near, far = max(min(s_a, s_b), 0.0), max(s_a, s_b)
+        return (near, far) if far > near else None
+
+    def inverse_slope_integral(x_a, x_b):
+        """int_{x_a}^{x_b} 1 / g dx (1 / g = ((P - s) / P)^2 in the layer, 1 inside)."""
+        total = x_b - x_a
+        for side, (_, _, pole) in sides.items():
+            part = depth_range(side, x_a, x_b)
+            if part is not None:
+                near, far = part
+                total += ((pole - near) ** 3 - (pole - far) ** 3) / (3.0 * pole * pole) - (far - near)
+        return total
+
+    def mapped(side, depth):
+        pole = sides[side][2]
+        return depth * pole / (pole - depth)
+
+    lower, upper, area = np.ones(count), np.ones(count), np.ones(count)
+    modelled = np.zeros(count, dtype=bool)
+    modelled[low:high] = True
+    links = [k for k in range(count - 1) if not (modelled[k] and modelled[k + 1])]
+    for k in links:   # interior faces with a layer cell on either side
+        link = centres[k + 1] - centres[k]
+        total = link * link / inverse_slope_integral(centres[k], centres[k + 1])   # half lengths L_k / 2 + L_k+1 / 2
+        if modelled[k]:
+            lower[k + 1] = (total - 0.5 * widths[k]) / (0.5 * widths[k + 1])
+        elif modelled[k + 1]:
+            upper[k] = (total - 0.5 * widths[k + 1]) / (0.5 * widths[k])
+        else:
+            lower[k + 1] = upper[k] = total / link
+    for side, cell, face_edge in (('lo', 0, edges[0]), ('hi', count - 1, edges[-1])):
+        if side not in sides:
+            continue
+        half = 0.5 * widths[cell]
+        ratio = half / inverse_slope_integral(min(face_edge, centres[cell]), max(face_edge, centres[cell]))
+        if side == 'lo':
+            lower[cell] = ratio
+        else:
+            upper[cell] = ratio
+    for side, cells in (('lo', range(0, low)), ('hi', range(high, count))):
+        if side not in sides:
+            continue
+        sign, edge, pole = sides[side]
+        width = thickness[f'{axis_name}_{side}']
+        for cell in cells:
+            near, far = sorted(sign * (value - edge) for value in (edges[cell], edges[cell + 1]))
+            if far < width * (1.0 - 1e-12):   # an inner layer cell: its mapped width
+                area[cell] = (mapped(side, far) - mapped(side, near)) / widths[cell]
+                continue
+            # the outermost cell: its mapped inner half + its profile-weighted outer half
+            centre = sign * (centres[cell] - edge)
+            t_0, t_1 = pole - width, pole - centre   # T = P - s over the outer half
+            profile = (t_1 - t_0) if t_0 <= 0.0 else (t_1 - t_0 - 2.0 * t_0 * math.log1p((t_1 - t_0) / t_0)
+                                                      + t_0 - t_0 * t_0 / t_1)
+            outer = pole * pole * profile / (width - centre) ** 2
+            area[cell] = (mapped(side, centre) - mapped(side, near) + outer) / widths[cell]
+    return lower, upper, area, poles, thickness
+
+
+def tensor_layer_stretch(widths, layer, pole_distance=0.0, label='infinite elements') -> TensorLayerStretch:
+    """TensorLayerStretch of a 2D window of cell widths (dx (wx,), dy (wy,)) [m] whose host bool (wx, wy) `layer`
+    cells form the cartesian layer: the window minus one inner box of cells (a frame, or part of one: sides without
+    layer cells stay unstretched); pole per reached face = pole_distance (> 0, >= that face's thickness) or the
+    thickness (0: the outer surface at infinity). ValueError when the layer is empty, fills the window, is not the
+    window minus a box, or a pole is closer than its thickness."""
+    widths = tuple(np.asarray(values, dtype=np.float64).reshape(-1) for values in widths)
+    if len(widths) != 2:
+        raise ValueError(f'{label}: a layer of rectangular cells needs the x and y cell widths (2D), got '
+                         f'{len(widths)} axes')
+    shape = tuple(values.size for values in widths)
+    layer = np.asarray(layer, dtype=bool)
+    if layer.shape != shape:
+        raise ValueError(f'{label}: the layer mask has shape {layer.shape}, the window {shape}')
+    if not layer.any():
+        raise ValueError(f'{label}: the layer selects no window cell')
+    modelled = ~layer
+    if not modelled.any():
+        raise ValueError(f'{label}: every window cell is in the layer: nothing is left to model inside it')
+    box = []
+    for axis in range(2):
+        present = np.flatnonzero(modelled.any(axis=1 - axis))
+        box.append((int(present[0]), int(present[-1]) + 1))
+    expected = np.ones(shape, dtype=bool)
+    expected[box[0][0]:box[0][1], box[1][0]:box[1][1]] = False
+    if not np.array_equal(layer, expected):
+        raise ValueError(f"{label}: a 'cartesian' layer on rectangular cells is the window minus one inner box of "
+                         'cells (a frame of rectangles reaching the window faces; sides without layer cells stay '
+                         f'unstretched), but {int(np.count_nonzero(layer != expected))} cells differ from the frame '
+                         f'around cells x {box[0][0]}..{box[0][1] - 1}, y {box[1][0]}..{box[1][1] - 1}: a ring / shell '
+                         'layer needs a triangle mesh')
+    pole_distance = float(pole_distance)
+    if not (math.isfinite(pole_distance) and pole_distance >= 0.0):
+        raise ValueError(f'{label}: pole_distance must be finite and >= 0, got {pole_distance!r}')
+    ratios, areas, poles, thickness, bounds = [], [], {}, {}, [0.0] * 4
+    for axis, ((low, high), axis_widths) in enumerate(zip(box, widths)):
+        lower, upper, area, axis_poles, axis_thickness = _axis_stretch(axis_widths, low, high, pole_distance,
+                                                                       AXES[axis], label)
+        ratios.append((lower, upper))
+        areas.append(area)
+        poles.update(axis_poles)
+        thickness.update(axis_thickness)
+        bounds[axis] = float(np.sum(axis_widths[:low]))
+        bounds[2 + axis] = float(np.sum(axis_widths[:high]))
+    return TensorLayerStretch(layer=layer, inner=(box[0][0], box[0][1], box[1][0], box[1][1]), bounds=tuple(bounds),
+                              poles=poles, thickness=thickness, half_ratios=tuple(ratios), area_factors=tuple(areas))
+
+
+class TensorInfiniteLayer:
+    """Runtime cartesian layer of a 2D rectangular-cell DiffusionSystem physics (magnetostatics, electrostatics /
+    electric_currents tensor solvers): the TensorLayerStretch of the window, its device bool window mask `mask` (cell
+    fields read 0 there: zero_fields) and the reached faces (held at 0: checked_face_bc). bind(system) puts the stretch
+    into a prepared system (again after every prepare: DiffusionSystem.prepare drops it)."""
+
+    def __init__(self, system, mask_window, pole_distance, label):
+        from ..core.backend import to_host
+        self.label = label
+        self.stretch = tensor_layer_stretch((system.dx_window, system.dy_window),
+                                            np.asarray(to_host(mask_window), dtype=bool), pole_distance, label)
+        self.window_shape = tuple(system.window_shape)
+        self.mask = system.xp.asarray(self.stretch.layer)
+        self.keep = ~self.mask   # device bool: multiplies the cell fields (0 in the layer)
+
+    @property
+    def faces(self) -> tuple:
+        return self.stretch.layer_faces
+
+    def bind(self, system) -> None:
+        """Stretch the prepared system's geometry (half-cell ratios and transverse face areas); ValueError when its
+        window changed shape since the layer was built."""
+        if tuple(system.window_shape) != self.window_shape:
+            raise ValueError(f'{self.label}: the window changed from {self.window_shape} to {system.window_shape} '
+                             'cells since the infinite-element layer was set: set it again')
+        system.set_coordinate_stretch(self.stretch.half_ratios, self.stretch.area_factors)
+
+    def checked_face_bc(self, face, bc, ground):
+        """The BC to keep on `face`: `bc` on a face the layer does not reach, `ground` (the caller's Dirichlet 0) on a
+        reached one, where only Dirichlet 0 or Neumann 0 are accepted (the face lies at infinity); ValueError
+        otherwise."""
+        if face not in self.stretch.poles:
+            return bc
+        trivial = ((bc.kind == 'dirichlet' and bc.value == 0.0 and bc.conductance_factor == 1.0)
+                   or (bc.kind == 'neumann' and bc.value == 0.0))
+        if not trivial:
+            raise ValueError(f'{self.label}: {face} is an outer face of the infinite-element layer (held at 0, the '
+                             f'ground at infinity): it takes no {bc.kind} condition of value {bc.value!r} / external '
+                             f'{bc.external!r}; keep face conditions off the faces the layer reaches')
+        return ground
+
+    def zero_fields(self, *arrays) -> None:
+        """Set the layer cells of window arrays (wx, wy) to 0 in place (their values are stretched-coordinate ones)."""
+        for array in arrays:
+            if array is not None:
+                array *= self.keep

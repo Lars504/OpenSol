@@ -46,6 +46,7 @@ from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CU
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, MAGNETIC_PROPERTY_ARRAYS, OPTIONAL_MAGNETIC_AC_SCHEMA,
                         OPTIONAL_MAGNETIC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY)
 from .body_force import magnetic_force_feature
+from .infinite_elements import INFINITE_ELEMENTS_2D_TRIANGLES, INFINITE_ELEMENTS_FEATURE
 from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, periodic_mesh_axes
 from .saturation import ANDERSON_DEPTH
 from .renderer import MAGNETIC_AC_FIELD_INFOS
@@ -1055,7 +1056,10 @@ def _scalar_outputs(settings_values, physics_spec):
 # ---- type ----
 _DC_FEATURES_BY_NAME = {feature.name: feature for feature in _DC_FEATURES}
 _FEATURES = (
-    *(_DC_FEATURES_BY_NAME[name] for name in _SHARED_FEATURE_NAMES),
+    # the magnetostatics features, but its infinite_elements (also rectangular cells) as the triangles-only copy: the
+    # tensor AC operator (ac_operator) does not read the stretched geometry (MagneticACPhysics.set_infinite_elements)
+    *(INFINITE_ELEMENTS_2D_TRIANGLES if name == INFINITE_ELEMENTS_FEATURE else _DC_FEATURES_BY_NAME[name]
+      for name in _SHARED_FEATURE_NAMES),
     _DC_FEATURES_BY_NAME[PERIODIC_FEATURE],
     FeatureType('current_source', 'Current density', 'domain_condition', 'domain',
                 params=(Param('density', 'float', 1e6, label='Current density amplitude', unit='A/m^2',

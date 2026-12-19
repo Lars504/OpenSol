@@ -1,6 +1,7 @@
-"""The 'infinite_elements' feature of the magnetic types on element meshes (magnetostatics, magnetic_fields_ac,
-magnetic_fields_transient and magnetic_fields_h_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d and
-magnetic_fields_transient_3d on tetrahedra): its FeatureTypes (2D, 2D transient, 2D H formulation, 3D scalar potential,
+"""The 'infinite_elements' feature of the magnetic types (magnetostatics, magnetic_fields_ac, magnetic_fields_transient
+and magnetic_fields_h_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d and magnetic_fields_transient_3d
+on tetrahedra; magnetostatics also on planar rectangular cells, a 'cartesian' frame: solver.MagneticPhysics
+.set_infinite_elements): its FeatureTypes (2D, 2D transient, 2D H formulation, 3D scalar potential,
 the two 3D edge-element types) over the shared factory of model.definition_infinite (Params, apply, shared validation)
 with the magnetic texts, the external-field centring rule, the entity rules and the memory estimates; the map itself is
 fem.infinite_elements, the solvers apply it in their assembly (system_fem / solver_ac_fem curl blocks,
@@ -12,14 +13,15 @@ from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CS
                                      FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate)
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import is_axisymmetric, plain_number
+from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...model.definition_infinite import (INFINITE_ELEMENTS_FEATURE, has_infinite_elements,
-                                          infinite_elements_feature_type)
+                                          infinite_elements_feature_type, on_tensor_mesh, tensor_layer_memory)
 from ...model.definition_periodic import PERIODIC_FEATURE
 from ...model.geometry import expand_entities
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue
 
-__all__ = ('INFINITE_ELEMENTS_2D', 'INFINITE_ELEMENTS_3D', 'INFINITE_ELEMENTS_AC_3D', 'INFINITE_ELEMENTS_FEATURE',
-           'INFINITE_ELEMENTS_H_2D', 'INFINITE_ELEMENTS_TRANSIENT_2D', 'INFINITE_ELEMENTS_TRANSIENT_3D',
+__all__ = ('INFINITE_ELEMENTS_2D', 'INFINITE_ELEMENTS_2D_TRIANGLES', 'INFINITE_ELEMENTS_3D', 'INFINITE_ELEMENTS_AC_3D',
+           'INFINITE_ELEMENTS_FEATURE', 'INFINITE_ELEMENTS_H_2D', 'INFINITE_ELEMENTS_TRANSIENT_2D', 'INFINITE_ELEMENTS_TRANSIENT_3D',
            'has_infinite_elements')
 
 _DESCRIPTION = (
@@ -47,7 +49,11 @@ _DESCRIPTION = (
     'with mirror planes). Totals: energy and losses include the layer (the exterior energy; with external_field the '
     'energy of the scattered field there). Element fields (B, H, w_mag) read 0 in the layer; plots there show the field '
     'in the stretched coordinates, and probes / derived values placed in the layer read those, not the physical field. '
-    'Not on tensor meshes; one per physics; no time-dependent conductors in the layer.')
+    'One per physics; no time-dependent conductors in the layer. Rectangular cells (magnetostatics only, planar '
+    "Cartesian): a 'cartesian' frame, the window minus one inner box of cells, each reached side stretched through "
+    'the cell lengths along it and the face areas across it (cell values act as nodes: the outermost half cell ends '
+    'at the outer face, held at A = 0); no external_field beside it; magnetic_fields_ac and magnetostatics_3d take '
+    'no layer on rectangular cells (triangles / tetrahedra).')
 _SUMMARY = ('Turns the selected outer layer of the model into open space reaching to infinity, so the magnetic field '
             'can spread out freely and the drawn region can be kept small.')
 _CENTRE_NOTE = ' (also the origin of the applied potential of an external field)'
@@ -63,7 +69,10 @@ def _external_field(vctx, physics_spec):
 
 def _memory(values, n_selected_cells, mesh):
     """Host bool masks of the layer, its inner region and outside (per element) and the cached background lift /
-    load (float64 per element as a dof bound); the layer's higher-degree quadrature is not booked (a thin shell)."""
+    load (float64 per element as a dof bound); the layer's higher-degree quadrature is not booked (a thin shell).
+    Rectangular cells: model.definition_infinite.tensor_layer_memory."""
+    if getattr(mesh, 'kind', None) == TENSOR_MESH:
+        return tensor_layer_memory(mesh)
     elements = int(getattr(mesh, 'n_elements', 0))
     return MemoryEstimate.from_items(host_items=(
         ('infinite-element masks (host bool)', 3 * BOOL_BYTES * elements),
@@ -73,7 +82,22 @@ def _memory(values, n_selected_cells, mesh):
 _magnetic_feature_type = partial(infinite_elements_feature_type, summary=_SUMMARY, description=_DESCRIPTION,
                                  centre_note=_CENTRE_NOTE, mirror_reason=_MIRROR_REASON,
                                  centred_on_mirrors=_external_field, memory_estimate=_memory)
-INFINITE_ELEMENTS_2D = _magnetic_feature_type(three_d=False)
+
+
+def _tensor_issues(vctx, physics_spec, feature_spec, values, path):
+    """Rectangular cells: no external_field beside the layer (its applied-at-infinity reduction is built on triangles
+    only)."""
+    if not on_tensor_mesh(vctx, physics_spec) or not _external_field(vctx, physics_spec):
+        return []
+    return [Issue('error', path, 'external_field beside an infinite-element layer on rectangular cells: the field '
+                                 'applied at infinity is built on triangle meshes only (use a triangle mesh, or drop '
+                                 'the layer and hold the field on the window faces)')]
+
+
+# magnetostatics (rectangular cells too); magnetic_fields_ac takes INFINITE_ELEMENTS_2D_TRIANGLES (no tensor layer)
+INFINITE_ELEMENTS_2D = _magnetic_feature_type(three_d=False, grids=(TENSOR_MESH, TRIANGLE_MESH),
+                                              validate=_tensor_issues)
+INFINITE_ELEMENTS_2D_TRIANGLES = _magnetic_feature_type(three_d=False)
 INFINITE_ELEMENTS_3D = _magnetic_feature_type(three_d=True)
 
 
