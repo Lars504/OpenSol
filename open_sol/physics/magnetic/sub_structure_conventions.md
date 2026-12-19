@@ -267,7 +267,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   joins sector copies itself).
 - Rotations map window faces only: 90 deg about the lower corner (y_lo onto x_lo: square window, the two faces sampled
   alike; the triangle mesher has no rotational pairing, so a model needs matching sampling, else unmatched points
-  raise), 180 deg about a face midpoint (the face onto itself: mesh mirror_x / mirror_y; a Kuhn box is NOT mirrored).
+  raise: its refinement splits encroached window segments unpaired, so even a symmetric model is not guaranteed to
+  match), 180 deg about a face midpoint (the face onto itself: mesh mirror_x / mirror_y matches by construction, the
+  model path of a sector band, examples/magnetic/pm_rotor_sector_transient; a Kuhn box is NOT mirrored).
   A translation asks the mesher for periodic axes (`mesh_periodic_axes` hook).
 - Antiperiodic dofs on a rotation axis / at the corner of two antiperiodic pairs form zero classes; magnetostatics_3d
   needs no anchor when antiperiodic (the ties fix the constant), still one when periodic. Fixed values (insulation,

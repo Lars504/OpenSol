@@ -26,7 +26,8 @@ MAGNET_PARAMS = (
     Param(MAGNET_COERCIVITY, 'float', None, label='Intrinsic coercivity', unit='A/m', min=0.0, optional=True,
           field_dependent=True, state_dependent=True, expands_to=(MAGNET_COERCIVITY,),
           help=_MAGNET_HELP + ' magnet_coercivity: H_ci, where the intrinsic polarisation J reaches 0 (NdFeB 1e6 - '
-               '2.5e6 A/m at 20 C, falling ~0.5 %/K; ferrite 2e5 - 3e5). Unset / 0: a linear magnet.'
+               '2.5e6 A/m at 20 C, falling ~0.5 %/K; ferrite 2e5 - 3e5). Unset / 0: a linear magnet. The library '
+               'magnets (ndfeb_n42, smco_2_17) fill it: set 0 on the material for a linear magnet.'
                + _TEMPERATURE_TEXT,
           tip='Reverse field at which the magnet loses its magnetisation; empty means a linear magnet that never '
               'demagnetises.\n\nTypical: neodymium 1e6 to 2.5e6, ferrite 2e5 to 3e5.'),
@@ -67,6 +68,17 @@ def library_curve_note(material, properties) -> str:
             f'{USE_LIBRARY_CURVE_PROPERTY} = false on the material to drop it)')
 
 
+def library_magnet_note(material, properties) -> str:
+    """Message suffix naming the source of a merged magnet_coercivity > 0 the user did not set (the material's library
+    entry, a permanent magnet) and how to drop the law (magnet_coercivity = 0 on the material), else ''."""
+    user_set = material.properties if isinstance(material.properties, dict) else {}
+    if (properties.get(MAGNET_COERCIVITY) in (None, 0, 0.0) or user_set.get(MAGNET_COERCIVITY) is not None
+            or material.library in (None, '')):
+        return ''
+    return (f" ({MAGNET_COERCIVITY} = the value of library material '{material.library}': set {MAGNET_COERCIVITY} "
+            '= 0 on the material for a linear magnet)')
+
+
 def _positive(properties, name, parameters) -> bool:
     return evaluates_to(properties.get(name), parameters, lambda value: value > 0.0)
 
@@ -85,7 +97,9 @@ def magnet_material_issues(material, properties, parameters, remanence_names, pe
     issues = []
     if not any(evaluates_to(properties.get(name), parameters, lambda value: value != 0.0) for name in remanence_names):
         issues.append(Issue('error', path, f"material '{material.name}' sets {MAGNET_COERCIVITY} without a "
-                                           'remanence: the remanence sets the easy axis of the magnet law'))
+                                           'remanence: the remanence sets the easy axis of the magnet law (set '
+                                           f"{' / '.join(remanence_names)})"
+                                           f'{library_magnet_note(material, properties)}'))
     if (_positive(properties, SATURATION_ARRAY, parameters) or properties.get(BH_CURVE_PROPERTY) is not None
             or _positive(properties, 'ja_ms', parameters)):
         issues.append(Issue('error', path, f"material '{material.name}' sets {MAGNET_COERCIVITY} beside "
@@ -115,7 +129,8 @@ def magnet_refusal_issues(materials, parameters, type_label, reason):
     materials: (material, properties) pairs."""
     return [Issue('error', ('material', material.name),
                   f"material '{material.name}' sets {MAGNET_COERCIVITY}: {type_label} has no nonlinear magnet law "
-                  f'({reason}); remove it or use magnetostatics on a triangle mesh or a transient type')
+                  f'({reason}); remove it or use magnetostatics on a triangle mesh or a transient type'
+                  f'{library_magnet_note(material, properties)}')
             for material, properties in materials if _positive(properties, MAGNET_COERCIVITY, parameters)]
 
 

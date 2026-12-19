@@ -70,11 +70,19 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   check box showing its default when unset (`bool_property_value`).
 - `seebeck` (electrical dict, V/K) is read only with heat_currents_seebeck (its array is allocated by the coupling),
   so adding it to an entry changes no other model.
-- The library has no temperature coefficient property: conductor entries state theirs in the description as a
-  sigma_dc(heat_T) expression for the user to write.
+- The library has no temperature coefficient of conductivity: conductor entries state theirs in the description as a
+  sigma_dc(heat_T) expression for the user to write (the magnets' remanence / coercivity coefficients are Curie-law
+  properties, below).
 - `curie_temperature` (magnetic dict, K) of the soft steels / ferrites is read only with heat_magnetic_curie (its
-  arrays are allocated by the coupling); the values are typical, unverified (the description says so). There are no
-  NdFeB / SmCo entries (remanence is directional): their typical T_c / alpha_Br / alpha_Hc sit in the Param help.
+  arrays are allocated by the coupling); the values are typical, unverified (the description says so).
+- Permanent magnets (`ndfeb_n42`, `smco_2_17`) hold no remanence: remanence_x / _y carry the model's direction, so a
+  library value would add silently to a user's other component; B_r stands in the description and the model sets
+  both components. They do hold magnet_coercivity (the nonlinear magnet law), so a model selecting one without a
+  remanence fails the magnet-law check (loudly, by design), and tensor-mesh magnetostatics / the periodic steady state
+  refuse it: their messages name the library value and its opt-out, magnet_coercivity 0 on the material
+  (`definition_magnets.library_magnet_note`). Their sigma_dc makes the magnet an eddy-current region in the AC /
+  transient types. The Curie data (curie_temperature, remanence_ / coercivity_temperature_coefficient) sit in the
+  magnetic dict like the soft magnets'.
 - `pi_11` / `pi_12` / `pi_44` (cube axes, 1/Pa) and `gauge_factor` (electrical dict) are read only with
   solid_currents_piezoresistive (arrays allocated by the coupling): `silicon_p_doped` / `silicon_n_doped` carry them;
   the plain `silicon` entry (intrinsic, no sigma_dc) does not, since the coefficients depend on the doping type.

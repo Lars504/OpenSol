@@ -45,6 +45,8 @@ from .mnzn_ferrite import MNZN_FERRITE
 from .nizn_ferrite import NIZN_FERRITE
 from .cobalt_iron_49 import COBALT_IRON_49
 from .soft_magnetic_composite import SOFT_MAGNETIC_COMPOSITE
+from .ndfeb_n42 import NDFEB_N42
+from .smco_2_17 import SMCO_2_17
 from .copper import COPPER
 from .bismuth_telluride import BISMUTH_TELLURIDE_N, BISMUTH_TELLURIDE_P
 from .constantan import CONSTANTAN
@@ -68,6 +70,8 @@ REGISTRY = {
                         ELECTRICAL_STEEL_M270_35A, ELECTRICAL_STEEL_M400_50A, ELECTRICAL_STEEL_M111_30P_RD, PURE_IRON,
                         STEEL_1010, MNZN_FERRITE, NIZN_FERRITE, COBALT_IRON_49, SOFT_MAGNETIC_COMPOSITE, COPPER,
                         ALUMINUM_1350, BRASS, STAINLESS_STEEL_304,
+                        # permanent magnets (no remanence: its direction is the model's)
+                        NDFEB_N42, SMCO_2_17,
                         # thermoelectric materials (seebeck)
                         BISMUTH_TELLURIDE_N, BISMUTH_TELLURIDE_P, CONSTANTAN,
                         # piezoresistive materials (pi_11 / pi_12 / pi_44)
@@ -233,7 +237,7 @@ __all__ = [
     'INDIUM_PHOSPHIDE', 'GERMANIUM_4UM', 'PMMA', 'INDIUM_TIN_OXIDE', 'IndexFormula', 'INDEX_FORMULAS',
     'ELECTRICAL_STEEL_M270_35A', 'ELECTRICAL_STEEL_M400_50A', 'ELECTRICAL_STEEL_M111_30P_RD', 'PURE_IRON',
     'STEEL_1010', 'MNZN_FERRITE', 'NIZN_FERRITE', 'COBALT_IRON_49', 'SOFT_MAGNETIC_COMPOSITE', 'COPPER',
-    'ALUMINUM_1350', 'BRASS', 'STAINLESS_STEEL_304', 'SILICON_P_DOPED', 'SILICON_N_DOPED',
+    'ALUMINUM_1350', 'BRASS', 'STAINLESS_STEEL_304', 'SILICON_P_DOPED', 'SILICON_N_DOPED', 'NDFEB_N42', 'SMCO_2_17',
     'REGISTRY', 'get', 'effective_material_data', 'crystal_entry', 'crystal_entries', 'TABLE_OPT_OUTS',
     'dropped_library_tables', 'library_properties',
 ]

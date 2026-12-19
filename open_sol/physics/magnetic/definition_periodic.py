@@ -11,6 +11,7 @@ from ...model.definition_helpers import plain_number, selected_material_data
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue, feature_path
 from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE
 from .harmonic_balance import base_frequency, source_fundamental
+from .definition_magnets import library_magnet_note
 from .magnet_law import MAGNET_COERCIVITY
 from .periodic_band import WOODBURY_COLUMNS, WOODBURY_LIMIT
 from .superconductor import SUPERCONDUCTOR_FEATURE
@@ -67,7 +68,8 @@ def periodic_issues(vctx, physics_spec, enabled) -> list:
             issues.append(Issue('error', ('physics', physics_spec.name),
                                 f"material '{material.name}' sets {MAGNET_COERCIVITY} (magnet with irreversible "
                                 'demagnetization): its state depends on the history, which harmonic balance has no '
-                                'room for; run the time-dependent study'))
+                                'room for; run the time-dependent study'
+                                f'{library_magnet_note(material, properties)}'))
             break
     return issues
 
