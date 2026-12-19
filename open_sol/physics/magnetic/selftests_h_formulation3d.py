@@ -1,8 +1,11 @@
-"""Self-test of magnetic_fields_h_transient_3d (h_formulation3d.py, builtin Kuhn tetrahedra), one case of two runs:
-the eddy-current AC loss of a copper slab in a sine field tangential to its faces against the closed-form 1D skin-effect
+"""Self-tests of magnetic_fields_h_transient_3d (h_formulation3d.py, builtin Kuhn tetrahedra). Case one, two runs: the
+eddy-current AC loss of a copper slab in a sine field tangential to its faces against the closed-form 1D skin-effect
 loss (BDF2), and a constant oblique applied field over a window with a conducting block relaxing to the exact uniform
 field (the magnetic energy (1/2) B0^2 / mu0 V, no final loss, no moment, the element B); the energy balance of both.
-Registered by definition_h3d (H3D_SELFTEST_CASES)."""
+Case two, three runs: a DC-stepped transport current through a straight bar crossing the window (the uniform J = I / A,
+the Joule loss I^2 L / (sigma A) and the voltage I L / (sigma A) after the L/R transient), the same bar as a half model
+on a symmetry plane (the joined conductor's totals), and the uniform-field run on half the cube with a symmetry plane
+(the energy of the whole cube). Registered by definition_h3d (H3D_SELFTEST_CASES)."""
 import cmath
 import math
 
@@ -34,10 +37,24 @@ _BLOCK_SIGMA = 1e5                     # S/m: its slowest eddy mode decays in ~5
 _UNIFORM_FLUX = (1e-3, -2e-3, 1.5e-3)  # T: B0
 _UNIFORM_STEP, _UNIFORM_STEPS = 1e-3, 6   # s, backward-Euler steps (the eddy modes die by >1e-12 over them)
 _PROBE_POINT = (0.021, 0.019, 0.0205)  # m: inside the block
+_HALF_FLUX = 2e-3                      # T: B0 along x of the half-cube run (normal to its x_hi symmetry plane)
+_HALF_PROBE_POINT = (0.0151, 0.019, 0.0205)   # m: inside the half block
 _ENERGY_TOLERANCE = 1e-7               # relative: the factor's round-off in the curl-free (mass-only) directions
 _FLUX_TOLERANCE = 1e-5                 # relative to |B0|: the float32 element field
 _ZERO_TOLERANCE = 1e-8                 # final loss_power x duration / magnetic energy, |moment| / (|H0| V)
 _BALANCE_TOLERANCE = 1e-6              # |energy_balance_error| / loss_energy (slab), / input_energy (uniform)
+# ---- runs 'wire' / 'wire_half': a square bar along z through a 5 x 5 x 1 cm window, I held from t = 0+ ----
+_WIRE_WINDOW = (0.05, 0.05, 0.01)      # m: the bar crosses z_lo -> z_hi (current along +z)
+_WIRE_CELL = 0.005                     # m: 10 x 10 x 2 Kuhn cubes (the half model 5 x 10 x 2)
+_BAR = (0.02, 0.03)                    # m: the bar's range along x and y (2 x 2 cells)
+_BAR_SIGMA = 1e7                       # S/m: slowest bar mode mu0 sigma a^2 / 2 pi^2 ~ 6e-5 s << dt
+_WIRE_CURRENT = 100.0                  # A: the joined conductor's (the half model's drawn part carries 50 A)
+_WIRE_STEP, _WIRE_STEPS = 1e-2, 6      # s, backward-Euler steps (the transient decays by > 1e-12 over them)
+_WIRE_PROBE = (0.0251, 0.0249, 0.0026)  # m: inside the bar (both models: the half bar is x in [0.02, 0.025])
+_WIRE_HALF_PROBE = (0.0226, 0.0249, 0.0026)
+# J, loss and voltage of the uniform bar current: the air's parallel path (rho_c / rho_air ~ 1e-7 x the area ratio)
+# and the float32 element field
+_WIRE_TOLERANCE = 1e-5
 
 
 def _value(name, scalar):
@@ -100,6 +117,47 @@ def _uniform_spec():
                   *(_value(f'm_{axis}', f'magnetic_moment_{axis}') for axis in 'xyz')])
 
 
+def _wire_spec(half):
+    """The bar with a conductor feature carrying I from t = 0+ (constant waveform), every outer face at the default
+    (the line field of the current); half: the window and bar cut at x = 0.025 m with a symmetry feature on x_hi (the
+    joined conductor's current I, the drawn part I / 2)."""
+    low, high = _BAR
+    size = (0.5 * _WIRE_WINDOW[0],) + _WIRE_WINDOW[1:] if half else _WIRE_WINDOW
+    bar_high = 0.5 * (low + high) if half else high
+    features = [FeatureSpec('wire', 'conductor', ['bar'], {'current': _WIRE_CURRENT, 'waveform': 'constant'}),
+                FeatureSpec('bar_J', 'probe', ['bar_point'], {'component': 'J_z'})]
+    if half:
+        features.append(FeatureSpec('midplane', 'symmetry', ['x_hi']))
+    probe = _WIRE_HALF_PROBE if half else _WIRE_PROBE
+    geometry = [_box('bar', (low, low, 0.0), (bar_high, high, _WIRE_WINDOW[2])),
+                GeometrySpec('bar_point', 'point', dict(zip('xyz', probe)))]
+    return _spec(f"Bar with a DC transport current{' (half model on a symmetry plane)' if half else ''} (3D H "
+                 'formulation, Joule loss)', size, _WIRE_CELL, geometry,
+                 [MaterialSpec('metal', properties={'sigma_dc': _BAR_SIGMA}, selection=['bar'])], features,
+                 {'time_step': _WIRE_STEP, 'time_scheme': 'backward_euler'}, _WIRE_STEP * _WIRE_STEPS,
+                 [_value('P_wire', 'wire_loss'), _value('V_wire', 'wire_voltage'), _value('I_wire', 'wire_current'),
+                  _value('E_in', 'input_energy'), _value('balance_error', 'energy_balance_error')])
+
+
+def _half_cube_spec():
+    """The 'uniform' run on x in [0, _CUBE / 2] with a symmetry feature on x_hi, the field along x (normal to the
+    plane), the block cut at the plane."""
+    features = [FeatureSpec('applied', 'external_field', ['all'],
+                            {'B_x': _HALF_FLUX, 'B_y': 0.0, 'B_z': 0.0, 'waveform': 'constant'}),
+                FeatureSpec('midplane', 'symmetry', ['x_hi']),
+                FeatureSpec('centre_B', 'probe', ['centre_point'], {'component': 'B_x'})]
+    low, high = _BLOCK
+    geometry = [_box('block', (low, low, low), (0.5 * _CUBE, high, high)),
+                GeometrySpec('centre_point', 'point', dict(zip('xyz', _HALF_PROBE_POINT)))]
+    return _spec('Conducting block in a constant field, half model on a symmetry plane (3D H formulation)',
+                 (0.5 * _CUBE, _CUBE, _CUBE), _CUBE_CELL, geometry,
+                 [MaterialSpec('metal', properties={'sigma_dc': _BLOCK_SIGMA}, selection=['block'])], features,
+                 {'time_step': _UNIFORM_STEP, 'time_scheme': 'backward_euler'}, _UNIFORM_STEP * _UNIFORM_STEPS,
+                 [_value('W_mag', 'magnetic_energy'), _value('P_loss', 'loss_power'),
+                  _value('E_in', 'input_energy'), _value('balance_error', 'energy_balance_error'),
+                  *(_value(f'm_{axis}', f'magnetic_moment_{axis}') for axis in 'xyz')])
+
+
 def _check(results_by_name):
     """slab: the last period's cycle_loss against _slab_cycle_loss, the energy balance; uniform: the magnetic energy,
     the final loss power, the moment, the probed B_y and the energy balance."""
@@ -126,6 +184,39 @@ def _check(results_by_name):
     return checks.result(slab_cycle_loss_expected_J=_slab_cycle_loss(), uniform_energy_expected_J=energy)
 
 
+def _check_transport(results_by_name):
+    """wire / wire_half: the bar's J_z = I / A, wire_loss = I^2 L / (sigma A), wire_voltage = I L / (sigma A),
+    wire_current = I (the joined conductor's in the half model), the energy balance; half_cube: the whole cube's
+    magnetic energy, the held B_x, no final loss, no moment, the energy balance."""
+    checks = SubChecks()
+    area = (_BAR[1] - _BAR[0]) ** 2
+    resistance = _WIRE_WINDOW[2] / (_BAR_SIGMA * area)
+    for name in ('wire', 'wire_half'):
+        results = results_by_name[name]
+        derived = results.summary()['derived']
+        current_density = np.asarray(results.result(_PHYSICS, 'bar_J')['values'], dtype=np.float64)
+        checks.add_relative(f'{name}_J_z', float(current_density[-1]), _WIRE_CURRENT / area, _WIRE_TOLERANCE)
+        checks.add_relative(f'{name}_loss', float(derived['P_wire']), _WIRE_CURRENT ** 2 * resistance, _WIRE_TOLERANCE)
+        checks.add_relative(f'{name}_voltage', float(derived['V_wire']), _WIRE_CURRENT * resistance, _WIRE_TOLERANCE)
+        checks.add_relative(f'{name}_current', float(derived['I_wire']), _WIRE_CURRENT, 1e-12)
+        checks.add_error(f'{name}_energy_balance', abs(float(derived['balance_error'])) / abs(float(derived['E_in'])),
+                         _BALANCE_TOLERANCE)
+    results = results_by_name['half_cube']
+    half = results.summary()['derived']
+    volume = _CUBE ** 3
+    energy = 0.5 * _HALF_FLUX ** 2 / MU0 * volume
+    checks.add_relative('half_cube_magnetic_energy', float(half['W_mag']), energy, _ENERGY_TOLERANCE)
+    checks.add_error('half_cube_final_loss', abs(float(half['P_loss'])) * _UNIFORM_STEP * _UNIFORM_STEPS / energy,
+                     _ZERO_TOLERANCE)
+    moment = math.sqrt(sum(float(half[f'm_{axis}']) ** 2 for axis in 'xyz'))
+    checks.add_error('half_cube_moment', moment / (abs(_HALF_FLUX) / MU0 * volume), _ZERO_TOLERANCE)
+    values = np.asarray(results.result(_PHYSICS, 'centre_B')['values'], dtype=np.float64)
+    checks.add_error('half_cube_probe_B_x', abs(float(values[-1]) - _HALF_FLUX) / abs(_HALF_FLUX), _FLUX_TOLERANCE)
+    checks.add_error('half_cube_energy_balance', abs(float(half['balance_error'])) / abs(float(half['E_in'])),
+                     _BALANCE_TOLERANCE)
+    return checks.result(wire_loss_expected_W=_WIRE_CURRENT ** 2 * resistance, half_cube_energy_expected_J=energy)
+
+
 H3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h3d_slab_and_uniform_field',
@@ -147,4 +238,26 @@ H3D_SELFTEST_CASES = (
             f'{_ZERO_TOLERANCE:g}, the probed element B_y = B0_y (relative to |B0| {_FLUX_TOLERANCE:g}: float32), '
             f'|energy_balance_error| / input_energy <= {_BALANCE_TOLERANCE:g}. Superconductors are not exercised.'),
         specs=lambda: {'slab': _slab_spec(), 'uniform': _uniform_spec()}, check=_check),
+    SelfTestCase(
+        name='magnetic_h3d_transport_and_mirror',
+        label='Magnetic fields, H formulation 3D: DC transport current through a bar (full and half model) and a '
+              'uniform field on a symmetry plane',
+        description=(
+            f"magnetic_fields_h_transient_3d on builtin Kuhn tetrahedra, three runs. 'wire': a square bar "
+            f'({(_BAR[1] - _BAR[0]) * 1e2:g} cm side, sigma {_BAR_SIGMA:g} S/m) along z through a '
+            f'{_WIRE_WINDOW[0] * 1e2:g} x {_WIRE_WINDOW[1] * 1e2:g} x {_WIRE_WINDOW[2] * 1e2:g} cm window '
+            f'({_WIRE_CELL * 1e3:g} mm cubes), a conductor feature with a constant current I = {_WIRE_CURRENT:g} A '
+            '(from t = 0+: a DC step), every outer face at the default (the held line field of the current, the bar\'s '
+            f'end patches natural), {_WIRE_STEPS} backward-Euler steps of {_WIRE_STEP:g} s (the L/R transient decays): '
+            'the probed J_z = I / A, wire_loss = I^2 L / (sigma A), wire_voltage = I L / (sigma A) (relative '
+            f"{_WIRE_TOLERANCE:g}: the air's parallel path and float32), wire_current = I, |energy_balance_error| / "
+            f"input_energy <= {_BALANCE_TOLERANCE:g}. 'wire_half': the same with window and bar cut at x = 2.5 cm "
+            'and a symmetry feature on x_hi (the conductor joins its image: the same totals for the joined bar). '
+            "'half_cube': the 'uniform' run on x in [0, 2 cm] with a symmetry feature on x_hi and B0 = "
+            f'({_HALF_FLUX:g}, 0, 0) T normal to it: magnetic_energy = (1/2) B0^2 / mu0 of the whole cube (relative '
+            f'{_ENERGY_TOLERANCE:g}: the image counts), the probed B_x = B0 (relative {_FLUX_TOLERANCE:g}), the final '
+            f'loss_power and the unfolded moment <= {_ZERO_TOLERANCE:g}, the energy balance. The field outside the '
+            'bar is not checked (the 5 mm cells resolve 1 / r poorly there).'),
+        specs=lambda: {'wire': _wire_spec(False), 'wire_half': _wire_spec(True), 'half_cube': _half_cube_spec()},
+        check=_check_transport),
 )

@@ -1266,7 +1266,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   loss goes to the scheme remainder. Kim J_c uses the step-start element-mean B (lag). Its elements need sigma_dc 0,
   no coil / solid conductor / band; the all-natural pin of `_bind_held` is skipped with superconductors (they fix
   the constant). 3D superconductors in the A formulation are not implemented (the 3D H formulation has them:
-  magnetic_fields_h_transient_3d); transport currents in 2D: magnetic_fields_h_transient.
+  magnetic_fields_h_transient_3d); transport currents: the two H types.
 
 ## magnetic_fields_h_transient (MagneticHTransientFEMPhysics, `h_formulation.py`; planar or axisymmetric triangles)
 - Unknowns are Whitney edge circulations (`nedelec_dofs(mesh, 1)`, lower -> higher node); J_K = sum_k c_k h_k with
@@ -1318,10 +1318,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   structure: keep the two in step when changing either. Unknowns: Whitney circulations on `nedelec_dofs_3d(mesh, 1)`
   (dof = mesh edge, lower -> higher node, no signs: tets keep ascending nodes); J = curl H per element; B / H are
   element means of the Whitney field ((grad L_b - grad L_a) / 4).
-- Block 1 scope: no transport currents (a 3D net-current constraint needs thick cuts / the air's first cohomology: no
-  conductor feature type exists), no model mirror planes (any `mirror_faces` of the model is a validation error and
-  the create raises), linear diagonal mu only, straight elements (curved raises), no PML shell use (window elements
-  only; a hole in the window boundary raises).
+- Scope: linear diagonal mu only, straight elements (curved raises), no PML shell use (window elements only; a hole in
+  the window boundary raises), no closed conductor rings (a ring's net current needs a thick cut / the air's first
+  cohomology; a conductor feature with no window-side patch raises).
 - No gauge: rho_air in every non-conducting element makes (c0 / dt) M + curl^T rho curl SPD, and the gradient part of
   h is fixed by the discrete div(mu H) the steps conserve (0 from rest). A constant applied field therefore relaxes to
   the exact uniform interpolant with uniform mu (the self-test's 'uniform' run relies on it).
@@ -1329,12 +1328,27 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   stacks once per build, the constant part once per c0 / dt) plus the superconductors' dofs (group 1: their tangent
   blocks per Newton iteration); the free-free `reduced` block goes to RecycledFactor(real=True). Superconducting
   elements carry rho 0 in the linear data (their whole E lives in group 1). Mixed-axis sigma (some axes 0) raises.
-- Boundary: every outer face is applied (held n x H = B0 f / mu0, 0 without an external_field), perfect magnetic
-  conductor (held 0, wins on shared edges) or magnetic insulation (natural; an edge also on a held face is held).
-  Every fully held face must close (circulation of the profile, CLOSURE_TOLERANCE): a PMC face needs the applied field
-  normal to it.
-- Scalars: energies and the balance as 2D (no depth factor), window cycle_loss and magnetic_moment (1/2 int (r - c) x
-  J dV about the window centre, air currents included), per superconductor _magnetization_x / _y / _z per volume.
+- Boundary: every outer face is applied (held n x H = B0 f / mu0 + the conductors' line fields, 0 without either),
+  perfect magnetic conductor / symmetry / even mirror plane (held 0, wins on shared edges) or magnetic insulation / odd
+  mirror plane (natural; an edge also on a held face is held). Every fully held face off the conductor patches must
+  close under each profile separately (CLOSURE_TOLERANCE): a PMC face needs the applied field normal to it.
+- Transport currents need no multiplier, unlike 2D: a conductor crosses the window, so every boundary loop around it
+  is made of held edges and the held line-field profile (circling each patch rim exactly -+1, checked) fixes the net
+  current; a 2D-style constraint row on its cross-section would have no free edge (a singular Schur complement), and
+  holding the side faces at a closed profile while constraining the conductor would force the return current into
+  the air. Do not add one unless the rims become free (e.g. an all-insulation enclosure: the PEC-box return path).
+  The patch interiors are free (natural); a new face rule must keep them out of `_held` and out of the closure check
+  (`_patch_face`). The voltage is the profile's reaction p_c . R_held (input_energy already holds V I: never add a
+  separate transport term). The profile and all checks are per unit drawn current (prescribed = amplitude / joined).
+- Mirror planes as 2D (`set_mirror_faces`, signs of J; symmetry must lie on +1 faces), J polar like the 3D A types
+  (external_field parity: `check_external_field(..., 'vector_3d')`). Reached faces are those where a region's element
+  owns an outer face (`_reached`; a line or point contact does not join). Images of a conductor reflect both patch
+  centroids (`_image_maps`, sign = product of plane signs: the direction flip of the normal part is in the reflected
+  ends). The unfolded moment about a point on each reached plane is diag(1 + s on the normal axis, 1 - s on the others)
+  x the drawn one; nan with two reached planes on one axis.
+- Scalars: energies and the balance as 2D (no depth factor) x window_mirror_factor, window cycle_loss and
+  magnetic_moment (of the unfolded window, about its centre, air currents included), per superconductor / conductor
+  _magnetization_x / _y / _z per volume of the joined region, per conductor _current (joined) and _voltage.
 
 ## Curie law (`curie.py`, coupling heat_magnetic_curie in coupling/definitions_curie)
 - Scaling law only (no temperature axis on MaterialTable): M_s(T) / M_s(T_ref) = s =
@@ -1443,7 +1457,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   insulation y, z faces holding a sine H_x; BDF2) against the 1D skin-effect loss per cycle, and a conducting block in
   a constant oblique field held on every face (the uniform-field relaxation: magnetic energy = (1/2) B0^2 / mu0 V checks
   the Whitney mass, no final loss, zero moment, probed B_y). Superconductors are not exercised (a 3D SC case is not
-  compute-light). Tolerances set before a first run (uncalibrated).
+  compute-light). A second case of three runs: a square bar crossing the window with a DC-stepped transport current
+  (uniform J = I / A, Joule loss and the reaction voltage at steady state: exact on any mesh, so 5 mm cubes; the field
+  outside is not checked), the same bar as a half model on a symmetry plane (joined conductor), and the uniform run on
+  half the cube with the field normal to its symmetry plane (the image factor of the energy). Tolerances set before a
+  first run (uncalibrated).
 - `selftests_curie.py` (coupling/definitions_curie): the law, the scaled tables against tables rebuilt with B - mu0 H
   x s and the AC effective reluctivity of the rebuilt table (no run); a 1D core between two current sheets (P2,
   linear A: exact) from iron to air above T_c, and a magnet with all faces PMC (B = B_r(T)) in
