@@ -1,0 +1,63 @@
+{
+  "title": "Dielectric sphere in a uniform field in open space (electrostatics, axisymmetric, boundary-element exterior, analytic)",
+  "description": "An isolated dielectric sphere in a uniform field along its axis, as an (r, z) quarter disc in a small window open to unbounded vacuum by ring boundary elements: the inside field 3/(eps+2) and the dipole potential outside, swept over the permittivity.\n\n### Model\n- `electrostatics` on axisymmetric (r, z) triangles: a dielectric sphere (radius `a_s`, `eps_sph`, vacuum around) centred on the origin, drawn as the quarter disc r >= 0, z >= 0 of a window of side `L_win` = 2 a. The left edge x_lo is the axis r = 0.\n- The field points along the axis z, so the plane z = 0 through the centre is at 0 V by symmetry: `ground` holds y_lo at 0 V, and the open boundary takes it as an infinite grounded plane (its mirror image completes the sphere).\n- `open`: the open exterior (ring boundary elements) on x_hi (the cylinder r = 2 a) and y_hi (the disc z = 2 a), with the applied field `applied_field_y` = `E0` (the z component) and `applied_potential` 0 (the far potential -E0 z vanishes on the grounded plane). The window reaches only a beyond the sphere; the space outside it is modelled exactly.\n- Quadratic triangles of `h_el` (a / 10), curved along the circle; the automatic direct solver.\n- `probe`: the potential at (r, z) = (`r_p`, `z_p`) outside the sphere.\n- Sweep over `eps_sph`: 2, 4, 10, 100 (the boundary-element block is built once and kept).\n\n### Analytic\nAn isolated sphere in a uniform field E0, K = (eps - 1) / (eps + 2):\n- inside: uniform E_z = E0 (1 - K) = 3 E0 / (eps + 2), E_r = 0\n- outside: V = -E0 z (1 - K a^3 / rho^3), rho = sqrt(r^2 + z^2), so the potential the sphere adds at the probe is K E0 a^3 z_p / rho_p^3.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `E_in` | mean E_z / E0 over the sphere (field component E_y: y is z) | tolerance 5e-3 |\n| `E_in_r` | mean E_r / E0 over the sphere (E_x) | ~0 (absolute, tolerance 2e-3) |\n| `V_scat` | probe potential + E0 z_p: the sphere's own potential at the probe [V] | tolerance 2e-2 |\n\n### Sweep tab\n`E_in` and `V_scat` per value with the analytic curves `E_in_vs_eps` and `V_scat_vs_eps`.\n\n### Line profile tab\nAt the last sweep value: `E_along_axis`, E_z on the line r = h_el / 4 next to the axis, against the closed form (per-element means: the steps near the sphere are the element size, not an error).\n\n### Notes\n- The 3D eighth model of the same sphere is `dielectric_sphere_open_exterior_bem_3d`; here the rotational symmetry leaves a 2D mesh and ring panels: about 40 window edges, 80 ring panels (quadratic edges split at their midpoints), 81 boundary dofs and two panel sets (the own rings and their mirror images in z = 0).\n- The tolerances come from the discretisation: the quadratic elements and the curved circle edges resolve the uniform inside field closely; the main error is that of the ring boundary elements (linear traces), which carry the field the sphere adds at the window, ~K (a / 2a)^3 ~ 6 % of E0. V_scat is 7 % (eps 2) to 33 % (eps 100) of the probe potential, so its relative error is that of the potential times 3 to 15.",
+  "version": 1,
+  "solver_defaults": {"backend": "cpu"},
+  "parameters": [
+    {"name": "E0", "expression": 1000.0, "description": "applied uniform field along the axis z far away [V/m]"},
+    {"name": "a_s", "expression": "1*mm", "description": "sphere radius [m]"},
+    {"name": "eps_sph", "expression": 4.0,
+     "description": "static relative permittivity of the sphere; swept, vacuum around it"},
+    {"name": "L_win", "expression": "2*a_s", "description": "side of the drawn (r, z) window [m]: r and z from 0 to L_win"},
+    {"name": "h_el", "expression": "a_s/10", "description": "triangle size [m]"},
+    {"name": "r_p", "expression": "0.5*a_s", "description": "r of the potential probe [m]"},
+    {"name": "z_p", "expression": "1.5*a_s", "description": "z of the potential probe [m]"},
+    {"name": "K_pol", "expression": "(eps_sph - 1)/(eps_sph + 2)",
+     "description": "sphere polarisability factor (eps - 1) / (eps + 2)"}
+  ],
+  "domain": {"size_x": "L_win", "size_y": "L_win"},
+  "geometry": [
+    {"name": "sphere", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": "a_s"}},
+    {"name": "probe_point", "kind": "point", "params": {"x": "r_p", "y": "z_p"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_dc": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "dielectric", "library": null, "properties": {"eps_dc": "eps_sph"}, "dispersion": null,
+     "selection": ["sphere"]}
+  ],
+  "physics": [
+    {
+      "name": "electrostatics",
+      "type": "electrostatics",
+      "settings": {"geometry": "axisymmetric", "discretization": "quadratic"},
+      "features": [
+        {"name": "ground", "type": "voltage", "selection": ["y_lo"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "open", "type": "bem_exterior", "selection": ["x_hi", "y_hi"],
+         "params": {"eps_r_exterior": 1.0, "applied_field_y": "E0", "applied_potential": 0.0}, "enabled": true},
+        {"name": "probe", "type": "potential_probe", "selection": ["probe_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": [],
+            "sweep": {"parameter": "eps_sph", "values": [2.0, 4.0, 10.0, 100.0], "reuse_build": true}},
+  "derived_values": [
+    {"name": "E_in", "expression": "E_y/E0", "selection": ["sphere"], "operation": "mean",
+     "reference": "3/(eps_sph + 2)", "tolerance": 0.005},
+    {"name": "E_in_r", "expression": "E_x/E0", "selection": ["sphere"], "operation": "mean", "reference": 0.0,
+     "tolerance": 0.002},
+    {"name": "V_scat", "expression": "values + E0*z_p", "selection": [], "operation": "last",
+     "source": "electrostatics.probe", "reference": "K_pol*E0*a_s**3*z_p/(r_p**2 + z_p**2)**1.5", "tolerance": 0.02}
+  ],
+  "analytic_curves": [
+    {"name": "E_in_vs_eps", "target": "sweep", "expression": "3/(eps_sph + 2)", "series": "E_in", "tolerance": 0.005},
+    {"name": "V_scat_vs_eps", "target": "sweep", "expression": "K_pol*E0*a_s**3*z_p/(r_p**2 + z_p**2)**1.5",
+     "series": "V_scat", "tolerance": 0.02},
+    {"name": "E_along_axis", "target": "line",
+     "expression": "E0*where(hypot(x, y) < a_s, 1 - K_pol, 1 + K_pol*a_s**3*(2*y**2 - x**2)/hypot(x, y)**5)",
+     "line": ["h_el/4", 0.0, "h_el/4", "L_win"], "field": "electrostatics.E_y"}
+  ]
+}

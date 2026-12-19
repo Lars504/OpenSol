@@ -432,9 +432,14 @@ class FEMDiffusionSystemCommon:
     def set_exterior_block(self, block) -> None:
         """Make `block` (fem.bem_coupling.ExteriorBlock on this mesh's full numbering; None: none) the exterior: its
         coefficient x unit Steklov block joins every assembled operator on its trace dofs (dense: n^2 entries in the
-        pattern and the factor; symmetric, so the solvers' symmetry holds), anchoring them when block.anchors. Not
-        beside an infinite-element layer; at assembly every trace dof must be active (a solved element beside the
-        exterior faces) and none split by an interface layer (ValueError / NotImplementedError there)."""
+        pattern and the factor; symmetric, so the solvers' symmetry holds), anchoring them when block.anchors. An
+        axisymmetric system takes a ring-panel block (per radian, as its own integrals). Not beside an infinite-element
+        layer; at assembly every trace dof must be active (a solved element beside the exterior faces) and none split
+        by an interface layer (ValueError / NotImplementedError there)."""
+        axisymmetric = bool(getattr(self, 'axisymmetric', False))   # 3D systems have no such flag
+        if block is not None and block.axisymmetric != axisymmetric:
+            raise ValueError(f'{self.label()}: a {"ring-panel" if block.axisymmetric else "flat-panel"} exterior '
+                             f'block on {"an axisymmetric" if axisymmetric else "a planar / 3D"} system')
         if block is not None:
             if self.stretch is not None:
                 raise ValueError(f'{self.label()}: a BEM exterior and infinite elements are two open boundaries; keep '

@@ -525,18 +525,19 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   no gauge / neutral projection (an isolated conductor has a finite C). Outer edges on the axis (both nodes at r ~ 0,
   `_axis_edges`) are no panels: a body drawn against the axis is closed by it. Mirror planes stay refused like
   planar / 3D; the ground plane is z = ground_position. Not in core.mirror.AXIS_UNFOLD_TYPES (no display unfold).
-  Estimators price an elliptic K / E evaluation as _ELLIPTIC_PER_BESSEL of a te.BesselFunctions argument and count
-  RING_RULE_POINTS evaluations per pair.
+  Estimators price an elliptic K / E evaluation as _ELLIPTIC_PER_BESSEL of a te.BesselFunctions argument
+  (`elliptic_parts`, also the axisymmetric bem_exterior's) and count RING_RULE_POINTS evaluations per pair.
 - ground_plane: image panels with sign -1 in the plane z (2D: y) = ground_position; conductors strictly above it (a
   touching conductor is a short, refused); fields at or below the plane read 0. 3D without it: ground at infinity.
 - Compute is host numpy / scipy on every backend (the H-matrix too: nothing runs on the gpu); the fields (V, E,
   sigma_s) are copied to the solver's xp arrays for rendering. sigma_s lives on the conductor elements next to their panels (area mean), V / E on dielectric elements.
 
 ## BEM exterior (`definition_bem_exterior.py` feature, FEMPotentialMixin.set_bem_exterior; kernels `fem/bem_coupling.py`)
-- electrostatics / electric_currents on triangles (planar) and tetrahedra: the selected window faces (none: all) open
-  onto a homogeneous unbounded medium; the dense Steklov block is built in `_before_assembly` (`_update_exterior`),
-  BEFORE the voltage-reference check (a 3D exterior anchors: has_voltage_reference and definition `_has_anchor` count
-  it; planar 2D holds the net flux at 0 and does not). Kept while the plane signs repeat; a coefficient change re-scales
+- electrostatics / electric_currents on triangles (planar or axisymmetric (r, z): ring panels) and tetrahedra: the
+  selected window faces (none: all) open onto a homogeneous unbounded medium; the dense Steklov block is built in
+  `_before_assembly` (`_update_exterior`), BEFORE the voltage-reference check (a 3D or axisymmetric exterior anchors:
+  has_voltage_reference and definition `_has_anchor(settings_values)` count it; planar 2D holds the net flux at 0 and
+  does not). Kept while the plane signs repeat; a coefficient change re-scales
   the cached unit block (set_exterior_coefficient, follows_parameters).
 - Exterior faces: Neumann 0 in the FEM and set_face_bc raises on them (like periodic faces); held / drive regions there
   are refused. The other window faces are infinite planes by images: Neumann 0 (+1) or Dirichlet at the reference (-1)
@@ -545,8 +546,13 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - A grounded plane's voltage region: held_flux counts the window part of the plane only; fem_terminal_matrix skips its
   column and fills its row (balance) and column (uniform state) in `_plane_balance`, refusing other references
   (electrolyte, Robin / Stern) and two regions on grounded planes.
-- Mutually exclusive with infinite_elements and periodic_condition (both orders raise); not axisymmetric, not on a
-  moving mesh; every trace dof must be active (an insulator beside an exterior face raises at assembly).
+- Mutually exclusive with infinite_elements and periodic_condition (both orders raise); not on a moving mesh; every
+  trace dof must be active (an insulator beside an exterior face raises at assembly).
+- Axisymmetric: x_lo on the axis (`_exterior_axis_face`) is neither an exterior face (set_bem_exterior raises,
+  validation errors, the default selection leaves it out: `_window_faces`) nor a plane (`_exterior_planes` skips it;
+  a tied electrode against the axis is no plane electrode); planes z = const only (x_hi outside the exterior is
+  refused); the applied field is axial only (applied_field_y; its x component raises). The block and the incident
+  load are per radian; `_exterior_scalars` multiplies by ring_angle like every flux.
 - exterior_flux(): the flux into the exterior from the block's row sums (drawn window, no mirror factor). Scalar
   `exterior_current` / `exterior_charge` (solver.EXTERIOR_SCALAR_NAMES, `_exterior_scalars`) with a bem_exterior or
   an infinite-element layer (minus `system.infinity_reaction()`: the dofs the layer's conditions own), x 2 per model
@@ -558,7 +564,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   validation checks only the components). `exterior_flux` subtracts the load sum of the last solve (`_incident_total`,
   in solution_state). Terminal-matrix solves leave it out (columns are differences). Analytic coverage: the examples
   `dielectric_cylinder_open_exterior_bem`, `wire_above_ground_plane_bem` (grounded plane, no field),
-  `dielectric_sphere_open_exterior_bem_3d` (three image planes).
+  `dielectric_sphere_open_exterior_bem_3d` (three image planes), `dielectric_sphere_open_exterior_bem_axisymmetric`
+  (ring panels: V, K, Maue's W; grounded plane z = 0, axial field, sweep over eps).
 
 ## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`)
 - PotentialPhysics designs the kind's xx / yy coefficient arrays (sigma_dc or eps_dc; the coefficient carries

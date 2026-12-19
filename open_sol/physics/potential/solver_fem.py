@@ -430,13 +430,18 @@ class FEMPotentialMixin(DCShellMixin):
         window faces are infinite planes by images, one per axis at most: insulating / mirror (Neumann 0) or grounded
         (0 V; a voltage region holding one counts its window part in held fluxes, the terminal matrix balances it).
         The faces keep insulation in the FEM (the block carries their flux) and take no other condition (set_face_bc
-        raises). 3D: ground at infinity (a voltage reference); planar 2D: zero net flux into the exterior, a free
-        potential at infinity (no reference unless a plane is grounded). Not axisymmetric, beside infinite elements or
-        periodic conditions, on a moving mesh; once per physics, before the first assembly."""
+        raises). 3D and axisymmetric (r, z): ground at infinity (a voltage reference); planar 2D: zero net flux into
+        the exterior, a free potential at infinity (no reference unless a plane is grounded). Axisymmetric: ring
+        panels (fem.bem_coupling header), x_lo on the axis is no face (refused here, and not imaged), planes z = const
+        only. Not beside infinite elements or periodic conditions, on a moving mesh; once per physics, before the first
+        assembly."""
         from ...fem.bem_coupling import MAX_BOUNDARY_DOFS, checked_coefficient
         label = f"{self.spec.label} '{self.name}'"
-        if self.axisymmetric:
-            raise ValueError(f'{label}: the BEM exterior is planar 2D or 3D (the axisymmetric kernel is not built)')
+        faces = tuple(faces)
+        axis = self._exterior_axis_face()
+        if axis is not None and axis in faces:
+            raise ValueError(f'{label}: {axis} is the axis r = 0 of the axisymmetric model, no exterior face (the '
+                             'faces z = const close the exterior boundary there)')
         if self._exterior_setup is not None:
             raise ValueError(f'{label}: one BEM exterior per physics (select all of its faces in one feature)')
         if self.infinite is not None:
@@ -484,7 +489,8 @@ class FEMPotentialMixin(DCShellMixin):
         FEMDiffusionSystemCommon.exterior_incident_load: no re-assembly, also a reused sweep build's setter). All zero:
         none. The window faces outside the exterior must fit it (bem_coupling.incident_plane_problems, checked at the
         next solve): an insulating plane parallel to E0, a grounded one normal to it with the applied potential 0 V on
-        it. Planar 2D without a grounded plane leaves the potential level free (a voltage reference is still needed)."""
+        it. Planar 2D without a grounded plane leaves the potential level free (a voltage reference is still needed).
+        Axisymmetric: (0, E_z) only."""
         label = f"{self.spec.label} '{self.name}'"
         if self._exterior_setup is None:
             raise ValueError(f'{label}: an applied field needs a BEM exterior (set_bem_exterior)')
@@ -493,6 +499,9 @@ class FEMPotentialMixin(DCShellMixin):
         if len(values) != dimensions or not all(math.isfinite(value) for value in values + (float(potential),)):
             raise ValueError(f'{label}: the applied field needs {dimensions} finite components and a finite potential, '
                              f'got {field!r}, {potential!r}')
+        if self.axisymmetric and values[0]:
+            raise ValueError(f'{label}: an axisymmetric applied field lies along the axis (z, the y component): its r '
+                             f'(x) component must be 0, got {values[0]!r}')
         applied = (values, float(potential))
         self._applied_field = None if not any(values) and applied[1] == 0.0 else applied
         self._source_dirty = True
@@ -521,14 +530,23 @@ class FEMPotentialMixin(DCShellMixin):
         self._incident = (block, applied, load)
         return load
 
+    def _exterior_axis_face(self):
+        """'x_lo' when an axisymmetric window starts on the axis r = 0 (no surface: neither a BEM exterior face nor an
+        image plane; bem_coupling.on_axis), else None."""
+        from ...fem.bem_coupling import on_axis
+        if not self.axisymmetric or not on_axis(self.domain.mesh.window):
+            return None
+        return 'x_lo'
+
     def _exterior_planes(self) -> tuple:
-        """((face, sign), ...) of the window faces outside the BEM exterior: +1 insulating (Neumann 0), -1 grounded
-        (Dirichlet at the reference); ValueError for any other condition or a tied (floating / charge / current)
-        electrode on one (an infinite plane carries neither)."""
+        """((face, sign), ...) of the window faces outside the BEM exterior (the axis of an axisymmetric window left
+        out): +1 insulating (Neumann 0), -1 grounded (Dirichlet at the reference); ValueError for any other condition or
+        a tied (floating / charge / current) electrode on one (an infinite plane carries neither)."""
         label = f"{self.spec.label} '{self.name}'"
         planes = []
+        axis = self._exterior_axis_face()
         for face in self._faces:
-            if face in self.bem_faces:
+            if face in self.bem_faces or face == axis:
                 continue
             bc = self.bcs[face]
             if bc.kind == 'neumann' and not (bc.value or 0.0):
@@ -540,7 +558,7 @@ class FEMPotentialMixin(DCShellMixin):
                 raise ValueError(f'{label}: face {face} lies outside the BEM exterior boundary, so it is an infinite '
                                  f'plane (images): it must be insulating (Neumann 0) or grounded (0 V), not {bc.kind} '
                                  f'{value!r}; put it in the exterior boundary or change its condition')
-        tied = [region.name for region in self.drive_regions if set(region.faces) - self.bem_faces]
+        tied = [region.name for region in self.drive_regions if set(region.faces) - self.bem_faces - {axis}]
         if tied:
             raise ValueError(f"{label}: the floating / charge / current-driven regions {', '.join(tied)} hold window "
                              'faces outside the BEM exterior, which are infinite planes there (no tied electrode)')
@@ -561,17 +579,17 @@ class FEMPotentialMixin(DCShellMixin):
         block = system.exterior
         if block is None or block.planes != planes:
             surface = exterior_surface(system.mesh, system.order, {face: system._window_side(face) for face in faces},
-                                       planes, label=f'{label} BEM exterior')
+                                       planes, label=f'{label} BEM exterior', axisymmetric=self.axisymmetric)
             system.set_exterior_block(exterior_block(surface, coefficient, max_boundary_dofs=limit,
                                                      label=f'{label} BEM exterior'))
         elif block.coefficient != coefficient:
             system.set_exterior_block(block.with_coefficient(coefficient))
 
     def exterior_flux(self) -> float:
-        """Flux [flux_unit; planar 2D per metre] leaving the window through the BEM exterior faces into the exterior at
-        the last solve (> 0 out; the drawn window, no mirror factor; planar 2D without a grounded plane ~0, the
-        gauge; with an applied field the total field's flux: the block's minus the incident load's sum); 0.0 without
-        an exterior."""
+        """Flux [flux_unit; planar 2D per metre, axisymmetric per radian] leaving the window through the BEM exterior
+        faces into the exterior at the last solve (> 0 out; the drawn window, no mirror factor; planar 2D without a
+        grounded plane ~0, the gauge; with an applied field the total field's flux: the block's minus the incident
+        load's sum); 0.0 without an exterior."""
         block = self.system.exterior
         if block is None:
             return 0.0

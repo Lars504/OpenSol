@@ -2,16 +2,17 @@
 conductor_solution) on a curved ball without gmsh (isolated sphere C = 4 pi eps0 a at two panel levels and its
 convergence, the potential and field at r = 2 a, two equal spheres and a sphere above a ground plane against the
 bispherical series, floating and charge drives), on planar polygons (coax, two parallel wires, a wire above a ground
-plane, the refused single conductor) and on axisymmetric (r, z) ring panels (an isolated sphere with V = a / r and its
-field outside, two coaxial spheres, a sphere above a ground plane, a thin disc C = 8 eps0 a, the FEM-BEM exterior's
-refusal), the sphere pair, the sphere above the plane, the coax and the coaxial ring spheres also by method 'aca'
-(fem.bem_hmatrix, on the same panels; with its point sums at probe grids); the model path on planar triangles (two
-wires: matrix, charges, energy, probe), on axisymmetric triangles (a sphere against the axis) and on gmsh tetrahedra
-(sphere above the ground plane, charge drive; skipped without gmsh). Physics modules and scipy inside the checks;
-registered by definition_bem.register. BEM_EXTERIOR_SELFTEST_CASES (registered by the potential
-definition): the FEM-BEM exterior of fem.bem_coupling at kernel level (a cube surface: the flux of a point source,
-alone and with an insulating plane's image; a square: the energy of a dipole trace and the planar gauge) and on models
-(two wires in a small planar electrostatics window; a sphere on gmsh tetrahedra, skipped without gmsh)."""
+plane, the refused single conductor) and on axisymmetric (r, z) ring panels (an isolated sphere with V = a / r and
+its field outside, two coaxial spheres, a sphere above a ground plane, a thin disc C = 8 eps0 a), the sphere pair,
+the sphere above the plane, the coax and the coaxial ring spheres also by method 'aca' (fem.bem_hmatrix, on the same
+panels; with its point sums at probe grids); the model path on planar triangles (two wires: matrix, charges, energy,
+probe), on axisymmetric triangles (a sphere against the axis) and on gmsh tetrahedra (sphere above the ground plane,
+charge drive; skipped without gmsh). Physics modules and scipy inside the checks; registered by
+definition_bem.register. BEM_EXTERIOR_SELFTEST_CASES (registered by the potential definition): the FEM-BEM exterior
+of fem.bem_coupling at kernel level (a cube surface: the flux of a point source, alone and with an insulating plane's
+image; a square: the energy of a dipole trace and the planar gauge; a ring-panel sphere: the Steklov eigenvalues
+(l + 1) / a of l = 0, 1) and on models (two wires in a small planar electrostatics window; a sphere on gmsh tetrahedra,
+skipped without gmsh)."""
 import math
 
 import numpy as np
@@ -298,8 +299,8 @@ def _rings(parts):
 def _check_axisymmetric(checks, details):
     """Ring panels (vacuum): an isolated sphere (C = 4 pi eps0 a; at 1 V V = a / |x|, E = a x / |x|^3 at the probes),
     two coaxial spheres (Maxwell matrix vs the bispherical series, and method aca with its point sums), a sphere above
-    the ground plane z = 0 (images), a thin disc (C = 8 eps0 a) and fem.bem_coupling's P1 rows refused."""
-    from ...fem.bem_laplace import galerkin_rows, point_sums
+    the ground plane z = 0 (images) and a thin disc (C = 8 eps0 a)."""
+    from ...fem.bem_laplace import point_sums
     from .solver_bem import conductor_columns
     sphere = 4.0 * math.pi * EPS0 * _RADIUS
     panels, owner = _rings([_meridian(0.0, _RADIUS, _RING_CHORDS)])
@@ -316,8 +317,6 @@ def _check_axisymmetric(checks, details):
     checks.add_error('ring sphere E outside', float(np.max(np.linalg.norm(field * scale - field_expected, axis=1)
                                                            / np.linalg.norm(field_expected, axis=1))),
                      _RING_FIELD_TOLERANCE, value=(field * scale).tolist(), expected=field_expected.tolist())
-    checks.add('ring panels refused by the FEM-BEM exterior rows',
-               raises(lambda: galerkin_rows(panels, panels, 0, 1, own=True)))
     offset = 0.5 * _PAIR_SEPARATION * _RADIUS
     panels, owner = _rings([_meridian(-offset, _RADIUS, _RING_CHORDS), _meridian(offset, _RADIUS, _RING_CHORDS)])
     _, _, capacitance = conductor_columns(panels, owner, 2, EPS0)
@@ -527,7 +526,7 @@ BEM_SELFTEST_CASES = (
                      f'|x|^3 (within {_RING_FIELD_TOLERANCE:g} of |E|); two coaxial spheres {_PAIR_SEPARATION:g} a '
                      'apart (Maxwell matrix vs the bispherical series) and a sphere 2 a above the ground plane z = 0, '
                      f'within {_RING_TOLERANCE:g} of C_11; a thin disc ({_DISC_CHORDS} chords graded toward the rim) '
-                     f'C = 8 eps0 a within {_DISC_TOLERANCE:g}; the FEM-BEM exterior rows refuse ring panels. error '
+                     f'C = 8 eps0 a within {_DISC_TOLERANCE:g}. error '
                      '= number of failed sub-checks, tolerance 0.'),
         specs=lambda: {}, check=_check_kernels, backends=('cpu',)),
     SelfTestCase(
@@ -572,6 +571,8 @@ _CUBE_TOLERANCE = 4e-2             # flux of 1 / r through the cube (4 pi): P1 t
 _SQUARE_CELLS = 32                 # segments per side of the unit square
 _SQUARE_SOURCE = (0.45, 0.55)      # dipole position (x the side), moment along (1, 0.5)
 _SQUARE_TOLERANCE = 2e-2           # u^T D u against u^T b (b the Galerkin flux of the exact normal derivative)
+_STEKLOV_CHORDS = 48               # chords of the ring-panel sphere's meridian (pole to pole)
+_STEKLOV_TOLERANCE = 2e-2          # its Steklov forms per radian: 1^T D 1 = 2 a, u^T D u = 4 a / 3 (u = z / a)
 _GAUSS = ((0.5 - math.sqrt(0.15), 5.0 / 18.0), (0.5, 8.0 / 18.0), (0.5 + math.sqrt(0.15), 5.0 / 18.0))
 
 
@@ -623,9 +624,11 @@ def _check_block_shape(checks, name, unit):
 def _check_exterior_kernels(_):
     """Cube: the flux of 1 / |x - s| (4 pi) through the block, alone and with the x_lo face an insulating plane (the
     image source doubles the field: 4 pi through the other five faces); square: u^T D u = u^T b for a dipole trace
-    (the exterior energy), D 1 = 0 (the planar gauge); every block symmetric positive semidefinite."""
+    (the exterior energy), D 1 = 0 (the planar gauge); ring-panel sphere: the Steklov forms of P_0 and P_1; every
+    block symmetric positive semidefinite."""
     from ...core.constants import FACES_3D
-    from ...fem.bem_coupling import exterior_block
+    from ...fem.bem_coupling import ExteriorSurface, exterior_block
+    from ...fem.bem_laplace import laplace_panels
     checks = SubChecks()
     spacing = 1.0 / _CUBE_CELLS
     source = np.array(_CUBE_SOURCE)
@@ -676,6 +679,22 @@ def _check_exterior_kernels(_):
     checks.add_error('square D 1 = 0', float(np.max(np.abs(block.row_sums))) / float(np.max(np.abs(block.unit))),
                      1e-10)
     _check_block_shape(checks, 'square block', block.unit)
+    # ring-panel sphere (axisymmetric, radius a, no planes): S P_l = (l + 1) / a P_l, so per radian
+    # 1^T D 1 = (1 / a) 4 pi a^2 / (2 pi) = 2 a and, u = z / a = P_1,
+    # u^T D u = (2 / a) (4 pi a^2 / 3) / (2 pi) = 4 a / 3
+    corners = _meridian(0.0, _RADIUS, _STEKLOV_CHORDS)[:, ::-1]   # pole to pole, reversed: the left normal points out
+    points = np.concatenate([corners[:, 1], corners[-1:, 0]])     # the meridian's points, bottom pole first
+    corner_dofs = np.stack([np.arange(1, len(points)), np.arange(len(points) - 1)], axis=1).astype(np.int64)
+    surface = ExteriorSurface(laplace_panels(corners, axisymmetric=True), corner_dofs,
+                              np.arange(len(points), dtype=np.int64), (), (), ())
+    block = exterior_block(surface, 1.0)
+    ones, axial = np.ones(len(points)), points[:, 1] / _RADIUS
+    checks.add_relative('ring sphere 1^T D 1 = 2 a', float(ones @ block.unit @ ones), 2.0 * _RADIUS,
+                        _STEKLOV_TOLERANCE, dofs=block.n_dofs, panels=block.panels)
+    checks.add_relative('ring sphere P_1 form = 4 a / 3', float(axial @ block.unit @ axial), 4.0 * _RADIUS / 3.0,
+                        _STEKLOV_TOLERANCE)
+    checks.add('ring sphere anchors', block.anchors and not block.neutral and block.axisymmetric)
+    _check_block_shape(checks, 'ring sphere block', block.unit)
     return checks.result()
 
 
@@ -755,14 +774,18 @@ def _check_exterior_models(results_by_name):
 BEM_EXTERIOR_SELFTEST_CASES = (
     SelfTestCase(
         name='bem_exterior_kernels',
-        label='FEM-BEM exterior: point-source flux through a cube (with a plane image), dipole energy of a square',
+        label=('FEM-BEM exterior: point-source flux through a cube (with a plane image), dipole energy of a square, '
+               'Steklov forms of a ring-panel sphere'),
         description=('CPU, no mesh: fem.bem_coupling Steklov blocks of P1 traces on hand-built panels. Unit cube '
                      f'({_CUBE_CELLS} x {_CUBE_CELLS} squares of two triangles per face): the flux of 1 / |x - s| '
                      f'through the block = 4 pi within {_CUBE_TOLERANCE:g}, and with x_lo an insulating plane (the '
                      'image source; Gamma the other five faces) again 4 pi. Unit square (planar 2D, '
                      f'{_SQUARE_CELLS} segments per side): u^T D u against u^T b for a dipole trace (b the Galerkin '
                      f'flux of its exact normal derivative) within {_SQUARE_TOLERANCE:g}, D 1 = 0 (zero net flux '
-                     'gauge). Every block symmetric and positive semidefinite. error = number of failed sub-checks, '
+                     f'gauge). Axisymmetric ring-panel sphere ({_STEKLOV_CHORDS} meridian chords, no planes: V, the '
+                     "ring double layer and Maue's cosine-kernel W): the Steklov eigenvalues (l + 1) / a as the forms "
+                     f'per radian 1^T D 1 = 2 a and u^T D u = 4 a / 3 (u = z / a) within {_STEKLOV_TOLERANCE:g}, '
+                     'anchoring. Every block symmetric and positive semidefinite. error = number of failed sub-checks, '
                      'tolerance 0.'),
         specs=lambda: {}, check=_check_exterior_kernels, backends=('cpu',)),
     SelfTestCase(

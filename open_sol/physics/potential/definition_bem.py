@@ -455,7 +455,7 @@ def _cg_iterations(panels, dimensions, tolerance) -> int:
     return max(1, math.ceil(0.5 * math.sqrt(kappa) * math.log(2.0 / (CG_TOLERANCE_FACTOR * tolerance))))
 
 
-def _elliptic(functions) -> tuple:
+def elliptic_parts(functions) -> tuple:
     """() for no ring kernel values, else the te.BesselFunctions part of `functions` complete elliptic integrals
     (recipe above; one numpy call per CHUNK_VALUES)."""
     if not functions > 0.0:
@@ -493,7 +493,7 @@ def _hmatrix_time_items(panels, conductors, dimensions, tolerance, listed_stream
     generated = values['near'] + 0.5 * values['diagonal'] + values['far']
     stream = (_BLOCK_ARRAYS * FLOAT64_BYTES * generated + listed_stream + 3.0 * rank * FLOAT64_BYTES * values['far'])
     far_blocks = 2.0 * panels * near_leaves / LEAF_SIZE
-    ring = () if listed_ring is None else _elliptic(generated + listed_ring)
+    ring = () if listed_ring is None else elliptic_parts(generated + listed_ring)
     setup = te.TimeItem('H-matrix (exact near blocks, ACA far blocks) and block-Jacobi factors', 'setup', 1, 'exact',
                         (te.HostStream(stream),
                          te.DenseFlops(4.0 * panels * LEAF_SIZE ** 2 + _RECOMPRESS_FLOPS * rank * values['far'],
@@ -523,7 +523,7 @@ def _fast_field_parts(points, panels, dimensions, tolerance, ring=False) -> tupl
     steps = 2.0 * rank * math.ceil(extent / ACA_BATCH_VALUES)
     return (te.HostStream(stream),
             numpy_calls(_ACA_STEP_CALLS * steps + _NEAR_CHUNK_CALLS * math.ceil(near_pairs / CHUNK_VALUES) + 40),
-            *(_elliptic(2.0 * (near_pairs + far_pairs)) if ring else ()))
+            *(elliptic_parts(2.0 * (near_pairs + far_pairs)) if ring else ()))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -546,7 +546,7 @@ def _time_estimate(settings_values, mesh, context):
         items = [te.TimeItem('single-layer matrix (dense blocks and near pairs) and Cholesky', 'setup', 1, 'exact',
                              (te.HostStream(stream),
                               te.DenseFlops(panels ** 3 / 3.0 + 2.0 * panels * panels * conductors, host=True),
-                              numpy_calls(60), *(_elliptic(0.5 * panels * panels + listed_ring) if ring else ())),
+                              numpy_calls(60), *(elliptic_parts(0.5 * panels * panels + listed_ring) if ring else ())),
                              counter=counters + ('assemblies',), seconds_counter=counters + ('assembly_seconds',))]
     else:
         items = _hmatrix_time_items(panels, conductors, dimensions, settings_values['aca_tolerance'], listed_stream,
@@ -558,7 +558,7 @@ def _time_estimate(settings_values, mesh, context):
             label = 'field at the dielectric element centroids (cluster trees, ACA far pairs)'
         else:
             parts = (te.HostStream(_FIELD_ARRAYS * FLOAT64_BYTES * field_points * panels), numpy_calls(40),
-                     *(_elliptic(2.0 * field_points * panels) if ring else ()))
+                     *(elliptic_parts(2.0 * field_points * panels) if ring else ()))
             label = 'field at the dielectric element centroids'
         items.append(te.TimeItem(label, 'solve', 1, 'bounded', parts, counter=counters + ('solves',),
                                  seconds_counter=counters + ('field_seconds',)))

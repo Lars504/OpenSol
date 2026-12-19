@@ -1,7 +1,7 @@
-"""FEM-BEM coupling of an unbounded homogeneous Laplace exterior to a triangle (planar 2D) or tetrahedron (3D) FEM
-model: the symmetric (Costabel) Steklov block on the trace dofs of selected window faces (the exterior's
-Dirichlet-to-Neumann map, dense), the window faces it does not cover taken as infinite planes by images, the plane
-check of an incident (applied uniform field) potential, its size guards and estimates; host numpy / scipy
+"""FEM-BEM coupling of an unbounded homogeneous Laplace exterior to a triangle (planar 2D or axisymmetric (r, z))
+or tetrahedron (3D) FEM model: the symmetric (Costabel) Steklov block on the trace dofs of selected window faces (the
+exterior's Dirichlet-to-Neumann map, dense), the window faces it does not cover taken as infinite planes by images,
+the plane check of an incident (applied uniform field) potential, its size guards and estimates; host numpy / scipy
 (fem.bem_laplace kernels). The potential FEM types add it to their operator
 (FEMDiffusionSystemCommon.set_exterior_block; physics/potential bem_exterior)."""
 # Formulation (n the unit normal out of the FEM domain Omega on Gamma, t = du/dn the exterior normal derivative, G the
@@ -28,6 +28,16 @@ check of an incident (applied uniform field) potential, its size guards and esti
 # computed normal is the reflected outward normal; its trace dofs those of the own panels); V, K and W sum the sets
 # with their signs (the half-space Green's function: symmetric, the Maue identity holds on the closed union of the
 # sets). A grounded plane makes the kernel decay in 2D too (no gauge; the block anchors: the plane is the reference).
+# Axisymmetric (r, z) (ring panels, fem.bem_laplace module header): the 3D exterior restricted to axisymmetric traces,
+# so the 3D formulation above as it is (G = 1 / (4 pi r), u -> 0 at infinity, the block anchors), every operator
+# assembled on the rings. The W-free Steklov form V^-1 (K - 1/2) (Johnson-Nedelec) is not symmetric in Galerkin form,
+# and the symmetric one contains W, so W is assembled, by Maue: the cos(phi) moment of the ring kernel between the
+# meridional derivatives d/ds (the 3D surface curl of an axisymmetric trace is (du/ds) e_phi; Nedelec's formula has no
+# normal-normal term for Laplace), at the cost of a second ring Galerkin pass beside V; K the ring double layer (the
+# outer rule on the source ring, the analytic ring integral of the target), M of the ring corner moments. Gamma: the
+# window faces r = r_hi and z = const (x_lo on the axis r = 0 is no surface: the discs close Gamma there; an x_lo
+# face off the axis is an inner cylinder of Gamma); planes z = const only (images mirror z; an r plane is no surface
+# of revolution). The block is per radian (/ 2 pi), as the axisymmetric FEM integrals are (fem.assembly x r).
 # Incident potential (an applied uniform field: u_inc = offset - E0 . x, harmonic everywhere, not decaying): the
 # exterior carries the scattered u - u_inc, so -t = S (u - u_inc) - t_inc and the weak form gains the load
 # c_e (S u_inc + <t_inc, v>) on the right (FEMDiffusionSystemCommon.exterior_incident_load: D u_inc of the interpolated
@@ -41,12 +51,15 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .bem_laplace import (CHUNK_VALUES, FOUR_PI, LaplacePanels, double_layer_rows, galerkin_rows, laplace_panels,
-                          surface_curls, trace_mass)
+from .bem_laplace import (AXIS_TOLERANCE, CHUNK_VALUES, FAR_FACTOR, FOUR_PI, NEAR_FACTOR, RING_RULE_POINTS,
+                          TOUCH_FACTOR, LaplacePanels, double_layer_rows, galerkin_rows, laplace_panels, surface_curls,
+                          trace_mass)
 
 MAX_BOUNDARY_DOFS = 3000   # default limit of the trace dofs (dense block 72 MB; its fill in the factor ~ n^3 / 3 flops)
+RING_ANGLE = 2.0 * math.pi   # whole rings: the ring operators integrate them, the axisymmetric FEM per radian
 _AXES = 'xyz'
 _FLOAT64 = 8
+_RING_ARRAYS = 20   # float64 arrays an inner ring integral streams per kernel point (as electrostatics_bem's estimate)
 
 
 @dataclass(frozen=True, eq=False)
@@ -71,9 +84,14 @@ class ExteriorSurface:
         return self.panels.dimensions
 
     @property
+    def axisymmetric(self) -> bool:
+        """Ring panels (r, z): the 3D exterior of axisymmetric traces, the block per radian."""
+        return self.panels.axisymmetric
+
+    @property
     def neutral(self) -> bool:
         """Planar 2D with no grounded plane: the zero net flux gauge (module header)."""
-        return self.dimensions == 2 and all(sign > 0.0 for _, _, sign in self.images)
+        return self.dimensions == 2 and not self.axisymmetric and all(sign > 0.0 for _, _, sign in self.images)
 
     @property
     def anchors(self) -> bool:
@@ -83,11 +101,12 @@ class ExteriorSurface:
 
 @dataclass(eq=False)
 class ExteriorBlock:
-    """Steklov block of an exterior: unit (n_dofs, n_dofs) float64 symmetric (per unit exterior coefficient) on the
-    trace dofs full_ids (ascending full-mesh ids); the operator takes coefficient x unit. row_sums = unit 1: the flux
-    leaving the FEM domain into the exterior is coefficient x row_sums . u_Gamma (outward_flux). anchors: the block
-    fixes the potential level; neutral: the planar 2D zero net flux gauge. faces / planes as ExteriorSurface; panels,
-    counts (listed pairs per tier) and seconds of the build."""
+    """Steklov block of an exterior: unit (n_dofs, n_dofs) float64 symmetric (per unit exterior coefficient;
+    axisymmetric per radian) on the trace dofs full_ids (ascending full-mesh ids); the operator takes coefficient x
+    unit. row_sums = unit 1: the flux leaving the FEM domain into the exterior is coefficient x row_sums . u_Gamma
+    (outward_flux). anchors: the block fixes the potential level; neutral: the planar 2D zero net flux gauge. faces /
+    planes as ExteriorSurface; panels, counts (listed pairs per tier) and seconds of the build; axisymmetric: ring
+    panels (the block per radian)."""
     full_ids: np.ndarray
     unit: np.ndarray
     coefficient: float
@@ -99,6 +118,7 @@ class ExteriorBlock:
     row_sums: np.ndarray = field(repr=False, default=None)
     counts: dict = field(default_factory=dict)
     seconds: float = 0.0
+    axisymmetric: bool = False
 
     def __post_init__(self):
         if self.row_sums is None:
@@ -111,10 +131,12 @@ class ExteriorBlock:
     def with_coefficient(self, coefficient) -> 'ExteriorBlock':
         """The same unit block at another exterior coefficient (> 0, finite)."""
         return ExteriorBlock(self.full_ids, self.unit, checked_coefficient(coefficient), self.anchors, self.neutral,
-                             self.faces, self.planes, self.panels, self.row_sums, self.counts, self.seconds)
+                             self.faces, self.planes, self.panels, self.row_sums, self.counts, self.seconds,
+                             self.axisymmetric)
 
     def outward_flux(self, values) -> float:
-        """Flux leaving the FEM domain through Gamma into the exterior [c u per m in 2D] of full-numbering values."""
+        """Flux leaving the FEM domain through Gamma into the exterior [c u; per m in planar 2D, per radian
+        axisymmetric] of full-numbering values."""
         return float(self.coefficient * (self.row_sums @ np.asarray(values, dtype=np.float64)[self.full_ids]))
 
     def csr(self, positions, n_dofs):
@@ -189,17 +211,29 @@ def _sides_3d(mesh, order, face, faces) -> tuple:
     return corners, ids
 
 
-def exterior_surface(mesh, order, sides, planes, label='exterior') -> ExteriorSurface:
+def exterior_surface(mesh, order, sides, planes, label='exterior', axisymmetric=False) -> ExteriorSurface:
     """ExteriorSurface of Gamma = the window edges (2D) / faces (3D) `sides` ({face: int64 mesh entities}, one entry
     per Gamma face) of a mesh with an axis-aligned window, FEM order 1 / 2; planes ((face, sign), ...): the imaged
-    window faces (sign +1 insulating, -1 grounded; one per axis). ValueError on an empty Gamma or two planes on one
-    axis."""
+    window faces (sign +1 insulating, -1 grounded; one per axis). axisymmetric: an (r, z) mesh, ring panels (module
+    header): x_lo on the axis r = 0 is neither a side nor a plane, planes z = const only. ValueError on an empty Gamma,
+    two planes on one axis, an axisymmetric plane r = const or side on the axis."""
     dimensions = mesh.points.shape[1]
     window = tuple(float(value) for value in mesh.window)
     axes = [_AXES.index(face[0]) for face, _ in planes]
     if len(set(axes)) != len(axes):
         raise ValueError(f'{label}: two opposite window faces outside the exterior boundary ({planes}) would need '
                          'infinitely many images: put one of them in the exterior boundary')
+    if axisymmetric:
+        if dimensions != 2:
+            raise ValueError(f'{label}: an axisymmetric exterior needs an (r, z) triangle mesh')
+        radial = [face for face, _ in planes if face[0] == 'x']
+        if radial:
+            raise ValueError(f"{label}: the window faces {', '.join(radial)} (r = const) lie outside the exterior "
+                             'boundary: an axisymmetric exterior images planes z = const only (a mirror in r is no '
+                             'surface of revolution); put them in the exterior boundary')
+        if 'x_lo' in sides and on_axis(window):
+            raise ValueError(f'{label}: x_lo lies on the axis r = 0, which is no surface (the faces z = const close '
+                             'the exterior boundary there): leave it out of the exterior')
     parts = [(_sides_2d if dimensions == 2 else _sides_3d)(mesh, order, face, np.asarray(entities, dtype=np.int64))
              for face, entities in sides.items() if len(entities)]
     if not parts:
@@ -208,15 +242,23 @@ def exterior_surface(mesh, order, sides, planes, label='exterior') -> ExteriorSu
     full = np.concatenate([part[1] for part in parts])
     full_ids, inverse = np.unique(full, return_inverse=True)
     corner_dofs = inverse.reshape(full.shape).astype(np.int64)
-    images = image_sets(corners, corner_dofs, planes, window)
-    return ExteriorSurface(laplace_panels(corners), corner_dofs, full_ids, images, tuple(sides), tuple(planes))
+    images = image_sets(corners, corner_dofs, planes, window, axisymmetric)
+    return ExteriorSurface(laplace_panels(corners, axisymmetric), corner_dofs, full_ids, images, tuple(sides),
+                           tuple(planes))
 
 
-def image_sets(corners, corner_dofs, planes, window) -> tuple:
+def on_axis(window) -> bool:
+    """True when an (r, z) window (x0, y0, x1, y1) starts on the axis r = 0 (bem_laplace.AXIS_TOLERANCE of its
+    largest coordinate): its x_lo face is the axis, no surface."""
+    scale = max(abs(float(value)) for value in window)
+    return abs(float(window[0])) <= AXIS_TOLERANCE * scale
+
+
+def image_sets(corners, corner_dofs, planes, window, axisymmetric=False) -> tuple:
     """((LaplacePanels, corner_dofs, sign), ...) of every product of the plane reflections ((face, sign), ...; window
     (lo..., hi...) places the faces) of oriented panels corners (n, k, d) with their trace dofs: corners reflected,
     the corner order reversed for an odd count (the computed normal is then the reflected outward one), sign the
-    product of the planes' signs."""
+    product of the planes' signs; axisymmetric: ring panels (planes z = const)."""
     dimensions = corners.shape[2]
     reverse = (0, 2, 1) if dimensions == 3 else (1, 0)
     images = []
@@ -231,27 +273,31 @@ def image_sets(corners, corner_dofs, planes, window) -> tuple:
             dofs = corner_dofs
             if count % 2:
                 image, dofs = image[:, reverse], corner_dofs[:, reverse]
-            images.append((laplace_panels(image), np.ascontiguousarray(dofs), sign))
+            images.append((laplace_panels(image, axisymmetric), np.ascontiguousarray(dofs), sign))
     return tuple(images)
 
 
 # ---- the Steklov block ----
-def _scales(dimensions) -> tuple:
-    """(single-layer, double-layer) factors of the unit kernels: G = I / (4 pi) or -I / (2 pi) of the 1 / r or ln r
-    integrals, double layer 1 / (4 pi) or 1 / (2 pi) (fem.bem_laplace P1 comment)."""
-    return (1.0 / FOUR_PI, 1.0 / FOUR_PI) if dimensions == 3 else (-0.5 / math.pi, 0.5 / math.pi)
+def _scales(panels) -> tuple:
+    """(single-layer, double-layer) factors of the unit kernels: G = I / (4 pi) (3D, ring panels) or -I / (2 pi)
+    (planar 2D) of the 1 / r or ln r integrals, double layer 1 / (4 pi) or 1 / (2 pi) (fem.bem_laplace P1 comment)."""
+    if panels.dimensions == 3 or panels.axisymmetric:
+        return 1.0 / FOUR_PI, 1.0 / FOUR_PI
+    return -0.5 / math.pi, 0.5 / math.pi
 
 
 def steklov_unit(surface, counts=None) -> np.ndarray:
     """(n_dofs, n_dofs) float64 symmetric D = W + B^T V~^-1 B of an ExteriorSurface per unit exterior coefficient
-    (module header), D 1 = 0 projected for the planar 2D gauge. counts (dict, updated): listed pairs per tier. Peak
-    host memory ~ 8 (n_p^2 + n_p n_d + 2 n_d^2) bytes (exterior_bytes); ValueError when V is not positive
-    definite."""
+    (module header; ring panels per radian), D 1 = 0 projected for the planar 2D gauge. counts (dict, updated): listed
+    pairs per tier (ring panels: Maue's cosine pairs as 'w_<tier>'). Peak host memory ~ 8 (n_p^2 + n_p n_d +
+    2 n_d^2) bytes (exterior_bytes); ValueError when V is not positive definite."""
     from scipy.linalg import LinAlgError, cho_factor, solve_triangular
     counts = {} if counts is None else counts
     own = surface.panels
+    ring = own.axisymmetric
     dimensions, n_p, n_d = own.dimensions, own.count, surface.n_dofs
-    single, double = _scales(dimensions)
+    single, double = _scales(own)
+    cosine_counts = {}
     sets = [(own, surface.corner_dofs, 1.0, True)] + [(panels, dofs, sign, False)
                                                        for panels, dofs, sign in surface.images]
     own_curls = surface_curls(own, surface.corner_dofs, n_d)
@@ -268,6 +314,9 @@ def steklov_unit(surface, counts=None) -> np.ndarray:
         for (panels, dofs, sign, is_own), curls in zip(sets, set_curls):
             integrals = galerkin_rows(own, panels, low, high, own=is_own, counts=counts)   # (m, n_p) unit kernel
             single_layer[low:high] += (sign * single) * integrals
+            if ring:   # Maue's kernel on rings: the cos(phi) moment (module header)
+                del integrals
+                integrals = galerkin_rows(own, panels, low, high, own=is_own, counts=cosine_counts, cosine=True)
             block = np.zeros((touched.size, n_d))
             for test_curl, curl in zip(test, curls):
                 block += test_curl @ np.asarray((curl.T @ integrals.T).T)   # C_own^T I C_set on the touched rows
@@ -298,7 +347,8 @@ def steklov_unit(surface, counts=None) -> np.ndarray:
         hypersingular -= np.outer(projected, projected) / float(weights @ weights)
     del factor, reduced, operator
     hypersingular += hypersingular.T.copy()
-    hypersingular *= 0.5
+    hypersingular *= 0.5 / RING_ANGLE if ring else 0.5   # rings: per radian (the FEM's x r integrals)
+    counts.update({f'w_{tier}': count for tier, count in cosine_counts.items()})
     if neutral:   # constants in the kernel: P D P with P = I - 1 1^T / n
         hypersingular -= hypersingular.mean(axis=0)[None, :]
         hypersingular -= hypersingular.mean(axis=1)[:, None]
@@ -327,7 +377,8 @@ def exterior_block(surface, coefficient, *, max_boundary_dofs=MAX_BOUNDARY_DOFS,
     start = time.perf_counter()
     unit = steklov_unit(surface, counts)
     return ExteriorBlock(surface.full_ids, unit, coefficient, surface.anchors, surface.neutral, surface.faces,
-                         surface.planes, n_p, counts=counts, seconds=time.perf_counter() - start)
+                         surface.planes, n_p, counts=counts, seconds=time.perf_counter() - start,
+                         axisymmetric=surface.axisymmetric)
 
 
 # ---- an incident (applied) potential ----
@@ -377,10 +428,36 @@ def exterior_flops(n_panels, n_dofs, n_sets=1) -> float:
     return n_p ** 3 / 3.0 + n_p * n_p * n_d + n_p * n_d * n_d + 6.0 * n_sets * n_p * n_p
 
 
-def exterior_pair_bytes(n_panels, n_sets=1) -> float:
+def exterior_pair_bytes(n_panels, n_sets=1, ring=False) -> float:
     """Streamed bytes of the pair integrals: ~20 float64 arrays per (target, source) pair and set (single layer, double
-    layer, the curl products; listed near pairs not counted)."""
-    return 20.0 * _FLOAT64 * float(n_panels) ** 2 * n_sets
+    layer, the curl products; listed near pairs of flat panels not counted); ring panels ~10 more per pair and set (the
+    cosine Galerkin pass) and ~_RING_ARRAYS per listed ring kernel point (_ring_listed_points)."""
+    n_p = float(n_panels)
+    if not ring:
+        return 20.0 * _FLOAT64 * n_p * n_p * n_sets
+    single, double = _ring_listed_points()
+    return 30.0 * _FLOAT64 * n_p * n_p * n_sets + _RING_ARRAYS * _FLOAT64 * n_p * (2.0 * single + double)
+
+
+def _ring_listed_points() -> tuple:
+    """(single-layer, double-layer) ring kernel points of one own panel's listed pairs: full rows on a smooth meridian
+    hold the panel itself, 2 TOUCH_FACTOR - 1 touching, 2 (NEAR_FACTOR - TOUCH_FACTOR) near and 2 (FAR_FACTOR -
+    NEAR_FACTOR) product-rule pairs, at RING_RULE_POINTS each (the double layer's outer rules match: 'self', 'touch',
+    and 'near' from TOUCH_FACTOR on); the image sets' few near pairs are not counted."""
+    touch, near, middle = 2.0 * TOUCH_FACTOR - 1.0, 2.0 * (NEAR_FACTOR - TOUCH_FACTOR), 2.0 * (FAR_FACTOR - NEAR_FACTOR)
+    points = RING_RULE_POINTS
+    single = points['self'] + touch * points['touch'] + near * points['near'] + middle * points['middle']
+    double = points['self'] + touch * points['touch'] + (near + middle) * points['near']
+    return single, double
+
+
+def exterior_ring_functions(n_panels, n_sets=1) -> float:
+    """Complete elliptic integrals (scipy ellipkm1 / ellipe) of a ring-panel steklov_unit: per set the centroid entries
+    of V (K), Maue's cosine kernel (K, E) and the double layer's field (K, E), 5 n_p^2; per own panel the listed points
+    (_ring_listed_points): V one, the cosine kernel and the double layer two each."""
+    n_p = float(n_panels)
+    single, double = _ring_listed_points()
+    return 5.0 * n_sets * n_p * n_p + n_p * (3.0 * single + 2.0 * double)
 
 
 def factor_fill_bytes(n_dofs) -> int:
@@ -390,6 +467,6 @@ def factor_fill_bytes(n_dofs) -> int:
     return int(0.5 * n_d * n_d * 12 + 60.0 * n_d * n_d)
 
 
-__all__ = ('MAX_BOUNDARY_DOFS', 'ExteriorBlock', 'ExteriorSurface', 'checked_coefficient', 'exterior_block',
-           'exterior_bytes', 'exterior_flops', 'exterior_pair_bytes', 'exterior_surface', 'factor_fill_bytes',
-           'image_sets', 'incident_plane_problems', 'steklov_unit')
+__all__ = ('MAX_BOUNDARY_DOFS', 'RING_ANGLE', 'ExteriorBlock', 'ExteriorSurface', 'checked_coefficient',
+           'exterior_block', 'exterior_bytes', 'exterior_flops', 'exterior_pair_bytes', 'exterior_ring_functions',
+           'exterior_surface', 'factor_fill_bytes', 'image_sets', 'incident_plane_problems', 'on_axis', 'steklov_unit')
