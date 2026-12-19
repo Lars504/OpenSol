@@ -234,7 +234,7 @@ def facet_guess(n_selected_cells, mesh) -> int:
 def _memory(kind):
     """Host: the facets, sides and trace dofs (int64), the per-facet trace masses (float64, G and C), the jump
     matrices (float64 CSR; AC also their entries in the complex operator copies), the split dof map (a new int64 map
-    with the copies; P2 upper figures)."""
+    with the copies; P2 upper figures), AC / transient the kept element measures of the film heat."""
     def estimate(values, n_selected_cells, mesh):
         mesh_kind = getattr(mesh, 'kind', TRIANGLE_MESH)
         facets = facet_guess(n_selected_cells, mesh)
@@ -248,6 +248,9 @@ def _memory(kind):
         if kind == 'ac':
             items.append(('contact layer entries of the complex operator copies (complex128 CSR)',
                           6 * COMPLEX128_CSR_ENTRY_BYTES * block))
+        if kind in ('ac', 'transient'):   # ContactLayerHost._film_measure (one per physics, booked per film)
+            items.append(('contact layer heat: element measures (float64 per element)',
+                          FLOAT64_BYTES * int(getattr(mesh, 'n_elements', 0) or 0)))
         return MemoryEstimate.from_items(host_items=tuple(items))
     return estimate
 
@@ -292,16 +295,17 @@ def contact_layer_scalar_names(physics_spec, kind) -> list:
 SCALARS_HELP = {
     'currents': ' Per enabled contact_layer: film_current_<feature> (A/m; axisymmetric and 3D: A), the current '
                 'through the film out of the selected objects, and film_loss_<feature> (W/m; W), int G dV^2 dS (part '
-                'of the dissipation the held currents feed).',
+                'of the dissipation the held currents feed; also in q_joule, half in each element beside the film).',
     'electrostatics': ' Per enabled contact_layer: film_charge_<feature> (C/m; axisymmetric and 3D: C), int C dV dS '
                       'out of the selected objects (the flux of D through the film), and film_energy_<feature> '
                       '(J/m; J), int C dV^2 / 2 dS.',
     'ac': ' Per enabled contact_layer: <feature>_current_re / _im [A] (the phasor through the film out of the selected '
           'objects), <feature>_loss [W] and <feature>_energy [J] (time averages; part of joule_loss / '
-          'electric_energy).',
+          'electric_energy; the loss also in q_joule, half in each element beside the film).',
     'transient': ' Per enabled contact_layer: <feature>_current [A] (conduction + displacement through the film out of '
                  'the selected objects), <feature>_loss [W] and <feature>_energy [J] at the latest step (part of '
-                 'joule_loss / electric_energy).',
+                 'joule_loss / electric_energy; the loss also in q_joule and the heat coupling\'s loss window, half '
+                 'in each element beside the film).',
 }
 
 
@@ -323,6 +327,15 @@ _RESULT_TEXT = {
            '<feature>_<key>; whole device).'),
     'transient': ("Result 'table': a row [time, current, loss, energy] per accepted step (also scalars "
                   '<feature>_<key> at the latest step; whole device).'),
+}
+_HEAT_TEXT = {
+    'currents': ' Its loss G dV^2 is put into q_joule, half in each element beside a film facet, so a heat coupling '
+                'reading q_joule heats both sides and the integral of q_joule stays the sum of V * I.',
+    'electrostatics': '',
+    'ac': ' Its loss (the conductance part, G |dV|^2 / 2 time-averaged) is put into q_joule, half in each element '
+          'beside a film facet, so the integral of q_joule stays joule_loss.',
+    'transient': ' Its loss G dV^2 is put into q_joule and the heat coupling\'s loss window, half in each element '
+                 'beside a film facet.',
 }
 _REFUSAL_TEXT = {
     'currents': ('A voltage on the same outline (it holds both sides: the film would be shorted), a terminal with a '
@@ -349,8 +362,8 @@ def _description(kind) -> str:
         'inside the window: the parts of the outline on the window edge, or beside an element outside the solve '
         '(electric_currents: sigma_dc = 0), take no film. The current / charge is counted out of the selected '
         'objects (a boundary between two selected objects: out of the first). Applied when the physics is built, '
-        f'before every other feature; one film per boundary. {_REFUSAL_TEXT[kind]} {_RESULT_TEXT[kind]} Rectangular '
-        'cells: not available.')
+        f'before every other feature; one film per boundary. {_REFUSAL_TEXT[kind]} {_RESULT_TEXT[kind]}'
+        f'{_HEAT_TEXT[kind]} Rectangular cells: not available.')
 
 
 def contact_layer_feature(kind, result=None) -> FeatureType:

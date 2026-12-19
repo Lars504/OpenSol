@@ -603,7 +603,8 @@ _CG_NUMPY_CALLS = 10
 
 def _time_estimate(settings_values, mesh, context):
     """Per time step one field solve on a kept factor ('linear' role), the right-hand side, reactions, totals and the
-    element fields (and, read by currents_transient_heat_joule, the loss window's grad phi pass), the dielectric
+    element fields (and, read by currents_transient_heat_joule, the loss window's grad phi pass), the contact layers'
+    film heat in the fields (and the loss window), the dielectric
     dispersion's pole update and its element fields / loss window passes per term element (_pole_counts), with
     ferroelectric materials the Newton per step (a guess of NEWTON_ITERATIONS_GUESS iterations, each a tangent assembly,
     a solve (on a recyclable host factor: magnetic.circuit.kept_factor_newton_work, about one factorisation per step and
@@ -654,6 +655,12 @@ def _time_estimate(settings_values, mesh, context):
                               (te.HostStream(_POST_PASSES * (1 + dimensions) * FLOAT64_BYTES * points
                                              + (2 + 4 * dimensions * int(peltier_window)) * FLOAT64_BYTES * elements),
                                numpy_calls(15 + 10 * int(peltier_window))), per_step=True),)
+    n_films = len(enabled_contact_layers(physics_spec))
+    if n_films:   # ContactLayerHost._film_heat in _publish (and the Joule window): per film two bincounts, the sum
+        passes = 1 + int(joule_window)
+        items += (te.TimeItem('contact layer heat (film loss into q_joule beside the films)', 'step', 1.0, 'bounded',
+                              (te.HostStream(passes * (2 + 3 * n_films) * FLOAT64_BYTES * elements),
+                               numpy_calls(passes * 8 * n_films)), per_step=True),)
     if _seebeck_coupled(context.spec, physics_spec):   # _seebeck_drive per transfer, its load in every rhs
         _, load_ops = gradient_load_estimates(mesh, order, '')
         items += (te.TimeItem('Seebeck load (per heat transfer)', 'step', 1.0, 'bounded', load_ops, per_step=True),

@@ -607,7 +607,8 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         """current_re / current_im [A]: the phasor through the film from its inner to its outer side, int (G + j omega
         C) (V_in - V_out) dS; loss [W]: time average int G |V_in - V_out|^2 / 2 dS; energy [J]: time average int C
         |V_in - V_out|^2 / 4 dS (0 Hz: DC values, G dV^2 and C dV^2 / 2) of the last solve; whole device (2D planar x
-        thickness, axisymmetric the whole ring). Part of joule_loss / electric_energy."""
+        thickness, axisymmetric the whole ring). Part of joule_loss / electric_energy; the loss also in q_joule (half to
+        each element beside a film facet)."""
         if self._n_harmonic_solves == 0:
             raise RuntimeError(f"{self._label()}: contact layer '{layer.name}' needs a solve first")
         first, second, (conductance, capacitance) = self._film_terms(layer)
@@ -1062,8 +1063,10 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         (omega eps0 (-Im eps) |E|^2 / 2, part of joule_loss) and electric_energy (x scale); float32 state copies.
         With an infinite-element layer E, J, q_joule and w_e read 0 in it and beyond it, and its share of the totals
         is V^H K V of the stretched layer matrices (the exterior's physical integrals); the contact layers add V^H K V
-        of their jump terms, the current shells V^H K V of theirs (their loss also into q_joule of the elements beside
-        them: shells.ShellHost._shell_heat)."""
+        of their jump terms (their G loss also into q_joule, half to each element beside a film facet:
+        contact_layers.ContactLayerHost._film_heat), the current shells V^H K V of theirs (their loss also into q_joule
+        of the elements beside them: shells.ShellHost._shell_heat), so q_joule integrates to joule_loss (less the
+        infinite-element layer's share)."""
         admittivity = self._host.admittivity
         off = self._layer_elements()
         mean_square = self._mean_square()
@@ -1113,9 +1116,12 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
             if dielectric_layer is not None:
                 dielectric += mean_square * float(np.vdot(self.values, dielectric_layer @ self.values).real)
         films = self._film_matrices()
-        if films is not None:   # the contact layers' loss and stored energy (V^H K V = the jump's quadratic form)
+        if films is not None:   # the contact layers' loss (also in q_joule beside them) and stored energy
             joule += mean_square * float(np.vdot(self.values, films[0] @ self.values).real)
             energy += 0.5 * mean_square * float(np.vdot(self.values, films[1] @ self.values).real)
+            film_heat = self._film_heat(self.values, mean_square)
+            if film_heat is not None:
+                values['q_joule'] += film_heat
         shells = self._shell_matrices()
         if shells is not None:   # the current shells' loss (also in q_joule beside them) and stored energy
             joule += mean_square * float(np.vdot(self.values, shells[0] @ self.values).real)

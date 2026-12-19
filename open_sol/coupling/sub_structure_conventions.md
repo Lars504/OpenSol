@@ -99,6 +99,11 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   transform (`TransientLossHeatSource`), but its create first calls the source's `enable_loss_window()` (the solver
   accumulates no window without a reader); a new window-averaged source either accumulates always or is enabled the
   same way, before its first step.
+- Surface losses of the electric-currents sources (contact_layer films, current_shells) reach the Joule couplings
+  only through q_joule and the transient loss window, deposited half in each element beside a facet by the source
+  physics (potential sub file "Contact layers"): the Joule couplings copy q_joule and add no surface term of their
+  own. Pinned by `currents_heat_joule_contact_stack` (`selftests_acdc_heat.py`: per-block heat integrals, DC / AC /
+  transient).
 - AC induction heat (magnetic_heat_induction, magnetic_3d_heat_induction): q_eddy + q_magnetic plus the source's
   `surface_loss_density()` port (thin-layer / impedance-boundary loss put into the elements beside the edges / faces,
   W/m^3; None without such features): heat takes only volume sources, so surface losses are deposited in the adjacent

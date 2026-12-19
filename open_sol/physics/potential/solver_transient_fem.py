@@ -35,9 +35,11 @@ from its own IC state).
 Contact layers (add_contact_layer, contact_layers.ContactLayerHost): a film's conductance G per area joins the
 conduction operator and its capacitance C per area the capacitance operator on dofs doubled along it (at create), so
 reactions, totals and energies include them; per film its current G dphi + C d(dphi)/dt, loss and stored energy are
-series and scalars. Current shells (add_current_shell, shells.ShellHost): a shell's sheet conductance G_s joins the
-conduction and its C_s the capacitance operator as tangential terms; per shell its loss and stored energy are series
-and scalars, its loss also in q_joule and the heat port's loss window (the elements beside it).
+series and scalars, its loss G dphi^2 also in q_joule and the heat port's loss window (half to each element beside a
+film facet: ContactLayerHost._film_heat). Current shells (add_current_shell, shells.ShellHost): a shell's sheet
+conductance G_s joins the conduction and its C_s the capacitance operator as tangential terms; per shell its loss and
+stored energy are series and scalars, its loss also in q_joule and the heat port's loss window (the elements beside
+it).
 
 Open boundaries (solver_ac_fem.OpenBoundaryHost, shared with electric_currents_ac): periodic conditions tie dofs in
 the same classes as the tied terminals (add_periodic_condition: both operators see the ties through the one
@@ -702,8 +704,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         """Heat port: write the mean loss density [W/m^3] per element since the last call (J_cond . E = grad phi . sigma
         grad phi, with a Seebeck current + sigma S grad T . grad phi, plus the poles' dielectric and Drude loss densities and the ferroelectric polarisation work per step, element means,
         dt-weighted over the accepted sub-steps; 0 off the
-        window, in lossless insulators and in the infinite-element layer; film losses of contact layers are not
-        included, those of current shells are, in the elements beside them) into out ((n_elements,) on the
+        window, in lossless insulators and in the infinite-element layer; the film losses of contact layers and those
+        of current shells are included, in the elements beside them) into out ((n_elements,) on the
         backend), then restart the window; False (out untouched) when no sub-step was accepted since. Each call
         restarts the window: one reader per physics. RuntimeError before enable_loss_window."""
         if self._loss_energy is None:
@@ -1792,7 +1794,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         grad u; sigma the strained tensor with a piezoresistive change), J_disp = eps0 eps_inf dE/dt (the step's rate;
         + the polarisation current dP/dt of the poles and of the ferroelectric), J, P (ferroelectric) and the densities
         q_joule = E . sigma E (+ the poles' dielectric and Drude losses; with a Seebeck current J_cond . E: - sigma S
-        grad T . E), w_e = eps0 eps_inf |E|^2 / 2 (+ the polarisation energy) at the latest accepted state (all but V 0
+        grad T . E; + the current shells' and contact layers' loss in the elements beside them), w_e = eps0 eps_inf
+        |E|^2 / 2 (+ the polarisation energy) at the latest accepted state (all but V 0
         in an infinite-element layer and beyond it); float32 state copies. Only when a sub-step was accepted since the
         last call."""
         if not self._fields_dirty:
@@ -1840,6 +1843,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         shell_heat = self._shell_heat(self.values)   # current shells: their loss in the elements beside them
         if shell_heat is not None:
             values['q_joule'] += shell_heat
+        film_heat = self._film_heat(self.values)   # contact layers: half of each facet's loss to either side
+        if film_heat is not None:
+            values['q_joule'] += film_heat
         means['J'] = means['J_cond'] + means['J_disp']
         for name, mean in means.items():
             for axis, label in enumerate('xyz'[:d]):
@@ -1856,7 +1862,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         for affine elements) over the window elements with sigma > 0 outside the infinite-element layer (kept per host
         revision): the loss window (when enabled) adds dt x the element means of J_cond . E = grad phi . sigma grad phi
         (+ sigma S grad T . grad phi with a Seebeck current), the poles' dielectric and Drude loss densities of the
-        accepted state `poles` and the current shells' loss beside them (shells.ShellHost._shell_heat); the Peltier
+        accepted state `poles`, the current shells' loss beside them (shells.ShellHost._shell_heat) and the contact
+        layers' film loss (half to each element beside a film facet: ContactLayerHost._film_heat); the Peltier
         window (when enabled) adds dt x S J_cond of the element-mean gradient, J_cond = -sigma grad phi - sigma S grad
         T (seebeck: the step's _Seebeck; S 0 without one)."""
         host = self._host
@@ -1895,6 +1902,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
             shell_heat = self._shell_heat(values)
             if shell_heat is not None:
                 energy += dt * shell_heat
+            film_heat = self._film_heat(values)
+            if film_heat is not None:
+                energy += dt * film_heat
             self._loss_time += dt
         if self._peltier_flux is not None:
             self._peltier_time += dt

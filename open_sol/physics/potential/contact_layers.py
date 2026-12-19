@@ -5,7 +5,8 @@ area: electric_currents a conductance G = sigma_film / d or 1 / R_c [S/m^2], ele
 eps_film / d [F/m^2], electric_currents_ac G + j omega C, electric_currents_transient G in the conduction and C in
 the capacitance (displacement) operator. Here: the runtime ContactLayer, coefficient checks, orientation and side
 filters, the per-facet film flux / quadratic form, the DC checks and ContactLayerHost (the shared part of
-PotentialACFEMPhysics and PotentialTransientFEMPhysics). Host numpy; imports no model layer."""
+PotentialACFEMPhysics and PotentialTransientFEMPhysics) and the film heat (film_element_power). Host numpy; imports no
+model layer."""
 # Conventions:
 # - Orientation: every film facet has an inner element (in the first selected object holding it: the film current /
 #   charge is counted from the inner to the outer side, > 0 out of the object) and an outer one. Facets on the outer
@@ -22,6 +23,10 @@ PotentialACFEMPhysics and PotentialTransientFEMPhysics). Host numpy; imports no 
 #   probe, source, infinite-element layer or host build (they renumber the dofs: the copies are appended, ids of the
 #   unsplit full map keep their meaning). A ground / terminal on film facets would hold both sides (short the film):
 #   refused; periodic ties on split dofs and a film touching an infinite-element layer: refused.
+# - Heat: the conductance part of a film's loss (per facet G |V_in - V_out|^2, AC x 1/2) is put into q_joule of the two
+#   elements beside the facet, half to each (density = facet power / element measure of the q_joule rule), so every
+#   heat coupling reading q_joule (or the transient loss window) carries it and the integral of q_joule stays the
+#   joule_loss total (DC: the sum of V I). The capacitive part stores energy and heats nothing. As shells.py.
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -234,6 +239,32 @@ def film_quadratic(jump, mass) -> float:
     return 0.0 if mass is None else float(np.einsum('ki,kij,kj->', np.conj(jump), mass, jump).real)
 
 
+# ---- film heat (module header "Heat") ----
+def film_facet_power(jump, mass) -> np.ndarray:
+    """(k,) float64 Re(conj(jump) . mass @ jump) per facet (film_quadratic before its sum)."""
+    return np.einsum('ki,kij,kj->k', np.conj(jump), mass, jump).real
+
+
+def film_element_power(layer, facet_power, n_elements) -> np.ndarray:
+    """(n_elements,) float64 facet powers of a film (layer facet order) put half into the inner and half into the outer
+    element of each facet."""
+    half = 0.5 * np.asarray(facet_power, dtype=np.float64)
+    count = int(n_elements)
+    return (np.bincount(layer.inner, weights=half, minlength=count)
+            + np.bincount(layer.outer, weights=half, minlength=count))
+
+
+def film_heat_density(power, measure, label) -> np.ndarray:
+    """(n_elements,) power / measure [W/m^3] where power != 0, else 0, of element powers (film_element_power summed)
+    and the element measures of q_joule; RuntimeError when a heated element has no measure > 0 (outside the solved
+    map: its heat would be lost)."""
+    heated = power != 0.0
+    measure = np.asarray(measure, dtype=np.float64)
+    if (heated & ~(measure > 0.0)).any():
+        raise RuntimeError(f'{label}: a contact layer heats an element outside the solved map (no element measure)')
+    return np.where(heated, power / np.where(heated, measure, 1.0), 0.0)
+
+
 # ---- DC checks (FEMPotentialMixin) ----
 def check_dc_contact_layers(solver) -> None:
     """ValueError when an object outline / interface held at a voltage (a Dirichlet outline condition, which holds
@@ -266,14 +297,16 @@ def check_dc_contact_layers(solver) -> None:
 class ContactLayerHost:
     """Contact layers of PotentialACFEMPhysics / PotentialTransientFEMPhysics (module header). The host gives domain,
     dimensions, order, axisymmetric, window, dofs, _owner, _boundaries, probes, _periodic_pairs, _constraints,
-    _host, _host_dirty, _label() and _dofs_resized() (new values / state arrays on the split map); it calls
-    _init_contact_layers in prepare (after the dof map), _refuse_film_entities in its ground / terminal claims,
-    _refuse_film_ties in add_periodic_pairs and _film_matrices in its host build."""
+    _host, _host_dirty, _post_degree, _label() and _dofs_resized() (new values / state arrays on the split map); it
+    calls _init_contact_layers in prepare (after the dof map), _refuse_film_entities in its ground / terminal claims,
+    _refuse_film_ties in add_periodic_pairs, _film_matrices in its host build and _film_heat where it fills q_joule /
+    the loss window."""
 
     def _init_contact_layers(self) -> None:
         self.contact_layers = []
         self._base_dofs = self.dofs   # the unsplit full map (the split is redone on it per film)
         self._film_matrices_kept = None
+        self._film_measure_kept = None   # (dofs, (n_elements,) measure of the elements beside the films)
 
     def add_contact_layer(self, name, facets, inner, conductance=0.0, capacitance=0.0) -> ContactLayer:
         """A film on mesh facets (2D edges, 3D faces) oriented out of the `inner` elements (one per facet;
@@ -322,6 +355,7 @@ class ContactLayerHost:
         self._owner = np.full(self.dofs.n_dofs, -1, dtype=np.int64)
         self._constraints = None
         self._film_matrices_kept = None
+        self._film_measure_kept = None
         for layer in self.contact_layers:
             layer.cache.clear()
         self._host_dirty = True
@@ -380,8 +414,42 @@ class ContactLayerHost:
         """film_trace_terms of a film on the current map: (inner dofs, outer dofs, [mass_G, mass_C])."""
         return film_trace_terms(self.dofs, layer, (layer.conductance, layer.capacitance), self.axisymmetric)
 
+    def _film_measure(self) -> np.ndarray:
+        """(n_elements,) float64 measures of the elements beside the films (the q_joule rule: element_rule_values at
+        _post_degree, x r axisymmetric), 0 elsewhere; kept while the map object repeats."""
+        kept = self._film_measure_kept
+        if kept is not None and kept[0] is self.dofs:
+            return kept[1]
+        from .solver_ac_fem import element_rule_values
+        elements = np.unique(np.concatenate([np.concatenate((layer.inner, layer.outer))
+                                             for layer in self.contact_layers]))
+        _, weights = element_rule_values(self.dofs, (np.zeros(self.dofs.n_dofs),), elements, self._post_degree,
+                                         self.dimensions, self.axisymmetric)
+        measure = np.zeros(self.domain.mesh.n_elements)
+        measure[elements] = weights.sum(axis=1)
+        self._film_measure_kept = (self.dofs, measure)
+        return measure
+
+    def _film_heat(self, values, mean_square=1.0) -> np.ndarray | None:
+        """(n_elements,) loss density [W/m^3] of the films' conductance G at the dof values `values` x mean_square (AC:
+        1 / 2 of the peak phasors), half of each facet's power in the inner and half in the outer element (module
+        header "Heat"); None without a conducting film."""
+        n_elements = self.domain.mesh.n_elements
+        power = None
+        for layer in self.contact_layers:
+            first, second, (conductance, _) = self._film_terms(layer)
+            if conductance is None:
+                continue
+            part = film_element_power(layer, film_facet_power(film_jump(values, first, second), conductance),
+                                      n_elements)
+            power = part if power is None else power + part
+        if power is None:
+            return None
+        return mean_square * film_heat_density(power, self._film_measure(), self._label())
+
 
 __all__ = ('AC_FILM_SCALAR_KEYS', 'ContactLayer', 'ContactLayerHost', 'DC_FILM_SCALAR_PREFIXES',
            'TRANSIENT_FILM_SCALAR_KEYS', 'TRANSIENT_FILM_UNITS', 'check_dc_contact_layers', 'checked_coefficient',
-           'contact_layer_notes', 'contact_layer_warnings', 'facet_nodes', 'film_flux', 'film_jump', 'film_quadratic',
-           'film_sides', 'film_trace_terms', 'is_zero', 'make_contact_layer', 'oriented_facets')
+           'contact_layer_notes', 'contact_layer_warnings', 'facet_nodes', 'film_element_power', 'film_facet_power',
+           'film_flux', 'film_heat_density', 'film_jump', 'film_quadratic', 'film_sides', 'film_trace_terms', 'is_zero',
+           'make_contact_layer', 'oriented_facets')
