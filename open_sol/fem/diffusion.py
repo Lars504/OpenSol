@@ -1,10 +1,12 @@
 """FEM scalar diffusion on triangle meshes: -div(C grad u) + a u (+ c du/dt) = f by Lagrange
 P1 / P2 on the conducting window elements. FEMDiffusionSystem: host assembly (fem.assembly), Dirichlet / Neumann /
-Robin edge conditions (outer faces on the window edge, object outlines), held element regions, P0 and point sources,
-implicit-Euler capacity, (r, z) ring weights per radian; the linear solve by a solver of the PCGSolver protocol on the
-run backend. FEMDiffusionPhysicsBase: the shared physics wrapper of heat and electric_currents / electrostatics on
-triangles. fem_diffusion_estimate / fem_system_estimate: their memory estimate; cudss_diffusion_estimate: a
-DiffusionDirectSolver's cuDSS factor."""
+Robin edge conditions (outer faces on the window edge, object outlines), held element regions and fixed dofs,
+periodic / sector / electrode ties (fem.periodic_constraints), an infinite-element layer (stiffness), interface layers
+(thin films / contact resistances on doubled dofs: fem.interface_layers), P0 and point
+sources, implicit-Euler capacity, (r, z) ring weights per radian; the linear solve by a solver of the PCGSolver
+protocol on the run backend. FEMDiffusionPhysicsBase: the shared physics wrapper of heat and electric_currents /
+electrostatics on triangles. fem_diffusion_estimate / fem_system_estimate: their memory estimate;
+cudss_diffusion_estimate: a DiffusionDirectSolver's cuDSS factor."""
 import math
 from dataclasses import dataclass
 
@@ -12,15 +14,15 @@ import numpy as np
 
 from ..core.backend import array_module, sparse_module, to_host
 from ..core.constants import DTYPE, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ..core.fv_diffusion import BCSide
+from ..core.fv_diffusion import BCSide, restore_solve_record, solve_record
 from ..core.memory_estimate import (CAPACITY_REFRESH_PHASE, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
                                     INT32_BYTES, REASSEMBLY_PHASE, MemoryEstimate, combine, host_real_lu_bytes,
                                     solver_item, solver_items)
 from ..core.monitors import FieldProbe
 from ..core.solver_base import PhysicsSolver
-from .assembly import (_element_groups, _lagrange_at, _weights, assemble_edge_load, assemble_edge_mass, assemble_load,
-                       assemble_mass, assemble_stiffness, element_basis_integrals, element_gradient_integrals,
-                       pattern_sum)
+from .assembly import (SplitCoefficient, _element_groups, _lagrange_at, _weights, assemble_edge_load,
+                       assemble_edge_mass, assemble_load, assemble_mass, assemble_stiffness, element_basis_integrals,
+                       element_gradient_integrals, pattern_sum, scatter_local, stiffness_degree)
 from .coefficient_pde import DeformedMesh
 from .dofs import lagrange_dofs
 from .elements import element_geometry, lagrange_basis
@@ -91,19 +93,215 @@ class FEMDiffusionSystemCommon:
         self._free = self._fixed = self._dof_owner = None
         self._coupling = None       # reduced rows x fixed columns of the last assembly (the lift)
         self._lift = self._static_load = self._load = self._solution = None
-        # periodic / sector ties (fem.periodic_constraints; FEMDiffusionSystem3D.add_periodic_pairs): the free dofs
-        # solve on their class roots, P^T K P; None: the free dofs themselves
+        # periodic / sector / electrode ties (fem.periodic_constraints; add_periodic_pairs): classes on the full-mesh
+        # numbering (2D: restricted to the active dof map per assembly); the free dofs solve on their class roots,
+        # P^T K P (reduction); None: the free dofs themselves
         self.periodic = None
         self.reduction = None
+        self.stretch = None   # fem.infinite_elements.InfiniteElementMap of an infinite-element layer, or None
+        self._infinite_conditions = None   # (add_fixed_dofs handle, add_held index or None) holding it at infinity
+        self.exterior = None  # fem.bem_coupling.ExteriorBlock of a FEM-BEM exterior (set_exterior_block), or None
         self._capacity_diagonal = None   # lumped / nodal capacity of the last assembly per system dof (None: none)
         # optional extra operator term: extra_operator(element ids, their dofs (m, n_local) in the assembly numbering,
         # n_dofs, the (n_elements, d, d) tensor) -> host CSR (n_dofs, n_dofs) added to every assembly (heat_fluid's
         # edge-based convection rows; a nonsymmetric term needs a linear solver that does not assume symmetry)
         self.extra_operator = None
+        # interface layers (add_interface_layer; fem.interface_layers): [facets, coefficient, version] per layer, the
+        # split of their union (None: no layer or no facet) grouped on `interface_elements`
+        self.interface_layers = []
+        self.interface_split = None
+        self.interface_elements = None
+        # thin conducting shells (add_shell; fem.surface_stiffness): [facets, coefficient, version] per shell; their
+        # (ShellTraces, facet blocks) on the last assembly's map; carriers (2D): bool per element of the elements of
+        # the last assembly active only for a shell (no term of their own), None without one
+        self.shells = []
+        self._shell_parts = {}
+        self.carriers = None
+        self._orphans = None   # 2D: bool per map dof of the carriers' dofs held at their values
 
     def _full_ids(self, ids) -> np.ndarray:
         """Full-mesh ids (into `values`) of system dofs (the numbering of _free / _fixed)."""
         raise NotImplementedError
+
+    def _window_side(self, face) -> np.ndarray:
+        """Int64 mesh edges (2D) / faces (3D) of the window on an outer face."""
+        raise NotImplementedError
+
+    # ---- interface layers (thin resistive films, contact resistances) ----
+    def add_interface_layer(self, facets, coefficient, elements=None) -> int:
+        """Thin layer on interior facets (2D mesh edges, 3D mesh faces) across which the unknown jumps: the flux h (u0
+        - u1) crosses it, h [c u / m^2 per unit jump] a film's sigma_film / d (k_film / d for heat), a contact
+        conductance per area, or their series / parallel combination (real >= 0: a number, one per mesh facet, or
+        a callable f(points, facets); fem.interface_layers.interface_coupling_matrix). The dofs are doubled along
+        the union of every layer (split_interface: sides grouped on `elements`, default the window elements; pass
+        the elements that carry the unknown, so a film ending on an insulator splits to its end; one set per
+        system). Before the first assembly only: the full numbering grows by the copies, appended (full ids taken
+        before keep their dofs and name the first side; `values` of a copy start at its original's). Returns the
+        handle of set_interface_coefficient."""
+        if self._matrix is not None:
+            raise RuntimeError(f'{self.label()}: interface layers are added before the first assembly (they change '
+                               'the dof numbering)')
+        mask = self.window_elements if elements is None else np.asarray(elements, dtype=bool)
+        if mask.shape != (self.mesh.n_elements,):
+            raise ValueError(f'{self.label()}: interface elements of shape {mask.shape}, expected '
+                             f'({self.mesh.n_elements},)')
+        if self.interface_elements is not None and not np.array_equal(mask, self.interface_elements):
+            raise ValueError(f'{self.label()}: every interface layer of a system groups its sides on the same '
+                             'elements')
+        _check_interface_coefficient(coefficient, self.label)
+        self.interface_layers.append([np.unique(np.asarray(facets, dtype=np.int64)), coefficient, 0])
+        self.interface_elements = mask.copy()
+        self._split_interfaces()
+        self.operator_dirty = True
+        return len(self.interface_layers) - 1
+
+    def set_interface_coefficient(self, handle, coefficient) -> None:
+        """New coefficient h of an add_interface_layer handle (same facets): re-assembled at the next assembly (a
+        callable is re-evaluated: its values may have changed)."""
+        _check_interface_coefficient(coefficient, self.label)
+        entry = self.interface_layers[handle]
+        entry[1], entry[2] = coefficient, entry[2] + 1
+        self.operator_dirty = True
+
+    def _split_interfaces(self) -> None:
+        """Split the union of the layers' facets, rebuild the full maps with the copies and extend `values` (a copy
+        starts at its original's value); periodic / electrode ties are rebuilt on the new numbering."""
+        from .interface_layers import split_interface
+        facets = np.unique(np.concatenate([entry[0] for entry in self.interface_layers]))
+        split = split_interface(self.mesh, self.order, facets, self.interface_elements, label=self.label())
+        n_entities = self.values.size if self.interface_split is None else self.interface_split.n_entities
+        self.interface_split = split
+        self._apply_split(split)
+        values = np.zeros(self.full.n_dofs)
+        values[:n_entities] = self.values[:n_entities]
+        if split is not None:
+            values[n_entities:] = values[split.origin]
+        self.values = values
+        if self._periodic_pairs:
+            self._rebuild_periodic()
+
+    def _apply_split(self, split) -> None:
+        """Rebuild the full Lagrange maps on the split (None: unsplit) and drop the caches that hold the old ones."""
+        raise NotImplementedError
+
+    def _rebuild_periodic(self) -> None:
+        """PeriodicConstraints of the stored pairs on the current full numbering; ties on an entity an interface layer
+        split raise (a copy would need its own partner)."""
+        from .periodic_constraints import PeriodicConstraints
+        destination, source, sign = (np.concatenate(parts) for parts in zip(*self._periodic_pairs))
+        split = self.interface_split
+        if split is not None and np.isin(np.concatenate([destination, source]), split.origin).any():
+            raise NotImplementedError(f'{self.label()}: periodic / sector / electrode ties on dofs an interface layer '
+                                      'splits are not supported (keep the layer off tied boundaries and electrodes)')
+        self.periodic = PeriodicConstraints(self.full.n_dofs, destination, source, sign, label=self.label)
+        self.operator_dirty = True
+
+    def _interface_terms(self, kept, dofs, key, elements, axisymmetric) -> list:
+        """Coupling CSRs of the layers on an assembly map (kept while dofs / key, facets, coefficient and version
+        repeat); a complex result raises (the system is real)."""
+        from .interface_layers import interface_coupling_matrix
+        if self.interface_layers and self.stretch is not None and self.interface_split is not None:
+            touched = _facet_elements(self.mesh)[self.interface_split.facets]
+            if self.stretch.layer[touched[touched >= 0]].any():
+                raise NotImplementedError(f'{self.label()}: an interface layer inside the infinite-element layer is '
+                                          'not mapped')
+        terms = []
+        for index, (facets, coefficient, version) in enumerate(self.interface_layers):
+            if not facets.size:
+                continue
+
+            def build(facets=facets, coefficient=coefficient):
+                matrix = interface_coupling_matrix(dofs, facets, coefficient, elements=elements,
+                                                   axisymmetric=axisymmetric)
+                if np.iscomplexobj(matrix.data):
+                    raise ValueError(f'{self.label()}: an interface coefficient is complex; this system is real')
+                return matrix
+            terms.append(kept.term(f'interface {index}', (key, facets, coefficient, version), build))
+        return terms
+
+    def _refuse_interface_facets(self, facets, what) -> None:
+        """NotImplementedError when mesh facets of a one-sided term (a Robin / flux condition) lie on an interface
+        layer: which side it acts on would be arbitrary."""
+        split = self.interface_split
+        if split is not None and len(facets) and np.isin(facets, split.facets).any():
+            raise NotImplementedError(f'{self.label()}: {what} on an interface layer is not supported (it would act on '
+                                      'one side of the doubled dofs only)')
+
+    # ---- thin conducting shells (tangential conduction along facets) ----
+    def add_shell(self, facets, coefficient) -> int:
+        """Thin conducting shell on mesh facets (2D mesh edges, 3D mesh faces; outer or interior): the tangential
+        stiffness int_S h grad_t u . grad_t v dS of the traces beside them (fem.surface_stiffness), h [c u x m] a sheet
+        conductance sigma d (real >= 0: a number, one per mesh facet or a callable f(points, facets)). The trace is the
+        active elements' beside each facet; a facet with none (an insulator under the shell, its outer face) reads a
+        carrier element: 2D adds it to the active map and holds its dofs no active element or shell trace uses at their
+        values (untied ones; `carriers`), 3D adds the shell's trace dofs to the active dofs (a Dirichlet face holds the
+        shell dofs on it even without an active element beside it). Facets on dofs an interface layer doubles take the
+        linear-profile film form. Zero row sums: anchors nothing. Not in an infinite-element layer. Any time (re-
+        assembly); returns the handle of set_shell_coefficient."""
+        facets = np.unique(np.asarray(facets, dtype=np.int64))
+        if not facets.size:
+            raise ValueError(f'{self.label()}: a shell needs at least one facet')
+        _check_interface_coefficient(coefficient, self.label, 'a shell')
+        self.shells.append([facets, coefficient, 0])
+        self.operator_dirty = True
+        return len(self.shells) - 1
+
+    def set_shell_coefficient(self, handle, coefficient) -> None:
+        """New coefficient h of an add_shell handle (same facets): re-assembled at the next assembly."""
+        _check_interface_coefficient(coefficient, self.label, 'a shell')
+        entry = self.shells[handle]
+        entry[1], entry[2] = coefficient, entry[2] + 1
+        self.operator_dirty = True
+
+    def shell_parts(self, handle) -> tuple:
+        """(fem.surface_stiffness.ShellTraces, facet blocks (k, n, n) with h) of a shell on the last assembly's map
+        (2D: `dofs`, 3D: `full`; the map of `values` of the last solve). RuntimeError before an assembly."""
+        parts = self._shell_parts.get(int(handle))
+        if parts is None:
+            raise RuntimeError(f'{self.label()}: shell {handle} needs an assembly of the current operator')
+        return parts
+
+    def _shell_carriers(self, active) -> np.ndarray | None:
+        """Bool per element of the window elements a shell facet with no `active` element beside it reads (None:
+        none)."""
+        if not self.shells:
+            return None
+        from .surface_stiffness import shell_carriers
+        facets = np.unique(np.concatenate([entry[0] for entry in self.shells]))
+        carrier = shell_carriers(self.mesh, facets, active, self.window_elements)
+        mask = np.zeros(self.mesh.n_elements, dtype=bool)
+        mask[carrier[carrier >= 0]] = True
+        return mask if mask.any() else None
+
+    def _shell_terms(self, kept, dofs, solved, axisymmetric) -> list:
+        """Shell CSRs on an assembly map (kept while map, solved set, facets, coefficient and version repeat); their
+        parts kept for shell_parts. A complex result or a shell touching the infinite-element layer raises."""
+        if not self.shells:
+            return []
+        from .surface_stiffness import facet_stiffness_blocks, shell_matrix, shell_traces
+        if self.stretch is not None:
+            off = self.stretch.layer | self.stretch.outside
+            for facets, _, _ in self.shells:
+                sides = _facet_elements(self.mesh)[facets]
+                if off[sides[sides >= 0]].any():
+                    raise NotImplementedError(f'{self.label()}: a shell touching the infinite-element layer is not '
+                                              'mapped (keep shells in the modelled region)')
+        terms = []
+        for index, (facets, coefficient, version) in enumerate(self.shells):
+            def build(index=index, facets=facets, coefficient=coefficient):
+                traces = shell_traces(dofs, facets, solved, self.window_elements)
+                blocks = facet_stiffness_blocks(dofs, facets, coefficient, axisymmetric=axisymmetric)
+                if np.iscomplexobj(blocks):
+                    raise ValueError(f'{self.label()}: a shell coefficient is complex; this system is real')
+                self._shell_parts[index] = (traces, blocks)
+                return shell_matrix(dofs, traces, blocks)
+            terms.append(kept.term(f'shell {index}', (dofs, solved, facets, coefficient, version), build))
+        return terms
+
+    def _shell_dofs(self) -> np.ndarray:
+        """Sorted int64 trace dofs of every shell on the last assembly's map (empty without shells)."""
+        parts = [self._shell_parts[index][0].dofs() for index in range(len(self.shells)) if index in self._shell_parts]
+        return np.unique(np.concatenate(parts)) if parts else np.zeros(0, dtype=np.int64)
 
     # ---- conditions and sources ----
     def _next_sequence(self) -> int:
@@ -187,11 +385,156 @@ class FEMDiffusionSystemCommon:
             diagonal += nodal_capacity
         return consistent, diagonal
 
+    # ---- infinite elements ----
+    def set_infinite_elements(self, mapping) -> np.ndarray:
+        """Make `mapping` (fem.infinite_elements.InfiniteElementMap of this mesh) the infinite-element layer: its
+        stiffness integrates over the mapped exterior (`stretch`), its outer surface and the elements beyond it
+        (`outside`) are held at u = 0 (the far field: ground at infinity; a grounded enclosure for a finite pole).
+        Stiffness only: loss, capacity, sources and an extra_operator on the layer raise at assembly / solve; bodies,
+        outlines and point sources inside the layer are the caller's to refuse. One layer per system; returns the
+        int64 full-mesh ids of the held outer-surface dofs."""
+        mesh = self.mesh
+        dimensions = mesh.points.shape[1]
+        if self.stretch is not None:
+            raise ValueError(f'{self.label()}: one infinite-element layer per system (select every part of it in one '
+                             'feature)')
+        if self.exterior is not None:
+            raise ValueError(f'{self.label()}: infinite elements and a BEM exterior are two open boundaries; keep one')
+        if mapping.dimensions != dimensions or np.shape(mapping.layer) != (mesh.n_elements,):
+            raise ValueError(f'{self.label()}: the infinite-element map is not one of this {dimensions}D mesh')
+        entity_dofs = self.full.edge_dofs if dimensions == 2 else self.full.face_dofs
+        outer = layer_outer_surface(mesh, mapping, [self._window_side(face) for face in self.face_conditions
+                                                    if face not in mapping.layer_faces])
+        if not outer.size:
+            raise ValueError(f'{self.label()}: the infinite-element layer has no outer surface on the mesh (it must '
+                             'end on the window edge or on elements beyond it)')
+        ids = entity_dofs(outer)
+        self.stretch = mapping
+        held = self.add_held(mapping.outside, 0.0) if mapping.outside.any() else None
+        self._infinite_conditions = (self.add_fixed_dofs(ids, 0.0), held)
+        self.operator_dirty = True
+        return ids
+
+    def infinity_reaction(self) -> float:
+        """Reaction (A u - b summed) of the last solve over the dofs the infinite-element layer's conditions own (its
+        outer surface and the held elements beyond it; a dof a later condition took counts there): the flux entering
+        the domain from infinity [c u per m; axisymmetric per radian], minus what the domain sends there. ValueError
+        without a layer."""
+        if self._infinite_conditions is None:
+            raise ValueError(f'{self.label()}: no infinite-element layer')
+        if self._load is None or self._dof_owner is None:
+            raise RuntimeError(f'{self.label()}: the flux to infinity needs a solve first')
+        handle, held = self._infinite_conditions
+        sequences = [self.fixed_dofs[handle][2]] + ([] if held is None else [self.held[held][2]])
+        return self.reaction(np.flatnonzero(np.isin(self._dof_owner, sequences)))
+
+    # ---- FEM-BEM exterior (fem.bem_coupling) ----
+    def set_exterior_block(self, block) -> None:
+        """Make `block` (fem.bem_coupling.ExteriorBlock on this mesh's full numbering; None: none) the exterior: its
+        coefficient x unit Steklov block joins every assembled operator on its trace dofs (dense: n^2 entries in the
+        pattern and the factor; symmetric, so the solvers' symmetry holds), anchoring them when block.anchors. Not
+        beside an infinite-element layer; at assembly every trace dof must be active (a solved element beside the
+        exterior faces) and none split by an interface layer (ValueError / NotImplementedError there)."""
+        if block is not None:
+            if self.stretch is not None:
+                raise ValueError(f'{self.label()}: a BEM exterior and infinite elements are two open boundaries; keep '
+                                 'one')
+            ids = np.asarray(block.full_ids, dtype=np.int64)
+            if ids.size and (ids.min() < 0 or ids.max() >= self.full.n_dofs):
+                raise ValueError(f'{self.label()}: the exterior block has trace dofs outside 0 .. '
+                                 f'{self.full.n_dofs - 1}')
+        self.exterior = block
+        self.operator_dirty = True
+
+    def _exterior_term(self, kept, key, positions, n_dofs):
+        """Kept CSR (n_dofs, n_dofs) of the exterior block with its trace dofs at `positions` (kept while key, the
+        assembly numbering, and the block object repeat; a new coefficient is a new block)."""
+        block = self.exterior
+        split = self.interface_split
+        if split is not None and np.isin(block.full_ids, split.origin).any():
+            raise NotImplementedError(f'{self.label()}: an interface layer splits dofs on the BEM exterior boundary '
+                                      '(keep films / contact layers off the exterior faces)')
+        return kept.term('exterior', (key, block), lambda: block.csr(positions, n_dofs))
+
+    def exterior_incident_load(self, field, offset) -> np.ndarray:
+        """Full-numbering float64 load of an incident potential u_inc(x) = offset - field . x (the unknown's units,
+        field (d,) the applied uniform field, x the mesh coordinates) on the BEM exterior (fem.bem_coupling header:
+        the exterior carries the scattered u - u_inc): coefficient x (unit D u_inc on the trace dofs + the face flux
+        int du_inc/dn v of every exterior face). The flux part is this system's own face load, so a medium of the
+        exterior's coefficient reproduces u_inc exactly (a P2 trace's flux on split P1 hats would not). The caller
+        checks u_inc against the image planes (bem_coupling.incident_plane_problems). ValueError without an exterior
+        or for a field of another dimension."""
+        block = self.exterior
+        if block is None:
+            raise ValueError(f'{self.label()}: an incident field needs a BEM exterior (set_exterior_block)')
+        dimensions = self.mesh.points.shape[1]
+        field = np.asarray(field, dtype=np.float64)
+        if field.shape != (dimensions,) or not np.all(np.isfinite(field)) or not math.isfinite(float(offset)):
+            raise ValueError(f'{self.label()}: the incident field must be {dimensions} finite components and a '
+                             f'finite offset, got {field.tolist()!r}, {offset!r}')
+        incident = float(offset) - self.full.dof_points()[block.full_ids] @ field
+        load = np.zeros(self.full.n_dofs)
+        load[block.full_ids] = block.unit @ incident
+        for face in block.faces:
+            normal_gradient = -float(field['xyz'.index(face[0])]) * (1.0 if face.endswith('hi') else -1.0)
+            if normal_gradient != 0.0:
+                load += self._outer_face_load(face, normal_gradient)
+        load *= block.coefficient
+        return load
+
+    def _outer_face_load(self, face, value) -> np.ndarray:
+        """Full-numbering int g phi_i over the window edges (2D) / faces (3D) of an outer face, g = value."""
+        raise NotImplementedError
+
     def free_ids(self) -> np.ndarray:
         """Full-mesh ids of the free dofs of the last assembly (the reduced unknowns, in their order)."""
         if self._free is None:
             raise RuntimeError(f'{self.label()}: assemble first')
         return self._full_ids(self._free)
+
+    def reduced_index(self, full_ids) -> np.ndarray:
+        """Int64 row / column of the factorised operator holding each full-mesh dof of the last assembly (its class
+        root's with periodic / electrode ties: an electrode's charge load and potential sit there); ValueError for a
+        dof that is fixed or in no active element."""
+        if self._free is None:
+            raise RuntimeError(f'{self.label()}: assemble first')
+        full_ids = np.asarray(full_ids, dtype=np.int64)
+        free_full = self._full_ids(self._free)   # ascending: both numberings follow the mesh entities
+        position = np.minimum(np.searchsorted(free_full, full_ids), max(free_full.size - 1, 0))
+        if full_ids.size and (not free_full.size or not np.array_equal(free_full[position], full_ids)):
+            raise ValueError(f'{self.label()}: reduced_index needs free dofs of the last assembly (some are fixed or '
+                             'in no active element)')
+        if self.reduction is None:
+            return position.astype(np.int64)
+        return self.reduction.column[position]
+
+    def fixed_ids(self) -> np.ndarray:
+        """Ascending full-mesh ids of the fixed dofs of the last assembly (Dirichlet, held, fixed or propagated through
+        a tie class)."""
+        if self._fixed is None:
+            raise RuntimeError(f'{self.label()}: assemble first')
+        return self._full_ids(self._fixed)
+
+    def class_reaction(self, column) -> float:
+        """Signed sum of (A u - b)_i of the last solve over the free dofs of one reduced column (a tie class: an
+        electrode with its periodic images, s_i = +-1 relative to the class root; without ties the one free dof at
+        that position): its net balance, ~0 at a solve (the linear solver's tolerance). With a load b_m on member m
+        (sign s_m), s_m x this + b_m is the flux the class sends into the domain [c u per m; per radian on (r, z)]. Row
+        gathers of the class only (no full product)."""
+        if self._load is None:
+            raise RuntimeError(f'{self.label()}: solve first')
+        column = int(column)
+        if self.reduction is None:
+            picked, signs = np.array([column], dtype=np.int64), np.ones(1)
+        else:
+            picked = np.flatnonzero(self.reduction.column == column)
+            signs = self.reduction.sign[picked]
+        if not picked.size or picked.max() >= self._free.size:
+            raise ValueError(f'{self.label()}: class_reaction: no free dof in reduced column {column}')
+        members = self._free[picked]
+        rows = self._matrix[members]
+        weights = np.repeat(signs, np.diff(rows.indptr)) * rows.data
+        return float(weights @ self.values[self._full_ids(rows.indices)] - signs @ self._load[members])
 
     def reduced_residual(self, values) -> np.ndarray:
         """Residual (reduced A) u_free + lift - load_free of the last solve's system at full-numbering `values` (the
@@ -206,6 +549,35 @@ class FEMDiffusionSystemCommon:
         into the PML ring / shell as a solve does."""
         self.values[self._full_ids(self._free)] = free_values
         self._extend_padding()
+
+    def solve_state(self) -> dict:
+        """What solves and value-only condition changes (a Dirichlet / held value, a Robin external: the refresh of
+        the constant terms) replace on the last assembly: values (copied), load, lift, static load and dof owners
+        (reassigned, kept by reference), the stale mark, the iterative start (copied), n_solves and the linear solver's
+        last-solve record. restore_solve_state puts them back exactly, for a caller solving other values on the kept
+        factor in between (potential terminal_matrix's difference columns). RuntimeError before a solve or while the
+        operator is dirty."""
+        if self.operator_dirty or self._load is None:
+            raise RuntimeError(f'{self.label()}: solve_state needs a solve on the current assembly')
+        return {'values': self.values.copy(), 'load': self._load, 'lift': self._lift,
+                'static_load': self._static_load, 'owner': self._dof_owner, 'stale': self._constants_stale,
+                'solution': None if self._solution is None else self._solution.copy(), 'n_solves': self.n_solves,
+                'record': solve_record(self.linear_solver), 'start': self._solution}
+
+    def restore_solve_state(self, state) -> None:
+        """Write a solve_state back (once). RuntimeError (nothing written) when the operator was re-assembled since
+        (dirty, or a new factorisation: _factorize allocates a new iterative start): the state belongs to an older
+        one."""
+        if self.operator_dirty or self._solution is not state['start']:
+            raise RuntimeError(f'{self.label()}: the operator was re-assembled since solve_state; the last solve '
+                               'cannot be restored on it')
+        self.values[...] = state['values']
+        self._load, self._lift, self._static_load = state['load'], state['lift'], state['static_load']
+        self._dof_owner, self._constants_stale = state['owner'], state['stale']
+        if state['solution'] is not None:
+            self._solution[...] = state['solution']
+        self.n_solves = state['n_solves']
+        restore_solve_record(self.linear_solver, state['record'])
 
     def _extend_padding(self) -> None:
         """PML ring (triangles) / shell (tetrahedra) dofs from the window field."""
@@ -283,12 +655,36 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         self.face_conditions = {face: (EdgeCondition(), 0) for face in FACES}   # face -> (condition, sequence)
         self.edge_conditions = []   # [edges, EdgeCondition, sequence] of object outlines
         self.point_sources = {}     # node -> power (whole ring when axisymmetric)
+        self.fixed_dofs = []        # [full ids, values (per dof), sequence] of add_fixed_dofs (anchors, potentials)
+        self._periodic_pairs = []   # (destination, source, sign) full ids of add_periodic_pairs
+        self._active_periodic = None   # (DofMap, full classes, their restriction to it) of the last assembly
+        self._layer_nodes = None    # mesh nodes inside an infinite-element layer (no point source there)
         self.dofs = None            # DofMap of the active elements (last assembly)
         self._face_edges = {}
         self._ring = None
 
     def _full_ids(self, ids) -> np.ndarray:
         return self.dofs.global_ids[ids]
+
+    def _window_side(self, face) -> np.ndarray:
+        return self.face_edges(face)
+
+    def _outer_face_load(self, face, value) -> np.ndarray:
+        return assemble_edge_load(self.full, self.face_edges(face), value, axisymmetric=self.axisymmetric)
+
+    def _apply_split(self, split) -> None:
+        from .interface_layers import split_dof_map
+        self.full = split_dof_map(lagrange_dofs(self.mesh, self.order, geometry_order=self.geometry_order), split)
+        self._dof_map_cache = self._geometry_full = self._ring = self._active_periodic = None
+        self._terms = KeptTerms()
+        if self.point_sources:
+            self._refuse_split_nodes(list(self.point_sources))
+
+    def _refuse_split_nodes(self, nodes) -> None:
+        """NotImplementedError for a point source on a node an interface layer splits (which side would take it)."""
+        split = self.interface_split
+        if split is not None and np.isin(np.asarray(nodes, dtype=np.int64), split.origin).any():
+            raise NotImplementedError(f'{self.label()}: a point source on an interface layer node is not supported')
 
     def set_geometry(self, view) -> None:
         """Mesh view the next assembly integrates on: `mesh` itself or a fem.coefficient_pde.DeformedMesh of it (a
@@ -324,6 +720,49 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         ids = np.unique(self.full.element_dofs[np.asarray(element_mask, dtype=bool)])
         self.values[ids] = value
 
+    def add_fixed_dofs(self, dof_ids, values) -> int:
+        """Fix u = values (a number or one per dof) on explicit full-mesh dofs (an anchor, a boundary potential, the
+        outer surface of an infinite-element layer); returns its handle for set_fixed_dofs. Dofs of no active element
+        are skipped at assembly."""
+        self.fixed_dofs.append([np.zeros(0, dtype=np.int64), np.zeros(0), 0])
+        handle = len(self.fixed_dofs) - 1
+        self.set_fixed_dofs(handle, dof_ids, values)
+        return handle
+
+    def set_fixed_dofs(self, handle, dof_ids, values) -> None:
+        """Replace the dofs / values of an add_fixed_dofs handle (empty ids: none); it takes a new sequence, so it wins
+        dofs shared with every earlier condition."""
+        ids = np.asarray(dof_ids, dtype=np.int64).reshape(-1)
+        if ids.size and (ids.min() < 0 or ids.max() >= self.full.n_dofs):
+            raise ValueError(f'{self.label()}: a fixed dof lies outside 0 .. {self.full.n_dofs - 1}')
+        values = np.broadcast_to(np.asarray(values, dtype=np.float64), ids.shape).copy()
+        self.fixed_dofs[handle] = [ids, values, self._next_sequence()]
+        self.values[ids] = values
+        self.operator_dirty = True
+
+    def add_periodic_pairs(self, destination, source, sign) -> None:
+        """Tie full-mesh dofs u_destination = sign u_source (+1 periodic or an equipotential electrode:
+        periodic_constraints.electrode_pairs, -1 antiperiodic; fem.periodic_constraints). The classes are built on the
+        full numbering and restricted to the active dofs per assembly (a member of no active element drops out, the
+        class stays tied through it); the free dofs solve on their class roots (P^T K P, pattern-stable), fixed values
+        propagate through the classes (a fixed member fixes its class; disagreeing fixed members raise)."""
+        destination = np.asarray(destination, dtype=np.int64).reshape(-1)
+        self._periodic_pairs.append((destination, np.asarray(source, dtype=np.int64).reshape(-1),
+                                     np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
+        self._active_periodic = None
+        self._rebuild_periodic()
+
+    def _periodic_on(self, dofs):
+        """The periodic classes restricted to an active dof map (None without ties), kept while map and pairs
+        repeat."""
+        if self.periodic is None:
+            return None
+        kept = self._active_periodic
+        if kept is None or kept[0] is not dofs or kept[1] is not self.periodic:
+            restricted = self.periodic.restricted(dofs.global_ids)
+            kept = self._active_periodic = (dofs, self.periodic, restricted if restricted.tied.size else None)
+        return kept[2]
+
     def set_loss(self, element_mask, coefficient, external) -> None:
         """Replace every volumetric loss by a (u - external) on the masked elements (for a physics owning the whole
         loss term: potential's electrolytes)."""
@@ -336,6 +775,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         node = int(node)
         if not 0 <= node < self.mesh.n_points:
             raise ValueError(f'{self.label()}: node {node} is not a mesh node')
+        self._refuse_split_nodes([node])
         self.point_sources[node] = self.point_sources.get(node, 0.0) + float(power)
 
     def row_sum_masses(self, density, elements) -> np.ndarray:
@@ -345,7 +785,10 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         if self.geometry is self.mesh:
             return assemble_load(self.full, density, axisymmetric=self.axisymmetric)
         if self._geometry_full is None:
-            self._geometry_full = lagrange_dofs(self.geometry, self.order, geometry_order=self.geometry_order)
+            from .interface_layers import split_dof_map
+            self._geometry_full = split_dof_map(lagrange_dofs(self.geometry, self.order,
+                                                              geometry_order=self.geometry_order),
+                                                self.interface_split)
         view_full = self._geometry_full
         result = np.zeros(self.full.n_dofs)
         result[np.searchsorted(self.full.global_ids, view_full.global_ids)] = assemble_load(
@@ -382,14 +825,24 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             capacity_over_dt = np.broadcast_to(np.asarray(capacity_over_dt, dtype=np.float64), (mesh.n_elements,))
             active |= capacity_over_dt > 0.0
         active &= self.window_elements
+        solved = active
+        carriers = self._shell_carriers(solved)   # shells over unsolved elements: their carriers join the map
+        if carriers is not None:
+            active = solved | carriers
         if not active.any():
             raise ValueError(f'{self.label()}: no window element conducts, loses or stores (all coefficients 0)')
         dofs = self._active_dof_map(active)
         axisymmetric = self.axisymmetric
         kept = self._terms
+        stretch = self.stretch
+        coefficient = tensor
+        if stretch is not None:   # infinite-element layer: det F F^-1 C F^-T (x r' / r) at its rule points
+            self._check_layer_terms(capacity_over_dt, nodal_capacity)
+            coefficient = SplitCoefficient(tensor, stretch.stiffness_coefficient(tensor, axisymmetric), stretch.layer,
+                                           degree=stretch.quadrature_degree(stiffness_degree(dofs, axisymmetric)))
         # terms whose inputs repeat (k in a radiation / sigma(T) loop) are kept, not re-assembled
-        terms = [kept.term('stiffness', (dofs, tensor),
-                           lambda: assemble_stiffness(dofs, tensor, axisymmetric=axisymmetric))]
+        terms = [kept.term('stiffness', (dofs, tensor, stretch),
+                           lambda: assemble_stiffness(dofs, coefficient, axisymmetric=axisymmetric))]
         storing = active & (self.loss_coefficient > 0.0)
         if self.loss_coefficient.any():
             loss = self.loss_coefficient
@@ -410,27 +863,70 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         inside = dofs.element_position >= 0
         for index, (edges, condition, _) in enumerate(self._all_edge_conditions()):
             if len(edges) and robin_assembled(condition):
+                self._refuse_interface_facets(edges, 'a Robin condition')
                 terms.append(kept.term(f'robin {index}', (dofs, edges, condition.h), lambda: assemble_edge_mass(
                     dofs, edges, condition.h, axisymmetric=axisymmetric)))
                 anchoring = robin_anchoring(edges, condition)
                 first, second = side_members(mesh.edge_elements[anchoring], inside)
                 anchored_dofs[dofs.edge_dofs(anchoring[first | second])] = True
+        if self.exterior is not None:   # FEM-BEM exterior: a dense block on its trace dofs (fem.bem_coupling)
+            ids = self.exterior.full_ids
+            position = np.minimum(np.searchsorted(dofs.global_ids, ids), dofs.n_dofs - 1)
+            if not np.array_equal(dofs.global_ids[position], ids):
+                raise ValueError(f'{self.label()}: {int(np.sum(dofs.global_ids[position] != ids)):,} dofs of the BEM '
+                                 'exterior boundary lie in no solved element: the elements beside the exterior faces '
+                                 'must conduct / hold the field')
+            terms.append(self._exterior_term(kept, dofs, position, dofs.n_dofs))
+            if self.exterior.anchors:
+                anchored_dofs[position] = True
         if self.extra_operator is not None:   # zero row sums assumed: it anchors nothing
             terms.append(self.extra_operator(dofs.elements, dofs.element_dofs, dofs.n_dofs, tensor))
+        terms.extend(self._interface_terms(kept, dofs, dofs, None, axisymmetric))   # zero row sums: no anchor
+        terms.extend(self._shell_terms(kept, dofs, solved, axisymmetric))         # zero row sums: no anchor
         kept.drop_unused()
+        self.carriers = carriers
+        self._orphans = None
+        if carriers is not None:   # carrier dofs no solved element or shell trace uses: no row of their own
+            used = np.zeros(dofs.n_dofs, dtype=bool)
+            used[dofs.element_dofs[dofs.element_position[solved]].ravel()] = True
+            used[self._shell_dofs()] = True
+            self._orphans = ~used
         matrix = self._sum.sum(terms)   # pattern_sum: one pattern whatever the coefficients (cuDSS plan reuse)
-        fixed_value, _ = self._fixed_values(dofs)
+        fixed_value, _ = self._fixed_values(dofs)   # propagated through the periodic classes
         fixed = np.flatnonzero(~np.isnan(fixed_value))
         free = np.flatnonzero(np.isnan(fixed_value))
         reduced, coupling = self._split.split(matrix, free, fixed)   # value gathers while pattern and dofs repeat
+        anchored_rows = anchored_dofs[free]
+        periodic = self._periodic_on(dofs)
+        self.reduction = None if periodic is None else periodic.reduction(free)
+        if self.reduction is not None:   # periodic / sector / electrode ties: the class roots, P^T K P (kept slot map)
+            reduced = self.reduction.reduce(reduced)
+            anchored_rows = self.reduction.any_rows(anchored_rows)
         if self.require_anchors:
-            self._check_anchors(reduced, anchored_dofs[free])
+            self._check_anchors(reduced, anchored_rows)
         self.dofs, self._matrix, self._reduced = dofs, matrix, reduced
         self._free, self._fixed = free, fixed
         self._coupling = coupling
         self._refresh_constant_terms()
         self._factorize()
         self.operator_dirty = False
+
+    def _check_layer_terms(self, capacity_over_dt, nodal_capacity) -> None:
+        """NotImplementedError when a term the infinite-element map does not stretch reaches its layer: a loss or
+        capacity there, a nodal capacity or extra operator (any), a moved layer node (a moving mesh)."""
+        layer = self.stretch.layer
+        if (self.loss_coefficient[layer] > 0.0).any() or (capacity_over_dt is not None
+                                                          and (capacity_over_dt[layer] > 0.0).any()):
+            raise NotImplementedError(f'{self.label()}: infinite elements carry the stiffness only (no volumetric loss '
+                                      'or capacity in the layer)')
+        if self.extra_operator is not None or nodal_capacity is not None:
+            raise NotImplementedError(f'{self.label()}: an extra operator term (convection) or a nodal capacity is not '
+                                      'mapped onto infinite elements')
+        nodes = np.unique(self.mesh.triangles[layer])
+        if self.geometry is not self.mesh and not np.array_equal(self.geometry.points[nodes], self.mesh.points[nodes]):
+            raise NotImplementedError(f'{self.label()}: the infinite-element layer cannot move (a moving mesh must '
+                                      'keep its nodes fixed)')
+        self._layer_nodes = np.setdiff1d(nodes, self.mesh.triangles[~layer])   # nodes inside the layer
 
     def _active_dof_map(self, active):
         """DofMap of the active elements: the last one while the active set repeats (its cached element integrals and
@@ -439,23 +935,45 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         if cached is not None and np.array_equal(cached[0], active):
             return cached[1]
         dofs = lagrange_dofs(self.geometry, self.order, active, geometry_order=self.geometry_order)
+        if self.interface_split is not None:   # the copies of the interface layers (fem.interface_layers)
+            from .interface_layers import split_dof_map
+            dofs = split_dof_map(dofs, self.interface_split)
         self._dof_map_cache = (active.copy(), dofs)
         return dofs
 
     def _fixed_values(self, dofs) -> tuple:
         """(value per active dof, NaN when free; sequence of the condition holding it, 0 when free) of the Dirichlet
-        edges and held regions; later sequences win shared dofs."""
+        edges, held regions and fixed dofs; later sequences win shared dofs; then propagated through the periodic
+        classes (a class with a fixed member is fixed as a whole: owner one past the last sequence)."""
         constraints = []   # (sequence, dof indices, value)
+        periodic = self._periodic_on(dofs)
+        orphans = self._orphans
+        if orphans is not None:   # shell carriers' other dofs: held at their values (first: every condition wins)
+            if periodic is not None:   # a tied one stays free: its class carries it
+                orphans = orphans.copy()
+                orphans[periodic.tied] = False
+            indices = np.flatnonzero(orphans)
+            constraints.append((0, indices, self.values[dofs.global_ids[indices]]))
         for edges, condition, sequence in self._all_edge_conditions():
             if len(edges) and condition.kind == 'dirichlet':
                 constraints.append((sequence, dofs.edge_dofs(edges), condition.value))
         for mask, value, sequence in self.held:
-            constraints.append((sequence, dofs.edge_dofs(self.mesh.element_edges[mask].ravel()), value))
+            constraints.append((sequence, self._held_dofs(dofs, mask), value))
+        if self.fixed_dofs:
+            ids = dofs.global_ids
+            for full_ids, values, sequence in self.fixed_dofs:   # full ids -> active dofs (others skipped)
+                position = np.minimum(np.searchsorted(ids, full_ids), ids.size - 1)
+                hit = ids[position] == full_ids
+                constraints.append((sequence, position[hit], values[hit]))
         fixed_value = np.full(dofs.n_dofs, np.nan)
         owner = np.zeros(dofs.n_dofs, dtype=np.int64)
         for sequence, indices, value in sorted(constraints, key=lambda entry: entry[0]):
             fixed_value[indices] = value
             owner[indices] = sequence
+        if periodic is not None:
+            propagated = periodic.propagate(fixed_value)
+            owner[np.isnan(fixed_value) & ~np.isnan(propagated)] = self._sequence + 1
+            fixed_value = propagated
         return fixed_value, owner
 
     def _refresh_constant_terms(self) -> None:
@@ -492,11 +1010,18 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             load += np.asarray(extra_load, dtype=np.float64)[dofs.global_ids]
         if source_density is not None:
             density = np.asarray(source_density, dtype=np.float64)
+            if self.stretch is not None and density[self.stretch.layer].any():
+                raise NotImplementedError(f'{self.label()}: a volume source inside the infinite-element layer is not '
+                                          'mapped (keep sources in the modelled region)')
             if density.any():
                 load += assemble_load(dofs, density, axisymmetric=axisymmetric)
         for edges, condition, _ in self._all_edge_conditions():
             if condition.kind == 'neumann' and condition.value != 0.0 and len(edges):
+                self._refuse_interface_facets(edges, 'a boundary flux')
                 load += assemble_edge_load(dofs, edges, condition.value, axisymmetric=axisymmetric)
+        if self.stretch is not None and self.point_sources and np.isin(list(self.point_sources),
+                                                                       self._layer_nodes).any():
+            raise NotImplementedError(f'{self.label()}: a point source inside the infinite-element layer is not mapped')
         for node, power in self.point_sources.items():
             load[dofs.node_dofs([node])] += power / (RING_ANGLE if axisymmetric else 1.0)
         if self._capacity_matrix is not None:
@@ -537,8 +1062,19 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         return self.reaction(face_dofs[self._dof_owner[face_dofs] == sequence])
 
     def region_dofs(self, element_mask) -> np.ndarray:
-        """Active dofs of the masked elements."""
-        return self.dofs.edge_dofs(self.mesh.element_edges[np.asarray(element_mask, dtype=bool)].ravel())
+        """Active dofs of the masked elements (of an interface layer's doubled dofs the side they hold:
+        _held_dofs)."""
+        return self._held_dofs(self.dofs, np.asarray(element_mask, dtype=bool))
+
+    def _held_dofs(self, dofs, mask) -> np.ndarray:
+        """Dofs of an assembly map on the edges of the masked elements; of a split entity only the sides the masked
+        map elements use (fem.interface_layers.held_side_dofs)."""
+        ids = dofs.edge_dofs(self.mesh.element_edges[mask].ravel())
+        if dofs.copy_origin is None:
+            return ids
+        from .interface_layers import held_side_dofs
+        positions = dofs.element_position[mask]
+        return held_side_dofs(dofs, ids, dofs.element_dofs[positions[positions >= 0]].ravel())
 
     def inward_flux(self, edges, condition) -> float:
         """Flux entering the domain through mesh edges under `condition` (dirichlet: the reaction of their dofs)."""
@@ -581,7 +1117,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             result['measure'][elements] = measure[positions]
             result['value'][elements] = np.einsum('mn,mn->m', value_integrals[positions], local)
             result['gradient'][elements] = np.einsum('mnc,mn->mc', gradient_integrals[positions], local)
-            return result
+            return self._clear_carriers(result)
         for positions, rule in _element_groups(dofs, base_degree):   # straight / curved chunks (CURVED_DEGREE)
             elements = dofs.elements[positions]
             geometry = element_geometry(mesh, elements, rule.points, self.geometry_order)
@@ -594,7 +1130,53 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             result['gradient'][elements] = np.einsum('mqc,mq->mc', point_gradients, weights)
             result['dissipation'][elements] = np.einsum('mqc,mcd,mqd,mq->m', point_gradients, tensor[elements],
                                                         point_gradients, weights)
+        return self._clear_carriers(result)
+
+    def gradient_load(self, vector, density=None) -> np.ndarray:
+        """Full-numbering load (values.size) of int grad phi_i . g (+ int phi_i f) over the elements of the last
+        assembly: g (n_elements, 2) and f (n_elements,) constant per element (x r axisymmetric, per radian); the
+        weak divergence of a P0 flux, as solve(extra_load=) takes it. Exact for P0 g on straight elements (the
+        cached element_gradient_integrals rule)."""
+        if self.dofs is None:
+            raise RuntimeError(f'{self.label()}: assemble before gradient_load')
+        dofs = self.dofs
+        source = self.full if self.geometry is self.mesh else dofs
+        elements = dofs.elements
+        positions = source.element_position[elements]
+        degree = 2 * self.order + int(self.axisymmetric)
+        vector = np.asarray(vector, dtype=np.float64)
+        if vector.shape != (self.mesh.n_elements, 2):
+            raise ValueError(f'{self.label()}: gradient load of shape {vector.shape}, expected '
+                             f'({self.mesh.n_elements}, 2)')
+        gradients = element_gradient_integrals(source, degree, self.axisymmetric)[positions]
+        local = np.einsum('mnc,mc->mn', gradients, vector[elements])
+        if density is not None:
+            _, basis = element_basis_integrals(source, degree, self.axisymmetric)
+            local += basis[positions] * np.asarray(density, dtype=np.float64)[elements, None]
+        result = np.zeros(self.values.size)
+        result[dofs.global_ids] = scatter_local(dofs.n_dofs, dofs.element_dofs, local)
         return result
+
+    def _clear_carriers(self, result) -> dict:
+        """Shell carriers (no conduction of their own, held dofs off the shell) read value and gradient 0, as unsolved
+        elements; their measure stays (a shell's surface loss is put into them)."""
+        if self.carriers is not None:
+            result['value'][self.carriers] = 0.0
+            result['gradient'][self.carriers] = 0.0
+        return result
+
+
+def _check_interface_coefficient(coefficient, label, what='an interface layer') -> None:
+    """ValueError for a complex or negative interface / shell coefficient (a callable is checked at assembly)."""
+    if callable(coefficient):
+        return
+    value = np.asarray(coefficient)
+    if np.iscomplexobj(value) or not (np.isfinite(value).all() and (value >= 0.0).all()):
+        raise ValueError(f'{label()}: {what} coefficient h must be real, finite and >= 0')
+
+
+def _facet_elements(mesh) -> np.ndarray:
+    return mesh.face_elements if mesh.points.shape[1] == 3 else mesh.edge_elements
 
 
 def diagonal_csr(values):
@@ -623,6 +1205,27 @@ def robin_anchoring(entities, condition) -> np.ndarray:
     """The entities of an assembled Robin condition that anchor (h > 0 there)."""
     h = np.asarray(condition.h)
     return entities if h.ndim == 0 else entities[h[entities] > 0.0]
+
+
+def layer_outer_surface(mesh, mapping, unstretched_sides) -> np.ndarray:
+    """Int64 mesh edges (2D) / faces (3D) on the outer surface of an infinite-element layer (mapping: its
+    InfiniteElementMap): boundary edges / faces of the layer towards the outside, the PML ring / shell or no element
+    (not the inner region) whose nodes all lie on the outer surface. Window edges / faces count only on the sides a
+    cartesian layer stretches: unstretched_sides (int64 window entities of the other outer faces) are left out, since
+    one on a mirror plane (or another unstretched side) whose corners each touch some outer face (a frame corner) is
+    no part of it (as magnetic nedelec_common3d's layer). Shared by FEMDiffusionSystemCommon.set_infinite_elements
+    and potential's AC solver."""
+    if mesh.points.shape[1] == 2:
+        sides, nodes = mesh.edge_elements, mesh.edges
+    else:
+        sides, nodes = mesh.face_elements, mesh.faces
+    candidates = np.flatnonzero(one_sided(sides, mapping.layer | mapping.inner))
+    first, second = side_members(sides[candidates], mapping.layer)
+    candidates = candidates[first | second]
+    unstretched = [np.asarray(side, dtype=np.int64) for side in unstretched_sides]
+    if unstretched:
+        candidates = np.setdiff1d(candidates, np.concatenate(unstretched))
+    return candidates[mapping.on_outer_surface(mesh.points[nodes[candidates]]).all(axis=1)]
 
 
 def window_face_edges(mesh, face) -> np.ndarray:
@@ -896,6 +1499,8 @@ class FEMDiffusionPhysicsCommon(PhysicsSolver):
         """Condition of one outer face (the window edge / faces on that side)."""
         if face not in self._faces:
             raise ValueError(f'unknown face {face!r}; expected one of {self._faces}')
+        if face in self.infinite_faces:
+            self._check_layer_face(face, bc)
         self.system.set_face_condition(face, self._condition(bc), keep_sequence=keep_sequence)
         self.bcs[face] = bc
         self._rhs_changed()
@@ -942,6 +1547,52 @@ class FEMDiffusionPhysicsCommon(PhysicsSolver):
         """target += value on the masked elements (value a number or per-element run-backend array)."""
         xp = self.xp
         target += xp.where(mask, xp.asarray(value, dtype=DTYPE), DTYPE(0.0)).astype(DTYPE, copy=False)
+
+    # ---- infinite elements ----
+    infinite = None   # fem.infinite_elements.InfiniteElementMap of set_infinite_elements (None: no layer)
+
+    @property
+    def infinite_faces(self) -> tuple:
+        """Window faces the infinite-element layer reaches (held at the far-field value with its outer surface; () with
+        no layer): callers refuse other conditions, sources and bodies there."""
+        return () if self.infinite is None else self.infinite.layer_faces
+
+    def set_infinite_elements(self, mask, kind: str, center, axis: str = 'z', pole_distance: float = 0.0):
+        """Infinite-element layer on the masked window elements (fem.infinite_elements.infinite_element_map: kind
+        'cartesian' / 'cylindrical' (3D: about `axis`; 2D ignores it) / 'spherical' (3D, axisymmetric), centre [m],
+        pole_distance [m], 0 = the outer surface at infinity): its stiffness integrates over the mapped exterior, its
+        outer surface and the elements beyond it hold the field at reference_value (ground at infinity;
+        FEMDiffusionSystemCommon.set_infinite_elements). Stiffness only; bodies, sources and outlines inside the layer
+        are the caller's to refuse (infinite_faces, infinite.layer). One layer per physics; returns the map."""
+        from .infinite_elements import infinite_element_map
+        system = self.system
+        if self.infinite is not None:
+            raise ValueError(f'{system.label()}: one infinite-element layer per physics (select every part of it in '
+                             'one feature)')
+        mesh = system.mesh
+        window = system.window_elements
+        element_nodes = mesh.triangles if mesh.points.shape[1] == 2 else mesh.tets
+        mapping = infinite_element_map(mesh.points, element_nodes, window, self.element_mask(mask) & window, kind,
+                                       center, axis=axis, pole_distance=float(pole_distance),
+                                       axisymmetric=self.axisymmetric, label=f'{system.label()} infinite elements')
+        for face in mapping.layer_faces:
+            self._check_layer_face(face, self.bcs[face])
+        system.set_infinite_elements(mapping)
+        self.infinite = mapping
+        self._values_changed()
+        self._rhs_changed()
+        return mapping
+
+    def _check_layer_face(self, face, bc) -> None:
+        """ValueError unless a face the infinite-element layer reaches keeps insulation (Neumann 0) or the far-field
+        value (Dirichlet reference_value): its window edge / faces are the layer's outer surface, held there."""
+        if bc.kind == 'neumann' and not (bc.value or 0.0):
+            return
+        if bc.kind == 'dirichlet' and float(bc.value) == self.reference_value:
+            return
+        raise ValueError(f'{self.system.label()}: face {face} is the outer surface of the infinite-element layer '
+                         f'(held at {self.reference_value:.6g}, the far field); it takes no {bc.kind} condition: '
+                         'remove it or let the layer leave that face')
 
     # ---- fields ----
     def field_dofs(self, name):
@@ -1282,6 +1933,21 @@ def fem_solve_host_ops(mesh, order, transient) -> tuple:
     if transient:   # C/dt u_old: one host CSR product (8 B value + 4 B index per entry, vector read and written)
         stream += unknowns * (12.0 * entries + 16.0)
     return (HostStream(stream), Transfer(12.0 * elements + 16.0 * unknowns), PythonCalls(_SOLVE_NUMPY_CALLS))
+
+
+def gradient_load_estimates(mesh, order, label) -> tuple:
+    """(host bytes, ops) of one FEMDiffusionSystem[3D].gradient_load with a density (the thermoelectric loads of
+    electric_currents / heat: per solve, coupled): the P0 vector and density, the cached int grad phi (n_local x d) and
+    int phi (n_local) rows, the per-element local load and its scatter, the full-numbering result; `label` names the
+    host temporaries item."""
+    from ..core.time_estimate import HostStream, PythonCalls   # lazy: estimates are CPU work of the model
+    unknowns, _ = fem_time_system(mesh, order)
+    elements = float(mesh.n_elements)
+    axes = 3 if mesh.kind == TETRAHEDRON_MESH else 2
+    local = _LOCAL_DOFS[(mesh.kind, int(order))]
+    temporaries = FLOAT64_BYTES * (elements * (2 * axes + 2 + local) + unknowns)
+    stream = FLOAT64_BYTES * (elements * (local * axes + 2 * local + axes + 1) + 2.0 * unknowns)
+    return ((label, int(temporaries)),), (HostStream(stream), PythonCalls(12))
 
 
 # ---- solve method (core.solve_method) of the diffusion physics: DiffusionSystem (core.fv_diffusion*) and the FEM

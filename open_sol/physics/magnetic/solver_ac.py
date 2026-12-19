@@ -1,5 +1,6 @@
 """Time-harmonic (eddy-current) 2D magnetic fields: MagneticPhysics' window, held cells, external-field ring and
-anchor check, solved on the host as one complex SuperLU system K(nu) + j omega sigma A / r (+ solid-conductor rows);
+anchor check, solved on the host as one complex SuperLU system K(nu) + j omega sigma A / r (+ solid-conductor rows;
+displacement_current: sigma + j omega eps0 eps_dc in the eddy term);
 exp(+j omega t) phasors, peak amplitudes. Planar A_z or axisymmetric psi = r A_phi on the planar operator. Fields on
 the Domain's xp (gpu or cpu backend). ac_nonlinearity 'effective_curve' (ac_nonlinear): a fixed point on ln nu_eff of
 the saturating cells (J_s or a B-H table); 'small_signal' needs the full nu tensor of triangles and is refused here."""
@@ -23,10 +24,12 @@ from .ac_operator import HostOperator, assemble_operator, face_fluxes_at_centres
 from .circuit import (COIL_RESULT_KEYS, ConductorRow, RecycledFactor, bordered_system,
                       coil_drive, coil_result_values, stranded_resistance)
 from .core_loss import CoreLossRegion, CoreLossSet, peak_flux_density
+from .displacement import absolute_permittivity, out_of_plane_permittivity, permittivity_columns
 from .fields import AC_FIELD_NAMES, MagneticFieldsAC2D
 from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenized_reluctivities,
                              litz_resistance_factor, litz_winding)
-from .materials import CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, PERMEABILITY_ARRAYS, SATURATION_ARRAY
+from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS,
+                        PERMITTIVITY_ARRAYS, SATURATION_ARRAY)
 from .mirror_totals import tensor_touched_faces
 from .renderer import MagneticACRenderer
 from .saturation import bh_curve
@@ -81,7 +84,9 @@ class _AssemblyOnlySolver:
 class _HostSystem:
     """Host arrays of one assembly: operator (face conductances and terms; matrix None), held mask / values, free /
     held flat indices, eliminated matrix and its held + boundary drive, conductor rows, reluctivities, conductivities
-    (raw and eddy: 0 in held and stranded cells), r_c column (1 planar) and cell areas dx dy."""
+    (raw and eddy: 0 in held and stranded cells), r_c column (1 planar), cell areas dx dy and the absolute
+    permittivity eps0 eps_dc of the cells carrying displacement current (where eddy currents may flow; None with
+    displacement_current off)."""
     operator: object
     held: np.ndarray
     held_index: np.ndarray
@@ -96,12 +101,18 @@ class _HostSystem:
     sigma_eddy: np.ndarray
     radius: np.ndarray
     cell_area: np.ndarray
+    permittivity: np.ndarray | None = None
+
+    def admittivity(self, omega) -> np.ndarray:
+        """sigma_eddy + j omega eps0 eps_dc (complex window array; sigma_eddy itself without displacement current)."""
+        return self.sigma_eddy if self.permittivity is None else self.sigma_eddy + 1j * omega * self.permittivity
 
 
 class MagneticACPhysics(MagneticPhysics):
     """curl(nu curl A) + j omega sigma A = J at one frequency (magnetic_fields_ac): one complex factor of the eliminated
     window system by the 'linear' role (host SuperLU / MUMPS / PARDISO or cuDSS, circuit.RecycledFactor), refactorised
-    only when a recycled-factor GMRES misses (operator change); fields copied to the run backend."""
+    only when a recycled-factor GMRES misses (operator change); fields copied to the run backend. displacement: sigma
+    -> sigma + j omega eps0 eps_dc in the cells carrying eddy current (vacuum eps_dc = 1 included)."""
 
     type_label = 'magnetic_fields_ac'
     _base_material_schema = MAGNETIC_AC_SCHEMA
@@ -112,9 +123,11 @@ class MagneticACPhysics(MagneticPhysics):
 
     def __init__(self, domain, frequency: float, axisymmetric: bool = False, host_solver=None,
                  nonlinearity: str = NO_NONLINEARITY, bias_physics=None, nonlinear_tolerance: float = 1e-6,
-                 nonlinear_max_iterations: int = 50, nonlinear_relaxation: float = 0.5):
+                 nonlinear_max_iterations: int = 50, nonlinear_relaxation: float = 0.5, displacement: bool = False):
         if not (math.isfinite(frequency) and frequency > 0.0):
             raise ValueError(f'magnetic_fields_ac needs a finite frequency > 0 Hz, got {frequency}')
+        self.displacement = bool(displacement)
+        self._electric_energy = 0.0   # (1/4) int eps0 eps_dc |E|^2 dV of the window (per radian), displacement only
         self.nonlinearity = check_settings('magnetic_fields_ac', nonlinearity, bias_physics)
         if self.nonlinearity == SMALL_SIGNAL:
             raise ValueError("magnetic_fields_ac: ac_nonlinearity 'small_signal' needs a triangle mesh (the "
@@ -191,9 +204,10 @@ class MagneticACPhysics(MagneticPhysics):
         names = set(names)
         if PERMEABILITY_ARRAYS & names:
             self.system.operator_dirty = True
-        if names & (CONDUCTIVITY_ARRAYS | {'mu_dc_loss', SATURATION_ARRAY}):
+        if names & (CONDUCTIVITY_ARRAYS | {'mu_dc_loss', SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}) or (
+                self.displacement and not names.isdisjoint(PERMITTIVITY_ARRAYS)):
             self._host_dirty = True
-        if names & (PERMEABILITY_ARRAYS | {SATURATION_ARRAY}):
+        if names & (PERMEABILITY_ARRAYS | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._nonlinear_stale = True
 
     def add_bh_curve(self, mask, rows) -> bool:
@@ -261,9 +275,11 @@ class MagneticACPhysics(MagneticPhysics):
                                  to_host(materials.mu_dc_yy[window]).astype(np.float64).reshape(-1)], axis=1)
         polarization = (to_host(materials.saturation_polarization[window]).astype(np.float64).reshape(-1)
                         if SATURATION_ARRAY in materials.property_names() else None)
+        scale = (to_host(materials.magnetization_scale[window]).astype(np.float64).reshape(-1)
+                 if self._ac_curves and MAGNETIZATION_SCALE_ARRAY in materials.property_names() else None)
         curves = effective_curves(np.ones(permeability.shape[0], dtype=bool), permeability, polarization,
                                   [mask for mask, _ in self._ac_curves], [curve for _, curve in self._ac_curves],
-                                  f"magnetic_fields_ac '{self.name}'", 'cell')
+                                  f"magnetic_fields_ac '{self.name}'", 'cell', scale)
         if curves is None or not curves.same_items(self._effective):
             self._effective_state = None if curves is None else curves.initial_log_reluctivity()
         self._effective = curves
@@ -301,12 +317,17 @@ class MagneticACPhysics(MagneticPhysics):
             state[array_name] = getattr(materials, array_name)
         return state
 
+    def surface_loss_density(self):
+        """None: the tensor grid has no thin layers or impedance boundaries (MagneticACFEMPhysics's port)."""
+        return None
+
     def renderer(self):
         return MagneticACRenderer(self)
 
     def scalars(self) -> dict:
-        """energy [J/m, J], eddy_loss / magnetic_loss [W/m, W] (time averages) of the window times
-        window_mirror_factor (its images on the model mirror planes), per coil COIL_RESULT_KEYS; {} before a solve."""
+        """energy [J/m, J], eddy_loss / magnetic_loss [W/m, W] (time averages; displacement_current: electric_energy
+        [J/m, J]) of the window times window_mirror_factor (its images on the model mirror planes), per coil
+        COIL_RESULT_KEYS; {} before a solve."""
         if self._n_harmonic_solves == 0:
             return {}
         power = face_power(self._host.operator, self._solution, self._host.held)
@@ -314,6 +335,8 @@ class MagneticACPhysics(MagneticPhysics):
         values = {'energy': 0.25 * ring * power.real,
                   'eddy_loss': self.window_mirror_factor * float(np.sum(self._q_eddy * self._cell_volume())),
                   'magnetic_loss': 0.5 * self.omega * ring * power.imag}
+        if self.displacement:
+            values['electric_energy'] = self.window_mirror_factor * self._electric_energy
         for coil in self.coils:
             result = self.coil_results(coil)
             values.update({f'{coil.name}_{key}': result[key] for key in COIL_RESULT_KEYS})
@@ -494,7 +517,7 @@ class MagneticACPhysics(MagneticPhysics):
             voltage = coil.mirror_factor * (self._stranded_resistance(coil) * current + 1j * self.omega * linkage)
         else:
             drive_value = self._conductor_drives[coil.name]
-            weights = (host.sigma_eddy * host.cell_area / host.radius)[mask]
+            weights = (host.admittivity(self.omega) * host.cell_area / host.radius)[mask]
             current = coil.mirror_factor * complex(np.sum(weights * (drive_value - 1j * self.omega * unknown[mask])))
             voltage = ring * drive_value
         return {**coil_result_values(current, voltage, self.omega, coil.conductor, coil.drive),
@@ -565,6 +588,19 @@ class MagneticACPhysics(MagneticPhysics):
                                       'out-of-plane value here): use the isotropic sigma_dc')
         return sigma_xx
 
+    def _permittivity(self):
+        """Host window eps_dc seen by the out-of-plane field (isotropic in-plane components required), None when no
+        material set eps_dc (vacuum, 1); read only with displacement_current."""
+        materials = self.domain.materials
+        window = self.system.window
+        values = permittivity_columns(
+            materials, PERMITTIVITY_ARRAYS,
+            lambda name: to_host(getattr(materials, name)[window]).astype(np.float64).reshape(-1),
+            f"magnetic_fields_ac '{self.name}'")
+        if values is None:
+            return None
+        return out_of_plane_permittivity(values, f"magnetic_fields_ac '{self.name}'").reshape(self.system.window_shape)
+
     def _build_host_system(self):
         """Host operator K(nu) / r-form + j omega sigma A / r, held-cell elimination and the conductor rows."""
         system = self.system
@@ -589,11 +625,18 @@ class MagneticACPhysics(MagneticPhysics):
         if self.laminations or litz:
             nu_xx, nu_yy, laminated = homogenized_reluctivities(nu_xx, nu_yy, sigma, self.omega, self.laminations,
                                                                 litz, f"magnetic_fields_ac '{self.name}'")
-        sigma_eddy = np.where(stranded | held | laminated, 0.0, sigma)
+        eddy = ~(stranded | held | laminated)   # cells whose eddy (and displacement) current flows
+        sigma_eddy = np.where(eddy, sigma, 0.0)
+        permittivity = None
+        if self.displacement:   # eps0 eps_dc of every eddy cell, vacuum (unset eps_dc = 1) included
+            eps = self._permittivity()
+            permittivity = absolute_permittivity(np.where(eddy, 1.0 if eps is None else eps, 0.0))
         cell_area = np.outer(dx, dy)
         # sigma A / r_c [c]: the midpoint of int sigma A_phi dA = int sigma psi / r dA, exact for A_phi linear in r
-        # across the cell (the uniform-field mode psi = B r^2 / 2 on any r widths)
-        sigma_weight = sigma_eddy * cell_area / radius
+        # across the cell (the uniform-field mode psi = B r^2 / 2 on any r widths); complex sigma + j omega eps0 eps_dc
+        # with the displacement current
+        admittivity = sigma_eddy if permittivity is None else sigma_eddy + 1j * self.omega * permittivity
+        sigma_weight = admittivity * cell_area / radius
         bcs = {face: getattr(self.bcs, face) for face in FACES}   # axisymmetric x_lo: conductance_factor 2 (axis)
         operator = self._operator_with(nu_xx, nu_yy, held, bcs, radius, 1j * self.omega * sigma_weight)
         held_flat = held.ravel()
@@ -608,19 +651,19 @@ class MagneticACPhysics(MagneticPhysics):
             if coil.conductor != 'solid':
                 continue
             cells = np.flatnonzero(coil.mask_window.ravel() & ~held_flat)
-            weights = sigma_weight.ravel()[cells]
-            if not np.sum(weights) > 0.0:
+            weights = sigma_weight.ravel()[cells]   # complex with the displacement current
+            if not np.sum(sigma_eddy.ravel()[cells]) > 0.0:
                 raise ValueError(f"magnetic_fields_ac '{self.name}': solid conductor '{coil.name}' has no conducting "
                                  'free cell (sigma_dc > 0)')
             value = coil.value if coil.drive == 'current' or not self._axisymmetric else coil.value / (2.0 * math.pi)
-            conductors.append(ConductorRow(coil.name, positions[cells], weights, coil.drive, value,
-                                           float(np.sum(weights))))
+            conductance = complex(np.sum(weights)) if permittivity is not None else float(np.sum(weights))
+            conductors.append(ConductorRow(coil.name, positions[cells], weights, coil.drive, value, conductance))
         # the kept operator drops its full complex CSR: only its face conductances / terms are read after this (fields,
         # power, indicator); the eliminated matrix_free is the one kept beside the factor
         self._host = _HostSystem(
             replace(operator, matrix=None), held, held_index, held_values, free_index, rows[:, free_index].tocsr(),
             operator.boundary_rhs.ravel()[free_index] - rows[:, held_index] @ held_values, tuple(conductors),
-            nu_xx, nu_yy, sigma, sigma_eddy, radius, cell_area)
+            nu_xx, nu_yy, sigma, sigma_eddy, radius, cell_area, permittivity)
         self._operator_revision += 1
         self._host_dirty = False
 
@@ -665,7 +708,8 @@ class MagneticACPhysics(MagneticPhysics):
     def _update_fields(self):
         """Phasor fields from the solution (host float64, one transfer each): B = H / nu from the face fluxes, E = (v_k -
         j omega u) / r, J_conduction = sigma_eddy E, q_eddy = sigma_eddy |E|^2 / 2, q_magnetic = omega Im(nu) |B|^2 / 2,
-        w_mag = Re(nu) |B|^2 / 4; edge-extended into the PML ring."""
+        w_mag = Re(nu) |B|^2 / 4 (J_total adds j omega eps0 eps_dc E with the displacement current, whose electric
+        energy (1/4) int eps0 eps_dc |E|^2 dV is kept for the scalars); edge-extended into the PML ring."""
         host = self._host
         system = self.system
         unknown = self._solution
@@ -680,6 +724,9 @@ class MagneticACPhysics(MagneticPhysics):
         self._q_eddy = 0.5 * host.sigma_eddy * np.abs(field_E) ** 2
         J_total = (to_host(self._source_window) + to_host(self._applied_source_window)
                    + 1j * to_host(self._applied_imag_window) + J_conduction)
+        if host.permittivity is not None:   # the displacement current and its electric energy
+            J_total = J_total + 1j * self.omega * host.permittivity * field_E
+            self._electric_energy = 0.25 * float(np.sum(host.permittivity * np.abs(field_E) ** 2 * self._cell_volume()))
         B_x2, B_y2 = np.abs(B_x) ** 2, np.abs(B_y) ** 2
         q_core = self._core_density(B_x, B_y)
         potential = unknown / host.radius

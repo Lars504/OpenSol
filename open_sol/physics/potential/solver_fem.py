@@ -1,7 +1,7 @@
 """Electric currents / electrostatics on a triangle mesh: FEMPotentialPhysics, P1 / P2
 Lagrange V on the window (fem.diffusion), planar or axisymmetric (r, z); the PotentialPhysics field names, slots, held
-regions, scalar outputs and linear electrolytes where they apply (no nonlinear electrolytes, driven terminals or
-azimuthal orders). State arrays are per element (V at the element centroid, E / J / D element means, q_joule the
+regions (floating / charge / current drives as tied electrodes: electrodes.py), scalar outputs and linear electrolytes
+where they apply (no nonlinear electrolytes, driven terminals or azimuthal orders). State arrays are per element (V at the element centroid, E / J / D element means, q_joule the
 element dissipation density, rho_ion from the element mean V); FEMPotentialMixin is the physics shared with
 FEMPotentialPhysics3D: a change to steps, sources, held reactions or publishing goes there, for both."""
 import math
@@ -18,21 +18,36 @@ from ...fem.diffusion import FEMDiffusionPhysicsBase, coefficient_tensor, elemen
 from ...fem.indicators import diffusion_indicator
 from ...fem.mesher import MERGE_TOLERANCE
 from ...fem.renderer import FEMFieldRenderer
+from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, checked_coefficient,
+                             contact_layer_notes, contact_layer_warnings, facet_nodes, film_flux, film_jump,
+                             film_quadratic, film_trace_terms, make_contact_layer)
+from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS, species_concentration
-from .solver import (HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT, RENDERERS, IonicMedium, _face_held_by,
-                     electrolyte_scalars, faces_touch_mirror, held_face_bc, ionic_medium)
+from .mhd import MOTIONAL_DRIVE_SLOT
+from .piezoresistive import RESISTIVITY_CHANGE_SLOT, piezoresistive_tensor
+from .shells import DCShellMixin
+from .solver import (DRIVE_VOLTAGE_PREFIX, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT,
+                     RENDERERS, SEEBECK_ARRAY, SEEBECK_SLOT, IonicMedium, _face_held_by, electrolyte_scalars,
+                     faces_touch_mirror, held_face_bc, ionic_medium)
+from .terminal_matrix import fem_terminal_matrix, kind_matrix
 
 
-class FEMPotentialMixin:
+class FEMPotentialMixin(DCShellMixin):
     """Potential physics over a FEMDiffusionPhysicsBase[3D] (FEMPotentialPhysics, FEMPotentialPhysics3D): kind, fields,
-    steps, sources, held regions and their reactions; a subclass gives _axes, _operator_arrays (after _init_potential)
-    and _held_dofs(region)."""
+    steps, sources, held regions and their reactions, tied (floating / charge / current) electrodes; a subclass gives
+    _axes, _operator_arrays (after _init_potential), _held_dofs(region), _electrode_dofs(region), the open-boundary
+    reads _face_dofs(face), _element_nodes(), _entity_nodes(entities), _region_outline(region) and assembles
+    through _assemble(tensor) (never system.assemble directly: the electrode / layer checks and placement); periodic
+    conditions (add_periodic_condition) and an infinite-element layer (set_infinite_elements: ground at infinity)
+    per open_boundaries.py; contact layers (add_contact_layer: fem interface layers, contact_layers.py) and their
+    _film_map(); current shells (add_current_shell: fem.diffusion add_shell, shells.DCShellMixin)."""
 
     name = 'currents'
     _probe_field = 'V'
     _axes = 'xy'   # E / flux components of the per-element fields
     _plane_tolerance = MERGE_TOLERANCE   # x the longest window side: a node this close to a window plane lies on it
     mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held fluxes join images
+    motional = None   # mhd.MotionalCurrentsFEM3D of enable_motional_emf (MHD couplings, tetrahedra only), None without
 
     def _init_potential(self, kind) -> None:
         """kind 'currents' / 'electrostatics' and its schema (before _init_fem)."""
@@ -41,10 +56,40 @@ class FEMPotentialMixin:
         self.kind = kind
         self.spec = KINDS[kind]
         self.material_schema = dict(self.spec.schema)
-        self.slot_names = (self.spec.slot,)
+        self.slot_names = ((self.spec.slot, SEEBECK_SLOT, RESISTIVITY_CHANGE_SLOT) if kind == 'currents'
+                           else (self.spec.slot,))
+        # Seebeck (currents): the element-mean grad T of the SEEBECK_SLOT (float32 (d, n_elements) run backend, None
+        # until a heat_currents_seebeck transfer) and the host float64 (n_elements, d) sigma S grad T of the last solve
+        # (None: no Seebeck current), subtracted from sigma E in J and q_joule
+        self._temperature_gradient = None
+        self._seebeck_flux = None
+        # piezoresistivity (currents, coupling solid_currents_piezoresistive): Delta rho / rho0 of the
+        # RESISTIVITY_CHANGE_SLOT, float32 (6, n_elements) run backend, None until the first transfer; folded into the
+        # operator tensor at each assembly (_coupled_tensor)
+        self._resistivity_change = None
         self.held_regions = []
+        self._electrodes = ElectrodeTies(lambda: f"{self.spec.label} '{self.name}'")   # non-voltage drives
         self._source_dirty = True
         self._tensor = None   # host (n_elements, d, d) coefficient of the last assembly
+        # open boundaries (open_boundaries.py): periodic conditions as (PeriodicCondition, destination, source) dof
+        # pairs, their faces, the nodes inside an infinite-element layer (set_infinite_elements)
+        self._periodic = []
+        self.periodic_faces = frozenset()
+        self._layer_nodes = np.zeros(0, dtype=np.int64)
+        # BEM exterior (set_bem_exterior; fem.bem_coupling): its window faces, and (faces, coefficient [c units],
+        # max boundary dofs) of the block built at assembly onto system.exterior (None: no exterior)
+        self.bem_faces = frozenset()
+        self._exterior_setup = None
+        # its applied uniform field (set_exterior_applied_field): (field tuple [V/m], potential at the origin [V]) or
+        # None; (block, applied, full-numbering load) of the last incident load; the load's sum in the last solve
+        # (exterior_flux subtracts it)
+        self._applied_field = None
+        self._incident = None
+        self._incident_total = 0.0
+        # contact layers (add_contact_layer; contact_layers.py) and the elements their sides are grouped on
+        self.contact_layers = []
+        self._contact_solved = None
+        self.current_shells = []   # add_current_shell (shells.py)
 
     # --- PhysicsSolver contract ---------------------------------------------
     def prepare(self, domain) -> None:
@@ -59,11 +104,15 @@ class FEMPotentialMixin:
             self.fields['q_joule'] = xp.zeros(count, dtype=DTYPE)
         if self.spec.with_ions:   # tetrahedra: no electrolytes, rho_ion stays 0 (the state vocabulary of the type)
             self.fields['rho_ion'] = xp.zeros(count, dtype=DTYPE)
+        if self.motional is not None:
+            self.motional.allocate(self)
         self._source_dirty = True
 
     def materials_changed(self, names) -> None:
         if set(self._operator_arrays) & set(names):
             self.system.operator_dirty = True
+        if SEEBECK_ARRAY in names:   # S(T) of a stationary loop: a new Seebeck load
+            self._source_dirty = True
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the operator or a source changed (always at the first call); probes sample after a
@@ -76,7 +125,24 @@ class FEMPotentialMixin:
         """Assembly when dirty, one solve and the published fields."""
         if self.system.operator_dirty:
             self.rebuild_operator()
-        self.system.solve(self._source())
+        if self._exterior_setup is not None:   # value-only changes skip the assembly: the planes' values here
+            self._exterior_planes()
+        extra = self._electrodes.load(self.system, self._ring_scale()) if self._electrodes else None
+        seebeck = self._seebeck_load()
+        if seebeck is not None:
+            extra = seebeck if extra is None else extra + seebeck
+        if self.motional is not None:   # int sigma (u x B) . grad v (MHD couplings)
+            motional = self.motional.load(self)
+            if motional is not None:
+                if seebeck is not None:   # q_joule would miss their cross term
+                    raise NotImplementedError(f"{self.spec.label} '{self.name}': a motional EMF (MHD) together with "
+                                              'a Seebeck current is not supported')
+                extra = motional if extra is None else extra + motional
+        incident = self._incident_load()
+        if incident is not None:
+            extra = incident if extra is None else extra + incident
+        self.system.solve(self._source(), extra)
+        self._incident_total = 0.0 if incident is None else float(incident.sum())
         self._publish()
         self._source_dirty = False
 
@@ -92,10 +158,95 @@ class FEMPotentialMixin:
         return math.inf
 
     def inject_source(self, name: str, array) -> None:
+        if name == MOTIONAL_DRIVE_SLOT and self.motional is not None:
+            self.motional.inject(array)
+            self._source_dirty = True
+            return
+        if name == SEEBECK_SLOT and SEEBECK_SLOT in self.slot_names:
+            self._inject_temperature_gradient(array)
+            return
+        if name == RESISTIVITY_CHANGE_SLOT and RESISTIVITY_CHANGE_SLOT in self.slot_names:
+            self._inject_resistivity_change(array)
+            return
         if name != self.spec.slot:
-            raise ValueError(f"{self.spec.label} '{self.name}' accepts source '{self.spec.slot}'; got '{name}'")
+            raise ValueError(f"{self.spec.label} '{self.name}' accepts sources {', '.join(self.slot_names)}; got "
+                             f"'{name}'")
         self.xp.copyto(self.fields['source'], self.xp.asarray(array, dtype=DTYPE))
         self._source_dirty = True
+
+    # --- piezoresistivity (solid_currents_piezoresistive) ----------------------
+    def _inject_resistivity_change(self, array) -> None:
+        """RESISTIVITY_CHANGE_SLOT: Delta rho / rho0 per element, (6, n_elements) Voigt xx, yy, zz, yz, xz, xy on this
+        mesh; kept in a float32 buffer, re-assembled (and re-factorised) at the next step."""
+        xp = self.xp
+        shape = (6, self.domain.mesh.n_elements)
+        if tuple(array.shape) != shape:
+            raise ValueError(f"{self.spec.label} '{self.name}': source '{RESISTIVITY_CHANGE_SLOT}' of shape "
+                             f'{tuple(array.shape)}, expected {shape} (Voigt Delta per element, same mesh)')
+        if self._resistivity_change is None:
+            self._resistivity_change = xp.zeros(shape, dtype=DTYPE)
+        xp.copyto(self._resistivity_change, xp.asarray(array, dtype=DTYPE), casting='same_kind')
+        self.system.operator_dirty = True
+
+    def _coupled_tensor(self, tensor):
+        """The assembly tensor with the piezoresistive change folded in (piezoresistive.piezoresistive_tensor; the
+        base tensor itself without a transferred change)."""
+        if self._resistivity_change is None:
+            return tensor
+        return piezoresistive_tensor(tensor, to_host(self._resistivity_change), f"{self.spec.label} '{self.name}'")
+
+    # --- Seebeck current (heat_currents_seebeck) ------------------------------
+    def _inject_temperature_gradient(self, array) -> None:
+        """SEEBECK_SLOT: element-mean grad T [K/m], one (d, n_elements) array (d = len(_axes)) on this mesh; kept in
+        a float32 buffer, re-solved at the next step."""
+        xp = self.xp
+        shape = (len(self._axes), self.domain.mesh.n_elements)
+        if tuple(array.shape) != shape:
+            raise ValueError(f"{self.spec.label} '{self.name}': source '{SEEBECK_SLOT}' of shape {tuple(array.shape)}, "
+                             f'expected {shape} (grad T per axis and element, same mesh)')
+        if self._temperature_gradient is None:
+            self._temperature_gradient = xp.zeros(shape, dtype=DTYPE)
+        xp.copyto(self._temperature_gradient, xp.asarray(array, dtype=DTYPE), casting='same_kind')
+        self._source_dirty = True
+
+    def _seebeck_load(self):
+        """Full-numbering load -int sigma S grad T . grad v of the Seebeck current (sets _seebeck_flux = sigma S grad
+        T, host float64 (n_elements, d)); None without a temperature gradient or a seebeck array, or when S grad T is 0
+        everywhere. ValueError on non-finite values; NotImplementedError when it reaches an infinite-element layer."""
+        self._seebeck_flux = None
+        materials = self.domain.materials
+        if self._temperature_gradient is None or SEEBECK_ARRAY not in materials.property_names():
+            return None
+        seebeck = np.asarray(to_host(getattr(materials, SEEBECK_ARRAY)), dtype=np.float64).reshape(-1)
+        gradient = np.asarray(to_host(self._temperature_gradient), dtype=np.float64).T   # (n, d)
+        drive = seebeck[:, None] * gradient
+        if not np.isfinite(drive).all():
+            raise ValueError(f"{self.spec.label} '{self.name}': the Seebeck drive S grad T is not finite (a diverging "
+                             'thermoelectric loop or a non-finite seebeck / temperature)')
+        if not drive.any():
+            return None
+        flux = np.einsum('mcd,md->mc', self._tensor, drive)
+        if self.infinite is not None and flux[self.infinite.layer | self.infinite.outside].any():
+            raise NotImplementedError(f"{self.spec.label} '{self.name}': a Seebeck current inside the infinite-element "
+                                      'layer is not mapped (keep thermoelectric materials in the modelled region)')
+        self._seebeck_flux = flux
+        return -self.system.gradient_load(flux)
+
+    def seebeck_heat_flux(self, out=None):
+        """S J per element [W/(m^2 K)] of the last solve (J = sigma (E - S grad T), the Peltier heat flux over T),
+        float32 (d, n_elements) on the run backend, written into `out` when given; 0 without a seebeck array."""
+        xp = self.xp
+        shape = (len(self._axes), self.domain.mesh.n_elements)
+        if out is None:
+            out = xp.zeros(shape, dtype=DTYPE)
+        materials = self.domain.materials
+        if SEEBECK_ARRAY not in materials.property_names():
+            out[...] = 0.0
+            return out
+        seebeck = xp.asarray(getattr(materials, SEEBECK_ARRAY))
+        for axis_index, axis in enumerate(self._axes):
+            xp.multiply(seebeck, self.fields[f'flux_{axis}'], out=out[axis_index])
+        return out
 
     # --- potential API (the definition callbacks) -----------------------------
     @property
@@ -113,6 +264,8 @@ class FEMPotentialMixin:
         """New voltage [V] of a voltage / terminal region (a reused sweep build): its outer faces still holding its BC,
         its outline / interface condition (outline: the add_edge_potential / add_surface_potential handle) and its
         held elements (hold: add_fixed_potential's index) take it; values only, the factor is kept."""
+        if region.drive != 'voltage':
+            raise ValueError(f"region '{region.name}' (drive {region.drive}) has no voltage to set (set_drive_target)")
         voltage = float(voltage)
         for face in region.faces:
             if _face_held_by(self.bcs[face], region):
@@ -129,8 +282,324 @@ class FEMPotentialMixin:
         self._source_dirty = True
 
     def add_held_region(self, region):
+        """Keep a voltage / terminal region for scalars(); returns it. Non-voltage drives go through add_drive_region."""
+        if region.drive != 'voltage':
+            raise ValueError(f"held region '{region.name}' (drive {region.drive}): use add_drive_region")
         self.held_regions.append(region)
         return region
+
+    def add_drive_region(self, region, mask=None, inside=None):
+        """Keep and tie a floating / charge / current-driven region (region.drive of HELD_DRIVES[kind]; voltage
+        unused): its outer faces region.faces (set insulated: the electrode takes their flux), outline edges /
+        interface faces and held elements (region.elements, or the element `mask`, which sets them; `inside` is moot
+        on element meshes) become one equipotential electrode: every dof tied to one unknown (electrodes.py), its
+        target (floating: 0; unfolded total, flux_unit) a load on it. One solve per change, exact: no unit solves, a
+        target change keeps the factor. Needs a voltage reference (_before_assembly); a dof shared with another
+        electrode raises here, one shared with a held condition or on an antiperiodic cut at assembly. Returns
+        region."""
+        label = f"{self.spec.label} '{self.name}'"
+        check_drive_region(region, self.kind, label)
+        if any(kept is region for kept in self.held_regions):
+            raise ValueError(f"{label}: region '{region.name}' was already added")
+        if mask is not None:
+            if region.elements is not None:
+                raise ValueError(f"{label}: region '{region.name}': pass its elements as region.elements or as mask, "
+                                 'not both')
+            region.elements = self.element_mask(mask).copy()
+        insulated = BCSide('neumann')
+        for face in region.faces:
+            self.set_face_bc(face, insulated)
+        conditions = {face: self.system.face_conditions[face][0] for face in region.faces}
+        dofs, surface = self._electrode_dofs(region)
+        if not dofs.size:
+            raise ValueError(f"{label}: region '{region.name}' holds no face, outline or element dof")
+        self._electrodes.add(self.system, region, dofs, surface, conditions)
+        self.held_regions.append(region)
+        self._source_dirty = True
+        return region
+
+    def set_drive_target(self, region, target) -> None:
+        """New target [flux_unit, unfolded total] of a charge / current-driven region (a reused sweep build): a new load
+        at the next solve, the factor is kept."""
+        if region.drive not in ('charge', 'current'):
+            raise ValueError(f"region '{region.name}' (drive {region.drive}) has no target to set")
+        target = float(target)
+        if not math.isfinite(target):
+            raise ValueError(f"region '{region.name}': target must be finite, got {target!r}")
+        self._electrodes.entry(region)   # raises for a region that was not added
+        region.target = target
+        self._source_dirty = True
+
+    @property
+    def drive_regions(self) -> tuple:
+        """Held regions with a non-voltage drive (floating / charge / current), in add order: one electrode each."""
+        return tuple(region for region in self.held_regions if region.drive != 'voltage')
+
+    def voltage(self, region) -> float:
+        """Potential [V] of a held region: a non-voltage drive its solved potential of the last solve, a voltage region
+        its voltage."""
+        if region.drive == 'voltage':
+            return float(region.voltage)
+        if self.system.n_solves == 0:
+            raise RuntimeError(f"{self.spec.label} '{self.name}': the voltage of '{region.name}' needs a solve first")
+        return self.reference_value + self._electrodes.potential(self.system, region)
+
+    def terminal_matrix(self) -> tuple:
+        """(names, Maxwell matrix [flux_unit / V]) of every held region at the operator of the last solve:
+        terminal_matrix.fem_terminal_matrix (difference columns on the kept factor, the last solve restored)."""
+        return fem_terminal_matrix(self)
+
+    def capacitance_matrix(self) -> tuple:
+        """terminal_matrix of electrostatics [F/m; (r, z) and 3D F]; ValueError for electric currents."""
+        return kind_matrix(self, 'electrostatics')
+
+    def conductance_matrix(self) -> tuple:
+        """terminal_matrix of electric currents [S/m; (r, z) and 3D S]; ValueError for electrostatics."""
+        return kind_matrix(self, 'currents')
+
+    # --- open boundaries (open_boundaries.py) --------------------------------
+    def set_face_bc(self, face, bc, keep_sequence=False) -> None:
+        """FEMDiffusionPhysicsBase[3D].set_face_bc; a face of a periodic condition or of the BEM exterior takes no
+        other condition."""
+        if face in self.periodic_faces:
+            raise ValueError(f"{self.spec.label} '{self.name}': {face} is a face of a periodic condition; no other "
+                             'face condition applies there')
+        if face in self.bem_faces:
+            raise ValueError(f"{self.spec.label} '{self.name}': {face} is a face of the BEM exterior (open space "
+                             'beyond it); no other face condition applies there')
+        super().set_face_bc(face, bc, keep_sequence=keep_sequence)
+
+    def add_periodic_condition(self, condition) -> None:
+        """Periodic / sector condition (model.definition_periodic.PeriodicCondition): every V dof on the source face's
+        window edge / faces ties to the dof at its image on the destination face, V_dst = sign V_src
+        (system.add_periodic_pairs; open_boundaries.periodic_face_pairs, unmatched points raise). The faces keep
+        insulation (no other face condition: set_face_bc raises); results stay those of the drawn window. At create
+        (apply_periodic_conditions), before the features; axisymmetric: a translation along z only; beside an
+        infinite-element layer its stretch must repeat across the cut (check_stretch_periodic)."""
+        from .open_boundaries import check_stretch_periodic, periodic_face_pairs
+        label = f"{self.spec.label} '{self.name}'"
+        faces = tuple(condition.faces)
+        if self._exterior_setup is not None:
+            raise ValueError(f'{label}: periodic condition {condition.name!r} beside a BEM exterior: the exterior '
+                             'boundary images its other window faces as infinite planes; a periodic structure has no '
+                             'such exterior')
+        if self.axisymmetric and (condition.symmetry.kind == 'rotation' or {'x_lo', 'x_hi'} & set(faces)):
+            raise ValueError(f'{label}: an axisymmetric model takes a periodic condition only as a translation along '
+                             f'z (y_lo -> y_hi); {condition.name!r} is a {condition.symmetry.kind} on '
+                             f"{', '.join(faces)}")
+        set_faces = [face for face in faces if face in self.bcs
+                     and not (self.bcs[face].kind == 'neumann' and not (self.bcs[face].value or 0.0))]
+        if set_faces:
+            raise ValueError(f"{label}: periodic condition {condition.name!r} sits on {', '.join(set_faces)}, which "
+                             'already carries a face condition')
+        points = self.system.full.dof_points()
+        window = tuple(float(value) for value in self.domain.mesh.window)
+        destination, source = periodic_face_pairs(condition, points, self._face_dofs, window, label)
+        check_stretch_periodic(self.infinite, points, [(condition, destination, source)], window, label)
+        self.system.add_periodic_pairs(destination, source, condition.sign)
+        self._periodic.append((condition, destination, source))
+        self.periodic_faces = self.periodic_faces | frozenset(faces)
+        self._source_dirty = True
+
+    def set_infinite_elements(self, mask, kind: str, center, axis: str = 'z', pole_distance: float = 0.0):
+        """Refused beside a BEM exterior (set_bem_exterior); FEMDiffusionPhysicsCommon.set_infinite_elements (ground
+        at infinity: the outer surface and the elements beyond it held at 0 V, a voltage reference), then the layer's
+        inside nodes for check_layer_contents (at every assembly: no held region, electrode or outline condition
+        there) and the stretch against the periodic conditions (check_stretch_periodic); returns the map."""
+        from .open_boundaries import check_stretch_periodic, layer_only
+        if self._exterior_setup is not None:
+            raise ValueError(f"{self.spec.label} '{self.name}': a BEM exterior and infinite elements are two open "
+                             'boundaries; keep one')
+        mapping = super().set_infinite_elements(mask, kind, center, axis=axis, pole_distance=pole_distance)
+        window = tuple(float(value) for value in self.domain.mesh.window)
+        check_stretch_periodic(mapping, self.system.full.dof_points(), self._periodic, window,
+                               f"{self.spec.label} '{self.name}'")
+        self._layer_nodes = layer_only(self._element_nodes(), mapping.layer, mapping.inner)
+        self.system.operator_dirty = True
+        return mapping
+
+    # --- BEM exterior (fem.bem_coupling; definition_bem_exterior.py) ----------
+    def set_bem_exterior(self, faces, coefficient, max_boundary_dofs=None) -> None:
+        """Exact open space beyond the outer faces `faces` (window faces): a homogeneous exterior of `coefficient`
+        (sigma [S/m] / eps_r, x spec.coefficient_scale) joins the operator as the dense symmetric Steklov block of
+        fem.bem_coupling on their trace dofs, built at the next assembly (refused above max_boundary_dofs trace dofs,
+        None: bem_coupling.MAX_BOUNDARY_DOFS, or the free host memory) and rebuilt when a plane changes kind. The other
+        window faces are infinite planes by images, one per axis at most: insulating / mirror (Neumann 0) or grounded
+        (0 V; a voltage region holding one counts its window part in held fluxes, the terminal matrix balances it).
+        The faces keep insulation in the FEM (the block carries their flux) and take no other condition (set_face_bc
+        raises). 3D: ground at infinity (a voltage reference); planar 2D: zero net flux into the exterior, a free
+        potential at infinity (no reference unless a plane is grounded). Not axisymmetric, beside infinite elements or
+        periodic conditions, on a moving mesh; once per physics, before the first assembly."""
+        from ...fem.bem_coupling import MAX_BOUNDARY_DOFS, checked_coefficient
+        label = f"{self.spec.label} '{self.name}'"
+        if self.axisymmetric:
+            raise ValueError(f'{label}: the BEM exterior is planar 2D or 3D (the axisymmetric kernel is not built)')
+        if self._exterior_setup is not None:
+            raise ValueError(f'{label}: one BEM exterior per physics (select all of its faces in one feature)')
+        if self.infinite is not None:
+            raise ValueError(f'{label}: a BEM exterior and infinite elements are two open boundaries; keep one')
+        if self.periodic_faces:
+            raise ValueError(f'{label}: a BEM exterior beside periodic conditions (faces '
+                             f'{", ".join(sorted(self.periodic_faces))}): the exterior images the other window '
+                             'faces as infinite planes; a periodic structure has no such exterior')
+        requested = set(faces)
+        unknown = sorted(requested - set(self._faces))
+        faces = tuple(face for face in self._faces if face in requested)
+        if unknown or not faces:
+            raise ValueError(f'{label}: the BEM exterior needs window faces of {self._faces}, got '
+                             f"{', '.join(unknown) or 'none'}")
+        set_faces = [face for face in faces if not (self.bcs[face].kind == 'neumann' and not (self.bcs[face].value
+                                                                                               or 0.0))]
+        if set_faces:
+            raise ValueError(f"{label}: the BEM exterior faces {', '.join(set_faces)} already carry a face condition "
+                             '(open space lies beyond them)')
+        held = [region.name for region in self.held_regions if set(region.faces) & set(faces)]
+        if held:
+            raise ValueError(f"{label}: held regions {', '.join(held)} hold faces of the BEM exterior")
+        limit = MAX_BOUNDARY_DOFS if max_boundary_dofs is None else int(max_boundary_dofs)
+        if limit < 1:
+            raise ValueError(f'{label}: max_boundary_dofs must be >= 1, got {max_boundary_dofs!r}')
+        coefficient = checked_coefficient(coefficient) * self.spec.coefficient_scale
+        self._exterior_setup = (faces, coefficient, limit)
+        self.bem_faces = frozenset(faces)
+        self.system.operator_dirty = True
+
+    def set_exterior_coefficient(self, coefficient) -> None:
+        """New exterior sigma / eps_r of set_bem_exterior (a reused sweep build): the unit block is kept, the operator
+        re-assembled and factorised."""
+        from ...fem.bem_coupling import checked_coefficient
+        if self._exterior_setup is None:
+            raise ValueError(f"{self.spec.label} '{self.name}': no BEM exterior (set_bem_exterior)")
+        faces, _, limit = self._exterior_setup
+        self._exterior_setup = (faces, checked_coefficient(coefficient) * self.spec.coefficient_scale, limit)
+        self.system.operator_dirty = True
+
+    def set_exterior_applied_field(self, field, potential=0.0) -> None:
+        """Uniform applied field of the BEM exterior (set_bem_exterior first): field E0 [V/m], one component per mesh
+        axis, potential [V] its potential at the coordinate origin; far away V -> potential - E0 . x (x the mesh
+        coordinates [m]) and the exterior carries the scattered rest (fem.bem_coupling header; the load
+        FEMDiffusionSystemCommon.exterior_incident_load: no re-assembly, also a reused sweep build's setter). All zero:
+        none. The window faces outside the exterior must fit it (bem_coupling.incident_plane_problems, checked at the
+        next solve): an insulating plane parallel to E0, a grounded one normal to it with the applied potential 0 V on
+        it. Planar 2D without a grounded plane leaves the potential level free (a voltage reference is still needed)."""
+        label = f"{self.spec.label} '{self.name}'"
+        if self._exterior_setup is None:
+            raise ValueError(f'{label}: an applied field needs a BEM exterior (set_bem_exterior)')
+        dimensions = len(self._faces) // 2
+        values = tuple(float(value) for value in np.ravel(field))
+        if len(values) != dimensions or not all(math.isfinite(value) for value in values + (float(potential),)):
+            raise ValueError(f'{label}: the applied field needs {dimensions} finite components and a finite potential, '
+                             f'got {field!r}, {potential!r}')
+        applied = (values, float(potential))
+        self._applied_field = None if not any(values) and applied[1] == 0.0 else applied
+        self._source_dirty = True
+
+    def _incident_load(self):
+        """Full-numbering load of the applied field on the current exterior block (None: no applied field), kept while
+        the block and the field repeat; ValueError when it does not fit the image planes."""
+        applied, block = self._applied_field, self.system.exterior
+        if applied is None:
+            return None
+        if block is None:
+            raise RuntimeError(f"{self.spec.label} '{self.name}': the applied field needs the exterior block (assemble "
+                               'first)')
+        cached = self._incident
+        if cached is not None and cached[0] is block and cached[1] == applied:
+            return cached[2]
+        from ...fem.bem_coupling import incident_plane_problems
+        field, potential = applied
+        offset = potential - self.reference_value
+        window = tuple(float(value) for value in self.system.mesh.window)
+        problems = incident_plane_problems(field, offset, block.planes, window)
+        if problems:
+            raise ValueError(f"{self.spec.label} '{self.name}': the applied field of the BEM exterior does not fit the "
+                             f"infinite planes outside it: {'; '.join(problems)}")
+        load = self.system.exterior_incident_load(field, offset)
+        self._incident = (block, applied, load)
+        return load
+
+    def _exterior_planes(self) -> tuple:
+        """((face, sign), ...) of the window faces outside the BEM exterior: +1 insulating (Neumann 0), -1 grounded
+        (Dirichlet at the reference); ValueError for any other condition or a tied (floating / charge / current)
+        electrode on one (an infinite plane carries neither)."""
+        label = f"{self.spec.label} '{self.name}'"
+        planes = []
+        for face in self._faces:
+            if face in self.bem_faces:
+                continue
+            bc = self.bcs[face]
+            if bc.kind == 'neumann' and not (bc.value or 0.0):
+                planes.append((face, 1.0))
+            elif bc.kind == 'dirichlet' and float(bc.value) == self.reference_value:
+                planes.append((face, -1.0))
+            else:
+                value = bc.value if bc.kind != 'robin' else bc.external
+                raise ValueError(f'{label}: face {face} lies outside the BEM exterior boundary, so it is an infinite '
+                                 f'plane (images): it must be insulating (Neumann 0) or grounded (0 V), not {bc.kind} '
+                                 f'{value!r}; put it in the exterior boundary or change its condition')
+        tied = [region.name for region in self.drive_regions if set(region.faces) - self.bem_faces]
+        if tied:
+            raise ValueError(f"{label}: the floating / charge / current-driven regions {', '.join(tied)} hold window "
+                             'faces outside the BEM exterior, which are infinite planes there (no tied electrode)')
+        return tuple(planes)
+
+    def _update_exterior(self) -> None:
+        """Build the exterior block on system.exterior for the current planes (fem.bem_coupling), or re-scale it to
+        the current coefficient; kept while the planes repeat."""
+        if self._exterior_setup is None:
+            return
+        from ...fem.bem_coupling import exterior_block, exterior_surface
+        label = f"{self.spec.label} '{self.name}'"
+        system = self.system
+        if system.geometry is not system.mesh:
+            raise NotImplementedError(f'{label}: a BEM exterior on a moving mesh is not supported')
+        faces, coefficient, limit = self._exterior_setup
+        planes = self._exterior_planes()
+        block = system.exterior
+        if block is None or block.planes != planes:
+            surface = exterior_surface(system.mesh, system.order, {face: system._window_side(face) for face in faces},
+                                       planes, label=f'{label} BEM exterior')
+            system.set_exterior_block(exterior_block(surface, coefficient, max_boundary_dofs=limit,
+                                                     label=f'{label} BEM exterior'))
+        elif block.coefficient != coefficient:
+            system.set_exterior_block(block.with_coefficient(coefficient))
+
+    def exterior_flux(self) -> float:
+        """Flux [flux_unit; planar 2D per metre] leaving the window through the BEM exterior faces into the exterior at
+        the last solve (> 0 out; the drawn window, no mirror factor; planar 2D without a grounded plane ~0, the
+        gauge; with an applied field the total field's flux: the block's minus the incident load's sum); 0.0 without
+        an exterior."""
+        block = self.system.exterior
+        if block is None:
+            return 0.0
+        if self.system.n_solves == 0:
+            raise RuntimeError(f"{self.spec.label} '{self.name}': the exterior flux needs a solve first")
+        return block.outward_flux(self.system.values) - self._incident_total
+
+    def exterior_plane_region(self):
+        """The voltage region holding the grounded planes of the BEM exterior (None: no exterior, no grounded plane
+        or no region holds one): its terminal-matrix row and column come from the balance (terminal_matrix).
+        ValueError when several regions hold them, or another reference (an electrolyte, a Robin / Stern condition)
+        breaks the balance."""
+        block = self.system.exterior
+        if block is None:
+            return None
+        grounded = {face for face, sign in block.planes if sign < 0.0}
+        holders = [region for region in self.held_regions if region.drive == 'voltage' and any(
+            face in grounded and _face_held_by(self.bcs[face], region) for face in region.faces)]
+        if not holders:
+            return None
+        label = f"{self.spec.label} '{self.name}'"
+        if len(holders) > 1:
+            names = ', '.join(region.name for region in holders)
+            raise ValueError(f'{label}: the grounded planes of the BEM exterior are held by {names}: they meet'
+                             ' at infinity (one terminal); select them in one voltage feature')
+        conditions = [condition for condition, _ in self.system.face_conditions.values()]
+        conditions += [entry[1] for entry in self._outline_conditions()]
+        if self.system.loss_coefficient.any() or any(condition.kind == 'robin' for condition in conditions):
+            raise ValueError(f'{label}: a terminal matrix with a grounded BEM-exterior plane needs the plane as the '
+                             'only reference beside the terminals (no electrolyte or Robin / Stern condition)')
+        return holders[0]
 
     def set_mirror_faces(self, faces) -> None:
         """Mirror planes of the model on the window edge (core.mirror.mirror_faces: EM mirror faces, symmetry feature
@@ -141,35 +610,182 @@ class FEMPotentialMixin:
     def mirror_factor(self, region) -> float:
         """core.mirror.touch_factor of the mirror faces `region` touches: a held outer face on the plane or meeting it
         (any face but the opposite one), held outline / interface / element nodes (_held_points) on the window plane."""
+        return self._mirror_factor_of(self._held_points(region), region.faces)
+
+    def _mirror_factor_of(self, points, faces=()) -> float:
+        """touch_factor of the mirror faces met by outer faces `faces` (faces_touch_mirror) or points (n, d) on their
+        window plane."""
         if not self.mirror_faces:
             return 1.0
         window = self.domain.mesh.window   # (lo..., hi...) per axis of _axes
         dimensions = len(self._axes)
         low, high = window[:dimensions], window[dimensions:]
         tolerance = self._plane_tolerance * max(hi - lo for lo, hi in zip(low, high))
-        points = self._held_points(region)
         touched = set()
         for mirror in self.mirror_faces:
             axis = self._axes.index(mirror[0])
             plane = low[axis] if mirror.endswith('lo') else high[axis]
-            if faces_touch_mirror(mirror, region.faces) or bool(
-                    (np.abs(points[:, axis] - plane) <= tolerance).any()):
+            if faces_touch_mirror(mirror, faces) or bool((np.abs(points[:, axis] - plane) <= tolerance).any()):
                 touched.add(mirror)
         return touch_factor(self.mirror_faces, touched)
 
+    # --- contact layers (contact_layers.py) -----------------------------------
+    def add_contact_layer(self, name, facets, inner, conductance=0.0, capacitance=0.0):
+        """A thin film / contact resistance on interior mesh facets (2D edges, 3D faces) oriented out of the `inner`
+        elements (one per facet; contact_layers.oriented_facets): the jump term h (V_in - V_out) with h = conductance
+        G [S/m^2] (electric_currents, > 0) or capacitance C [F/m^2] (electrostatics, > 0) per area (a number, one per
+        mesh facet or a callable f(points, facets), checked real >= 0 at every evaluation); the other one must be 0.
+        Facets on the outer surface or beside an unsolved element (no conductivity / outside the window) are dropped
+        (counted: finalize_notes / finalize_warnings; all dropped: ValueError).
+        fem.diffusion add_interface_layer on the elements solved at this call (the coefficient diagonal > 0 in the
+        window): before the first assembly, the periodic ties and tied electrodes on split dofs raise there. Returns
+        the ContactLayer (its film flux / loss: contact_layer_values)."""
+        label = f"{self.spec.label} '{self.name}' contact layer '{name}'"
+        if any(layer.name == name for layer in self.contact_layers):
+            raise ValueError(f'{label}: a contact layer of that name exists')
+        used, unused, unused_name = ((conductance, capacitance, 'capacitance') if self.kind == 'currents'
+                                     else (capacitance, conductance, 'conductance'))
+        if callable(unused) or np.asarray(unused).any():
+            raise ValueError(f'{label}: {self.spec.label} reads one coefficient; the {unused_name} must be 0')
+        coefficient = used if callable(used) else checked_coefficient(used, label, positive=True)
+        if self._contact_solved is None:
+            materials = self.domain.materials
+            solved = np.zeros(self.system.mesh.n_elements, dtype=bool)
+            for array_name in self._rendered_material_names:   # the diagonal coefficient arrays (xx, yy (, zz))
+                solved |= np.asarray(to_host(getattr(materials, array_name)), dtype=np.float64).reshape(-1) > 0.0
+            self._contact_solved = solved & self.system.window_elements
+        layer = make_contact_layer(self.domain.mesh, name, facets, inner, self._contact_solved,
+                                   coefficient if self.kind == 'currents' else 0.0,
+                                   coefficient if self.kind != 'currents' else 0.0, label)
+        layer.handle = self.system.add_interface_layer(layer.facets, self._film_coefficient(layer),
+                                                       elements=self._contact_solved)
+        self.contact_layers.append(layer)
+        self._source_dirty = True
+        return layer
+
+    def contact_layer(self, name):
+        for layer in self.contact_layers:
+            if layer.name == name:
+                return layer
+        raise KeyError(f"{self.spec.label} '{self.name}' has no contact layer '{name}'")
+
+    def _film_coefficient(self, layer):
+        """The checked coefficient h of a film for this kind: conductance (currents) or capacitance
+        (electrostatics)."""
+        return layer.conductance if self.kind == 'currents' else layer.capacitance
+
+    def contact_layer_values(self, layer) -> tuple:
+        """(flux, power) of a film at the last solve: currents (current [flux_unit] from the inner to the outer side,
+        loss int G (V_in - V_out)^2 dS [W/m planar, W axisymmetric / 3D]); electrostatics (charge int C (V_in - V_out)
+        dS [flux_unit], stored energy int C (V_in - V_out)^2 / 2 dS [J/m | J]); whole rings when axisymmetric, x the
+        mirror factor of its nodes (the unfolded film)."""
+        if self.system.n_solves == 0:
+            raise RuntimeError(f"{self.spec.label} '{self.name}': contact layer '{layer.name}' needs a solve first")
+        dofs, values = self._film_map()
+        first, second, (mass,) = film_trace_terms(dofs, layer, (self._film_coefficient(layer),),
+                                                  self.axisymmetric)
+        jump = film_jump(values, first, second)
+        mesh = self.domain.mesh
+        factor = self._ring_scale() * self._mirror_factor_of(mesh.points[facet_nodes(mesh, layer.facets).ravel()])
+        quadratic = film_quadratic(jump, mass) * (1.0 if self.kind == 'currents' else 0.5)
+        return factor * float(film_flux(jump, mass)), factor * quadratic
+
+    def _film_scalars(self) -> dict:
+        """<prefix><feature> of every contact layer (contact_layers.DC_FILM_SCALAR_PREFIXES: flux, loss / energy)."""
+        flux_prefix, power_prefix = DC_FILM_SCALAR_PREFIXES[self.kind]
+        scalars = {}
+        for layer in self.contact_layers:
+            flux, power = self.contact_layer_values(layer)
+            scalars[f'{flux_prefix}{layer.name}'] = flux
+            scalars[f'{power_prefix}{layer.name}'] = power
+        return scalars
+
     def _held_scalars(self) -> dict:
-        """current_<feature> or charge_<feature> [flux_unit] of every kept region."""
+        """current_<feature> or charge_<feature> [flux_unit] of every kept region, voltage_<feature> [V] of every
+        non-voltage drive (DRIVE_VOLTAGE_PREFIX), the contact layers' film scalars (_film_scalars), the current
+        shells' loss / energy (_shell_scalars)."""
         prefix = HELD_SCALAR_PREFIXES[self.kind]
-        return {f'{prefix}{region.name}': self.held_flux(region) for region in self.held_regions}
+        scalars = {f'{prefix}{region.name}': self.held_flux(region) for region in self.held_regions}
+        scalars.update({f'{DRIVE_VOLTAGE_PREFIX}{region.name}': self.voltage(region) for region in self.drive_regions})
+        scalars.update(self._film_scalars())
+        scalars.update(self._shell_scalars())
+        scalars.update(self._exterior_scalars())
+        return scalars
+
+    def _exterior_scalars(self) -> dict:
+        """{exterior_current | exterior_charge (EXTERIOR_SCALAR_NAMES): flux_unit} with an open boundary: the flux
+        leaving into the BEM exterior (exterior_flux) or to infinity through an infinite-element layer (minus
+        system.infinity_reaction), > 0 out; whole rings on (r, z), x 2 per model mirror plane (the window's images
+        share the exterior); {} without either."""
+        if self.system.exterior is not None:
+            flux = self.exterior_flux()
+        elif self.infinite is not None:
+            flux = -self.system.infinity_reaction()
+        else:
+            return {}
+        mirror = touch_factor(self.mirror_faces, self.mirror_faces) if self.mirror_faces else 1.0
+        return {EXTERIOR_SCALAR_NAMES[self.kind]: flux * self._ring_scale() * mirror}
+
+    def _ring_scale(self) -> float:
+        """ring_angle on (r, z) (system loads and reactions are per radian), else 1."""
+        return self.ring_angle if self.axisymmetric else 1.0
+
+    def _drawn_flux(self, region) -> float:
+        """Drawn-half flux of `region` into the domain (per radian on (r, z)): a voltage region's _held_reaction, a
+        tied electrode's applied target + class residual (electrodes.ElectrodeTies.flux)."""
+        if region.drive == 'voltage':
+            return self._held_reaction(region)
+        if self.system.n_solves == 0:
+            raise RuntimeError(f"{self.spec.label} '{self.name}': the flux of '{region.name}' needs a solve first")
+        return self._electrodes.flux(self.system, region)
+
+    def _before_assembly(self) -> None:
+        """With an infinite-element layer: nothing held or set on an outline inside it (open_boundaries.
+        check_layer_contents). With a BEM exterior: its block for the current planes (_update_exterior). With contact
+        layers: no voltage outline on a film, no film beside an unsolved held
+        electrode (contact_layers.check_dc_contact_layers). With tied electrodes: ValueError unless a voltage reference
+        exists (has_voltage_reference): without one the potential level of the electrodes is undetermined (a singular
+        operator)."""
+        if self.infinite is not None:
+            from .open_boundaries import check_layer_contents
+            check_layer_contents(self)
+        self._update_exterior()   # before the reference check: a 3D exterior / grounded plane is one
+        if self.contact_layers:
+            check_dc_contact_layers(self)
+        if self._electrodes and not has_voltage_reference(self.system, self._outline_conditions()):
+            names = ', '.join(region.name for region in self.drive_regions)
+            raise ValueError(f"{self.spec.label} '{self.name}': the floating / charge / current-driven regions {names} "
+                             'need a voltage reference: a voltage / terminal feature with drive voltage, a held '
+                             '(voltage) outer face or an electrolyte; without one their potentials are undetermined')
+
+    def _assemble(self, tensor) -> None:
+        """system.assemble between _before_assembly and the electrode placement (ElectrodeTies.place); an assembly
+        error with tied electrodes names them (a shared dof with a held condition can surface there as a tie clash)."""
+        self._before_assembly()
+        try:
+            self.system.assemble(tensor)
+        except ValueError as error:
+            if not self._electrodes:
+                raise
+            names = ', '.join(region.name for region in self.drive_regions)
+            raise ValueError(f'{error} (the floating / charge / current-driven regions {names} are one tied unknown '
+                             'each: a region sharing a mesh dof with held conditions of different voltages shorts '
+                             'them, one whose lowest surface dof lies in no conducting element cannot be tied)'
+                             ) from error
+        if self._electrodes:
+            self._electrodes.place(self.system, self.mirror_factor)
 
     def _held_reaction(self, region) -> float:
         """Flux leaving the held faces / outline or interface / elements of `region` into the domain (> 0 out): outer
         faces still holding its voltage BC (their face_flux, owner-filtered) plus the reaction of the _held_dofs its
         own outline / hold conditions own (a dof shared with a face or another region counts once, where its owning
-        condition is: the currents of all regions add up, KCL); per radian on (r, z)."""
+        condition is: the currents of all regions add up, KCL; members of a tie class fixed through it are owned by
+        no condition and skipped); per radian on (r, z). Voltage regions only (a tied electrode: _drawn_flux)."""
         system = self.system
         if system.n_solves == 0:
             raise RuntimeError(f"{self.spec.label} '{self.name}': the flux of '{region.name}' needs a solve first")
+        if region.drive != 'voltage':
+            raise ValueError(f"region '{region.name}' (drive {region.drive}) is a tied electrode, not held")
         flux = 0.0
         for face in region.faces:
             if _face_held_by(self.bcs[face], region):
@@ -211,7 +827,10 @@ class FEMPotentialMixin:
     def solution_state(self, materials=False) -> dict:
         """Host copies of what the renderer reads: the unknown (V nodal), the per-element fields; materials: the
         rendered coefficient arrays (_rendered_material_names)."""
-        state = {'values': self.system.values.copy(), 'fields': host_copies(self.fields)}
+        state = {'values': self.system.values.copy(), 'fields': host_copies(self.fields),
+                 'incident_total': self._incident_total}
+        if self.motional is not None:   # the Lorentz force fields (renderer)
+            state['motional_force'] = np.array(to_host(self.motional.force))
         if materials:
             state['materials'] = host_copies(self._rendered_materials())
         return state
@@ -220,6 +839,9 @@ class FEMPotentialMixin:
         """Write a solution_state back in place (no solve or assembly state changes)."""
         write_host_into(self.system.values, state['values'])
         write_host_copies(self.fields, state['fields'])
+        self._incident_total = state['incident_total']
+        if 'motional_force' in state:
+            write_host_into(self.motional.force, state['motional_force'])
         if 'materials' in state:
             write_host_copies(self._rendered_materials(), state['materials'])
 
@@ -235,11 +857,19 @@ class FEMPotentialMixin:
 
     def _publish_fields(self, integrals, gradient):
         """V at the centroids, E = -grad V and flux = c E (element means), q_joule = the element dissipation density
-        (its integral = the stiffness energy, so V I balances exactly)."""
+        (its integral = the stiffness energy, so V I balances exactly; + the current shells' loss in the elements beside
+        them: shells.DCShellMixin._shell_heat). With a motional drive (MHD, tetrahedra): J = sigma (E + u x B), q_joule
+        = |J|^2 / sigma, then the drive's force J x B and checks (mhd.MotionalCurrentsFEM3D.publish)."""
         xp = self.xp
         fields = self.fields
         electric = -gradient
         flux = np.einsum('mcd,md->mc', self._tensor, electric)
+        seebeck = self._seebeck_flux   # J = sigma E - sigma S grad T; J . E = the dissipation - sigma S grad T . E
+        if seebeck is not None:
+            flux = flux - seebeck
+        motional = None if self.motional is None else self.motional.flux   # J = sigma (E + u x B)
+        if motional is not None:
+            flux = flux + motional
         fields['V'][...] = xp.asarray(self.system.centroid_values(), dtype=DTYPE)
         for axis_index, axis in enumerate(self._axes):
             fields[f'E_{axis}'][...] = xp.asarray(electric[:, axis_index], dtype=DTYPE)
@@ -247,7 +877,24 @@ class FEMPotentialMixin:
         if 'q_joule' in fields:
             measure = integrals['measure']
             density = np.where(measure > 0.0, integrals['dissipation'] / np.where(measure > 0.0, measure, 1.0), 0.0)
+            if seebeck is not None:
+                density = density - np.where(measure > 0.0, np.einsum('mc,mc->m', seebeck, electric), 0.0)
+            if motional is not None:   # |J|^2 / sigma
+                density = density + np.where(measure > 0.0, self.motional.joule_terms(electric), 0.0)
+            shell_heat = self._shell_heat(measure)
+            if shell_heat is not None:
+                density = density + shell_heat
             fields['q_joule'][...] = xp.asarray(density, dtype=DTYPE)
+        if self.infinite is not None:   # stretched coordinates: no physical field in the layer and beyond it
+            off = xp.asarray(self.infinite.layer | self.infinite.outside)
+            for name in ('q_joule', *(f'{kind}_{axis}' for kind in ('E', 'flux') for axis in self._axes)):
+                if name in fields:
+                    fields[name][off] = 0.0
+        if self.motional is not None:   # J x B, joule_loss and the MHD checks
+            joule = density if 'q_joule' in fields else None
+            if joule is not None and self.infinite is not None:
+                joule = np.where(self.infinite.layer | self.infinite.outside, 0.0, joule)
+            self.motional.publish(self, flux, joule, integrals['measure'])
 
     def _rhs_changed(self):
         self._source_dirty = True
@@ -269,6 +916,8 @@ class FEMHeldRegion:
     stern_capacitance: float = 0.0
     outline: object = None        # add_edge_potential handle of the outline condition, or None
     hold: object = None           # add_fixed_potential index of the held elements, or None
+    drive: str = 'voltage'        # solver.HELD_DRIVES entry (non-voltage: add_drive_region, a tied electrode)
+    target: float = 0.0           # charge / current drive: unfolded flux target [flux_unit]
 
 
 class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
@@ -285,11 +934,16 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         self.electrolytes = []   # ElectrolyteRegions of add_electrolyte_region, reported by scalars()
         self.ionic_media = []    # IonicMedium per add_electrolyte, mask_window = host bool per element
         self.runtime_warnings = []
+        self.finalize_warnings = []
         self._mean_potential = np.zeros(domain.mesh.n_elements)   # element mean V of the last solve (ionic terms)
         self.prepare(domain)
 
     def finalize(self) -> None:
+        """Assemble (fails early on unanchored regions); warnings on contact layers that lost selected facets."""
         self.rebuild_operator()
+        label = f"{self.spec.label} '{self.name}'"
+        self.finalize_warnings = contact_layer_warnings(self.contact_layers, label)
+        self.finalize_notes = contact_layer_notes(self.contact_layers, label)
 
     def solution_state(self, materials=False) -> dict:
         """FEMPotentialMixin.solution_state plus the element mean V of the ion concentrations."""
@@ -379,10 +1033,13 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         return float((areas * permittivity)[mask].sum()) / total if total > 0.0 else math.nan
 
     def _held_elements(self) -> np.ndarray:
-        """Host bool per element of every held region (terminals: ion-free conductors)."""
+        """Host bool per element of every held region and tied electrode (terminals: ion-free conductors)."""
         held = np.zeros(self.system.mesh.n_elements, dtype=bool)
         for mask, _, _ in self.system.held:
             held |= mask
+        for region in self.drive_regions:
+            if region.elements is not None:
+                held |= region.elements
         return held
 
     def _ionic_loss(self) -> tuple:
@@ -432,11 +1089,9 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
     def held_flux(self, region: FEMHeldRegion) -> float:
         """Flux [flux_unit] leaving the held faces / outline / elements of `region` into the domain (> 0 out): faces
         still holding its voltage BC (Dirichlet reaction or the Stern-layer Robin flux), plus the reactions of its
-        outline and element dofs; whole rings when axisymmetric; x mirror_factor(region)."""
-        flux = self._held_reaction(region)
-        if self.axisymmetric:
-            flux *= self.ring_angle
-        return flux * self.mirror_factor(region)
+        outline and element dofs; a charge / current drive its target (to the solve tolerance: the class residual),
+        floating ~0; whole rings when axisymmetric; x mirror_factor(region)."""
+        return self._drawn_flux(region) * self._ring_scale() * self.mirror_factor(region)
 
     def _held_dofs(self, region) -> list:
         system = self.system
@@ -446,6 +1101,44 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         if region.elements is not None:
             dofs.append(system.region_dofs(region.elements))
         return dofs
+
+    def _electrode_dofs(self, region) -> tuple:
+        """(full-mesh dofs of a tied region: its outer faces' window edges, outline edges and elements; its surface
+        dofs: faces and outlines, else the element set's boundary with the other window elements)."""
+        system, full = self.system, self.system.full
+        surface = [full.edge_dofs(system.face_edges(face)) for face in region.faces]
+        if region.edges is not None:
+            surface.append(full.edge_dofs(region.edges))
+        parts = list(surface)
+        if region.elements is not None:
+            inside = np.unique(full.element_dofs[region.elements])
+            parts.append(inside)
+            if not surface:   # the dofs the set shares with the other window elements
+                surface.append(np.intersect1d(inside, full.element_dofs[~region.elements & system.window_elements]))
+        empty = np.zeros(0, dtype=np.int64)
+        return (np.unique(np.concatenate(parts)) if parts else empty,
+                np.unique(np.concatenate(surface)) if surface else empty)
+
+    def _face_dofs(self, face) -> np.ndarray:
+        """Full-mesh dofs on the window edge of an outer face (periodic pairs)."""
+        return self.system.full.edge_dofs(self.system.face_edges(face))
+
+    def _film_map(self) -> tuple:
+        """(the last assembly's active map, V - reference on it): the contact layers' traces."""
+        dofs = self.system.dofs
+        return dofs, self.system.values[dofs.global_ids]
+
+    def _element_nodes(self) -> np.ndarray:
+        return self.domain.mesh.triangles
+
+    def _entity_nodes(self, entities) -> np.ndarray:
+        """Corner nodes of mesh edges (outlines)."""
+        return self.domain.mesh.edges[np.asarray(entities, dtype=np.int64)]
+
+    @staticmethod
+    def _region_outline(region):
+        """Outline mesh edges of a held region (None: none)."""
+        return region.edges
 
     def _held_points(self, region: FEMHeldRegion):
         """(n, 2) node coordinates of the held outline edges and elements of `region` (mirror_factor)."""
@@ -458,16 +1151,17 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         return mesh.points[np.concatenate(nodes)] if nodes else np.zeros((0, 2))
 
     def rebuild_operator(self) -> None:
-        """Assemble the coefficient tensor (sigma_dc or eps0 eps_dc) and the ionic loss, eliminate the held dofs,
-        factorise."""
+        """Assemble the coefficient tensor (sigma_dc or eps0 eps_dc) and the ionic loss, eliminate the held dofs, reduce
+        the tied electrodes, factorise."""
         materials = self.domain.materials
         names = self.spec.coefficient_arrays
-        self._tensor = self.spec.coefficient_scale * coefficient_tensor(*(getattr(materials, name) for name in names))
+        self._tensor = self._coupled_tensor(
+            self.spec.coefficient_scale * coefficient_tensor(*(getattr(materials, name) for name in names)))
         if self.ionic_media:   # the whole loss term is potential's: rewritten from the media and current held regions
             coefficient, drive = self._ionic_loss()
             inside = coefficient > 0.0
             self.system.set_loss(inside, coefficient, np.where(inside, drive / np.where(inside, coefficient, 1.0), 0.0))
-        self.system.assemble(self._tensor)
+        self._assemble(self._tensor)
         self._source_dirty = True
 
     def fem_field(self, component) -> tuple:

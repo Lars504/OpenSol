@@ -5,7 +5,7 @@ material rules and the feature. Imports no cupy."""
 from ...model.definition_helpers import evaluates_to
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from .magnet_law import KNEE_FRACTION, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION
-from .materials import BH_CURVE_PROPERTY, JA_INITIAL_3D_ARRAYS, SATURATION_ARRAY
+from .materials import BH_CURVE_PROPERTY, JA_INITIAL_3D_ARRAYS, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY
 from .superconductor import REGULARISATION, SUPERCONDUCTOR_FEATURE, SUPERCONDUCTOR_SCALAR_KEYS
 
 _TEMPERATURE_TEXT = (
@@ -21,12 +21,14 @@ _MAGNET_HELP = (
     'accepted step; no remagnetisation), so the magnet returns on a lower recoil line. The state is kept across '
     're-solves and time steps of one build and starts virgin at each build (every sweep value builds anew), '
     'reset_records and a changed magnet element set (refused during a run). Not beside saturation_polarization, a '
-    'bh_curve or ja_ms; tensor meshes, magnetostatics_3d and the AC types refuse it.')
+    'bh_curve or ja_ms; tensor meshes refuse it; magnetostatics_3d, the AC and H types and magnetostrictive_vibration '
+    'do not use it (validation error, a warning for a library magnet: set 0 on the material).')
 MAGNET_PARAMS = (
     Param(MAGNET_COERCIVITY, 'float', None, label='Intrinsic coercivity', unit='A/m', min=0.0, optional=True,
           field_dependent=True, state_dependent=True, expands_to=(MAGNET_COERCIVITY,),
           help=_MAGNET_HELP + ' magnet_coercivity: H_ci, where the intrinsic polarisation J reaches 0 (NdFeB 1e6 - '
-               '2.5e6 A/m at 20 C, falling ~0.5 %/K; ferrite 2e5 - 3e5). Unset / 0: a linear magnet.'
+               '2.5e6 A/m at 20 C, falling ~0.5 %/K; ferrite 2e5 - 3e5). Unset / 0: a linear magnet. The library '
+               'magnets (ndfeb_n42, smco_2_17) fill it: set 0 on the material for a linear magnet.'
                + _TEMPERATURE_TEXT,
           tip='Reverse field at which the magnet loses its magnetisation; empty means a linear magnet that never '
               'demagnetises.\n\nTypical: neodymium 1e6 to 2.5e6, ferrite 2e5 to 3e5.'),
@@ -55,6 +57,39 @@ JA_INITIAL_3D_PARAMS = tuple(
     for name, axis in zip(JA_INITIAL_3D_ARRAYS, 'xyz'))
 JA_INITIAL_PARAMS = JA_INITIAL_3D_PARAMS[:2]
 
+# PhysicsType.ignored_material_properties of the magnetic types without the magnet law: model validation
+# (check_materials) refuses a user-set magnet_coercivity and warns for a library magnet's (ndfeb_n42, smco_2_17). One
+# clause each, after '<type> does not use it: '; the remanence the magnet keeps differs per type.
+_MAGNET_LAW_TYPES = 'magnetostatics on triangles, magnetic_fields_transient and magnetic_fields_transient_3d'
+IGNORED_MAGNET_LAW_LINEAR_RECOIL = {MAGNET_COERCIVITY: (
+    'this type has no nonlinear magnet law, so the magnet acts as a linear recoil magnet (mu_dc and the remanence set '
+    f'on the material) that never demagnetises; the law runs in {_MAGNET_LAW_TYPES}')}
+IGNORED_MAGNET_LAW_NO_REMANENCE = {MAGNET_COERCIVITY: (
+    'this type has neither the nonlinear magnet law nor a remanence, so the magnet acts as a linear material of '
+    f'permeability mu_dc (its recoil permeability); the law runs in {_MAGNET_LAW_TYPES}')}
+
+
+def library_curve_note(material, properties) -> str:
+    """Message suffix naming the source of a merged bh_curve the user did not set (the B-H table of the material's
+    library entry) and its opt-out (use_library_curve = false), else ''."""
+    user_set = material.properties if isinstance(material.properties, dict) else {}
+    if (properties.get(BH_CURVE_PROPERTY) is None or user_set.get(BH_CURVE_PROPERTY) is not None
+            or material.library in (None, '')):
+        return ''
+    return (f" ({BH_CURVE_PROPERTY} = the B-H table of library material '{material.library}': set "
+            f'{USE_LIBRARY_CURVE_PROPERTY} = false on the material to drop it)')
+
+
+def library_magnet_note(material, properties) -> str:
+    """Message suffix naming the source of a merged magnet_coercivity > 0 the user did not set (the material's library
+    entry, a permanent magnet) and how to drop the law (magnet_coercivity = 0 on the material), else ''."""
+    user_set = material.properties if isinstance(material.properties, dict) else {}
+    if (properties.get(MAGNET_COERCIVITY) in (None, 0, 0.0) or user_set.get(MAGNET_COERCIVITY) is not None
+            or material.library in (None, '')):
+        return ''
+    return (f" ({MAGNET_COERCIVITY} = the value of library material '{material.library}': set {MAGNET_COERCIVITY} "
+            '= 0 on the material for a linear magnet)')
+
 
 def _positive(properties, name, parameters) -> bool:
     return evaluates_to(properties.get(name), parameters, lambda value: value > 0.0)
@@ -74,12 +109,15 @@ def magnet_material_issues(material, properties, parameters, remanence_names, pe
     issues = []
     if not any(evaluates_to(properties.get(name), parameters, lambda value: value != 0.0) for name in remanence_names):
         issues.append(Issue('error', path, f"material '{material.name}' sets {MAGNET_COERCIVITY} without a "
-                                           'remanence: the remanence sets the easy axis of the magnet law'))
+                                           'remanence: the remanence sets the easy axis of the magnet law (set '
+                                           f"{' / '.join(remanence_names)})"
+                                           f'{library_magnet_note(material, properties)}'))
     if (_positive(properties, SATURATION_ARRAY, parameters) or properties.get(BH_CURVE_PROPERTY) is not None
             or _positive(properties, 'ja_ms', parameters)):
         issues.append(Issue('error', path, f"material '{material.name}' sets {MAGNET_COERCIVITY} beside "
                                            f'{SATURATION_ARRAY}, a {BH_CURVE_PROPERTY} or ja_ms: give the magnet one '
-                                           f'law ({MAGNET_SATURATION} saturates it)'))
+                                           f'law ({MAGNET_SATURATION} saturates it)'
+                                           f'{library_curve_note(material, properties)}'))
     components = [properties.get(name, properties.get('mu_dc')) for name in permeability_names]
     if any(component != components[0] for component in components[1:]):
         issues.append(Issue('error', path, f"material '{material.name}' sets {MAGNET_COERCIVITY} with differing "
@@ -103,7 +141,8 @@ def magnet_refusal_issues(materials, parameters, type_label, reason):
     materials: (material, properties) pairs."""
     return [Issue('error', ('material', material.name),
                   f"material '{material.name}' sets {MAGNET_COERCIVITY}: {type_label} has no nonlinear magnet law "
-                  f'({reason}); remove it or use magnetostatics on a triangle mesh or a transient type')
+                  f'({reason}); remove it or use magnetostatics on a triangle mesh or a transient type'
+                  f'{library_magnet_note(material, properties)}')
             for material, properties in materials if _positive(properties, MAGNET_COERCIVITY, parameters)]
 
 
@@ -154,12 +193,15 @@ def _validate_superconductor(vctx, physics_spec, feature_spec, values):
     return []
 
 
-def superconductor_feature(grids) -> FeatureType:
+def superconductor_feature(grids, description=None) -> FeatureType:
+    """The 'superconductor' FeatureType (solver.add_superconductor(name, mask, J_c, n, E_c, kim_field)); description
+    None: the A-formulation text (magnetic_fields_transient)."""
     return FeatureType(SUPERCONDUCTOR_FEATURE, 'Superconductor (E-J power law)', 'domain_condition', 'domain',
                        params=_SUPERCONDUCTOR_PARAMS,
                        summary='Makes the selected domains superconducting with the E-J power law (optional Kim '
                                'field dependence) and reports their AC loss per cycle.',
-                       description=_SUPERCONDUCTOR_DESCRIPTION, apply=_apply_superconductor,
+                       description=_SUPERCONDUCTOR_DESCRIPTION if description is None else description,
+                       apply=_apply_superconductor,
                        validate=_validate_superconductor, grids=tuple(grids))
 
 

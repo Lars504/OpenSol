@@ -1,0 +1,76 @@
+{
+  "title": "Thin copper sheet inside the model shielding a closed gap from an alternating field (magnetic fields AC 3D, thin layer, analytic)",
+  "description": "An alternating field runs along a copper sheet that is too thin to mesh; the sheet sits inside the model, and the field that leaks through it into the closed gap behind is checked against the exact formula over frequency.\n\n### Model\n- `magnetic_fields_ac_3d` on a builtin `tetrahedra` mesh (0.25 mm cube cells, a 2 x 2 x 4 cube column, 96 tetrahedra), linear edge elements, one direct solve per frequency.\n- `shield` (thin_layer): a sheet of thickness d = 1 mm, conductivity 5.8e7 S/m and relative permeability 2 on the top face of the box `below`, the plane z = `L_gap` = 0.5 mm across the whole cross-section. The faces of `below` on the window sides are dropped, so the sheet is that one plane, inside the model: the vector potential gets one value on each side of it, joined by the exact formula of a sheet (any thickness against the skin depth).\n- `applied`: tangential H_x = `H0` = 1e3 A/m on `z_hi`. `sides`: perfect magnetic conductor on the x faces, `walls`: magnetic insulation on the y faces and on `z_lo`, the closed bottom of the gap. The column is a strip of an infinite sheet over a closed gap of height `L_gap`: the field is 1D along z.\n- Sweep f = 100 Hz .. 20 kHz (skin depth delta = 4.7 .. 0.33 mm in the sheet, d / delta = 0.21 .. 3).\n\n### Analytic\nWith k = (1 + j) / delta, the field H_b in the gap and H0 in front of the sheet (both uniform):\n- H_b / H0 = 1 / (cosh(k d) + k L sinh(k d) / mu_r): the sheet's eddy currents oppose the field, and the closed gap behind it can only take flux that the sheet passes on.\n- Loss per area, the power flowing into the sheet's front face: (omega / 2) H0^2 Im(-(mu0 mu_r / k) (q + tanh(k d)) / (1 + q tanh(k d))), q = k L / mu_r.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `B_front` | |B| in front of the sheet: mu0 H0 | tolerance 1e-3 |\n| `B_behind` | |B| in the gap | not checked alone |\n| `shielding` | `B_behind` / `B_front` against |H_b / H0| | tolerance 1e-3 |\n| `P_sheet` | loss in the sheet over the 0.5 x 0.5 mm cross-section [W] | tolerance 1e-3 |\n| `eddy_share` | eddy loss in the meshed volume over `P_sheet`: no conductor is meshed | 0, tolerance 1e-4 |\n\nThe vector potential is linear in z in both air layers, which linear edge elements hold exactly, and the sheet is a closed formula, so the mesh adds no error. What remains is the small gauge term that fixes the vector potential in air, about 1e-6 of the field (the self-test holds 1e-4 at 10 kHz); 1e-3 leaves room for the weak field behind the sheet at 20 kHz, 1 / 20 of the front field.\n\n### Sweep tab\n`shielding` and `P_sheet` against f with the exact curves (logarithmic axes): the sheet is transparent below a few hundred hertz, its loss rises as f^2 there and levels off once the skin depth falls below the thickness.\n\n### Field tab\n`B_abs` is uniform in each air layer: mu0 H0 above the sheet, the shielded value in the gap.\n\n### Notes\nThe magnetic insulation on `z_lo` (n x A = 0) closes the gap: the flux along it is set by the vector potential on the back of the sheet, which is what the formula uses. Disable `shield` and `shielding` becomes 1 at every frequency (the references then no longer apply).",
+  "version": 2,
+  "parameters": [
+    {"name": "f", "expression": 10000.0, "description": "frequency [Hz]; swept 100 Hz .. 20 kHz"},
+    {"name": "H0", "expression": 1000.0, "description": "applied tangential field amplitude in front of the sheet [A/m]"},
+    {"name": "sigma_s", "expression": 5.8e7, "description": "conductivity of the sheet [S/m]"},
+    {"name": "mu_s", "expression": 2.0, "description": "relative permeability of the sheet"},
+    {"name": "d_s", "expression": "1*mm", "description": "sheet thickness, not meshed [m]"},
+    {"name": "L_gap", "expression": "0.5*mm", "description": "height of the closed air gap behind the sheet [m]"},
+    {"name": "L_side", "expression": "0.5*mm", "description": "column width along x and y [m]"},
+    {"name": "h_el", "expression": "0.25*mm", "description": "cube cell size of the builtin tetrahedra [m]"},
+    {"name": "omega", "expression": "2*pi*f", "description": "angular frequency [rad/s]"},
+    {"name": "delta", "expression": "1/sqrt(pi*f*mu0_const*mu_s*sigma_s)", "description": "skin depth in the sheet [m]"}
+  ],
+  "domain": {"size_x": "L_side", "size_y": "L_side", "size_z": "1*mm"},
+  "geometry": [
+    {"name": "below", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "L_side", "y1": "L_side",
+                                                "z1": "L_gap"}},
+    {"name": "p_behind", "kind": "point", "params": {"x": "0.1*mm", "y": "0.16*mm", "z": "0.33*mm"}},
+    {"name": "p_front", "kind": "point", "params": {"x": "0.1*mm", "y": "0.16*mm", "z": "0.83*mm"}}
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_ac_3d",
+      "settings": {"frequency": "f", "discretization": "linear"},
+      "features": [
+        {"name": "sides", "type": "perfect_magnetic_conductor", "selection": ["x_lo", "x_hi"], "params": {},
+         "enabled": true},
+        {"name": "walls", "type": "magnetic_insulation", "selection": ["y_lo", "y_hi", "z_lo"], "params": {},
+         "enabled": true},
+        {"name": "applied", "type": "magnetic_field", "selection": ["z_hi"],
+         "params": {"H_x": "H0", "H_y": 0.0, "H_z": 0.0}, "enabled": true},
+        {"name": "shield", "type": "thin_layer", "selection": ["below"],
+         "params": {"thickness": "d_s", "conductivity": "sigma_s", "relative_permeability": "mu_s"},
+         "enabled": true},
+        {"name": "probe_behind", "type": "probe", "selection": ["p_behind"], "params": {"component": "B_abs"},
+         "enabled": true},
+        {"name": "probe_front", "type": "probe", "selection": ["p_front"], "params": {"component": "B_abs"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"kind": "tetrahedra", "mode": "uniform", "dx": "h_el", "mesher": "builtin"},
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.B_abs"],
+            "sweep": {"parameter": "f", "values": [100.0, 1000.0, 3000.0, 10000.0, 20000.0]}},
+  "derived_values": [
+    {"name": "B_front", "expression": "values", "selection": [], "operation": "last", "source": "magnetic.probe_front",
+     "reference": "mu0_const*H0", "tolerance": 1e-3},
+    {"name": "B_behind", "expression": "values", "selection": [], "operation": "last",
+     "source": "magnetic.probe_behind"},
+    {"name": "shielding", "expression": "B_behind/B_front", "selection": [], "operation": "expression",
+     "reference": "1/abs(cosh((1 + 1j)*d_s/delta) + (1 + 1j)*L_gap/delta*sinh((1 + 1j)*d_s/delta)/mu_s)",
+     "tolerance": 1e-3},
+    {"name": "P_sheet", "expression": "magnetic_shield_loss", "selection": [], "operation": "expression",
+     "reference": "0.5*omega*H0**2*L_side**2*im(-mu0_const*mu_s*delta/(1 + 1j)*((1 + 1j)*L_gap/(mu_s*delta) + tanh((1 + 1j)*d_s/delta))/(1 + (1 + 1j)*L_gap/(mu_s*delta)*tanh((1 + 1j)*d_s/delta)))",
+     "tolerance": 1e-3},
+    {"name": "eddy_share", "expression": "magnetic_eddy_loss/magnetic_shield_loss", "selection": [],
+     "operation": "expression", "reference": 0, "tolerance": 1e-4}
+  ],
+  "analytic_curves": [
+    {"name": "shielding_exact", "target": "sweep", "series": "shielding",
+     "expression": "1/abs(cosh((1 + 1j)*d_s/delta) + (1 + 1j)*L_gap/delta*sinh((1 + 1j)*d_s/delta)/mu_s)"},
+    {"name": "P_sheet_exact", "target": "sweep", "series": "P_sheet",
+     "expression": "0.5*omega*H0**2*L_side**2*im(-mu0_const*mu_s*delta/(1 + 1j)*((1 + 1j)*L_gap/(mu_s*delta) + tanh((1 + 1j)*d_s/delta))/(1 + (1 + 1j)*L_gap/(mu_s*delta)*tanh((1 + 1j)*d_s/delta)))"}
+  ]
+}

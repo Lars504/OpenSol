@@ -1,7 +1,8 @@
 """Vocabulary of electric_currents_ac (no cupy: the definition imports it): the material arrays (the electric_currents
 sigma_dc and electrostatics eps_dc arrays per axis, same names and defaults, so a sigma_dc(heat_T) update reaches every
 physics reading them), the per-element field names of 2D (x, y) and 3D (x, y, z) runs, the probe components and the
-renderer FieldInfos. Phasors are exp(+j omega t) peak amplitudes; q_joule and w_e are time averages."""
+renderer FieldInfos, the dielectric dispersion arrays / properties of the AC type. Phasors are exp(+j omega t) peak
+amplitudes; q_joule and w_e are time averages."""
 from ...core.renderer import FieldInfo
 
 CONDUCTIVITY_ARRAYS = ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz')
@@ -14,11 +15,26 @@ CURRENTS_AC_PROPERTY_ARRAYS = {
     'eps_dc_xx': ('eps_dc_xx',), 'eps_dc_yy': ('eps_dc_yy',), 'eps_dc_zz': ('eps_dc_zz',),
 }
 OPERATOR_ARRAYS = frozenset(CURRENTS_AC_SCHEMA)
-TERMINAL_DRIVES = ('voltage', 'current', 'circuit')
+# Dielectric dispersion (electric_currents_ac and _transient; core.dielectric_dispersion): optional per-element arrays,
+# each a material property of the same name, allocated when a material sets one (the four relaxation arrays
+# together), and the per-region pole tables (no array: the create reads the material regions).
+RELAXATION_ARRAYS = ('relaxation_delta_eps', 'relaxation_tau', 'relaxation_alpha', 'relaxation_beta')
+DISPERSION_ARRAYS = ('eps_dc_loss', *RELAXATION_ARRAYS, 'drude_tau')
+_DISPERSION_DEFAULTS = {'eps_dc_loss': 0.0, 'relaxation_delta_eps': 0.0, 'relaxation_tau': 0.0,
+                        'relaxation_alpha': 0.0, 'relaxation_beta': 1.0, 'drude_tau': 0.0}
+OPTIONAL_DISPERSION_SCHEMA = {name: (_DISPERSION_DEFAULTS[name], RELAXATION_ARRAYS if name in RELAXATION_ARRAYS
+                                     else (name,)) for name in DISPERSION_ARRAYS}
+POLE_TABLE_PROPERTIES = ('debye_poles', 'lorentz_poles')
+DISPERSION_PROPERTY_NAMES = (*DISPERSION_ARRAYS, *POLE_TABLE_PROPERTIES)
+AC_OPERATOR_ARRAYS = OPERATOR_ARRAYS | frozenset(DISPERSION_ARRAYS)   # the AC / transient operators read these too
+# voltage: held at its phasor; current: a floating equipotential carrying a given current; floating: one with net
+# current 0 (unknown potential, reported); circuit: current set by an external circuit
+TERMINAL_DRIVES = ('voltage', 'current', 'floating', 'circuit')
 # Per-terminal results (table columns after 'feature', scalars <terminal>_<key>).
 TERMINAL_RESULT_KEYS = ('voltage_re', 'voltage_im', 'current_re', 'current_im', 'impedance_re', 'impedance_im',
                         'power')
 TERMINAL_RESULT_UNITS = ('V', 'V', 'A', 'A', 'Ohm', 'Ohm', 'W')
+EXTERIOR_CURRENT_KEYS = ('exterior_current_re', 'exterior_current_im')   # infinite elements: the current to infinity
 PROBE_COMPONENTS = ('V_abs', 'V_phase', 'E_abs', 'J_abs')
 NODAL_FIELDS = ('V_re', 'V_im', 'V_abs')
 
@@ -49,7 +65,8 @@ def _infos(axes):
                            cmap='inferno'))
     infos += [info for axis in axes for info in _phasor_infos(f'J_{axis}', f'Current density {axis} (conduction + '
                                                                            'displacement)', 'A/m^2', f'polar_{axis}')]
-    infos += [FieldInfo('q_joule', 'Joule heating density (time average)', unit='W/m^3', cmap='inferno'),
+    infos += [FieldInfo('q_joule', 'Loss density, conduction + dielectric (time average)', unit='W/m^3',
+                        cmap='inferno'),
               FieldInfo('w_e', 'Electric energy density (time average)', unit='J/m^3', cmap='magma')]
     infos += [FieldInfo(f'sigma_dc_{axis}{axis}', f'Static conductivity {axis}{axis}', unit='S/m', cmap='cividis')
               for axis in axes]

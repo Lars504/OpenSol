@@ -151,23 +151,46 @@ def _check_ball_volume(_):
 
 def _check_tangent_blocks(_):
     """nedelec_curl_tangent_blocks_3d with a diagonal tensor per rule point (the per-element nu of every axis) equals
-    the curl blocks of nedelec_blocks_3d, degree 1 and 2, on the graded box."""
-    from .assembly3d import nedelec_blocks_3d, nedelec_curl_tangent_blocks_3d
+    the curl blocks of nedelec_blocks_3d, degree 1 and 2, on the graded box; nedelec_blocks_3d with full tensors: a
+    rotated symmetric nu per element equals nedelec_curl_tangent_blocks_3d of it, a diagonal eps given as (m, 3, 3)
+    equals the diagonal mass blocks, and a SplitCoefficient (the same tensors by a callable on half the elements)
+    equals the per-element blocks."""
+    from .assembly import SplitCoefficient
+    from .assembly3d import _PAIR_FIRST, _PAIR_SECOND, nedelec_blocks_3d, nedelec_curl_tangent_blocks_3d
     from .dofs3d import nedelec_dofs_3d
     from .quadrature3d import tetrahedron_rule
     mesh = _box_mesh()
     rng = np.random.default_rng(_SEED)
     nu = rng.uniform(0.5, 2.0, (mesh.n_elements, 3))
+    rotations = np.linalg.qr(rng.normal(size=(mesh.n_elements, 3, 3)))[0]
+    full_nu = np.einsum('mab,mb,mcb->mac', rotations, nu, rotations)   # R diag(nu) R^T: symmetric, off-diagonal
+    full_eps = np.zeros((mesh.n_elements, 3, 3))
+    full_eps[:, np.arange(3), np.arange(3)] = nu
+    varying = rng.random(mesh.n_elements) < 0.5
+    split_nu = SplitCoefficient(full_nu, lambda points, chunk: np.broadcast_to(
+        full_nu[chunk][:, None], points.shape[:2] + (3, 3)), varying)
+    split_eps = SplitCoefficient(nu, lambda points, chunk: np.broadcast_to(
+        full_eps[chunk][:, None], points.shape[:2] + (3, 3)), ~varying)
     elements = np.arange(mesh.n_elements, dtype=np.int64)
     checks = SubChecks()
+
+    def compared(name, blocks, expected):
+        checks.add_error(name, float(np.abs(blocks - expected).max()) / float(np.abs(expected).max()),
+                         _EQUIVALENCE_RTOL)
     for degree in (1, 2):
         dofs = nedelec_dofs_3d(mesh, degree)
-        _, expected, _ = nedelec_blocks_3d(dofs, nu, None, elements)
-        tensor = np.zeros((mesh.n_elements, len(tetrahedron_rule(2 * degree).weights), 6))
+        n_points = len(tetrahedron_rule(2 * degree).weights)
+        _, expected, expected_mass = nedelec_blocks_3d(dofs, nu, nu, elements)
+        tensor = np.zeros((mesh.n_elements, n_points, 6))
         tensor[..., :3] = nu[:, None, :]
-        blocks = nedelec_curl_tangent_blocks_3d(dofs, tensor, elements)
-        error = float(np.abs(blocks - expected).max()) / float(np.abs(expected).max())
-        checks.add_error(f'degree_{degree}', error, _EQUIVALENCE_RTOL)
+        compared(f'degree_{degree}', nedelec_curl_tangent_blocks_3d(dofs, tensor, elements), expected)
+        rotated = np.broadcast_to(full_nu[:, None, _PAIR_FIRST, _PAIR_SECOND], (mesh.n_elements, n_points, 6))
+        _, full_curl, full_mass = nedelec_blocks_3d(dofs, full_nu, full_eps, elements)
+        compared(f'full_curl_degree_{degree}', full_curl, nedelec_curl_tangent_blocks_3d(dofs, rotated, elements))
+        compared(f'full_mass_degree_{degree}', full_mass, expected_mass)
+        _, split_curl, split_mass = nedelec_blocks_3d(dofs, split_nu, split_eps, elements)
+        compared(f'split_curl_degree_{degree}', split_curl, full_curl)
+        compared(f'split_mass_degree_{degree}', split_mass, expected_mass)
     return checks.result()
 
 
@@ -281,11 +304,14 @@ CURVED_3D_SELFTEST_CASES = (
         max_wall_time=60.0),
     SelfTestCase(
         name='fem_nedelec_tangent_blocks',
-        label='FEM tetrahedra: full-tensor curl blocks with a diagonal tensor',
+        label='FEM tetrahedra: full-tensor and split Nedelec blocks',
         description='CPU: on the graded Kuhn box, nedelec_curl_tangent_blocks_3d (a symmetric tensor per rule point, '
                     'the Newton tangent of magnetic_fields_transient_3d) with a diagonal tensor (random nu per element '
-                    'and axis) equals the curl blocks of nedelec_blocks_3d, Nedelec degree 1 and 2 (1e-12). error = '
-                    'number of failed sub-checks, tolerance 0.',
+                    'and axis) equals the curl blocks of nedelec_blocks_3d; nedelec_blocks_3d with full (m, 3, 3) '
+                    'tensors (a randomly rotated nu: = nedelec_curl_tangent_blocks_3d of it; a diagonal eps: = the '
+                    'diagonal mass blocks) and with SplitCoefficients (the same tensors by callables on a random half '
+                    'of the elements) equals the per-element blocks; Nedelec degree 1 and 2 (1e-12). error = number of '
+                    'failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_tangent_blocks,
         max_wall_time=60.0),

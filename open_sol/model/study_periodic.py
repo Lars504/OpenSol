@@ -79,14 +79,16 @@ def _time_counts(values):
 _PERIODIC_PARAMS = (
     Param('period', 'float', 0.0, label='Period', unit='s', min=0.0,
           help='Period T of the steady state [s]; 0 = automatic: 1 / the largest base frequency f0 of which every '
-               'drive tone (sine and sum_of_sines terms of coils, conductors, applied fields) is a whole multiple of '
-               'order <= 1000 (50 and 60 Hz: f0 = 10 Hz). Incommensurate tones are refused (a quasi-periodic drive '
-               'needs a multi-time harmonic balance, not implemented).',
+               'drive tone (sine and sum_of_sines terms of coils, conductors, applied fields; the fundamentals of '
+               'an external circuit\'s SIN / PULSE / PWM sources; a turning moving band\'s lowest order x its '
+               'mechanical frequency) is a whole multiple of order <= 1000 (50 and 60 Hz: f0 = 10 Hz; a full model '
+               'of a p-pole-pair machine: f0 = f_m, the electrical fundamental is order p). Incommensurate tones are refused (a quasi-periodic drive needs a multi-time harmonic '
+               'balance, not implemented).',
           tip='Length of one period of the drives, in seconds.\n\n0 finds it from the drive frequencies.'),
     Param('highest_order', 'int', 15, label='Highest harmonic', min=1, max=500,
-          help='Highest harmonic order of f0 kept in the unknowns; every drive tone must be at or below it. Odd '
-               'harmonics only (see harmonics) halve the cost. The memory grows with one sparse factor per kept '
-               'order.',
+          help='Highest harmonic order of f0 kept in the unknowns; every drive tone must be at or below it (a '
+               'circuit PULSE / PWM source\'s spectrum is cut here: its harmonics above are dropped). Odd harmonics '
+               'only (see harmonics) halve the cost. The memory grows with one sparse factor per kept order.',
           tip='Highest multiple of the base frequency that is resolved.\n\n'
               '9 to 21 is typical for saturating iron at one frequency; more for deep saturation.'),
     Param('harmonics', 'choice', 'auto', label='Harmonic set', choices=HARMONIC_CHOICES,
@@ -104,8 +106,9 @@ _PERIODIC_PARAMS = (
                'shown); each shows B, H, J_z, the instantaneous q_eddy and the coil / conductor values of that time.',
           tip='How many field snapshots are stored over one period.'),
     Param('newton_tolerance', 'float', 1e-8, label='Newton tolerance', min=0.0, min_exclusive=True,
-          help='Converged when the harmonic residual norm <= this x the norm of its terms (forces, eddy terms, loads, '
-               'conductor currents), or at its rounding floor.',
+          help='Converged when the harmonic residual norm <= this x the norm of its terms (forces, eddy and surface '
+               'terms, loads, conductor currents; an external circuit\'s rows relative to their own terms, the two '
+               'combined), or at its rounding floor.',
           tip='Relative residual at which the harmonic-balance Newton loop stops.\n\n1e-8 is typical.'),
     Param('newton_max_iterations', 'int', 50, label='Newton iterations', min=1,
           help='Largest number of Newton steps; not converging is an error.',
@@ -121,13 +124,26 @@ _DESCRIPTION = (
     'time-dependent solver\'s own laws at time_points samples of the period), solved by Newton-Krylov (GMRES on the '
     'harmonic Jacobian, preconditioned by one sparse direct factor per kept order of the period-mean tangent). A '
     'linear model reduces to magnetic_fields_ac order by order. Two-tone drives: commensurate tones share the base '
-    'frequency (their sum and difference products are orders of it); incommensurate ones are refused. Refused: '
-    'Jiles-Atherton hysteresis (a path-dependent law: run the time-dependent study with a harmonic_analysis), moving '
-    'bands, external circuits, expression waveforms; ramps are ignored. Results: one snapshot per stored sample '
+    'frequency (their sum and difference products are orders of it); incommensurate ones are refused. Also solved: '
+    'periodic / sector conditions (each order on the tied unknowns, totals x the copies), thin layers, thin gaps and '
+    'impedance boundaries (their exact frequency-domain terms at every harmonic, as magnetic_fields_ac, the '
+    'impedance boundary 0 at dc; not the low-order / fitted terms of a time-dependent run) and a linear external '
+    'circuit (R L C K V I E F G H X; its SIN / PULSE / PWM sources expanded in harmonics of f0, its rows solved with '
+    'the field order by order; circuit_probe and its table hold one synthesised period) and a moving band at a '
+    'prescribed speed (full turn or sector: its lowest band order x the mechanical frequency must be a whole multiple '
+    'm of f0 and joins the f0 search; band order n couples a stator-frame order k to the rotor-frame orders k -+ m n / '
+    'n_min exactly, rotor-side orders above highest_order dropped; the torque waveform over the period, its mean and '
+    'the mechanical power mean torque x omega_m). Refused: Jiles-Atherton '
+    'hysteresis (a path-dependent law: run the time-dependent study with a harmonic_analysis), demagnetizing magnets, '
+    'superconductors, dynamic moving bands, nonlinear circuit elements (D / S / M / Q), circuit sources without a '
+    'periodic '
+    'steady state (PWL, damped SIN, PULSE with ncycles), expression waveforms; ramps and initial conditions (IC=) are '
+    'ignored. Results: one snapshot per stored sample '
     '"sample k: t = ..."; a harmonic_analysis feature (its period a whole multiple of the steady state\'s) holds the '
     'harmonic tables of the coil / conductor / probe signals and its field maps; the scalars are period means '
-    '(eddy_loss [W], eddy_energy and input_energy per period [J], energy_balance_error = their difference [J], '
-    'magnetic_energy the mean stored energy [J]).')
+    '(eddy_loss [W], eddy_energy and input_energy per period [J], a surface feature\'s <feature>_loss [W] and '
+    'surface_loss_energy [J], a band\'s <band>_torque [N m] and _mechanical_power [W], energy_balance_error = input - '
+    'eddy - surface loss - mechanical work per period [J], magnetic_energy the mean stored energy [J]).')
 
 
 def register(registry):

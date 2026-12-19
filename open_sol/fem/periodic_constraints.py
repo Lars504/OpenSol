@@ -2,8 +2,10 @@
 its destination (a translation, or a rotation by the sector angle about a centre / axis), dof matching on the two
 boundaries (Lagrange dof points; tetrahedral Nedelec-1 edges with their orientation), and the master-slave elimination
 x = P x_r: PeriodicConstraints ties every dof to +-1 x its class root (x_dst = sign x_src per pair: periodic +1,
-antiperiodic -1; a class forced to x = -x is zero), propagates fixed values through the classes and gives the
-MasterSlaveReduction of a free set (pattern-stable P^T K P, P^T r, P y). Host numpy, scipy inside functions."""
+antiperiodic -1; a class forced to x = -x is zero), propagates fixed values through the classes, restricts them to a
+subset numbering (an assembly's active dofs) and gives the MasterSlaveReduction of a free set (pattern-stable P^T K P,
+P^T r, P y, the column of a dof); electrode_pairs: +1 ties of equipotential electrodes (floating conductors). Host
+numpy, scipy inside functions."""
 # P has one entry +-1 per row (every free dof stands for its class root), so P^T K P is a scatter of K's entries onto
 # the root pairs with the signs s_i s_j: no sparse products, symmetric for symmetric K, explicit zeros kept (the slot
 # map is kept per input pattern, so a re-assembly on one pattern gives one reduced pattern: cuDSS plan reuse).
@@ -262,6 +264,63 @@ class PeriodicConstraints:
         value[members] = self.sign_of[order][held] * class_value[held]
         return value
 
+    def restricted(self, ids) -> 'PeriodicConstraints':
+        """The classes on a subset numbering (sorted unique int64 `ids` of this numbering: subset dof k = ids[k], e.g.
+        the active-element map of an assembly): each class keeps its members in the subset, tied to the lowest of them
+        with their relative sign (so a class stays tied through members outside the subset), a zero class stays
+        zero."""
+        ids = np.asarray(ids, dtype=np.int64)
+        if ids.ndim != 1 or (ids.size > 1 and not (np.diff(ids) > 0).all()):
+            raise ValueError(f'{self.label()}: restricted needs sorted unique subset ids')
+        position = np.minimum(np.searchsorted(ids, self.tied), max(ids.size - 1, 0))
+        keep = ids[position] == self.tied if ids.size else np.zeros(self.tied.size, dtype=bool)
+        local, roots = position[keep], self.root_of[keep]
+        signs, zero = self.sign_of[keep], self.zero_of[keep]
+        order = np.lexsort((local, roots))   # by class, lowest subset dof first
+        local, roots, signs, zero = local[order], roots[order], signs[order], zero[order]
+        first = np.r_[True, roots[1:] != roots[:-1]] if roots.size else np.zeros(0, dtype=bool)
+        head = np.maximum.accumulate(np.where(first, np.arange(roots.size), 0)) if roots.size else first.astype(int)
+        members = ~first
+        zero_heads = local[first & zero]   # a self pair x = -x keeps the class zero
+        destination = np.concatenate([local[members], zero_heads])
+        source = np.concatenate([local[head[members]], zero_heads])
+        sign = np.concatenate([signs[members] * signs[head[members]], -np.ones(zero_heads.size)])
+        return PeriodicConstraints(ids.size, destination, source, sign, label=self.label)
+
+    def attached(self, destination, source, sign) -> 'PeriodicConstraints':
+        """New constraints: these classes plus dofs x_dst = sign x_src joined to the class of each src, vectorised (no
+        union-find pass: a per-position re-tie, e.g. the rotor-side copies of a sliding interface onto stator edges,
+        physics/magnetic/sliding3d). Each destination must be untied here, given once and no source; the new object
+        starts without a kept reduction."""
+        destination = np.asarray(destination, dtype=np.int64).ravel()
+        source = np.asarray(source, dtype=np.int64).ravel()
+        sign = np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)
+        if destination.shape != source.shape:
+            raise ValueError(f'{self.label()}: {destination.size} destination and {source.size} source dofs')
+        if destination.size and (min(destination.min(), source.min()) < 0
+                                 or max(destination.max(), source.max()) >= self.n_dofs):
+            raise ValueError(f'{self.label()}: an attached dof lies outside 0 .. {self.n_dofs - 1}')
+        if not np.all(np.abs(sign) == 1.0):
+            raise ValueError(f'{self.label()}: attached signs must be +1 or -1')
+        if (np.unique(destination).size != destination.size or np.isin(destination, self.tied).any()
+                or np.isin(destination, source).any()):
+            raise ValueError(f'{self.label()}: attached destinations must be distinct, untied and no source')
+        root_full, sign_full = self._root_full.copy(), self._sign_full.copy()
+        zero_full = np.zeros(self.n_dofs, dtype=bool)
+        zero_full[self.tied[self.zero_of]] = True
+        root_full[destination] = self._root_full[source]
+        sign_full[destination] = sign * self._sign_full[source]
+        zero_full[destination] = zero_full[source]
+        constraints = PeriodicConstraints.__new__(PeriodicConstraints)
+        constraints.n_dofs, constraints.label = self.n_dofs, self.label
+        constraints.tied = np.union1d(self.tied, np.concatenate([destination, source]))
+        constraints.root_of = root_full[constraints.tied]
+        constraints.sign_of = sign_full[constraints.tied]
+        constraints.zero_of = zero_full[constraints.tied]
+        constraints._root_full, constraints._sign_full = root_full, sign_full
+        constraints._reduction = None
+        return constraints
+
     def reduction(self, free) -> 'MasterSlaveReduction':
         """MasterSlaveReduction of the sorted int64 free dofs (those NaN after propagate): column = the class root of
         each, sign its +-1; kept while the free set repeats. ValueError when a free dof's root is not free (a class
@@ -360,6 +419,50 @@ class MasterSlaveReduction:
     def masters(self, vector) -> np.ndarray:
         """The reduced vector of a free-set vector's root values (a start value of an iterative solve)."""
         return np.asarray(vector)[self.master]
+
+    def column_of(self, dofs) -> np.ndarray:
+        """Int64 reduced column (the class root's unknown) of dofs of the reduced numbering (members of `free`, e.g.
+        an electrode's root: its charge / current load and its potential sit there); ValueError for a dof that is not
+        free (fixed, inactive or out of range)."""
+        dofs = np.asarray(dofs, dtype=np.int64)
+        if not dofs.size:
+            return np.zeros(dofs.shape, dtype=np.int64)
+        missing = dofs.size
+        if self.n_free:
+            position = np.minimum(np.searchsorted(self.free, dofs), self.n_free - 1)
+            missing = int(np.sum(self.free[position] != dofs))
+        if missing:
+            raise ValueError(f'{self.label()}: column_of needs free dofs; {missing} of the {dofs.size} given dofs are '
+                             'fixed, inactive or out of range')
+        return self.column[position]
+
+
+def electrode_pairs(electrode_dof_sets, names=None, label=lambda: 'electrodes') -> tuple:
+    """(destination, source, sign) int64 / int64 / float64 pairs of equipotential electrodes for PeriodicConstraints /
+    add_periodic_pairs: every dof of an electrode (an int dof array) tied with +1 to its lowest dof (the electrode's
+    root). ValueError when an electrode has no dof or a dof belongs to two electrodes (a shared node would short them
+    silently: separate them or merge the selections); names (one per electrode) for the messages."""
+    sets = [np.unique(np.asarray(ids, dtype=np.int64)) for ids in electrode_dof_sets]
+    names = [f'electrode {index}' for index in range(len(sets))] if names is None else [str(name) for name in names]
+    if len(names) != len(sets):
+        raise ValueError(f'{label()}: {len(names)} names for {len(sets)} electrodes')
+    for name, ids in zip(names, sets):
+        if not ids.size:
+            raise ValueError(f"{label()}: '{name}' selects no dof (no mesh boundary or active element under it)")
+    if not sets:
+        empty = np.zeros(0, dtype=np.int64)
+        return empty, empty.copy(), np.zeros(0)
+    every = np.concatenate(sets)
+    owner = np.repeat(np.arange(len(sets)), [ids.size for ids in sets])
+    order = np.argsort(every, kind='stable')
+    shared = np.flatnonzero(every[order][1:] == every[order][:-1])
+    if shared.size:
+        first, second = int(owner[order][shared[0]]), int(owner[order][shared[0] + 1])
+        raise ValueError(f"{label()}: '{names[first]}' and '{names[second]}' share {shared.size} mesh dof(s) "
+                         '(touching electrodes are one conductor): separate them or merge the selections')
+    destination = np.concatenate([ids[1:] for ids in sets])
+    source = np.concatenate([np.full(ids.size - 1, ids[0]) for ids in sets])
+    return destination, source.astype(np.int64), np.ones(destination.size)
 
 
 def _same_array(kept, current) -> bool:

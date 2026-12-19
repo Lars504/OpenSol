@@ -468,12 +468,14 @@ class CurveInputsEdit(CommitTextEdit):
 
 
 class TableEdit(CommitTextEdit):
-    """Editor of a 'table' Param: one row per line (columns in the placeholder); empty text commits None when optional,
+    """Editor of a 'table' Param: one row per line (columns in the placeholder, or the given placeholder text, e.g.
+    app_state.material_form.table_placeholder with the library fallback); empty text commits None when optional,
     else []. The check_value problem, else the row count, goes to the tooltip."""
 
-    def __init__(self, param, value, ctx, parent=None):
+    def __init__(self, param, value, ctx, placeholder=None, parent=None):
         columns = ', '.join(f'{name} [{unit}]' if unit else name for name, unit in param.columns)
-        super().__init__(table_text(value), f'{columns}  (one row per line)', visible_lines=6, parent=parent)
+        super().__init__(table_text(value), placeholder or f'{columns}  (one row per line)', visible_lines=6,
+                         parent=parent)
         self._param = param
         self._ctx = ctx
         self._help = param_tooltip(param)

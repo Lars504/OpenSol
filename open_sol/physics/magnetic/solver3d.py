@@ -4,13 +4,14 @@ mu0 T + B_r / mu_dc enters as face terms (stranded coils by T-Omega: T along the
 0) / insulation (Neumann) faces, ideal-iron held regions, a uniform external field on the held outer ring and a corner
 anchor for all-Neumann models; saturating materials (J_s curve, B-H tables) by a fixed point on ln mu; energy and coil
 flux linkage from the face flows; the coils' Lorentz force density and force / torque totals from the cell-centre J
-and B (lorentz3d). Cartesian Domain3D only."""
+and B (core.body_totals). Cartesian Domain3D only."""
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
 from ...core.backend import to_host
+from ...core.body_totals import reached_planes, totals_scalars, unfold_totals
 from ...core.constants import DTYPE, FACES_3D, MU0
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.fv_diffusion import DiffusionPhysicsBase, DiffusionSystem, FieldSnapshots, ScalarBoundaryConfig
@@ -21,14 +22,14 @@ from ...core.monitors import FieldProbe
 from ...core.solver_base import quasi_static_step
 from .coils3d import coil_drive_per_ampere
 from .kept_preconditioner import KeptPreconditionerSolver, kept_preconditioner_solver
-from .lorentz3d import reached_planes, totals_scalars, unfold_totals
 from .fields import (MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PERMEABILITY_NAME,
                      MAGNETIC_3D_PROBE_COMPONENTS, MagneticFields3D)
-from .materials import MAGNETIC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
+from .materials import (MAGNETIC_3D_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS,
+                        SATURATION_ARRAY)
 from .mirror_totals import MirrorTotals, tensor_touched_faces
 from .renderer import MagneticRenderer3D
-from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, nonlinear_set, run_saturation_loop,
-                         saturation_permeability, tabulated_reluctivity)
+from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, curve_energy_density, nonlinear_set,
+                         run_saturation_loop, saturation_permeability, tabulated_reluctivity)
 
 _ANCHOR_TEXT = 'symmetry face, ideal iron region, external-field ring or the corner anchor'
 REMEDY_TEXT_3D = 'Give every window {item} mu_dc > 0.'   # item: cell / element (solver_fem3d)
@@ -36,10 +37,10 @@ _PERMEABILITY_NAMES = ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')
 _AXES = 'xyz'
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(eq=False)
 class CoilRegion3D:
     """Runtime object of a stranded coil: axis index (0, 1, 2), turns, current [A] (> 0 counter-clockwise seen from
-    +axis), axial length h [m], T per ampere [1/m] (HOST float64 window array along the axis: read once per assembly
+    +axis; the live value: MagneticPhysics3D.set_coil_current changes it, nothing else may), axial length h [m], T per ampere [1/m] (HOST float64 window array along the axis: read once per assembly
     and per scalars read, so it stays off the device peak; its readers upload it), mirror_factor (2 per model
     mirror plane its winding reaches: its image joins it in series) and the window sides its winding touches."""
     name: str
@@ -100,6 +101,7 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         self._log_permeability_state = None   # loop state (warm start of the next loop); None = linear mu_dc
         self._saturation = None         # float64 J_s [T] of the saturating cells (k,), None = no J_s > 0
         self._bh_curves = []            # (window bool mask, saturation.BHCurve) per add_bh_curve, later wins
+        self._magnetization_scale = None   # float64 (k,) Curie-law table scale of the saturating cells (None: 1)
         self._nonlinear_cells = None    # bool window of the J_s > 0 and curve cells; None: no loop
         self._nonlinear_flat = None     # their flat window indices (k,): the compact loop state's cells
         self._saturation_stale = True
@@ -152,7 +154,7 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         if names.intersection(REMANENCE_3D_ARRAYS):
             self._drive_stale = True
             self._source_dirty = True
-        if SATURATION_ARRAY in names:
+        if SATURATION_ARRAY in names or MAGNETIZATION_SCALE_ARRAY in names:
             self._saturation_stale = True
             self.system.operator_dirty = True
 
@@ -248,7 +250,7 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
     def lorentz_totals(self, coil: CoilRegion3D) -> tuple:
         """(F, M) (3,) [N], [N m] of a coil at the last solve: the cell sums of its own J = curl(I T) times the total
         cell-centre B (int J x B dV, int r x (J x B) dV, r the cell centre from the window corner = the model origin),
-        unfolded over the model mirror planes it reaches (lorentz3d); cached per solve. Two window arrays of J beside
+        unfolded over the model mirror planes it reaches (body_totals); cached per solve. Two window arrays of J beside
         one force component at a time."""
         system = self.system
         if system.n_solves == 0:
@@ -365,6 +367,21 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         self._drive_stale = True
         self._source_dirty = True
         return coil
+
+    def set_coil_current(self, coil: CoilRegion3D, current: float) -> None:
+        """Change a coil's current [A] (a reused sweep build): J and the face drive follow; the next step re-solves
+        (the saturation loop from its last state)."""
+        if float(current) == coil.current:
+            return
+        coil.current = float(current)
+        self._write_current_density()
+        self._drive_stale = True
+        self._source_dirty = True
+
+    def reset_records(self) -> None:
+        """RerunSolver (reused sweep build): clear the probe series; the next run re-solves when an input changed."""
+        for probe in self.probes:
+            probe.clear()
 
     def add_bh_curve(self, mask, rows) -> bool:
         """Tabulated anhysteretic B-H curve [(H [A/m], B [T]), ...] (saturation.bh_curve rules) on the window cells
@@ -510,6 +527,9 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         if saturating is not None:   # compact J_s and curve masks on the saturating cells (C order)
             self._saturation = saturation.reshape(-1)[flat]
         self._compact_curves = [(mask, curve) for mask, (_, curve) in zip(compact_masks, self._bh_curves)]
+        self._magnetization_scale = None
+        if self._compact_curves and MAGNETIZATION_SCALE_ARRAY in names:   # the Curie law (curie.py)
+            self._magnetization_scale = materials.magnetization_scale[window].astype(np.float64).reshape(-1)[flat]
         fields = self.fields
         if not fields.has_effective_permeability:
             fields.allocate_effective_permeability()
@@ -562,7 +582,8 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         secant = (permeability if self._saturation is None
                   else saturation_permeability(field_magnitude, permeability, self._saturation, xp))
         for mask, curve in self._compact_curves:
-            secant = xp.where(mask, 1.0 / (MU0 * tabulated_reluctivity(field_magnitude, curve, xp)), secant)
+            secant = xp.where(mask, 1.0 / (MU0 * tabulated_reluctivity(field_magnitude, curve, xp,
+                                                                       self._magnetization_scale)), secant)
         return xp.log(secant)
 
     def _update_corner_anchor(self):
@@ -728,7 +749,8 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
     def _update_fields(self):
         """phi_m; B = operator face flux + drive face terms averaged to the centres (0 in held cells), H = (B - B_r) /
         (mu0 c) with the assembled c (secant mu in saturating cells), B_abs, w_mag = sum B_c^2 / (2 mu0 mu_c) (the
-        energy scalar's density, as 2D), mu_eff = the mean of the three c when allocated; edge-extended. Axis by axis:
+        energy scalar's density, as 2D), on saturating cells int_0^B H dB of their curves (the energy scalar stays the
+        secant W = I Lambda / 2), mu_eff = the mean of the three c when allocated; edge-extended. Axis by axis:
         one component's face flows and centre values at a time beside the two accumulators (|B|^2, energy)."""
         system = self.system
         xp = self.xp
@@ -761,8 +783,14 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
                 energy += square   # B^2 / (mu0 mu): as 2D and the energy
             del square, scale
         fields.B_abs[window] = xp.sqrt(magnitude_squared)
-        del magnitude_squared
         energy *= 0.5
+        if (self._nonlinear_cells is not None and self._log_permeability_state is not None
+                and self._permeability is not None):   # int_0^B H dB of the curves on the saturating cells
+            cells = xp.unravel_index(self._nonlinear_flat, self.system.window_shape)
+            permeability = self._permeability[0][cells].astype(np.float64)   # (J_s cells: isotropic mu_dc)
+            energy[cells] = curve_energy_density(xp.sqrt(magnitude_squared[cells].astype(np.float64)), (permeability,),
+                                                 self._saturation, self._compact_curves, self._magnetization_scale, xp)
+        del magnitude_squared
         fields.w_mag[window] = energy
         del energy
         for destination, source in self._derived_pml_copies:

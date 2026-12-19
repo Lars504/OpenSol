@@ -283,8 +283,11 @@ def _require_nedelec(faces, dofs) -> None:
 
 
 def face_local_dofs(faces, dofs) -> np.ndarray:
-    """(k, 3 | 8) int64 3D Nedelec dofs of the face-local functions (module header order; every sign +1)."""
+    """(k, 3 | 8) int64 3D Nedelec dofs of the face-local functions (module header order; every sign +1); on a map
+    with interface copies (fem.interface_layers.split_nedelec_interface) those of the owner element's own side."""
     _require_nedelec(faces, dofs)
+    if dofs.copy_origin is not None:   # the owner's element-local slots (equal to the entity numbering without copies)
+        return dofs.element_dofs[faces.elements[:, None], _OWNER_LOCAL[dofs.order][faces.local_faces]]
     if dofs.order == 1:
         return faces.edges.copy()
     edge_dofs = np.stack([2 * faces.edges, 2 * faces.edges + 1], axis=2).reshape(len(faces), 6)

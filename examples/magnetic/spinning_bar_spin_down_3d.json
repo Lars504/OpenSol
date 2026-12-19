@@ -1,0 +1,97 @@
+{
+  "title": "Conducting bar spinning down in a transverse field: eddy-current braking (magnetic fields transient 3D, analytic)",
+  "description": "An aluminium bar set spinning in a uniform transverse field is braked by its own eddy currents and a bearing friction; its speed, kinetic energy and losses are checked against the backward-Euler exponential decay.\n\n### Model\n- `magnetic_fields_transient_3d` on a builtin `tetrahedra` mesh (0.75 mm cube cells), quadratic edge elements, backward Euler time stepping.\n- `bar`: a 3 x 3 mm square bar (sigma 1e6 S/m, density `rho_al`) along z through the whole window, its ends on the `ends` insulation faces (n x A = 0: the bar ends are joined there, as if the bar were endless).\n- `rotor`: a `moving_conductor` feature with dynamics 'dynamic': the bar starts at `rpm0` about the z axis through its centre and its speed follows the equation of motion J d omega/dt = T - b omega (`inertia` J = `J_rot`, the bar's own moment of inertia rho L w^4 / 6; `damping` b = `b_fric`; no load torque), T the Lorentz torque about the axis. Every step a secant on the step-end speed solves the field at each trial speed. The motion is Eulerian: the mesh stays where it is and the conductor carries J = sigma (E + v x B) with v = omega x (r - centre). A square bar is not invariant under the rotation, so `check_invariance` is off; at low magnetic Reynolds number its drag depends only on the second moment of area across the field, which is the same at every angle for a square, so the drawn instant stands for the whole run.\n- `rotor` also uses `stabilization` 'streamline' (an artificial reluctivity across v that lets a moving conductor run on meshes too coarse for its speed). Its size relative to 1 / mu0 is about Pe^2 / 3 at the element Peclet number Pe = mu0 sigma |v| h / 2 (here below 1e-4, so about 3e-9): the closed forms hold unchanged, and the run exercises the stabilised operator, rebuilt at every trial speed, and its work booked as numerical dissipation.\n- `applied`: H_x = `H0` on y_lo / y_hi from t = 0+; `sides`: perfect magnetic conductor on the x faces. Together they give a uniform B0 = mu0 H0 along x.\n- `n_steps` = 30 steps of `dt_step` = (J / (c + b)) / `n_decay` (8.5 ms): the decay time spans 20 steps. The field step diffuses into the bar within about 1 us, so it is in after the first step.\n\n### Analytic\n- At low magnetic Reynolds number Rm = mu0 sigma omega w^2 (here 6e-4: the currents barely change the field), v x B = -omega B0 (x - x_c) along z, so J_z = -sigma omega B0 (x - x_c) and the drag torque is T = -c omega with c = `c_drag` = sigma B0^2 L w^4 / 12 (L the bar length, w its side), the closed form of `spinning_bar_eddy_brake_3d`.\n- The speed decays exponentially with time constant J / (c + b). Backward Euler on J d omega/dt = -(c + b) omega gives exactly omega_n = omega0 r^n, r = 1 / (1 + (c + b) dt / J) = `r_step`; comparing against this discrete form removes the time error, leaving the field's.\n- Energy: the kinetic energy lost by step N, (1/2) J omega0^2 (1 - r^(2N)), splits into the drag and friction work sum (c + b) dt omega_n^2 = 2 N_d / (2 N_d + 1) of it (N_d = `n_decay`; drag and friction in the ratio c : b) and the backward-Euler damping of the speed, sum (1/2) J (omega_n - omega_n+1)^2 = 1 / (2 N_d + 1) of it, which the rotor books as `_motion_dissipation`. The drag work turns into the ohmic loss of the motional currents.\n- The ohmic loss `eddy_energy` also holds the switch-on currents of the first step, J_z = -sigma B0 (y - y_c) / dt (the field step taken in one step much longer than the diffusion time): the same pattern as the drag currents turned by 90 degrees, so their loss is `E_switch` = c / dt, to about 2 tau / dt (tau ~ 1 us the bar's diffusion time).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `speed_end` | rotor speed at t_end [rpm] | omega0 r^N, 1e-3 |\n| `c_end` | drag coefficient -T / omega at t_end [N m s] | `c_drag`, 1e-3 |\n| `E_kinetic_lost` | kinetic energy lost [J] | (1/2) J omega0^2 (1 - r^(2N)), 1e-3 |\n| `E_ohmic` | ohmic loss of the motional currents [J]: `eddy_energy` less `E_switch` | c / (c + b) of the drag and friction work, 2e-3 |\n| `E_friction` | bearing friction work [J] | b / (c + b) of the drag and friction work, 1e-3 |\n| `E_motion` | backward-Euler damping of the speed (`rotor_motion_dissipation`) [J] | 1 / (2 N_d + 1) of the kinetic energy lost, 1e-3 |\n| `E_identity` | (ohmic + friction + motion dissipation) / kinetic energy lost | 1, 2e-3 |\n| `E_balance` | field energy bookkeeping error [J] | about 0 (solve rounding) |\n\n### Probes tab\n`J_side`: |J| 1 mm off the axis is sigma omega B0 x 1 mm, so it follows the speed: against `J_exact` = sigma omega0 r^n B0 x 1 mm within 2e-3 of its range from the second step on.\n\n### Notes\nThe inertia is that of the bar itself, so the decay time J / (c + b) = rho / (sigma B0^2) (2 rho / (sigma B0^2) for the eddy brake alone) does not depend on the bar's size. Each step solves and factorises the field 3 to 4 times (the speed secant), about 100 factorisations of this coarse mesh in all. Above roughly Rm = 1 the field is pushed out of the bar and the drag is no longer linear in the speed.",
+  "version": 1,
+  "parameters": [
+    {"name": "H0", "expression": 1e5, "description": "applied transverse field [A/m]"},
+    {"name": "sigma_al", "expression": 1e6, "description": "conductivity of the bar [S/m]"},
+    {"name": "rho_al", "expression": 2700.0, "description": "density of the bar [kg/m^3]"},
+    {"name": "rpm0", "expression": 500.0, "description": "initial spin speed [rpm]"},
+    {"name": "omega0", "expression": "rpm0*2*pi/60", "description": "initial angular speed [rad/s]"},
+    {"name": "w_bar", "expression": "3*mm", "description": "side of the square bar [m]"},
+    {"name": "L_bar", "expression": "1.5*mm", "description": "bar length = window height [m]"},
+    {"name": "h_el", "expression": "0.75*mm", "description": "cube cell size of the builtin tetrahedra [m]"},
+    {"name": "c_drag", "expression": "sigma_al*(mu0_const*H0)**2*L_bar*w_bar**4/12",
+     "description": "eddy drag per unit speed, T = -c omega at low Rm [N m s]"},
+    {"name": "b_fric", "expression": "c_drag", "description": "viscous bearing friction [N m s]; here equal to the eddy drag"},
+    {"name": "J_rot", "expression": "rho_al*L_bar*w_bar**4/6", "description": "moment of inertia of the bar about its axis [kg m^2]"},
+    {"name": "n_decay", "expression": 20, "description": "time steps per decay time J / (c + b)"},
+    {"name": "dt_step", "expression": "J_rot/((c_drag + b_fric)*n_decay)", "description": "time step [s]"},
+    {"name": "n_steps", "expression": 30, "description": "number of time steps"},
+    {"name": "t_end", "expression": "n_steps*dt_step", "description": "run duration [s]"},
+    {"name": "r_step", "expression": "n_decay/(n_decay + 1)",
+     "description": "speed ratio per backward-Euler step, 1 / (1 + (c + b) dt / J)"},
+    {"name": "omega_end", "expression": "omega0*r_step**n_steps", "description": "backward-Euler speed at t_end [rad/s]"},
+    {"name": "E_lost_ref", "expression": "0.5*J_rot*omega0**2*(1 - r_step**(2*n_steps))",
+     "description": "kinetic energy lost by t_end [J]"},
+    {"name": "E_diss_ref", "expression": "E_lost_ref*2*n_decay/(2*n_decay + 1)",
+     "description": "drag and friction work by t_end [J]"},
+    {"name": "E_switch", "expression": "c_drag/dt_step", "description": "ohmic loss of the first step's switch-on currents [J]"}
+  ],
+  "domain": {"size_x": "6*mm", "size_y": "6*mm", "size_z": "L_bar"},
+  "geometry": [
+    {"name": "bar", "kind": "box", "params": {"x0": "1.5*mm", "y0": "1.5*mm", "z0": 0.0, "x1": "4.5*mm", "y1": "4.5*mm",
+                                              "z1": "L_bar"}},
+    {"name": "side_point", "kind": "point", "params": {"x": "4*mm", "y": "3*mm", "z": "L_bar/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "aluminium", "library": null, "properties": {"sigma_dc": "sigma_al"}, "dispersion": null,
+     "selection": ["bar"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient_3d",
+      "settings": {"time_step": "dt_step", "time_scheme": "backward_euler", "discretization": "quadratic",
+                   "gauge_regularization": 1e-9},
+      "features": [
+        {"name": "sides", "type": "perfect_magnetic_conductor", "selection": ["x_lo", "x_hi"], "params": {},
+         "enabled": true},
+        {"name": "ends", "type": "magnetic_insulation", "selection": ["z_lo", "z_hi"], "params": {},
+         "enabled": true},
+        {"name": "applied", "type": "magnetic_field", "selection": ["y_lo", "y_hi"],
+         "params": {"H_x": "H0", "H_y": 0.0, "H_z": 0.0, "waveform": "constant", "frequency": 0.0, "phase": 0.0},
+         "enabled": true},
+        {"name": "rotor", "type": "moving_conductor", "selection": ["bar"],
+         "params": {"motion": "rotation", "axis_x": 0.0, "axis_y": 0.0, "axis_z": 1.0, "centre_x": "3*mm",
+                    "centre_y": "3*mm", "centre_z": 0.0, "speed": "rpm0", "max_peclet": 1.0,
+                    "stabilization": "streamline", "dynamics": "dynamic", "inertia": "J_rot", "damping": "b_fric",
+                    "load_torque": "0", "check_invariance": false},
+         "enabled": true},
+        {"name": "J_side", "type": "probe", "selection": ["side_point"], "params": {"component": "J_abs"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"kind": "tetrahedra", "mode": "uniform", "dx": "h_el", "mesher": "builtin"},
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end"},
+            "stored_fields": ["magnetic.J_z", "magnetic.q_eddy"], "sweep": null},
+  "derived_values": [
+    {"name": "speed_end", "expression": "magnetic_rotor_speed", "selection": [], "operation": "expression",
+     "reference": "omega_end*60/(2*pi)", "tolerance": 1e-3},
+    {"name": "c_end", "expression": "-magnetic_rotor_axis_torque/(magnetic_rotor_speed*2*pi/60)", "selection": [],
+     "operation": "expression", "reference": "c_drag", "tolerance": 1e-3},
+    {"name": "E_kinetic_lost", "expression": "0.5*J_rot*omega0**2 - magnetic_rotor_kinetic_energy", "selection": [],
+     "operation": "expression", "reference": "E_lost_ref", "tolerance": 1e-3},
+    {"name": "E_ohmic", "expression": "magnetic_eddy_energy - E_switch", "selection": [], "operation": "expression",
+     "reference": "E_diss_ref*c_drag/(c_drag + b_fric)", "tolerance": 2e-3},
+    {"name": "E_friction", "expression": "magnetic_rotor_friction_energy", "selection": [], "operation": "expression",
+     "reference": "E_diss_ref*b_fric/(c_drag + b_fric)", "tolerance": 1e-3},
+    {"name": "E_motion", "expression": "magnetic_rotor_motion_dissipation", "selection": [], "operation": "expression",
+     "reference": "E_lost_ref/(2*n_decay + 1)", "tolerance": 1e-3},
+    {"name": "E_identity", "expression": "(E_ohmic + E_friction + E_motion)/E_kinetic_lost", "selection": [],
+     "operation": "expression", "reference": 1.0, "tolerance": 2e-3},
+    {"name": "E_balance", "expression": "magnetic_energy_balance_error", "selection": [], "operation": "expression"}
+  ],
+  "analytic_curves": [
+    {"name": "J_exact", "target": "magnetic.J_side",
+     "expression": "where(t > 1.5*dt_step, sigma_al*mu0_const*H0*1*mm*omega0*r_step**(t/dt_step), sqrt(-1.0))",
+     "tolerance": 2e-3}
+  ]
+}

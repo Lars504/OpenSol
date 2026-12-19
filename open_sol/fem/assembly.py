@@ -4,7 +4,9 @@ Dirichlet elimination with lifting, integrals and L2 errors. Host numpy, scipy i
 
 Coefficients: a number; an array over mesh elements (n_elements,) scalar, (n_elements, 2) diagonal or
 (n_elements, 2, 2) tensor; or a callable f(points (m, q, 2), elements (m,)) -> (m, q) or (m, q, 2, 2) values at the
-quadrature points (PML stretch tensors, position-dependent sources). Complex values give complex matrices."""
+quadrature points (PML stretch tensors, position-dependent sources). Complex values give complex matrices. The Lagrange
+stiffness also takes a SplitCoefficient (an infinite-element layer: the plain elements by affine reference matrices,
+only the varying ones point by point, at their own rule degree)."""
 import functools
 import hashlib
 import weakref
@@ -30,8 +32,24 @@ _PATTERNS = weakref.WeakKeyDictionary()   # DofMap -> [rows digest, calls, Fixed
 
 
 # ---- coefficients and element groups ----
+@dataclass(frozen=True, eq=False)
+class SplitCoefficient:
+    """Coefficient equal to `constant` (a number / per-element form of the module header, never a callable) except on
+    the `varying` elements (bool (n_elements,) over the mesh), where the callable `function` gives it at the rule
+    points (a PML shell, an infinite-element layer): the Lagrange stiffness (2D and 3D; the 3D mass too) integrates the
+    constant part by affine reference matrices and only the varying elements by quadrature. degree: rule degree of the
+    varying elements (None = the call's; 2D assemble_stiffness only, the 3D assemblers take one degree per call and
+    refuse it)."""
+    constant: object
+    function: object
+    varying: np.ndarray
+    degree: object = None
+
+
 def _coefficient_values(coefficient, points, elements, tensor):
     """Coefficient at quadrature points: (m, q) scalar, or (m, q, 2, 2) when tensor (scalars become c I)."""
+    if isinstance(coefficient, SplitCoefficient):
+        raise ValueError('assembly: a SplitCoefficient is taken by assemble_stiffness only (2D)')
     if callable(coefficient):
         values = np.asarray(coefficient(points, elements))
     elif np.ndim(coefficient) == 0:
@@ -62,13 +80,16 @@ def _element_groups(dofs, degree):
         yield positions, rule
 
 
-def _element_groups_by_kind(dofs, degree):
-    """_element_groups with a third item: True for the chunks of curved elements (False: affine)."""
+def _element_groups_by_kind(dofs, degree, subset=None):
+    """_element_groups with a third item: True for the chunks of curved elements (False: affine); subset: bool per dof
+    map element grouped (None = all)."""
     if dofs.geometry_order == 2:
         curved = curved_elements(dofs.mesh, dofs.elements)
     else:
         curved = np.zeros(len(dofs.elements), dtype=bool)
     for mask, rule_degree, is_curved in ((~curved, degree, False), (curved, max(degree, CURVED_DEGREE), True)):
+        if subset is not None:
+            mask = mask & subset
         positions = np.flatnonzero(mask)
         rule = triangle_rule(rule_degree)
         for start in range(0, len(positions), CHUNK_ELEMENTS):
@@ -248,29 +269,35 @@ def congruence(transform, matrix):
     return type(matrix)((data, matrix.indices.copy(), matrix.indptr.copy()), shape=matrix.shape)
 
 
-def _assemble(test, trial, degree, block, elements=None, affine=None):
+def _assemble(test, trial, degree, block, elements=None, affine=None, varying=None):
     """CSR (test.n_dofs, trial.n_dofs) of element blocks block(positions, geometry, rule) -> (m, n_test, n_trial);
     elements: bool per dof map element integrated (None = all); affine(positions) -> blocks of the straight chunks
-    (element-constant coefficients: reference matrices, no per-point geometry). A square term (test is trial) sums
-    on the kept slot map of its element rows (blocks_csr)."""
+    (element-constant coefficients: reference matrices, no per-point geometry); varying: (bool per dof map element,
+    rule degree, block) of elements integrated by that block at that degree instead (a SplitCoefficient's varying
+    part). A square term (test is trial) sums on the kept slot map of its element rows (blocks_csr)."""
     if test.mesh is not trial.mesh or not np.array_equal(test.elements, trial.elements):
         raise ValueError('assembly: test and trial dof maps must share mesh and elements')
+    parts = [(None, degree, block, affine)]
+    if varying is not None:
+        mask, varying_degree, varying_block = varying
+        parts = [(~mask, degree, block, affine), (mask, varying_degree, varying_block, None)]
     rows, cols, values, order = [], [], [], []
-    for positions, rule, is_curved in _element_groups_by_kind(test, degree):
-        if elements is not None:
-            positions = positions[elements[positions]]
-            if not positions.size:
-                continue
-        if affine is not None and not is_curved:
-            local = affine(positions)
-        else:
-            geometry = element_geometry(test.mesh, test.elements[positions], rule.points, test.geometry_order)
-            local = block(positions, geometry, rule)
-        if test is trial:
-            order.append(positions)
-            values.append(local)
-        else:
-            append_blocks(rows, cols, values, test.element_dofs[positions], local, trial.element_dofs[positions])
+    for subset, part_degree, part_block, part_affine in parts:
+        for positions, rule, is_curved in _element_groups_by_kind(test, part_degree, subset):
+            if elements is not None:
+                positions = positions[elements[positions]]
+                if not positions.size:
+                    continue
+            if part_affine is not None and not is_curved:
+                local = part_affine(positions)
+            else:
+                geometry = element_geometry(test.mesh, test.elements[positions], rule.points, test.geometry_order)
+                local = part_block(positions, geometry, rule)
+            if test is trial:
+                order.append(positions)
+                values.append(local)
+            else:
+                append_blocks(rows, cols, values, test.element_dofs[positions], local, trial.element_dofs[positions])
     if test is trial:
         if not values:
             return _to_csr([], [], [], (test.n_dofs, test.n_dofs))
@@ -311,15 +338,31 @@ def _degree(dofs, extra=0):
 
 
 # ---- Lagrange ----
-def assemble_stiffness(dofs, coefficient=1.0, *, degree=None, axisymmetric=False, elements=None):
-    """CSR of int (K grad phi_j) . grad phi_i dA (x r when axisymmetric); K scalar / diagonal / tensor; elements: bool
-    per dof map element integrated (None = all)."""
-    degree = _degree(dofs, int(axisymmetric) - 2) if degree is None else degree
+def stiffness_degree(dofs, axisymmetric=False) -> int:
+    """Default rule degree of assemble_stiffness on a Lagrange map: 2 (order - 1), + 1 axisymmetric (Dunavant >= 2)."""
+    return _degree(dofs, int(axisymmetric) - 2)
 
-    def block(positions, geometry, rule):
-        _, gradients = _lagrange_at(dofs, geometry, rule)
-        values = _coefficient_values(coefficient, geometry.points, dofs.elements[positions], tensor=True)
-        return _tensor_blocks(gradients, gradients, values, _weights(geometry, rule, axisymmetric))
+
+def assemble_stiffness(dofs, coefficient=1.0, *, degree=None, axisymmetric=False, elements=None):
+    """CSR of int (K grad phi_j) . grad phi_i dA (x r when axisymmetric); K scalar / diagonal / tensor / callable, or
+    a SplitCoefficient (its varying elements by quadrature of its function at its degree, clamped to the largest
+    Dunavant rule; the rest as its constant); degree default stiffness_degree; elements: bool per dof map element
+    integrated (None = all)."""
+    degree = stiffness_degree(dofs, axisymmetric) if degree is None else degree
+    varying = None
+    if isinstance(coefficient, SplitCoefficient):
+        mesh_mask = np.asarray(coefficient.varying)
+        if mesh_mask.dtype != bool or mesh_mask.shape != (dofs.mesh.n_elements,):
+            raise ValueError(f'SplitCoefficient.varying must be a bool mask over the {dofs.mesh.n_elements} mesh '
+                             f'elements, got {mesh_mask.dtype} {mesh_mask.shape}')
+        if callable(coefficient.constant):
+            raise ValueError('SplitCoefficient.constant must be a number or per-element values, not a callable')
+        if not callable(coefficient.function):
+            raise ValueError('SplitCoefficient.function must be a callable f(points (m, q, 2), elements (m,))')
+        varying_degree = degree if coefficient.degree is None else min(int(coefficient.degree), TRIANGLE_DEGREES[-1])
+        varying = (mesh_mask[dofs.elements], varying_degree, _stiffness_block(dofs, coefficient.function,
+                                                                              axisymmetric))
+        coefficient = coefficient.constant
 
     def affine(positions):   # det J (J^-1 K J^-T)_ab against the 4 reference gradient products
         inverse, determinant = _affine_geometry(dofs, positions)
@@ -329,8 +372,17 @@ def assemble_stiffness(dofs, coefficient=1.0, *, degree=None, axisymmetric=False
         n_local = dofs.n_local
         return (mapped.reshape(len(positions), 4) @ _reference_products(dofs.order, int(degree), 'stiffness')
                 ).reshape(len(positions), n_local, n_local)
-    return _assemble(dofs, dofs, degree, block, elements,
-                     affine if _element_constant(coefficient) and not axisymmetric else None)
+    return _assemble(dofs, dofs, degree, _stiffness_block(dofs, coefficient, axisymmetric), elements,
+                     affine if _element_constant(coefficient) and not axisymmetric else None, varying)
+
+
+def _stiffness_block(dofs, coefficient, axisymmetric):
+    """block(positions, geometry, rule) of assemble_stiffness: the coefficient at the rule points (_tensor_blocks)."""
+    def block(positions, geometry, rule):
+        _, gradients = _lagrange_at(dofs, geometry, rule)
+        values = _coefficient_values(coefficient, geometry.points, dofs.elements[positions], tensor=True)
+        return _tensor_blocks(gradients, gradients, values, _weights(geometry, rule, axisymmetric))
+    return block
 
 
 def assemble_mass(dofs, coefficient=1.0, *, degree=None, axisymmetric=False, elements=None):

@@ -1,0 +1,116 @@
+{
+  "title": "Peltier cooler couple, transient currents (analytic cooling power, EMF and COP)",
+  "version": 1,
+  "description": "The couple of `analytic_peltier_cooler` with electric_currents_transient in a time-dependent study: a constant current drive stepped until the explicitly staggered Seebeck / Peltier / Joule exchange has settled, then the same textbook couple formulas.\n\n### Model\n- `leg_p` 0 < x < `L_leg` (p-type, Seebeck `S_p` > 0), `hot_block` (copper, S = 0) `L_leg` < x < `L_leg` + `b_blk`, `leg_n` beyond it (n-type, `S_n` < 0); height `W`, top and bottom insulated, so the problem is 1D in x.\n- `currents` (electric_currents_transient, backward Euler, `dt_step`): the constant current `I_drive` (A per m of depth) enters at x_lo (`drive`, terminal drive current) and leaves at x_hi (`ground`); the charge relaxation time eps0 eps / sigma (~1e-16 s) is far below the step, so every step is the DC state of its loads.\n- `heat` (stationary time_mode: a steady solve per step): both cold ends held at `T_c`, the hot block at `T_h`; Joule heat by `currents_transient_heat_joule`, the Seebeck current by `heat_currents_seebeck`, the Peltier heat flux S T J by `currents_heat_peltier` (the mean S J of the currents step before it).\n- Explicit staggering: each currents step reads grad T of the previous heat solve, each heat solve the Joule and S J windows of the previous currents step. With the current drive J is fixed, so the loop converges geometrically (gain ~ S J L_leg / (pi k) ~ 0.25 at the largest current); `n_steps` steps leave it settled far below the tolerances.\n- Start: `heat_currents_seebeck` transfers heat's start state (its steady solve at t = 0, without Joule / Peltier heat) before the first currents step, so the first step already carries the Seebeck load. Both leg ends are held, so the EMF integral of S grad T is exact whatever the interior temperature profile: `EMF_first` checks it on the first step.\n- `thermoelectric_junction` features `cold_p` (x_lo), `cold_n` (x_hi) and `hot` (the hot block outline), as in the stationary model.\n- Time-dependent study over `n_steps` steps; sweep over `I_drive` up to the current of maximum cooling S_p T_c / R_leg.\n\n### Analytic (per m of depth; R_leg = L_leg / (sigma W), K_leg = k W / L_leg, dT = T_h - T_c)\n- cooling power of each cold end: Q_c = |S| T_c I - I^2 R_leg / 2 - K_leg dT\n- drive voltage: V = I (2 R_leg + R_blk) + (S_p - S_n) dT\n- Peltier heat: (S_p - S_n) T_h I released at the hot block, -S_p T_c I (absorbed) at the p cold end\n- COP = (Q_c,p + Q_c,n) / (V I)\n\n### Derived values tab (the state after the last step; `EMF_first` the first step)\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `Qc_p`, `Qc_n` | `heat_cold_p_heat_flow`, `heat_cold_n_heat_flow` [W/m] | < 1e-4 (float32 slots, settled loop) |\n| `Q_hot` | `heat_hot_heat_flow` [W/m] | < 1e-4 |\n| `V_drive` | `currents_drive_voltage` [V] | < 1e-4 |\n| `EMF` | V - I R, the Seebeck EMF [V] | < 1e-3 |\n| `EMF_first` | the same on the first step (row 1 of the `drive` terminal table; row 0 is the initial state at rest) | < 1e-3 |\n| `Pi_hot`, `Pi_cold_p` | `heat_hot_peltier_heat`, `heat_cold_p_peltier_heat` [W/m] | < 1e-4 |\n| `COP` | coefficient of performance | < 1e-4 |\n\n### Sweep tab\n`Qc_p` and `COP` versus `I_drive` with their dashed analytic curves.",
+  "parameters": [
+    {"name": "I_drive", "expression": 2900.0, "description": "drive current per metre of depth [A/m]; swept; 2900 is about the maximum-cooling current S_p T_c / R_leg"},
+    {"name": "dt_step", "expression": 1e-3, "description": "currents time step [s] (any step: the charge relaxation is ~1e-16 s and heat is steady)"},
+    {"name": "n_steps", "expression": 80, "description": "number of steps; the staggered exchange settles geometrically"},
+    {"name": "L_leg", "expression": "1*mm", "description": "length of each thermoelectric leg [m]"},
+    {"name": "b_blk", "expression": "0.2*mm", "description": "length of the copper hot block between the legs [m]"},
+    {"name": "W", "expression": "0.5*mm", "description": "height of the strip [m]; top and bottom insulated"},
+    {"name": "dx_mesh", "expression": "0.05*mm", "description": "triangle size [m]"},
+    {"name": "S_p", "expression": 2e-4, "description": "Seebeck coefficient of the p leg [V/K]"},
+    {"name": "S_n", "expression": -2e-4, "description": "Seebeck coefficient of the n leg [V/K]"},
+    {"name": "sigma_te", "expression": 1e5, "description": "electrical conductivity of both legs [S/m]"},
+    {"name": "k_te", "expression": 1.5, "description": "thermal conductivity of both legs [W/(m K)]"},
+    {"name": "sigma_cu", "expression": 5.8e7, "description": "electrical conductivity of the copper block [S/m]"},
+    {"name": "k_cu", "expression": 391.0, "description": "thermal conductivity of the copper block [W/(m K)]"},
+    {"name": "T_c", "expression": 290.0, "description": "cold-end temperature [K]; also T0"},
+    {"name": "T_h", "expression": 300.0, "description": "hot-block temperature [K]"},
+    {"name": "dT", "expression": "T_h - T_c", "description": "temperature difference across each leg [K]"},
+    {"name": "R_leg", "expression": "L_leg/(sigma_te*W)", "description": "electrical resistance of one leg per m of depth [Ohm m]"},
+    {"name": "R_blk", "expression": "b_blk/(sigma_cu*W)", "description": "electrical resistance of the copper block per m of depth [Ohm m]"},
+    {"name": "K_leg", "expression": "k_te*W/L_leg", "description": "thermal conductance of one leg per m of depth [W/(m K)]"},
+    {"name": "Qc_p_ref", "expression": "S_p*T_c*I_drive - I_drive**2*R_leg/2 - K_leg*dT", "description": "analytic cooling power of the p cold end [W/m]"},
+    {"name": "Qc_n_ref", "expression": "-S_n*T_c*I_drive - I_drive**2*R_leg/2 - K_leg*dT", "description": "analytic cooling power of the n cold end [W/m]"},
+    {"name": "EMF_ref", "expression": "(S_p - S_n)*dT", "description": "analytic Seebeck EMF of the couple [V]"},
+    {"name": "V_ref", "expression": "I_drive*(2*R_leg + R_blk) + EMF_ref", "description": "analytic drive voltage [V]"},
+    {"name": "COP_ref", "expression": "(Qc_p_ref + Qc_n_ref)/(V_ref*I_drive)", "description": "analytic coefficient of performance"}
+  ],
+  "domain": {"size_x": "2*L_leg + b_blk", "size_y": "W"},
+  "geometry": [
+    {"name": "leg_p", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "L_leg", "y1": "W"}},
+    {"name": "hot_block", "kind": "rectangle", "params": {"x0": "L_leg", "y0": 0.0, "x1": "L_leg + b_blk", "y1": "W"}},
+    {"name": "leg_n", "kind": "rectangle", "params": {"x0": "L_leg + b_blk", "y0": 0.0, "x1": "2*L_leg + b_blk", "y1": "W"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "p_type", "library": null,
+     "properties": {"sigma_dc": "sigma_te", "seebeck": "S_p", "k": "k_te"},
+     "dispersion": null, "selection": ["leg_p"]},
+    {"name": "copper_block", "library": null,
+     "properties": {"sigma_dc": "sigma_cu", "seebeck": 0.0, "k": "k_cu"},
+     "dispersion": null, "selection": ["hot_block"]},
+    {"name": "n_type", "library": null,
+     "properties": {"sigma_dc": "sigma_te", "seebeck": "S_n", "k": "k_te"},
+     "dispersion": null, "selection": ["leg_n"]}
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents_transient",
+      "settings": {"time_step": "dt_step", "time_scheme": "backward_euler", "discretization": "linear"},
+      "features": [
+        {"name": "drive", "type": "terminal", "selection": ["x_lo"],
+         "params": {"drive": "current", "current": "I_drive"}, "enabled": true},
+        {"name": "ground", "type": "ground", "selection": ["x_hi"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"time_mode": "stationary", "T0": "T_c", "discretization": "linear"},
+      "features": [
+        {"name": "cold_ends", "type": "temperature", "selection": ["x_lo", "x_hi"], "params": {"temperature": "T_c"},
+         "enabled": true},
+        {"name": "hot_side", "type": "temperature", "selection": ["hot_block"], "params": {"temperature": "T_h"},
+         "enabled": true},
+        {"name": "cold_p", "type": "thermoelectric_junction", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "cold_n", "type": "thermoelectric_junction", "selection": ["x_hi"], "params": {}, "enabled": true},
+        {"name": "hot", "type": "thermoelectric_junction", "selection": ["hot_block"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [
+    {"name": "seebeck", "type": "heat_currents_seebeck", "source": "heat", "target": "currents", "every": null,
+     "params": {}, "enabled": true},
+    {"name": "peltier", "type": "currents_heat_peltier", "source": "currents", "target": "heat", "every": null,
+     "params": {}, "enabled": true},
+    {"name": "joule", "type": "currents_transient_heat_joule", "source": "currents", "target": "heat", "every": null,
+     "params": {}, "enabled": true}
+  ],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_mesh"}
+  ],
+  "study": {"type": "time_dependent",
+            "settings": {"duration": "n_steps*dt_step", "output_interval": "n_steps*dt_step/4"},
+            "stored_fields": ["heat.T", "currents.V", "currents.q_joule"],
+            "sweep": {"parameter": "I_drive", "values": [1000.0, 2000.0, 2900.0]}},
+  "derived_values": [
+    {"name": "Qc_p", "expression": "heat_cold_p_heat_flow", "selection": [], "operation": "expression",
+     "reference": "Qc_p_ref", "tolerance": 1e-4},
+    {"name": "Qc_n", "expression": "heat_cold_n_heat_flow", "selection": [], "operation": "expression",
+     "reference": "Qc_n_ref", "tolerance": 1e-4},
+    {"name": "Q_hot", "expression": "heat_hot_heat_flow", "selection": [], "operation": "expression",
+     "reference": "-(Qc_p_ref + Qc_n_ref + V_ref*I_drive)", "tolerance": 1e-4},
+    {"name": "V_drive", "expression": "currents_drive_voltage", "selection": [], "operation": "expression",
+     "reference": "V_ref", "tolerance": 1e-4},
+    {"name": "EMF", "expression": "currents_drive_voltage - I_drive*(2*R_leg + R_blk)", "selection": [],
+     "operation": "expression", "reference": "EMF_ref", "tolerance": 1e-3},
+    {"name": "EMF_first", "expression": "voltage - I_drive*(2*R_leg + R_blk)", "selection": [], "operation": "at",
+     "source": "currents.drive", "at": 1, "reference": "EMF_ref", "tolerance": 1e-3},
+    {"name": "Pi_hot", "expression": "heat_hot_peltier_heat", "selection": [], "operation": "expression",
+     "reference": "(S_p - S_n)*T_h*I_drive", "tolerance": 1e-4},
+    {"name": "Pi_cold_p", "expression": "heat_cold_p_peltier_heat", "selection": [], "operation": "expression",
+     "reference": "-S_p*T_c*I_drive", "tolerance": 1e-4},
+    {"name": "COP", "expression": "(heat_cold_p_heat_flow + heat_cold_n_heat_flow)/(currents_drive_voltage*I_drive)",
+     "selection": [], "operation": "expression", "reference": "COP_ref", "tolerance": 1e-4}
+  ],
+  "analytic_curves": [
+    {"name": "Qc_p_vs_I", "target": "sweep", "expression": "Qc_p_ref", "tolerance": 1e-4, "series": "Qc_p"},
+    {"name": "COP_vs_I", "target": "sweep", "expression": "COP_ref", "tolerance": 1e-4, "series": "COP"}
+  ]
+}

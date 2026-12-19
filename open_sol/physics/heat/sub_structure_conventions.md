@@ -81,9 +81,32 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   Phase change runs there unchanged (heat_fluid FEM is always P1, so `_validate_phase_change`'s linear-element rule
   checks only types with a discretization setting): its lumped capacity and the convection are separate assembly
   terms, and `reduced_residual` (the step halving) reads the reduced operator including `extra_operator`.
+- contact_layer (triangles / tetrahedra; `FEMHeatMixin.add_contact_layer`, fem sub file "Interface layers"): the
+  apply only records facets and their 'in' elements; `finalize` registers every layer with
+  `system.add_interface_layer` before its first assembly, because the sides are grouped on the window elements that
+  conduct after the dynamic material updates' `apply_now` (a k(T) material is not yet painted at apply) and every
+  layer must use the same element set. So nothing may read the full numbering (`system.full`, `values` size, P2 /
+  copy dof ids) between a contact_layer apply and finalize, and a full-numbering array the solver keeps (the phase
+  change `centre` / `width`) is extended by the copies there: a new one must be too. Outline facets on the window
+  edge or beside a k = 0 element are dropped at finalize; a layer bordering an element whose k later drops to 0
+  raises at assembly (one solved side). h is constant per layer (a sweep parameter follows through
+  `set_contact_coefficient`); a k(T) film would re-set it per nonlinear iteration (the system keeps the term while
+  the coefficient object and version repeat). Its scalars (`ContactLayer.feature_scalars`) read cached traces keyed
+  on the assembly map (2D `system.dofs`, 3D `system.full`) and the coefficient version, and take the mirror
+  touch_factor of the planes the facets reach. heat_fluid excludes the feature (its convection operator and scalar
+  outputs are not wired). Not covered by a self-test: the tetrahedron path (the 2D one by
+  `examples/heat/contact_resistance_slabs`).
 - The 'velocity' slot value (tensor and FEM) is ONE float32 array (n_axes + 1, *cells): the components, then the
   flowing row (> 0.5 = fluid); one array so relaxed / Anderson stationary loops can mix it (`velocity_slot_parts`).
   `velocity_axes` (2 / 3) is what fluid_heat_fluid_velocity checks against the flow.
+- Thermoelectric slot 'thermoelectric_flux' (FEMHeatMixin, element meshes; currents_heat_peltier): S J, one float32
+  (d, n_elements) array. The Peltier load int S T_e J . grad w takes the element-mean T of the values BEFORE the solve
+  (lagged: a stationary loop converges it, a transient step is explicit in it; phase change takes the step start), and
+  goes into `solve(extra_load=)`, so held-face reactions include the Peltier flux. `temperature_gradient()` (element
+  means) feeds heat_currents_seebeck. The thermoelectric_junction feature sums gradient_load(S T_e J, S J . grad T_e)
+  over its facet dofs: the per-dof Peltier heat is int S J . grad(T phi_i), exact on P1 for a uniform current (no
+  Thomson term leaks in from the elements beside it); its heat_flow is the reaction (meaningful on held dofs only).
+  heat_fluid excludes the feature.
 - Direct back ends of the 'linear' role (`CG_DIFFUSION_LINEAR_ROLE`, shared with potential and magnetic): cuDSS pays
   for long fixed-dt transients above ~1e5 dofs and coupled k(T) re-factors; a small 2D steady solve pays the cuDSS plan
   (and nvmath's first-use start) where host SuperLU takes ms (back_end 'scipy_splu' keeps it on the host).

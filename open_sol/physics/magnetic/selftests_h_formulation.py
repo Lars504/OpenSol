@@ -1,0 +1,348 @@
+"""Self-tests of magnetic_fields_h_transient (h_formulation.py): the transport AC loss of a round superconducting wire
+(E-J power law) against an independent 1D power-law solution of the same wire, Norris's critical-state value and the
+energy balance; the magnetisation AC loss of a long superconducting cylinder in an axial field (axisymmetric, a half
+model on a symmetry plane) against an independent 1D power-law solution in r (Bean's closed form reported); a uniform
+applied field over a saturating window (planar bh_curve table, axisymmetric J_s curve) relaxing to B = B(H0) with the
+stored energy (H0 B(H0) - W(H0)) V. Registered by definition_h (H_FORMULATION_SELFTEST_CASES)."""
+import math
+
+from ...core.constants import MU0, TRIANGLE_MESH
+from ...model.schema import GLOBAL_DERIVED_OPERATION, TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.selftest_helpers import SubChecks
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
+
+H_TYPE_NAME = 'magnetic_fields_h_transient'   # = definition_h.MAGNETIC_H_TYPE_NAME (not imported)
+_PHYSICS = 'magnetic'
+
+# ---- magnetic_h_norris_round_wire ----
+_RADIUS, _HALF = 1e-3, 2e-3                      # m: wire radius, half window (wire centred)
+_FINE, _COARSE = 80e-6, 0.4e-3                   # m: triangles in the wire, outside
+_CRITICAL, _INDEX, _CRITICAL_FIELD = 1e8, 25.0, 1e-4   # J_c [A/m^2], n, E_c [V/m]
+_CRITICAL_CURRENT = _CRITICAL * math.pi * _RADIUS ** 2   # I_c [A]
+_FRACTION = 0.6                                  # F = I_m / I_c
+_AMPLITUDE = _FRACTION * _CRITICAL_CURRENT       # I_m [A]
+# 5 Hz puts the surface E near a few E_c at this I_m (mu0 dI/dt ln(R / a) / 2 pi): the power law sits close to Bean
+_FREQUENCY, _STEPS, _PERIODS = 5.0, 200, 2       # Hz, backward-Euler steps per period, periods (the second measured)
+_REFERENCE_CELLS, _REFERENCE_SAMPLES = 200, 4000   # radial cells of the 1D reference, loss samples over a period
+_TOLERANCE = 0.08          # 80 um triangles (a few across the current shell) and the steps against the fine 1D solution
+_NORRIS_TOLERANCE = 0.15   # n 25 at E ~ E_c: J a few % above J_c, so the power-law loss lies below Bean's
+_BALANCE_TOLERANCE = 1e-4  # |energy_balance_error| / loss_energy (Newton residual)
+
+
+def _value(name, scalar):
+    return DerivedValueSpec(name, f'{_PHYSICS}_{scalar}', [], GLOBAL_DERIVED_OPERATION)
+
+
+def _wire_spec():
+    """The wire at the centre of a 4 mm square, superconductor and conductor features over it, I = I_m sin(2 pi f t);
+    every outer face at the default (the line-current field of the transport current)."""
+    features = [FeatureSpec('tape', 'superconductor', ['wire'], {'critical_current_density': _CRITICAL,
+                                                                 'power_index': _INDEX,
+                                                                 'critical_field': _CRITICAL_FIELD}),
+                FeatureSpec('transport', 'conductor', ['wire'], {'current': _AMPLITUDE, 'waveform': 'sine',
+                                                                 'frequency': _FREQUENCY})]
+    step = 1.0 / (_FREQUENCY * _STEPS)
+    return ModelSpec(
+        title='Superconducting round wire with an AC transport current (H formulation, E-J power law)',
+        domain=DomainSpec(size_x=2 * _HALF, size_y=2 * _HALF),
+        geometry=[GeometrySpec('wire', 'circle', {'cx': _HALF, 'cy': _HALF, 'r': _RADIUS})],
+        materials=[],
+        physics=[PhysicsSpec(_PHYSICS, H_TYPE_NAME, settings={'time_step': step, 'thickness': 1.0,
+                                                              'nonlinear_tolerance': 1e-8,
+                                                              'nonlinear_max_iterations': 100},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=_COARSE,
+                         refinements=[RefinementSpec('wire', _FINE)])],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _PERIODS / _FREQUENCY}),
+        derived_values=[_value('Q_cycle', 'tape_cycle_loss'), _value('E_loss', 'loss_energy'),
+                        _value('balance_error', 'energy_balance_error')])
+
+
+def _norris_loss() -> float:
+    """Norris's critical-state transport loss per cycle and length of a round wire [J/m]."""
+    fraction = _FRACTION
+    return (MU0 * _CRITICAL_CURRENT ** 2 / math.pi
+            * ((1.0 - fraction) * math.log(1.0 - fraction) + (2.0 - fraction) * fraction / 2.0))
+
+
+def _power_law_wire_loss() -> float:
+    """Loss of the last period per length [J/m] by an independent 1D solution of the same power law: the enclosed
+    current u(r) = 2 pi r H_theta at the cell edges, mu0 du/dt = 2 pi r dE/dr, J the cell mean of du / (2 pi r dr),
+    u(0) = 0, u(R) = I(t); adaptive LSODA."""
+    import numpy as np
+    from scipy.integrate import solve_ivp
+    edges = np.linspace(0.0, _RADIUS, _REFERENCE_CELLS + 1)
+    areas = math.pi * (edges[1:] ** 2 - edges[:-1] ** 2)
+    width = _RADIUS / _REFERENCE_CELLS
+    omega = 2.0 * math.pi * _FREQUENCY
+
+    def current_and_field(time, inner):   # inner: u / I_m at the interior edges
+        levels = np.concatenate(([0.0], inner, [math.sin(omega * time)]))
+        current = np.diff(levels) * _AMPLITUDE / areas
+        ratio = current / _CRITICAL
+        return current, _CRITICAL_FIELD * np.abs(ratio) ** (_INDEX - 1.0) * ratio
+
+    def rate(time, inner):
+        electric = current_and_field(time, inner)[1]
+        return 2.0 * math.pi * edges[1:-1] * np.diff(electric) / (MU0 * width * _AMPLITUDE)
+
+    period = 1.0 / _FREQUENCY
+    end = _PERIODS * period
+    times = np.linspace(end - period, end, _REFERENCE_SAMPLES + 1)
+    solution = solve_ivp(rate, (0.0, end), np.zeros(_REFERENCE_CELLS - 1), method='LSODA', t_eval=times, lband=1,
+                         uband=1, rtol=1e-7, atol=1e-9, max_step=period / _STEPS)
+    if not solution.success:
+        raise RuntimeError(f'the 1D power-law wire reference failed: {solution.message}')
+    power = np.empty(times.size)
+    for index, time in enumerate(times):
+        current, electric = current_and_field(time, solution.y[:, index])
+        power[index] = float((current * electric) @ areas)
+    return float(np.sum(0.5 * (power[1:] + power[:-1]) * np.diff(times)))
+
+
+def _check_wire(results_by_name):
+    """The last period's tape_cycle_loss against the 1D power-law solution and Norris; the energy balance."""
+    derived = results_by_name['run'].summary()['derived']
+    loss = float(derived['Q_cycle'])
+    checks = SubChecks()
+    checks.add_relative('cycle_loss_power_law', loss, _power_law_wire_loss(), _TOLERANCE)
+    checks.add_relative('cycle_loss_norris', loss, _norris_loss(), _NORRIS_TOLERANCE)
+    checks.add_error('energy_balance', abs(float(derived['balance_error'])) / abs(float(derived['E_loss'])),
+                     _BALANCE_TOLERANCE)
+    return checks.result(critical_current_A=_CRITICAL_CURRENT)
+
+
+# ---- magnetic_h_bean_cylinder_axial ----
+_ROD_RADIUS = 1e-3                               # m: cylinder radius = the window width (x = r from the axis)
+_ROD_CELL = 20e-6                                # m: triangle size; the window is two rows high
+_ROD_HEIGHT = 2 * _ROD_CELL                      # m: drawn height above the y_lo symmetry plane (unfolded: twice)
+_ROD_FIELD_FRACTION = 0.5                        # H_m / H_p, H_p = J_c R (full penetration field)
+_ROD_FIELD = _ROD_FIELD_FRACTION * _CRITICAL * _ROD_RADIUS   # H_m [A/m]
+# 1 Hz puts the surface E at the field's zero crossing near E_c (mu0 omega H_m^2 / 2 J_c)
+_ROD_FREQUENCY, _ROD_STEPS, _ROD_PERIODS = 1.0, 200, 2   # Hz, backward-Euler steps per period, periods (last measured)
+# Reference: the same power law solved in 1D for H_z(r). Bean's value is only reported: below E_c the current creeps
+# under J_c, so the flux goes deeper and the loss lies above it (as for the A-formulation slab)
+_ROD_TOLERANCE = 0.05      # 20 um triangles and backward-Euler steps against the fine 1D solution
+
+
+def _rod_spec():
+    """The cylinder r <= R filling the axisymmetric window (two triangle rows high) with a symmetry plane on y_lo, a
+    superconductor over it and an axial external field B = mu0 H_m sin(2 pi f t) held on x_hi (y_hi holds H_r = 0):
+    the infinite cylinder, 1D in r."""
+    features = [FeatureSpec('rod_sc', 'superconductor', ['rod'], {'critical_current_density': _CRITICAL,
+                                                                  'power_index': _INDEX,
+                                                                  'critical_field': _CRITICAL_FIELD}),
+                FeatureSpec('applied', 'external_field', ['all'], {'B_x': 0.0, 'B_y': MU0 * _ROD_FIELD,
+                                                                   'waveform': 'sine', 'frequency': _ROD_FREQUENCY}),
+                FeatureSpec('midplane', 'symmetry', ['y_lo'], {})]
+    step = 1.0 / (_ROD_FREQUENCY * _ROD_STEPS)
+    return ModelSpec(
+        title='Superconducting cylinder in an axial AC field (H formulation, axisymmetric half model)',
+        domain=DomainSpec(size_x=_ROD_RADIUS, size_y=_ROD_HEIGHT),
+        geometry=[GeometrySpec('rod', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _ROD_RADIUS, 'y1': _ROD_HEIGHT})],
+        materials=[],
+        physics=[PhysicsSpec(_PHYSICS, H_TYPE_NAME, settings={'geometry': 'axisymmetric', 'time_step': step,
+                                                              'nonlinear_tolerance': 1e-8,
+                                                              'nonlinear_max_iterations': 100},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ROD_CELL)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _ROD_PERIODS / _ROD_FREQUENCY}),
+        derived_values=[_value('Q_cycle', 'rod_sc_cycle_loss'), _value('E_loss', 'loss_energy'),
+                        _value('balance_error', 'energy_balance_error')])
+
+
+def _bean_cylinder_loss() -> float:
+    """Bean's magnetisation loss per cycle [J] of a cylinder of radius R and length 2 h (the unfolded model) in an
+    axial field of amplitude H_m < H_p = J_c R: (4 pi / 3) mu0 H_m^3 (R - H_m / (2 J_c)) / J_c per length (the slab
+    loss 2 mu0 H_m^3 / 3 J_c per surface area, with the ring weights of the penetrated shell)."""
+    per_length = (4.0 * math.pi / 3.0 * MU0 * _ROD_FIELD ** 3 * (_ROD_RADIUS - _ROD_FIELD / (2.0 * _CRITICAL))
+                  / _CRITICAL)
+    return per_length * 2.0 * _ROD_HEIGHT
+
+
+def _power_law_rod_loss() -> float:
+    """Loss of the last period [J] of the unfolded cylinder (x its height 2 h) by an independent 1D solution of the same
+    power law: H_z at the nodes r_i = i dr (r_0 = 0 the axis, r_N = R held at H_a(t)), J_phi = -dH_z/dr per cell, the
+    flux balance mu0 V_i dH_i/dt = -(c_i E_i - c_(i-1) E_(i-1)) over the dual rings (V_i = int r dr between the cell
+    centres c, V_0 = dr^2 / 8), the loss 2 pi sum c_j dr E_j J_j; adaptive LSODA."""
+    import numpy as np
+    from scipy.integrate import solve_ivp
+    width = _ROD_RADIUS / _REFERENCE_CELLS
+    nodes = np.arange(_REFERENCE_CELLS) * width             # the free nodes r_0 .. r_(N-1)
+    centres = nodes + 0.5 * width                           # cell j between nodes j and j + 1
+    volumes = np.concatenate(([0.5 * centres[0] ** 2], nodes[1:] * width))
+    omega = 2.0 * math.pi * _ROD_FREQUENCY
+
+    def current_and_field(time, inner):   # inner: H / H_m at the free nodes
+        levels = np.append(inner, math.sin(omega * time)) * _ROD_FIELD
+        current = -np.diff(levels) / width
+        ratio = current / _CRITICAL
+        return current, _CRITICAL_FIELD * np.abs(ratio) ** (_INDEX - 1.0) * ratio
+
+    def rate(time, inner):
+        flux = centres * current_and_field(time, inner)[1]   # c_j E_j
+        return -(flux - np.concatenate(([0.0], flux[:-1]))) / (MU0 * volumes * _ROD_FIELD)
+
+    period = 1.0 / _ROD_FREQUENCY
+    end = _ROD_PERIODS * period
+    times = np.linspace(end - period, end, _REFERENCE_SAMPLES + 1)
+    solution = solve_ivp(rate, (0.0, end), np.zeros(_REFERENCE_CELLS), method='LSODA', t_eval=times, lband=1,
+                         uband=1, rtol=1e-7, atol=1e-9, max_step=period / _ROD_STEPS)
+    if not solution.success:
+        raise RuntimeError(f'the 1D power-law cylinder reference failed: {solution.message}')
+    ring_areas = 2.0 * math.pi * centres * width
+    power = np.empty(times.size)
+    for index, time in enumerate(times):
+        current, electric = current_and_field(time, solution.y[:, index])
+        power[index] = float((current * electric) @ ring_areas)
+    return float(np.sum(0.5 * (power[1:] + power[:-1]) * np.diff(times))) * 2.0 * _ROD_HEIGHT
+
+
+def _check_rod(results_by_name):
+    """The last period's rod_sc_cycle_loss (the unfolded cylinder: x 2 for the symmetry plane) against the 1D
+    power-law solution (Bean's value reported); the energy balance."""
+    derived = results_by_name['run'].summary()['derived']
+    loss = float(derived['Q_cycle'])
+    checks = SubChecks()
+    checks.add_relative('cycle_loss_power_law', loss, _power_law_rod_loss(), _ROD_TOLERANCE)
+    checks.add_error('energy_balance', abs(float(derived['balance_error'])) / abs(float(derived['E_loss'])),
+                     _BALANCE_TOLERANCE)
+    return checks.result(penetration_field_A_per_m=_CRITICAL * _ROD_RADIUS, bean_cycle_loss_J=_bean_cylinder_loss())
+
+
+# ---- magnetic_h_saturable_uniform_field ----
+_SAT_SQUARE, _SAT_CELL = 0.01, 2.5e-3            # m: planar window side, triangle size
+_SAT_TABLE = ((100.0, 0.5), (300.0, 1.0), (1000.0, 1.4), (5000.0, 1.7))   # bh_curve rows (H [A/m], B [T])
+_SAT_FIELD = (360.0, 480.0)                      # A/m: planar H0 (|H0| = 600: inside the 300 - 1000 segment)
+_SAT_RADIUS, _SAT_HEIGHT, _SAT_AXIAL_CELL = 5e-3, 5e-3, 1.25e-3   # m: axisymmetric window r <= R, z in [0, h]
+_SAT_PERMEABILITY, _SAT_POLARIZATION, _SAT_AXIAL = 1000.0, 1.5, 2000.0   # mu_dc, J_s [T], axial H0 [A/m]
+_SAT_STEP, _SAT_STEPS = 1e-3, 6                  # s, backward-Euler steps (eddy time mu L^2 / rho_air ~ 0.1 us)
+_SAT_TOLERANCE = 1e-6                            # relative: the Newton tolerance (1e-9) and the relaxation
+_SAT_FLUX_TOLERANCE = 1e-5                       # relative: the float32 element field
+_SAT_BALANCE_TOLERANCE = 1e-6                    # |energy_balance_error| / input_energy
+
+
+def _table_stored_energy(field_strength) -> tuple:
+    """(B(H0) [T], stored energy density H0 B - int_0^H0 B dH [J/m^3]) of _SAT_TABLE (linear between the rows from
+    the origin; H0 below the last row), by the trapezoid rule over the segments (exact for the linear segments)."""
+    nodes = ((0.0, 0.0),) + _SAT_TABLE
+    coenergy = 0.0
+    for (low_h, low_b), (high_h, high_b) in zip(nodes[:-1], nodes[1:]):
+        if field_strength <= high_h:
+            flux = low_b + (high_b - low_b) * (field_strength - low_h) / (high_h - low_h)
+            coenergy += 0.5 * (low_b + flux) * (field_strength - low_h)
+            return flux, field_strength * flux - coenergy
+        coenergy += 0.5 * (low_b + high_b) * (high_h - low_h)
+    raise ValueError(f'H0 = {field_strength} A/m lies beyond the table')
+
+
+def _saturable_spec(axisymmetric):
+    """The window filled with the saturating material, every face at the default (axisymmetric: x_lo the axis), a
+    constant external_field H0 = B0 / mu0 held there, a B_y probe; no conductor (air_resistivity only)."""
+    if axisymmetric:
+        size, cell, flux = (_SAT_RADIUS, _SAT_HEIGHT), _SAT_AXIAL_CELL, (0.0, MU0 * _SAT_AXIAL)
+        properties = {'mu_dc': _SAT_PERMEABILITY, 'saturation_polarization': _SAT_POLARIZATION}
+        settings = {'geometry': 'axisymmetric'}
+    else:
+        size, cell, flux = (_SAT_SQUARE, _SAT_SQUARE), _SAT_CELL, tuple(MU0 * value for value in _SAT_FIELD)
+        properties = {'bh_curve': [list(row) for row in _SAT_TABLE]}
+        settings = {'thickness': 1.0}
+    features = [FeatureSpec('applied', 'external_field', ['all'], {'B_x': flux[0], 'B_y': flux[1],
+                                                                   'waveform': 'constant'}),
+                FeatureSpec('centre_B', 'probe', ['centre_point'], {'component': 'B_y'})]
+    return ModelSpec(
+        title=f"Saturating {'cylinder in an axial' if axisymmetric else 'square in an oblique'} constant field (H "
+              'formulation, co-energy exactness)',
+        domain=DomainSpec(size_x=size[0], size_y=size[1]),
+        geometry=[GeometrySpec('core', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': size[0], 'y1': size[1]}),
+                  GeometrySpec('centre_point', 'point', {'x': 0.53 * size[0], 'y': 0.47 * size[1]})],
+        materials=[MaterialSpec('iron', properties=properties, selection=['core'])],
+        physics=[PhysicsSpec(_PHYSICS, H_TYPE_NAME, settings={**settings, 'time_step': _SAT_STEP,
+                                                              'nonlinear_tolerance': 1e-9,
+                                                              'nonlinear_max_iterations': 100},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=cell)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _SAT_STEP * _SAT_STEPS}),
+        derived_values=[_value('W_mag', 'magnetic_energy'), _value('E_in', 'input_energy'),
+                        _value('balance_error', 'energy_balance_error')])
+
+
+def _check_saturable(results_by_name):
+    """Per run: magnetic_energy = (H0 B(H0) - W(H0)) x the window volume (planar area x thickness 1 m, axisymmetric
+    pi R^2 h), the probed B_y = B(H0) H0_y / |H0|, the energy balance."""
+    from .selftests_h_formulation3d import saturated_stored_energy
+    checks = SubChecks()
+    planar_field = math.hypot(*_SAT_FIELD)
+    cases = {'planar': (_table_stored_energy(planar_field), _SAT_SQUARE ** 2, _SAT_FIELD[1] / planar_field),
+             'axisymmetric': (saturated_stored_energy(_SAT_AXIAL, _SAT_PERMEABILITY, _SAT_POLARIZATION),
+                              math.pi * _SAT_RADIUS ** 2 * _SAT_HEIGHT, 1.0)}
+    expected = {}
+    for name, ((flux_density, density), volume, share) in cases.items():
+        results = results_by_name[name]
+        derived = results.summary()['derived']
+        expected[f'{name}_energy_expected_J'] = density * volume
+        checks.add_relative(f'{name}_magnetic_energy', float(derived['W_mag']), density * volume, _SAT_TOLERANCE)
+        probe = results.result(_PHYSICS, 'centre_B')['values']
+        checks.add_error(f'{name}_probe_B_y', abs(float(probe[-1]) - flux_density * share) / flux_density,
+                         _SAT_FLUX_TOLERANCE)
+        checks.add_error(f'{name}_energy_balance', abs(float(derived['balance_error'])) / abs(float(derived['E_in'])),
+                         _SAT_BALANCE_TOLERANCE)
+    return checks.result(**expected)
+
+
+H_FORMULATION_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnetic_h_norris_round_wire',
+        label='Magnetic fields, H formulation: transport AC loss of a superconducting round wire (Norris)',
+        description=(f'magnetic_fields_h_transient: a round wire of radius {_RADIUS * 1e3:g} mm centred in a '
+                     f'{2 * _HALF * 1e3:g} mm square ({_FINE * 1e6:g} um triangles in it, {_COARSE * 1e3:g} mm '
+                     f'outside, air_resistivity 1 Ohm m), superconductor (J_c {_CRITICAL:g} A/m^2, n {_INDEX:g}, '
+                     f'E_c {_CRITICAL_FIELD:g} V/m: I_c = {_CRITICAL_CURRENT:.4g} A) and conductor features over it, '
+                     f'I = {_FRACTION:g} I_c sin(2 pi {_FREQUENCY:g} t), {_PERIODS} periods of {_STEPS} '
+                     "backward-Euler steps. The second period's tape_cycle_loss [J/m] against an independent 1D "
+                     f'power-law solution of the wire ({_REFERENCE_CELLS} radial cells, adaptive steps; tolerance '
+                     f"{_TOLERANCE:g}: the triangles and the steps) and Norris's mu0 I_c^2 / pi ((1 - F) ln(1 - F) + "
+                     f'(2 - F) F / 2) (tolerance {_NORRIS_TOLERANCE:g}: the power law at E ~ E_c carries J slightly '
+                     'above J_c), |energy_balance_error| / loss_energy <= '
+                     f'{_BALANCE_TOLERANCE:g}.'),
+        specs=lambda: {'run': _wire_spec()}, check=_check_wire, heavy=True),
+    SelfTestCase(
+        name='magnetic_h_bean_cylinder_axial',
+        label='Magnetic fields, H formulation: magnetisation AC loss of a superconducting cylinder in an axial field '
+              '(axisymmetric, Bean)',
+        description=(f'magnetic_fields_h_transient, geometry axisymmetric: a cylinder of radius {_ROD_RADIUS * 1e3:g} '
+                     f'mm filling the window (x = r from the axis, {_ROD_CELL * 1e6:g} um triangles, two rows high '
+                     'above a symmetry plane on y_lo, so the unfolded model is twice as high), superconductor '
+                     f'(J_c {_CRITICAL:g} A/m^2, n {_INDEX:g}, E_c {_CRITICAL_FIELD:g} V/m: H_p = J_c R = '
+                     f'{_CRITICAL * _ROD_RADIUS:g} A/m), an axial external_field mu0 H_m sin(2 pi '
+                     f'{_ROD_FREQUENCY:g} t) with H_m = {_ROD_FIELD_FRACTION:g} H_p held on x_hi (y_hi holds H_r = 0: '
+                     f'the infinite cylinder), {_ROD_PERIODS} periods of {_ROD_STEPS} backward-Euler steps. The second '
+                     "period's rod_sc_cycle_loss [J] (counting the image) against an independent 1D power-law solution "
+                     f'in r ({_REFERENCE_CELLS} radial cells, adaptive steps, x the unfolded height; tolerance '
+                     f"{_ROD_TOLERANCE:g}: the triangles and the steps); Bean's (4 pi / 3) mu0 H_m^3 (R - H_m / 2 J_c) "
+                     '/ J_c per length is only reported (below E_c the current creeps under J_c and the loss lies '
+                     f'above it); |energy_balance_error| / loss_energy <= {_BALANCE_TOLERANCE:g}.'),
+        specs=lambda: {'run': _rod_spec()}, check=_check_rod),
+    SelfTestCase(
+        name='magnetic_h_saturable_uniform_field',
+        label='Magnetic fields, H formulation: a saturating material in a uniform applied field (planar table, '
+              'axisymmetric J_s curve)',
+        description=('magnetic_fields_h_transient, two runs on uniform triangles, no conductor (air_resistivity '
+                     f'only), a constant external_field held on every face, {_SAT_STEPS} backward-Euler steps of '
+                     f"{_SAT_STEP:g} s, Newton tolerance 1e-9. 'planar': a {_SAT_SQUARE * 1e3:g} mm square "
+                     f'({_SAT_CELL * 1e3:g} mm triangles) filled with a bh_curve material {list(_SAT_TABLE)}, H0 = '
+                     f"{_SAT_FIELD} A/m (within a segment). 'axisymmetric': a cylinder r <= {_SAT_RADIUS * 1e3:g} mm, "
+                     f'z in [0, {_SAT_HEIGHT * 1e3:g}] mm ({_SAT_AXIAL_CELL * 1e3:g} mm triangles, x_lo the axis) of '
+                     f'mu_dc {_SAT_PERMEABILITY:g}, saturation_polarization {_SAT_POLARIZATION:g} T in an axial H0 = '
+                     f'{_SAT_AXIAL:g} A/m (the knee). Each relaxes to the uniform B(H0): magnetic_energy = (H0 B(H0) '
+                     f'- W(H0)) V, W the co-energy int_0^H0 B dH (relative {_SAT_TOLERANCE:g}: the saturable point '
+                     'quadrature, planar and r-weighted, and the stored energy int H dB), the probed B_y = B(H0) '
+                     f'H0_y / |H0| (relative {_SAT_FLUX_TOLERANCE:g}: float32), |energy_balance_error| / input_energy '
+                     f'<= {_SAT_BALANCE_TOLERANCE:g}. Tolerances set before a first run (uncalibrated).'),
+        specs=lambda: {'planar': _saturable_spec(False), 'axisymmetric': _saturable_spec(True)},
+        check=_check_saturable),
+)

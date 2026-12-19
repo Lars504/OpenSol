@@ -316,6 +316,15 @@ class MagneticBiasSource(Protocol):
     def bias_revision(self): ...
 
 
+@runtime_checkable
+class ScalarFeature(Protocol):
+    """A feature runtime object (FeatureType.apply's return) that reports scalar outputs of its physics itself (the
+    force_calculation totals, model.definition_force): Session merges feature_scalars(solver) -> {name: float} into
+    solver.scalars() when it reads the physics' scalars ({} before a solve; names declared by the type's
+    scalar_outputs like the solver's own)."""
+    def feature_scalars(self, solver): ...
+
+
 def hook_names(protocol):
     """Member names of a hook Protocol (methods and annotated attributes, its Protocol bases included)."""
     names = []

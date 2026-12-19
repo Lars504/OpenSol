@@ -15,8 +15,10 @@ Root rules: structure_conventions.md "Solver roles".
   it" test of every factorize path, `release_factor`, `is_cudss_factor` beside `host_direct.is_host_direct_factor`),
   sparse_direct (`require_backend_operator`, `recycled_gmres`, `cudss_precision`), diffusion_direct
   (`ExactSolveRecord`), pcg (`DeviceCsrProduct`, the capturable gpu CSR product; the CPU CG numbers of
-  definition_helpers' warning), device_matrices (`device_matrix`: the device copy of a host matrix that products read
-  beside a factor; estimators `device_matrix_bytes`, `device_product_bytes`).
+  definition_helpers' warning; `kept_factor_krylov`, host float64 CG / GMRES preconditioned by a factor of an earlier
+  matrix, judged on the error estimate ||M^-1 r||: the real reuse of magnetic.circuit.RecycledFactor, kept out of
+  sparse_direct because the profile hashes that file), device_matrices (`device_matrix`: the device copy of a host
+  matrix that products read beside a factor; estimators `device_matrix_bytes`, `device_product_bytes`).
 - Profile hash: `core.time_profile` hashes sparse_direct.py, cudss_factor.py and host_direct.py (its cuDSS / PARDISO
   curves run them; any edit
   outdates every stored profile, core sub file "Run-time estimate"), so only runtime code lives there: size, memory,
@@ -98,6 +100,9 @@ Root rules: structure_conventions.md "Solver roles".
 - `recycled_gmres_step` is the step of a direct solve whose later matrices at an unchanged frequency are re-solved by
   GMRES on the kept host factor (sparse_direct `RECYCLE_MAX_ITERATIONS` / `RECYCLE_RTOL` in its text); no work items
   (the recipes price the refactorisations as an upper bound).
+- `count_recycled(iterations, converged)` is the one counter of re-solves on an earlier factor: the complex GMRES of
+  solve_recycled(_host) and the real kept-factor CG / GMRES (RecycledFactor reuse_tolerance) both feed
+  recycled_solves / gmres_iterations (the key keeps its name for stored summaries: it counts every Krylov iteration).
 
 ## Iteration log streams (core sub file "Iteration log")
 - `definition.py` creates set `iteration_owner = (physics, role)` on pcg, nedelec_krylov and block_eigen runtimes: the

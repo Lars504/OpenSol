@@ -425,6 +425,13 @@ def _op_pairs(ops):
     return tuple(entry if isinstance(entry, tuple) else (1.0, entry) for entry in ops)
 
 
+def per_step_ops(estimate) -> tuple:
+    """((multiplicity, op), ...) of one physics time step of an estimate: its per_step items' ops times their counts
+    (the price of one more step, e.g. a circuit sub-step; per-run items such as a kept factorisation are not in it)."""
+    return tuple((float(item.count) * multiplicity, op) for item in estimate.items if item.per_step
+                 for multiplicity, op in _op_pairs(item.ops))
+
+
 def price(op, profile, backend) -> float:
     """Seconds of one op on the machine profile (time_profile.MachineProfile) of the run backend 'gpu' / 'cpu';
     KeyError when the profile lacks the curve the op needs."""

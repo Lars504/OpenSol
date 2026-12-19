@@ -31,11 +31,15 @@ PARITIES = ('even', 'scalar', *_VECTOR_KINDS, *(_PHASE_PREFIX + kind for kind in
 # membrane (w scalar): symmetry and a free (unset) face keep w even, antisymmetry and the w = 0 holds make it odd.
 # The 3D vector-potential types (A, J polar; B, H axial): symmetry and perfect_magnetic_conductor (n x H = 0) keep
 # tangential A even, antisymmetry and magnetic_insulation (n x A = 0, every unset face) make it odd; an applied
-# magnetic_field face is no mirror (their validation and solvers refuse it on a plane).
+# magnetic_field face is no mirror (their validation and solvers refuse it on a plane). magnetic_fields_h_transient
+# (H on edges, J / E_z polar_z as the 2D A_z) and magnetic_fields_h_transient_3d (J, E polar as the 3D A) sign J alike:
+# symmetry / perfect_magnetic_conductor hold H_t = 0 (even), magnetic_insulation (and an unset face on another physics'
+# plane) is natural, n x E = 0 (odd).
 FACE_FEATURE_SIGNS = {**{type_name: ({'symmetry': 1, 'magnetic_insulation': -1}, -1)
                          for type_name in ('magnetostatics', 'magnetic_fields_ac')},
-                      'magnetic_fields_transient': ({'symmetry': 1, 'perfect_magnetic_conductor': 1,
-                                                     'magnetic_insulation': -1}, -1),
+                      **{type_name: ({'symmetry': 1, 'perfect_magnetic_conductor': 1, 'magnetic_insulation': -1}, -1)
+                         for type_name in ('magnetic_fields_transient', 'magnetic_fields_h_transient',
+                                           'magnetic_fields_h_transient_3d')},
                       **{type_name: ({'symmetry': 1, 'perfect_magnetic_conductor': 1, 'antisymmetry': -1,
                                       'magnetic_insulation': -1}, -1)
                          for type_name in ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d')},
@@ -55,8 +59,8 @@ MIRROR_FEATURES = {'membrane': {'symmetry': 1, 'antisymmetry': -1},
                       for type_name in ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d')},
                    **{type_name: {'symmetry': 1} for type_name in (
                        'heat', 'electric_currents', 'electrostatics', 'drift_diffusion', 'magnetostatics',
-                       'magnetic_fields_ac', 'magnetic_fields_transient', 'solid_mechanics', 'solid_mechanics_3d',
-                       'laminar_flow')},
+                       'magnetic_fields_ac', 'magnetic_fields_transient', 'magnetic_fields_h_transient',
+                       'magnetic_fields_h_transient_3d', 'solid_mechanics', 'solid_mechanics_3d', 'laminar_flow')},
                    'pressure_acoustics': {'symmetry': 1, 'antisymmetry': -1},   # sound hard / sound soft
                    'thermoviscous_acoustics': {'symmetry': 1},   # slip, adiabatic
                    'magnetostatics_3d': {'symmetry': -1},
@@ -67,13 +71,13 @@ EVEN_ONLY_BC_TYPES = frozenset({'elastic_waves'})
 # Types whose fields of geometry 'axisymmetric' (2D, azimuthal_order 0) unfold across the x_lo rotation axis for
 # display (unfold_faces), {type: plane sign}: the image of the (r, z) half plane at phi = pi is a rotation by pi about
 # the axis, which a mirror reproduces only when no field has an in-plane AND an azimuthal vector part. +1: scalars of
-# r, z and (r, z) vectors (u_r, E_r, q_r flip as normal components); -1: the magnetic A_phi formulations (A_phi / J_phi
-# flip as out-of-plane polar_z, B_r / H_r flip, B_z / H_z keep as axial components). Not the BOR EM types: E_phi with
+# r, z and (r, z) vectors (u_r, E_r, q_r flip as normal components); -1: the magnetic A_phi formulations and the H
+# formulation (A_phi / J_phi / E_phi flip as out-of-plane polar_z, B_r / H_r flip, B_z / H_z keep as axial components). Not the BOR EM types: E_phi with
 # E_r and E_z needs both signs at once. Add a type only once every renderer field's FieldInfo.parity is right under it.
 AXIS_UNFOLD_TYPES = {'heat': 1, 'electric_currents': 1, 'electrostatics': 1, 'drift_diffusion': 1,
                      'solid_mechanics': 1, 'elastic_waves': 1, 'pressure_acoustics': 1,
                      'pressure_acoustics_transient': 1, 'magnetostatics': -1, 'magnetic_fields_ac': -1,
-                     'magnetic_fields_transient': -1,
+                     'magnetic_fields_transient': -1, 'magnetic_fields_h_transient': -1,
                      'thermoviscous_acoustics': 1}
 # Feature params every parity-sector copy sets ({type: {feature type: {param: value}}}): a membrane port then drives
 # an incident mode of a guide ending on a mirror plane in the sector of its parity only, at twice its amplitude

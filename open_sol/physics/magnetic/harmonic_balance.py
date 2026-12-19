@@ -1,5 +1,7 @@
 """Harmonic-balance numerics of the periodic steady state (periodic_fem.py; plain numpy, no model imports): drive
-spectra of the waveforms.Waveform kinds, the base frequency of commensurate tones, the kept harmonic orders, the
+spectra of the waveforms.Waveform kinds and of the external circuits' sources (core.circuit_sources.SourceSpec: SIN,
+PULSE, PWM in their steady periodic state, truncated at the highest kept order), the base frequency of commensurate
+tones, the kept harmonic orders, the
 alternating frequency-time transform (AFT: harmonics <-> equally spaced samples over one period by real FFTs), the
 real packing of the complex harmonic unknowns and a restarted right-preconditioned GMRES on real vectors (the
 harmonic Jacobian is only real-linear: the nonlinearity couples A_k with conj(A_m)).
@@ -17,6 +19,8 @@ MIN_TIME_POINTS = 16        # automatic AFT samples per period: at least this ma
 OVERSAMPLING = 4            # ... and the power of two >= OVERSAMPLING x the highest kept order (aliasing of the
                             # saturating law's harmonics into the kept ones stays below the truncation)
 GMRES_RESTART = 30          # Krylov vectors per GMRES cycle (each a real vector of the whole harmonic unknown)
+SPECTRUM_FLOOR = 1e-12      # circuit-source harmonics below this x the largest are exact zeros (the even orders of a
+                            # half-wave symmetric pulse train come out at round-off)
 
 
 def waveform_spectrum(waveform, amplitude=1.0) -> tuple:
@@ -46,7 +50,104 @@ def waveform_spectrum(waveform, amplitude=1.0) -> tuple:
     return dc, tuple(sorted(tones.items()))
 
 
-def _whole_multiple(frequency, base) -> int:
+def source_fundamental(spec, label='source') -> float:
+    """Fundamental frequency [Hz] of an external-circuit source (core.circuit_sources.SourceSpec: its transient
+    waveform, else DC; the AC phasor is not read, as in a transient run) in its steady periodic state; 0 for a
+    constant. ValueError for a waveform without one: PWL (no period), a damped SIN (theta != 0 decays), a PULSE with
+    ncycles > 0 (it stops), a sinusoidal PWM whose modulation and carrier have no common period (orders <=
+    MAX_BASE_ORDER)."""
+    if spec.is_constant:
+        return 0.0
+    if spec.sin is not None:
+        damping = float(spec.sin[4])
+        if damping != 0.0:
+            raise ValueError(f'{label}: SIN with damping theta = {damping:g} 1/s has no periodic steady state (it '
+                             'decays): a periodic steady-state study needs theta = 0')
+        return float(spec.sin[2])
+    if spec.pwl is not None:
+        raise ValueError(f'{label}: a PWL waveform has no period: a periodic steady-state study needs SIN, PULSE or '
+                         'PWM sources (or DC)')
+    if spec.pulse is not None:
+        cycles = int(spec.pulse[7])
+        if cycles:
+            raise ValueError(f'{label}: PULSE with ncycles = {cycles} stops after them (no periodic steady state): set '
+                             'ncycles 0')
+        return 1.0 / float(spec.pulse[6])
+    frequency, modulation = float(spec.pwm[2]), float(spec.pwm[7])
+    if modulation == 0.0:
+        return frequency
+    try:
+        return base_frequency((frequency, modulation))
+    except ValueError:
+        raise ValueError(f'{label}: PWM carrier {frequency:g} Hz and modulation fmod {modulation:g} Hz have no common '
+                         f'period (orders <= {MAX_BASE_ORDER}): the pulse train never repeats') from None
+
+
+def _edge_harmonics(edges, period, orders) -> np.ndarray:
+    """Peak phasors (len(orders),) of a periodic piecewise-linear signal from its edges over one period: (midpoint
+    [s], width [s] (0: an ideal jump), height) each, x' = sum of the edge ramps, so j w X = (2 / period) sum h
+    exp(-j w m) sinc(w width / 2) at w = 2 pi order / period."""
+    midpoints, widths, heights = (np.asarray(part, dtype=np.float64) for part in zip(*edges))
+    omega = 2.0 * math.pi * np.asarray(orders, dtype=np.float64)[:, None] / float(period)
+    terms = heights[None, :] * np.exp(-1j * omega * midpoints[None, :]) * np.sinc(omega * widths[None, :]
+                                                                                   / (2.0 * math.pi))
+    return (2.0 / float(period)) * terms.sum(axis=1) / (1j * omega[:, 0])
+
+
+def source_spectrum(spec, base, highest, label='source') -> dict:
+    """{order: peak phasor} (order 0: the real mean; conventions as waveform_spectrum) of an external-circuit source's
+    steady periodic state on the base frequency [Hz] up to order `highest`: SIN(vo va f td 0 phase) the dc vo and
+    -j va exp(j (phase - 360 f td)) at f; PULSE / PWM the exact Fourier series of their trapezoidal (or ideal) edges
+    (the sinusoidal PWM over the common period of carrier and modulation), truncated at `highest` (their spectrum
+    has no end); harmonics below SPECTRUM_FLOOR x the largest dropped. ValueError when the source's fundamental is no
+    whole multiple of base or exceeds `highest` (source_fundamental's refusals too)."""
+    fundamental = source_fundamental(spec, label)
+    if not fundamental:
+        value = float(spec.at(0.0))
+        return {0: complex(value)} if value != 0.0 else {}
+    multiple = whole_multiple(fundamental, base)
+    if not multiple:
+        raise ValueError(f'{label}: its period 1 / {fundamental:g} Hz is no whole fraction of the steady state period '
+                         f'1 / {base:g} Hz (its frequency must be a whole multiple of the base frequency)')
+    if multiple > int(highest):
+        raise ValueError(f'{label}: its fundamental {fundamental:g} Hz is order {multiple} of the base frequency '
+                         f'{base:g} Hz, above highest_order {int(highest)}: raise highest_order')
+    if spec.sin is not None:
+        offset, amplitude, frequency, delay, _, phase = (float(value) for value in spec.sin)
+        angle = math.radians(phase) - 2.0 * math.pi * frequency * delay
+        out = {multiple: -1j * amplitude * complex(math.cos(angle), math.sin(angle))}
+        if offset != 0.0:
+            out[0] = complex(offset)
+        return out
+    if spec.pulse is not None:
+        low, high, delay, rise, fall, width, period, _ = spec.pulse
+        height = high - low
+        edges = ((delay + 0.5 * rise, rise, height), (delay + rise + width + 0.5 * fall, fall, -height))
+        mean = low + height * (0.5 * rise + width + 0.5 * fall) / period
+    else:
+        low, high, frequency, duty, delay, rise, fall, modulation, index, phase = spec.pwm
+        carrier = 1.0 / frequency
+        period = 1.0 / fundamental
+        count = int(round(period / carrier))
+        k = np.arange(count, dtype=np.float64)
+        duties = (np.full(count, duty) if modulation == 0.0 else
+                  duty + 0.5 * index * np.sin(2.0 * math.pi * modulation / frequency * k + math.radians(phase)))
+        height = high - low
+        starts = delay + k * carrier
+        edges = tuple(zip(starts + 0.5 * (1.0 - duties) * carrier, np.full(count, rise), np.full(count, height)))
+        edges += tuple(zip(starts + 0.5 * (1.0 + duties) * carrier, np.full(count, fall), np.full(count, -height)))
+        mean = low + height * float(duties.mean())
+    harmonics = np.arange(1, int(highest) // multiple + 1)
+    values = _edge_harmonics(edges, period, harmonics)
+    largest = max(float(np.abs(values).max()), abs(mean))
+    out = {int(order) * multiple: complex(value) for order, value in zip(harmonics, values)
+           if abs(value) > SPECTRUM_FLOOR * largest}
+    if abs(mean) > SPECTRUM_FLOOR * largest:
+        out[0] = complex(mean)
+    return out
+
+
+def whole_multiple(frequency, base) -> int:
     """The order n with frequency = n base (COMMENSURATE_TOLERANCE relative), else 0."""
     ratio = frequency / base
     order = int(round(ratio))
@@ -62,7 +163,7 @@ def base_frequency(frequencies, period=0.0) -> float:
     tones = sorted({float(value) for value in frequencies if float(value) > 0.0})
     if period > 0.0:
         base = 1.0 / float(period)
-        stray = [value for value in tones if not _whole_multiple(value, base)]
+        stray = [value for value in tones if not whole_multiple(value, base)]
         if stray:
             raise ValueError(f'the drive tones {", ".join(f"{value:g}" for value in stray)} Hz are no whole '
                              f'multiples of 1 / period = {base:g} Hz: set the period to a common period of every tone '
@@ -74,7 +175,7 @@ def base_frequency(frequencies, period=0.0) -> float:
     lowest = tones[0]
     for divisor in range(1, MAX_BASE_ORDER + 1):
         base = lowest / divisor
-        if all(_whole_multiple(value, base) and _whole_multiple(value, base) <= MAX_BASE_ORDER for value in tones):
+        if all(whole_multiple(value, base) and whole_multiple(value, base) <= MAX_BASE_ORDER for value in tones):
             return base
     raise ValueError(f'the drive tones {", ".join(f"{value:g}" for value in tones)} Hz are incommensurate (no common '
                      f'period with orders <= {MAX_BASE_ORDER}): a quasi-periodic drive needs a multi-time harmonic '
@@ -88,7 +189,7 @@ def spectrum_orders(spectrum, base) -> dict:
     dc, tones = spectrum
     orders = {0: complex(dc)} if dc != 0.0 else {}
     for frequency, phasor in tones:
-        order = _whole_multiple(frequency, base)
+        order = whole_multiple(frequency, base)
         if not order:
             raise ValueError(f'drive tone {frequency:g} Hz is no whole multiple of the base frequency {base:g} Hz')
         orders[order] = orders.get(order, 0j) + phasor

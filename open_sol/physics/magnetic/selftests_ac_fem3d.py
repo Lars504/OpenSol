@@ -1,13 +1,15 @@
 """Self-tests of magnetic_fields_ac_3d (MagneticACFEMPhysics3D on builtin Kuhn tetrahedra): the skin effect of a
-conducting slab in a tangential applied field against the 1D phasor solution, a coil around a permeable core (no
-conductor): the energy identity W = L I^2 / 4, the half model cut by its midplane, the inductance against
-magnetostatics_3d and the cpu vs gpu backends, the coil in an external circuit, and a solid-conductor busbar (DC
-resistance, drives, skin-effect impedance, the Poynting identity, a circuit). Specs built fresh; registered by
-definition_ac3d (the busbar and coil builders are reused by selftests_mirror3d and selftests_transient3d)."""
+conducting slab in a tangential applied field against the 1D phasor solution (and of a lossy-dielectric slab with
+displacement_current), a coil around a permeable core (no conductor): the energy identity W = L I^2 / 4, the half
+model cut by its midplane (also in magnetostatics_3d), the inductance against magnetostatics_3d and the cpu vs gpu
+backends, the coil in an external circuit, a solid-conductor busbar (DC resistance, drives, skin-effect impedance, the
+Poynting identity, a circuit) and the proximity loss of a litz ring in a uniform field.
+Specs built fresh; registered by definition_ac3d (the busbar and coil builders are reused by selftests_mirror3d and
+selftests_transient3d)."""
 import cmath
 import math
 
-from ...core.constants import MU0, TETRAHEDRON_MESH
+from ...core.constants import EPS0, MU0, TETRAHEDRON_MESH
 from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, last_value, relative_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
@@ -90,6 +92,57 @@ def _check_slab(results_by_name):
     return checks.result(skin_depth=depth)
 
 
+# ---- magnetic_ac_3d_displacement_slab ----
+# The slab of _slab_spec made of a MnZn-ferrite-like lossy dielectric (omega eps0 eps_r / sigma ~ 1.1): gamma^2 =
+# j omega mu (sigma + j omega eps0 eps_r), gamma ~ (246 + 642j) 1/m (without the displacement current (1 + j) 397
+# 1/m). Option (a): the displacement current only where sigma_dc > 0, so the air layers stay quasi-static (H_x uniform
+# there).
+_DIELECTRIC_SIGMA = 10.0               # S/m
+_DIELECTRIC_EPS = 1e5                  # eps_dc
+_DIELECTRIC_MU = 2000.0                # mu_dc
+_DIELECTRIC_FREQUENCY = 2e6            # Hz
+_DIELECTRIC_TOLERANCE = 3e-2           # degree 1 on the 0.25 mm Kuhn cubes (|gamma| h ~ 0.17), as the linear slab
+_ELECTRIC_ENERGY_VALUE = 'W_e'
+
+
+def _dielectric_slab_spec():
+    """_slab_spec('linear') with the ferrite slab, displacement_current on, f = _DIELECTRIC_FREQUENCY."""
+    spec = _slab_spec('linear')
+    spec.title = '3D eddy and displacement currents: lossy-dielectric slab in a tangential field (linear)'
+    spec.materials = [MaterialSpec('ferrite', properties={'sigma_dc': _DIELECTRIC_SIGMA, 'eps_dc': _DIELECTRIC_EPS,
+                                                          'mu_dc': _DIELECTRIC_MU}, selection=['slab'])]
+    spec.physics[0].settings.update({'frequency': _DIELECTRIC_FREQUENCY, 'displacement_current': True})
+    spec.derived_values.append(DerivedValueSpec(_ELECTRIC_ENERGY_VALUE, f'{_MAGNETIC}_electric_energy', [],
+                                                GLOBAL_DERIVED_OPERATION))
+    return {'linear': spec}
+
+
+def _dielectric_slab_expected():
+    """(eddy loss [W], electric energy [J], |B| at the slab centre [T], gamma) of the 1D phasor solution H_x = H0
+    cosh(gamma (z - zc)) / cosh(gamma d / 2): the complex power into the slab per area H0^2 gamma tanh(gamma d / 2) /
+    (sigma + j omega eps) = P + 2 j omega (W_m - W_e), its real part the loss; E is shared by both densities, so W_e =
+    P eps / (2 sigma)."""
+    omega = 2.0 * math.pi * _DIELECTRIC_FREQUENCY
+    permittivity = EPS0 * _DIELECTRIC_EPS
+    admittivity = _DIELECTRIC_SIGMA + 1j * omega * permittivity
+    gamma = cmath.sqrt(1j * omega * MU0 * _DIELECTRIC_MU * admittivity)
+    half = 0.5 * (_SLAB_RANGE[1] - _SLAB_RANGE[0])
+    per_area = _SLAB_FIELD ** 2 * (gamma * cmath.tanh(gamma * half) / admittivity).real
+    loss = per_area * _SLAB_SIZE[0] * _SLAB_SIZE[1]
+    return (loss, loss * permittivity / (2.0 * _DIELECTRIC_SIGMA),
+            MU0 * _DIELECTRIC_MU * _SLAB_FIELD / abs(cmath.cosh(gamma * half)), gamma)
+
+
+def _check_dielectric_slab(results_by_name):
+    loss, electric, centre, gamma = _dielectric_slab_expected()
+    results = results_by_name['linear']
+    checks = SubChecks()
+    checks.add_relative('eddy_loss', _derived(results, _EDDY_LOSS_VALUE), loss, _DIELECTRIC_TOLERANCE)
+    checks.add_relative('electric_energy', _derived(results, _ELECTRIC_ENERGY_VALUE), electric, _DIELECTRIC_TOLERANCE)
+    checks.add_relative('centre_B', last_value(results, _MAGNETIC, 'centre_B'), centre, _DIELECTRIC_TOLERANCE)
+    return checks.result(gamma_per_m=[gamma.real, gamma.imag])
+
+
 # ---- magnetic_ac_3d_coil_inductance ----
 _COIL_CELL = 4e-5                                   # m: the unit of the layout and the fine Kuhn cubes
 # the boxes lie on even cells, so twice the cell still fits them: identities and runs compared on one mesh use it (the
@@ -139,19 +192,21 @@ def _coil_runs():
     return {'quadratic': _coil_spec('quadratic'), 'linear': _coil_spec('linear'),
             'quadratic_gpu': _coil_spec('quadratic', 'gpu'), 'half': _coil_spec('quadratic', half=True),
             'half_fine': _coil_spec('quadratic', cell=_COIL_CELL, half=True),
-            'reference': _coil_spec('quadratic', type_name='magnetostatics_3d', cell=_COIL_CELL)}
+            'reference': _coil_spec('quadratic', type_name='magnetostatics_3d', cell=_COIL_CELL),
+            'reference_half': _coil_spec('quadratic', type_name='magnetostatics_3d', cell=_COIL_CELL, half=True)}
 
 
 def _check_coil(results_by_name):
     """Energy identity W = L I^2 / 4 and R = 0 per AC run (the unfolded values of the half models), the half model
     against the full one on the coarse cells, the fine half model's inductance against magnetostatics_3d's, the gpu
-    inductance against the cpu one (when the gpu run ran)."""
+    inductance against the cpu one (when the gpu run ran); magnetostatics_3d's half model (tetrahedra mirror-plane
+    totals): W = L I^2 / 2 unfolded, inductance and energy against its full coil, mirror_factor 2."""
     checks = SubChecks()
     inductances = {}
     for run, results in results_by_name.items():
         coil = results.result(_MAGNETIC, 'coil')
         inductances[run] = float(coil['inductance'])
-        if run == 'reference':
+        if run.startswith('reference'):
             continue
         energy = float(coil['energy'])
         checks.add_error(f'{run}_energy_identity', abs(energy - 0.25 * inductances[run] * _COIL_CURRENT ** 2) / energy,
@@ -162,6 +217,13 @@ def _check_coil(results_by_name):
     for key in ('inductance', 'energy'):
         checks.add_relative(f'half_{key}', half[key], full[key], _COIL_HALF_TOLERANCE)
     checks.add_error('mirror_factor', abs(float(half['mirror_factor']) - 2.0), _FACTOR_TOLERANCE)
+    full, half = (results_by_name[run].result(_MAGNETIC, 'coil') for run in ('reference', 'reference_half'))
+    energy = float(half['energy'])
+    checks.add_error('static_half_energy_identity',
+                     abs(energy - 0.5 * float(half['inductance']) * _COIL_CURRENT ** 2) / energy, _IDENTITY_TOLERANCE)
+    for key in ('inductance', 'energy'):
+        checks.add_relative(f'static_half_{key}', half[key], full[key], _COIL_HALF_TOLERANCE)
+    checks.add_error('static_mirror_factor', abs(float(half['mirror_factor']) - 2.0), _FACTOR_TOLERANCE)
     checks.add_error('quadratic_vs_magnetostatics_3d',
                      relative_error(inductances['half_fine'], inductances['reference']), _REFERENCE_TOLERANCE)
     if 'quadratic_gpu' in inductances:
@@ -305,6 +367,53 @@ def _check_bus(results_by_name):
     return checks.result(resistance=resistance, impedance=[by_current.real, by_current.imag])
 
 
+# ---- magnetic_ac_3d_litz_proximity ----
+# A litz ring around z (no current) in a uniform applied B_z: every strand (along curl T, in the x-y plane) sees a
+# transverse field; a / delta ~ 0.096, so the low-frequency proximity loss fill a^2 sigma omega^2 B^2 / 8 per winding
+# volume holds to O((a / delta)^4); the near-vacuum winding leaves B uniform to O(fill (a / delta)^2) in quadrature
+# (second order in the loss). The fill is the solver's own (the mean cross-section turns V / int |curl T| dV)
+_LITZ_CELL = 1e-3                      # m, Kuhn cubes
+_LITZ_CELLS = (10, 10, 4)
+_LITZ_OUTER = ((1, 1, 1), (9, 9, 3))   # cells: the ring between these boxes, 2 cells thick and high
+_LITZ_INNER = ((3, 3, 1), (7, 7, 3))
+_LITZ_SIGMA = 5.8e7                    # S/m
+_LITZ_FREQUENCY = 4e3                  # Hz: skin depth 1.04 mm
+_LITZ_TURNS, _LITZ_STRANDS, _LITZ_DIAMETER = 8, 8, 0.2e-3   # fill ~ 0.5 of the 4 mm^2 section
+_LITZ_FIELD = 1e-2                     # T, applied B_z
+_LITZ_TOLERANCE = 1e-2                 # the series O((a / delta)^4) and the strand directions of the ring corners
+_MAGNETIC_LOSS_VALUE = 'P_magnetic'
+
+
+def _litz_ring_spec():
+    geometry = [_box(name, *(tuple(index * _LITZ_CELL for index in corner) for corner in corners))
+                for name, corners in (('ring_outer', _LITZ_OUTER), ('ring_inner', _LITZ_INNER))]
+    geometry.append(GeometrySpec('ring', 'difference', {'base': 'ring_outer', 'subtract': ['ring_inner']}))
+    spec = _ac_spec(
+        '3D litz ring in a uniform field: proximity loss (magnetic_fields_ac_3d)',
+        tuple(count * _LITZ_CELL for count in _LITZ_CELLS),
+        [FeatureSpec('applied', 'external_field', ['all'], {'B_x': 0.0, 'B_y': 0.0, 'B_z': _LITZ_FIELD}),
+         FeatureSpec('ring', 'coil', ['ring'], {'axis': 'z', 'turns': _LITZ_TURNS, 'current': 0.0, 'winding': 'litz',
+                                                'strands': _LITZ_STRANDS, 'strand_diameter': _LITZ_DIAMETER})],
+        _LITZ_CELL, materials=[MaterialSpec('copper', properties={'sigma_dc': _LITZ_SIGMA}, selection=['ring'])],
+        geometry=geometry, settings={'frequency': _LITZ_FREQUENCY, 'discretization': 'linear'})
+    spec.derived_values = [DerivedValueSpec(_MAGNETIC_LOSS_VALUE, f'{_MAGNETIC}_magnetic_loss', [],
+                                            GLOBAL_DERIVED_OPERATION)]
+    return {'ring': spec}
+
+
+def _check_litz_ring(results_by_name):
+    results = results_by_name['ring']
+    fill = float(results.result(_MAGNETIC, 'ring')['fill_factor'])
+    omega = 2.0 * math.pi * _LITZ_FREQUENCY
+    volume = _LITZ_CELL ** 3 * (math.prod(high - low for low, high in zip(*_LITZ_OUTER))
+                                - math.prod(high - low for low, high in zip(*_LITZ_INNER)))
+    radius = 0.5 * _LITZ_DIAMETER
+    expected = fill * radius ** 2 * _LITZ_SIGMA * omega ** 2 * _LITZ_FIELD ** 2 / 8.0 * volume
+    checks = SubChecks()
+    checks.add_relative('proximity_loss', _derived(results, _MAGNETIC_LOSS_VALUE), expected, _LITZ_TOLERANCE)
+    return checks.result(fill=fill, a_over_delta=radius / math.sqrt(2.0 / (omega * MU0 * _LITZ_SIGMA)))
+
+
 AC_FEM_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_ac_3d_coil_circuit',
@@ -346,6 +455,19 @@ AC_FEM_3D_SELFTEST_CASES = (
                      f"{_SLAB_TOLERANCES['quadratic']:g} (quadratic) and {_SLAB_TOLERANCES['linear']:g} (linear)."),
         specs=lambda: {order: _slab_spec(order) for order in _SLAB_TOLERANCES}, check=_check_slab),
     SelfTestCase(
+        name='magnetic_ac_3d_displacement_slab',
+        label='Magnetic fields AC 3D: displacement current in a lossy-dielectric slab',
+        description=('magnetic_fields_ac_3d, displacement_current on, degree 1 (linear) on the mesh and layout of '
+                     f'magnetic_ac_3d_slab_skin_effect with a ferrite slab (sigma_dc {_DIELECTRIC_SIGMA:g} S/m, eps_dc '
+                     f'{_DIELECTRIC_EPS:g}, mu_dc {_DIELECTRIC_MU:g}) at {_DIELECTRIC_FREQUENCY:g} Hz (omega eps / '
+                     'sigma ~ 1.1; the displacement current only where sigma_dc > 0, the air layers quasi-static). '
+                     'The 1D solution H_x = H0 cosh(gamma (z - zc)) / cosh(gamma d / 2), gamma^2 = j omega mu (sigma + '
+                     'j omega eps0 eps_r): eddy_loss against H0^2 Re(gamma tanh(gamma d / 2) / (sigma + j omega eps)) '
+                     'x the cross-section, electric_energy against eddy_loss eps / (2 sigma), the B_abs probe at the '
+                     'slab centre against mu H0 / |cosh(gamma d / 2)|; relative tolerance '
+                     f'{_DIELECTRIC_TOLERANCE:g} each.'),
+        specs=_dielectric_slab_spec, check=_check_dielectric_slab),
+    SelfTestCase(
         name='magnetic_ac_3d_coil_inductance',
         label='Magnetic fields AC 3D: coil inductance and energy identity',
         description=(f'A square coil around x ({_COIL_TURNS} turns x {_COIL_CURRENT:g} A at {_COIL_FREQUENCY:g} Hz) '
@@ -361,6 +483,21 @@ AC_FEM_3D_SELFTEST_CASES = (
                      'tetrahedra), the same identity, mirror_factor 2. The half on '
                      f'{_COIL_CELL * 1e6:g} um cubes: the unfolded inductance against the full coil in '
                      'magnetostatics_3d (reduced scalar potential, quadratic) on the same cubes, tolerance '
-                     f'{_REFERENCE_TOLERANCE:g} (the two discretisations bracket the true value).'),
+                     f'{_REFERENCE_TOLERANCE:g} (the two discretisations bracket the true value). The same half '
+                     'in magnetostatics_3d (tetrahedra mirror-plane totals): unfolded energy = L I^2 / 2, inductance '
+                     f'and energy against its full coil ({_COIL_HALF_TOLERANCE:g}), mirror_factor 2.'),
         specs=_coil_runs, check=_check_coil, backends=('cpu', 'gpu')),
+    SelfTestCase(
+        name='magnetic_ac_3d_litz_proximity',
+        label='Magnetic fields AC 3D: litz winding proximity loss in a uniform field',
+        description=(f'A square litz ring around z ({_LITZ_TURNS} turns x {_LITZ_STRANDS} strands of '
+                     f'{_LITZ_DIAMETER * 1e3:g} mm, copper sigma_dc {_LITZ_SIGMA:g} S/m, no current; 2 x 2 cells '
+                     f'section) in a {_LITZ_CELLS[0]} x {_LITZ_CELLS[1]} x {_LITZ_CELLS[2]} box of '
+                     f'{_LITZ_CELL * 1e3:g} mm Kuhn cubes, linear edge elements, external_field B_z = '
+                     f'{_LITZ_FIELD:g} T at {_LITZ_FREQUENCY:g} Hz (a / delta ~ 0.096): every strand lies across the '
+                     'field, so '
+                     'magnetic_loss equals the low-frequency proximity loss fill a^2 sigma omega^2 B^2 / 8 x the '
+                     'winding volume (fill the solver\'s, read from the coil result); relative tolerance '
+                     f'{_LITZ_TOLERANCE:g} (the O((a / delta)^4) series and the corner strand directions).'),
+        specs=_litz_ring_spec, check=_check_litz_ring),
 )

@@ -253,6 +253,7 @@ _MATRIX_TOLERANCE = 1e-9               # reciprocity: one linear operator, one f
 # an inexact part (c2 at 30 deg) is off by up to 6e-8 of itself against the matrix's float64 unit currents
 _SUPERPOSITION_TOLERANCE = 1e-7
 _MATRIX_ELEMENT = 0.25e-3              # m, triangles and tensor cells: the identities hold on any mesh
+_MATRIX_LENGTH = 0.05                  # m, the feature's subcircuit length (planar: per-metre Z x length)
 
 
 def _matrix_spec(mesh_kind):
@@ -264,7 +265,7 @@ def _matrix_spec(mesh_kind):
                 FeatureSpec('c2', 'coil', ['c2'], {'conductor': 'stranded', 'turns': 20, 'winding': 'litz',
                                                    'strands': 5, 'strand_diameter': 0.1 * mm, **drives['c2']}),
                 FeatureSpec('bar', 'coil', ['bar'], {'conductor': 'solid', 'drive': 'current', **drives['bar']}),
-                FeatureSpec('matrix', 'impedance_matrix', [])]
+                FeatureSpec('matrix', 'impedance_matrix', [], {'length': _MATRIX_LENGTH})]
     if mesh_kind == TRIANGLE_MESH:
         mesh = MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_MATRIX_ELEMENT)
     else:
@@ -279,10 +280,26 @@ def _matrix_specs():
     return {'triangles': _matrix_spec(TRIANGLE_MESH), 'tensor': _matrix_spec(TENSOR_MESH)}
 
 
+def _subckt_impedance(text, names):
+    """Z [n, n] at _MATRIX_FREQUENCY of the exported subcircuit, read back by core.circuit_transient.ac_sweep: 1 A
+    into port j (its _n pins grounded), V_i = Z_ij at the _p pins."""
+    from ...core.circuit_export import spice_name
+    from ...core.circuit_transient import ac_sweep
+    ports = [spice_name(name) for name in names]
+    instance = 'X1 ' + ' '.join(f'{port}_p 0' for port in ports) + ' matrix\n'
+    measured = np.empty((len(ports), len(ports)), dtype=np.complex128)
+    for j, driven in enumerate(ports):
+        sweep = ac_sweep(text + f'I1 0 {driven}_p AC 1\n' + instance, _MATRIX_FREQUENCY, label='impedance subckt')
+        for i, port in enumerate(ports):
+            measured[i, j] = sweep['node_voltages'][f'{port}_p']
+    return measured
+
+
 def _check_matrix(results_by_name):
-    """Per mesh: Z symmetric (reciprocity, _MATRIX_TOLERANCE) and each device's reported voltage = sum_j Z_ij I_j of
-    the reported currents (_SUPERPOSITION_TOLERANCE), relative."""
-    errors = {}
+    """Per mesh: Z symmetric (reciprocity, _MATRIX_TOLERANCE), each device's reported voltage = sum_j Z_ij I_j of
+    the reported currents (_SUPERPOSITION_TOLERANCE), relative, and the exported subcircuit's Z (ac_sweep of the
+    parsed netlist) = (Z + Z^T) / 2 x _MATRIX_LENGTH (_MATRIX_TOLERANCE; NaN without an export)."""
+    errors, notes = {}, {}
     omega = 2.0 * math.pi * _MATRIX_FREQUENCY
     for run, results in results_by_name.items():
         table = results.result(_MAGNETIC, 'matrix')
@@ -295,8 +312,15 @@ def _check_matrix(results_by_name):
         currents = np.array([complex(rows[name]['current_re'], rows[name]['current_im']) for name in names])
         voltages = np.array([complex(rows[name]['voltage_re'], rows[name]['voltage_im']) for name in names])
         errors[f'{run}_superposition'] = float(np.abs(impedance @ currents - voltages).max() / np.abs(voltages).max())
-    return scaled_worst_result(errors, {name: _MATRIX_TOLERANCE if name.endswith('symmetry')
-                                        else _SUPERPOSITION_TOLERANCE for name in errors})
+        if table.get('export_file') != 'matrix.sub' or not table.get('export_text'):
+            errors[f'{run}_subckt'] = float('nan')
+            notes[run] = table.get('export_note', 'no export_file / export_text')
+            continue
+        expected = 0.5 * (impedance + impedance.T) * _MATRIX_LENGTH
+        measured = _subckt_impedance(str(table['export_text']), names)
+        errors[f'{run}_subckt'] = float(np.abs(measured - expected).max() / np.abs(expected).max())
+    return scaled_worst_result(errors, {name: _SUPERPOSITION_TOLERANCE if name.endswith('superposition')
+                                        else _MATRIX_TOLERANCE for name in errors}, export_notes=notes)
 
 
 HOMOGENIZATION_SELFTEST_CASES = (
@@ -347,7 +371,9 @@ HOMOGENIZATION_SELFTEST_CASES = (
                      f'impedance_matrix feature, on P2 triangles and tensor cells of {_MATRIX_ELEMENT * 1e3:g} mm. Z '
                      f'symmetric, relative {_MATRIX_TOLERANCE:g}, and each reported device voltage = sum_j Z_ij I_j of '
                      f'the reported currents, relative {_SUPERPOSITION_TOLERANCE:g} (float32 storage of the stranded '
-                     'drive). '
-                     'error = the largest error over its tolerance; tolerance 1.'),
+                     'drive); the SPICE subcircuit export (length '
+                     f'{_MATRIX_LENGTH:g} m: R, L, K, H elements) parsed back by core.circuit_netlist and solved by '
+                     'ac_sweep at the frequency (1 A into each port) gives (Z + Z^T) / 2 x length, relative '
+                     f'{_MATRIX_TOLERANCE:g}. error = the largest error over its tolerance; tolerance 1.'),
         specs=_matrix_specs, check=_check_matrix),
 )

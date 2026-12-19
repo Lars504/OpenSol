@@ -31,20 +31,163 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Held-region reactions on element meshes (`FEMPotentialMixin._held_reaction`) sum only the held dofs that region's
   own condition owns (`system._dof_owner` against the outline / hold handles): a dof two regions share (a corner)
   counts once, for the later condition, so the terminal currents keep KCL. A new held region passes its handle.
+  Voltage regions only: tied electrodes take `_drawn_flux` (held_flux of both kinds goes through it).
 - Nonlinear electrolytes clip the Boltzmann exponent at `electrolyte.MAX_BOLTZMANN_EXPONENT` (float32 rho_ion stays
   finite); a Newton state reaching the clip warns (the charge there is capped).
 - Tensor meshes hand `DiffusionSystem.assemble` float32 coefficients (`PotentialPhysics._coefficients`: MaterialGrid
   views, eps0-scaled float32 temporaries for electrostatics), never solve-dtype copies: assemble makes its own, and
   the caller's references live through the factorisation / multigrid setup (the estimate books the scaled windows).
-- Driven terminals keep one (5, window) float32 basis per waveform + DC and superpose them in place into the fields'
-  window views (`_superpose`: no work buffer); held charges superpose the host float64 basis fluxes, never the
-  float32 fields.
+- Drive units (tensor meshes): every waveform and every non-voltage held region (drive floating / charge / current,
+  `add_drive_region`, never `add_held_region`) is a unit; a unit owns its faces (`_driven_faces`, by BCSide identity)
+  and holds (`_cell_holds`), None the undriven rest. A superposition state scales each owner's declared value
+  (`_hold_state`); the live assembly's face values are tracked in `_face_scales` (reset by `_assemble`,
+  `set_face_value`), so a state change is re-eliminated in place, never assembled, unless the operator is dirty.
+  Swapped BCs never stay on `self.bcs`: flux ownership compares the declared ones.
+- Waveforms present (electrostatics, `_step_superposed`): one stored (5, window) float32 basis per unit + the base,
+  superposed in place into the fields' window views (`_superpose`: no work buffer); non-voltage potentials come from
+  the per-step `UnitSolve` on host fluxes (no sync per step); held fluxes superpose the host float64 basis fluxes,
+  never the float32 fields. Electrolytes are refused there (rho_ion is not a superposed plane).
+- Snapshots (tensor): solution_state adds the published `_amplitudes`, `_drive_time` and the host `_basis_fluxes` to the
+  fields (voltage() and the superposed held_flux read them); never `_drive_amplitudes` / `_drive_fluxes` (the next
+  drive solve's start). Without waveforms held_flux still reads the live system (FieldSnapshots convention).
+- Non-voltage regions without waveforms (`_solve_drives`, both kinds): no stored bases; unit solves give the drawn-half
+  response once per operator change, then a real held solve (regions at their potentials), the Schur correction and
+  a last held solve: fields, q_joule (quadratic, not superposable) and rho_ion stay exact. A linear electrolyte with
+  bulk_potential != 0 has its bulk drive cancelled in the unit solves (`_unit_source_density`). A floating region
+  needs a voltage reference (`_check_voltage_reference`); a nonlinear electrolyte is refused. Non-voltage regions
+  publish `voltage_<feature>` (`DRIVE_VOLTAGE_PREFIX`, `PotentialPhysics.voltage`) beside their flux scalar.
+- Non-voltage drives on element meshes (`electrodes.py`, `FEMPotentialMixin.add_drive_region`, same API as tensor):
+  no superposition: each region's dofs (outer faces set Neumann 0, outlines / interfaces, elements) are tied +1 to
+  one root (`system.add_periodic_pairs`), so one solve is exact and a target change is a new load on the same factor.
+  The root is a surface dof (3D reduces on the full numbering: an inactive ROOT raises), the load (drawn-half target,
+  per radian on (r, z)) sits on one free class member (`ElectrodeTies.place` after every assembly, through the
+  mixin's `_assemble`: never call `system.assemble` directly), the potential is that member's value, the flux the
+  applied load + `system.class_reaction` (signed class residual). Refused loudly: a dof of two electrodes
+  (`electrode_pairs`), a class fixed at assembly (a dof shared with a held condition: shorted; a zero class of an
+  antiperiodic cut), two regions in one class (periodic images), no voltage reference (`has_voltage_reference`
+  before assembly), a later feature re-setting an electrode face (checked per solve), a Stern layer. Drive elements
+  count as held for linear electrolytes (`_held_elements`: no ions inside a conductor). Cost: no extra solves; memory
+  = the tie arrays plus what any tie costs the system (PeriodicConstraints full-numbering root / sign arrays, the 2D
+  per-assembly restriction, the MasterSlaveReduction and its P^T K P slot map).
 - Help texts are shared by both kinds and formatted per kind (`_KIND_NAMES`, `_COMMON_DESCRIPTION`, `_XY_HELP_TEXTS`,
   ...): an edit must read right for both (electrostatics has no q_joule and every cell conducts).
 - Solve method (`definition._with_potential_method` over `fem.diffusion.diffusion_solve_method`): what repeats mirrors
-  `PotentialPhysics._re_solve` / `_step_driven` (nonlinear electrolyte: damped Newton; coefficient following a state:
-  re-assembly; coupled source only: re-solve on the same matrix; driven terminals: basis solves, superposed per
-  step). A change of those branches changes the repeat text; optimization studies declare no method yet.
+  `PotentialPhysics._re_solve` / `_step_superposed` (nonlinear electrolyte: damped Newton; coefficient following a
+  state: re-assembly; coupled source only: re-solve on the same matrix; driven terminals: basis solves, superposed per
+  step; non-voltage drives: one unit solve each per operator change + two held solves per change; on element meshes
+  none, the electrode is tied: `definition_terminals.drive_solve_text`). A change of those branches changes the
+  repeat text; optimization studies declare no method yet.
+
+## Terminal networks (`terminal_network.py`)
+- Every terminal-matrix / floating-terminal algebra (principal pivot hybrid <-> Maxwell, mutual convention, the Schur
+  solve of free basis amplitudes `UnitSolve`, mirror scaling, `matrix_table`) goes through this numpy module, never a
+  local copy; it is shared by the tensor, triangle, tetrahedron and AC solvers (complex values pass through).
+- Pivot and Schur solves run on drawn-half fluxes; rows are scaled to unfolded totals only at the end
+  (`mirror_rows`), and unfolded targets enter as `mirror_drawn`. Mixed mirror factors make the Maxwell matrix
+  nonsymmetric by convention.
+- `UnitSolve` orders bases known first, then one free basis per target row (its terminal's own 1 V basis): keep that
+  order when building the response. A singular block raises (a floating terminal coupled to nothing).
+- Matrix features use `model.definition_helpers.apply_matrix_marker` (shared with magnetic) and `matrix_table`, whose
+  rows / keys match the magnetic inductance / impedance tables (magnetic cannot import this package). Several matrices
+  in one result go through `definition_matrices.matrix_tables` (every full-matrix key named after its quantity, never
+  'matrix'), a SPICE export through `definition_matrices.node_subckt_export` (on the shared
+  `model.definition_helpers.subckt_export`, which magnetic uses too; export_file / export_text, written into
+  the run directory by results_io; export_note when the network has a negative branch or the names do not fit SPICE:
+  the matrices stay, no raise).
+
+## DC terminal matrices (`terminal_matrix.py`)
+- Solver methods `terminal_matrix` / `capacitance_matrix` / `conductance_matrix` (PotentialPhysics imports the module
+  per call: it imports solver.py). Terminals = every held region in add order (voltage and non-voltage drives
+  alike); unit `terminal_matrix_unit`
+  (held_flux unit per volt). They read the operator of the last solve and leave no trace: tensor through
+  `DiffusionSystem.value_state` (fields, bases, unit responses, `_face_scales` untouched), element meshes through
+  `solve_state` plus the restored voltages (set_held_voltage, sequence-stable), `_source_dirty` and the published V.
+  A new piece of solve state (a field the column solves write) must join those states.
+- Tensor: the unit state of a terminal is built from the DECLARED BCs (`_holds_face` ownership) and region masks
+  (later regions win shared cells), against the live face values (declared x `_face_scales`), so it works in any
+  superposition state; a value-only refresh that is refused raises (no assembly fallback). FEM: difference columns
+  (base solve with no source and no targets, then +1 V / unit load), hybrid -> Maxwell by `maxwell_from_hybrid`
+  (tied = flipped); difference columns of an iterative linear role are only as good as its tolerance against the
+  full rhs (direct back ends preferred). No block solve: each column is one system.solve on the kept factor.
+- A face held by two voltage regions at once raises (it would count for both); a stale model (dirty operator /
+  sources / drive target), a nonlinear electrolyte or an optimization study is refused. Cost: n (tensor) / n + 1
+  (elements) solves, no assembly or factorisation.
+
+## Drive choice and matrix features (`definition_terminals.py`)
+- The voltage / terminal features carry `drive` (HELD_DRIVES of the kind) and the target Param (`charge` /
+  `current`, TARGET_PARAMS); `_apply_voltage` / `_apply_terminal` hand a non-voltage drive to `apply_drive_region`
+  (add_drive_region on every grid kind, `set_drive_target` follows sweeps: never set_held_voltage) before touching any
+  voltage path. Code asking "does this feature fix the level" uses `anchors(feature)` (drive voltage only), never the
+  feature type: `_has_anchor` (plus electrolytes, infinite elements, an antiperiodic wrap) mirrors the solvers'
+  voltage-reference checks. Raw-param reads (`drive_of`, `drive_features`) serve validation and estimates.
+- Held results put `held_voltage` in the voltage column (the solved potential of a non-voltage drive, the set
+  amplitude of a voltage drive with a waveform); scalar outputs add `voltage_<feature>` (DRIVE_VOLTAGE_PREFIX) per
+  non-voltage drive in `_make_scalar_outputs` (declared names must match solver.scalars()).
+- `capacitance_matrix` / `conductance_matrix` use `apply_matrix_marker`; the convention is read from the raw params
+  at result time (a choice), it only orders the table (keys `<quantity>` = Maxwell and `mutual_<quantity>` always).
+  The subcircuit is of the Maxwell matrix: planar 2D per metre written for 1 m (`_export_scale`: the DC types have no
+  depth setting), 1D slab for 1 m^2, axisymmetric / 3D totals.
+- Estimates: `terminal_memory_estimate` (ties, unit source, matrix columns) is a part of the physics estimate (the
+  feature estimate has no physics_spec); `terminal_time_estimate` prices the extra unit / column solves with
+  `solver_work(factorizations=0)`; the tensor waveform bases count one basis per drive in `_make_memory_estimate`.
+  A change of the drive solve recipe (solver.py `_solve_drives`, electrodes.py) changes these counts and
+  `drive_solve_text`.
+- Validation: drive rules in `drive_issues` (waveform / Stern / nonlinear electrolyte / periodic cuts errors, contact
+  warnings by bounding boxes: element meshes refuse a shared node at build), matrix rules in `_validate_matrix`,
+  optimization refusals through `design_refusal` (reported at the design features). Self-test:
+  `selftests_terminals.py` (the three-electrode chain on cells, triangles, tetrahedra).
+
+## Forces (`forces.py`, the shared force_calculation of `model.definition_force`)
+- electrostatics (every mesh kind) and electric_currents_ac carry the feature; electric_currents has no D and no
+  feature. `electric_stress_fields` reads the public state (D_*, E_*) on tensor / FEM solvers, the host float64
+  element means on the AC solver with D = eps0 eps_dc E (the real permittivity: the time-averaged dielectrophoresis
+  stress; conduction only shapes E) times the thickness in planar 2D (whole-device totals like its terminal
+  currents). The stress is taken beside the body (core sub file "Forces"), so held electrodes (E = D = 0) need no
+  special case. Refused beside an electrolyte (osmotic pressure missing) and on a moving mesh (the surface is the
+  reference mesh's; ALE has its own electrostatic force).
+- Self-test `selftests_forces.py` (parallel plates, tensor / triangles / mirrored half): the only check of the shared
+  feature; the AC and magnetic readers are not separately checked (they reuse surface_totals unchanged).
+- Both force types run in 2D and 3D: `scalar_outputs_dimensions=True` on electrostatics / electric_currents and
+  electric_currents_ac (planar 2D declares force_x / _y, torque_z only; model sub file). A new wrapper around their
+  scalar_outputs must pass dimensions= through to `with_force_scalars`' function (it is the outermost one).
+
+## Motional EMF / inductionless MHD (`mhd.py`; couplings in `coupling/definitions_mhd.py`)
+- Tensor-grid planar electric_currents (`enable_motional_emf`, called by the EMF coupling's create, refuses the
+  rest: triangles, axisymmetric, polar, electrostatics, sigma_dc_xy != 0, drive_regions). The in-plane u x B is a
+  face drive (core.fv_diffusion_3d face_drive_terms_3d, 2D windows): the rhs divergence and the published J use the
+  same face terms (recomputed in add_centre_flux, so nothing window-sized lives through the solve); changing one
+  without the other breaks div J = 0 at the walls.
+- J_z = sigma_zz ((u x B)_z + E_z) is post-processed, not solved: 'open' shifts E_z to zero net current weighted by
+  sigma_zz x geometric_cell_area over the window (all conducting cells: walls with sigma_dc carry return current, the
+  conducting-wall Hartmann case). With the motional drive q_joule = |J|^2 / sigma per axis (centres, J_z included),
+  not the default face dissipation; joule_loss integrates it.
+- An in-plane J crossing an in-plane B (or B_z with in-plane B) gives f_z the planar flow cannot take: raised in
+  `_check` when > 1e-3 of the in-plane force. Non-finite stats raise (diverging loop). The Rm warning goes once into
+  runtime_warnings. lorentz_force_x / _y and J_z are renderer fields only while the drive is enabled.
+- Tetrahedra (`MotionalCurrentsFEM3D`, FEMPotentialPhysics3D.enable_motional_emf: electric_currents only,
+  circuit 'open', no mirror_faces): the slot is (6, n_elements) per-element u x B and B. The drive is a Seebeck-like
+  gradient load sigma (u x B) . grad v (`system.gradient_load`, element-constant vectors through `operator_tensor()`);
+  the published J uses the same flux, so floating / current-driven electrode reactions include it like the Seebeck
+  EMF. Motional and Seebeck on one physics raise (one extra load); the infinite-element layer raises. q_joule there
+  is the exact element mean of |J|^2 / sigma (dissipation density + 2 (sigma e) . E + e . sigma e), lorentz_force_x
+  / _y / _z = J x B per element, zeroed in the infinite layer. Fluid elements (stats, Rm) are those with the painted
+  partner viscosity > 0. solution_state carries the force (host copy).
+
+## Breakdown integral (`breakdown.py`, over core.field_lines)
+- electrostatics only (every mesh kind, Cartesian 2D / tetrahedra); a ScalarFeature evaluated on read, kept per digest
+  of the host field (tensor: E window + held mask; element meshes: the nodal V), so repeated scalar reads and the
+  table result trace once per changed field. definition.py only wires it (feature tuple, `with_breakdown_scalars`,
+  `with_breakdown_time`): rules and texts stay in breakdown.py.
+- Start points on curved element boundaries lie on the P2 geometry (`element_surface`: midside node / face point),
+  never the chord midpoint: inside a convex curved conductor the chord point sits in the field-free body. Tensor
+  start points are the staircase faces (`core.maxwell_stress.grid_surface`); both moved SEED_OFFSET x the window
+  diagonal outward.
+- Tensor lines stop in held cells (`system.fixed_user`) and interpolate around them; element-mesh lines read the FE
+  gradient per element and stop by the weak field inside conductors (voltage outlines hold only the outline, the
+  interior is solved field-free), in the PML ring and infinite-element layers.
+- The inception scale multiplies every source of the linear problem (held voltages, surface / space charges);
+  reference_voltage 0 = the spread of the held voltages. Electrolytes are not refused (E is E) but make the problem
+  nonlinear in the nonlinear model, where the scale is no longer exact.
 
 ## Element meshes
 - Moving mesh (moving_mesh_deformation, physics/ale): the FEM solvers re-assemble on the deformed view
@@ -56,18 +199,133 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   `DIFFUSION_DIRECT_BACK_ENDS` (shared with heat and magnetic). Element meshes re-factor only on material, BC-kind or
   held changes (fem sub file "Scalar diffusion"), so a coupled sigma(T) loop is where the cuDSS plan / analysis reuse
   pays.
+- Seebeck current (electric_currents on element meshes; coupling heat_currents_seebeck): the 'temperature_gradient'
+  slot (float32 (d, n_elements), buffer allocated at the first inject) times the optional `seebeck` array
+  (`OPTIONAL_SEEBECK_SCHEMA`, no trigger property: only the coupling allocates it, so a library seebeck costs nothing
+  elsewhere) gives the load -int sigma S grad T . grad v per solve (`_seebeck_load`, after the assembly that sets
+  `_tensor`); `_publish_fields` subtracts sigma S grad T from J and from q_joule (J . E, so the V I balance stays
+  exact). The tensor-grid PotentialPhysics has no such slot. terminal_matrix difference columns omit the load (they
+  are the operator's). A seebeck change (S(T)) marks the source dirty, not the operator.
+- Piezoresistivity (electric_currents on element meshes; coupling solid_currents_piezoresistive, rules in
+  `piezoresistive.py`): the 'resistivity_change' slot (Delta, float32 (6, n_elements)) marks the operator dirty; both
+  rebuild_operators pass their base tensor through `FEMPotentialMixin._coupled_tensor`, so `_tensor` (J, q_joule,
+  the Seebeck load, terminal matrices, `operator_tensor()`) is the strained one. A new assembly path must go through
+  it too. 3D tetrahedra then assemble a full 3 x 3 tensor although their sigma_dc arrays are diagonal. The base must
+  be isotropic where Delta != 0 (raises); renderer material fields still show the unstrained sigma_dc.
+- Piezoresistivity and Seebeck on the AC / transient types: `piezoresistive.strained_conductivity` turns their per-axis
+  sigma (n, d) and the slot's Delta into the (n, d, d) tensor (None while Delta is 0 everywhere: the diagonal path
+  stays as it was); their `_stretched` / `_stiffness`, J / q_joule (`_TransientHost.conduction_current` /
+  `conduction_density`, the AC `_publish` / probe) and the transient loss window take either form. A new per-axis
+  formula there must branch on the tensor too. AC: admittivity tensor, the Drude factor scales it; transient: a change
+  on a Drude element raises (its conduction is the pole term). Seebeck is electric_currents / _transient only (AC: a
+  static drive has no phasor); the transient's load, refusals, Peltier window and cadence: `solver_transient_fem.py`
+  header "Thermoelectric ports". The transient Seebeck load is a stored rhs vector, not part of the factor.
+
+## Open boundaries (`open_boundaries.py`: infinite_elements, periodic_condition)
+- Both features run on triangles and tetrahedra for electric_currents, electrostatics, electric_currents_ac and
+  electric_currents_transient (not on tensor meshes: polar `angle_wrap` covers sectors there). One factory per
+  feature (`infinite_elements_feature(kind)`, `periodic_feature(kind)`, kind 'currents' / 'electrostatics' / 'ac' /
+  'transient'): texts, validation and memory items live there, the definitions only list them and call
+  `apply_periodic_conditions` at create (after the mirror faces, before the contact layers and any face / electrode
+  feature).
+- The AC and transient solvers share one implementation, `solver_ac_fem.OpenBoundaryHost` (add_periodic_condition,
+  set_infinite_elements, the layer checks, `_stiffness` stretched in the layer): a rule changes there, never in a
+  copy. The transient solver stretches sigma and eps0 eps through the same map, so C = tau G holds in the layer for a
+  homogeneous exterior; its totals are quadratic forms of the full stretched G / C (the exterior included, no
+  separate layer matrices as in AC), its element fields read 0 in the layer and beyond, the current to infinity
+  (conduction + displacement reactions on `_infinite_dofs`) joins `conservation_records`, and current sources in the
+  layer raise at the host build (`_check_layer_boundaries` override).
+- The infinite apply passes `axis=` / `pole_distance=` by keyword: the shared `model.definition_infinite` 2D apply
+  passes pole_distance positionally, which is `axis` of `FEMDiffusionPhysicsCommon.set_infinite_elements`.
+- The layer is ground at infinity: its outer surface (`fem.diffusion.layer_outer_surface`, shared by the DC and AC
+  solvers) and the elements beyond it are held at 0, so it counts as a voltage reference (`_has_anchor`,
+  `definition_ac._has_reference`, the matrix features' reference), as does an antiperiodic cut (`antiperiodic_cut`).
+  Held regions, outline conditions, grounds / terminals, sources and electrolytes may not reach into it
+  (`check_layer_contents` per DC assembly, AC / transient `_check_layer_boundaries` per host build, the fem systems
+  for volume and point sources, `_infinite_issues` in validation; transient planar 2D at pole_distance 0: the
+  current targets must balance per waveform). DC / AC element fields read 0 in it and beyond; the AC totals
+  add the layer's share as V^H K V of real stretched layer matrices (`_HostSystem.layer_terms`), the AC current to
+  infinity enters `conservation_records`.
+- Planar 2D with pole_distance 0 has no solution for a net line charge / current (ln r): validation errors for
+  sources and unbalanced charge / current targets, a warning for voltage electrodes (converges like 1 / ln size);
+  scripts calling `set_infinite_elements` directly are not checked.
+- Periodic ties join the electrode tie classes (one reduction); a stretch must repeat across every cut
+  (`check_stretch_periodic`, in both orders of adding the two), and periodic faces refuse any other face condition
+  (`set_face_bc`, the shared periodic validation; non-voltage drives on cuts in `drive_issues`).
+
+## Contact layers (`contact_layers.py` solver side, `definition_contact_layers.py` feature)
+- contact_layer (film d / sigma_film / eps_film, or contact_resistance R_c) on interior edges / faces of triangles and
+  tetrahedra for all four FEM kinds. It applies at create (after periodic conditions, before every other feature)
+  because it splits the dofs: DC through `system.add_interface_layer` (must precede the first assembly), AC /
+  transient through `ContactLayerHost._split_contact_layers` (split_interface + split_dof_map on the full map, then
+  `interface_coupling_matrix` added to the operator; G in conduction, C in capacitance for transient).
+- Facets are oriented out of the first selected object that holds them (positive film current leaves that object).
+  Facets on the outer surface or with fewer than two solved neighbours carry no film (`ContactLayer.dropped`): the
+  solvers' finalize reports the outer-surface count as a finalize_note (a selected object meeting the window: normal)
+  and the unsolved-neighbour count as a finalize_warning (`contact_layer_notes` / `_warnings`); no facet kept raises
+  (`film_sides`), as does one next to an unsolved held / driven region in DC (`check_dc_contact_layers`: the held
+  side would be split away from the film).
+- DC solved mask (window & diagonal coefficient > 0) is fixed at create: a material change that makes a film side
+  insulating later is not re-checked. A swept film parameter rebuilds the session (no sweep reuse).
+- Refused on film entities: voltage outlines, grounds / terminals (AC, transient), periodic ties and the infinite
+  layer (raise at add; validation refuses the shared objects first). Tied DC electrodes (floating / charge / current
+  drives) next to a film hit fem's NotImplementedError for ties on split entities; validation refuses non-voltage
+  terminals sharing objects.
+- Callable coefficients are wrapped by `checked_coefficient` (every evaluation must be real, finite, >= 0). AC at 0 Hz
+  and a transient stationary start need a conducting film (an insulating film leaves a floating island).
+- AC tetrahedra: the admittivity SplitCoefficient whose constant part is an (n, 3) diagonal is accepted by
+  `assembly3d.tensor_coefficient_at` (complex included); the film coupling itself is a scalar per facet.
+
+## Current shells (`shells.py` solver side, `definition_shells.py` feature)
+- current_shell (one layer d / sigma_shell / eps_shell, or a layers table) on boundary selections (outer faces and
+  object outlines) of triangles and tetrahedra for all four FEM kinds: the tangential term of fem.surface_stiffness
+  with the sheet coefficients G_s = sum d sigma [S], C_s = eps0 sum d eps [F]. Applied by the ordinary feature apply
+  (shells do not renumber): DC through `system.add_shell` (DCShellMixin of FEMPotentialMixin), AC / transient through
+  `ShellHost` (K_G, K_C kept per dof-map object: a later contact-layer split rebuilds them; added in `_build_host`).
+- Heat: the conductance part of the shell loss is put into q_joule of the elements beside it (half each side of an
+  interior facet; 3D DC heated insulators use their mesh volumes) and into the transient loss window, so the heat
+  couplings need no change and the q_joule integral stays joule_loss. Contact-layer film losses are NOT in q_joule.
+- DC 2D over an insulator: carriers join the active map (fem gotcha); their centroid V mixes shell values with held
+  orphan values (cosmetic). A shell lying in a model mirror plane is refused (DC); AC / transient have no mirror
+  factors (as films). Scalars: DC shell_loss_ / shell_energy_<feature>, AC / transient <feature>_loss / _energy.
+- Shell + contact layer on one facet = one film whose potential is linear across d (h = sigma / d normal, G_s =
+  sigma d tangential, cross blocks K / 6): the exact energy of that profile, consistent to the thin-layer order, so
+  not refused. Pinned only as a sum (`selftests_shells.py` stack cases: equal tangential fields on both traces); no
+  exactly representable field separates the 1/3 : 1/6 split (V1'' = V2'' wherever the jump is polynomial).
 
 ## electric_currents_ac (`definition_ac.py`, `solver_ac_fem.py`, `fields_ac.py`)
 - A separate complex solver (`PotentialACFEMPhysics`, triangles planar / axisymmetric and straight tetrahedra), not
-  on the DiffusionSystem: admittivity sigma_dc + j omega eps0 eps_dc per axis (diagonal only), host complex LDL^T via
+  on the DiffusionSystem: admittivity sigma(omega) + j omega eps0 eps(omega) per axis (diagonal only), host complex LDL^T via
   `magnetic.circuit.RecycledFactor` (the potential package may import magnetic, never the reverse). Its material
   Params are definition.py's own objects (schema `_require_matching_material_properties`), so definition_ac imports
   definition at module level and definition.register imports definition_ac inside the function (no cycle).
-- Unknowns: free dofs, then one tied unknown per current / circuit terminal (prolongation P, solved matrix P^T K P);
-  ground / voltage-terminal dofs and dofs no window element touches are held. Grounds and terminals must not share a
-  dof (`_claim` raises): a shared node would short them silently. Currents are reactions of the full operator x
+- Unknowns: one `fem.periodic_constraints` reduction (`_build_host`): a current / floating / circuit terminal is an
+  electrode class (`electrode_pairs`, root = its lowest dof), and `add_periodic_pairs` (list `_periodic_pairs`, for periodic
+  conditions) joins the same union-find; never build a second P by hand. Reduced columns are ordered by class root
+  (a terminal's column is `MasterSlaveReduction.column_of(dofs[0])`, stored as `host.columns`: circuit ports and
+  current loads use it, not an index after the free dofs). Ground / voltage-terminal dofs and untied dofs no window
+  element touches are held; a class with a held member (or an antiperiodic zero class) is held as a whole, its values
+  propagated per solve (`host.seed`), and a floating terminal in such a class raises. Constraints are kept until a
+  floating terminal or pair is added; `ReducedSplit` + `reduce` keep slot maps, so a material / frequency rebuild is
+  value gathers on one pattern. Grounds and terminals must not share a dof (`_claim` raises at add time, covering
+  grounds and voltage terminals too): a shared node would short them silently. Currents are reactions of the full operator x
   scale (2D planar: thickness, axisymmetric: 2 pi, 3D: 1), so terminal + ground currents sum to zero exactly
   (`conservation_records`, 'terminal_current_sum') and the terminal powers equal joule_loss.
+- Drive 'floating' is a tied terminal with value 0 that is no circuit port (its reaction current is the solve
+  residual, its impedance NaN). Code testing "tied" tests `drive != 'voltage'`, "current-loaded" `== 'current'`, "port"
+  `== 'circuit'`.
+- `admittance_matrix()` columns are the operator's own unit responses built directly (lift / unit load, every other
+  input 0; this solver has no sources, so no difference from a base solve is needed) on the kept factor
+  (`_block_solve`: one `solve_host_block` when the factor is the current revision, else recycled GMRES per column with
+  the GMRES start restored), on the field factor alone: circuit terminals count as current-driven, the circuit is
+  open. It never touches `values`, the terminal phasors or the solve count. A new source term in `_solve` must stay
+  out of `_hybrid_matrix` (or the columns become differences).
+- `admittance_matrix` feature (`definition_matrices.py`): one block of columns per result request, after the run (the
+  memory estimate books its host block and, on cuDSS, its own transient phase `MATRIX_SOLVE_PHASE`; the time estimate
+  adds one solve per terminal). Z is `principal_pivot` of that Y, never `impedance_matrix()` (a second block solve).
+  0 Hz: real conductance / resistance only (no 1 / omega split). 2D planar matrices are whole-slab values (x
+  thickness, like the terminal results); the subcircuit exports them per length with the thickness as its length (no
+  separate length setting).
 - External circuits use the port protocol `circuit_ports(host)` / `circuit_solve(rhs)` and the solver attribute
   `circuit` (n_rows, drives, operator_changed, solve_harmonic / solve_stationary); circuit-driven terminals need an
   external_circuit feature (validation and finalize refuse them otherwise).
@@ -75,9 +333,205 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   insulator would leave its potential undetermined: `_admittivity` raises), the values are DC values, so the squared
   magnitudes are not halved (`_mean_square`: q_joule = sigma E^2, power = V I, w_e from the kept `_permittivity`), and
   the circuit solves its DC values (`solve_stationary`).
-- Stationary study only (one frequency per build, a parameter sweep follows `frequency`); no mirror planes. Its one
-  coupling is currents_ac_heat_joule (`coupling/definitions_acdc.py`: q_joule into heat, a 'value' term right after
-  each solve); a sigma_dc expression of heat_T closes the loop (no coupling).
+- Dispersion (`core.dielectric_dispersion`, pure numpy, exp(+j omega t): lossy Im eps < 0): eps_dc and sigma_dc stay
+  the STATIC values (eps_inf = eps_dc - sum of strengths, must stay > 0: `_dispersion` and validation raise). Scalar
+  models are optional MaterialGrid arrays (`fields_ac.OPTIONAL_DISPERSION_SCHEMA`: eps_dc_loss, the relaxation_* group
+  under one trigger, drude_tau; allocated only when a material sets one, so a model without dispersion costs
+  nothing); the model is picked by which properties are set (no material 'choice' Param exists). Pole lists are
+  per-region 'table' properties (debye_poles, lorentz_poles) read at create from `ctx.material_regions`
+  (`apply_pole_tables` -> `add_dispersion_poles`): not per-element arrays, not state-dependent (a sweep inside them
+  rebuilds). The pole regions and `_dispersion` (ElementDispersion of the window) are `solver_ac_fem.DispersionHost`,
+  shared by the AC and transient solvers; validation is `dispersion_issues(vctx, time_domain)` for both types.
+- With dispersion every frequency re-assembles the operator (`_build_host`, same slot maps) and needs a new factor:
+  a factor is never exact for another frequency (a kept one is only a GMRES preconditioner). The admittivity must
+  be finite (an undamped Lorentz pole at its omega_0 raises).
+- Losses: q_joule / joule_loss = Re(Y) |E|^2 / 2 = conduction (Re sigma(omega)) + dielectric (omega eps0 (-Im eps)),
+  so the terminal powers still equal joule_loss; `dielectric_loss` is the dielectric part alone (`_dielectric_loss`
+  per element, plus the infinite-element layer's own matrix: `layer_terms` is a 3-tuple). w_e / electric_energy use
+  eps0 Re eps(omega) (`_permittivity`), as does the force feature's D. Im sigma (Drude) is reactive: in neither.
+- Stationary study only (one frequency per build, a parameter sweep follows `frequency`); no mirror planes. Its
+  couplings: currents_ac_heat_joule (`coupling/definitions_acdc.py`: q_joule into heat, a 'value' term right after
+  each solve) and solid_currents_piezoresistive (static strain: the admittivity tensor, refactorised per
+  transfer); a sigma_dc expression of heat_T closes the loop (no coupling).
+
+## electric_currents_transient (`definition_transient.py`, `solver_transient_fem.py`, `fields_transient.py`)
+- `PotentialTransientFEMPhysics` (triangles planar / axisymmetric, straight tetrahedra): real G (sigma) + c0 / dt C
+  (eps0 eps) on electric_currents_ac's material arrays and terminal vocabulary. Terminal ties, the held / free
+  partition, held-value propagation, boundary claims, post-processing rule values and probe location are module
+  functions of `solver_ac_fem.py` (`claim_boundary`, `terminal_ties`, `terminal_partition`, `propagated_held`,
+  `element_rule_values`, `locate_window_point`) that both solvers call: a terminal rule changes there, never in a copy.
+- Every step() runs sub-steps on a `core.time_stepping.StepController` (also without a circuit): drive waveforms
+  (`core.circuit_sources.SourceSpec` scaled by the terminal / source value) and circuit breakpoints are landed on and
+  restart it. A restart point (initial state, landing, switch flip) is followed by two backward-Euler steps (BDF2
+  history only from points after it: an ideal edge makes phi jump right after the breakpoint) and its first step is
+  not error-judged. `_landing_dt` is a copy of the magnetic one (potential imports only magnetic.circuit).
+- Adaptive steps work without a circuit (local error of phi at the free dofs, the pole states and P); with one,
+  FieldCircuit.step_error is called with flux_scales = scale and flux_atol = ERROR_VOLTAGE_ATOL: the port 'flux
+  linkage' is the terminal potential (voltage_scale = scale, not scale / c as for magnetic coils).
+- Factors: an LRU (`factor_cache`, default 3) of real LDL^T factors keyed by c0 / dt within SCALE_MATCH (t + dt
+  rounding); the time_step operators (BE, BDF2 ratio 1) are evicted last; each landing step is a new factorisation.
+  A material change rebuilds G / C and drops every kept factor (circuit operator_changed()).
+- Fields are published once per step() call (the sub-steps only update terminal values, totals and series):
+  J_disp uses the scheme's rate of the last accepted sub-step. Totals are the discrete quadratic forms (joule_loss =
+  scale phi.G phi, electric_energy = scale phi.C phi / 2; plus the poles' terms); numerical_dissipation is the
+  remainder of the energy balance (the scheme's loss), not a check. Conservation: terminals + grounds + volume sources sum to 0.
+- initial 'stationary' (DC conduction at t0) needs sigma_dc > 0 in every window element and is refused beside an
+  external circuit (FieldCircuit has no coupled operating-point start yet: open item).
+- Estimates: `kept_factor_count`, `transient_memory_items` (host / device items besides the factors) and
+  `transient_solve_counts` (solves / factorisations) live beside the solver (the definition imports them lazily: the
+  solver module imports cupy-backed modules); a change of the solver's allocations, LRU or restart rules changes them
+  in the same edit. The definition books kept_factor_count factors (host heuristic or cuDSS items, each x factors)
+  and counts the waveform / circuit corners of the study (`_breakpoint_count`: each a landing solve and up to two
+  operators) by parsing the raw waveform / netlist text; adaptive sub-steps are not priced.
+- Definition: material Params and the optional dispersion arrays are electric_currents_ac's
+  (`ELECTRIC_CURRENTS_AC.material_properties`, `OPTIONAL_DISPERSION_SCHEMA`), so definition_transient imports
+  definition_ac (registered from definition.register after it). Terminal / ground
+  results are 'table's of the `terminal_series()` rows (one per accepted sub-step and the initial state), the latest
+  values as top-level keys. The adaptive_time_step / time_tolerance Params are circuit_step_params with this type's
+  help (adaptive also without a circuit). Waveforms are SPICE source text (`core.circuit_sources.parse_source`;
+  validation parses it, an empty text is the constant value). Open boundaries: section above. Not yet: mirror
+  planes, a coupled operating-point start beside a circuit.
+- Dielectric dispersion (`dispersion_transient.py`, module docstring = the representation): eps_dc is the STATIC
+  permittivity (C uses eps_inf = eps_dc - sum delta > 0). Each relaxation / Debye row / Lorentz row / Drude set is a
+  pole term with its own Lagrange dofs: one copy of the field dofs per group of term elements sharing the time
+  constants (np.unique of the per-element params), so an element- or state-varying relaxation_tau / drude_tau breaks
+  the term into per-element dofs (memory; validation warns). The pole ODEs are eliminated per step (c = beta phi +
+  alpha per pole dof): the operator is G + s C + the poles' coefficient(s) stiffness, assembled on G's pattern per
+  new operator (`_operator_matrix`, `_split_poles`), so it still depends only on s = c0 / dt (the factor LRU holds).
+  Drude elements leave G (their conduction is the Drude term: J = -sigma grad u, tau u' + u = phi); `dc_sigma` keeps
+  the static sigma for the stationary check and the DC start (beta = 1). The pole states ride in `_past` beside phi
+  (history on the same points and scheme), in `solution_state` and the restore; the adaptive error judges them
+  with phi (`TransientPoles.error_states`: q of every pole dof and Lorentz r / omega_0, potential-like, phi's
+  weights) and the ferroelectric P (atol FERRO_ERROR_FRACTION x ferro_ps; a P reversal kink shortens the steps
+  there). A material change that changes the pole layout (`same_layout`) mid-run raises (the states do not map); poles
+  in the infinite-element layer are refused. eps_dc_loss and fractional (alpha != 0 / beta != 1) relaxations have no
+  finite pole form: validation errors and the solver raises. Totals: joule_loss includes the Drude dissipation,
+  dielectric_loss the relaxation / pole losses, electric_energy the polarisation energy, kinetic_energy the Drude
+  carriers'; terminal currents include the polarisation (displacement) and Drude (conduction) currents; q_joule and
+  the heat loss window include both losses (as the AC q_joule).
+- Ferroelectric hysteresis (`ferroelectric.py`, module docstring = the model and representation; Params, validation and
+  the refusal on the other electric types in `definition_ferroelectric.py`, which imports no definition module): a
+  FORWARD electric Jiles-Atherton P(E) (E is the solver's variable), component-wise by default (exact along one axis),
+  on the window elements with ferro_ps > 0, eps_dc there being the background permittivity. Setting
+  `ferroelectric_model` (`fields_transient.FERRO_MODELS`, default 'component'): 'vector' takes the isotropic
+  `ferroelectric_vector.VectorElectricJilesAtherton` (a subclass: the same parameters, rules, sub-increment sizes,
+  FerroSubstepError and never-in-place state), whose slopes are (n, d, d) symmetric matrices
+  (`FerroelectricTerm.tangent` branches on slope.ndim) and whose FerroState.direction is the last increment's unit
+  vector (0 when virgin), so `solution_state` carries 'ferro_model' and a restore into the other kind raises; along one
+  axis it equals the component model to round-off. Its tangent across the path direction is the local tensor, not the
+  magnetic vector model's central differences: a turning field may cost more Newton iterations. The Langevin function
+  and the sub-increment scheme are copies of magnetic.hysteresis (potential imports only magnetic.circuit); each model's
+  sub-increment loop exists twice (numpy `_integrate_host` and the numba twin, 'potential.ferroelectric_jiles_atherton'
+  / 'potential.ferroelectric_vector_jiles_atherton'): change both together (case
+  currents_transient_ferroelectric_numba). The parameter rules live once in `fields_transient.ferro_parameter_problems`
+  (solver models and validation), including the feedback bound that keeps dP/dE >= 0 (symmetric positive tangent, real
+  LDL^T; the vector form obeys the same bound on the largest eigenvalue, derived in its docstring). Material points: one
+  per linear element (mean gradient, consistent field / load / tangent), triangle_rule(2) / tetrahedron_rule(2) points
+  for quadratic ones. The state is never written in place (evaluate(state, E) returns a trial); it rides in `_past` as
+  the 4th entry (BDF2 history of P on the same points; BDF2 is allowed, as on the magnetic side), in `solution_state`
+  and the restore.
+- With hysteresis every step is a Newton (`_ferro_solve`): the kept operator of c0 / dt lends only its MATRIX, the
+  tangent J = A + s K_chi (SPD) gets a new revision every iteration on one RecycledFactor (`_tangent_factor`, revision
+  counter; circuit response key per iteration), so `kept_factor_count(hysteresis=True)` books one factor. That factor
+  takes the real kept-factor reuse (magnetic sub file bullet "Real kept-factor reuse": CG on the factor of an earlier
+  tangent, error <= newton_reuse_tolerance x |x|, refactorised when that fails or stalls; never on cuDSS), so the
+  converged phi differs from an exact-solve Newton by <= 1 % of nonlinear_tolerance; the estimators book about one
+  factorisation per step plus the CG work off cuDSS (`kept_factor_newton_work`, `kept_factor_krylov_item`). A Newton
+  failure or a model evaluation over MAX_SUBSTEPS raises `FieldNotConverged`, which `_sub_steps` turns into a shorter
+  retake (newton_failed) with or without a circuit. The port load of the line search is J x' - rhs of the solve (no
+  circuit internals). The first iteration's tangent is the upper slope at the committed state (an over-stiff tangent
+  never overshoots a reversal).
+- Totals: electric_energy stays the eps_inf field energy; `hysteresis_energy` (cumulative trapezoid int E . dP, in
+  TRANSIENT_TOTALS for every run, 0 without) is taken out of numerical_dissipation (still >= 0 for backward Euler); the
+  displacement reactions and J_disp include dP/dt; the heat window adds the per-step work density (q_joule does not).
+  P_x / P_y (/ P_z), |P| are state fields of every run (0 without ferroelectrics); E_* / P_* are probe components
+  (z only in 3D: validation and add_probe_at refuse it in 2D). Refused: hysteresis with dispersion poles in one
+  element, in the infinite-element layer, and a change of the ferro arrays / hysteretic elements during the run
+  (materials_changed marks the host dirty; the rebuild raises).
+- Heat (currents_transient_heat_joule, `coupling/definitions_acdc.py`): the coupling's create calls
+  `enable_loss_window()` (nothing is accumulated without a reader); each accepted sub-step then adds dt x the element
+  means of sigma |grad phi|^2 (one extra grad phi pass over the conducting elements outside the infinite-element
+  layer: the time estimate prices it when the coupling exists), `take_loss_power` hands out the window mean and
+  restarts it (one reader per physics), and the window is part of `solution_state`. Steady heat gets the same window
+  mean (a quasi-static temperature, the window set by the every); there is no 'whole run' mode. Film losses (surface
+  terms) and the layer's share are not transferred: the source's integral equals the dissipated_energy gain minus
+  those.
+- Thermoelectric and piezoresistive couplings (heat_currents_seebeck, currents_heat_peltier,
+  solid_currents_piezoresistive): the Peltier window is enabled like the loss window (`enable_seebeck_flux_window`,
+  one reader, part of `solution_state`) and shares its grad phi pass (`_accumulate_windows`); a transfer of Delta
+  rebuilds the host and drops the cached operators (each scale refactorised at its next use). The Seebeck slot is
+  filled before `_start` (runner initial transfer), so a new initial-state path must read `_seebeck_drive` too.
+  Examples `multiphysics/analytic_peltier_cooler_transient`, `analytic_piezoresistive_silicon_bar_transient`
+  (and the AC path in `analytic_piezoresistive_silicon_bar`).
+- Self-tests (`selftests_transient.py`): Maxwell-Wagner two layers against the lumped network stepped on the run's
+  own times (exact, any scheme / landing / circuit) and the closed form (convergence ratios); a current-charged
+  insulator (exact ramp) on triangles and tetrahedra; a dispersive slab (relaxation, Debye, Lorentz, Drude) against
+  its lumped 6-state network solved per step by the same scheme (exact; BE, BDF2 with pulse landings, adaptive BDF2
+  on tetrahedra); a ferroelectric capacitor under a sine voltage against the scalar model replayed on the run's own
+  steps (exact: uniform field; the replay calls `ferroelectric.ElectricJilesAtherton` itself, the selftest keeps its
+  own copy of the ferro parameter names; one run with ferroelectric_model 'vector'); the point-level models in
+  `selftests_ferroelectric.py` (vector = component along fixed axes, |P| constant in a rotating field, the numba
+  twins); example `potential/maxwell_wagner_two_layer_transient`. Open
+  boundaries: `selftests_open_boundaries.py` (a current-charged sphere in an infinite-element layer: phi_n = a_n
+  phi_DC exactly when C = tau G; the periodic column cell); heat: `coupling/selftests_acdc_heat.py`.
+
+## electrostatics_bem (`definition_bem.py`, `solver_bem.py`; kernels `fem/bem_laplace.py`)
+- Capacitance extraction of conductors in ONE unbounded homogeneous dielectric (eps_r setting): the conductor
+  features' domain objects are the conductors, every face (edge) between a conductor element and a non-conductor
+  element is a panel; the rest of the mesh is display only (fields sampled there). No materials, no multi-dielectric,
+  no model mirror planes (validation refuses them: draw the whole structure); a conductor face on the window boundary
+  (open surface) and two touching conductors are refused at finalize.
+- Galerkin single layer, P0 charge per flat panel (3D: `fem/surface_triangles.surface_triangles` splits the (curved)
+  faces 4^panel_refinement; 2D: 2^panel_refinement chords of the P2 edge). The matrix is assembled as the LOWER triangle
+  only and Cholesky-factored in place (`cho_factor(matrix.T, lower=False, overwrite_a=True)` reads it as the upper
+  triangle of the F-ordered view): one n x n float64 alive. Setting `method`: 'dense' (that path), 'aca' (an H-matrix,
+  fem/bem_hmatrix.py: exact near leaf blocks, ACA far blocks to aca_tolerance, block-Jacobi PCG of all conductor
+  columns at once to CG_TOLERANCE_FACTOR x aca_tolerance; a CG that does not converge or meets a non-positive
+  curvature raises), 'auto' = dense up to AUTO_DENSE_PANELS. `resolve_method` is the one resolution (finalize,
+  estimators); max_panels 0 = the resolved method's MAX_PANELS. The aca block tree is built at finalize (its exact
+  near size feeds the host-memory check, the far part the rank model) and handed to conductor_columns; the
+  H-matrix is dropped after the solve like the dense factor (Y is kept; the panel cluster tree too). The field on the
+  mesh / probes (`evaluate`): dense always the direct elements x panels sum (`point_sums`); aca beyond
+  FAST_FIELD_PAIRS points x panels `fem.bem_hmatrix.point_sums_hmatrix` on the kept tree (`fast_field` is the one
+  decision: evaluate and the estimators), to aca_tolerance; the few probes stay direct.
+- Y = A^-1 B (n x conductors) is kept: changing a conductor's voltage / charge (or drive values in a sweep) needs no
+  reassembly; drives go through `terminal_network.solve_units` on the Maxwell matrix (`conductor_solution`).
+- Planar 2D gauge: the kernel is -ln(r / R0) / (2 pi eps) with R0 = 2 x the conductors' bounding-box diagonal
+  (positive definite); without a ground plane the total charge is held at 0 by the neutral projection C = C0 -
+  (C0 1)(1^T C0) / (1^T C0 1), and the potential at infinity c = 1^T C0 v / 1^T C0 1 is a free level, so >= 2
+  conductors and a voltage-driven one are required. A single isolated planar conductor is refused (no finite C).
+- ground_plane: image panels with sign -1 in the plane z (2D: y) = ground_position; conductors strictly above it (a
+  touching conductor is a short, refused); fields at or below the plane read 0. 3D without it: ground at infinity.
+- Compute is host numpy / scipy on every backend (the H-matrix too: nothing runs on the gpu); the fields (V, E,
+  sigma_s) are copied to the solver's xp arrays for rendering. sigma_s lives on the conductor elements next to their panels (area mean), V / E on dielectric elements.
+
+## BEM exterior (`definition_bem_exterior.py` feature, FEMPotentialMixin.set_bem_exterior; kernels `fem/bem_coupling.py`)
+- electrostatics / electric_currents on triangles (planar) and tetrahedra: the selected window faces (none: all) open
+  onto a homogeneous unbounded medium; the dense Steklov block is built in `_before_assembly` (`_update_exterior`),
+  BEFORE the voltage-reference check (a 3D exterior anchors: has_voltage_reference and definition `_has_anchor` count
+  it; planar 2D holds the net flux at 0 and does not). Kept while the plane signs repeat; a coefficient change re-scales
+  the cached unit block (set_exterior_coefficient, follows_parameters).
+- Exterior faces: Neumann 0 in the FEM and set_face_bc raises on them (like periodic faces); held / drive regions there
+  are refused. The other window faces are infinite planes by images: Neumann 0 (+1) or Dirichlet at the reference (-1)
+  only, at most one per axis, no tied electrode. Plane VALUES are re-checked every `_re_solve` (value-only changes skip
+  assembly); a kind change re-assembles and rebuilds the block.
+- A grounded plane's voltage region: held_flux counts the window part of the plane only; fem_terminal_matrix skips its
+  column and fills its row (balance) and column (uniform state) in `_plane_balance`, refusing other references
+  (electrolyte, Robin / Stern) and two regions on grounded planes.
+- Mutually exclusive with infinite_elements and periodic_condition (both orders raise); not axisymmetric, not on a
+  moving mesh; every trace dof must be active (an insulator beside an exterior face raises at assembly).
+- exterior_flux(): the flux into the exterior from the block's row sums (drawn window, no mirror factor). Scalar
+  `exterior_current` / `exterior_charge` (solver.EXTERIOR_SCALAR_NAMES, `_exterior_scalars`) with a bem_exterior or
+  an infinite-element layer (minus `system.infinity_reaction()`: the dofs the layer's conditions own), x 2 per model
+  mirror plane (the whole window is imaged, not touch-based); AC `exterior_current_re` / `_im`, transient
+  `exterior_current` = minus `_infinity_current`. Declared by `has_infinite_elements` / `enabled_exterior`.
+- Applied field (`applied_field_*`, `applied_potential`; `set_exterior_applied_field`, followed by reused sweeps): the
+  incident load (fem.bem_coupling header) joins `extra` in `_re_solve`, kept per (block object, field); a new field
+  only marks the source dirty. The level on a grounded plane is checked at the solve (`incident_plane_problems`;
+  validation checks only the components). `exterior_flux` subtracts the load sum of the last solve (`_incident_total`,
+  in solution_state). Terminal-matrix solves leave it out (columns are differences). Analytic coverage: the examples
+  `dielectric_cylinder_open_exterior_bem`, `wire_above_ground_plane_bem` (grounded plane, no field),
+  `dielectric_sphere_open_exterior_bem_3d` (three image planes).
 
 ## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`)
 - PotentialPhysics designs the kind's xx / yy coefficient arrays (sigma_dc or eps_dc; the coefficient carries
@@ -87,6 +541,11 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 ## Self-tests and open items
 - Cases: `selftests*.py` (one module per area; each description states what it pins); uniform-mesh and
   axisymmetric / polar checks are the examples in `examples/potential/` (closed forms as their analytic references).
+- Element-mesh features with an analytic example each (cpu, listed in examples/README.md): capacitance /
+  conductance / admittance matrices, force_calculation, infinite_elements, periodic_condition, contact_layer,
+  current_shell, breakdown_integral, an external_circuit `.subckt`, 3D tetrahedra with symmetry planes. Matrix
+  derived values read the table by row index (`"operation": "at"`, row-major (i, j) in the order of the voltage /
+  terminal features): reordering those features moves the references.
 - Open: on triangles nonlinear electrolytes (a Newton loop on a per-quadrature-point Boltzmann mass: `DampedIteration`
   with `assemble_mass` of the tangent), driven terminals (would fit cheaply: one factor, each basis a lift) and
   azimuthal_order != 0 (validation refuses all three); a Stern layer on terminals / voltage object perimeters (needs

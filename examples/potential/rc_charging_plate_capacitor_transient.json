@@ -1,0 +1,58 @@
+{
+  "title": "Plate capacitor charged through a resistor from a SPICE subcircuit: RC step response (electric currents transient, external circuit, analytic)",
+  "description": "A field-model plate capacitor charged by a 1 V step through a series resistor, the driver written as a parametrised SPICE subcircuit in the external circuit, against V_C = V0 (1 - exp(-t / RC)).\n\n### Model\n- `electric_currents_transient` on planar triangles (linear elements), out-of-plane thickness `t_out`: a dielectric slab (`eps_r`, no conductivity) `d_g` thick and `W_p` wide between two plates.\n- `base`: ground on y_lo; `plate`: terminal on y_hi with drive circuit; the side faces are insulated, so the field is uniform.\n- `circuit`: external_circuit netlist. The subcircuit `driver` (pins `out`, parameter RS, default 1k) holds a 1 V DC source behind the resistor RS1 = {RS}; the instance X1 sets RS=1meg (`R_s`); X2 connects node a to the field device `plate`.\n- `v_cap`: circuit_probe V(a), the capacitor voltage.\n- Time scheme BDF2, `dt_step` = tau / 50 up to `t_end` = 3 tau; the model starts at rest, the source is on from t = 0.\n\n### Analytic\n- The slab is the capacitance C = eps0 eps_r W t / d = 88.5 pF; with R_s = 1 MOhm, tau = R_s C = 88.5 us.\n- V_C(t) = V0 (1 - exp(-t / tau)); charging current I(t) = V0 / R_s exp(-t / tau); stored energy C V_C^2 / 2.\n- The potential is linear across the slab, so the elements are exact in space: only the time scheme errs, by ~(dt / tau)^2.\n\n### Probes tab\n`v_cap` with the dashed `v_cap_exact` (the sample at t = 0 is the state at rest).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `V_tau` | capacitor voltage at t = tau [V] | BDF2 ~2e-4 (tolerance 2e-3) |\n| `I_end` | terminal current at `t_end` [A] | ~1e-3 (tolerance 3e-3) |\n| `W_end` | electric energy at `t_end` [J] | ~2e-4 (tolerance 2e-3) |\n\n### Curves & tables\n`currents.plate` lists the terminal voltage and current at every step.\n\n### Notes\n- `R_s` and `V0` are written into the netlist (X1 ... RS=1meg, DC 1): change them there too.\n- The same subcircuit form takes the `<feature>.sub` files the capacitance / conductance / admittance matrix features write: define or paste the `.subckt`, then instantiate it with an X line.\n- About a second on a CPU (150 steps of a few hundred triangles).",
+  "version": 2,
+  "parameters": [
+    {"name": "V0", "expression": 1.0, "description": "step voltage of the driver [V] (written into the netlist)"},
+    {"name": "R_s", "expression": 1000000.0, "description": "series resistance of the driver [Ohm] (written into the netlist as RS=1meg)"},
+    {"name": "W_p", "expression": "10*mm", "description": "width of the plates [m]"},
+    {"name": "d_g", "expression": "1*mm", "description": "thickness of the dielectric slab [m]"},
+    {"name": "t_out", "expression": 0.1, "description": "out-of-plane thickness [m]"},
+    {"name": "eps_r", "expression": 10.0, "description": "relative permittivity of the slab"},
+    {"name": "C_f", "expression": "eps0_const*eps_r*W_p*t_out/d_g", "description": "capacitance of the slab [F]"},
+    {"name": "tau", "expression": "R_s*C_f", "description": "RC time constant [s]"},
+    {"name": "dt_step", "expression": "tau/50", "description": "time step [s]"},
+    {"name": "t_end", "expression": "3*tau", "description": "study duration [s]"}
+  ],
+  "domain": {"size_x": "W_p", "size_y": "d_g"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "dielectric", "library": null, "properties": {"eps_dc": "eps_r"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents_transient",
+      "settings": {"time_step": "dt_step", "time_scheme": "bdf2", "discretization": "linear", "thickness": "t_out"},
+      "features": [
+        {"name": "plate", "type": "terminal", "selection": ["y_hi"], "params": {"drive": "circuit"}, "enabled": true},
+        {"name": "base", "type": "ground", "selection": ["y_lo"], "params": {}, "enabled": true},
+        {"name": "circuit", "type": "external_circuit", "selection": [],
+         "params": {"netlist": "* Thevenin driver as a subcircuit: a 1 V step behind the series resistor RS\n.subckt driver out PARAMS: RS=1k\nVS in 0 DC 1\nRS1 in out {RS}\n.ends driver\nX1 a driver RS=1meg\nX2 a 0 plate"},
+         "enabled": true},
+        {"name": "v_cap", "type": "circuit_probe", "selection": [], "params": {"quantity": "V(a)"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "0.25*mm"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": "t_end/6"},
+            "stored_fields": ["currents.V"], "sweep": null},
+  "derived_values": [
+    {"name": "V_tau", "expression": "values", "selection": [], "operation": "at", "source": "currents.v_cap",
+     "at": "tau", "reference": "V0*(1 - exp(-1))", "tolerance": 0.002},
+    {"name": "I_end", "expression": "currents_plate_current", "selection": [], "operation": "expression",
+     "reference": "V0/R_s*exp(-t_end/tau)", "tolerance": 0.003},
+    {"name": "W_end", "expression": "currents_electric_energy", "selection": [], "operation": "expression",
+     "reference": "0.5*C_f*(V0*(1 - exp(-t_end/tau)))**2", "tolerance": 0.002}
+  ],
+  "analytic_curves": [
+    {"name": "v_cap_exact", "target": "currents.v_cap", "expression": "V0*(1 - exp(-t/tau))"}
+  ]
+}

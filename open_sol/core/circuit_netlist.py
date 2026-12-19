@@ -1,0 +1,561 @@
+"""SPICE-like netlist parser of the external circuits (numpy only, no MNA): elements, .model cards (validated by
+core.circuit_devices.make_model), .param, .subckt definitions flattened at parse time, IC= on C / L. The MNA engines
+(core.circuit) read only the flat Netlist this returns.
+
+Lines: one element or card per line; '*' starts a comment line, ';' an inline comment, a line starting with '+'
+continues the line before it (comment lines between are skipped); '=' may carry spaces around it. Node '0' (or 'gnd')
+is ground and global (also inside subcircuits); node names are case-sensitive, element / model / subcircuit /
+parameter names case-insensitive. Values are SPICE numbers (core.circuit_sources.parse_value: suffixes f p n u m k
+meg g t, trailing unit letters ignored) or parameter references (below).
+    R<name> n+ n- value
+    L<name> n+ n- value [IC=i0]   initial current (from n+ through L to n-) of a transient run; default 0
+    C<name> n+ n- value [IC=v0]   initial voltage v(n+) - v(n-) of a transient run; default 0
+    K<name> L<a> L<b> k           mutual inductance M = k sqrt(La Lb), 0 < |k| <= 1 (dots at each inductor's n+)
+    V<name> n+ n- [DC v] [AC mag [phase_deg]] [SIN(...) | PWL(...) | PULSE(...) | PWM(...)]   (core.circuit_sources)
+    I<name> n+ n- (as V; the current flows from n+ through the source to n-)
+    E<name> n+ n- nc+ nc- gain    v(n+) - v(n-) = gain (v(nc+) - v(nc-))
+    G<name> n+ n- nc+ nc- gm      current gm (v(nc+) - v(nc-)) from n+ through the source to n-
+    H<name> n+ n- <branch> r      v(n+) - v(n-) = r I(branch)
+    F<name> n+ n- <branch> gain   current gain I(branch) from n+ through the source to n-
+    D<name> anode cathode model                           diode (.model type D)
+    S<name> n+ n- nc+ nc- model                           voltage-controlled switch (.model type SW: RON ROFF VT VH)
+    S<name> n+ n- model PULSE(...) | PWM(...)             time-controlled switch: on while the waveform > 0.5
+                                                          (SWITCH_ON_LEVEL; the model's RON / ROFF, VT / VH unused)
+    M<name> drain gate source bulk model                  MOSFET (.model type NMOS / PMOS; W, L are model params)
+    Q<name> collector base emitter model                  BJT (.model type NPN / PNP)
+    X<name> n+ n- <feature>       a field device: a coil / terminal feature of the physics with drive 'circuit'
+                                  (current from n+ into the device, out at n-; device voltage v(n+) - v(n-))
+    X<name> n1 n2 ... <subckt> [NAME=value ...]   an instance of a .subckt (flattened, below)
+<branch> names an element with a branch current (BRANCH_KINDS: V, L, X, E, H; its current from n+ through it to n-).
+A bare number after the nodes of a source is its DC value.
+
+Cards (any other '.' card raises naming it; CARDS):
+    .param NAME=value [NAME=value ...]   global parameters, usable anywhere in the netlist (also before the card); a
+                                         value is a number or an earlier parameter's name (no expressions)
+    .model <name> <type>(NAME=value ...)  or  .model <name> <type> NAME=value ...   (commas optional) a device model
+                                         of core.circuit_devices.MODEL_TYPES (d sw nmos pmos npn pnp), parameters
+                                         MODEL_PARAMETERS; global; an element must name a model of its own device
+    .subckt <name> pin1 pin2 ... [PARAMS:] [NAME=default ...]   ...element lines...   .ends [<name>]
+    .end                                 ends the netlist (only comments may follow)
+.param and .model belong to the top level (not inside a .subckt); .subckt definitions do not nest, but a subcircuit
+may instantiate others (any order of definition; recursion and nesting deeper than MAX_SUBCKT_DEPTH raise). An
+instance must connect exactly the subcircuit's pins; NAME=value after the subcircuit name overrides that subcircuit's
+declared parameters (evaluated where the instance stands); the body sees the global .param values, then its own.
+Every .subckt is checked even when never instantiated.
+
+Parameter references (names only, no expressions): a value position holds a number, a parameter name or {name};
+inside source waveforms (V / I, time-controlled S) {name} and bare parameter names are substituted textually. Names
+are identifiers ([A-Za-z_][A-Za-z0-9_]*) other than the keywords RESERVED_NAMES.
+
+Flattening: an instance X1 of a subcircuit contributes its elements as 'X1.<element>' (nested 'X1.X2.<element>')
+and its internal nodes as 'X1.<node>'; pins map to the instance's nodes, '0' / 'gnd' stay ground. K / F / H inside a
+subcircuit name elements of the same subcircuit (written locally: 'L1', resolved to 'X1.L1'); at the top level they
+may name a flattened element ('X1.L1'). X ambiguity: an X line whose last token (before any NAME=value) names a
+.subckt is an instance, else a field device (2 nodes + feature name) - a subcircuit named like a field feature
+shadows the feature. Field devices may sit inside a subcircuit (their element name is prefixed, the feature name is
+not; a feature named twice raises)."""
+import math
+import re
+from dataclasses import dataclass, field
+
+from .circuit_devices import DEVICE_TERMINALS, MODEL_TYPES, make_model
+from .circuit_sources import SourceSpec, parse_source, parse_value
+
+GROUND_NAMES = ('0', 'gnd')
+ELEMENT_KINDS = {'R': 'resistor', 'L': 'inductor', 'C': 'capacitor', 'V': 'voltage_source', 'I': 'current_source',
+                 'E': 'vcvs', 'F': 'cccs', 'G': 'vccs', 'H': 'ccvs', 'K': 'mutual_inductance', 'X': 'field_device',
+                 'D': 'diode', 'S': 'switch', 'M': 'mosfet', 'Q': 'bjt'}
+BRANCH_KINDS = 'VLXEH'     # elements with a branch-current unknown (the controllers of F / H)
+NONLINEAR_KINDS = 'DSMQ'   # elements with a .model (core.circuit_devices); the linear MNA of core.circuit refuses them
+MODEL_DEVICES = {'D': 'diode', 'S': 'switch', 'M': 'mosfet', 'Q': 'bjt'}   # element letter -> circuit_devices device
+CARDS = ('.param', '.model', '.subckt', '.ends', '.end')
+RESERVED_NAMES = frozenset(('DC', 'AC', 'SIN', 'PWL', 'PULSE', 'PWM', 'IC', 'PARAMS'))
+SWITCH_ON_LEVEL = 0.5      # a time-controlled switch is on while its waveform exceeds this
+MAX_SUBCKT_DEPTH = 32      # subcircuit instances nested deeper raise (a guard; recursion raises on its own)
+
+_EQUALS = re.compile(r'\s*=\s*')
+_IDENTIFIER = re.compile(r'[A-Za-z_]\w*')
+_BRACED = re.compile(r'\{\s*([A-Za-z_]\w*)\s*\}')
+_REFERENCE = re.compile(r'\{\s*([A-Za-z_]\w*)\s*\}|(?<![\w.])([A-Za-z_]\w*)')   # {name} or a bare identifier
+_MODEL_TEXT = re.compile(r'([A-Za-z]\w*)\s*(?:\((.*)\))?\s*(.*)', re.DOTALL)
+_SWITCH_WAVEFORM = re.compile(r'(PULSE|PWM)\s*\([^()]*\)', re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Element:
+    """One flat netlist element: name (as written; 'X1.R2' inside subcircuit instance X1), kind (ELEMENT_KINDS
+    letter), node indices (-1 = ground; D / M / Q: the terminals in core.circuit_devices.DEVICE_TERMINALS order), value
+    (R, L, C; the gain / transconductance / transresistance of E, G, H, F; k of K; NaN otherwise), source (V / I: the
+    source; time-controlled S: its control waveform, on while > SWITCH_ON_LEVEL), device (X: the feature name),
+    control (E / G and voltage-controlled S: the controlling node pair), controller (F / H: the controlling branch
+    element's flattened name; K: the two inductor names), model (D / S / M / Q: the circuit_devices.make_model record),
+    model_name (as written on the .model card), ic (C: initial voltage, L: initial current; NaN = none)."""
+    name: str
+    kind: str
+    nodes: tuple
+    value: float = math.nan
+    source: SourceSpec | None = None
+    device: str = ''
+    control: tuple = ()
+    controller: tuple = ()
+    model: tuple | None = None
+    model_name: str = ''
+    ic: float = math.nan
+
+
+@dataclass(frozen=True)
+class Netlist:
+    """Parsed flat netlist: node names (index order, ground excluded; subcircuit internals 'X1.n3'), elements in netlist
+    order (K excluded; subcircuit elements in place of their instance), the K couplings and the .model records by
+    upper-case name."""
+    nodes: tuple
+    elements: tuple
+    couplings: tuple = ()
+    models: dict = field(default_factory=dict, hash=False)
+
+    @property
+    def devices(self) -> tuple:
+        """X field-device elements in netlist order."""
+        return tuple(element for element in self.elements if element.kind == 'X')
+
+    @property
+    def branch_elements(self) -> tuple:
+        """Elements with a branch-current unknown (BRANCH_KINDS) in netlist order."""
+        return tuple(element for element in self.elements if element.kind in BRANCH_KINDS)
+
+    @property
+    def nonlinear_elements(self) -> tuple:
+        """D / S / M / Q elements (NONLINEAR_KINDS) in netlist order."""
+        return tuple(element for element in self.elements if element.kind in NONLINEAR_KINDS)
+
+    @property
+    def n_unknowns(self) -> int:
+        """Nodes + branch currents of the linear MNA (nonlinear engines add their own internal unknowns)."""
+        return len(self.nodes) + len(self.branch_elements)
+
+
+@dataclass
+class _Subckt:
+    name: str
+    where: str
+    pins: tuple
+    defaults: dict              # upper-case parameter name -> value
+    lines: list = field(default_factory=list)
+    used: bool = False
+
+
+def _number(token, scope, what) -> float:
+    """Value of a value-position token: a SPICE number, a parameter name or {name}."""
+    match = _BRACED.fullmatch(token)
+    name = match.group(1) if match else token if _IDENTIFIER.fullmatch(token) else None
+    if name is None:
+        return parse_value(token, what)
+    try:
+        return scope[name.upper()]
+    except KeyError:
+        raise ValueError(f'{what}: unknown parameter {name!r} (defined: {", ".join(sorted(scope)) or "none"})') \
+            from None
+
+
+def _substitute(tokens, scope, what) -> list:
+    """Tokens with {name} and bare parameter names replaced by their values (source / waveform text)."""
+    def replace(match):
+        braced, bare = match.groups()
+        key = (braced or bare).upper()
+        if key in scope:
+            return repr(scope[key])
+        if braced:
+            raise ValueError(f'{what}: unknown parameter {braced!r} (defined: {", ".join(sorted(scope)) or "none"})')
+        return bare
+    return _REFERENCE.sub(replace, ' '.join(tokens)).split()
+
+
+def _parameter_name(name, where) -> str:
+    if not _IDENTIFIER.fullmatch(name) or name.upper() in RESERVED_NAMES:
+        raise ValueError(f'{where}: {name!r} is no parameter name (an identifier other than '
+                         f'{", ".join(sorted(RESERVED_NAMES))})')
+    return name.upper()
+
+
+def _assignments(tokens, where, what) -> list:
+    """(name, value token) pairs of NAME=value tokens; ValueError on another token or a repeated name."""
+    pairs, seen = [], set()
+    for token in tokens:
+        name, equals, value = token.partition('=')
+        if not equals or not name or not value:
+            raise ValueError(f'{where}: {what} expects NAME=value, got {token!r}')
+        key = _parameter_name(name, where)
+        if key in seen:
+            raise ValueError(f'{where}: {what} gives {name!r} twice')
+        seen.add(key)
+        pairs.append((key, value))
+    return pairs
+
+
+def _logical_lines(text, label) -> list:
+    """[(where, tokens)] of the element / card lines: comments stripped, '+' continuations joined, '=' tightened,
+    stopped at .end (only comments may follow)."""
+    lines, ended = [], None
+    for number, raw in enumerate(text.splitlines(), start=1):
+        line = raw.split(';', 1)[0].strip()
+        if not line or line.startswith('*'):
+            continue
+        where = f'{label} line {number}'
+        if ended is not None:
+            raise ValueError(f'{where}: text after .end ({ended})')
+        if line.startswith('+'):
+            if not lines:
+                raise ValueError(f'{where}: a continuation line (+) needs a line before it')
+            lines[-1][1] += ' ' + line[1:]
+            continue
+        if line.split()[0].lower() == '.end':
+            if len(line.split()) > 1:
+                raise ValueError(f'{where}: .end takes nothing after it')
+            ended = where
+            continue
+        lines.append([where, line])
+    return [(where, tuple(_EQUALS.sub('=', line).split())) for where, line in lines]
+
+
+def _model_card(where, tokens, scope):
+    """(upper-case name, name as written, record) of a .model card."""
+    if len(tokens) < 3 or '(' in tokens[1]:
+        raise ValueError(f'{where}: .model takes a name and a type: .model <name> <type>(NAME=value ...)')
+    name = tokens[1]
+    match = _MODEL_TEXT.fullmatch(' '.join(tokens[2:]))
+    if match is None:
+        raise ValueError(f'{where}: .model {name}: cannot read {" ".join(tokens[2:])!r} as <type>(NAME=value ...)')
+    model_type, inside, after = match.groups()
+    if inside is not None and after.strip():
+        raise ValueError(f'{where}: .model {name}: text after the closing parenthesis: {after.strip()!r}')
+    body = inside if inside is not None else after
+    if '(' in body or ')' in body:
+        raise ValueError(f'{where}: .model {name}: unbalanced parentheses')
+    params = {key: _number(value, scope, f'{where} .model {name} {key}')
+              for key, value in _assignments(body.replace(',', ' ').split(), where, f'.model {name}')}
+    try:
+        record = make_model(model_type, params)
+    except ValueError as exc:
+        raise ValueError(f'{where}: .model {name}: {exc}') from exc
+    return name.upper(), name, record
+
+
+def _subckt_header(where, tokens, scope) -> _Subckt:
+    if len(tokens) < 3:
+        raise ValueError(f'{where}: .subckt takes a name and its pins: .subckt <name> pin1 ... [NAME=default ...]')
+    name, rest = tokens[1], list(tokens[2:])
+    split = next((k for k, token in enumerate(rest) if '=' in token or token.upper() == 'PARAMS:'), len(rest))
+    pins, assigns = rest[:split], rest[split:]
+    if assigns and assigns[0].upper() == 'PARAMS:':
+        assigns = assigns[1:]
+    if not pins:
+        raise ValueError(f'{where}: .subckt {name} has no pins')
+    for pin in pins:
+        if pin.lower() in GROUND_NAMES:
+            raise ValueError(f'{where}: .subckt {name}: ground {pin!r} cannot be a pin (it is global)')
+    if len(set(pins)) != len(pins):
+        raise ValueError(f'{where}: .subckt {name}: a pin is listed twice')
+    defaults = {key: _number(value, scope, f'{where} .subckt {name} {key}')
+                for key, value in _assignments(assigns, where, f'.subckt {name}')}
+    return _Subckt(name, where, tuple(pins), defaults)
+
+
+@dataclass
+class _Pending:
+    """A .subckt block before its header is read (its defaults may name .param values of any line)."""
+    where: str
+    tokens: tuple
+    lines: list = field(default_factory=list)
+
+
+def _split_cards(lines, label):
+    """(global parameters, models by upper-case name, subcircuits by upper-case name, top-level element lines)."""
+    params, model_cards, blocks, body = {}, [], [], []
+    current = None
+    for where, tokens in lines:
+        head = tokens[0]
+        if not head.startswith('.'):
+            (current.lines if current is not None else body).append((where, tokens))
+            continue
+        card = head.lower()
+        if card == '.subckt':
+            if current is not None:
+                raise ValueError(f'{where}: .subckt inside the .subckt of {current.where}: definitions do not nest '
+                                 '(close it with .ends first)')
+            current = _Pending(where, tokens)
+        elif card == '.ends':
+            if current is None:
+                raise ValueError(f'{where}: .ends without .subckt')
+            name = current.tokens[1] if len(current.tokens) > 1 else ''
+            if len(tokens) > 2 or (len(tokens) == 2 and tokens[1].upper() != name.upper()):
+                raise ValueError(f'{where}: .ends {" ".join(tokens[1:])} closes .subckt {name} ({current.where})')
+            blocks.append(current)
+            current = None
+        elif card in ('.param', '.model'):
+            if current is not None:
+                raise ValueError(f'{where}: {card} inside the .subckt of {current.where}: write it at the top level '
+                                 '(models and .param are global; subcircuit parameters go on the .subckt line)')
+            if card == '.model':
+                model_cards.append((where, tokens))
+                continue
+            if len(tokens) < 2:
+                raise ValueError(f'{where}: .param takes NAME=value ...')
+            for key, value in _assignments(tokens[1:], where, '.param'):
+                if key in params:
+                    raise ValueError(f'{where}: .param {key} defined twice')
+                params[key] = _number(value, params, f'{where} .param {key}')
+        else:
+            raise ValueError(f'{where}: unsupported card {head!r} (supported: {", ".join(CARDS)})')
+    if current is not None:
+        raise ValueError(f'{label}: the .subckt of {current.where} has no .ends')
+    models = {}
+    for where, tokens in model_cards:
+        key, name, record = _model_card(where, tokens, params)
+        if key in models:
+            raise ValueError(f'{where}: .model {name} defined twice')
+        models[key] = (name, record)
+    subckts = {}
+    for block in blocks:
+        subckt = _subckt_header(block.where, block.tokens, params)
+        subckt.lines = block.lines
+        if subckt.name.upper() in subckts:
+            raise ValueError(f'{block.where}: .subckt {subckt.name} defined twice')
+        subckts[subckt.name.upper()] = subckt
+    return params, models, subckts, body
+
+
+class _Flattener:
+    """Builds the flat element list: expands instances recursively, prefixes names and internal nodes."""
+
+    def __init__(self, label, params, models, subckts):
+        self.label = label
+        self.params = params
+        self.models = models
+        self.subckts = subckts
+        self.nodes = {}
+        self.elements = []
+        self.couplings = []
+        self.lines = {}          # upper-case element / instance name -> where
+
+    def node_index(self, name) -> int:
+        if name.lower() in GROUND_NAMES:
+            return -1
+        return self.nodes.setdefault(name, len(self.nodes))
+
+    def register(self, name, where) -> None:
+        key = name.upper()
+        if key in self.lines:
+            raise ValueError(f'{where}: duplicate element name {name!r} (also {self.lines[key]})')
+        self.lines[key] = where
+
+    def instance_of(self, tokens):
+        """The _Subckt an X line instantiates (last token before NAME=value names a .subckt), else None."""
+        plain = [token for token in tokens if '=' not in token]
+        if len(plain) >= 2 and plain[-1].upper() in self.subckts:
+            return self.subckts[plain[-1].upper()]
+        return None
+
+    def expand(self, lines, prefix, pins, scope, stack) -> None:
+        """Element lines of one scope: prefix of names / internal nodes ('' at the top level), pins (local pin name
+        -> caller node name), parameter scope, stack of instantiated subcircuit keys."""
+        def local_node(token):
+            if token.lower() in GROUND_NAMES:
+                return GROUND_NAMES[0]
+            return pins[token] if token in pins else prefix + token
+
+        for where, tokens in lines:
+            if prefix:
+                where = f'{where} in {prefix[:-1]}'
+            name = tokens[0]
+            kind = name[0].upper()
+            if kind not in ELEMENT_KINDS:
+                raise ValueError(f'{where}: element {name!r} must start with one of {", ".join(ELEMENT_KINDS)}')
+            full = prefix + name
+            self.register(full, where)
+            subckt = self.instance_of(tokens) if kind == 'X' else None
+            if subckt is not None:
+                self.instance(where, tokens, full, subckt, local_node, scope, stack)
+            else:
+                self.element(where, tokens, full, kind, prefix, local_node, scope)
+
+    def instance(self, where, tokens, full, subckt, local_node, scope, stack) -> None:
+        plain = [token for token in tokens if '=' not in token]
+        nodes = plain[1:-1]
+        if len(nodes) != len(subckt.pins):
+            raise ValueError(f'{where}: {full} connects {len(nodes)} nodes but .subckt {subckt.name} has '
+                             f'{len(subckt.pins)} pins ({" ".join(subckt.pins)})')
+        if any('=' in token for token in tokens[:len(plain)]):
+            raise ValueError(f'{where}: {full}: NAME=value overrides go after the subcircuit name')
+        key = subckt.name.upper()
+        if key in stack:
+            chain = ' -> '.join(self.subckts[k].name for k in stack + (key,))
+            raise ValueError(f'{where}: recursive subcircuit instance ({chain})')
+        if len(stack) >= MAX_SUBCKT_DEPTH:
+            raise ValueError(f'{where}: subcircuits nested deeper than {MAX_SUBCKT_DEPTH}')
+        inner = dict(self.params)
+        inner.update(subckt.defaults)
+        for name, value in _assignments(tokens[len(plain):], where, full):
+            if name not in subckt.defaults:
+                raise ValueError(f'{where}: {full}: .subckt {subckt.name} declares no parameter {name} (declared: '
+                                 f'{", ".join(subckt.defaults) or "none"})')
+            inner[name] = _number(value, scope, f'{where} {full} {name}')
+        subckt.used = True
+        self.expand(subckt.lines, full + '.', dict(zip(subckt.pins, (local_node(node) for node in nodes))), inner,
+                    stack + (key,))
+
+    def model_of(self, where, full, kind, token):
+        entry = self.models.get(token.upper())
+        if entry is None:
+            raise ValueError(f'{where}: {full} names model {token!r}, defined by no .model card')
+        name, record = entry
+        device = MODEL_DEVICES[kind]
+        if record.device != device:
+            types = ' / '.join(t for t, (d, _) in MODEL_TYPES.items() if d == device)
+            raise ValueError(f'{where}: {full} needs a {types} model, but .model {name} is {record.model_type}')
+        return name, record
+
+    def element(self, where, tokens, full, kind, prefix, local_node, scope) -> None:
+        count = len(tokens)
+
+        def index(position):
+            return self.node_index(local_node(tokens[position]))
+
+        def pair(first, what):
+            nodes = (index(first), index(first + 1))
+            if nodes[0] == nodes[1]:
+                raise ValueError(f'{where}: {full} {what} node {tokens[first]!r} to itself')
+            return nodes
+
+        def number(token, what=''):
+            return _number(token, scope, f'{where} {full}{what}')
+
+        if kind == 'K':
+            if count != 4:
+                raise ValueError(f'{where}: {full} takes exactly L<a> L<b> k')
+            value = number(tokens[3])
+            if not 0.0 < abs(value) <= 1.0:
+                raise ValueError(f'{where}: {full} needs 0 < |k| <= 1, got {value}')
+            self.couplings.append(Element(full, kind, (), value=value,
+                                          controller=(prefix + tokens[1], prefix + tokens[2])))
+            return
+        if kind in MODEL_DEVICES:
+            self.elements.append(self.device_element(where, tokens, full, kind, index, pair, scope))
+            return
+        if count < 4 and kind not in 'VI':
+            raise ValueError(f'{where}: {full} needs two nodes and a value / feature')
+        if count < 3:
+            raise ValueError(f'{where}: {full} needs two nodes')
+        nodes = pair(1, 'connects')
+        if kind in 'RLC':
+            ic = math.nan
+            if kind != 'R' and count == 5 and tokens[4].upper().startswith('IC='):
+                ic = number(tokens[4][3:], ' IC')
+            elif count != 4:
+                raise ValueError(f'{where}: {full} takes exactly n+ n- value' + (' [IC=value]' if kind != 'R' else ''))
+            value = number(tokens[3])
+            if not value > 0.0:
+                raise ValueError(f'{where}: {full} must be > 0, got {value}')
+            self.elements.append(Element(full, kind, nodes, value=value, ic=ic))
+        elif kind in 'VI':
+            source = parse_source(_substitute(tokens[3:], scope, f'{where} {full}'), f'{where} {full}')
+            self.elements.append(Element(full, kind, nodes, source=source))
+        elif kind in 'EG':
+            if count != 6:
+                raise ValueError(f'{where}: {full} takes exactly n+ n- nc+ nc- value')
+            control = pair(3, 'is controlled by')
+            self.elements.append(Element(full, kind, nodes, value=number(tokens[5]), control=control))
+        elif kind in 'FH':
+            if count != 5:
+                raise ValueError(f'{where}: {full} takes exactly n+ n- <branch element> value')
+            self.elements.append(Element(full, kind, nodes, value=number(tokens[4]), controller=(prefix + tokens[3],)))
+        else:
+            if count != 4 or any('=' in token for token in tokens):
+                raise ValueError(f'{where}: {full} takes exactly n+ n- <feature> (a field device), or names a '
+                                 '.subckt last (an instance); no .subckt is named '
+                                 f'{[t for t in tokens if "=" not in t][-1]!r}')
+            self.elements.append(Element(full, kind, nodes, device=tokens[3]))
+
+    def device_element(self, where, tokens, full, kind, index, pair, scope) -> Element:
+        count = len(tokens)
+        if kind == 'S':
+            waveform = ' '.join(tokens[4:])
+            if count >= 5 and _SWITCH_WAVEFORM.fullmatch(waveform):
+                name, model = self.model_of(where, full, kind, tokens[3])
+                nodes = pair(1, 'connects')
+                source = parse_source(_substitute(tokens[4:], scope, f'{where} {full}'), f'{where} {full}')
+                levels = source.pulse[:2] if source.pulse is not None else source.pwm[:2]
+                if source.is_constant or not min(levels) <= SWITCH_ON_LEVEL < max(levels):
+                    raise ValueError(f'{where}: {full}: the control waveform (levels {levels[0]:g} / {levels[1]:g}) '
+                                     f'is constant or never crosses {SWITCH_ON_LEVEL:g}: the switch never changes '
+                                     'state')
+                return Element(full, kind, nodes, source=source, model=model, model_name=name)
+            if count != 6:
+                raise ValueError(f'{where}: {full} takes n+ n- nc+ nc- model (voltage-controlled) or n+ n- model '
+                                 'PULSE(...) / PWM(...) (time-controlled)')
+            name, model = self.model_of(where, full, kind, tokens[5])
+            return Element(full, kind, pair(1, 'connects'), control=pair(3, 'is controlled by'), model=model,
+                           model_name=name)
+        terminals = DEVICE_TERMINALS[MODEL_DEVICES[kind]]
+        if count != len(terminals) + 2:
+            extra = ' (W, L and every other parameter belong on the .model card)' if count > len(terminals) + 2 else ''
+            raise ValueError(f'{where}: {full} takes exactly {" ".join(terminals)} model{extra}')
+        if kind == 'D':
+            nodes = pair(1, 'connects')
+        else:
+            nodes = tuple(index(position) for position in range(1, len(terminals) + 1))
+            if nodes[0] == nodes[2]:   # drain / source, collector / emitter
+                raise ValueError(f'{where}: {full} connects {terminals[0]} and {terminals[2]} to the same node '
+                                 f'{tokens[1]!r}')
+        name, model = self.model_of(where, full, kind, tokens[-1])
+        return Element(full, kind, nodes, model=model, model_name=name)
+
+    def netlist(self) -> Netlist:
+        """The flat Netlist after the cross-reference checks (F / H controllers, K inductors, devices)."""
+        label = self.label
+        if not self.elements:
+            raise ValueError(f'{label}: the netlist has no element')
+        kinds = {element.name.upper(): element.kind for element in self.elements}
+        for element in self.elements:
+            if element.kind in 'FH':
+                controller = element.controller[0]
+                if kinds.get(controller.upper(), '') not in BRANCH_KINDS or controller.upper() == element.name.upper():
+                    raise ValueError(f'{self.lines[element.name.upper()]}: {element.name} names {controller!r}, which '
+                                     f'is no other element with a branch current ({", ".join(BRANCH_KINDS)})')
+        coupled = set()
+        for coupling in self.couplings:
+            first, second = (inductor.upper() for inductor in coupling.controller)
+            where = self.lines[coupling.name.upper()]
+            if kinds.get(first) != 'L' or kinds.get(second) != 'L' or first == second:
+                raise ValueError(f'{where}: {coupling.name} must name two different inductors, got '
+                                 f'{coupling.controller[0]!r}, {coupling.controller[1]!r}')
+            if frozenset((first, second)) in coupled:
+                raise ValueError(f'{where}: {coupling.name} couples a pair of inductors coupled before')
+            coupled.add(frozenset((first, second)))
+        devices = [element.device for element in self.elements if element.kind == 'X']
+        if len(set(devices)) != len(devices):
+            raise ValueError(f'{label}: a feature is named by more than one X element')
+        if not self.nodes:
+            raise ValueError(f'{label}: every element connects ground to ground')
+        return Netlist(tuple(self.nodes), tuple(self.elements), tuple(self.couplings),
+                       {key: record for key, (_, record) in self.models.items()})
+
+
+def parse_netlist(text, label='netlist') -> Netlist:
+    """Flat Netlist of the text (module header grammar); ValueError naming the line on any error (also a K naming no
+    inductor, an F / H naming no branch element, a pair coupled twice, an unknown model or one of another device, a
+    pin-count mismatch, a recursive subcircuit, an unknown card). Every .subckt is checked, instantiated or not."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(f'{label}: the netlist is empty')
+    lines = _logical_lines(text, label)
+    if not lines:
+        raise ValueError(f'{label}: the netlist has no element')
+    params, models, subckts, body = _split_cards(lines, label)
+    flattener = _Flattener(label, params, models, subckts)
+    flattener.expand(body, '', {}, params, ())
+    netlist = flattener.netlist()
+    for subckt in subckts.values():   # check the bodies of the subcircuits no instance reached
+        if not subckt.used:
+            check = _Flattener(f'{label} .subckt {subckt.name}', params, models, subckts)
+            check.expand([(subckt.where, (f'X({subckt.name})', *subckt.pins, subckt.name))], '', {}, params, ())
+            check.netlist()
+    return netlist

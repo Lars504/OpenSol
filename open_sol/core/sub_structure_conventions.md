@@ -95,6 +95,8 @@ A new accepted sync joins this list.
   sums are cupyx.scatter_add, never cupy.bincount, which syncs on max(x) per call); per assembly with the
   solid_mechanics_3d multigrid preconditioner (`multigrid3d.BrickMultigrid.build`) the power-iteration dots of every
   level and the coarsest probe reads (never inside a V-cycle).
+- Forces: `body_totals.body_totals` one stacked transfer per body per call (call it per solve / reported step, never
+  per inner iteration).
 
 ## Kernel twins (`kernels`)
 - A cupy kernel that a cpu-capable path launches is a `twin` / `raw_twin` / `real_raw_twin` (dispatch on the first
@@ -163,8 +165,8 @@ A new accepted sync joins this list.
   mirror image needs equal widths across the plane.
 
 ## Grid transfers (`grid_transfer`)
-- Built through `model.mesh_transfer.make_transfer` (a triangle mesh on either side: `TriangleTransfer`, fem sub
-  file); edges are the Domains' full-grid edges in one frame (window lower corner = 0) and only source WINDOW cells are
+- Built through `model.mesh_transfer.make_transfer` (a tetrahedron mesh on either side: `TetrahedronTransfer`, 3D
+  Cartesian tensor grids only; else a triangle mesh: `TriangleTransfer`, 2D Cartesian only; fem sub file); edges are the Domains' full-grid edges in one frame (window lower corner = 0) and only source WINDOW cells are
   read. 'conservative' keeps the window integral exactly in the float64 `host_matrices` (the applied float32 ones to
   ~1e-7 relative) and leaves target padding 0; 'interpolate' extends the edge values into padding and has no
   angle-wrap seam handling.
@@ -189,7 +191,7 @@ A new accepted sync joins this list.
   axisymmetric `AXIS_UNFOLD_TYPES` physics with that type's sign, which ring weights already count, so it never
   doubles a total. The true image at phi = pi is a rotation by pi about the axis, which one mirror sign reproduces only
   when no field mixes in-plane and azimuthal vector parts: +1 for scalar / (r, z) vector types, -1 for the A_phi
-  magnetic types; never the BOR EM types (E_phi beside E_r / E_z). A new axis type needs every renderer field's
+  magnetic types and the H formulation (J_phi); never the BOR EM types (E_phi beside E_r / E_z). A new axis type needs every renderer field's
   parity right under its sign.
 - `FieldInfo.parity` names a renderer field's image rule (`image_sign`; '' = even when unsigned, else unknown:
   `unfold_field` raises); `staggered` = axes of hi-face samples (plane value 0 when odd, else the nearest sample: exact
@@ -208,6 +210,46 @@ A new accepted sync joins this list.
   only) and mean / 2^k of quadratic totals over regions / surfaces symmetric about every plane (never a line off a
   plane); `combine_sector_result` holds the rule per feature result kind (None = not combined). Study loop:
   `model.study_sectors` (model sub file "Parity sectors").
+
+## Forces (`maxwell_stress` xp-generic, `body_totals`)
+- One Maxwell-stress face scheme for magnetic (H, B; vacuum MU0: physics/magnetic/magnetoelastic) and electric
+  (E, D; vacuum EPS0) forces: callers pass `vacuum` explicitly (keyword, no default). The face rule keeps body totals
+  = the vacuum stress over the body's outer faces; a change must keep that. Field-free items (E = D = 0 inside an
+  ideal conductor / held electrode) have vacuum measure 0 and tie with vacuum (half the force): pass `measure`
+  (large inside the body) there.
+- Per-item sums of face values on a mesh go through `maxwell_stress._sum_by_index` (numpy bincount, cupy
+  cupyx.scatter_add), never `xp.bincount`: cupy's bincount syncs on min / max of the indices per call.
+- Every force / torque total (Lorentz J x B, Maxwell-stress densities, any 2D or 3D layout) goes through
+  `body_totals`: totals about the model origin as 3-vectors (2D padded: planar (F_x, F_y, 0) / (0, 0, M_z) per unit
+  depth, axisymmetric (0, 0, ring_angle F_z) with the ring angle passed in, never 2 pi literal), `reached_planes` with
+  the body's touched faces, `unfold_totals`, then `moment_about` for another reference point (never before
+  unfolding: the image rule assumes the origin). Scalar names `<body>_<suffix>` of `force_suffixes(dims,
+  axisymmetric)` (`totals_scalars`).
+- Body force totals of a selected body (model.definition_force) take the surface path (`SurfaceFaces` from
+  `mesh_surface` / `grid_surface`, `surface_totals`): the stress of the item beside each outer face of the body, so
+  the result never depends on the vacuum measure or on what lies inside (held electrodes, magnets, anisotropic
+  material whose density carries a body torque), and the moment is the true surface integral r x (T . S). Densities
+  (`mesh_force` / `grid_force` + `body_totals`) stay for couplings that need f per item. Built once on the host per
+  body (static selection); each evaluation gathers the surface items' values only (one device-to-host copy). A body
+  on a rotational sector cut joins its copies by `sector_totals` (after `unfold_totals`, before `moment_about`).
+
+## Field lines (`field_lines`, host numpy)
+- One tracer for every field-line user (breakdown integrals): `trace_field_lines` over a FieldSampler (`dimensions` +
+  `sampler(points) -> (field, valid)`, module header). The charged-particle pusher (physics/particles/tracer.py) is a
+  separate engine (Lorentz force, not field lines) sharing the Dormand-Prince pair (`DORMAND_PRINCE_A` / `_ERROR`:
+  change both users together) and the element samplers. Samplers hold host arrays: a gpu
+  caller copies the field down once per evaluation, never per stage. Tensor windows: `GridSampler` (cell-centre
+  components, stop cells left out of the interpolation: held electrodes carry E = 0); element meshes:
+  `fem.field_samplers.LagrangeGradientSampler` (core never imports fem). A new sampler keeps `valid` False outside
+  the region and in stop regions; weak fields end lines by `field_floor`, not by the sampler.
+- Line ends: a blocked step becomes a ceiling that later steps bisect, so a line ends within 2 min_step of the edge in
+  ~log2 iterations; do not replace it by a plain shrink factor (that costs ~2 log4 accepted steps per line end, each
+  a full stage set over all running lines). Steps <= JUMP_STEPS x min_step waive the field-change criterion, so field
+  jumps at material interfaces never stall a line.
+- `IonizationPaths` integrates alpha and eta per segment with the logarithmic mean (exact for exponential variation)
+  and clips (alpha - eta) per segment, so K counts only where alpha > eta; inception scales assume K rises with the
+  scale (log bisection). Gas models are objects with `coefficients(|E|) -> (alpha, eta)` (non-negative, finite:
+  refused otherwise); expression models live with their definition (core has no expressions).
 
 ## Cut geometry (`cut_cells`, host numpy)
 - Everything works on a membership test inside(x, y) -> bool of float64 host arrays (2D names wrap the
@@ -470,6 +512,10 @@ A new accepted sync joins this list.
   update_face_value before the set_fixed calls (it refuses once the operator is dirty). Each successful refresh, like
   an assembly, bumps `operator_revision`: `restore_solution` restores the face rhs and marks only on the revision its
   state was taken on, else dirties the operator (a new in-place mutation of A / rhs bumps it too).
+- Extra solves of other values on the live assembly (potential terminal_matrix) bracket them with `value_state` /
+  `restore_value_state`: exact device copies, no arithmetic undo of the refreshes (rhs_drive drifts by ulps per
+  update), counters and the linear solver's last-solve record (`SOLVE_RECORD`) included. A new array that a value
+  refresh, build_rhs or solve writes joins value_state, else restoring leaves it at the extra solve's values.
 - Held cells are ideal (c -> inf): a held-free face takes the free half cell through `held=` of
   `fv_diffusion_3d.face_conductances` / `face_lower_shares`, which assembly, flux and dissipation all pass: a new
   consumer of face conductances passes it too. A k = 0 / sigma_dc = 0 held cell still anchors its neighbours.
@@ -529,16 +575,144 @@ A new accepted sync joins this list.
   solution pointer, so a fresh vector per call would capture a new graph each time. Adjoint solves count in the solver's
   n_solves / last_* record.
 
-## External circuits (`circuit`)
-- numpy only: netlist parse (R L C K V I E F G H X), dense complex MNA (`ANALYSES`: stationary = DC values with L
-  shorted / C open / K ignored, harmonic, backward Euler), FieldCircuit. K elements live in `Netlist.couplings`, not
-  in `elements` (no result row); F / H name a branch element (V L X E H), resolved case-insensitively at parse time.
-  The field devices enter as V =
-  Z I + V0 from a Schur complement on the field's own factor (one extra field solve per device, cached until
-  `operator_changed`), never as bordered rows: the field factor and its recycling stay untouched. A physics owning a
-  circuit must call `operator_changed()` after every rebuild of its matrix (else stale responses) and implement
-  `circuit_ports(host)` / `circuit_solve(rhs)`; device targets are matched by `.name` = the feature name.
+## Time stepping (`time_stepping`, numpy only)
+- One home of the implicit schemes of field and circuit solvers: every stage solves F(x) + c Q(x) + h = 0 (module
+  header: BE, variable BDF2, TR-BDF2 with gamma = 2 - sqrt 2). `bdf_coefficients` is the magnetic transient solvers'
+  (c0, w_n, w_previous) and accepts only `BDF_SCHEMES`; `TIME_SCHEMES` adds 'tr_bdf2' (stage helpers `tr_stage` /
+  `tr_bdf2_stage`). semiconductor/transient.py keeps its own copy of the same formulas (scheme names 'bdf1' / 'bdf2' /
+  'tr_bdf2').
+- `StepController` holds no arrays: the caller keeps its history points and drops those before a restart (`restart`
+  True = previous_step None: the step is backward Euler and the LTE history starts over; `steps_since_restart` says
+  how many points are usable for `bdf_local_error`). Exactly one of judge / accept / reject / newton_failed / discard
+  follows each propose (a second propose raises). A landing on a breakpoint restarts by itself; an event inside a step
+  (switch crossing) is discard() + propose with the crossing time as a breakpoint, never an accept followed by
+  mark_restart. min_step raises only for a proposal shrunk by rejections / Newton failures, not for a landing or
+  BDF2-ratio-capped step.
+
+## External circuits (`circuit`, `circuit_netlist`, `circuit_mna`, `circuit_transient`)
+- Parser and MNA are separate: `circuit_netlist` (numpy only, imports circuit_sources and circuit_devices) turns text
+  into a FLAT Netlist (subckt instances expanded, `.param` substituted, `.model` cards validated by `make_model` and
+  attached to each D / S / M / Q Element as `model`); `circuit` re-exports parse_netlist, Element, Netlist,
+  ELEMENT_KINDS, BRANCH_KINDS, GROUND_NAMES, NONLINEAR_KINDS so `core.circuit` imports keep working. Engines never
+  see .subckt / .param / .model text: everything they need is on the Element (new data goes there, not into a second
+  pass over the text). Element stays backward compatible: new fields are appended with defaults (positional order
+  name, kind, nodes, value, source, device, control, controller, model, model_name, ic).
+- Element kinds are stored, never re-derived from the name: a flattened name starts with the instance ('X1.R2', kind
+  'R'). Flattened names / internal nodes join with '.'; K / F / H references inside a subckt are prefixed at parse time
+  (written locally), at the top level they may name flattened elements ('X1.L1'). An X line is a subckt instance when
+  its last plain token names a .subckt (so a subckt shadows a field feature of the same name), else a field device.
+  Every .subckt is flattened once even when unused (errors in a dead subckt still raise).
+- S has two forms on one Element: voltage-controlled (`control` = node pair, `source` None) or time-controlled
+  (`source` = PULSE / PWM SourceSpec, on while value > SWITCH_ON_LEVEL, `control` ()); an engine branches on
+  `source is None`. A switch waveform that never crosses the level raises at parse.
+- FieldCircuit (`circuit`) is a thin coupling on `circuit_mna.CircuitSystem` (its `system`): stationary = operating
+  point (DC values, L shorted / C open / K ignored, D / S / M / Q by Newton + continuation), harmonic = AC phasors of a
+  LINEAR netlist (D / S / M / Q raise in solve_harmonic: no operating point to linearise at), transient = stage solves.
+  IC= of C / L seeds only the transient state (SPICE UIC, `CircuitSystem.reset`), never stationary / harmonic. K
+  elements live in `Netlist.couplings`, not in `elements` (no result row); F / H name a branch element (V L X E H),
+  resolved case-insensitively at parse time. The field devices enter as V = Z I + V0 from a Schur complement on the
+  field's own factor (one extra field solve per device and operator), never as bordered rows: the field factor and its
+  recycling stay untouched. A physics owning a circuit must call `operator_changed()` after every rebuild of its matrix
+  (else stale responses) and implement `circuit_ports(host)` / `circuit_solve(rhs)` (results may be cupy: read through
+  `backend.to_host`); device targets are matched by `.name` = the feature name. `operator_changed(key)` with a hashable
+  key that fully identifies the operator (dt ladder: (c0 / dt, angle)) keeps up to RESPONSE_CACHE_SIZE (4) operators'
+  responses (estimates: `response_cache_bytes(unknowns, ports, value_bytes, entries)`); without a key every entry is
+  forgotten (one live entry, the old behaviour); a material / geometry rebuild must use the key-less form.
+- FieldCircuit transient contract: `solve_transient(..., coefficients=None)` is backward Euler with c = 1 / dt to the
+  caller's `time` from the committed state (a restart each step: the old companion model's equations, rounding may
+  differ); upgraded callers pass `stage_coefficients(scheme, dt, dt_previous, stage, start=t)` and `time` = its stage
+  time. The step must start at the committed circuit time (RuntimeError otherwise; before the first commit the reset
+  state moves to the field's start): commit() every accepted step, discard() a rejected one; a field solver keeps
+  `snapshot()` in its solution_state and `restore()`s it with the field state (else reset()). snapshot shares the
+  committed points (CircuitSystem.snapshot / restore): never write committed arrays in place. A non-converged stage raises
+  CircuitNotConverged (shrink dt). Default callers ignore events and breakpoints: a voltage-controlled switch then
+  flips at commit() (one-step lag) and PWM / PULSE corners fall on step ends only by chance. Port flux linkages for
+  the LTE: `port_flux_error` needs the reset state's projections (`set_port_start(column . x_start)`) and weighs with
+  voltage_scale / c per port by default; `step_error` = max(error_norm, port_flux_error). `result_table()` puts the
+  transient series (times, current_<element>, voltage_<node>) beside the element rows (model.analytic samples only
+  arrays of the row count: derived values do not see them there); `series(quantity)` (`circuit_quantity`: V(n),
+  V(a, b), I(element)) is the one series read, behind the `circuit_probe` feature's 'timeseries' result
+  (physics/circuit_feature), which derived values and analytic curves read. Both come from `history` (one record per
+  committed step, sub-steps included, no reset-state row): a new recorded quantity goes into CircuitRecord.
+- A caller that closes the circuit rows itself (the magnetic harmonic balance) takes `CircuitSystem.harmonic_operator
+  (omega)` -> (G + j omega C, S) of a linear switch-free netlist (residual N x + S s - E V on the port rows
+  `port_rows`; harmonic() solves N x = -S s with V = Z I + V0 there) and the source order `CircuitSystem.sources`;
+  `harmonic(..., sources=)` / `HarmonicResult.sources` carry phasors other than the AC values (element_values reads
+  them). It publishes with `FieldCircuit.set_periodic(results, period, n_samples)`: history = one synthesised period
+  (t = 0 .. period, both ends, iterations 0), last_kind 'periodic', `_last_values` at t = period (kept by snapshot:
+  a periodic state has no single solve to recompute them from).
 - The shared FeatureType is `physics/circuit_feature.external_circuit_feature` (core cannot import model.schema).
+  Every physics passes `analyses=` (core.circuit.ANALYSES it runs, or a callable of its resolved settings such as
+  `frequency_analyses` of electric_currents_ac): a harmonic analysis refuses D / S / M / Q at validation, so a new
+  harmonic physics must say so there, not rely on solve_harmonic raising mid-run. No PULSE / PWM resolution warning:
+  every transient stepper with a circuit lands on each corner. Transient physics register `circuit_probe_feature(grids)` beside it. `circuit_step_params()` (adaptive_time_step, time_tolerance) are the
+  shared step-control settings of a transient physics with a circuit; the physics keeps its own time_step /
+  time_scheme. The netlist help lists `.model` parameters from MODEL_PARAMETERS (a new parameter needs no help edit)
+  and is assembled with str.replace, not str.format (it shows a literal `{name}`).
+- `circuit_mna.CircuitSystem` is the charge / flux-form engine (dense float64, module header: unknown order, stage
+  protocol, events) under FieldCircuit and the standalone analyses. Rules for callers: (1) Q is never stored, only the
+  ELEMENT charges y (Q = P y): histories, rates (dy/dt of the stage scheme), element currents of C and device charges
+  and the local error all live in y, so a new charge-carrying element adds y entries, never a separate history. (2)
+  Every solve is pending until commit(); a field Newton loop calls stage() again with new (Z, V0) and the pending stage
+  is replaced (warm start from it), a rejected / retaken step is discard() and leaves no trace. dt_previous None on
+  stage_coefficients means restart (backward Euler, LTE history cut): pass the StepController's `previous_step` as is.
+  (3) Switch states are frozen per step (time-controlled: waveform at the step middle, crossings are breakpoints); a
+  voltage-controlled crossing is reported by switch_event() and handled by the caller (end: commit flips; inside:
+  discard + land on event.time; start: discard + flip_switches), never flipped inside Newton. The crossing time is a
+  linear interpolation between the control at t0 and at the step end. The committed x at t0 is the LEFT limit of an
+  ideal edge there, so when t0 is within event_fraction dt of a source / timed-switch corner, or has no committed
+  step (reset / start), switch_event takes t0's control from the start probe (`_start_values`: one backward-Euler
+  solve over event_fraction dt, charges kept, field ports holding their committed currents: right for inductive
+  devices, an approximation for others): a control an edge pushes past its threshold reports 'start'. Without it
+  the crossing would land 'inside' every retake until the retake limit. A control jumping off a corner (a field
+  port's V0) still has no right-limit evaluation. (4) error_norm maps the y
+  error through the last Jacobian (dx = J^-1 c P err) onto V / A tolerances: stiff rows are filtered, so a charge error
+  on a node held by a source costs nothing. (5) A singular matrix raises ValueError (structural: floating node, V / L
+  loop at DC) even inside a stage; non-convergence returns converged False (the caller shrinks dt), operating_point
+  raises after plain Newton, gmin stepping and source stepping.
+- `circuit_transient` (operating_point / ac_sweep / simulate_transient -> TransientResult; netlists without X, which
+  raise: they need a field) is the reference driver of that protocol with a StepController; a field-coupled stepper
+  follows the same order (propose -> stage(s) -> Newton failure / switch_event / judge -> commit, restart after
+  flips). Its traps: (1) dt handed to the system is `_step_to(system.time, t_new)`, so the stage time equals the
+  controller's landing time bit-exactly (an ideal edge is left-continuous: one ulp late reads the new level).
+  (2) Breakpoints are cached in windows and only the first is passed to propose: CircuitSystem.breakpoints over the
+  whole run costs O(corners) per call and raises beyond 1e6 carrier periods. (3) The first step from the initial
+  state is accepted unjudged and followed by a restart (absorbs 'rest' / 'ic' states the sources do not hold); any
+  later charge jump (ideal edge or switch directly across a C, ideal current edge into an L) cannot meet an error
+  tolerance and raises at min_step by design (hint: rise time / series R). (4) IC= with initial other than 'ic'
+  raises (never ignored). (5) Recorded device terminal currents are `Solution.device_currents` raveled in group order
+  + `rates[n_linear_charges:]`, aligned with the 'q(<device>.<terminal>)' entries of `element_charge_names`: a change
+  of the device-charge layout in circuit_mna must keep that alignment.
+- Source waveforms and SPICE numbers live in `circuit_sources` (SourceSpec, parse_source, parse_value; circuit
+  re-exports them): it imports nothing of the package, so netlist / device / MNA modules import from it, never the
+  reverse. SourceSpec checks itself on construction (not only in the parser). Ideal PULSE / PWM edges (tr / tf = 0)
+  are left-continuous jumps: a step that lands on a breakpoint must evaluate the source at its end time (old level)
+  and the stepper restart after it; breakpoints() already drops corners within rounding of t0, so call it from the
+  current time, never from a time nudged past a corner.
+
+- Engine self-tests: `selftests_circuit` (cases mna_* registered in model.selftests_analytic; uncalibrated
+  tolerances listed at its top): a change of device / netlist / source / stepping behaviour updates its checks.
+- Export (`circuit_export.lumped_subckt`, layout in its header): takes plain arrays + port names, never physics
+  objects or result tables; a caller holding a matrix table unpacks it. Per-length matrices (2D planar impedance /
+  capacitance / conductance per metre) are multiplied only by an explicit `per_length=True, length=` (a length without
+  per_length raises): never infer per-length from units or mesh kind inside core. The text is for the core netlist
+  parser: it writes `.subckt <name> <pins>` / `.ends <name>`, H elements naming 0 V V sense sources and K naming the
+  L of the same subckt (circuit_netlist resolves those inside the instance). 'node'
+  subckts end with the pin `ref` (connect to '0' for ground / infinity); ports named '0', 'gnd' or 'ref' raise.
+  `rename_subckt` swaps only the `.subckt` / `.ends` name of such text (the run-directory clash rule of
+  model.definition_helpers.run_export) and raises on any other layout.
+
+## Circuit devices (`circuit_devices`, numpy only, no MNA)
+- Evaluators return terminal currents INTO the device and terminal charges (both sum to zero) with their Jacobians
+  over terminal voltages; the MNA engine stamps them like any element and owns everything else (internal RS node of a
+  diode, gmin stepping, switch event location, Q history). Signs and polarity: module docstring.
+- Limiting is a round trip: pass the previous evaluation's `junctions` of the same instance as `limit_from` (None on
+  a first iterate). The result is already linearised back to the actual voltages, so the engine never sees the
+  limited point; but an iterate with any `limited` is not converged, and Q histories / accepted states come only from
+  an unlimited evaluation. Code that rebuilds a limited junction keeps untouched values bit-exact (`np.where` on the
+  limiter's mask), else round-off reads as `limited` and Newton never converges.
+- Models only via `make_model` (validated namedtuple, temperature-free at `T_NOMINAL`); a new parameter is a row of
+  `MODEL_PARAMETERS` (the netlist `.model` cards and help read that table).
 
 ## S-parameters (`sparameters`, numpy only; Touchstone text in `touchstone`)
 - One format for every port solver (module header): SParameters (frequency ascending [Hz], S (f, n, n), port names,

@@ -1,9 +1,10 @@
 """magnetic_fields_ac on a triangle mesh (MagneticACFEMPhysics): complex Lagrange P1 / P2 A (planar A_z, axisymmetric
-A_phi) of curl(nu curl A) + j omega sigma A = J in B-space on the window elements, on the curl quadrature and the
-constraints of system_fem.MagneticFEMSystem; solid conductors as bordered circuit rows (circuit.py), one complex host
-factor per operator through the 'linear' sparse_direct role. State per element (D12), display by fem_field. Saturating
-materials (ac_nonlinear): 'effective_curve' (fixed point on ln nu_eff of the J_s / bh_curve elements) or
-'small_signal' (the full in-plane differential reluctivity tensor of a magnetostatics bias on the same mesh)."""
+A_phi) of curl(nu curl A) + j omega sigma A = J in B-space on the window elements (displacement_current: sigma + j
+omega eps0 eps_dc), on the curl quadrature and the constraints of system_fem.MagneticFEMSystem; solid conductors as
+bordered circuit rows (circuit.py), one complex host factor per operator through the 'linear' sparse_direct role.
+State per element (D12), display by fem_field. Saturating materials (ac_nonlinear): 'effective_curve' (fixed point on
+ln nu_eff of the J_s / bh_curve elements) or 'small_signal' (the full in-plane differential reluctivity tensor of a
+magnetostatics bias on the same mesh)."""
 import math
 from dataclasses import dataclass, replace
 
@@ -25,18 +26,20 @@ from .circuit import (CIRCUIT_DRIVE, COIL_RESULT_KEYS, ConductorRow, RecycledFac
 from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_source, check_settings,
                            effective_curves, effective_iteration, loss_factor, run_effective_loop)
 from .core_loss import CoreLossRegion, CoreLossSet, peak_flux_density
+from .displacement import absolute_permittivity, out_of_plane_permittivity, permittivity_columns
 from .fields import AC_FIELD_NAMES
 from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenized_reluctivities,
                              litz_resistance_factor, litz_winding)
-from .materials import CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, PERMEABILITY_ARRAYS, SATURATION_ARRAY
+from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS,
+                        PERMITTIVITY_ARRAYS, SATURATION_ARRAY)
 from .saturation import bh_curve
 from .renderer import MAGNETIC_AC_FIELD_INFOS
 from .solver import REMEDY_TEXT
 from .solver_fem import DISCRETIZATIONS, ElementFields, TriangleMagneticBase, _host
 from .system_fem import CENTROID, MagneticFEMSystem
-from .thin_layers import (LAYER_BACKINGS, ImpedanceBoundary, ThinGap, ThinLayer, extended_constraints, gap_matrix,
-                          impedance_matrix, interface_edges, layer_matrix, split_blocks, split_sheet_dofs,
-                          surface_loss_and_energy, window_edge_sides)
+from .thin_layers import (LAYER_BACKINGS, ImpedanceBoundary, ThinGap, ThinLayer, blocks_matrix, extended_constraints,
+                          gap_matrix, impedance_blocks, interface_edges, layer_blocks, split_blocks, split_sheet_dofs,
+                          surface_heat, surface_loss_and_energy, window_edge_sides)
 
 NODAL_FIELDS = ('A_re', 'A_im', 'A_abs', 'B_x_re', 'B_x_im', 'B_y_re', 'B_y_im', 'B_abs')   # fem_field: nodal values
 
@@ -85,8 +88,9 @@ class _FEMHostSystem:
     """Host arrays of one assembly: free / fixed window dofs and fixed values, the eliminated complex matrix and the
     lifting of the fixed values (both on the solve's unknowns: P^T .. P with periodic pairs), conductor rows with their
     full window load g (current evaluation), per-element complex reluctivities (nu_xy: the off-diagonal entry of a
-    small-signal tensor, None without one), conductivities (raw and eddy: 0 in held and stranded elements) and the held
-    mask (held regions and impedance-boundary conductors: no field there)."""
+    small-signal tensor, None without one), conductivities (raw and eddy: 0 in held and stranded elements), the held
+    mask (held regions and impedance-boundary conductors: no field there) and the absolute permittivity eps0 eps_dc of
+    the elements carrying displacement current (the eddy elements; None with displacement_current off)."""
     free: np.ndarray
     fixed: np.ndarray
     fixed_values: np.ndarray
@@ -100,6 +104,11 @@ class _FEMHostSystem:
     sigma: np.ndarray
     sigma_eddy: np.ndarray
     held: np.ndarray
+    permittivity: np.ndarray | None = None
+
+    def admittivity(self, omega) -> np.ndarray:
+        """sigma_eddy + j omega eps0 eps_dc per element (sigma_eddy itself without displacement current)."""
+        return self.sigma_eddy if self.permittivity is None else self.sigma_eddy + 1j * omega * self.permittivity
 
 
 class MagneticACFEMPhysics(TriangleMagneticBase):
@@ -115,7 +124,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
 
     def __init__(self, domain, frequency: float, axisymmetric: bool = False, discretization: str = 'quadratic',
                  host_solver=None, nonlinearity: str = 'none', bias_physics=None, nonlinear_tolerance: float = 1e-6,
-                 nonlinear_max_iterations: int = 50, nonlinear_relaxation: float = 0.5):
+                 nonlinear_max_iterations: int = 50, nonlinear_relaxation: float = 0.5, displacement: bool = False):
         if domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f'{self.type_label}: MagneticACFEMPhysics needs a triangle mesh (fem TriangleDomain); a '
                              'tensor grid uses MagneticACPhysics')
@@ -125,6 +134,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             raise ValueError(f"discretization must be one of {', '.join(DISCRETIZATIONS)}, got {discretization!r}")
         self.frequency = float(frequency)
         self.omega = 2.0 * math.pi * self.frequency
+        self.displacement = bool(displacement)   # sigma + j omega eps0 eps_dc in the eddy elements
         self._axisymmetric = bool(axisymmetric)
         self.order = DISCRETIZATIONS[discretization]
         self._owns_host_solver = host_solver is None
@@ -173,6 +183,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._element_potential_integrals = None   # int A dV per element (linkage)
         self._power = 0.0            # int B* . nu B dV of the active elements (per radian when axisymmetric)
         self._eddy_power = 0.0       # int q_eddy dV (per radian)
+        self._electric_energy = 0.0  # (1/4) int eps0 eps_dc |E|^2 dV (per radian), displacement_current only
         self._n_harmonic_solves = 0
         self._kept_curl = None       # (nu_xx, nu_yy, nu_xy, free dofs, curl CSR) of the last host build
         self._bh_curves = []         # (host bool element mask, saturation.BHCurve) of effective_curve, later wins
@@ -185,6 +196,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._surface = None         # _SurfaceLayout of the layers (built with the first host system after them)
         self._surface_matrices = {}  # feature name -> CSR of the last host build (the split numbering)
         self._surface_values = {}    # feature name -> (loss, energy) of the last solve (per radian when axisymmetric)
+        self._surface_blocks = []    # thin_layers.SurfaceBlocks of the lossy layers (sheets, impedance) of that build
+        self._surface_density = None   # per-element float32 [W/m^3] of their loss (surface_loss_density), None: none
 
     def _infinite_changed(self) -> None:
         """The system's blocks (and their measures) were rebuilt for an infinite-element layer: rebuild the host."""
@@ -206,9 +219,11 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
 
     def materials_changed(self, names) -> None:
         names = set(names)
-        if names & (PERMEABILITY_ARRAYS | CONDUCTIVITY_ARRAYS | {'mu_dc_loss', SATURATION_ARRAY}):
+        if names & (PERMEABILITY_ARRAYS | CONDUCTIVITY_ARRAYS
+                    | {'mu_dc_loss', SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}) or (
+                        self.displacement and not names.isdisjoint(PERMITTIVITY_ARRAYS)):
             self._host_dirty = True
-        if names & (PERMEABILITY_ARRAYS | {SATURATION_ARRAY}):
+        if names & (PERMEABILITY_ARRAYS | {SATURATION_ARRAY, MAGNETIZATION_SCALE_ARRAY}):
             self._nonlinear_stale = True
 
     def add_bh_curve(self, mask, rows) -> bool:
@@ -295,32 +310,36 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         permeability = np.stack([_host(materials.mu_dc_xx), _host(materials.mu_dc_yy)], axis=1)
         polarization = (_host(materials.saturation_polarization) if SATURATION_ARRAY in materials.property_names()
                         else None)
+        scale = (_host(materials.magnetization_scale)
+                 if self._bh_curves and MAGNETIZATION_SCALE_ARRAY in materials.property_names() else None)
         curves = effective_curves(window & ~self.system.held_elements(), permeability, polarization,
                                   [mask for mask, _ in self._bh_curves], [curve for _, curve in self._bh_curves],
-                                  self._label(), 'element')
+                                  self._label(), 'element', scale)
         if curves is None or not curves.same_items(self._effective):
             self._effective_state = None if curves is None else curves.initial_log_reluctivity()
         self._effective = curves
         self._host_dirty = True
 
-    def _surface_terms(self, surface) -> dict:
-        """Feature name -> CSR on the solve numbering of every thin layer (at this frequency), gap and impedance
-        boundary; {} without layers."""
+    def _surface_terms(self, surface) -> tuple:
+        """(feature name -> CSR on the solve numbering of every thin layer (at this frequency), gap and impedance
+        boundary, the SurfaceBlocks of the lossy ones (sheets and impedance boundaries)); ({}, []) without layers."""
         if surface is None:
-            return {}
+            return {}, []
         dofs, split = self.system.dofs, surface.split
         element_dofs = dofs.element_dofs if split is None else split.element_dofs
-        matrices = {}
+        matrices, lossy = {}, []
         for item in self._layers:
-            if isinstance(item, ThinLayer):
-                matrices[item.name] = layer_matrix(dofs, split, item, self.omega, self._axisymmetric)
-            elif isinstance(item, ThinGap):
+            if isinstance(item, ThinGap):
                 matrices[item.name] = gap_matrix(dofs, element_dofs, surface.n_dofs, item, self._axisymmetric,
                                                  self._axis_tolerance)
+                continue
+            if isinstance(item, ThinLayer):
+                parts = layer_blocks(dofs, split, item, self.omega, self._axisymmetric)
             else:
-                matrices[item.name] = impedance_matrix(dofs, element_dofs, surface.n_dofs, item, self.omega,
-                                                       self._axisymmetric)
-        return matrices
+                parts = impedance_blocks(dofs, element_dofs, item, self.omega, self._axisymmetric)
+            matrices[item.name] = blocks_matrix(parts, surface.n_dofs)
+            lossy.extend(parts)
+        return matrices, lossy
 
     def _solve_effective(self) -> None:
         """Fixed point on ln nu_eff (ac_nonlinear.run_effective_loop): each iteration builds the operator with the
@@ -398,7 +417,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
 
     def scalars(self) -> dict:
         """energy [J/m, J] (with the energy inside thin layers, gaps and impedance conductors), eddy_loss /
-        magnetic_loss [W/m, W] (time averages, volume elements only) of the window times window_mirror_factor (its
+        magnetic_loss [W/m, W] (time averages, volume elements only; displacement_current: electric_energy [J/m, J])
+        of the window times window_mirror_factor (its
         images on the model mirror planes), per coil COIL_RESULT_KEYS, per thin layer / impedance boundary and per
         core_loss region <name>_loss [W/m, W]; {} before a solve."""
         if self._n_harmonic_solves == 0:
@@ -407,6 +427,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         surface_energy = sum(energy for _, energy in self._surface_values.values())
         values = {'energy': 0.25 * ring * self._power.real + ring * surface_energy,
                   'eddy_loss': ring * self._eddy_power, 'magnetic_loss': 0.5 * self.omega * ring * self._power.imag}
+        if self.displacement:
+            values['electric_energy'] = ring * self._electric_energy
         for name, (loss, _) in self._surface_values.items():
             if loss is not None:
                 values[f'{name}_loss'] = ring * loss
@@ -613,6 +635,15 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         ring = self._ring() * self.window_mirror_factor
         return {'loss': None if loss is None else ring * loss, 'energy': ring * energy}
 
+    def surface_loss_density(self):
+        """Per-element float32 [W/m^3] on the backend (time average of the last solve, 0 before one): the loss of the
+        thin layers and impedance boundaries as a volume density in the elements beside their edges (an interior
+        sheet edge half into each side, an outer-face edge into the element beside it, an impedance conductor's
+        outline into the conductor's own excluded element), so its window integral (x 2 pi axisymmetric, x
+        window_mirror_factor) is the sum of their <feature>_loss scalars; None without a sheet or impedance boundary.
+        A persistent buffer: copy before keeping it."""
+        return self._surface_density
+
     def _claim_faces(self, name, faces) -> np.ndarray:
         """Edges of whole outer faces taken by a one-sided term: natural there (checked again at assembly)."""
         edges = []
@@ -725,9 +756,12 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         return ('J_coupled',)
 
     def solution_state(self, materials=False) -> dict:
-        """TriangleMagneticBase.solution_state plus the full-mesh complex A and nodal B of the display."""
+        """TriangleMagneticBase.solution_state plus the full-mesh complex A, nodal B of the display and the surface
+        loss density (heat couplings)."""
         nodal_flux = None if self._nodal_flux is None else self._nodal_flux.copy()
+        surface = None if self._surface_density is None else np.array(_host(self._surface_density), copy=True)
         return {**super().solution_state(materials), 'values': self.values.copy(), 'nodal_flux': nodal_flux,
+                'surface_density': surface,
                 'circuit_currents': {name: device.circuit_current for name, device in self._circuit_devices.items()}}
 
     def restore_solution(self, state) -> None:
@@ -735,6 +769,12 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         super().restore_solution(state)
         self.values = state['values'].copy()
         self._nodal_flux = None if state['nodal_flux'] is None else state['nodal_flux'].copy()
+        saved = state['surface_density']
+        if saved is not None and self._surface_density is None:
+            raise ValueError(f"{self._label()}: the saved state has thin layer / impedance boundary losses, this "
+                             'physics has none')
+        if self._surface_density is not None:   # saved None: stored before the first host build (no solve: 0)
+            self._surface_density[...] = 0.0 if saved is None else self.xp.asarray(saved, dtype=DTYPE)
         if set(state['circuit_currents']) != set(self._circuit_devices):
             raise ValueError(f"{self._label()}: the saved circuit-driven coils differ from this physics' coils")
         for name, current in state['circuit_currents'].items():
@@ -901,6 +941,16 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                                       'value here): use the isotropic sigma_dc')
         return np.where(window, sigma_xx, 0.0)
 
+    def _permittivity(self):
+        """Per-element eps_dc seen by the out-of-plane field (isotropic in-plane components required), 1 off the window;
+        None when no material set eps_dc (vacuum, 1); read only with displacement_current."""
+        materials = self.domain.materials
+        window = self.system.window_elements
+        values = permittivity_columns(materials, PERMITTIVITY_ARRAYS,
+                                      lambda name: np.where(window, _host(getattr(materials, name)), 1.0),
+                                      self._label())
+        return None if values is None else out_of_plane_permittivity(values, self._label())
+
     def _core_density(self, blocks, flux, active, count) -> np.ndarray:
         """Per element int q_core dV (per radian axisymmetric) of the core_loss regions from the quadrature-point B
         phasors (densities nonlinear in |B|: integrated per point, never from the element mean), and their totals."""
@@ -959,7 +1009,9 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                                           'region or use a linear model')
             nu_xx, nu_yy, laminated = homogenized_reluctivities(nu_xx, nu_yy, sigma, self.omega, self.laminations,
                                                                 litz, self._label())
-        sigma_eddy = np.where(held | stranded | excluded | laminated, 0.0, sigma)
+        eddy = system.window_elements & ~(held | stranded | excluded | laminated)   # eddy (and displacement) current
+        sigma_eddy = np.where(eddy, sigma, 0.0)
+        eps = self._permittivity() if self.displacement else None
         infinite = system.infinite
         if infinite is not None:   # the layer is lossless air: no conductor, mu_dc = 1, no magnetic loss
             beyond = (infinite.layer | infinite.outside) & system.window_elements
@@ -975,13 +1027,24 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             if self._core_losses.regions and beyond[self._core_losses.items].any():
                 raise ValueError(f'{self._label()}: a core_loss region reaches the infinite-element layer or beyond '
                                  'it: keep lossy cores inside the layer')
+            if self.displacement:   # the layer maps quasi-static empty space: no displacement current there
+                if eps is not None and (eps[beyond] != 1.0).any():
+                    raise ValueError(f'{self._label()}: eps_dc is not 1 in the infinite-element layer or beyond it: '
+                                     'the layer represents quasi-static empty space; keep dielectrics inside it')
+                eddy = eddy & ~beyond
+        permittivity = None
+        if self.displacement:   # eps0 eps_dc of every eddy element, vacuum (unset eps_dc = 1) included
+            permittivity = absolute_permittivity(np.where(eddy, 1.0 if eps is None else eps, 0.0))
+        admittivity = sigma_eddy if permittivity is None else sigma_eddy + 1j * self.omega * permittivity
         n_rows = sum(1 for coil in self.coils
                      if coil.conductor == 'solid' and coil.drive in ('current', CIRCUIT_DRIVE))
         on_cudss = self.host_solver.back_end in CUDSS_BACK_ENDS   # cuDSS: its own estimate after planning guards it
         issue = None if on_cudss else triangle_size_issue(free.size + n_rows, self.order, self.host_solver.back_end)
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'{self._label()}: {issue[1]}')
-        self._surface_matrices = self._surface_terms(surface)
+        self._surface_matrices, self._surface_blocks = self._surface_terms(surface)
+        if self._surface_blocks and self._surface_density is None:
+            self._surface_density = self.xp.zeros(self.domain.mesh.n_elements, dtype=DTYPE)
         kept = self._kept_curl   # (nu_xx, nu_yy, nu_xy, free, curl): a sigma-only change (sigma(T)) reuses it
         if (kept is not None and np.array_equal(kept[0], nu_xx) and np.array_equal(kept[1], nu_yy)
                 and (kept[2] is None) == (nu_xy is None) and (nu_xy is None or np.array_equal(kept[2], nu_xy))
@@ -1008,7 +1071,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                 system.check_anchors(system.reduce_free(stiffness.real[free][:, free].tocsr()))
             self._kept_curl = (np.array(nu_xx), np.array(nu_yy), None if nu_xy is None else np.array(nu_xy),
                                np.array(free), curl)
-        operator = (curl + 1j * self.omega * block_mass(blocks, sigma_eddy, n_dofs)).tocsr()
+        operator = (curl + 1j * self.omega * block_mass(blocks, admittivity, n_dofs)).tocsr()
         if self._surface_matrices:   # pattern_sum: every stored entry kept (the factor plan sees one pattern)
             operator = pattern_sum([operator, *self._surface_matrices.values()])
         rows = operator[free]
@@ -1016,13 +1079,13 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         for coil in self.coils:
             if coil.conductor != 'solid':
                 continue
-            conducting = np.where(coil.elements, sigma_eddy, 0.0)
-            if not conducting.any():
+            conducting = np.where(coil.elements, admittivity, 0.0)   # complex with the displacement current
+            if not (coil.elements & (sigma_eddy > 0.0)).any():
                 raise ValueError(f"{self._label()}: solid conductor '{coil.name}' has no conducting free element "
                                  '(sigma_dc > 0)')
             radius_power = int(self._axisymmetric)   # E = v / r - j omega A_phi axisymmetric
             if self._axisymmetric:
-                corners = self.domain.mesh.points[self.domain.mesh.triangles[conducting > 0.0]][..., 0]
+                corners = self.domain.mesh.points[self.domain.mesh.triangles[conducting != 0.0]][..., 0]
                 if (corners <= self._axis_tolerance).any():
                     raise NotImplementedError(
                         f"{self._label()}: solid conductor '{coil.name}' touches the axis, where its applied field v / "
@@ -1037,11 +1100,11 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                      else coil.value / (2.0 * math.pi))
             conductors.append(ConductorRow(coil.name, positions, free_load[positions],
                                            'current' if circuit else coil.drive, value,
-                                           float(conductance), complex(load[fixed] @ fixed_values)))
+                                           conductance, complex(load[fixed] @ fixed_values)))
             loads[coil.name] = load
         self._host = _FEMHostSystem(free, fixed, fixed_values, system.reduce_free(rows[:, free].tocsr()),
                                     system.restrict_free(rows[:, fixed] @ fixed_values), tuple(conductors), loads,
-                                    nu_xx, nu_yy, nu_xy, sigma, sigma_eddy, held | excluded)
+                                    nu_xx, nu_yy, nu_xy, sigma, sigma_eddy, held | excluded, permittivity)
         self._operator_revision += 1
         self._host_dirty = False
         if self.circuit is not None:
@@ -1100,7 +1163,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         point_potential = quadrature_values(blocks, self._potential)
         applied = self._point_values(drive, int(self._axisymmetric))
         field_E = [field - 1j * self.omega * value for field, value in zip(applied, point_potential)]
-        q_eddy, q_magnetic, w_mag, power = [], [], [], []
+        q_eddy, q_magnetic, w_mag, power, w_el = [], [], [], [], []
         for block, block_flux, block_E in zip(blocks, flux, field_E):
             elements = block.elements
             weight = active[elements][:, None]
@@ -1115,16 +1178,20 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
                 real_part = real_part + nu_xy.real * cross
                 imag_part = imag_part + nu_xy.imag * cross
             q_eddy.append(0.5 * host.sigma_eddy[elements][:, None] * np.abs(block_E) ** 2)
+            if host.permittivity is not None:
+                w_el.append(0.25 * host.permittivity[elements][:, None] * np.abs(block_E) ** 2)
             q_magnetic.append(0.5 * self.omega * weight * imag_part)
             w_mag.append(0.25 * weight * real_part)
             power.append(weight * (real_part + 1j * imag_part))
         self._power = complex(quadrature_integral(blocks, power))
         self._eddy_power = quadrature_integral(blocks, q_eddy)
+        self._electric_energy = quadrature_integral(blocks, w_el) if w_el else 0.0
         self._element_potential_integrals = element_integrals(blocks, point_potential, count)
         safe = np.where(self._measure > 0.0, self._measure, 1.0)
         mean_flux = element_integrals(blocks, flux, count) / safe[:, None]
         mean_flux *= shown[:, None]
-        J_conduction = host.sigma_eddy * element_integrals(blocks, field_E, count) / safe
+        mean_E = element_integrals(blocks, field_E, count) / safe
+        J_conduction = host.sigma_eddy * mean_E
         local_values = self.values[system.full.element_dofs]
         split = None if self._surface is None else self._surface.split
         if split is not None:   # each element's own side of a sheet (the full map shows the window side)
@@ -1134,6 +1201,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         centroid = np.where(window, local_values @ lagrange_basis(self.order, CENTROID)[0][0], 0.0)
         J_total = (_host(self.fields.J_coupled) + _host(self.fields.J_applied_re) + 1j * _host(self.fields.J_applied_im)
                    + J_conduction + self._circuit_density(count))
+        if host.permittivity is not None:   # the displacement current j omega eps0 eps_dc E
+            J_total = J_total + 1j * self.omega * host.permittivity * mean_E
         values = {'A_re': centroid.real, 'A_im': centroid.imag, 'A_abs': np.abs(centroid),
                   'B_x_re': mean_flux[:, 0].real, 'B_x_im': mean_flux[:, 0].imag,
                   'B_y_re': mean_flux[:, 1].real, 'B_y_im': mean_flux[:, 1].imag,
@@ -1151,4 +1220,10 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         for layer in self._layers:
             loss, energy = surface_loss_and_energy(self._surface_matrices[layer.name], self._potential, self.omega)
             self._surface_values[layer.name] = (None if isinstance(layer, ThinGap) else loss, energy)
+        if self._surface_blocks:   # per radian / per m over per radian / per m measures: W/m^3
+            heat = surface_heat(self._surface_blocks, self._potential, self.omega, count)
+            if (heat[self._measure <= 0.0] != 0.0).any():
+                raise ValueError(f'{self._label()}: a thin layer / impedance boundary puts its loss into an element '
+                                 'of zero measure')
+            xp.copyto(self._surface_density, xp.asarray(heat / safe, dtype=DTYPE))
         self._nodal_flux = system.nodal_flux_density(self._potential, None if split is None else split.dofs)

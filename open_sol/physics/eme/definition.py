@@ -7,7 +7,7 @@ from dataclasses import replace
 from ...core import time_estimate as te
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.solve_method import HeldObject
-from ...model.definition_helpers import optimization_evaluations, spec_merged_materials
+from ...model.definition_helpers import EXPORT_CLASH_NOTE, optimization_evaluations, spec_merged_materials
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, known_physics)
 from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, arnoldi_basis_size
@@ -166,8 +166,8 @@ _SPARAMETERS_DESCRIPTION = (
     "whole matrix). Result 'table', one row per frequency (ascending): frequency [Hz], S<i>_<j>_re / _im; arrays "
     'frequency, wavelength, s_re / s_im (f, n, n); labels, port_modes, reference_planes, normalization (power), '
     "references (nominal 50 ohm), measured_ports, phase_reference; export_file / export_text ('<feature>.s<n>p', "
-    'with export on). Needs the eme_ports feature; its n_port_modes must not exceed the modes found at any '
-    'wavelength.')
+    f'with export on; {EXPORT_CLASH_NOTE}). Needs the eme_ports feature; its n_port_modes must not exceed the modes '
+    'found at any wavelength.')
 
 
 def apply_sparameters(ctx, solver, feature_spec, values, selection):

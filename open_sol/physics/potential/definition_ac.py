@@ -1,28 +1,48 @@
 """Model-layer definition of the 'electric_currents_ac' physics type (frequency-domain electric currents: the complex
-admittivity sigma_dc + j omega eps0 eps_dc, the potential on triangles (planar / axisymmetric) or tetrahedra; grounds,
-voltage / current / circuit terminals, probes, validation, estimates, scalars) and its selftest loader; registered by
+admittivity sigma(omega) + j omega eps0 eps(omega) with the materials' dielectric dispersion (static sigma_dc / eps_dc
+plus the dispersion properties, core.dielectric_dispersion), the potential on triangles (planar / axisymmetric) or
+tetrahedra; grounds,
+voltage / current / floating / circuit terminals, probes, the admittance_matrix feature (definition_matrices),
+validation, estimates, scalars) and its selftest loader; registered by
 definition.register (this module imports definition's sigma_dc / eps_dc Params, so the two stay field by field
 equal). The create builds PotentialACFEMPhysics (solver_ac_fem.py). Imports no cupy at module level."""
 from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.dielectric_dispersion import DEBYE_POLE_COLUMNS, LORENTZ_POLE_COLUMNS
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     INT64_BYTES, MemoryEstimate, host_lu_bytes)
+                                     INT64_BYTES, MemoryEstimate, combine, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_DIRECT_BACK_ENDS, coupling_target, element_order, face_conflicts,
                                          geometry_param, is_axisymmetric, linear_solver_cudss, material_follows_state,
-                                         validate_points_inside)
-from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType
+                                         merged_materials, optional_material_param, plain_number,
+                                         spec_merged_materials, validate_points_inside)
+from ...model.definition_force import force_scalars_help, with_force_scalars
+from ...model.definition_infinite import has_infinite_elements
+from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
+from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, resolve_values
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS)
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
-from ..circuit_feature import external_circuit_feature, validate_circuit_drive
+from ..circuit_feature import external_circuit_feature, frequency_analyses, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
-from .definition import MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES
-from .fields_ac import (CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA, PROBE_COMPONENTS,
-                        TERMINAL_DRIVES, TERMINAL_RESULT_KEYS, TERMINAL_RESULT_UNITS, element_field_names)
+from .definition import MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES, piezoresistive_memory
+from .forces import AC_FORCE_FEATURE
+from .definition_ferroelectric import ferroelectric_refusal
+from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
+                                        contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names)
+from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shell_feature, current_shell_scalar_names,
+                                with_shell_build_time)
+from .definition_matrices import admittance_matrix_feature, admittance_memory_items, matrix_column_count
+from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
+from .piezoresistive import (OPTIONAL_PIEZORESISTIVE_SCHEMA, PIEZORESISTIVE_ARRAYS, RESISTIVITY_CHANGE_SLOT,
+                             piezoresistive_coupled)
+from .fields_ac import (CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS,
+                        DISPERSION_PROPERTY_NAMES, EXTERIOR_CURRENT_KEYS, OPTIONAL_DISPERSION_SCHEMA,
+                        POLE_TABLE_PROPERTIES, PROBE_COMPONENTS, RELAXATION_ARRAYS, TERMINAL_DRIVES,
+                        TERMINAL_RESULT_KEYS, TERMINAL_RESULT_UNITS, element_field_names)
 
 CURRENTS_AC_TYPE_NAME = 'electric_currents_ac'   # = selftests_ac.CURRENTS_AC_TYPE_NAME (not imported)
 _GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
@@ -33,14 +53,16 @@ CURRENTS_AC_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('do
                                      setting_choices={'back_end': MAGNETIC_AC_DIRECT_BACK_ENDS},
                                      auto_back_ends={TRIANGLE_MESH: 'cudss', TETRAHEDRON_MESH: 'cudss'})
 _OPERATOR_PROPERTY_NAMES = ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz', 'eps_dc', 'eps_dc_xx',
-                            'eps_dc_yy', 'eps_dc_zz')
+                            'eps_dc_yy', 'eps_dc_zz', *DISPERSION_ARRAYS)
 
 
 # ---- settings ----
 _FREQUENCY_PARAM = Param(
     'frequency', 'float', 1e3, label='Frequency', unit='Hz', min=0.0, follows_parameters=True,
-    help='omega = 2 pi f of the admittivity sigma_dc + j omega eps0 eps_dc. One frequency per build: sweep it with a '
-         'parameter (a reused sweep build follows a parameters-only value and keeps the factor plan). Quasi-static: '
+    help='omega = 2 pi f of the admittivity sigma(omega) + j omega eps0 eps(omega) (sigma_dc / eps_dc, plus the '
+         "materials' dispersion: eps_dc_loss, relaxation_*, debye_poles, lorentz_poles, drude_tau). One frequency per "
+         'build: sweep it with a parameter (a reused sweep build follows a parameters-only value, keeps the factor '
+         'plan and re-assembles the operator per frequency; a factor serves one frequency). Quasi-static: '
          'no induction (curl E = 0), sizes << c / f; the conduction / displacement crossover is f = sigma / (2 pi '
          'eps0 eps). 0 Hz: stationary DC conduction (sigma_dc only; every window element needs sigma_dc > 0, a run '
          "error otherwise); the values are DC values, not peak phasors (q_joule = sigma E^2, power = V I), and an "
@@ -50,13 +72,13 @@ _FREQUENCY_PARAM = Param(
 _THICKNESS_PARAM = Param(
     'thickness', 'float', 1.0, label='Out-of-plane thickness', unit='m', min=0.0, min_exclusive=True,
     visible_if=(('geometry', ('planar',)),),
-    help='2D planar runs: terminal currents, impedances, joule_loss and electric_energy are those of a slab this thick '
-         '(the per-metre values x thickness). Ignored when axisymmetric (whole rings) and in 3D.',
+    help='2D planar runs: terminal currents, impedances, joule_loss, dielectric_loss and electric_energy are those of '
+         'a slab this thick (the per-metre values x thickness). Ignored when axisymmetric (whole rings) and in 3D.',
     tip='Depth of the drawn cross-section along z; terminal currents and impedances are those of this thickness.')
 _GEOMETRY_PARAM = geometry_param(
     'currents in the (x, y) plane of a slab `thickness` deep (terminal currents in A)',
-    'currents in (r, z) planes of a body of revolution; terminal currents, joule_loss and electric_energy are whole '
-    'rings',
+    'currents in (r, z) planes of a body of revolution; terminal currents, joule_loss, dielectric_loss and '
+    'electric_energy are whole rings',
     'currents flow in the drawing plane; results are those of the out-of-plane thickness.',
     'Currents flow in the (r, z) plane; results are those of the whole ring.')
 _SETTINGS = (_GEOMETRY_PARAM, _FREQUENCY_PARAM, _THICKNESS_PARAM, DISCRETIZATION_PARAM)
@@ -69,7 +91,109 @@ def _dc_params(kind):
     return tuple(param for param in _DC_MATERIAL_PROPERTIES[kind] if param.name in wanted)
 
 
-_MATERIAL_PROPERTIES = (*_dc_params('currents'), *_dc_params('electrostatics'))
+# ---- dielectric dispersion (core.dielectric_dispersion; arrays and names: fields_ac): optional per-element arrays and
+# per-region pole tables; eps_dc stays the static permittivity, so every response is 1 at 0 Hz ----
+_DISPERSION_FORMULA = (
+    'eps(omega) = eps_dc - j eps_dc_loss + relaxation_delta_eps (H - 1) + the debye_poles / lorentz_poles terms, H = '
+    '1 / (1 + (j omega relaxation_tau)^(1 - relaxation_alpha))^relaxation_beta (exp(+j omega t): lossy Im eps < 0)')
+
+
+def _dispersion_property(name, label, unit, help_text, tip, minimum=0.0, maximum=None, min_exclusive=False):
+    """A dispersion material property: optional float (field / state dependent), its own optional array."""
+    param = optional_material_param(name, label, unit, (name,), minimum, help_text, tip)
+    if maximum is None and not min_exclusive:
+        return param
+    return Param(param.name, 'float', None, label=label, unit=unit, min=minimum, max=maximum,
+                 min_exclusive=min_exclusive, help=help_text, tip=tip, optional=True, field_dependent=True,
+                 state_dependent=True, expands_to=(name,))
+
+
+_POLE_PARAMS = (
+    Param('debye_poles', 'table', None, label='Debye relaxation poles', min=0.0, optional=True,
+          columns=DEBYE_POLE_COLUMNS,
+          help='Debye relaxations [[delta_eps, tau], ...] of the material: each adds delta_eps (1 / (1 + j omega tau) '
+               '- 1) to eps(omega) (' + _DISPERSION_FORMULA + '); tau > 0 (a run error otherwise). Their strengths '
+               'count in eps_inf = eps_dc - sum delta_eps (> 0). For multi-pole fits of measured spectra, beside or '
+               'instead of the relaxation_* term. Read per material region at build (a swept parameter in it '
+               'rebuilds per value). electric_currents_transient steps each pole as an auxiliary polarisation '
+               '(tau dP/dt + P = eps0 delta_eps E).',
+          tip='Dielectric relaxations of the material, one per line: the drop of the permittivity and its relaxation '
+              'time. The permittivity falls by the drop around a frequency set by the time (the shorter the time, '
+              'the higher the frequency), and the material absorbs there.\n\nThe static relative permittivity '
+              'stays the value at low frequency.'),
+    Param('lorentz_poles', 'table', None, label='Lorentz resonances', min=0.0, optional=True,
+          columns=LORENTZ_POLE_COLUMNS,
+          help='Resonances [[delta_eps, omega_0, gamma], ...] (rad/s): each adds delta_eps (omega_0^2 / (omega_0^2 - '
+               'omega^2 + j omega gamma) - 1) to eps(omega) (' + _DISPERSION_FORMULA + '); omega_0 > 0, gamma >= 0 '
+               '(gamma 0 is infinite at omega_0: a run error there, a validation warning). Strengths count in eps_inf. '
+               'Above a resonance Re eps may turn negative (electric_energy is then no stored energy). Read per '
+               'material region at build. electric_currents_transient steps each as d2P/dt2 + gamma dP/dt + '
+               'omega_0^2 P = eps0 delta_eps omega_0^2 E (gamma 0 allowed there: a lossless oscillator).',
+          tip='Resonances of the material, one per line: the permittivity they add at low frequency, the angular '
+              'resonance frequency and its damping (both in radians per second). Rarely needed below microwave '
+              'frequencies.'),
+)
+_DISPERSION_PROPERTIES = (
+    _dispersion_property(
+        'eps_dc_loss', 'Dielectric loss (imaginary permittivity)', '1',
+        'A frequency-independent dielectric loss: eps = eps_dc - j eps_dc_loss (exp(+j omega t)), loss tangent '
+        'eps_dc_loss / eps_dc; unset = 0. Dissipates omega eps0 eps_dc_loss |E|^2 / 2 (q_joule, joule_loss, '
+        'dielectric_loss); nothing at 0 Hz. Typical near 1 GHz: FR4 0.09 (tan delta 0.02 x 4.4), PTFE 4e-4. A loss '
+        'that varies with frequency: the relaxation_* or pole properties (' + _DISPERSION_FORMULA + '). '
+        'electric_currents_transient refuses it (no time-domain form).',
+        'Imaginary part of the relative permittivity: how much the insulator heats per cycle. Empty means no '
+        'dielectric loss.\n\nIt is the loss tangent times the static relative permittivity.'),
+    _dispersion_property(
+        'relaxation_delta_eps', 'Relaxation strength', '1',
+        'Strength delta_eps = eps_s - eps_inf of one dielectric relaxation: ' + _DISPERSION_FORMULA + '. Havriliak-'
+        'Negami; alpha 0 and beta 1: Debye, beta 1: Cole-Cole, alpha 0: Cole-Davidson. eps_dc stays the STATIC value '
+        'eps_s (what the DC types use), so eps_inf = eps_dc - delta_eps - the pole strengths must be > 0 (a run '
+        'error otherwise). Unset = 0: no relaxation. Setting any relaxation_* property allocates the four arrays. '
+        'Pure water at 20 C about 74.6 (eps_s 80.2, eps_inf 5.6, tau 9.4e-12 s: library water_microwave).',
+        'How much the relative permittivity drops across the dielectric relaxation, from its static value to its '
+        'high-frequency value. Empty means none.\n\nWater: about 75, from 80 to about 6 above some tens of '
+        'gigahertz.'),
+    _dispersion_property(
+        'relaxation_tau', 'Relaxation time', 's',
+        'Relaxation time of the relaxation_delta_eps term: > 0 where delta_eps > 0 (a run error otherwise); the loss '
+        'peaks near f = 1 / (2 pi tau) (Debye). Pure water at 20 C about 9.4e-12 s. An expression of heat_T '
+        're-assembles the operator when the temperature changes.',
+        'Time constant of the dielectric relaxation: the permittivity drops and the material absorbs most around a '
+        'frequency set by it (the shorter the time, the higher the frequency).'),
+    _dispersion_property(
+        'relaxation_alpha', 'Relaxation broadening (Cole-Cole)', '1',
+        'Cole-Cole broadening of the relaxation_delta_eps term, 0 <= alpha < 1 (1 is refused): a symmetric spread of '
+        'relaxation times; unset = 0 (Debye). electric_currents_transient needs 0 (no finite pole form).',
+        'Widens the relaxation symmetrically over more frequencies; 0 (empty) is a single relaxation time. Must stay '
+        'below 1.', maximum=1.0),
+    _dispersion_property(
+        'relaxation_beta', 'Relaxation asymmetry (Havriliak-Negami)', '1',
+        'Havriliak-Negami asymmetry of the relaxation_delta_eps term, 0 < beta <= 1: a slower fall above the loss '
+        'peak; unset = 1 (Debye / Cole-Cole); alpha 0 with beta < 1 is Cole-Davidson. electric_currents_transient '
+        'needs 1.',
+        'Skews the relaxation towards high frequencies; 1 (empty) is symmetric.', maximum=1.0, min_exclusive=True),
+    _dispersion_property(
+        'drude_tau', 'Carrier collision time (Drude)', 's',
+        'Collision time tau_D of a Drude conductor: sigma(omega) = sigma_dc / (1 + j omega tau_D) (exp(+j omega t)); '
+        'from a plasma frequency omega_p and collision rate gamma: sigma_dc = eps0 omega_p^2 / gamma, drude_tau = 1 / '
+        'gamma. Unset = 0: sigma_dc at every frequency. Metals ~1e-14 s (matters only far above the quasi-static '
+        "range), doped semiconductors and plasmas ~1e-13 - 1e-10 s. The carriers' inertia adds an inductive Im Y; "
+        'their kinetic energy is not in electric_energy (electric_currents_transient: tau dJ/dt + J = sigma_dc E, its '
+        'scalar kinetic_energy).',
+        'Mean time between collisions of the charge carriers: at frequencies whose period approaches this time the '
+        'conductivity falls and turns inductive. Empty means the static conductivity at every frequency.'),
+)
+# electric_currents' piezoresistive coefficients (the same Param objects), read by solid_currents_piezoresistive
+_PIEZORESISTIVE_PARAMS = tuple(param for param in _DC_MATERIAL_PROPERTIES['currents']
+                               if param.name in PIEZORESISTIVE_ARRAYS)
+# also electric_currents_transient's (ELECTRIC_CURRENTS_AC.material_properties: the same Param objects)
+_MATERIAL_PROPERTIES = (*_dc_params('currents'), *_dc_params('electrostatics'), *_DISPERSION_PROPERTIES, *_POLE_PARAMS,
+                        *_PIEZORESISTIVE_PARAMS)
+# the resistivity_change slot (electric_currents_ac and _transient; their source_slots add the cadence)
+PIEZORESISTIVE_SLOT_TEXT = (
+    'Relative resistivity change Delta rho_ij / rho0 per element, one (6, n_elements) array in Voigt order xx, yy, '
+    'zz, yz, xz, xy (tensor components): sigma_dc becomes sigma (I + Delta)^-1, a full tensor (sigma_dc must be '
+    'isotropic where Delta != 0). Written by solid_currents_piezoresistive; each transfer replaces it.')
 
 
 # ---- feature callbacks ----
@@ -97,7 +221,7 @@ def _apply_terminal(ctx, solver, feature_spec, values, selection):
     drive = values['drive']
     terminal = solver.add_terminal(feature_spec.name, _boundary_entities(ctx, selection), drive, values['voltage'],
                                    values['current'], values['phase'])
-    if drive != 'circuit':
+    if drive in ('voltage', 'current'):   # floating / circuit terminals have no amplitude of their own
         ctx.follow_parameters(feature_spec.params, values, (drive,),
                               lambda value: solver.set_terminal_value(terminal, value, values['phase']), solver,
                               f"feature '{feature_spec.name}'")
@@ -133,8 +257,11 @@ def _unknowns(mesh, settings_values) -> int:
     return int(mesh.n_nodes) + (int(mesh.n_edges) if element_order(settings_values) == 2 else 0)
 
 
-def _has_reference(physics_spec) -> bool:
-    """An enabled ground or voltage-driven terminal (the potential's reference)."""
+def _has_reference(vctx, physics_spec) -> bool:
+    """An enabled ground, voltage-driven terminal, infinite_elements (ground at infinity) or antiperiodic
+    periodic_condition (no constant mode): the potential's reference."""
+    if has_infinite_elements(physics_spec) or antiperiodic_cut(vctx, physics_spec):
+        return True
     for feature in physics_spec.features:
         if not feature.enabled:
             continue
@@ -145,8 +272,10 @@ def _has_reference(physics_spec) -> bool:
 
 
 def _validate_ac(vctx, physics_spec, settings_values):
-    """Mirror planes (error), axisymmetric on tetrahedra (error), a reference (ground or voltage terminal; error
-    without), boundary conflicts, scipy, a cusolver_qr node (error), the host direct size limits."""
+    """Mirror planes (error), axisymmetric on tetrahedra (error), a reference (ground, voltage terminal, infinite
+    elements or an antiperiodic cut; error without), boundary conflicts, scipy, a cusolver_qr node (error), the host
+    direct size limits, the materials' dispersion values (dispersion_issues), ferroelectric materials (error:
+    electric_currents_transient only)."""
     path = ('physics', physics_spec.name)
     issues = []
     if mirror_faces(vctx.spec, physics_spec.name):
@@ -155,9 +284,9 @@ def _validate_ac(vctx, physics_spec, settings_values):
     mesh = vctx.mesh
     if mesh is not None and mesh.kind == TETRAHEDRON_MESH and is_axisymmetric(settings_values):
         issues.append(Issue('error', path, "geometry 'axisymmetric' needs a 2D model; use 'planar' in 3D"))
-    if not _has_reference(physics_spec):
-        issues.append(Issue('error', path, 'no ground and no voltage-driven terminal: the potential has no reference; '
-                                           'add a ground feature'))
+    if not _has_reference(vctx, physics_spec):
+        issues.append(Issue('error', path, 'no ground, voltage-driven terminal, infinite elements or antiperiodic '
+                                           'condition: the potential has no reference; add a ground feature'))
     issues.extend(face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, path))
     if not scipy_available():
         issues.append(Issue('error', path, f'{CURRENTS_AC_TYPE_NAME} assembles on the host with scipy: pip install '
@@ -179,21 +308,161 @@ def _validate_ac(vctx, physics_spec, settings_values):
         elif unknowns > warn:
             issues.append(Issue('warning', path, f'{unknowns:,} complex unknowns: the host direct factor needs many '
                                                  'GB; consider cuDSS on the gpu backend'))
+    issues.extend(dispersion_issues(vctx))
+    issues.extend(ferroelectric_refusal(vctx, physics_spec, CURRENTS_AC_TYPE_NAME))   # electric_currents_transient only
     return issues
+
+
+def _dispersion_numbers(properties, names, parameters):
+    """{name: float or None (field / state dependent)} of the set ones among names."""
+    return {name: plain_number(properties[name], parameters) for name in names if properties.get(name) is not None}
+
+
+def _pole_rows(properties, name, parameters):
+    """Rows of a pole table as lists of floats / None (an entry that is no plain number); [] when unset or not a list
+    (the generic material checks report its shape)."""
+    rows = properties.get(name)
+    if not isinstance(rows, (list, tuple)):
+        return []
+    return [[plain_number(value, parameters) for value in row] for row in rows if isinstance(row, (list, tuple))]
+
+
+def _material_dispersion_issues(material, properties, parameters, axes, time_domain=False) -> list:
+    """One selected material's dispersion values where they are plain numbers (field- / state-dependent ones are
+    checked by the solver at run time): see dispersion_issues."""
+    path = ('material', material.name)
+    issues = []
+    relaxation = _dispersion_numbers(properties, RELAXATION_ARRAYS, parameters)
+    delta = relaxation.get('relaxation_delta_eps', 0.0)
+    if 'relaxation_delta_eps' not in relaxation and relaxation:
+        issues.append(Issue('warning', path, f"{', '.join(sorted(relaxation))} without relaxation_delta_eps has no "
+                                             'effect: the relaxation strength is 0'))
+    elif delta is None or delta > 0.0:
+        tau = relaxation.get('relaxation_tau', 0.0)
+        if tau is not None and tau <= 0.0:
+            issues.append(Issue('error', path, 'relaxation_delta_eps needs relaxation_tau > 0 (the relaxation time in '
+                                               's): the run would stop'))
+    alpha = relaxation.get('relaxation_alpha')
+    if alpha is not None and alpha >= 1.0:
+        issues.append(Issue('error', path, f'relaxation_alpha must be < 1 (Cole-Cole broadening), got {alpha:g}'))
+    if properties.get('drude_tau') is not None and not any(
+            properties.get(name) is not None for name in ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz')):
+        issues.append(Issue('warning', path, 'drude_tau without sigma_dc has no effect (the Drude conductivity is '
+                                             'sigma_dc / (1 + j omega drude_tau))'))
+    if time_domain:
+        issues.extend(_time_domain_issues(path, properties, relaxation, delta, parameters))
+    strengths = [delta]
+    for row in _pole_rows(properties, 'debye_poles', parameters):
+        strengths.append(row[0] if row else None)
+        if len(row) == 2 and row[1] is not None and row[1] <= 0.0:
+            issues.append(Issue('error', path, f'debye_poles: tau must be > 0, got {row[1]:g}'))
+    for row in _pole_rows(properties, 'lorentz_poles', parameters):
+        strengths.append(row[0] if row else None)
+        if len(row) == 3 and row[1] is not None and row[1] <= 0.0:
+            issues.append(Issue('error', path, f'lorentz_poles: omega_0 must be > 0 rad/s, got {row[1]:g}'))
+        elif len(row) == 3 and row[2] == 0.0 and not time_domain:
+            issues.append(Issue('warning', path, 'lorentz_poles: an undamped resonance (gamma 0) is infinite at '
+                                                 'omega_0 (a run error at that frequency); give it a damping'))
+    if any(value is None for value in strengths):
+        return issues
+    static = []
+    for axis in axes:
+        value = properties.get(f'eps_dc_{axis}{axis}')
+        value = properties.get('eps_dc') if value is None else value
+        static.append(1.0 if value is None else plain_number(value, parameters))
+    if all(value is not None for value in static) and min(static) - sum(strengths) <= 0.0:
+        issues.append(Issue('error', path, f'eps_inf = eps_dc - sum delta_eps = {min(static) - sum(strengths):g} <= 0: '
+                                           'eps_dc is the STATIC permittivity eps_s = eps_inf + the relaxation / pole '
+                                           'strengths (set eps_dc to the low-frequency value, not to eps_inf)'))
+    return issues
+
+
+def _time_domain_issues(path, properties, relaxation, delta, parameters) -> list:
+    """electric_currents_transient (exact pole ODEs only): eps_dc_loss set (error: a constant loss has no time-domain
+    form), a plain relaxation_alpha != 0 or relaxation_beta != 1 with a strength (error: Cole-Cole / Havriliak-Negami
+    are fractional), a relaxation_tau / drude_tau that is no plain number (warning: each distinct value is a pole group
+    of its own, and a change during the run that regroups the elements stops it)."""
+    issues = []
+    loss = properties.get('eps_dc_loss')
+    if loss is not None and plain_number(loss, parameters) != 0.0:
+        issues.append(Issue('error', path, 'eps_dc_loss (a frequency-independent dielectric loss) has no time-domain '
+                                           f'form: {_TRANSIENT_NAME} refuses it; remove it or fit the loss over the '
+                                           'band of interest with debye_poles'))
+    if delta is None or delta > 0.0:
+        alpha, beta = relaxation.get('relaxation_alpha', 0.0), relaxation.get('relaxation_beta', 1.0)
+        if (alpha is not None and alpha != 0.0) or (beta is not None and beta != 1.0):
+            issues.append(Issue('error', path, 'relaxation_alpha != 0 or relaxation_beta != 1 (Cole-Cole / '
+                                               'Havriliak-Negami) is a fractional relaxation without a finite pole '
+                                               f'form: {_TRANSIENT_NAME} steps Debye relaxations only (alpha 0, '
+                                               'beta 1); fit the spectrum with debye_poles'))
+        if properties.get('relaxation_tau') is not None and relaxation.get('relaxation_tau', 0.0) is None:
+            issues.append(Issue('warning', path, _VARYING_TIME_TEXT.format(name='relaxation_tau')))
+    if properties.get('drude_tau') is not None and plain_number(properties.get('drude_tau'), parameters) is None:
+        issues.append(Issue('warning', path, _VARYING_TIME_TEXT.format(name='drude_tau')))
+    return issues
+
+
+_TRANSIENT_NAME = 'electric_currents_transient'
+_VARYING_TIME_TEXT = (
+    '{name} varies over the elements or with the state: in electric_currents_transient each distinct value is a pole '
+    'group of its own (up to one set of element dofs per element: memory), and a change during the run that splits or '
+    'merges the groups stops it')
+
+
+def dispersion_issues(vctx, time_domain=False) -> list:
+    """Dispersion values of every selected material (library merged) where plain numbers: relaxation_delta_eps > 0
+    without relaxation_tau > 0, relaxation_alpha >= 1, a pole tau / omega_0 <= 0, eps_inf = eps_dc - sum delta_eps
+    <= 0 (errors, at the material); relaxation_* without a strength, drude_tau without sigma_dc (warnings); an undamped
+    Lorentz pole (warning, frequency domain only); time_domain (electric_currents_transient): _time_domain_issues."""
+    axes = 'xyz' if vctx.spec.is_3d else 'xy'
+    issues = []
+    for material, properties, _ in merged_materials(vctx):
+        if properties is None or not material.selection:
+            continue
+        if any(properties.get(name) is not None for name in DISPERSION_PROPERTY_NAMES):
+            issues.extend(_material_dispersion_issues(material, properties, vctx.parameters, axes, time_domain))
+    return issues
+
+
+def dispersion_material_names(spec) -> list:
+    """Names of the selected spec materials (library merged) setting a dispersion property (the estimates book the
+    evaluation)."""
+    return [material.name for material, properties, _ in spec_merged_materials(spec)
+            if material.selection and properties is not None
+            and any(properties.get(name) is not None for name in DISPERSION_PROPERTY_NAMES)]
 
 
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
-    """PotentialACFEMPhysics with the build's 'linear' runtime; model mirror planes are refused."""
+    """PotentialACFEMPhysics with the build's 'linear' runtime, its periodic conditions and contact layers (before the
+    grounds / terminals: the films split the dofs) and the materials' pole tables; model mirror planes are
+    refused."""
     if mirror_faces(ctx.spec, physics_spec.name):
         raise ValueError(f"{CURRENTS_AC_TYPE_NAME} '{physics_spec.name}' does not unfold over model mirror planes")
     from .solver_ac_fem import PotentialACFEMPhysics   # lazy: the solver imports cupy
     solver = PotentialACFEMPhysics(ctx.domain, values['frequency'], discretization=values[DISCRETIZATION_SETTING],
                                    axisymmetric=is_axisymmetric(values), thickness=values['thickness'],
                                    host_solver=ctx.solvers(physics_spec.name)['linear'])
+    apply_periodic_conditions(ctx, physics_spec, solver)
+    apply_contact_layers(ctx, physics_spec, solver, 'ac')
+    apply_pole_tables(ctx, solver)
     ctx.follow_parameters(physics_spec.settings, values, ('frequency',), solver.set_frequency, solver,
                           f"physics '{physics_spec.name}' frequency")
     return solver
+
+
+def apply_pole_tables(ctx, solver) -> None:
+    """add_dispersion_poles (solver_ac_fem.DispersionHost: the AC and transient solvers) per material region setting
+    debye_poles / lorentz_poles (rows resolved over the parameters; the per-element dispersion arrays need nothing
+    here: the solver reads them per assembly)."""
+    for region in ctx.material_regions:
+        rows = {}
+        for param in _POLE_PARAMS:
+            raw = region.properties.get(param.name)
+            rows[param.name] = () if raw is None else resolve_values((param,), {param.name: raw},
+                                                                      ctx.parameters)[param.name]
+        if any(rows.values()):
+            solver.add_dispersion_poles(region.mask, rows['debye_poles'], rows['lorentz_poles'], region.name)
 
 
 _CSR_COPIES = 6        # complex host CSR copies: operator, P, P^T, the product's intermediate, the solved matrix, slack
@@ -203,7 +472,11 @@ _POINT_VALUES = 8      # complex128 rule-point values per element of one post-pr
 def _memory_estimate(settings_values, mesh, context):
     """Host: the complex CSR copies of one assembly and reduction, the factor (SuperLU heuristic: 2D FEM fill, 3D
     n^(4/3); MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items, its refactor items keyed to this type's
-    operator properties), V and its reactions, the element results and materials, one post-processing chunk; device:
+    operator properties), V and its reactions, the element results and materials, one post-processing chunk, the
+    admittance_matrix columns (definition_matrices.admittance_memory_items: host block, cuDSS block solve as its own
+    phase), the periodic_condition ties, the dielectric dispersion evaluation of an assembly (dispersion_items; the
+    infinite_elements feature books its own items), a piezoresistive target's full admittivity tensor (the extra
+    off-diagonal complex128 entries per element, kept with the host) plus definition.piezoresistive_memory; device:
     the float32 element state (uncalibrated)."""
     from .solver_ac_fem import POST_CHUNK   # lazy: the solver imports cupy
     three_d = mesh.kind == TETRAHEDRON_MESH
@@ -225,37 +498,82 @@ def _memory_estimate(settings_values, mesh, context):
     shown_item = ('rule-point values of one post-processing chunk (complex128)',
                   _POINT_VALUES * 15 * COMPLEX128_BYTES * min(elements, POST_CHUNK))
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
-    return MemoryEstimate.from_items(((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * elements),),
-                                     host_items=factor_items + built_items + (shown_item,), **cudss)
+    matrix_host, matrix_transient = admittance_memory_items(context, dofs, dofs,
+                                                            matrix_column_count(context.physics_spec))
+    cudss['transient_items'] = [*cudss['transient_items'], *matrix_transient]
+    periodic = len(enabled_periodic(context.physics_spec))
+    tie_items = ((f'periodic ties ({periodic} conditions: pair ids, root maps; host int64)',
+                  4 * INT64_BYTES * dofs),) if periodic else ()
+    dimensions = 3 if three_d else 2
+    dispersion = dispersion_items(context.spec, elements, dimensions)
+    strained = piezoresistive_coupled(context)
+    tensor_items = ((f'piezoresistive admittivity tensor (complex128, {dimensions} x {dimensions} per element; the '
+                     'diagonal is counted above)', (dimensions - 1) * dimensions * COMPLEX128_BYTES * elements),
+                    ) if strained else ()
+    estimate = MemoryEstimate.from_items(
+        ((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * elements),),
+        host_items=(factor_items + built_items + (shown_item,) + tie_items + matrix_host + dispersion + tensor_items),
+        **cudss)
+    return combine((estimate, piezoresistive_memory(mesh))) if strained else estimate
+
+
+def dispersion_items(spec, elements, d) -> tuple:
+    """Host items of PotentialACFEMPhysics._admittivity / _dispersion when a selected material sets a dispersion
+    property: float64 host copies of the dispersion arrays (at most all of them), the strength, the complex shift and
+    Drude factor, the complex permittivity and the kept dielectric loss per axis, and one bool element mask per
+    material with pole tables (the optional MaterialGrid arrays themselves belong to the materials)."""
+    names = dispersion_material_names(spec)
+    if not names:
+        return ()
+    per_element = ((len(DISPERSION_ARRAYS) + 1) * FLOAT64_BYTES + 2 * COMPLEX128_BYTES
+                   + d * (COMPLEX128_BYTES + FLOAT64_BYTES))
+    pole_regions = sum(1 for material, properties, _ in spec_merged_materials(spec)
+                       if material.name in names and any(properties.get(name) is not None
+                                                         for name in POLE_TABLE_PROPERTIES))
+    return ((f'dielectric dispersion of one assembly ({len(names)} materials: parameters, eps(omega), dielectric loss; '
+             'host float64 / complex128)', per_element * elements + pole_regions * elements),)
 
 
 def _time_estimate(settings_values, mesh, context):
     """The 'linear' factor and solves of the complex Lagrange system (one factorisation; an operator following a state
-    refactorises on cuDSS, else recycles by GMRES: counted as a factorisation here); assembly and post-processing are
-    not estimated."""
+    refactorises on cuDSS, else recycles by GMRES: counted as a factorisation here), plus one solve per terminal of an
+    admittance_matrix result (one block solve on the kept factor, counted as separate solves); assembly (once per
+    frequency: the dielectric dispersion makes the operator frequency dependent per element, O(elements x terms)),
+    post-processing and the matrix's reaction products are not estimated."""
     order = element_order(settings_values)
     unknowns = float(_unknowns(mesh, settings_values))
-    rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES)
+    # a piezoresistive target re-assembles and refactorises per transfer, like an operator following a state
+    rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES) or piezoresistive_coupled(context)
     driven = coupling_target(context) or rebuilds
     solves, kind, _ = context.static_solves() if driven else (1.0, 'exact', None)
+    columns = matrix_column_count(context.physics_spec)   # admittance_matrix: on the kept factor, no refactor
     on_cudss = linear_solver_cudss(context.solvers)
     host = {} if on_cudss else {'backend': 'cpu'}
     linear = context.solver_work('linear', unknowns=unknowns, nnz=lagrange_entries_per_dof(mesh, order) * unknowns,
-                                 value_bytes=16, dimensions=3 if mesh.kind == TETRAHEDRON_MESH else 2, solves=solves,
-                                 solves_kind=kind, per_step=False, factorizations=solves if rebuilds else 1.0,
+                                 value_bytes=16, dimensions=3 if mesh.kind == TETRAHEDRON_MESH else 2,
+                                 solves=solves + columns, solves_kind=kind, per_step=False,
+                                 factorizations=solves if rebuilds else 1.0,
                                  factorizations_kind=kind if rebuilds else 'exact', factorizations_per_step=False,
                                  **host)
-    return te.combine((te.TimeEstimate(not_estimated=('Lagrange assembly, reduction and post-processing',)), linear))
+    return te.combine((te.TimeEstimate(not_estimated=('Lagrange assembly (with the dielectric dispersion, per '
+                                                      'frequency), reduction and post-processing (and the '
+                                                      'admittance-matrix reactions)',)), linear))
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """joule_loss, electric_energy, <terminal>_<key> per enabled terminal, <ground>_current_re / _im per ground."""
-    names = ['joule_loss', 'electric_energy']
+    """joule_loss, dielectric_loss, electric_energy, <terminal>_<key> per enabled terminal, <ground>_current_re / _im
+    per ground, <layer>_<key> per enabled contact_layer, <shell>_<key> per enabled current_shell, exterior_current_re
+    / _im with infinite_elements."""
+    names = ['joule_loss', 'dielectric_loss', 'electric_energy']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'terminal':
             names.extend(f'{feature.name}_{key}' for key in TERMINAL_RESULT_KEYS)
         elif feature.enabled and feature.type == 'ground':
             names.extend((f'{feature.name}_current_re', f'{feature.name}_current_im'))
+    names.extend(contact_layer_scalar_names(physics_spec, 'ac'))
+    names.extend(current_shell_scalar_names(physics_spec, 'ac'))
+    if has_infinite_elements(physics_spec):
+        names.extend(EXTERIOR_CURRENT_KEYS)
     return tuple(names)
 
 
@@ -263,7 +581,7 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
     cells = 'tetrahedra' if mesh_kind == TETRAHEDRON_MESH else 'triangles'
     return (f'Finite elements on {cells} ({order}) for the complex electric potential, solved directly once per '
-            'frequency.', [])
+            'frequency.' + open_boundary_solve_text(physics_spec), [])
 
 
 # ---- texts ----
@@ -273,29 +591,43 @@ _GROUND_DESCRIPTION = (
 _TERMINAL_DESCRIPTION = (
     'An electrode on the selected boundaries. drive voltage: V = voltage e^(j phase) held on every node; drive '
     'current: the boundary is one floating equipotential carrying I = current e^(j phase) into the domain; drive '
-    'circuit: an external_circuit feature of this physics sets its current. Grounds and terminals must not touch (a '
-    'shared mesh node is a build error). Result \'table\': one row [feature, ' + ', '.join(TERMINAL_RESULT_KEYS) + '] '
-    '(also scalars <feature>_<key>): V and I (> 0 into the domain) as phasors, Z = V / I, power Re(V I*) / 2; whole '
-    'device (2D planar x thickness, axisymmetric whole ring).')
-_PROBE_DESCRIPTION = ('|V|, arg V [deg], |E| or |J| (J = (sigma + j omega eps0 eps) E) at the point, one sample per '
-                      'solve plus one at the end of the run.')
+    'floating: an isolated equipotential with net current 0 whose potential is solved (reported as its voltage; '
+    'current ~0, impedance NaN); drive circuit: an external_circuit feature of this physics sets its current. Grounds '
+    'and terminals must not touch (a shared mesh node is a build error). Result \'table\': one row [feature, '
+    + ', '.join(TERMINAL_RESULT_KEYS) + '] (also scalars <feature>_<key>): V and I (> 0 into the domain) as '
+    'phasors, Z = V / I, power Re(V I*) / 2; whole device (2D planar x thickness, axisymmetric whole ring).')
+_PROBE_DESCRIPTION = ('|V|, arg V [deg], |E| or |J| (J = (sigma(omega) + j omega eps0 eps(omega)) E) at the point, '
+                      'one sample per solve plus one at the end of the run.')
 _SCALARS_HELP = (
-    'joule_loss [W]: time-averaged int sigma_dc |E|^2 / 2; electric_energy [J]: time-averaged int eps0 eps_dc |E|^2 / '
-    '4; per enabled terminal <terminal>_' + ', <terminal>_'.join(TERMINAL_RESULT_KEYS) + '; per ground '
-    '<ground>_current_re / _im. Whole device: 2D planar x thickness, axisymmetric whole rings. The terminal powers '
-    'sum to joule_loss.')
+    'joule_loss [W]: all the dissipation, time-averaged int Re(Y) |E|^2 / 2 = conduction (Re sigma(omega): sigma_dc, '
+    'Drude) + dielectric loss; dielectric_loss [W]: its dielectric part int omega eps0 (-Im eps(omega)) |E|^2 / 2 '
+    '(eps_dc_loss, relaxations, poles; 0 at 0 Hz and without them); electric_energy [J]: time-averaged int eps0 Re '
+    'eps(omega) |E|^2 / 4 (the stored energy of a non-dispersive medium; with dispersion the field energy at Re eps, '
+    'not the Brillouin energy of the polarisation; Drude kinetic energy excluded); per enabled terminal <terminal>_'
+    + ', <terminal>_'.join(TERMINAL_RESULT_KEYS) + '; per ground '
+    '<ground>_current_re / _im; with infinite_elements exterior_current_re / _im [A]: the current to infinity '
+    '(out of the window through the layer, > 0 out). Whole device: 2D planar x thickness, axisymmetric whole rings. '
+    'The terminal powers sum to joule_loss (contact layers included).')
 _PHYSICS_DESCRIPTION = (
-    'Frequency-domain electric currents: -div((sigma_dc + j omega eps0 eps_dc) grad V) = 0 with phasors exp(+j omega '
-    't) of peak amplitude, conduction and displacement currents in every material (insulators carry displacement '
-    'current only), diagonal tensors per axis (no xy cross terms). Lagrange elements (setting discretization) on '
+    'Frequency-domain electric currents: -div((sigma(omega) + j omega eps0 eps(omega)) grad V) = 0 with phasors '
+    'exp(+j omega t) of peak amplitude, conduction and displacement currents in every material (insulators carry '
+    'displacement current only), diagonal tensors per axis (no xy cross terms; sigma a full tensor where '
+    'solid_currents_piezoresistive strains it: a static strain under the small signal). sigma_dc / eps_dc are the '
+    'static '
+    'values; dielectric dispersion (isotropic, added to every axis) by material properties: ' + _DISPERSION_FORMULA
+    + ', sigma(omega) = sigma_dc / (1 + j omega drude_tau) (constant loss, Debye / Cole-Cole / Havriliak-Negami '
+    'relaxation, multi-pole Debye, Lorentz resonances, Drude carriers; the operator is re-assembled per frequency). '
+    'Lagrange elements (setting discretization) on '
     'triangles (2D planar with an out-of-plane thickness, or axisymmetric) or straight tetrahedra (3D); boundaries '
     'without a feature are insulating (n . J = 0). Grounds hold V = 0; terminals are voltage-driven, current-driven '
-    'floating equipotentials or driven by an external circuit. Needs a ground or a voltage terminal. Fields are '
-    'element means; V is nodal in the display. One complex symmetric LDL^T per operator through the linear solver '
-    '(Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); a material change recycles '
-    'the old factor by GMRES. Mirror planes are refused.')
-_PHYSICS_SUMMARY = ('Alternating currents in conductors and lossy dielectrics: impedances, admittances, Joule losses '
-                    'and displacement currents in 2D and 3D.')
+    'or unconnected (floating) equipotentials or driven by an external circuit; admittance_matrix gives the '
+    'terminals\' conductance / capacitance (and impedance) matrices and a SPICE subcircuit. Needs a ground or a '
+    'voltage terminal (or infinite_elements: open space grounded at infinity; or an antiperiodic periodic_condition); '
+    'periodic_condition ties periodic / antiperiodic / sector cuts. Fields are element means; V is nodal in the '
+    'display. One complex symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); '
+    'a material change recycles the old factor by GMRES. Mirror planes are refused.')
+_PHYSICS_SUMMARY = ('Alternating currents in conductors and lossy dielectrics: impedances, admittances, Joule and '
+                    'dielectric losses and displacement currents in 2D and 3D, with frequency-dependent materials.')
 
 
 # ---- type ----
@@ -306,10 +638,16 @@ _FEATURES = (
     FeatureType('terminal', 'Terminal', 'boundary_condition', 'boundary', result_kind='table',
                 params=(Param('drive', 'choice', 'voltage', label='Drive', choices=TERMINAL_DRIVES,
                               choice_labels=(('voltage', 'Voltage'), ('current', 'Current'),
+                                             ('floating', 'Floating (no connection)'),
                                              ('circuit', 'External circuit')),
                               help="'voltage' holds the voltage; 'current' injects the current into a floating "
-                                   "equipotential; 'circuit': an external_circuit feature naming this terminal.",
-                              tip='How the terminal is driven.'),
+                                   "equipotential; 'floating': an isolated equipotential electrode with net current "
+                                   '0 (a floating plate, shield or sensing electrode): its potential is solved and '
+                                   'reported as its voltage (its current is the solve residual, its impedance NaN; '
+                                   'not a reference: the physics still needs a ground or a voltage terminal); '
+                                   "'circuit': an external_circuit feature naming this terminal.",
+                              tip='How the terminal is driven. Floating: an isolated conductor that takes whatever '
+                                  'voltage the field gives it.'),
                         Param('voltage', 'float', 1.0, label='Voltage amplitude', unit='V', follows_parameters=True,
                               visible_if=(('drive', ('voltage',)),), help='Peak, against ground.',
                               tip='Peak value of the alternating voltage.'),
@@ -334,7 +672,13 @@ _FEATURES = (
                 summary='Records the potential, field or current density at a point after every solve.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
-    external_circuit_feature(('terminal',), _GRIDS),
+    external_circuit_feature(('terminal',), _GRIDS, analyses=frequency_analyses),
+    AC_FORCE_FEATURE,
+    admittance_matrix_feature(_GRIDS),
+    infinite_elements_feature('ac'),   # open space, ground at infinity (open_boundaries.py)
+    periodic_feature('ac'),   # periodic / antiperiodic / sector ties (open_boundaries.py)
+    contact_layer_feature('ac'),   # thin films / contact resistances (definition_contact_layers)
+    current_shell_feature('ac'),   # thin conducting / dielectric shells (definition_shells)
 )
 
 ELECTRIC_CURRENTS_AC = PhysicsType(
@@ -352,6 +696,11 @@ ELECTRIC_CURRENTS_AC = PhysicsType(
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=dict(CURRENTS_AC_SCHEMA),
+    # dispersion arrays, when a material sets one; the piezoresistive coefficients, allocated by
+    # solid_currents_piezoresistive (target_material_arrays)
+    optional_material_schema={**OPTIONAL_DISPERSION_SCHEMA, **OPTIONAL_PIEZORESISTIVE_SCHEMA},
+    source_slots={RESISTIVITY_CHANGE_SLOT: ('1', PIEZORESISTIVE_SLOT_TEXT + ' The operator is re-assembled and '
+                                                 'refactorised at the next solve.')},
     state_fields=tuple(CURRENTS_AC_FIELD_INFOS.values()),
     output_fields=tuple({**CURRENTS_AC_FIELD_INFOS, **CURRENTS_AC_3D_FIELD_INFOS}.values()),
     supported_studies=(STATIONARY_STUDY,),
@@ -361,19 +710,28 @@ ELECTRIC_CURRENTS_AC = PhysicsType(
     validate=_validate_ac,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    scalar_outputs=_scalar_outputs,
-    scalar_outputs_help=_SCALARS_HELP,
+    # the film split and matrices (definition_contact_layers), the shell matrices (definition_shells)
+    build_time_estimate=with_shell_build_time(contact_layer_build_time),
+    scalar_outputs=with_force_scalars(_scalar_outputs),
+    scalar_outputs_dimensions=True,   # force scalars: planar 2D lists force_x / _y, torque_z only
+    scalar_outputs_help=_SCALARS_HELP + FILM_SCALARS_HELP['ac'] + SHELL_SCALARS_HELP['ac'] + force_scalars_help(
+        None, ' Time averages; 2D planar here the whole device (x thickness: N, N m), not per unit depth.'),
     solver_roles={'linear': CURRENTS_AC_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled complex system; the float32 element state on the Domain's xp
     grids=_GRIDS,
     mesh_method=_mesh_method,
+    mesh_periodic_axes=periodic_mesh_axes,   # periodic_condition: matched opposite window sides
 )
 
 
 def _selftest_cases():
     """The electric_currents_ac SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_ac import CURRENTS_AC_SELFTEST_CASES
-    return CURRENTS_AC_SELFTEST_CASES
+    from .selftests_contact_layers import CONTACT_LAYER_AC_SELFTEST_CASES
+    from .selftests_open_boundaries import OPEN_BOUNDARY_AC_SELFTEST_CASES
+    from .selftests_shells import CURRENT_SHELL_AC_SELFTEST_CASES
+    return (CURRENTS_AC_SELFTEST_CASES + OPEN_BOUNDARY_AC_SELFTEST_CASES + CONTACT_LAYER_AC_SELFTEST_CASES
+            + CURRENT_SHELL_AC_SELFTEST_CASES)
 
 
 def register(registry):

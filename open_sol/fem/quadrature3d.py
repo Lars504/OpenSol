@@ -1,6 +1,7 @@
 """Quadrature on the reference tetrahedron (0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1): the centroid (degree 1), the
 symmetric 4-point rule (degree 2), symmetric positive rules of 14 points (degree 5: requests 4-5) and 24 points (degree
-6) and collapsed (Stroud conical product) Gauss-Jacobi rules for degree 3 and 7-8. Host numpy; scipy inside functions."""
+6) and collapsed (Stroud conical product) Gauss-Jacobi rules for degree 3 and 7-8. Any of them on the sub-tetrahedra
+of a regular subdivision (dense samples of fem.transfer3d). Host numpy; scipy inside functions."""
 # Conical product: xi = u, eta = (1 - u) v, zeta = (1 - u) (1 - v) w on the unit cube, Jacobian (1 - u)^2 (1 - v); a
 # polynomial of total degree d stays degree <= d in each of u, v, w, so n = ceil((d + 1) / 2) Gauss-Jacobi points per
 # direction (weights (1 - u)^2, (1 - v), 1) integrate it exactly with positive weights (n^3 points: 8 / 64 at degree 3 /
@@ -106,6 +107,44 @@ def _symmetric_rule(degree) -> TetrahedronRule:
                     raise ValueError(f'tetrahedron quadrature: the {len(weights)}-point rule misses x^{a} y^{b} z^{c} '
                                      f'by {abs(value / exact - 1.0):.3g} (relative)')
     return _frozen(degree, points, weights)
+
+
+@functools.lru_cache(maxsize=None)
+def subdivided_tetrahedron_rule(degree, subdivisions) -> TetrahedronRule:
+    """The degree rule on each of the subdivisions^3 equal-volume sub-tetrahedra of the reference tetrahedron (dense
+    sample points, weight sum 1/6; the 3D fem.quadrature.subdivided_rule). Freudenthal refinement: the Kuhn split of the
+    subdivisions^3 sub-cubes of the unit cube, kept inside the Kuhn simplex 1 >= s1 >= s2 >= s3 >= 0, which (xi, eta,
+    zeta) = (s1 - s2, s2 - s3, s3) maps onto the reference tetrahedron with unit Jacobian. A sub-tetrahedron's edges
+    are element edges / subdivisions, or one diagonal = the sum of two such edges (diameter <= 2 x the longest element
+    edge / subdivisions)."""
+    import itertools
+    base = tetrahedron_rule(degree)
+    count = int(subdivisions)
+    if count < 1:
+        raise ValueError(f'subdivided_tetrahedron_rule: subdivisions must be >= 1, got {subdivisions!r}')
+    if count == 1:
+        return base
+    steps = np.arange(count, dtype=np.float64)
+    cubes = np.stack(np.meshgrid(steps, steps, steps, indexing='ij'), axis=-1).reshape(-1, 3)
+    simplices = []
+    for path in itertools.permutations(range(3)):   # the 6 monotone corner paths 000 -> 111 of every sub-cube
+        corner = cubes.copy()
+        vertices = [corner.copy()]
+        for axis in path:
+            corner[:, axis] += 1.0
+            vertices.append(corner.copy())
+        simplices.append(np.stack(vertices, axis=1))
+    simplices = np.concatenate(simplices) / count                                       # (6 count^3, 4, 3) in s
+    centres = simplices.mean(axis=1)
+    simplices = simplices[(centres[:, 0] > centres[:, 1]) & (centres[:, 1] > centres[:, 2])]
+    if len(simplices) != count ** 3:   # the refinement nests in the Kuhn simplex: never off
+        raise RuntimeError(f'subdivided_tetrahedron_rule: {len(simplices)} sub-tetrahedra, expected {count ** 3}')
+    corners = np.stack([simplices[..., 0] - simplices[..., 1], simplices[..., 1] - simplices[..., 2],
+                        simplices[..., 2]], axis=-1)                                    # (count^3, 4, 3) reference
+    barycentric = np.column_stack([1.0 - base.points.sum(axis=1), base.points])         # (q, 4)
+    points = np.einsum('qv,kvd->kqd', barycentric, corners).reshape(-1, 3)
+    weights = np.broadcast_to(base.weights / count ** 3, (len(corners), len(base.weights))).reshape(-1)
+    return _frozen(base.degree, points, weights)
 
 
 @functools.lru_cache(maxsize=None)

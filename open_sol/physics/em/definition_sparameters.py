@@ -3,6 +3,7 @@ em_fdtd_bor): the S-matrix column of the one mode_source over the named mode_mon
 core.sparameters format, with a Touchstone export when the matrix is complete; also the Touchstone export params the
 EME ports S-parameter feature shares."""
 from ...core.constants import TENSOR_MESH
+from ...model.definition_helpers import EXPORT_CLASH_NOTE
 from ...model.schema import FeatureType, Issue, Param, feature_path, resolve_values
 
 SPARAMETERS = 'sparameters'
@@ -13,9 +14,10 @@ EXPORT_PARAMS = (
     Param('export', 'bool', True, label='Write a Touchstone file',
           tip='Writes the scattering parameters to a Touchstone (.sNp) file in the run folder when every column is '
               'known.',
-          help="True: '<feature>.s<n>p' in the run directory (summary.json files.exports) when every column of the "
-               "S matrix is measured; else the result carries export_note instead (a port sweep: one run per "
-               'excited port, joined by core.sparameters.merge_columns).'),
+          help="True: '<feature>.s<n>p' in the run directory (summary.json files.exports; "
+               f'{EXPORT_CLASH_NOTE}) when every column of the S matrix is measured; else the result carries '
+               'export_note instead (a port sweep: one run per excited port, joined by '
+               'core.sparameters.merge_columns).'),
     Param('version', 'choice', '2.0', label='Touchstone version', choices=('1.0', '2.0'),
           visible_if=(('export', (True,)),),
           tip='Version of the Touchstone file format; 2.0 also records the number of ports and frequencies.',

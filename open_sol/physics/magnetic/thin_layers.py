@@ -29,8 +29,8 @@ import numpy as np
 
 from ...core.constants import MU0
 from ...fem.assembly import append_blocks
-from ...fem.elements import edge_geometry
-from ...fem.quadrature import gauss_line
+from ...fem.interface_layers import (edge_local_dofs, edge_positions, edge_trace_mass, edge_trace_rule, split_dof_map,
+                                     split_interface)
 
 SERIES_LIMIT = 1e-3        # |gamma d| below which gamma coth / gamma csch / gamma tanh use their Taylor series
 ASYMPTOTIC_LIMIT = 40.0    # Re(gamma d) above which coth = tanh = 1 and csch = 2 exp(-gamma d) (no overflow)
@@ -166,66 +166,17 @@ def interface_edges(mesh, window, member) -> np.ndarray:
     return edge_ids[in_window & (inside[:, 0] != inside[:, 1])]
 
 
-def edge_positions(dofs, edges, side) -> np.ndarray:
-    """(k,) positions in dofs.elements of the window element on `side` (0 / 1 of mesh.edge_elements) of each edge;
-    -1 where that side is no map element."""
-    elements = dofs.mesh.edge_elements[np.asarray(edges, dtype=np.int64), side].astype(np.int64)
-    return np.where(elements >= 0, dofs.element_position[np.maximum(elements, 0)], -1)
-
-
-def edge_local_dofs(dofs, element_dofs, edges, positions) -> np.ndarray:
-    """(k, n) dofs (from element_dofs, original or split) of the trace of each edge in the element at map position
-    `positions`, in trace order: lower node, higher node, (P2) the edge's mid node."""
-    mesh = dofs.mesh
-    edges = np.asarray(edges, dtype=np.int64)
-    elements = dofs.elements[positions]
-    corners = mesh.triangles[elements]
-    nodes = mesh.edges[edges]
-    columns = [np.argmax(corners == nodes[:, 0:1], axis=1), np.argmax(corners == nodes[:, 1:2], axis=1)]
-    if dofs.order == 2:
-        columns.append(3 + np.argmax(mesh.element_edges[elements] == edges[:, None], axis=1))
-    return element_dofs[positions[:, None], np.stack(columns, axis=1)]
-
-
 def _one_side_positions(dofs, edges) -> np.ndarray:
     """The map position of the (first) window element of each edge."""
     first, second = edge_positions(dofs, edges, 0), edge_positions(dofs, edges, 1)
     return np.where(first >= 0, first, second)
 
 
-# ---- trace integrals ----
-def _trace_basis(order, t):
-    """(values (q, n), t-derivatives (q, n)) of the Lagrange trace on [0, 1] in trace order."""
-    if order == 1:
-        return np.stack([1.0 - t, t], axis=1), np.stack([-np.ones_like(t), np.ones_like(t)], axis=1)
-    values = np.stack([(1.0 - t) * (1.0 - 2.0 * t), t * (2.0 * t - 1.0), 4.0 * t * (1.0 - t)], axis=1)
-    slopes = np.stack([4.0 * t - 3.0, 4.0 * t - 1.0, 4.0 - 8.0 * t], axis=1)
-    return values, slopes
-
-
-def _edge_rule(dofs, edges, axisymmetric, extra_degree):
-    """(values (q, n), slopes d/ds (k, q, n), weights (k, q) incl. |dx/dt| and r, points (k, q, 2), tangents)."""
-    degree = 2 * dofs.order + int(axisymmetric) + extra_degree + (2 if dofs.geometry_order == 2 else 0)
-    t, weights = gauss_line(degree)
-    points, lengths, tangents = edge_geometry(dofs.mesh, edges, t, dofs.geometry_order)
-    values, derivatives = _trace_basis(dofs.order, np.asarray(t))
-    slopes = derivatives[None, :, :] / lengths[..., None]
-    line_weights = weights[None, :] * lengths
-    if axisymmetric:
-        line_weights = line_weights * points[..., 0]
-    return values, slopes, line_weights, points, tangents
-
-
-def edge_trace_mass(dofs, edges, axisymmetric) -> np.ndarray:
-    """(k, n, n) int phi_i phi_j ds (x r axisymmetric: per radian) of the edge traces in trace order."""
-    values, _, weights, _, _ = _edge_rule(dofs, edges, axisymmetric, 0)
-    return np.einsum('qi,qj,kq->kij', values, values, weights)
-
-
+# ---- trace integrals (edge_trace_mass / edge_trace_rule: fem.interface_layers) ----
 def edge_normal_flux_stiffness(dofs, edges, axisymmetric, axis_tolerance) -> np.ndarray:
     """(k, n, n) int b_i b_j ds of b(phi) = d phi / ds (+ t_r phi / r axisymmetric: B_n of the trace), x r
     axisymmetric; an edge lying on the axis raises."""
-    values, slopes, weights, points, tangents = _edge_rule(dofs, edges, axisymmetric, 0)
+    values, slopes, weights, points, tangents = edge_trace_rule(dofs, edges, axisymmetric, 0)
     normal_flux = slopes
     if axisymmetric:
         radius = points[..., 0]
@@ -246,90 +197,24 @@ def _csr(rows, columns, values, n_dofs):
 
 # ---- the dof split along sheet edges ----
 def split_sheet_dofs(dofs, sheet_edges, label='thin layer') -> SheetSplit | None:
-    """Doubled dofs along interior sheet edges (both neighbours map elements): per sheet node the window elements
-    around it are grouped across its non-sheet edges; two groups split the node (the second group's elements use a
-    copy), one group (a sheet end inside the window) keeps it shared; P2 mid nodes of sheet edges always split (the
-    copy on the side of a split end node). More than two groups (sheets meeting at a node) raise. None without
-    edges."""
+    """Doubled dofs along interior sheet edges (both neighbours map elements): fem.interface_layers.split_interface on
+    the map's elements (a sheet end inside the window keeps its node shared, P2 mid nodes of sheet edges always split;
+    sheets crossing or branching at a node raise: the two-port holds two sides only), the copies numbered after the
+    map's dofs. None without edges."""
     sheet_edges = np.unique(np.asarray(sheet_edges, dtype=np.int64))
     if not sheet_edges.size:
         return None
-    mesh = dofs.mesh
-    position = dofs.element_position
     sides = np.stack([edge_positions(dofs, sheet_edges, side) for side in (0, 1)], axis=1)
     if (sides < 0).any():
         raise ValueError(f'{label}: a sheet edge has no window element on one side (sheets on outer faces are '
                          'one-sided terms)')
-    is_sheet = np.zeros(mesh.n_edges, dtype=bool)
-    is_sheet[sheet_edges] = True
-    element_dofs = np.array(dofs.element_dofs, copy=True)
+    split = split_interface(dofs.mesh, dofs.order, sheet_edges, dofs.element_position >= 0, junctions=False,
+                            label=label)
+    split_map = split_dof_map(dofs, split)   # originals keep their numbers, the copies follow (global ids past them)
     n_original = dofs.n_dofs
-    origin = []
-    copy_side = {}   # sheet node -> set of map positions using its copy
-    corners = mesh.triangles[dofs.elements].astype(np.int64)
-    flat = corners.ravel()
-    owner = np.repeat(np.arange(len(dofs.elements)), 3)
-    order = np.argsort(flat, kind='stable')
-    sorted_nodes = flat[order]
-    sheet_nodes = np.unique(mesh.edges[sheet_edges].astype(np.int64))
-    starts = np.searchsorted(sorted_nodes, sheet_nodes, side='left')
-    ends = np.searchsorted(sorted_nodes, sheet_nodes, side='right')
-    for node, start, end in zip(sheet_nodes.tolist(), starts.tolist(), ends.tolist()):
-        around = owner[order[start:end]].tolist()
-        parent = {item: item for item in around}
-
-        def find(item):
-            while parent[item] != item:
-                parent[item] = parent[parent[item]]
-                item = parent[item]
-            return item
-
-        for item in around:
-            element = int(dofs.elements[item])
-            for local, edge in enumerate(mesh.element_edges[element].tolist()):
-                if is_sheet[edge] or local == int(np.flatnonzero(corners[item] == node)[0]):
-                    continue   # a sheet edge, or the edge opposite the node
-                pair = mesh.edge_elements[edge]
-                other = int(pair[1] if pair[0] == element else pair[0])
-                if other >= 0 and position[other] >= 0 and position[other] in parent:
-                    parent[find(item)] = find(int(position[other]))
-        groups = {}
-        for item in around:
-            groups.setdefault(find(item), []).append(item)
-        if len(groups) > 2:
-            raise ValueError(f'{label}: {len(groups)} sheet sides meet at the node at {mesh.points[node].tolist()} '
-                             '(sheets crossing or branching): doubled dofs hold two sides only')
-        if len(groups) == 2:
-            copied = sorted(groups.values(), key=min)[1]
-            copy = n_original + len(origin)
-            origin.append(int(_node_dof(dofs, element_dofs, copied[0], node)))
-            for item in copied:
-                local = int(np.flatnonzero(corners[item] == node)[0])
-                element_dofs[item, local] = copy
-            copy_side[node] = set(copied)
-    if dofs.order == 2:
-        nodes = mesh.edges[sheet_edges].astype(np.int64)
-        for edge, (first, second), (low, high) in zip(sheet_edges.tolist(), sides.tolist(), nodes.tolist()):
-            copied = second
-            for node in (low, high):
-                side_set = copy_side.get(node)
-                if side_set is not None:
-                    copied = first if first in side_set else second
-                    break
-            local = 3 + int(np.flatnonzero(mesh.element_edges[dofs.elements[copied]] == edge)[0])
-            origin.append(int(element_dofs[copied, local]))
-            element_dofs[copied, local] = n_original + len(origin) - 1
-    origin = np.asarray(origin, dtype=np.int64)
-    # global ids past every mesh entity keep the map's ids sorted and unique (nodal averaging of the split map)
-    offset = int(dofs.global_ids.max(initial=-1)) + 1
-    split_map = replace(dofs, element_dofs=element_dofs,
-                        global_ids=np.concatenate([dofs.global_ids, offset + np.arange(origin.size, dtype=np.int64)]))
-    return SheetSplit(element_dofs, n_original, origin, split_map)
-
-
-def _node_dof(dofs, element_dofs, item, node):
-    local = int(np.flatnonzero(dofs.mesh.triangles[dofs.elements[item]] == node)[0])
-    return element_dofs[item, local]
+    origin = np.searchsorted(dofs.global_ids, split_map.copy_origin[split_map.global_ids[n_original:]
+                                                                     - split.n_entities])
+    return SheetSplit(split_map.element_dofs, n_original, origin.astype(np.int64), split_map)
 
 
 def split_blocks(blocks, split) -> tuple:
@@ -341,12 +226,22 @@ def split_blocks(blocks, split) -> tuple:
 
 
 # ---- 2D surface matrices ----
-def layer_matrix(dofs, split, layer, omega, axisymmetric) -> object:
-    """CSR (n, n) complex of a ThinLayer on the (split) map: the two-port on interior edges (side traces of the split
-    element dofs), the backed one-sided term on outer edges; n = the split's n_dofs (the map's without a split)."""
+@dataclass(frozen=True, eq=False)
+class SurfaceBlocks:
+    """Edge blocks of one 2D surface term: local dofs (k, m) on the solve numbering, complex blocks (k, m, m) (their
+    sum is the term's matrix) and per edge the two mesh elements that take half of its loss each as heat (k, 2): the
+    window elements on both sides of an interior sheet edge, the element beside an outer face twice, the impedance
+    conductor's own (excluded) element on an object outline."""
+    local: np.ndarray
+    blocks: np.ndarray
+    heated: np.ndarray
+
+
+def layer_blocks(dofs, split, layer, omega, axisymmetric) -> list:
+    """SurfaceBlocks of a ThinLayer on the (split) map: the two-port on interior edges (side traces of the split
+    element dofs), the backed one-sided term on outer edges."""
     element_dofs = dofs.element_dofs if split is None else split.element_dofs
-    n_dofs = dofs.n_dofs if split is None else split.n_dofs
-    rows, columns, values = [], [], []
+    parts = []
     if layer.edges.size:
         own, mutual = layer_admittances(omega, layer.sigma, layer.mu_r, layer.thickness)
         mass = edge_trace_mass(dofs, layer.edges, axisymmetric)
@@ -354,15 +249,18 @@ def layer_matrix(dofs, split, layer, omega, axisymmetric) -> object:
         second = edge_local_dofs(dofs, element_dofs, layer.edges, edge_positions(dofs, layer.edges, 1))
         if (first == second).all(axis=1).any():
             raise ValueError(f"thin layer '{layer.name}': an interior edge kept one trace (its dofs were not split)")
-        both = np.concatenate([first, second], axis=1)
         block = np.block([[own * mass, -mutual * mass], [-mutual * mass, own * mass]])
-        append_blocks(rows, columns, values, both, block)
+        parts.append(SurfaceBlocks(np.concatenate([first, second], axis=1), block,
+                                   dofs.mesh.edge_elements[layer.edges].astype(np.int64)))
     if layer.outer_edges.size:
         backed = backed_admittance(omega, layer.sigma, layer.mu_r, layer.thickness, layer.backing)
-        local = edge_local_dofs(dofs, element_dofs, layer.outer_edges, _one_side_positions(dofs, layer.outer_edges))
-        append_blocks(rows, columns, values, local,
-                      backed * edge_trace_mass(dofs, layer.outer_edges, axisymmetric).astype(np.complex128))
-    return _csr(rows, columns, values, n_dofs)
+        positions = _one_side_positions(dofs, layer.outer_edges)
+        local = edge_local_dofs(dofs, element_dofs, layer.outer_edges, positions)
+        element = dofs.elements[positions].astype(np.int64)
+        parts.append(SurfaceBlocks(local, backed * edge_trace_mass(dofs, layer.outer_edges,
+                                                                    axisymmetric).astype(np.complex128),
+                                   np.stack([element, element], axis=1)))
+    return parts
 
 
 def gap_matrix(dofs, element_dofs, n_dofs, gap, axisymmetric, axis_tolerance) -> object:
@@ -375,9 +273,10 @@ def gap_matrix(dofs, element_dofs, n_dofs, gap, axisymmetric, axis_tolerance) ->
     return _csr(rows, columns, values, n_dofs)
 
 
-def impedance_matrix(dofs, element_dofs, n_dofs, boundary, omega, axisymmetric) -> object:
-    """CSR (n, n) complex nu_c gamma int phi_i phi_j ds of an ImpedanceBoundary on its edges, from the solved side (the
-    window element outside `excluded`)."""
+def impedance_blocks(dofs, element_dofs, boundary, omega, axisymmetric) -> list:
+    """SurfaceBlocks of nu_c gamma int phi_i phi_j ds of an ImpedanceBoundary on its edges, from the solved side (the
+    window element outside `excluded`); heated: the conductor element across an object outline (its skin), the
+    solved element beside an outer face (the conductor lies beyond the window)."""
     edges = boundary.edges
     first, second = edge_positions(dofs, edges, 0), edge_positions(dofs, edges, 1)
     if boundary.excluded is not None:
@@ -388,10 +287,35 @@ def impedance_matrix(dofs, element_dofs, n_dofs, boundary, omega, axisymmetric) 
     if (positions < 0).any():
         raise ValueError(f"impedance boundary '{boundary.name}': an edge has no solved window element beside it")
     local = edge_local_dofs(dofs, element_dofs, edges, positions)
+    solved = dofs.elements[positions].astype(np.int64)
+    heated = solved
+    if boundary.excluded is not None:
+        pairs = dofs.mesh.edge_elements[edges].astype(np.int64)
+        other = np.where(pairs[:, 0] == solved, pairs[:, 1], pairs[:, 0])
+        heated = np.where((other >= 0) & boundary.excluded[np.maximum(other, 0)], other, solved)
+    return [SurfaceBlocks(local, surface_admittance(omega, boundary.sigma, boundary.mu_r)
+                          * edge_trace_mass(dofs, edges, axisymmetric).astype(np.complex128),
+                          np.stack([heated, heated], axis=1))]
+
+
+def blocks_matrix(parts, n_dofs) -> object:
+    """CSR (n_dofs, n_dofs) complex: the sum of the SurfaceBlocks."""
     rows, columns, values = [], [], []
-    append_blocks(rows, columns, values, local, surface_admittance(omega, boundary.sigma, boundary.mu_r)
-                  * edge_trace_mass(dofs, edges, axisymmetric).astype(np.complex128))
+    for part in parts:
+        append_blocks(rows, columns, values, part.local, part.blocks)
     return _csr(rows, columns, values, n_dofs)
+
+
+def surface_heat(parts, potential, omega, n_elements) -> np.ndarray:
+    """(n_elements,) float64 time-averaged loss [W/m planar, W per radian axisymmetric] of SurfaceBlocks per mesh
+    element: per edge (omega / 2) Im(a^H K_e a) (the exact through-thickness loss of its traces, >= 0; the edges sum
+    to surface_loss_and_energy's loss), half to each of its two heated elements."""
+    power = np.zeros(int(n_elements))
+    for part in parts:
+        values = potential[part.local]
+        loss = 0.5 * float(omega) * np.einsum('ki,kij,kj->k', values.conj(), part.blocks, values).imag
+        power += np.bincount(part.heated.ravel(), weights=np.repeat(0.5 * loss, 2), minlength=power.size)
+    return power
 
 
 def extended_constraints(free, fixed, fixed_values, split, n_dofs, inactive=None) -> tuple:

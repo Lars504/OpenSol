@@ -324,9 +324,12 @@ class PhysicsType:
     build_time_estimate: Callable | None = None
     # scalar_outputs(settings_values, physics_spec) -> tuple of names the solver's scalars() reports (derived values:
     # <physics>_<name>; physics_spec for names that follow its features, CPU only); scalar_outputs_help (units,
-    # meaning; describe) is required with it
+    # meaning; describe) is required with it; scalar_outputs_dimensions True: it also takes dimensions= (the model's
+    # spec.dimensions, for names that differ between 2D and 3D runs of one type); call it through
+    # physics_scalar_outputs, never directly
     scalar_outputs: Callable | None = None
     scalar_outputs_help: str = ''
+    scalar_outputs_dimensions: bool = False
     # model dimensions the type runs in: (2,) 2D only, (3,) 3D only (spec v2 size_z set), (2, 3) both, 1 = 1D models
     # (size_y null: a 2D Domain one cell across, symmetry 2.20); validate rejects a mismatch. A 3D-capable type builds
     # on core.domain3d.Domain3D (see the core sub file, 3D contracts)
@@ -336,6 +339,12 @@ class PhysicsType:
     # physics of this type has one of those features enabled; the builder skips writes into unallocated ones
     # (meshing.optional_material_arrays; em_fdtd_3d's eps_xx / eps_yy / sigma_m; the solids' thermoelastic arrays)
     optional_material_schema: dict = field(default_factory=dict)
+    # material property name another (earlier registered) type reads -> what a material carrying it does in this type
+    # instead (one clause, e.g. 'no magnet law here: the magnet stays linear'): a numeric property whose 0 / unset is
+    # the opt-out. Validation (check_materials) refuses a user-set non-zero value on a selected material while this
+    # type is present (error) and warns for one merged from the material's library entry, naming it and the opt-out
+    # (set it 0 on the material); register_physics checks the names (magnetic types without the magnet law)
+    ignored_material_properties: dict = field(default_factory=dict)
     group: str = ''                    # PHYSICS_GROUPS key (GUI Add physics submenu); '' = 'Other'
     # SPACES_2D the type runs in (used when 2 in dimensions), and space -> {setting: value} putting an instance into
     # that space (heat 'axisymmetric'); GUI only: Add physics offers the types sharing a space with the physics present
@@ -433,10 +442,13 @@ class PhysicsType:
         _require_unique_names(self.material_properties, 'material property', owner)
         _check_params(self.settings, owner)
         _check_params(self.material_properties, owner)
-        for prop in self.material_properties:   # a 'table' property writes no array: create reads the regions
-            if (prop.kind == 'table') == bool(prop.expands_to):
+        # a 'table' property writes no array (create reads the regions), nor does a 'bool' merge directive (a library
+        # table opt-out of materials.TABLE_OPT_OUTS, read only by the library merge, never in merged properties; the
+        # model layer may not import materials here, so a new bool property must be such an opt-out)
+        for prop in self.material_properties:
+            if (prop.kind in ('table', 'bool')) == bool(prop.expands_to):
                 raise ValueError(f"{owner}: material property '{prop.name}' needs expands_to, except a 'table' "
-                                 'property, which has none')
+                                 "property or a 'bool' merge directive, which have none")
         if not (isinstance(self.state_fields, tuple) and isinstance(self.output_fields, tuple)):
             raise TypeError(f'{owner}: state_fields and output_fields must be tuples (consumers concatenate them)')
         for info in (*self.state_fields, *self.output_fields):
@@ -582,6 +594,10 @@ class CouplingType:
     # across meshes the transform reads the material arrays of the partner physics (the 'field' source / 'value'
     # target) through its view's domain: the builder paints that type's materials on the transform mesh too
     partner_materials: bool = False
+    # across meshes also when a tetrahedron mesh is involved (model.mesh_transfer.TetrahedronTransfer: tetrahedra <-> a
+    # 3D Cartesian tensor grid or another tetrahedron mesh); False: validate refuses such a pair until the type's
+    # transforms are checked on per-element arrays moved between 3D meshes. Needs mesh_transfer
+    tetrahedron_transfer: bool = False
     # the transform also reads the target's own state (fluid_heat_convection: heat T): a loop-back the stationary study
     # iterates, so the time estimate's fixed point counts it as a self-coupling of the target
     reads_target: bool = False
@@ -593,6 +609,14 @@ class CouplingType:
     # initial stress): allocated on the target's mesh whenever an enabled coupling of this type targets the type
     # (meshing.optional_material_arrays), whether or not a material sets them
     target_material_arrays: tuple = ()
+    # a material writer that rewrites the target's material arrays at every transfer (the Curie law of
+    # heat_magnetic_curie): estimators count its operator rebuilds as for a state-dependent material property
+    # (definition_helpers.material_follows_state)
+    rewrites_materials: bool = False
+    # scalars the TARGET solver's scalars() reports while an enabled coupling of this type targets it (derived values:
+    # <target>_<name>, scalar_output_names; the MHD numbers of flow_currents_motional_emf); units and meaning in the
+    # description
+    target_scalar_outputs: tuple = ()
 
     def __post_init__(self):
         owner = f"CouplingType '{self.name}'"
@@ -602,6 +626,8 @@ class CouplingType:
         if self.value_kind not in TRANSFER_KINDS:
             raise ValueError(f"{owner}: value_kind must be one of {', '.join(TRANSFER_KINDS)}, got "
                              f'{self.value_kind!r}')
+        if self.tetrahedron_transfer and self.mesh_transfer is None:
+            raise ValueError(f'{owner}: tetrahedron_transfer needs a mesh_transfer (it works within one mesh)')
         for role in COUPLING_ROLES:
             accepted = getattr(self, f'{role}_type')
             if not (accepted is None or isinstance(accepted, str)
@@ -997,11 +1023,20 @@ class Registry:
             raise KeyError(f"unknown {what} '{name}'; registered: {', '.join(table) or 'none'}") from None
 
     def register_physics(self, physics_type):
-        """Add a PhysicsType; ValueError when a material property disagrees with a same-named registered one or a
+        """Add a PhysicsType; ValueError when a material property disagrees with a same-named registered one, an
+        ignored_material_properties name is no earlier type's material property (or one it reads itself), or a
         SolverRole names an unregistered (or unfitting) default solver type."""
         if isinstance(physics_type, PhysicsType):
             for registered_type in self._physics.values():
                 _require_matching_material_properties(registered_type, physics_type)
+            known = {prop.name for registered_type in self._physics.values()
+                     for prop in registered_type.material_properties}
+            own = {prop.name for prop in physics_type.material_properties}
+            for name, consequence in physics_type.ignored_material_properties.items():
+                if name not in known or name in own or not (isinstance(consequence, str) and consequence):
+                    raise ValueError(f"PhysicsType '{physics_type.name}': ignored_material_properties entry {name!r} "
+                                     'must name a material property of an earlier registered type that this type '
+                                     'does not read, with a non-empty consequence text')
             for role, solver_role in physics_type.solver_roles.items():
                 for type_name in {solver_role.default_type, *(name for name, _ in solver_role.backend_defaults.values()),
                                   *(name for name, _ in solver_role.grid_defaults.values())}:
@@ -1147,9 +1182,20 @@ def output_field_names(spec, registry):
     return _field_names(spec, registry, include_outputs=True)
 
 
+def physics_scalar_outputs(physics_type, settings_values, physics_spec, dimensions) -> tuple:
+    """PhysicsType.scalar_outputs of an instance in a model of `dimensions` (passed on when the type declares
+    scalar_outputs_dimensions); () without scalar_outputs."""
+    if physics_type.scalar_outputs is None:
+        return ()
+    if physics_type.scalar_outputs_dimensions:
+        return tuple(physics_type.scalar_outputs(settings_values, physics_spec, dimensions=dimensions))
+    return tuple(physics_type.scalar_outputs(settings_values, physics_spec))
+
+
 def scalar_output_names(spec, registry, parameters=None):
     """Expression name '<physics>_<scalar>' -> (physics instance, scalar) of every PhysicsType.scalar_outputs, settings
-    resolved over `parameters` (None: the spec's own); physics whose type or settings do not resolve are skipped."""
+    resolved over `parameters` (None: the spec's own), and of the CouplingType.target_scalar_outputs of every enabled
+    coupling (under its target); physics whose type or settings do not resolve are skipped."""
     if parameters is None:
         parameters = evaluate_parameters(spec.parameters, errors={})
     names = {}
@@ -1160,8 +1206,17 @@ def scalar_output_names(spec, registry, parameters=None):
             settings_values = resolve_values(physics_type.settings, physics_spec.settings, parameters)
         except (ValueError, TypeError, AttributeError):   # reported by validation
             continue
-        for scalar in physics_type.scalar_outputs(settings_values, physics_spec):
+        for scalar in physics_scalar_outputs(physics_type, settings_values, physics_spec, spec.dimensions):
             names[f'{physics_spec.name}_{scalar}'] = (physics_spec.name, scalar)
+    for coupling_spec in spec.couplings:   # CouplingType.target_scalar_outputs, reported by the target solver
+        if not coupling_spec.enabled:
+            continue
+        try:
+            coupling_type = registry.coupling_type(coupling_spec.type)
+        except KeyError:   # reported by validation
+            continue
+        for scalar in coupling_type.target_scalar_outputs:
+            names.setdefault(f'{coupling_spec.target}_{scalar}', (coupling_spec.target, scalar))
     return names
 
 

@@ -1,0 +1,74 @@
+{
+  "title": "Lossy strip with a middle tap: admittance and impedance matrices from 100 kHz to 100 MHz (electric currents AC, analytic)",
+  "description": "A strip of lossy dielectric with electrodes at both ends and a tap across its middle: the 2 x 2 admittance matrix Y = G + j omega C and the impedance matrix Z = Y^-1 against the series RC sections.\n\n### Model\n- `electric_currents_ac` on planar triangles (linear elements), out-of-plane thickness `t_s`; the whole window is one medium (`sigma_s`, `eps_s`), so conduction and displacement current are equal at f_c = sigma / (2 pi eps0 eps) = 2.25 MHz.\n- `left`: terminal on x_lo; `middle`: terminal on the outline of `tap`, a thin electrode across the whole strip `L1` from the left end; `ground`: x_hi, the reference.\n- The tap cuts the strip into two sections, `L1` and `L2` long, each with a uniform field.\n- `Y`: the admittance_matrix feature (also writes the SPICE subcircuit `Y.sub` into the run directory).\n- Sweep f = 100 kHz .. 100 MHz; one direct solve per frequency.\n\n### Analytic\n- Section k: admittance y_k = (sigma + j omega eps0 eps) W t / L_k, i.e. G_k = sigma W t / L_k in parallel with C_k = eps0 eps W t / L_k.\n- Admittance matrix (terminals `left`, `middle`): Y = [[y1, -y1], [-y1, y1 + y2]]; conductance Re Y, capacitance Im Y / omega.\n- Impedance matrix: Z = Y^-1 = [[1/y1 + 1/y2, 1/y2], [1/y2, 1/y2]]; resistance Re Z, reactance Im Z.\n- The potential is linear along each section, so the linear elements are exact.\n\n### Derived values tab\nRead from the `Y` table (rows (left, left), (left, middle), (middle, left), (middle, middle)).\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `G11` | conductance Y_left,left [S] = G1 | exact (tolerance 1e-6) |\n| `G22` | conductance Y_middle,middle [S] = G1 + G2 | exact (tolerance 1e-6) |\n| `C12` | capacitance Im Y_left,middle / omega [F] = -C1 | exact (tolerance 1e-6) |\n| `C22` | capacitance of Y_middle,middle [F] = C1 + C2 | exact (tolerance 1e-6) |\n| `R11` | resistance Re Z_left,left [Ohm] | exact (tolerance 1e-6) |\n| `X11` | reactance Im Z_left,left [Ohm] | exact (tolerance 1e-6) |\n| `R12` | resistance Re Z_left,middle [Ohm] = Re(1 / y2) | exact (tolerance 1e-6) |\n\n### Sweep tab\n`R11` and `X11` against f (log axis) with the dashed closed forms: the resistance falls and the reactance passes its most negative value near f_c.\n\n### Notes\n- Exact up to the float32 storage of sigma_dc and eps_dc (~1e-7).\n- The subcircuit has pins `left middle ref` (ref = the ground) with R and C branches between `left` and `middle` and from `middle` to `ref`; the `left`-to-`ref` branch is zero (round-off) and dropped. The planar values are written per metre with the thickness as the length.\n- Well under a second per frequency on a CPU.",
+  "version": 2,
+  "parameters": [
+    {"name": "f", "expression": 1000000.0, "description": "frequency [Hz]; swept 100 kHz .. 100 MHz"},
+    {"name": "sigma_s", "expression": 0.01, "description": "electrical conductivity of the strip [S/m]"},
+    {"name": "eps_s", "expression": 80.0, "description": "relative permittivity of the strip"},
+    {"name": "L1", "expression": "2*mm", "description": "length of the section between the left end and the tap [m]"},
+    {"name": "w_tap", "expression": "0.5*mm", "description": "width of the tap electrode along the strip [m]"},
+    {"name": "L2", "expression": "3*mm", "description": "length of the section between the tap and the grounded end [m]"},
+    {"name": "W_s", "expression": "1*mm", "description": "width of the strip in the drawing [m]"},
+    {"name": "t_s", "expression": "1*mm", "description": "out-of-plane thickness [m]"},
+    {"name": "h_el", "expression": "0.25*mm", "description": "triangle size [m]"},
+    {"name": "G1", "expression": "sigma_s*W_s*t_s/L1", "description": "conductance of the left section [S]"},
+    {"name": "G2", "expression": "sigma_s*W_s*t_s/L2", "description": "conductance of the right section [S]"},
+    {"name": "C1", "expression": "eps0_const*eps_s*W_s*t_s/L1", "description": "capacitance of the left section [F]"},
+    {"name": "C2", "expression": "eps0_const*eps_s*W_s*t_s/L2", "description": "capacitance of the right section [F]"}
+  ],
+  "domain": {"size_x": "L1 + w_tap + L2", "size_y": "W_s"},
+  "geometry": [
+    {"name": "tap", "kind": "rectangle", "params": {"x0": "L1", "y0": 0.0, "x1": "L1 + w_tap", "y1": "W_s"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "lossy_medium", "library": null, "properties": {"sigma_dc": "sigma_s", "eps_dc": "eps_s"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents_ac",
+      "settings": {"frequency": "f", "discretization": "linear", "thickness": "t_s"},
+      "features": [
+        {"name": "left", "type": "terminal", "selection": ["x_lo"], "params": {"drive": "voltage", "voltage": 1.0},
+         "enabled": true},
+        {"name": "middle", "type": "terminal", "selection": ["tap"], "params": {"drive": "voltage", "voltage": 0.5},
+         "enabled": true},
+        {"name": "ground", "type": "ground", "selection": ["x_hi"], "params": {}, "enabled": true},
+        {"name": "Y", "type": "admittance_matrix", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["currents.V_abs"],
+            "sweep": {"parameter": "f", "values": [100000.0, 10000000.0, 100000000.0, 1000000.0]}},
+  "derived_values": [
+    {"name": "G11", "expression": "conductance", "selection": [], "operation": "at", "source": "currents.Y", "at": 0,
+     "reference": "G1", "tolerance": 1e-06},
+    {"name": "G22", "expression": "conductance", "selection": [], "operation": "at", "source": "currents.Y", "at": 3,
+     "reference": "G1 + G2", "tolerance": 1e-06},
+    {"name": "C12", "expression": "capacitance", "selection": [], "operation": "at", "source": "currents.Y", "at": 1,
+     "reference": "-C1", "tolerance": 1e-06},
+    {"name": "C22", "expression": "capacitance", "selection": [], "operation": "at", "source": "currents.Y", "at": 3,
+     "reference": "C1 + C2", "tolerance": 1e-06},
+    {"name": "R11", "expression": "resistance", "selection": [], "operation": "at", "source": "currents.Y", "at": 0,
+     "reference": "re(1/(G1 + 1j*2*pi*f*C1) + 1/(G2 + 1j*2*pi*f*C2))", "tolerance": 1e-06},
+    {"name": "X11", "expression": "reactance", "selection": [], "operation": "at", "source": "currents.Y", "at": 0,
+     "reference": "im(1/(G1 + 1j*2*pi*f*C1) + 1/(G2 + 1j*2*pi*f*C2))", "tolerance": 1e-06},
+    {"name": "R12", "expression": "resistance", "selection": [], "operation": "at", "source": "currents.Y", "at": 1,
+     "reference": "re(1/(G2 + 1j*2*pi*f*C2))", "tolerance": 1e-06}
+  ],
+  "analytic_curves": [
+    {"name": "R11_vs_f", "target": "sweep", "series": "R11",
+     "expression": "re(1/(G1 + 1j*2*pi*f*C1) + 1/(G2 + 1j*2*pi*f*C2))", "tolerance": 1e-06},
+    {"name": "X11_vs_f", "target": "sweep", "series": "X11",
+     "expression": "im(1/(G1 + 1j*2*pi*f*C1) + 1/(G2 + 1j*2*pi*f*C2))", "tolerance": 1e-06}
+  ]
+}

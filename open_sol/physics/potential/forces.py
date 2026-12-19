@@ -1,0 +1,74 @@
+"""Electric force on a body (the shared 'force_calculation' feature of model.definition_force): the (D, E) pair the
+Maxwell stress T = E D - 1/2 (E . D) I reads, of electrostatics on tensor grids, triangles and tetrahedra and of
+electric_currents_ac (complex peak phasors, D = eps0 Re eps(omega) E with the real permittivity at the solved frequency
+(eps_dc plus the dispersion): the time-averaged stress of dielectrophoresis; 0 Hz: the DC values), and the two
+FeatureTypes. electric_currents has no D: no force feature."""
+from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...model.definition_force import force_feature_type
+from ...model.schema import Issue
+from .solver_ac_fem import PotentialACFEMPhysics
+
+
+def electric_stress_fields(solver) -> tuple:
+    """(D, E): tuples of 2 (planar / axisymmetric (r, z)) or 3 per-item arrays of the latest solve (tensor: full grid
+    float32 on the run backend, E = D = 0 in held cells; element meshes: element means; electric_currents_ac: host
+    complex128 element means, real at 0 Hz; planar 2D D x the thickness setting, so the totals are the whole
+    device's like its terminal currents). ValueError for an electric_currents solver (no D)."""
+    if isinstance(solver, PotentialACFEMPhysics):
+        axes = 'xyz'[:solver.dimensions]
+        values = solver._element_values
+        stationary = solver.stationary
+        E = []
+        for axis in axes:
+            real = values[f'E_{axis}_re']
+            E.append(real if stationary else real + 1j * values[f'E_{axis}_im'])
+        permittivity = solver._permittivity   # (n_elements, d) eps0 Re eps(omega), 0 off the window
+        if solver.dimensions == 2 and not solver.axisymmetric:   # whole device: T is linear in D
+            permittivity = permittivity * solver.thickness
+        D = tuple(permittivity[:, index] * component for index, component in enumerate(E))
+        return D, tuple(E)
+    if getattr(solver, 'kind', None) != 'electrostatics':
+        raise ValueError(f"force_calculation needs the electric displacement D: physics '{solver.name}' solves "
+                         f"{getattr(solver, 'kind', type(solver).__name__)} (electric_currents has none; use "
+                         'electrostatics, or electric_currents_ac)')
+    state = solver.state()
+    axes = 'xyz' if 'E_z' in state else 'xy'
+    return tuple(state[f'D_{axis}'] for axis in axes), tuple(state[f'E_{axis}'] for axis in axes)
+
+
+def _electrolyte_refusal(vctx, physics_spec, feature_spec, values, path) -> list:
+    """Electrostatics: no force beside an enabled electrolyte (the ions' osmotic pressure is not in the stress)."""
+    names = [feature.name for feature in physics_spec.features if feature.enabled and feature.type == 'electrolyte']
+    if not names:
+        return []
+    return [Issue('error', path, f"force_calculation beside the electrolyte {', '.join(names)}: the force on a body "
+                                 'in an electrolyte includes the osmotic pressure of the ions, which the Maxwell stress '
+                                 'does not hold')]
+
+
+_DESCRIPTION = (
+    'Force and torque on the selected body (its objects) from the Maxwell stress T = E D - 1/2 (E . D) I of the '
+    'fields just outside it, summed over its outer faces (S outward: F = sum T . S, M = sum r x (T . S)); exact for '
+    'a body surrounded by vacuum or a dielectric fluid whatever lies inside (held electrodes, dielectrics). {extra}'
+    'Tensor meshes take the stress of the free cell beside each body face (cell-centre fields: first order in the '
+    'cell size), element meshes the element mean beside each body edge / face. A face on the window edge takes the '
+    "body's own stress (as if the medium continued); under model mirror planes the body joins its images; a body on "
+    'a rotational sector cut joins all copies (only the axial force and torque remain); moments about the reference '
+    'point. Scalars <feature>_force_* / _torque_* (scalar outputs); evaluated on read from the latest solution.')
+
+ELECTROSTATIC_FORCE_FEATURE = force_feature_type(
+    None, grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH), stress_fields=electric_stress_fields,
+    summary='Computes the electric force and torque on the selected objects, for example the pull between the plates '
+            'of a capacitor or the torque on a rotor electrode.',
+    description=_DESCRIPTION.format(extra='Not beside an electrolyte (its osmotic pressure is not in the stress). '),
+    validate=_electrolyte_refusal)
+
+AC_FORCE_FEATURE = force_feature_type(
+    None, grids=(TRIANGLE_MESH, TETRAHEDRON_MESH), stress_fields=electric_stress_fields,
+    summary='Computes the time-averaged electric force and torque on the selected objects, for example the '
+            'dielectrophoretic force on a particle in a liquid.',
+    description=_DESCRIPTION.format(
+        extra='Time average of the peak phasors: 1/2 Re(E D*) with D = eps0 Re(eps(omega)) E (the real permittivity '
+              'of the surrounding medium at the frequency, dispersion included, as dielectrophoresis computes it; '
+              'conduction currents and the dielectric loss only shape E); at 0 Hz the DC values. 2D planar: the '
+              'whole device (x the thickness setting, N and N m, like the terminal currents). '))

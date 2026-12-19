@@ -18,12 +18,20 @@ OPTIONAL_MAGNETIC_SCHEMA = {name: (0.0, (name,)) for name in (*REMANENCE_ARRAYS,
 # Tabulated B-H curve (a 'table' material property, no array): magnetostatics create hands each material region's
 # rows to MagneticPhysics.add_bh_curve.
 BH_CURVE_PROPERTY = 'bh_curve'
+# Merge directive (bool material property, no array; = materials TABLE_KINDS['B-H'].opt_out_property, a literal on
+# both sides like bh_curve): False drops the B-H table of the material's library entry in the library merge
+# (materials.effective_material_data), so no consumer sees it in merged properties.
+USE_LIBRARY_CURVE_PROPERTY = 'use_library_curve'
 
 # magnetic_fields_ac: the electric_currents arrays sigma_dc_xx / _yy (same names and default, so a sigma_dc(heat_T)
-# update reaches both) and the imaginary relative permeability (mu = mu_dc - j mu_dc_loss).
+# update reaches both) and the imaginary relative permeability (mu = mu_dc - j mu_dc_loss); the electrostatics
+# permittivity arrays eps_dc_xx / _yy (same names and default 1; read only with the setting displacement_current, then
+# allocated when a material sets eps_dc; displacement.py).
 CONDUCTIVITY_ARRAYS = frozenset({'sigma_dc_xx', 'sigma_dc_yy'})
+PERMITTIVITY_ARRAYS = ('eps_dc_xx', 'eps_dc_yy')
 MAGNETIC_AC_SCHEMA = {**MAGNETIC_SCHEMA, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0}
-OPTIONAL_MAGNETIC_AC_SCHEMA = {'mu_dc_loss': (0.0, ('mu_dc_loss',))}
+OPTIONAL_MAGNETIC_AC_SCHEMA = {'mu_dc_loss': (0.0, ('mu_dc_loss',)),
+                               **{name: (1.0, ('eps_dc',)) for name in PERMITTIVITY_ARRAYS}}
 
 # Material property -> MaterialGrid arrays it writes (isotropic entries first, components override).
 MAGNETIC_PROPERTY_ARRAYS = {
@@ -32,6 +40,7 @@ MAGNETIC_PROPERTY_ARRAYS = {
     SATURATION_ARRAY: (SATURATION_ARRAY,),
     'mu_dc_loss': ('mu_dc_loss',),
     'sigma_dc': ('sigma_dc_xx', 'sigma_dc_yy'), 'sigma_dc_xx': ('sigma_dc_xx',), 'sigma_dc_yy': ('sigma_dc_yy',),
+    'eps_dc': PERMITTIVITY_ARRAYS,
 }
 
 PERMEABILITY_ARRAYS = frozenset(MAGNETIC_SCHEMA)
@@ -48,15 +57,18 @@ MAGNETIC_3D_PROPERTY_ARRAYS = {
 PERMEABILITY_3D_ARRAYS = frozenset(MAGNETIC_3D_SCHEMA)
 
 # magnetic_fields_ac_3d: mu_dc and the electric_currents conductivity arrays per axis (a sigma_dc(heat_T) update
-# reaches both), the imaginary permeability mu_dc_loss allocated only when set.
+# reaches both), the imaginary permeability mu_dc_loss allocated only when set, the permittivity per axis (setting
+# displacement_current) allocated only when a material sets eps_dc.
 CONDUCTIVITY_3D_ARRAYS = frozenset({'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz'})
+PERMITTIVITY_3D_ARRAYS = (*PERMITTIVITY_ARRAYS, 'eps_dc_zz')
 MAGNETIC_AC_3D_SCHEMA = {**MAGNETIC_3D_SCHEMA, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0, 'sigma_dc_zz': 0.0}
 MAGNETIC_AC_3D_PROPERTY_ARRAYS = {
     'mu_dc': ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz'), 'mu_dc_xx': ('mu_dc_xx',), 'mu_dc_yy': ('mu_dc_yy',),
     'mu_dc_zz': ('mu_dc_zz',), 'mu_dc_loss': ('mu_dc_loss',),
     'sigma_dc': ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz'), 'sigma_dc_xx': ('sigma_dc_xx',),
-    'sigma_dc_yy': ('sigma_dc_yy',), 'sigma_dc_zz': ('sigma_dc_zz',),
+    'sigma_dc_yy': ('sigma_dc_yy',), 'sigma_dc_zz': ('sigma_dc_zz',), 'eps_dc': PERMITTIVITY_3D_ARRAYS,
 }
+OPTIONAL_PERMITTIVITY_3D_SCHEMA = {name: (1.0, ('eps_dc',)) for name in PERMITTIVITY_3D_ARRAYS}
 
 # magnetic_fields_transient: mu_dc (linear elements), the electric_currents conductivity arrays (eddy currents) and the
 # optional arrays (allocated only when a material sets one): the Jiles-Atherton parameters of hysteresis.py (an element
@@ -81,7 +93,7 @@ MAGNETIC_TRANSIENT_3D_SCHEMA = dict(MAGNETIC_AC_3D_SCHEMA)
 OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA = {name: (0.0, (name,))
                                          for name in (SATURATION_ARRAY, *JA_PARAMETERS, *REMANENCE_3D_ARRAYS)}
 MAGNETIC_TRANSIENT_3D_PROPERTY_ARRAYS = {
-    **{name: arrays for name, arrays in MAGNETIC_AC_3D_PROPERTY_ARRAYS.items() if name != 'mu_dc_loss'},
+    **{name: arrays for name, arrays in MAGNETIC_AC_3D_PROPERTY_ARRAYS.items() if name not in ('mu_dc_loss', 'eps_dc')},
     SATURATION_ARRAY: (SATURATION_ARRAY,),
     **{name: (name,) for name in (*JA_PARAMETERS, *REMANENCE_3D_ARRAYS)},
 }
@@ -98,3 +110,29 @@ OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA.update({name: (0.0, (name,)) for name in (*MA
 MAGNETIC_TRANSIENT_PROPERTY_ARRAYS.update({name: (name,) for name in (*MAGNET_ARRAYS, *JA_INITIAL_ARRAYS)})
 OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA.update({name: (0.0, (name,)) for name in (*MAGNET_ARRAYS, *JA_INITIAL_3D_ARRAYS)})
 MAGNETIC_TRANSIENT_3D_PROPERTY_ARRAYS.update({name: (name,) for name in (*MAGNET_ARRAYS, *JA_INITIAL_3D_ARRAYS)})
+
+# Curie law (curie.py; coupling heat_magnetic_curie of coupling/definitions_curie.py): the per-item law parameters (the
+# material Params of definition_curie.py) and the B-H table magnetisation scale the coupling writes (M_s(T) /
+# M_s(T_ref): every bh_curve consumer multiplies the table's B - mu0 H by it, saturation.tabulated_*). Optional arrays
+# without trigger properties: allocated only through the coupling's CouplingType.target_material_arrays, on every
+# magnetic type.
+CURIE_TEMPERATURE = 'curie_temperature'                                    # T_c [K]; 0: no Curie law in the item
+CURIE_EXPONENT = 'curie_exponent'                                          # beta of M_s(T) [1]
+CURIE_REFERENCE_TEMPERATURE = 'curie_reference_temperature'                # T_ref [K] of the painted values
+CURIE_WEISS_CONSTANT = 'curie_weiss_constant'                              # C [K] of chi = C / (T - T_c) above T_c
+REMANENCE_TEMPERATURE_COEFFICIENT = 'remanence_temperature_coefficient'    # alpha_Br [1/K]; 0: B_r follows M_s(T)
+COERCIVITY_TEMPERATURE_COEFFICIENT = 'coercivity_temperature_coefficient'  # alpha_Hc [1/K]; 0: H_ci follows M_s(T)
+CURIE_ARRAYS = (CURIE_TEMPERATURE, CURIE_EXPONENT, CURIE_REFERENCE_TEMPERATURE, CURIE_WEISS_CONSTANT,
+                REMANENCE_TEMPERATURE_COEFFICIENT, COERCIVITY_TEMPERATURE_COEFFICIENT)
+CURIE_DEFAULT_EXPONENT = 0.36            # critical exponent of the 3D Heisenberg magnet
+CURIE_DEFAULT_REFERENCE_TEMPERATURE = 293.15
+MAGNETIZATION_SCALE_ARRAY = 'magnetization_scale'   # 1 = the table as written (no coupling: never allocated)
+OPTIONAL_CURIE_SCHEMA = {CURIE_TEMPERATURE: (0.0, ()), CURIE_EXPONENT: (CURIE_DEFAULT_EXPONENT, ()),
+                         CURIE_REFERENCE_TEMPERATURE: (CURIE_DEFAULT_REFERENCE_TEMPERATURE, ()),
+                         CURIE_WEISS_CONSTANT: (0.0, ()), REMANENCE_TEMPERATURE_COEFFICIENT: (0.0, ()),
+                         COERCIVITY_TEMPERATURE_COEFFICIENT: (0.0, ()), MAGNETIZATION_SCALE_ARRAY: (1.0, ())}
+CURIE_WRITTEN_ARRAYS = (*CURIE_ARRAYS, MAGNETIZATION_SCALE_ARRAY)   # = the coupling's target_material_arrays
+for _schema in (OPTIONAL_MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_3D_SCHEMA, OPTIONAL_MAGNETIC_AC_SCHEMA,
+                OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA):
+    _schema.update(OPTIONAL_CURIE_SCHEMA)
+del _schema
