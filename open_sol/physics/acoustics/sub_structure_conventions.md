@@ -212,6 +212,8 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   element field costs n_elements x n_panels kernel sums per shown frequency).
 
 ## pressure_acoustics_bem_3d (`surface3d.py`, `bem3d.py`, `solver_bem3d.py`, `definition_bem3d.py`)
+- `surface3d.py` is only a re-export of `fem/surface_triangles.py` (shared with electrostatics_bem and the FEM-BEM
+  exterior): change the panel splitting there.
 - A separate type from the 2D one (tetrahedra only; vocabulary: panel_refinement, far_field plane); it reuses
   bem2d.KINDS / boundary_coefficients and solver_bem's FIELD_INFOS / STATE_NAMES, so a new body kind or field goes into
   the 2D files first. Formulation, sign conventions and the singular / near-singular treatment: bem3d header.

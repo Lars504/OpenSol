@@ -4,7 +4,10 @@ convergence, the potential and field at r = 2 a, two equal spheres and a sphere 
 bispherical series, floating and charge drives) and on planar polygons (coax, two parallel wires, a wire above a ground
 plane, the refused single conductor); the model path on planar triangles (two wires: matrix, charges, energy, probe)
 and on gmsh tetrahedra (sphere above the ground plane, charge drive; skipped without gmsh). Physics modules and scipy
-inside the checks; registered by definition_bem.register."""
+inside the checks; registered by definition_bem.register. BEM_EXTERIOR_SELFTEST_CASES (registered by the potential
+definition): the FEM-BEM exterior of fem.bem_coupling at kernel level (a cube surface: the flux of a point source,
+alone and with an insulating plane's image; a square: the energy of a dipole trace and the planar gauge) and on models
+(two wires in a small planar electrostatics window; a sphere on gmsh tetrahedra, skipped without gmsh)."""
 import math
 
 import numpy as np
@@ -60,7 +63,7 @@ def _ball_corners():
     """{level: panel corners (n, 3, 3)} of the curved ball's outer faces at panel refinement 0 and 1 (centre 0)."""
     from ...fem.curved3d import curved_mesh
     from ...fem.selftests_curved3d import ball_mesh, sphere_surface
-    from ..acoustics.surface3d import surface_triangles
+    from ...fem.surface_triangles import surface_triangles
     mesh = curved_mesh(ball_mesh(_BALL_CELLS, _RADIUS), [sphere_surface(_RADIUS)])
     faces = np.flatnonzero(mesh.face_elements[:, 1] < 0)
     element = mesh.face_elements[faces, 0].astype(np.int64)
@@ -327,4 +330,219 @@ BEM_SELFTEST_CASES = (
                      f'Q^2 / (2 C), each within {_SPHERE_MODEL_TOLERANCE:g}. error = number of failed sub-checks, '
                      'tolerance 0.'),
         specs=_sphere_specs, check=_check_sphere_model),
+)
+
+
+# ---- FEM-BEM exterior (fem.bem_coupling) ----
+_CUBE_CELLS = 8                    # squares per cube edge (768 panels, 386 trace dofs)
+_CUBE_SOURCE = (0.40, 0.45, 0.55)  # x the side: a point source inside the unit cube
+_CUBE_TOLERANCE = 4e-2             # flux of 1 / r through the cube (4 pi): P1 traces, edge-singular densities
+_SQUARE_CELLS = 32                 # segments per side of the unit square
+_SQUARE_SOURCE = (0.45, 0.55)      # dipole position (x the side), moment along (1, 0.5)
+_SQUARE_TOLERANCE = 2e-2           # u^T D u against u^T b (b the Galerkin flux of the exact normal derivative)
+_GAUSS = ((0.5 - math.sqrt(0.15), 5.0 / 18.0), (0.5, 8.0 / 18.0), (0.5 + math.sqrt(0.15), 5.0 / 18.0))
+
+
+def _numbered(corners, spacing):
+    """(corner_dofs (n, k), dof points (m, d)) of panel corners on a lattice of `spacing` (exact integer keys)."""
+    keys = np.rint(corners / spacing).astype(np.int64)
+    unique, inverse = np.unique(keys.reshape(-1, corners.shape[2]), axis=0, return_inverse=True)
+    return inverse.reshape(corners.shape[:2]).astype(np.int64), unique * spacing
+
+
+def _cube_corners(faces):
+    """Outward triangles (n, 3, 3) of the unit cube's window faces `faces`, _CUBE_CELLS^2 squares of two each."""
+    t = np.linspace(0.0, 1.0, _CUBE_CELLS + 1)
+    parts = []
+    for face in faces:
+        axis, high = 'xyz'.index(face[0]), face.endswith('hi')
+        first, second = (other for other in range(3) if other != axis)
+        points = np.zeros((_CUBE_CELLS + 1, _CUBE_CELLS + 1, 3))
+        points[..., axis] = 1.0 if high else 0.0
+        points[..., first], points[..., second] = np.meshgrid(t, t, indexing='ij')
+        p00, p10 = points[:-1, :-1].reshape(-1, 3), points[1:, :-1].reshape(-1, 3)
+        p11, p01 = points[1:, 1:].reshape(-1, 3), points[:-1, 1:].reshape(-1, 3)
+        triangles = np.concatenate([np.stack([p00, p10, p11], axis=1), np.stack([p00, p11, p01], axis=1)])
+        normal = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+        flip = normal[:, axis] * (1.0 if high else -1.0) < 0.0
+        triangles[flip] = triangles[flip][:, (0, 2, 1)]
+        parts.append(triangles)
+    return np.concatenate(parts)
+
+
+def _surface(corners, spacing, planes, window):
+    """(ExteriorSurface, dof points) of oriented panels whose trace dofs are their lattice corners."""
+    from ...fem.bem_coupling import ExteriorSurface, image_sets
+    from ...fem.bem_laplace import laplace_panels
+    corner_dofs, points = _numbered(corners, spacing)
+    images = image_sets(corners, corner_dofs, planes, window)
+    surface = ExteriorSurface(laplace_panels(corners), corner_dofs, np.arange(len(points), dtype=np.int64), images,
+                              (), tuple(planes))
+    return surface, points
+
+
+def _check_block_shape(checks, name, unit):
+    """Symmetric and positive semidefinite (to rounding)."""
+    scale = float(np.max(np.abs(unit)))
+    checks.add_error(f'{name} symmetric', float(np.max(np.abs(unit - unit.T))) / scale, 1e-12)
+    checks.add_error(f'{name} positive semidefinite', max(-float(np.linalg.eigvalsh(unit)[0]) / scale, 0.0), 1e-9)
+
+
+def _check_exterior_kernels(_):
+    """Cube: the flux of 1 / |x - s| (4 pi) through the block, alone and with the x_lo face an insulating plane (the
+    image source doubles the field: 4 pi through the other five faces); square: u^T D u = u^T b for a dipole trace
+    (the exterior energy), D 1 = 0 (the planar gauge); every block symmetric positive semidefinite."""
+    from ...core.constants import FACES_3D
+    from ...fem.bem_coupling import exterior_block
+    checks = SubChecks()
+    spacing = 1.0 / _CUBE_CELLS
+    source = np.array(_CUBE_SOURCE)
+    window = (0.0, 0.0, 0.0, 1.0, 1.0, 1.0)
+    surface, points = _surface(_cube_corners(FACES_3D), spacing, (), window)
+    block = exterior_block(surface, 1.0)
+    trace = 1.0 / np.linalg.norm(points - source, axis=1)
+    checks.add_relative('cube point-source flux', block.outward_flux(trace), 4.0 * math.pi, _CUBE_TOLERANCE,
+                        dofs=block.n_dofs, panels=block.panels)
+    checks.add('cube anchors', block.anchors and not block.neutral)
+    _check_block_shape(checks, 'cube block', block.unit)
+    surface, points = _surface(_cube_corners(FACES_3D[1:]), spacing, (('x_lo', 1.0),), window)
+    block = exterior_block(surface, 1.0)
+    image = source * np.array([-1.0, 1.0, 1.0])
+    trace = 1.0 / np.linalg.norm(points - source, axis=1) + 1.0 / np.linalg.norm(points - image, axis=1)
+    checks.add_relative('cube with insulating plane flux', block.outward_flux(trace), 4.0 * math.pi,
+                        _CUBE_TOLERANCE)
+    _check_block_shape(checks, 'cube-plane block', block.unit)
+    # unit square: `loop` counter-clockwise, its segments taken backwards
+    t = np.linspace(0.0, 1.0, _SQUARE_CELLS + 1)
+    loop = np.concatenate([np.column_stack([t[:-1], np.zeros(_SQUARE_CELLS)]),
+                           np.column_stack([np.ones(_SQUARE_CELLS), t[:-1]]),
+                           np.column_stack([t[:0:-1], np.ones(_SQUARE_CELLS)]),
+                           np.column_stack([np.zeros(_SQUARE_CELLS), t[:0:-1]])])
+    corners = np.stack([np.roll(loop, -1, axis=0), loop], axis=1)   # clockwise segments: the left normal points out
+    surface, points = _surface(corners, 1.0 / _SQUARE_CELLS, (), (0.0, 0.0, 1.0, 1.0))
+    block = exterior_block(surface, 1.0)
+    moment, centre = np.array([1.0, 0.5]), np.array(_SQUARE_SOURCE)
+
+    def dipole(x):
+        r = x - centre
+        r2 = np.sum(r * r, axis=-1)
+        value = (r @ moment) / r2
+        gradient = moment / r2[..., None] - 2.0 * (r @ moment)[..., None] * r / (r2 * r2)[..., None]
+        return value, gradient
+    trace = dipole(points)[0]
+    side = corners[:, 1] - corners[:, 0]
+    length = np.linalg.norm(side, axis=1)
+    normal = np.column_stack([-side[:, 1], side[:, 0]]) / length[:, None]
+    flux = np.zeros(len(points))
+    for xi, weight in _GAUSS:
+        _, gradient = dipole(corners[:, 0] + xi * side)
+        g = -np.sum(gradient * normal, axis=1) * weight * length
+        np.add.at(flux, surface.corner_dofs[:, 0], (1.0 - xi) * g)
+        np.add.at(flux, surface.corner_dofs[:, 1], xi * g)
+    checks.add_relative('square dipole energy', trace @ block.unit @ trace, trace @ flux, _SQUARE_TOLERANCE)
+    checks.add('square planar gauge', block.neutral and not block.anchors)
+    checks.add_error('square D 1 = 0', float(np.max(np.abs(block.row_sums))) / float(np.max(np.abs(block.unit))),
+                     1e-10)
+    _check_block_shape(checks, 'square block', block.unit)
+    return checks.result()
+
+
+# model: two wires (a = 1 mm, d = 4 a) in an 8 x 6 mm planar window open beyond every face (mutual C' = pi eps0 /
+# acosh(d / 2 a): the exterior carries the field the small window cuts off), and a sphere (a = 0.1 m) in a 0.3 m cube
+# on gmsh tetrahedra (C = 4 pi eps0 a)
+_EXTERIOR_ELEMENT = 1.5e-4         # m, planar triangles (P2, curved circle edges)
+_EXTERIOR_WIRE_TOLERANCE = 1e-2
+_EXTERIOR_BOX = 0.3                # m, cube window around the sphere
+_EXTERIOR_SIZES = (0.06, 0.025)    # m: element size, on the sphere
+_EXTERIOR_SPHERE_TOLERANCE = 2e-2
+
+
+def _exterior_wire_spec():
+    from ...model.spec import MaterialSpec
+    cx, cy = 0.5 * _WINDOW[0], 0.5 * _WINDOW[1]
+    geometry = [GeometrySpec('left_wire', 'circle', {'cx': cx - 0.5 * _WIRE_SPACING, 'cy': cy, 'r': _A}),
+                GeometrySpec('right_wire', 'circle', {'cx': cx + 0.5 * _WIRE_SPACING, 'cy': cy, 'r': _A})]
+    features = [FeatureSpec('left', 'terminal', ['left_wire'], {'voltage': 1.0}),
+                FeatureSpec('right', 'terminal', ['right_wire'], {'voltage': 0.0}),
+                FeatureSpec('open', 'bem_exterior', [], {'eps_r_exterior': 1.0}),
+                FeatureSpec('C', 'capacitance_matrix', [], {'convention': 'maxwell'})]
+    return ModelSpec(
+        title='Self-test: two wires in a small window with a BEM exterior (electrostatics, planar)',
+        domain=DomainSpec(size_x=_WINDOW[0], size_y=_WINDOW[1]), geometry=geometry,
+        materials=[MaterialSpec('vacuum', properties={'eps_dc': 1.0}, selection=['all'])],
+        physics=[PhysicsSpec('electrostatics', 'electrostatics', settings={'discretization': 'quadratic'},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_EXTERIOR_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY))
+
+
+def _exterior_sphere_spec():
+    from ...model.spec import MaterialSpec
+    centre = 0.5 * _EXTERIOR_BOX
+    geometry = [GeometrySpec('sphere', 'sphere', {'cx': centre, 'cy': centre, 'cz': centre, 'r': _RADIUS})]
+    features = [FeatureSpec('ball', 'terminal', ['sphere'], {'voltage': 1.0}),
+                FeatureSpec('open', 'bem_exterior', [], {'eps_r_exterior': 1.0}),
+                FeatureSpec('C', 'capacitance_matrix', [], {'convention': 'maxwell'})]
+    mesh = MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_EXTERIOR_SIZES[0], max_ratio=1.3,
+                    mesher='gmsh', geometry_order=2, refinements=[RefinementSpec('sphere', _EXTERIOR_SIZES[1])])
+    return ModelSpec(
+        title='Self-test: isolated sphere in a cube with a BEM exterior (electrostatics, tetrahedra)',
+        domain=DomainSpec(size_x=_EXTERIOR_BOX, size_y=_EXTERIOR_BOX, size_z=_EXTERIOR_BOX), geometry=geometry,
+        materials=[MaterialSpec('vacuum', properties={'eps_dc': 1.0}, selection=['all'])],
+        physics=[PhysicsSpec('electrostatics', 'electrostatics', settings={'discretization': 'quadratic'},
+                             features=features)], meshes=[mesh],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY))
+
+
+def _exterior_specs():
+    """{'wires': planar spec, 'sphere': gmsh tetrahedra spec (absent without gmsh)}."""
+    from ...fem.gmsh_io import find_gmsh
+    specs = {'wires': _exterior_wire_spec()}
+    if find_gmsh() is not None:
+        specs['sphere'] = _exterior_sphere_spec()
+    return specs
+
+
+def _check_exterior_models(results_by_name):
+    """Wires: Maxwell C' [[1, -1], [-1, 1]] (planar gauge: the rows sum to 0); sphere: C = 4 pi eps0 a."""
+    checks = SubChecks()
+    capacitance = math.pi * EPS0 / math.acosh(0.5 * _WIRE_SPACING / _A)
+    maxwell = np.array(results_by_name['wires'].result('electrostatics', 'C')['capacitance'], dtype=np.float64)
+    expected = capacitance * np.array([[1.0, -1.0], [-1.0, 1.0]])
+    checks.add_error('wires Maxwell matrix', float(np.max(np.abs(maxwell - expected))) / capacitance,
+                     _EXTERIOR_WIRE_TOLERANCE, value=maxwell.tolist(), expected=expected.tolist())
+    details = {'capacitance_per_metre': capacitance}
+    if 'sphere' in results_by_name:
+        matrix = results_by_name['sphere'].result('electrostatics', 'C')['capacitance']
+        checks.add_relative('sphere C', matrix[0][0], 4.0 * math.pi * EPS0 * _RADIUS, _EXTERIOR_SPHERE_TOLERANCE)
+    else:
+        details['sphere'] = 'skipped: gmsh not found (set OPEN_SOL_GMSH or put gmsh on PATH)'
+    return checks.result(**details)
+
+
+BEM_EXTERIOR_SELFTEST_CASES = (
+    SelfTestCase(
+        name='bem_exterior_kernels',
+        label='FEM-BEM exterior: point-source flux through a cube (with a plane image), dipole energy of a square',
+        description=('CPU, no mesh: fem.bem_coupling Steklov blocks of P1 traces on hand-built panels. Unit cube '
+                     f'({_CUBE_CELLS} x {_CUBE_CELLS} squares of two triangles per face): the flux of 1 / |x - s| '
+                     f'through the block = 4 pi within {_CUBE_TOLERANCE:g}, and with x_lo an insulating plane (the '
+                     'image source; Gamma the other five faces) again 4 pi. Unit square (planar 2D, '
+                     f'{_SQUARE_CELLS} segments per side): u^T D u against u^T b for a dipole trace (b the Galerkin '
+                     f'flux of its exact normal derivative) within {_SQUARE_TOLERANCE:g}, D 1 = 0 (zero net flux '
+                     'gauge). Every block symmetric and positive semidefinite. error = number of failed sub-checks, '
+                     'tolerance 0.'),
+        specs=lambda: {}, check=_check_exterior_kernels, backends=('cpu',)),
+    SelfTestCase(
+        name='bem_exterior_models',
+        label='FEM-BEM exterior: two wires in a small planar window, an isolated sphere in a cube (gmsh)',
+        description=('Stationary electrostatics with bem_exterior on every window face, vacuum. Planar P2 triangles '
+                     f'({_EXTERIOR_ELEMENT * 1e3:g} mm) in an {_WINDOW[0] * 1e3:g} x {_WINDOW[1] * 1e3:g} mm window: '
+                     "terminals a = 1 mm, d = 4 a at 1 V / 0 V, Maxwell matrix C' [[1, -1], [-1, 1]], C' = pi eps0 / "
+                     f'acosh(d / 2 a), within {_EXTERIOR_WIRE_TOLERANCE:g}. With gmsh (else noted as skipped): a '
+                     f'sphere a = {_RADIUS:g} m at 1 V in a {_EXTERIOR_BOX:g} m cube (tetrahedra '
+                     f'{_EXTERIOR_SIZES[0]:g} m, {_EXTERIOR_SIZES[1]:g} m on the sphere, geometry_order 2), C = 4 pi '
+                     f'eps0 a within {_EXTERIOR_SPHERE_TOLERANCE:g}. error = number of failed sub-checks, tolerance '
+                     '0.'),
+        specs=_exterior_specs, check=_check_exterior_models, backends=('cpu',)),
 )

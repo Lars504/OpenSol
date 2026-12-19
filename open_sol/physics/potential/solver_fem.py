@@ -73,6 +73,10 @@ class FEMPotentialMixin(DCShellMixin):
         self._periodic = []
         self.periodic_faces = frozenset()
         self._layer_nodes = np.zeros(0, dtype=np.int64)
+        # BEM exterior (set_bem_exterior; fem.bem_coupling): its window faces, and (faces, coefficient [c units],
+        # max boundary dofs) of the block built at assembly onto system.exterior (None: no exterior)
+        self.bem_faces = frozenset()
+        self._exterior_setup = None
         # contact layers (add_contact_layer; contact_layers.py) and the elements their sides are grouped on
         self.contact_layers = []
         self._contact_solved = None
@@ -110,6 +114,8 @@ class FEMPotentialMixin(DCShellMixin):
         """Assembly when dirty, one solve and the published fields."""
         if self.system.operator_dirty:
             self.rebuild_operator()
+        if self._exterior_setup is not None:   # value-only changes skip the assembly: the planes' values here
+            self._exterior_planes()
         extra = self._electrodes.load(self.system, self._ring_scale()) if self._electrodes else None
         seebeck = self._seebeck_load()
         if seebeck is not None:
@@ -327,10 +333,14 @@ class FEMPotentialMixin(DCShellMixin):
 
     # --- open boundaries (open_boundaries.py) --------------------------------
     def set_face_bc(self, face, bc, keep_sequence=False) -> None:
-        """FEMDiffusionPhysicsBase[3D].set_face_bc; a face of a periodic condition takes no other condition."""
+        """FEMDiffusionPhysicsBase[3D].set_face_bc; a face of a periodic condition or of the BEM exterior takes no
+        other condition."""
         if face in self.periodic_faces:
             raise ValueError(f"{self.spec.label} '{self.name}': {face} is a face of a periodic condition; no other "
                              'face condition applies there')
+        if face in self.bem_faces:
+            raise ValueError(f"{self.spec.label} '{self.name}': {face} is a face of the BEM exterior (open space "
+                             'beyond it); no other face condition applies there')
         super().set_face_bc(face, bc, keep_sequence=keep_sequence)
 
     def add_periodic_condition(self, condition) -> None:
@@ -343,6 +353,10 @@ class FEMPotentialMixin(DCShellMixin):
         from .open_boundaries import check_stretch_periodic, periodic_face_pairs
         label = f"{self.spec.label} '{self.name}'"
         faces = tuple(condition.faces)
+        if self._exterior_setup is not None:
+            raise ValueError(f'{label}: periodic condition {condition.name!r} beside a BEM exterior: the exterior '
+                             'boundary images its other window faces as infinite planes; a periodic structure has no '
+                             'such exterior')
         if self.axisymmetric and (condition.symmetry.kind == 'rotation' or {'x_lo', 'x_hi'} & set(faces)):
             raise ValueError(f'{label}: an axisymmetric model takes a periodic condition only as a translation along '
                              f'z (y_lo -> y_hi); {condition.name!r} is a {condition.symmetry.kind} on '
@@ -362,11 +376,14 @@ class FEMPotentialMixin(DCShellMixin):
         self._source_dirty = True
 
     def set_infinite_elements(self, mask, kind: str, center, axis: str = 'z', pole_distance: float = 0.0):
-        """FEMDiffusionPhysicsCommon.set_infinite_elements (ground at infinity: the outer surface and the elements
-        beyond it held at 0 V, a voltage reference), then the layer's inside nodes for check_layer_contents (at every
-        assembly: no held region, electrode or outline condition there) and the stretch against the periodic
-        conditions (check_stretch_periodic); returns the map."""
+        """Refused beside a BEM exterior (set_bem_exterior); FEMDiffusionPhysicsCommon.set_infinite_elements (ground
+        at infinity: the outer surface and the elements beyond it held at 0 V, a voltage reference), then the layer's
+        inside nodes for check_layer_contents (at every assembly: no held region, electrode or outline condition
+        there) and the stretch against the periodic conditions (check_stretch_periodic); returns the map."""
         from .open_boundaries import check_stretch_periodic, layer_only
+        if self._exterior_setup is not None:
+            raise ValueError(f"{self.spec.label} '{self.name}': a BEM exterior and infinite elements are two open "
+                             'boundaries; keep one')
         mapping = super().set_infinite_elements(mask, kind, center, axis=axis, pole_distance=pole_distance)
         window = tuple(float(value) for value in self.domain.mesh.window)
         check_stretch_periodic(mapping, self.system.full.dof_points(), self._periodic, window,
@@ -374,6 +391,144 @@ class FEMPotentialMixin(DCShellMixin):
         self._layer_nodes = layer_only(self._element_nodes(), mapping.layer, mapping.inner)
         self.system.operator_dirty = True
         return mapping
+
+    # --- BEM exterior (fem.bem_coupling; definition_bem_exterior.py) ----------
+    def set_bem_exterior(self, faces, coefficient, max_boundary_dofs=None) -> None:
+        """Exact open space beyond the outer faces `faces` (window faces): a homogeneous exterior of `coefficient`
+        (sigma [S/m] / eps_r, x spec.coefficient_scale) joins the operator as the dense symmetric Steklov block of
+        fem.bem_coupling on their trace dofs, built at the next assembly (refused above max_boundary_dofs trace dofs,
+        None: bem_coupling.MAX_BOUNDARY_DOFS, or the free host memory) and rebuilt when a plane changes kind. The other
+        window faces are infinite planes by images, one per axis at most: insulating / mirror (Neumann 0) or grounded
+        (0 V; a voltage region holding one counts its window part in held fluxes, the terminal matrix balances it).
+        The faces keep insulation in the FEM (the block carries their flux) and take no other condition (set_face_bc
+        raises). 3D: ground at infinity (a voltage reference); planar 2D: zero net flux into the exterior, a free
+        potential at infinity (no reference unless a plane is grounded). Not axisymmetric, beside infinite elements or
+        periodic conditions, on a moving mesh; once per physics, before the first assembly."""
+        from ...fem.bem_coupling import MAX_BOUNDARY_DOFS, checked_coefficient
+        label = f"{self.spec.label} '{self.name}'"
+        if self.axisymmetric:
+            raise ValueError(f'{label}: the BEM exterior is planar 2D or 3D (the axisymmetric kernel is not built)')
+        if self._exterior_setup is not None:
+            raise ValueError(f'{label}: one BEM exterior per physics (select all of its faces in one feature)')
+        if self.infinite is not None:
+            raise ValueError(f'{label}: a BEM exterior and infinite elements are two open boundaries; keep one')
+        if self.periodic_faces:
+            raise ValueError(f'{label}: a BEM exterior beside periodic conditions (faces '
+                             f'{", ".join(sorted(self.periodic_faces))}): the exterior images the other window '
+                             'faces as infinite planes; a periodic structure has no such exterior')
+        requested = set(faces)
+        unknown = sorted(requested - set(self._faces))
+        faces = tuple(face for face in self._faces if face in requested)
+        if unknown or not faces:
+            raise ValueError(f'{label}: the BEM exterior needs window faces of {self._faces}, got '
+                             f"{', '.join(unknown) or 'none'}")
+        set_faces = [face for face in faces if not (self.bcs[face].kind == 'neumann' and not (self.bcs[face].value
+                                                                                               or 0.0))]
+        if set_faces:
+            raise ValueError(f"{label}: the BEM exterior faces {', '.join(set_faces)} already carry a face condition "
+                             '(open space lies beyond them)')
+        held = [region.name for region in self.held_regions if set(region.faces) & set(faces)]
+        if held:
+            raise ValueError(f"{label}: held regions {', '.join(held)} hold faces of the BEM exterior")
+        limit = MAX_BOUNDARY_DOFS if max_boundary_dofs is None else int(max_boundary_dofs)
+        if limit < 1:
+            raise ValueError(f'{label}: max_boundary_dofs must be >= 1, got {max_boundary_dofs!r}')
+        coefficient = checked_coefficient(coefficient) * self.spec.coefficient_scale
+        self._exterior_setup = (faces, coefficient, limit)
+        self.bem_faces = frozenset(faces)
+        self.system.operator_dirty = True
+
+    def set_exterior_coefficient(self, coefficient) -> None:
+        """New exterior sigma / eps_r of set_bem_exterior (a reused sweep build): the unit block is kept, the operator
+        re-assembled and factorised."""
+        from ...fem.bem_coupling import checked_coefficient
+        if self._exterior_setup is None:
+            raise ValueError(f"{self.spec.label} '{self.name}': no BEM exterior (set_bem_exterior)")
+        faces, _, limit = self._exterior_setup
+        self._exterior_setup = (faces, checked_coefficient(coefficient) * self.spec.coefficient_scale, limit)
+        self.system.operator_dirty = True
+
+    def _exterior_planes(self) -> tuple:
+        """((face, sign), ...) of the window faces outside the BEM exterior: +1 insulating (Neumann 0), -1 grounded
+        (Dirichlet at the reference); ValueError for any other condition or a tied (floating / charge / current)
+        electrode on one (an infinite plane carries neither)."""
+        label = f"{self.spec.label} '{self.name}'"
+        planes = []
+        for face in self._faces:
+            if face in self.bem_faces:
+                continue
+            bc = self.bcs[face]
+            if bc.kind == 'neumann' and not (bc.value or 0.0):
+                planes.append((face, 1.0))
+            elif bc.kind == 'dirichlet' and float(bc.value) == self.reference_value:
+                planes.append((face, -1.0))
+            else:
+                value = bc.value if bc.kind != 'robin' else bc.external
+                raise ValueError(f'{label}: face {face} lies outside the BEM exterior boundary, so it is an infinite '
+                                 f'plane (images): it must be insulating (Neumann 0) or grounded (0 V), not {bc.kind} '
+                                 f'{value!r}; put it in the exterior boundary or change its condition')
+        tied = [region.name for region in self.drive_regions if set(region.faces) - self.bem_faces]
+        if tied:
+            raise ValueError(f"{label}: the floating / charge / current-driven regions {', '.join(tied)} hold window "
+                             'faces outside the BEM exterior, which are infinite planes there (no tied electrode)')
+        return tuple(planes)
+
+    def _update_exterior(self) -> None:
+        """Build the exterior block on system.exterior for the current planes (fem.bem_coupling), or re-scale it to
+        the current coefficient; kept while the planes repeat."""
+        if self._exterior_setup is None:
+            return
+        from ...fem.bem_coupling import exterior_block, exterior_surface
+        label = f"{self.spec.label} '{self.name}'"
+        system = self.system
+        if system.geometry is not system.mesh:
+            raise NotImplementedError(f'{label}: a BEM exterior on a moving mesh is not supported')
+        faces, coefficient, limit = self._exterior_setup
+        planes = self._exterior_planes()
+        block = system.exterior
+        if block is None or block.planes != planes:
+            surface = exterior_surface(system.mesh, system.order, {face: system._window_side(face) for face in faces},
+                                       planes, label=f'{label} BEM exterior')
+            system.set_exterior_block(exterior_block(surface, coefficient, max_boundary_dofs=limit,
+                                                     label=f'{label} BEM exterior'))
+        elif block.coefficient != coefficient:
+            system.set_exterior_block(block.with_coefficient(coefficient))
+
+    def exterior_flux(self) -> float:
+        """Flux [flux_unit; planar 2D per metre] leaving the window through the BEM exterior faces into the exterior at
+        the last solve (> 0 out; the drawn window, no mirror factor; planar 2D without a grounded plane ~0, the
+        gauge); 0.0 without an exterior."""
+        block = self.system.exterior
+        if block is None:
+            return 0.0
+        if self.system.n_solves == 0:
+            raise RuntimeError(f"{self.spec.label} '{self.name}': the exterior flux needs a solve first")
+        return block.outward_flux(self.system.values)
+
+    def exterior_plane_region(self):
+        """The voltage region holding the grounded planes of the BEM exterior (None: no exterior, no grounded plane
+        or no region holds one): its terminal-matrix row and column come from the balance (terminal_matrix).
+        ValueError when several regions hold them, or another reference (an electrolyte, a Robin / Stern condition)
+        breaks the balance."""
+        block = self.system.exterior
+        if block is None:
+            return None
+        grounded = {face for face, sign in block.planes if sign < 0.0}
+        holders = [region for region in self.held_regions if region.drive == 'voltage' and any(
+            face in grounded and _face_held_by(self.bcs[face], region) for face in region.faces)]
+        if not holders:
+            return None
+        label = f"{self.spec.label} '{self.name}'"
+        if len(holders) > 1:
+            names = ', '.join(region.name for region in holders)
+            raise ValueError(f'{label}: the grounded planes of the BEM exterior are held by {names}: they meet'
+                             ' at infinity (one terminal); select them in one voltage feature')
+        conditions = [condition for condition, _ in self.system.face_conditions.values()]
+        conditions += [entry[1] for entry in self._outline_conditions()]
+        if self.system.loss_coefficient.any() or any(condition.kind == 'robin' for condition in conditions):
+            raise ValueError(f'{label}: a terminal matrix with a grounded BEM-exterior plane needs the plane as the '
+                             'only reference beside the terminals (no electrolyte or Robin / Stern condition)')
+        return holders[0]
 
     def set_mirror_faces(self, faces) -> None:
         """Mirror planes of the model on the window edge (core.mirror.mirror_faces: EM mirror faces, symmetry feature
@@ -499,13 +654,15 @@ class FEMPotentialMixin(DCShellMixin):
 
     def _before_assembly(self) -> None:
         """With an infinite-element layer: nothing held or set on an outline inside it (open_boundaries.
-        check_layer_contents). With contact layers: no voltage outline on a film, no film beside an unsolved held
+        check_layer_contents). With a BEM exterior: its block for the current planes (_update_exterior). With contact
+        layers: no voltage outline on a film, no film beside an unsolved held
         electrode (contact_layers.check_dc_contact_layers). With tied electrodes: ValueError unless a voltage reference
         exists (has_voltage_reference): without one the potential level of the electrodes is undetermined (a singular
         operator)."""
         if self.infinite is not None:
             from .open_boundaries import check_layer_contents
             check_layer_contents(self)
+        self._update_exterior()   # before the reference check: a 3D exterior / grounded plane is one
         if self.contact_layers:
             check_dc_contact_layers(self)
         if self._electrodes and not has_voltage_reference(self.system, self._outline_conditions()):

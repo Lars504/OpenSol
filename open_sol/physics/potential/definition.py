@@ -53,6 +53,8 @@ from .mhd import EMF_COUPLING as MHD_EMF_COUPLING, MOTIONAL_DRIVE_ROWS, MOTIONAL
 from .solver_fem3d import FEMHeldRegion3D, FEMPotentialPhysics3D
 from .forces import ELECTROSTATIC_FORCE_FEATURE
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
+from .definition_bem_exterior import (bem_exterior_feature, enabled_exterior, exterior_solve_text,
+                                      with_exterior_build_time)
 from .definition_ferroelectric import ferroelectric_refusal
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,
                                         contact_layer_build_time, contact_layer_feature, contact_layer_scalar_names)
@@ -820,8 +822,11 @@ _SCALAR_OUTPUTS_HELP = {
 def _has_anchor(vctx, physics_spec):
     """True when an enabled voltage or terminal feature with drive voltage (definition_terminals.anchors: a floating /
     charge / current-driven one does not fix the level), an enabled electrolyte with ions or infinite elements exist,
-    or an antiperiodic phi wrap / periodic_condition fixes the level (no constant mode)."""
+    an antiperiodic phi wrap / periodic_condition fixes the level (no constant mode), or a 3D bem_exterior (ground at
+    infinity; planar 2D holds the net flux instead)."""
     if antiperiodic_wrap(vctx) or has_infinite_elements(physics_spec) or antiperiodic_cut(vctx, physics_spec):
+        return True
+    if vctx.spec.is_3d and enabled_exterior(physics_spec):
         return True
     return any(anchors(feature) or _electrolyte_anchors(vctx, feature) for feature in physics_spec.features)
 
@@ -1314,7 +1319,8 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
                         'the fixed-voltage fields plus each waveform value times its basis field.')
     if drives:
         solve_text = (solve_text or words.solution) + drive_solve_text(drives, driven_waveforms, fem_order != 0)
-    open_text = open_boundary_solve_text(context.physics_spec) if fem_order else ''
+    open_text = (open_boundary_solve_text(context.physics_spec) + exterior_solve_text(context.physics_spec)
+                 if fem_order else '')
     if open_text:
         solve_text = (solve_text or words.solution) + open_text
     if nonlinear:
@@ -1702,6 +1708,7 @@ def _potential_physics_type(kind):
         periodic_feature(kind),   # periodic / antiperiodic / sector ties (open_boundaries.py; element meshes)
         contact_layer_feature(kind),   # thin films / contact resistances (definition_contact_layers; element meshes)
         current_shell_feature(kind),   # thin conducting / dielectric shells (definition_shells; element meshes)
+        bem_exterior_feature(kind),   # exact open exterior by FEM-BEM (definition_bem_exterior; element meshes)
     )
     if spec.with_ions:
         features += (FeatureType(
@@ -1760,8 +1767,9 @@ def _potential_physics_type(kind):
         validate=_make_validate(kind),
         memory_estimate=_make_memory_estimate(kind),
         time_estimate=with_breakdown_time(_make_time_estimate(kind)),
-        # the film split and matrices (definition_contact_layers), the shell matrices (definition_shells)
-        build_time_estimate=with_shell_build_time(contact_layer_build_time),
+        # the film split and matrices (definition_contact_layers), the shell matrices (definition_shells), the BEM
+        # exterior block (definition_bem_exterior)
+        build_time_estimate=with_exterior_build_time(with_shell_build_time(contact_layer_build_time)),
         scalar_outputs=with_force_scalars(with_breakdown_scalars(_make_scalar_outputs(kind))),
         scalar_outputs_help=_SCALAR_OUTPUTS_HELP[kind] + FILM_SCALARS_HELP[kind] + SHELL_SCALARS_HELP[kind] + (
             force_scalars_help(None) + BREAKDOWN_SCALARS_HELP if spec.with_ions else ''),
@@ -1776,6 +1784,7 @@ def _selftest_cases():
     """The potential SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
     from .selftests import SELFTEST_CASES
     from .selftests_axisymmetric import AZIMUTHAL_SELFTEST_CASES
+    from .selftests_bem import BEM_EXTERIOR_SELFTEST_CASES
     from .selftests_breakdown import BREAKDOWN_SELFTEST_CASES
     from .selftests_contact_layers import CONTACT_LAYER_SELFTEST_CASES
     from .selftests_coordinates import COORDINATE_SELFTEST_CASES
@@ -1792,7 +1801,7 @@ def _selftest_cases():
             + FEM_3D_SELFTEST_CASES + ELECTROLYTE_SELFTEST_CASES + MIRROR_SELFTEST_CASES
             + TERMINAL_NETWORK_SELFTEST_CASES + TERMINAL_SELFTEST_CASES + FORCE_SELFTEST_CASES
             + BREAKDOWN_SELFTEST_CASES + OPEN_BOUNDARY_SELFTEST_CASES + CONTACT_LAYER_SELFTEST_CASES
-            + CURRENT_SHELL_SELFTEST_CASES)
+            + CURRENT_SHELL_SELFTEST_CASES + BEM_EXTERIOR_SELFTEST_CASES)
 
 
 def register(registry):

@@ -625,6 +625,27 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Images (`LaplacePanels.mirrored`) enter with sign -1 (grounded plane); the 2D kernel's R0 shift is only valid
   without images (the image pair cancels it).
 
+- P1 traces (`galerkin_rows`, `double_layer_rows`, `surface_curls`, `trace_mass`; fem.bem_coupling): normals follow
+  the corner order (3D counter-clockwise, 2D the LEFT normal of c0 -> c1); the double layer is set to 0 in a panel's
+  own plane (coplanar pairs, the principal value), so own-face and seam-image pairs need no special case.
+- `surface_triangles.py` (moved from acoustics/surface3d, which re-exports it): flat sub-triangles of curved faces for
+  every BEM; `surface_mesh.py` is unrelated.
+
+## FEM-BEM exterior (`bem_coupling.py`; runtime: physics/potential bem_exterior)
+- Symmetric Costabel coupling: D = W + B^T V^-1 B per unit exterior coefficient, B = M / 2 - K (P0 test, P1 trial on
+  the window-face trace; P2 faces split at their chord midpoints, so the hats sit on the P2 dofs: a variational
+  crime). The block is SPD (3D) / PSD with D 1 = 0 projected (planar 2D zero net flux gauge, V shifted by ln R0 of
+  every image set: the gauge's V~^-1 is shift invariant). Keep any change symmetric: the direct and PCG solvers
+  assume it (DiffusionDirectSolver symmetric_known).
+- Window faces outside Gamma are image planes; an image set reverses its corner order for an odd count of
+  reflections so its computed normal stays outward (curls, double layer); signs multiply. Two planes on one axis
+  are refused (infinite images).
+- FEMDiffusionSystemCommon.set_exterior_block: the block enters every assembly as the KeptTerms term 'exterior'
+  (key: the assembly map / full map and the block object; a new coefficient is a new block), dense n^2 in the
+  pattern sum, reduced split and factor; anchored_dofs only when block.anchors. Refused beside infinite elements,
+  on interface-split trace dofs and on inactive trace dofs. Guards (max_boundary_dofs, host memory) run before any
+  dense allocation; the estimators (exterior_bytes / flops) must follow steklov_unit's arrays.
+
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh
   parts skip without gmsh. Shared helpers: selftests_mesh_sizes3d (.geo field trees, refusal text, ring specs; grep its

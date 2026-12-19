@@ -19,7 +19,9 @@ by convention.
   class (floating / charge / current), minus the base (sources, Neumann and Robin drives and the targets cancel); the
   hybrid matrix (rows: fluxes of voltage terminals, potentials of tied ones) becomes Maxwell through
   terminal_network.maxwell_from_hybrid. The last solve comes back through solve_state. One solve per column, no block
-  solve: the column inputs are condition values the system's own solve turns into lifts. With an iterative (PCG)
+  solve: the column inputs are condition values the system's own solve turns into lifts. A voltage region holding the
+  grounded planes of a BEM exterior gets its row and column from the flux balance and the uniform state instead
+  (_plane_balance: the plane is infinite, its images hold it at 0 V). With an iterative (PCG)
   linear role the difference columns are accurate only to the solver tolerance relative to the full rhs (strong
   sources or high voltages cost digits): prefer a direct back end there.
 Both refuse before the first solve or after an unsolved change, with a nonlinear electrolyte, during an optimization
@@ -128,6 +130,7 @@ def fem_terminal_matrix(solver) -> tuple:
     factors = [solver.mirror_factor(region) for region in regions]
     ring = solver._ring_scale()   # system loads / reactions are per radian on (r, z)
     electrodes = solver._electrodes
+    plane = solver.exterior_plane_region()   # a grounded BEM-exterior plane: its row and column by balance
 
     def solved(extra, region):
         system.solve(None, extra)
@@ -141,6 +144,8 @@ def fem_terminal_matrix(solver) -> tuple:
     try:
         base = solved(None, None)
         for column, region in enumerate(regions):
+            if region is plane:
+                continue
             if region.drive != 'voltage':
                 hybrid[:, column] = solved(electrodes.unit_load(system, region, ring), region) - base
                 continue
@@ -154,12 +159,27 @@ def fem_terminal_matrix(solver) -> tuple:
         system.restore_solve_state(state)
         solver._source_dirty = source_dirty
         solver._values_changed()   # V of the restored values (set_held_voltage of held elements published others)
+    if plane is not None:
+        _plane_balance(hybrid, tied, regions.index(plane))
     try:
         maxwell = maxwell_from_hybrid(hybrid, tied, factors)
     except ValueError as error:
         raise ValueError(f'{label}: terminal matrix of {", ".join(region.name for region in regions)}: {error}'
                          ) from error
     return tuple(region.name for region in regions), maxwell
+
+
+def _plane_balance(hybrid, tied, index) -> None:
+    """Row and column `index` of a hybrid matrix in place for the voltage region holding the grounded planes of a BEM
+    exterior (fem.bem_coupling images): an infinite plane carries charge / current beyond the window that no reaction
+    sees, and its images hold it at 0 V. Row: the balance of every column (the terminal fluxes, the unit load of a
+    tied column, and the plane's sum to 0: nothing reaches infinity past a grounded plane). Column: the uniform state
+    (every voltage terminal and the plane + 1 V: no flux, the tied potentials + 1) minus the other voltage columns."""
+    others = ~tied
+    others[index] = False
+    columns = np.arange(hybrid.shape[1]) != index
+    hybrid[index, columns] = -(hybrid[others][:, columns].sum(axis=0) + tied[columns])
+    hybrid[:, index] = tied.astype(np.float64) - hybrid[:, others].sum(axis=1)
 
 
 def _label(solver) -> str:

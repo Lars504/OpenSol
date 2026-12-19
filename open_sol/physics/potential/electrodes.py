@@ -43,8 +43,11 @@ def check_drive_region(region, kind, label) -> None:
 def has_voltage_reference(system, outline_conditions) -> bool:
     """True when something fixes the potential level besides the tied electrodes: a held element region or fixed dof
     (voltage terminals, the infinite-element surface), a Dirichlet or Robin outer face / outline / interface (drive
-    faces are Neumann 0), a volumetric loss (a linear electrolyte) or an antiperiodic tie."""
+    faces are Neumann 0), a volumetric loss (a linear electrolyte), an antiperiodic tie or an anchoring BEM exterior
+    (3D: ground at infinity; fem.bem_coupling)."""
     if system.held or any(len(entry[0]) for entry in system.fixed_dofs) or system.loss_coefficient.any():
+        return True
+    if system.exterior is not None and system.exterior.anchors:
         return True
     if system.periodic is not None and system.periodic.antiperiodic:
         return True
