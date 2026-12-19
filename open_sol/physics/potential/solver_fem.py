@@ -23,6 +23,7 @@ from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, c
                              film_quadratic, film_trace_terms, make_contact_layer)
 from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS, species_concentration
+from .mhd import MOTIONAL_DRIVE_SLOT
 from .piezoresistive import RESISTIVITY_CHANGE_SLOT, piezoresistive_tensor
 from .shells import DCShellMixin
 from .solver import (DRIVE_VOLTAGE_PREFIX, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT,
@@ -46,6 +47,7 @@ class FEMPotentialMixin(DCShellMixin):
     _axes = 'xy'   # E / flux components of the per-element fields
     _plane_tolerance = MERGE_TOLERANCE   # x the longest window side: a node this close to a window plane lies on it
     mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held fluxes join images
+    motional = None   # mhd.MotionalCurrentsFEM3D of enable_motional_emf (MHD couplings, tetrahedra only), None without
 
     def _init_potential(self, kind) -> None:
         """kind 'currents' / 'electrostatics' and its schema (before _init_fem)."""
@@ -102,6 +104,8 @@ class FEMPotentialMixin(DCShellMixin):
             self.fields['q_joule'] = xp.zeros(count, dtype=DTYPE)
         if self.spec.with_ions:   # tetrahedra: no electrolytes, rho_ion stays 0 (the state vocabulary of the type)
             self.fields['rho_ion'] = xp.zeros(count, dtype=DTYPE)
+        if self.motional is not None:
+            self.motional.allocate(self)
         self._source_dirty = True
 
     def materials_changed(self, names) -> None:
@@ -127,6 +131,13 @@ class FEMPotentialMixin(DCShellMixin):
         seebeck = self._seebeck_load()
         if seebeck is not None:
             extra = seebeck if extra is None else extra + seebeck
+        if self.motional is not None:   # int sigma (u x B) . grad v (MHD couplings)
+            motional = self.motional.load(self)
+            if motional is not None:
+                if seebeck is not None:   # q_joule would miss their cross term
+                    raise NotImplementedError(f"{self.spec.label} '{self.name}': a motional EMF (MHD) together with "
+                                              'a Seebeck current is not supported')
+                extra = motional if extra is None else extra + motional
         incident = self._incident_load()
         if incident is not None:
             extra = incident if extra is None else extra + incident
@@ -147,6 +158,10 @@ class FEMPotentialMixin(DCShellMixin):
         return math.inf
 
     def inject_source(self, name: str, array) -> None:
+        if name == MOTIONAL_DRIVE_SLOT and self.motional is not None:
+            self.motional.inject(array)
+            self._source_dirty = True
+            return
         if name == SEEBECK_SLOT and SEEBECK_SLOT in self.slot_names:
             self._inject_temperature_gradient(array)
             return
@@ -814,6 +829,8 @@ class FEMPotentialMixin(DCShellMixin):
         rendered coefficient arrays (_rendered_material_names)."""
         state = {'values': self.system.values.copy(), 'fields': host_copies(self.fields),
                  'incident_total': self._incident_total}
+        if self.motional is not None:   # the Lorentz force fields (renderer)
+            state['motional_force'] = np.array(to_host(self.motional.force))
         if materials:
             state['materials'] = host_copies(self._rendered_materials())
         return state
@@ -823,6 +840,8 @@ class FEMPotentialMixin(DCShellMixin):
         write_host_into(self.system.values, state['values'])
         write_host_copies(self.fields, state['fields'])
         self._incident_total = state['incident_total']
+        if 'motional_force' in state:
+            write_host_into(self.motional.force, state['motional_force'])
         if 'materials' in state:
             write_host_copies(self._rendered_materials(), state['materials'])
 
@@ -839,7 +858,8 @@ class FEMPotentialMixin(DCShellMixin):
     def _publish_fields(self, integrals, gradient):
         """V at the centroids, E = -grad V and flux = c E (element means), q_joule = the element dissipation density
         (its integral = the stiffness energy, so V I balances exactly; + the current shells' loss in the elements beside
-        them: shells.DCShellMixin._shell_heat)."""
+        them: shells.DCShellMixin._shell_heat). With a motional drive (MHD, tetrahedra): J = sigma (E + u x B), q_joule
+        = |J|^2 / sigma, then the drive's force J x B and checks (mhd.MotionalCurrentsFEM3D.publish)."""
         xp = self.xp
         fields = self.fields
         electric = -gradient
@@ -847,6 +867,9 @@ class FEMPotentialMixin(DCShellMixin):
         seebeck = self._seebeck_flux   # J = sigma E - sigma S grad T; J . E = the dissipation - sigma S grad T . E
         if seebeck is not None:
             flux = flux - seebeck
+        motional = None if self.motional is None else self.motional.flux   # J = sigma (E + u x B)
+        if motional is not None:
+            flux = flux + motional
         fields['V'][...] = xp.asarray(self.system.centroid_values(), dtype=DTYPE)
         for axis_index, axis in enumerate(self._axes):
             fields[f'E_{axis}'][...] = xp.asarray(electric[:, axis_index], dtype=DTYPE)
@@ -856,6 +879,8 @@ class FEMPotentialMixin(DCShellMixin):
             density = np.where(measure > 0.0, integrals['dissipation'] / np.where(measure > 0.0, measure, 1.0), 0.0)
             if seebeck is not None:
                 density = density - np.where(measure > 0.0, np.einsum('mc,mc->m', seebeck, electric), 0.0)
+            if motional is not None:   # |J|^2 / sigma
+                density = density + np.where(measure > 0.0, self.motional.joule_terms(electric), 0.0)
             shell_heat = self._shell_heat(measure)
             if shell_heat is not None:
                 density = density + shell_heat
@@ -865,6 +890,11 @@ class FEMPotentialMixin(DCShellMixin):
             for name in ('q_joule', *(f'{kind}_{axis}' for kind in ('E', 'flux') for axis in self._axes)):
                 if name in fields:
                     fields[name][off] = 0.0
+        if self.motional is not None:   # J x B, joule_loss and the MHD checks
+            joule = density if 'q_joule' in fields else None
+            if joule is not None and self.infinite is not None:
+                joule = np.where(self.infinite.layer | self.infinite.outside, 0.0, joule)
+            self.motional.publish(self, flux, joule, integrals['measure'])
 
     def _rhs_changed(self):
         self._source_dirty = True

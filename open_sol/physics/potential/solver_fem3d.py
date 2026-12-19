@@ -15,7 +15,8 @@ from ...fem.mesh3d import PLANE_TOLERANCE, sliver_warnings
 from ...fem.renderer3d import LagrangeSampleRenderer
 from .contact_layers import contact_layer_notes, contact_layer_warnings
 from .electrolyte import ION_CONCENTRATION_FIELDS
-from .renderer import THREE_D_FIELD_INFOS
+from .mhd import FORCE_FIELDS_3D, MOTIONAL_DRIVE_SLOT, MotionalCurrentsFEM3D
+from .renderer import MHD_FIELD_INFOS_3D, THREE_D_FIELD_INFOS
 from .solver import REMEDY_TEXT, RENDERERS
 from .solver_fem import FEMPotentialMixin
 
@@ -54,6 +55,7 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         self.diagonal_arrays = self._operator_arrays = self._rendered_material_names = DIAGONAL_ARRAYS[kind]
         self.flux_names = (*self.spec.flux_names, _FLUX_Z_NAMES[kind])
         self.finalize_warnings = []
+        self.runtime_warnings = []   # append-only (the MHD checks); the studies log new ones
         self._init_fem(domain, order, linear_solver, lambda: f"{self.spec.label} '{self.name}'", 'potential',
                        self.spec.anchor_text, REMEDY_TEXT)
         self.prepare(domain)
@@ -80,14 +82,45 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         for name in ('q_joule', 'rho_ion'):
             if name in fields:
                 state[name] = fields[name]
+        if self.motional is not None:   # lorentz_force_x / _y / _z
+            state.update(self.motional.state())
         return state
 
     def renderer(self):
-        """LagrangeSampleRenderer of the 2D field vocabulary (no ion concentrations) plus the z components."""
+        """LagrangeSampleRenderer of the 2D field vocabulary (no ion concentrations) plus the z components (and the
+        Lorentz force fields with a motional drive)."""
         infos = {name: info for name, info in RENDERERS[self.kind].field_infos.items()
                  if name not in ION_CONCENTRATION_FIELDS}
         infos.update(THREE_D_FIELD_INFOS[self.kind])
+        if self.motional is not None:
+            infos.update(MHD_FIELD_INFOS_3D)
         return LagrangeSampleRenderer(self, RENDERERS[self.kind].name, infos, lambda: f'solve {self.n_solves}')
+
+    def enable_motional_emf(self, circuit: str = 'open', length_scale: float = 0.0,
+                            velocity=()) -> MotionalCurrentsFEM3D:
+        """Accept the 'motional_drive' slot ((6, n_elements): u x B, B per element; the MHD coupling
+        flow_currents_motional_emf, before the first solve): J = sigma_dc (E + u x B) through the load int sigma (u x B)
+        . grad v, state / renderer fields lorentz_force_x / _y / _z (J x B per element), q_joule = |J|^2 / sigma,
+        scalars joule_loss [W], hartmann_number (length_scale, 0 = half the smallest window side) and
+        magnetic_reynolds_number (velocity: the flow's (u_x, u_y, u_z) state arrays). circuit: only 'open' (the 2D z
+        circuit; in 3D the current closes in the modelled volume). Electric currents only, one drive per physics,
+        no model mirror plane (the drive's parity is not mapped)."""
+        label = f"{self.spec.label} '{self.name}'"
+        if self.kind != 'currents':
+            raise ValueError(f'{label}: a motional EMF needs electric currents')
+        if self.motional is not None:
+            raise ValueError(f'{label} already has a motional drive (one MHD coupling per physics)')
+        if circuit != 'open':
+            raise ValueError(f"{label}: out_of_plane_circuit {circuit!r} is the 2D z circuit; on tetrahedra the "
+                             "current closes in the modelled volume (only 'open'; draw end plates as voltage "
+                             'features or conducting materials)')
+        if self.mirror_faces:
+            raise ValueError(f"{label}: a motional EMF beside the model's mirror planes "
+                             f"({', '.join(sorted(self.mirror_faces))}) is not supported: model the whole volume")
+        self.motional = MotionalCurrentsFEM3D(self, length_scale, velocity)
+        self.slot_names = (*self.slot_names, MOTIONAL_DRIVE_SLOT)
+        self._source_dirty = True
+        return self.motional
 
     # --- potential API (the definition callbacks on tetrahedra) --------------
     @property
@@ -115,8 +148,14 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         self.set_surface_condition(handle, BCSide('neumann', value=value))
 
     def scalars(self) -> dict:
-        """current_<feature> [A] or charge_<feature> [C] of every kept region; {} before a solve."""
-        return self._held_scalars() if self.system.n_solves else {}
+        """current_<feature> [A] or charge_<feature> [C] of every kept region (+ the MHD scalars of a motional drive:
+        MotionalCurrentsFEM3D.scalars); {} before a solve."""
+        if not self.system.n_solves:
+            return {}
+        scalars = self._held_scalars()
+        if self.motional is not None:
+            scalars.update(self.motional.scalars())
+        return scalars
 
     def held_flux(self, region: FEMHeldRegion3D) -> float:
         """Flux [A | C] leaving the held faces / interface faces / elements of `region` into the domain (> 0 out): outer
@@ -204,6 +243,8 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
             return self.element_field(self.fields[attribute])
         if component in self.diagonal_arrays:
             return self.element_field(getattr(self.domain.materials, component))
+        if self.motional is not None and component in FORCE_FIELDS_3D:
+            return self.element_field(self.motional.force[FORCE_FIELDS_3D.index(component)])
         raise KeyError(f"{spec.label} '{self.name}' has no field '{component}'")
 
     # --- internals ------------------------------------------------------------

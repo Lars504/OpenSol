@@ -151,16 +151,22 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   conductivity at the next solid solve, not on its own `materials_changed`. One-way; electric_currents_ac /
   _transient are not wired (diagonal conductivity there).
 - Inductionless MHD (`definitions_mhd.py`, model and staggered scheme in its header; solver side
-  `physics/potential/mhd.py`): flow_currents_motional_emf (laminar_flow -> electric_currents 'motional_drive', one
-  float32 (6, nx, ny) slot: u x B rows and B rows, so the force side needs no B) and currents_flow_lorentz_force
-  (the currents' lorentz_force_x / _y -> the flow's body_force_* as 'sum' contributors: heat_flow_buoyancy overwrites
-  the same slots, so the two cannot share a flow). 2D tensor meshes only, one mesh for flow / currents /
-  magnetostatics (3D: currents run on tetrahedra, fluid_flow_3d on the tensor grid; the TetrahedronTransfer between
-  them exists, the MHD types do not opt in yet: no `tetrahedron_transfer`, 3D refused in `_validate_emf`). The EMF type's `target_scalar_outputs` (MHD_SCALARS)
-  is how a coupling adds '<target>_<scalar>' names to `scalar_output_names`; the scalars only exist after
-  enable_motional_emf (create). The stationary loop's Picard gain is ~(2 Ha / pi)^2: diverges above Ha ~ 1.5
-  without anderson_depth (validation warning); the time-dependent explicit force raises on 2 every dt_lbm sigma B^2 /
-  rho > 1. Selftest `selftests_mhd.py` (Hartmann flow).
+  `physics/potential/mhd.py`): flow_currents_motional_emf (laminar_flow / fluid_flow_3d -> electric_currents
+  'motional_drive', one float32 slot of u x B rows and B rows, (6, nx, ny) in 2D, (6, n_elements) on tetrahedra, so
+  the force side needs no B) and currents_flow_lorentz_force (the currents' lorentz_force_x / _y (/ _z) -> the flow's
+  body_force_* as 'sum' contributors: heat_flow_buoyancy overwrites the same slots, so the two cannot share a flow).
+  2D: one tensor mesh for flow / currents / magnetostatics (`_planar_tensor_issues`). 3D: fluid_flow_3d on its
+  tensor grid, electric_currents on tetrahedra, magnetostatics_3d (optional) on the currents' mesh; the EMF type is
+  mesh_transfer 'field' + partner_materials (the painted viscosity > 0 masks u x B to the fluid, rho / viscosity feed
+  the braking-rate check), u_x / u_y / u_z are moved separately (scalar views only) and the motional term is built
+  per element in `MotionalDrive3D`; the force type is 'value' conservative (totals kept on the flow grid). Both carry
+  `tetrahedron_transfer`. 3D refuses (`_three_d_issues`): out_of_plane_circuit 'shorted' (2D only; 'open' is the
+  inert default), model mirror planes, currents not on tetrahedra, a flow other than fluid_flow_3d. The EMF type's
+  `target_scalar_outputs` (MHD_SCALARS) is how a coupling adds '<target>_<scalar>' names to `scalar_output_names`;
+  the scalars only exist after enable_motional_emf (create). The stationary loop's Picard gain is ~(2 Ha / pi)^2:
+  diverges above Ha ~ 1.5 without anderson_depth (validation warning); the time-dependent explicit force raises on
+  2 every dt_lbm sigma B^2 / rho > 1 (3D: per element, fluid elements only). Selftest `selftests_mhd.py` (2D
+  Hartmann flow); 3D by `examples/multiphysics/analytic_mhd_hartmann_duct_3d.json`.
 
 ## Couplings across meshes
 - `CouplingType.mesh_transfer` / `value_kind` / `partner_materials` (comments in model/schema.py): 'field' transforms

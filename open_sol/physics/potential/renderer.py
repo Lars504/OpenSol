@@ -1,9 +1,10 @@
 """CurrentsRenderer / ElectrostaticsRenderer: window-shaped V, E, flux, source, Joule and ion-concentration fields
-of a PotentialPhysics (electric_currents / electrostatics); THREE_D_FIELD_INFOS, the z components on tetrahedra."""
+of a PotentialPhysics (electric_currents / electrostatics); THREE_D_FIELD_INFOS, the z components on tetrahedra;
+MHD_FIELD_INFOS(_3D), the Lorentz force fields of a motional drive."""
 from ...core.renderer import FieldInfo, PhysicsRenderer, polar_field_infos
 from ...model.schema import OPTIMIZATION_STUDY
 from .electrolyte import ION_CONCENTRATION_FIELDS
-from .mhd import CURRENT_Z_FIELD, FORCE_FIELDS
+from .mhd import CURRENT_Z_FIELD, FORCE_FIELDS, FORCE_FIELDS_3D
 
 _ION_CONCENTRATION_INFOS = {   # computed on demand from V (PotentialPhysics.ion_concentration), not in state()
     name: FieldInfo(name, f'Ion concentration, species {index}', unit='mol/L', cmap='viridis')
@@ -42,6 +43,12 @@ MHD_FIELD_INFOS = {
                                parity='polar_x'),
     FORCE_FIELDS[1]: FieldInfo(FORCE_FIELDS[1], 'Lorentz force density y', unit='N/m^3', signed=True, cmap='RdBu_r',
                                parity='polar_y'),
+}
+# ... and on tetrahedra (FEMPotentialPhysics3D.motional): the three force components (J_z is a 3D field anyway)
+MHD_FIELD_INFOS_3D = {
+    **MHD_FIELD_INFOS,
+    FORCE_FIELDS_3D[2]: FieldInfo(FORCE_FIELDS_3D[2], 'Lorentz force density z', unit='N/m^3', signed=True,
+                                  cmap='RdBu_r', parity='polar_z'),
 }
 
 
