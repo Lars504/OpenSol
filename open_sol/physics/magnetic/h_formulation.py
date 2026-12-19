@@ -58,7 +58,32 @@ prolonged (_solve), so every Newton, Schur and saddle solve stays on the full do
 (window_mirror_factor; a region reaching a cut x the copies, one off the cuts is one copy, its magnetisation that of
 the drawn part). Refused at the build: a conductor with a transport current (the held line field would need the
 row / ring of its copies), an external field that is no image of itself (sign R B0 != B0), a face condition or mirror
-plane on a cut, a rotation beside a mirror plane or another condition, an edge tied to minus itself.
+plane on a cut, a rotation beside a mirror plane or another condition, an edge tied to minus itself, infinite elements.
+
+Infinite elements (set_infinite_elements, fem.infinite_elements): in the layer H is the covariant pullback F^T H' of the
+physical field at the mapped point (H . dx = H' . dx': the edge circulations are unchanged), so its Whitney mass takes
+mu0 det F F^-1 F^-T (axisymmetric x r' / r, the weights holding r) and, the 2D curl being a density (curl' H' = curl H /
+det F), its curl weight is int dA / det F (axisymmetric int r' / det F dA) in place of w_K: the layer joins the linear
+element blocks (one operator, the kept factor and its reuse unchanged). The tangential edges of its outer surface and
+every edge of the elements beyond it (corners of a ring inscribed in the window) are held at 0. The layer is air
+(rho_air, mu0); no conductor, superconductor, saturable material or probe in it or beyond it, no periodic condition.
+Transport currents beside it hold no line-field profile (the layer carries their field): planar ones must sum to zero
+at every step unless an odd mirror plane images each with the opposite current (a 2D net current has a log-divergent
+inductance; ValueError per step, _check_net_current); axisymmetric ring currents (a dipole far field) are free. Their
+voltage is then -lambda_c x depth.
+External field beside it: applied at infinity. The unknowns are the total H in the modelled region (the map's `inner`
+elements) and the reduced H - f(t) H0 in the layer, joined by the lift g = f(t) H0 . (p_hi - p_lo) on the interface
+edges (the layer reads h - g: its J offset f J(g) per layer element, and the mass term's -D_t f M_layer g); the applied
+part of the layer, which solves mu0 d(f H0)/dt + curl E0 = 0 with the Faraday field E0 = mu0 f' (H0_y (x - c_x) - H0_x
+(y - c_y)) about the layer centre c (axisymmetric E0_phi = -mu0 f' H0_z r / 2), adds only its boundary term on the
+interface, D_t f x curl sign x s_K int_e E0 W_e . t (r) dl per interface edge of a layer element K (_interface_load):
+B_n stays continuous and E_t too, without any integral over the unbounded exterior (the air there carries no E0 /
+rho_air current). D_t f is the BDF rate of f with the committed lift factor 0 at rest. Held faces of the modelled region
+keep the applied field; natural faces (magnetic insulation, odd mirror planes) need E0 = 0 on them (the field along the
+face, the centre on its line), perfect magnetic conductor / even faces of the modelled region a field crossing them at
+right angles (build errors). Energies count the reduced field in the layer (W = 1/2 h M h - f h . M_L g + 1/2 f^2 g .
+M_L g), the input the applied field's work through the interface (_newton: the balance stays exact). Element fields
+read 0 in the layer and beyond.
 
 Model mirror planes (set_mirror_faces {face: sign of J}): +1 (J even: symmetry, or a perfect magnetic conductor on
 another physics' plane) holds H_t = 0 on the plane, -1 (J odd: magnetic insulation) is natural. Totals count the
@@ -107,7 +132,7 @@ from ...fem.assembly import blocks_csr, scatter_local
 from ...fem.diffusion import window_face_edges
 from ...fem.dofs import lagrange_dofs, nedelec_dofs
 from ...fem.mesher import window_inset
-from ...fem.quadrature import triangle_rule
+from ...fem.quadrature import TRIANGLE_DEGREES, triangle_rule
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.sparse_direct import SparseDirectSolver
 from .circuit import RecycledFactor, newton_reuse_tolerance
@@ -140,9 +165,11 @@ _A, _B = np.array([1, 2, 0]), np.array([2, 0, 1])
 # An attempted step (_attempt -> _accept): end time, dt, the converged h, history (w_n h_n + w_prev h_n-1), c0 / dt,
 # element J and E, the conductor currents (drawn parts) and multipliers, their voltages [V], the held reaction power
 # h_held^T R_held, Newton iterations, the saturable elements' (stored energy, magnetic work dt h . r_mag, element-mean B
-# (p, 2)) or None without them, the conductors' circuit currents before the attempt (restored when it is dropped)
+# (p, 2)) or None without them, the conductors' circuit currents before the attempt (restored when it is dropped), the
+# lift factor f(t) of an external field beside infinite elements (0 without), the layer's (input, work) corrections of
+# the energy bookkeeping or None
 _HStep = namedtuple('_HStep', 'time dt values history scale current field currents multipliers voltages held_power '
-                              'iterations saturable saved')
+                              'iterations saturable saved lift layer')
 
 
 class FieldNotConverged(RuntimeError):
@@ -310,6 +337,17 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._cut = np.zeros(n_dofs, dtype=bool)
         self.periodic_faces, self.antiperiodic_faces = frozenset(), frozenset()
         self.sector_factor, self.sector_rotation = 1, False
+        # infinite-element layer (set_infinite_elements): its InfiniteElementMap, the positions (among the window
+        # elements) of the layer, of the elements beyond it and of the modelled region inside it, the layer's unit-mu0
+        # mapped Whitney masses; beside an external field (_bind_infinite_external) the unit lift g on the interface
+        # edges, its J per layer element, M_layer g, the interface load, their difference and g . M_layer g
+        self._infinite = None
+        self._layer_positions = self._beyond_positions = self._inner_positions = np.zeros(0, dtype=np.int64)
+        self._hidden_positions = np.zeros(0, dtype=np.int64)   # layer and beyond: element fields read 0
+        self._layer_mass_unit = None
+        self._lift_unit = self._lift_current = self._lift_mass = self._interface_load = self._lift_load = None
+        self._lift_energy = 0.0
+        self._net_zero = False   # planar transport currents beside the layer must sum to zero (_bind_infinite)
         self.superconductors, self.conductors, self.probes = [], [], []
         self.external = None
         self.circuit = None           # core.circuit.FieldCircuit of an external_circuit feature (its X elements: the
@@ -324,7 +362,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._linear_key = None       # (c0 / dt, operator, revision) of the kept factor of a linear model
         self._response_cache = None   # (revision, Z rows, S) of the conductor responses
         self._controller = None
-        self._history = []            # [(t, h)] newest first since the last restart (up to 4)
+        self._history = []            # [(t, h, lift factor)] newest first since the last restart (up to 4)
         self._rest()
 
     def _rest(self) -> None:
@@ -335,6 +373,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._newton_iterations = 0
         self._line_search_evaluations = 0
         self._peak = 0.0              # largest |h| of the accepted steps (adaptive atol)
+        self._lift_factor = 0.0       # f of the committed lift beside infinite elements (0 at rest, whatever f(0))
         self._energies = {name: 0.0 for name in ENERGY_NAMES}
         self._mean_flux = np.zeros((self.elements.size, 2))   # element-mean B of the latest step (Kim J_c)
         self._element_current = np.zeros(self.elements.size)
@@ -461,7 +500,8 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
 
     def solution_state(self, materials=False) -> dict:
         state = {'values': self.values.copy(), 'time': self.time, 'n_steps': self.n_steps, 'peak': self._peak,
-                 'energies': dict(self._energies), 'mean_flux': self._mean_flux.copy(),
+                 'lift_factor': self._lift_factor, 'energies': dict(self._energies),
+                 'mean_flux': self._mean_flux.copy(),
                  'element_current': self._element_current.copy(),
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'regions': [(region.loss, region.energy, list(region.times), list(region.energies))
@@ -481,6 +521,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: the saved state and this run differ in their dofs or regions')
         self.values = state['values'].copy()
         self.time, self.n_steps, self._peak = state['time'], state['n_steps'], state['peak']
+        self._lift_factor = state.get('lift_factor', 0.0)
         self._energies = dict(state['energies'])
         self._mean_flux = state['mean_flux'].copy()
         self._element_current = state['element_current'].copy()
@@ -550,6 +591,8 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         label = f'{self._label()} periodic condition {condition.name!r}'
         if self.n_steps:
             raise ValueError(f'{label}: periodic conditions are added before the first step')
+        if self._infinite is not None:
+            raise ValueError(f'{label}: periodic / sector conditions beside infinite elements are not supported')
         faces = tuple(condition.faces)
         bad = [face for face in faces if face not in FACES]
         if bad:
@@ -603,6 +646,75 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self.external = HExternalField(name, flux, as_waveform(waveform, frequency, phase))
         self._built = False
         return self.external
+
+    def set_infinite_elements(self, mask, kind: str, center, pole_distance: float = 0.0):
+        """Infinite-element layer on the masked window elements (fem.infinite_elements.infinite_element_map: kind
+        'cartesian' / 'cylindrical' / 'spherical' (axisymmetric), centre (x, y) [m], pole_distance [m], 0 = the outer
+        surface at infinity): the layer's Whitney masses and curl weights become the mapped ones (module header), the
+        elements beyond its outer surface leave the operator, and their edges and the tangential edges of the outer
+        surface are held at 0 (_bind_held). Beside an external field the field is applied at infinity
+        (_bind_infinite_external). The layer must be air and see no transport current (checked at the build:
+        _bind_infinite). Before the first step, one per physics, not beside periodic / sector conditions (both
+        orders). Returns the map."""
+        from ...fem.infinite_elements import infinite_element_map
+        label = self._label()
+        if self.n_steps:
+            raise ValueError(f'{label}: infinite elements must exist before the first step')
+        if self._infinite is not None:
+            raise ValueError(f'{label}: one infinite-element layer per physics (select every part of it in one '
+                             'feature)')
+        if self._periodic_conditions:
+            raise ValueError(f'{label}: infinite elements beside a periodic / sector condition are not supported')
+        mesh = self.domain.mesh
+        layer = np.asarray(to_host(mask), dtype=bool).reshape(-1)
+        if layer.size != mesh.n_elements:
+            raise ValueError(f'{label} infinite elements: mask has {layer.size} values, expected one per element '
+                             f'({mesh.n_elements})')
+        mapping = infinite_element_map(mesh.points, mesh.triangles, self.window, layer & self.window, kind, center,
+                                       pole_distance=float(pole_distance), axisymmetric=self.axisymmetric,
+                                       label=f'{label} infinite elements')
+        self._infinite = mapping
+        self._layer_positions = np.flatnonzero(mapping.layer[self.elements])
+        self._beyond_positions = np.flatnonzero(mapping.outside[self.elements])
+        self._inner_positions = np.flatnonzero(mapping.inner[self.elements])
+        self._hidden_positions = np.concatenate((self._layer_positions, self._beyond_positions))
+        self._layer_mass_unit, weight = self._layer_geometry()
+        # the mapped curl term w' E c (E = rho J of the reference curl J) and tangent w' rho c c^T; nothing beyond
+        positions = self._layer_positions
+        self._weight[positions] = weight
+        self._curl_outer[positions] = ((weight / self._area[positions] ** 2)[:, None, None]
+                                       * self._signs[positions, :, None] * self._signs[positions, None, :])
+        self._weight[self._beyond_positions] = 0.0
+        self._curl_outer[self._beyond_positions] = 0.0
+        self._built = False
+        return mapping
+
+    def _layer_geometry(self) -> tuple:
+        """(unit-mu0 mapped Whitney masses (l, 3, 3) int W_i . (det F F^-1 F^-T) W_j dA, axisymmetric x r' / r with
+        the r weight; mapped curl weights (l,) int dA / det F, axisymmetric int r' / det F dA) of the layer's elements,
+        at the rule of the (r-weighted) Whitney mass (planar degree 2, axisymmetric 3) raised by the map's
+        quadrature_degree."""
+        mapping = self._infinite
+        positions = self._layer_positions
+        rule = triangle_rule(min(mapping.quadrature_degree(3 if self.axisymmetric else 2), TRIANGLE_DEGREES[-1]))
+        xi, eta = rule.points[:, 0], rule.points[:, 1]
+        lam = np.stack([1.0 - xi - eta, xi, eta], axis=1)                  # (q, 3) barycentric
+        mesh = self.domain.mesh
+        corners = mesh.points[mesh.triangles[self.elements[positions]]].astype(np.float64)   # (l, 3, 2)
+        points = np.einsum('qn,lnc->lqc', lam, corners)
+        grads = self._grads[positions]
+        basis = self._signs[positions][:, None, :, None] * (lam[None, :, _A, None] * grads[:, None, _B, :]
+                                                            - lam[None, :, _B, None] * grads[:, None, _A, :])
+        weights = 2.0 * self._area[positions, None] * rule.weights[None, :]   # (l, q): sum = |K|
+        mapped, _, _, determinant = mapping.jacobian(points)
+        tensor = mapping.tensor_factor(points, None, self.axisymmetric)      # det F F^-1 F^-T (x r' / r)
+        if self.axisymmetric:
+            curl = np.sum(weights * mapped[..., 0] / determinant, axis=1)
+            weights = weights * points[..., 0]
+        else:
+            curl = np.sum(weights / determinant, axis=1)
+        mass = np.einsum('lq,lqia,lqab,lqjb->lij', weights, basis, tensor, basis, optimize=True)
+        return mass, curl
 
     def add_bh_curve(self, mask, rows) -> bool:
         """Tabulated anhysteretic B-H curve (saturation.bh_curve rules) on the masked window elements: isotropic B =
@@ -732,8 +844,12 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             raise ValueError(f'{self._label()}: mu_dc_xx and mu_dc_yy must be finite and > 0 on every window element')
         if not (np.all(np.isfinite(sigma)) and np.all(sigma >= 0.0)):
             raise ValueError(f'{self._label()}: sigma_dc must be finite and >= 0')
+        self._bind_infinite(mu_xx, mu_yy, sigma)
         self._mu = MU0 * np.stack([mu_xx, mu_yy], axis=1)                 # (m, 2)
         self._mass_blocks = MU0 * (mu_xx[:, None, None] * self._mass_x + mu_yy[:, None, None] * self._mass_y)
+        if self._infinite is not None:   # the mapped air of the layer; nothing beyond it (held at the far field)
+            self._mass_blocks[self._layer_positions] = MU0 * self._layer_mass_unit
+            self._mass_blocks[self._beyond_positions] = 0.0
         self._saturable = self._bind_saturable(mu_xx, mu_yy)
         if self._saturable is not None:   # their magnetic term is the quadrature one: M holds the linear elements only
             self._mass_blocks[self._saturable.positions] = 0.0
@@ -767,6 +883,55 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         if self.circuit is not None:   # every cached port response belongs to the old operators and columns
             self.circuit.operator_changed()
             self._noticed_revision = None
+
+    def _bind_infinite(self, mu_xx, mu_yy, sigma) -> None:
+        """Refuses (ValueError) anything but air in the infinite-element layer (mu_dc 1) and in it or beyond it
+        (sigma_dc, a superconductor, a conductor, a bh_curve material, a probe: no element field there); sets
+        _net_zero: planar transport currents beside the layer must sum to zero (a 2D net current's field decays as 1 /
+        r, its inductance diverges logarithmically; checked per accepted step in _accept) unless an odd mirror plane
+        gives each its opposite image; axisymmetric ring currents have a dipole far field (no condition)."""
+        self._net_zero = False
+        if self._infinite is None:
+            return
+        label = f'{self._label()}: the infinite-element layer'
+        layer = self._layer_positions
+        if not (np.allclose(mu_xx[layer], 1.0, rtol=0.0, atol=1e-9)
+                and np.allclose(mu_yy[layer], 1.0, rtol=0.0, atol=1e-9)):
+            raise ValueError(f'{label} must be vacuum / air (mu_dc = 1): it represents the unbounded exterior; put '
+                             'magnetic materials inside it')
+        hidden = self._hidden_positions
+        if (sigma[hidden] != 0.0).any():
+            raise ValueError(f'{label} or the elements beyond it have sigma_dc != 0: it represents empty space (only '
+                             'the air resistivity there); keep conductors inside it')
+        beyond = np.zeros(self.window.size, dtype=bool)
+        beyond[self.elements[hidden]] = True
+        claims = [(f"superconductor '{region.name}'", region.mask) for region in self.superconductors]
+        claims += [(f"conductor '{conductor.name}'", conductor.mask) for conductor in self.conductors]
+        claims += [('a bh_curve material', mask) for mask, _ in self._bh_curves]
+        for what, mask in claims:
+            if (mask & beyond).any():
+                raise ValueError(f'{label} or the elements beyond it overlap {what}: the layer is air; keep it inside')
+        probes = [name for _, element, name in self.probes if beyond[element]]
+        if probes:
+            raise ValueError(f"{label}: probe '{probes[0]}' lies in it or beyond it, where the element fields read 0 "
+                             '(the layer holds the mapped field): place it inside the modelled region')
+        self._net_zero = (not self.axisymmetric and any(conductor.driven for conductor in self.conductors)
+                          and not any(sign < 0 for sign in self.mirror_faces.values()))
+
+    def _check_net_current(self, currents, time) -> None:
+        """ValueError when the drawn transport currents (A) of a step beside the layer do not sum to zero (_net_zero:
+        planar, no odd mirror plane): their field would reach infinity with a divergent inductance."""
+        if not self._net_zero:
+            return
+        circuit = bool(self._circuit_rows.size)
+        scale = float(np.abs(currents).sum())
+        net = float(currents.sum())
+        if abs(net) > (self.tolerance if circuit else 1e-12) * scale + (CIRCUIT_CURRENT_ATOL if circuit else 0.0):
+            raise ValueError(f'{self._label()}: the transport currents beside the infinite-element layer sum to '
+                             f'{net:.6g} A in the window at t = {time:.9g} s: a net current in planar 2D has a '
+                             'field decaying as 1 / r and a logarithmically divergent inductance (no open-space '
+                             'limit). Give the conductors currents summing to zero at every time (a go and a return '
+                             'conductor), or truncate the window without the layer')
 
     def _bind_saturable(self, mu_xx, mu_yy):
         """SaturableMass of the saturating window elements (J_s > 0 with mu_dc > 1, isotropic; bh_curve masks), None
@@ -809,9 +974,11 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
 
     def _bind_held(self) -> None:
         """Held dofs (outer edges that are not natural: magnetic insulation, odd mirror planes, the axisymmetric axis;
-        nor tied: the periodic cuts), the identity-row mask of the tangent, the applied profile of the external field
-        per unit waveform (0 on perfect-magnetic-conductor, symmetry and even mirror edges), the periodic reduction
-        over all dofs; ValueError on contradicting face conditions or an external field that is no image of itself."""
+        nor tied: the periodic cuts; beside infinite elements also the far-field edges, _far_field_dofs), the
+        identity-row mask of the tangent, the applied profile of the external field per unit waveform (0 on
+        perfect-magnetic-conductor, symmetry and even mirror edges and off the modelled region beside infinite
+        elements: there the field is applied at infinity, _bind_infinite_external), the periodic reduction over all
+        dofs; ValueError on contradicting face conditions or an external field that is no image of itself."""
         self._bind_periodic()
         stray = self._symmetry & ~self._mirror_even
         if stray.any():
@@ -828,9 +995,12 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         held = np.zeros(self.dofs.n_dofs, dtype=bool)
         held[self._outer_dofs] = True
         held &= ~(natural | self._cut)
+        far = self._far_field_dofs(natural)
+        held[far] = True
         self._held = np.flatnonzero(held)
         self._free = ~held
-        self._closed = not (natural | self._cut)[self._outer_dofs].any()   # every outer edge held: loops must close
+        # every outer edge held: loops must close (beside infinite elements the outer surface holds the reduced field)
+        self._closed = self._infinite is None and not (natural | self._cut)[self._outer_dofs].any()
         local_free = self._free[self._element_dofs].astype(np.float64)
         self._block_mask = local_free[:, :, None] * local_free[:, None, :]
         mesh = self.domain.mesh
@@ -838,6 +1008,10 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._held_low = mesh.points[edges[:, 0]].astype(np.float64)
         self._held_high = mesh.points[edges[:, 1]].astype(np.float64)
         self._applied = ~zero[self._held]   # held at the applied field (else 0)
+        if self._infinite is not None:   # only the modelled region's faces hold the total field (the layer: reduced)
+            inner = np.zeros(self.dofs.n_dofs, dtype=bool)
+            inner[self._element_dofs[self._inner_positions].ravel()] = True
+            self._applied &= inner[self._held]
         self._external_profile = np.zeros(self._held.size)
         if self.external is not None:
             field_strength = np.array(self.external.flux) / MU0
@@ -865,6 +1039,86 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                                  'conductor / symmetry faces leaves a circulation of '
                                  f'{closure * MU0:.6g} T m around the window (a net current through it): use '
                                  'magnetic_insulation on a face, or a field the held faces close')
+        self._bind_infinite_external(natural, zero)
+
+    def _far_field_dofs(self, natural) -> np.ndarray:
+        """Int64 dofs held at the far field 0 beside infinite elements (empty without): every edge of the elements
+        beyond the layer's outer surface and the layer's outer window edges on that surface (a cartesian layer's outer
+        faces); ValueError when magnetic insulation or an odd mirror plane lies on that surface."""
+        if self._infinite is None:
+            return np.zeros(0, dtype=np.int64)
+        beyond = np.unique(self._element_dofs[self._beyond_positions])
+        candidates = np.intersect1d(np.unique(self._element_dofs[self._layer_positions]), self._outer_dofs)
+        mesh = self.domain.mesh
+        ends = mesh.edges[self.dofs.global_ids[candidates]].astype(np.int64)
+        middle = 0.5 * (mesh.points[ends[:, 0]] + mesh.points[ends[:, 1]]).astype(np.float64)
+        surface = candidates[self._infinite.on_outer_surface(middle)]
+        bad = surface[natural[surface] & ~self._axis[surface]]
+        if bad.size:
+            raise ValueError(f'{self._label()}: {bad.size} edges of the outer surface of the infinite-element layer '
+                             'carry magnetic insulation or an odd mirror plane: the far field (H_t = 0) is held there; '
+                             'remove the face condition from the stretched faces')
+        return np.union1d(beyond, surface).astype(np.int64)
+
+    def _bind_infinite_external(self, natural, zero) -> None:
+        """The external field applied at infinity beside the infinite-element layer (module header): the unit lift g =
+        H0 . (p_hi - p_lo) on the interface edges (the modelled region's edges shared with the layer), its J per layer
+        element, M_layer g, g . M_layer g and the interface load (curl sign x s_K int_e E0 W_e . t (r) dl per unit
+        rate of f: planar E0 / f' = B_y (x - c_x) - B_x (y - c_y) at the edge midpoint, axisymmetric -B_z (r_a^2 + r_a
+        r_b + r_b^2) / 6); None without both. ValueError when E0 does not vanish on a natural face (magnetic
+        insulation, odd mirror plane; not the axis) or the field runs along a held-at-zero face of the modelled region
+        (perfect magnetic conductor, even mirror plane)."""
+        self._lift_unit = self._lift_current = self._lift_mass = self._interface_load = self._lift_load = None
+        self._lift_energy = 0.0
+        if self._infinite is None or self.external is None:
+            return
+        label = f"{self._label()}: external_field '{self.external.name}' beside infinite elements"
+        flux = np.array(self.external.flux, dtype=np.float64)
+        field_strength = flux / MU0
+        mesh = self.domain.mesh
+        n_dofs = self.dofs.n_dofs
+        ends = mesh.edges[self.dofs.global_ids].astype(np.int64)
+        low, high = mesh.points[ends[:, 0]].astype(np.float64), mesh.points[ends[:, 1]].astype(np.float64)
+        extent = float(np.max(np.ptp(mesh.points, axis=0)))
+        strength = float(np.hypot(*flux))
+        if self.axisymmetric:   # int_e E0 W_e . t r dl per unit f', E0 = -B_z r / 2 (W_e . t = 1 / |e|)
+            electric = -flux[1] * (low[:, 0] ** 2 + low[:, 0] * high[:, 0] + high[:, 0] ** 2) / 6.0
+            tolerance = 1e-9 * strength * extent ** 2
+        else:                   # E0 / f' at the midpoint (linear along the edge)
+            center_x, center_y = self._infinite.center
+            middle = 0.5 * (low + high)
+            electric = flux[1] * (middle[:, 0] - center_x) - flux[0] * (middle[:, 1] - center_y)
+            tolerance = 1e-9 * strength * extent
+        open_faces = self._outer_dofs[(natural & ~self._axis)[self._outer_dofs]]
+        stray = open_faces[np.abs(electric[open_faces]) > tolerance]
+        if stray.size:
+            raise ValueError(f'{label}: the applied field induces E0 = mu0 df/dt (H0_y (x - c_x) - H0_x (y - c_y)) '
+                             f'(axisymmetric -mu0 df/dt H0_z r / 2) on {stray.size} magnetic insulation / odd mirror '
+                             'edges, which hold E = 0: a natural face needs the field along it and the layer centre on '
+                             'its line (axisymmetric: no natural face but the axis)')
+        inner = np.unique(self._element_dofs[self._inner_positions])
+        crossing = inner[zero[inner]]
+        along = np.abs((high[crossing] - low[crossing]) @ field_strength)
+        lengths = np.linalg.norm(high[crossing] - low[crossing], axis=1)
+        if (along > 1e-9 * float(np.hypot(*field_strength)) * lengths).any():
+            raise ValueError(f'{label}: the applied field runs along a perfect magnetic conductor / symmetry face of '
+                             'the modelled region (held H_t = 0): with infinite elements the field must cross every '
+                             'such face at right angles')
+        layer_local = self._element_dofs[self._layer_positions]                # (l, 3)
+        interface = np.intersect1d(inner, np.unique(layer_local))
+        lift = np.zeros(n_dofs)
+        lift[interface] = (high[interface] - low[interface]) @ field_strength
+        on_interface = np.isin(layer_local, interface)
+        load = scatter_local(n_dofs, layer_local, np.where(on_interface, self._curl_sign * self._signs[
+            self._layer_positions] * electric[layer_local], 0.0))
+        current = np.zeros(self.elements.size)
+        current[self._layer_positions] = np.einsum('lk,lk->l', lift[layer_local],
+                                                   self._curl_weights[self._layer_positions])
+        mass = scatter_local(n_dofs, layer_local, np.einsum('lij,lj->li', MU0 * self._layer_mass_unit,
+                                                            lift[layer_local]))
+        self._lift_unit, self._lift_current, self._lift_mass, self._interface_load = lift, current, mass, load
+        self._lift_load = load - mass
+        self._lift_energy = float(lift @ mass)
 
     def _bind_periodic(self) -> None:
         """The cut faces against the other face conditions and the mirror planes (ValueError), and the reduction x = P
@@ -906,13 +1160,15 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
     def _bind_conductors(self, superconducting, sigma) -> None:
         """Per conductor: its positions, the constraint column C_c (support off the held edges and the other
         conductors; its edges on even mirror planes are held at 0 and leave it), the joined factor, centroid and
-        the held-edge profile of its current and mirror images per unit drawn current; the external circuit's port
-        columns of the conductors with drive 'circuit' (circuit_ports)."""
+        the held-edge profile of its current and mirror images per unit drawn current (0 beside infinite elements: the
+        layer carries the field, the outer surface holds 0); the external circuit's port columns of the conductors
+        with drive 'circuit' (circuit_ports)."""
         taken = np.zeros(self.elements.size, dtype=bool)
         support = np.zeros(self.dofs.n_dofs, dtype=bool)
         driven = [conductor.name for conductor in self.conductors if conductor.driven]
         mirrored = self._mirror_even | self._mirror_odd
-        if driven and ((self._insulated | self._pmc) & ~mirrored)[self._outer_dofs].any():
+        layer = self._infinite is not None   # the layer carries the conductors' field to infinity: no held profile
+        if driven and not layer and ((self._insulated | self._pmc) & ~mirrored)[self._outer_dofs].any():
             raise ValueError(f"{self._label()}: conductor '{driven[0]}' carries a transport current: every outer face "
                              'that is no mirror plane must hold the applied field (no magnetic_insulation or '
                              'perfect_magnetic_conductor), so the window edge circles the net current')
@@ -969,7 +1225,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                                                                                          float(centre[1]))
             conductor.joined = touch_factor(self.mirror_faces, even)
             profile = np.zeros(self._held.size)
-            if conductor.driven:
+            if conductor.driven and not layer:
                 for reflect, sign in images:
                     profile += sign * self._loop_profile(reflect(centre))
                 profile = np.where(self._applied, profile, 0.0)
@@ -1075,7 +1331,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                                         label=self._label())
             controller.reset(start)
             self._controller = controller
-            self._history = [(start, self.values.copy())]
+            self._history = [(start, self.values.copy(), self._lift_factor)]
         attempts = retakes = 0
         event_times = []
         last_failure = ''
@@ -1159,8 +1415,8 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             conductor.circuit_current = current
 
     def _step_error(self, attempt, order) -> float:
-        times = [attempt.time] + [time for time, _ in self._history]
-        values = [attempt.values] + [values for _, values in self._history]
+        times = [attempt.time] + [entry[0] for entry in self._history]
+        values = [attempt.values] + [entry[1] for entry in self._history]
         error = bdf_local_error(order, times[:4], values[:4])
         peak = max(self._peak, float(np.abs(attempt.values).max(initial=0.0)))
         return error_norm(error, attempt.values, values[1], rtol=self.time_tolerance,
@@ -1200,8 +1456,11 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                 slope[positions] = self._sc_index * self._sc_field * power / critical
         return electric, slope
 
-    def _current(self, values) -> np.ndarray:
-        return np.einsum('mk,mk->m', values[self._element_dofs], self._curl_weights)
+    def _current(self, values, offset=None) -> np.ndarray:
+        """J per window element of h (minus offset: the lift's J f J(g) of an infinite-element layer, which reads
+        the reduced field)."""
+        current = np.einsum('mk,mk->m', values[self._element_dofs], self._curl_weights)
+        return current if offset is None else current - offset
 
     def _tangent(self, scale, slope, magnetic=None) -> tuple:
         """(tangent, coupling): the SPD tangent (c0 / dt) (M + the saturable elements' sum_q w_q W_i . dB/dH W_j) + sum
@@ -1240,21 +1499,29 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             raise RuntimeError(f'{self._label()}: the circuit stage (c = {coefficients.c:.9g} 1/s) and the field step '
                                f'(c0 / dt = {scale:.9g} 1/s) use different time schemes')
         history = weight * self.values
+        lift_history = weight * self._lift_factor   # the committed lift factors (infinite elements' applied field)
         if weight_previous:
             if len(self._history) < 2:
                 raise RuntimeError(f'{self._label()}: a BDF2 step without the previous step in the history')
             history = history + weight_previous * self._history[1][1]
+            lift_history += weight_previous * self._history[1][2]
         saved = [conductor.circuit_current for conductor in self.conductors]
         try:
-            return self._newton(time, dt, scale, history, weight, weight_previous, coefficients, saved)
+            return self._newton(time, dt, scale, history, weight, weight_previous, coefficients, saved, lift_history)
         except Exception:
             for conductor, current in zip(self.conductors, saved):
                 conductor.circuit_current = current
             raise
 
-    def _newton(self, time, dt, scale, history, weight, weight_previous, coefficients, saved) -> _HStep:
-        """The Newton loop of _attempt."""
+    def _newton(self, time, dt, scale, history, weight, weight_previous, coefficients, saved, lift_history) -> _HStep:
+        """The Newton loop of _attempt (lift_history: w_n f_n + w_prev f_n-1 of the committed lift factors)."""
         mass_history = (self._mass @ history) / dt
+        lift, rate, offset = 0.0, 0.0, None
+        if self._lift_unit is not None:   # external field beside infinite elements: the layer reads h - f g
+            lift = self.external.factor(time)
+            rate = scale * lift - lift_history / dt   # the BDF rate of f
+            offset = lift * self._lift_current
+            mass_history = mass_history - rate * self._lift_load   # + rate (interface load - M_layer g)
         flux_history = self._flux_history(weight, weight_previous, dt)
         critical = self._critical()
         values = self.values.copy()
@@ -1269,7 +1536,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         converged = False
         while iterations < self.max_iterations:
             iterations += 1
-            current = self._current(values)
+            current = self._current(values, offset)
             electric, slope = self._law(current, critical)
             magnetic = self._magnetic(values, scale, flux_history)
             residual = self._residual(values, scale, mass_history, electric, magnetic)
@@ -1297,7 +1564,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                 lift, _ = self._saddle(np.zeros(values.size), currents - columns @ values, target)
                 values = values + lift
                 lifted = True
-                current = self._current(values)
+                current = self._current(values, offset)
                 electric, slope = self._law(current, critical)
                 magnetic = self._magnetic(values, scale, flux_history)
                 residual = self._residual(values, scale, mass_history, electric, magnetic)
@@ -1329,7 +1596,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         if not converged:
             raise FieldNotConverged(f'{self._label()}: Newton did not converge in {self.max_iterations} iterations at '
                                     f't = {time:.9g} s (dt {dt:.3g} s)')
-        current = self._current(values)
+        current = self._current(values, offset)
         electric, _ = self._law(current, critical)
         magnetic = self._magnetic(values, scale, flux_history)
         residual = self._residual(values, scale, mass_history, electric, magnetic)
@@ -1343,8 +1610,19 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             field, terms, forces = magnetic
             mass = self._saturable
             saturable = (mass.stored_energy(field, terms), dt * mass.work(field, forces), mass.mean_flux(terms))
+        self._check_net_current(currents, time)
+        layer = None
+        if offset is not None:   # the layer holds r = h - f g: its stored energy, work and the applied field's input
+            change = scale * dt * values - history                          # c0 h - hist
+            weighted = float(self._lift_mass @ change)                      # g . M_layer (c0 h - hist)
+            reduced = float((values - lift * self._lift_unit) @ self._lift_mass)   # r . M_layer g
+            curl = float((self._weight * electric) @ self._lift_current)    # g . K_layer r per unit f
+            boundary = float(self._interface_load @ values)
+            # input: - dt [f g . M_layer (c0 r - hist_r) / dt + f g . K_layer r + rate L . h]; work: r in the layer
+            supplied = lift * weighted - dt * rate * lift * self._lift_energy + dt * (lift * curl + rate * boundary)
+            layer = (-supplied, -(dt * rate * reduced + lift * weighted))
         return _HStep(time, dt, values, history, scale, current, electric, currents, multipliers, voltages,
-                      held_power, iterations, saturable, saved)
+                      held_power, iterations, saturable, saved, lift, layer)
 
     def _coupled_step(self, values, residual, currents, time, dt, coefficients, matrix, revision) -> np.ndarray:
         """Newton step (n_dofs: the held edges' moves included) of the linearised field with the external circuit
@@ -1536,17 +1814,22 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         history, energies, region records, element fields."""
         flipped = () if self.circuit is None else self.circuit.commit()
         mass_values = self._mass @ step.values
-        energy_old = 0.5 * float(self.values @ (self._mass @ self.values)) + self._saturable_energy(self.values)
-        energy_new = 0.5 * float(step.values @ mass_values)
+        energy_old = (0.5 * float(self.values @ (self._mass @ self.values)) + self._saturable_energy(self.values)
+                      + self._lift_stored(self.values, self._lift_factor))
+        energy_new = 0.5 * float(step.values @ mass_values) + self._lift_stored(step.values, step.lift)
         work = float(step.values @ (step.scale * mass_values - (self._mass @ step.history) / step.dt)) * step.dt
         if step.saturable is not None:   # int H dB = H . B - W and the work H . (c0 B - B_hist) of the saturable points
             energy_new += step.saturable[0]
             work += step.saturable[1]
+        supplied = 0.0
+        if step.layer is not None:   # the reduced field in the layer (_newton)
+            supplied, layer_work = step.layer
+            work += layer_work
         density = step.field * step.current                     # W/m^3 per window element
         power = float(self._weight @ density)
         transport = float(-(step.multipliers @ step.currents)) if step.multipliers.size else 0.0
         energies = self._energies
-        energies['input_energy'] += step.dt * (transport + step.held_power)
+        energies['input_energy'] += step.dt * (transport + step.held_power) + supplied
         energies['loss_energy'] += step.dt * power
         energies['loss_power'] = power
         energies['numerical_dissipation'] += work - (energy_new - energy_old)
@@ -1562,15 +1845,30 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             conductor.record(step.time, loss, step.dt * loss)
         self.values = step.values
         self.time = step.time
+        self._lift_factor = step.lift
         self.n_steps += 1
         self._peak = max(self._peak, float(np.abs(step.values).max(initial=0.0)))
-        self._history = [(step.time, step.values)] + self._history[:3]
+        self._history = [(step.time, step.values, step.lift)] + self._history[:3]
         self._element_current = step.current
         self._set_fields(step, density)
         return flipped
 
+    def _lift_stored(self, values, factor) -> float:
+        """The layer's stored-energy correction -f h . M_layer g + f^2 g . M_layer g / 2 (its energy of the reduced
+        field h - f g); 0 without an external field beside infinite elements."""
+        if self._lift_unit is None:
+            return 0.0
+        return -factor * float(values @ self._lift_mass) + 0.5 * factor * factor * self._lift_energy
+
     def _set_fields(self, step, density) -> None:
+        """The element fields of the accepted step (0 in an infinite-element layer and beyond it)."""
         mean_field = np.einsum('mk,mkc->mc', step.values[self._element_dofs], self._mean_operator)
+        current, electric = step.current, step.field
+        hidden = self._hidden_positions
+        if hidden.size:   # the mapped (reduced) field is no physical element value
+            mean_field[hidden] = 0.0
+            current, electric, density = current.copy(), electric.copy(), density.copy()
+            current[hidden] = electric[hidden] = density[hidden] = 0.0
         flux = self._mu * mean_field
         if step.saturable is not None:   # the (r-weighted) point mean of B(H)
             flux[self._saturable.positions] = step.saturable[2]
@@ -1579,7 +1877,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         if self._sc_positions.size:
             ratio[self._sc_positions] = np.abs(step.current[self._sc_positions]) / self._critical()
         columns = {'B_x': flux[:, 0], 'B_y': flux[:, 1], 'B_abs': np.hypot(flux[:, 0], flux[:, 1]),
-                   'H_x': mean_field[:, 0], 'H_y': mean_field[:, 1], 'J_z': step.current, 'E_z': step.field,
+                   'H_x': mean_field[:, 0], 'H_y': mean_field[:, 1], 'J_z': current, 'E_z': electric,
                    'q_loss': density, 'J_ratio': ratio}
         for name, values in columns.items():
             full = self._element_values[name]

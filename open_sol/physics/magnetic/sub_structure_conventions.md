@@ -296,8 +296,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   beside a translation (it needs the one rotational sector condition: "Sector band" below), axisymmetric models
   except a z translation, a PML ring on a cut face, Nedelec degree 2 (face dofs would map by 2 x 2 blocks).
 - Combinations refused at build (both orders; the features were written in parallel and share no dof numbering):
-  periodic / sector beside infinite elements (2D system, 3D scalar potential, AC 3D, transient 2D; transient 3D allows
-  it: `periodic_layers`, below) or beside thin layers / gaps /
+  periodic / sector beside infinite elements (2D system, 3D scalar potential, AC 3D, transient 2D, H 2D; transient 3D
+  allows it: `periodic_layers`, below) or beside thin layers / gaps /
   impedance boundaries on triangles; a periodic_steady_state study beside demagnetizing magnets or superconductors
   (validation and `periodic_fem._refuse`; periodic ties are solved there); the coil impedance matrix beside thin
   layers or periodic ties (2D) / periodic ties (AC 3D); infinite elements beside thin layers / impedance boundaries (AC
@@ -1069,8 +1069,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `fem.magnetostatics.curl_quadrature` blocks), magnetostatics_3d on tetrahedra (scalar potential,
   `FEMDiffusionSystem3D.stretch`) and the Nedelec types magnetic_fields_ac_3d / magnetic_fields_transient_3d
   (`nedelec_common3d`: feature types `INFINITE_ELEMENTS_AC_3D` / `_TRANSIENT_3D` with their own texts, entity rules
-  and memory), magnetic_fields_transient on triangles (`INFINITE_ELEMENTS_TRANSIENT_2D`, below); tensor meshes have
-  no layer.
+  and memory), magnetic_fields_transient on triangles (`INFINITE_ELEMENTS_TRANSIENT_2D`, below) and
+  magnetic_fields_h_transient (`INFINITE_ELEMENTS_H_2D`: its own section below); tensor meshes have no layer.
 - magnetic_fields_transient (2D): the layer and the `outside` elements leave `active` (`_solved_elements`, as the
   moving band), so `self.elements` / `_local_dofs` / rule-point arrays never cover them; the layer's constant mapped
   blocks (`_layer_stiffness`, sigma 0: no mass) join the FEM blocks in ONE block-row list (`_block_rows`,
@@ -1121,7 +1121,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   magnetostatics_3d with the same cartesian layer (`magnetic_ac_3d_infinite_elements`, registered by
   definition_ac3d; it also runs the transient type); magnetic_fields_transient 2D: a conducting cylinder in a
   stepped field after ~3 tau (DC limit = the open-space closed form) plus an energy-balance check
-  (`magnetic_transient_infinite_elements`, tolerances uncalibrated). A spherical layer needs >= 3 P2 elements
+  (`magnetic_transient_infinite_elements`, tolerances uncalibrated; the same layout in the H formulation:
+  `magnetic_h_infinite_elements` in selftests_h_formulation.py). A spherical layer needs >= 3 P2 elements
   across it: with two the mapped dipole is ~10 % too stiff (3D sphere: B inside +3 % of B0).
 
 ## Thin layers, thin gaps, impedance boundaries (`thin_layers.py`; transient: `transient_surfaces.py`)
@@ -1381,10 +1382,23 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   -curl_z H: e_phi = -(e_r x e_z) with x = r, y = z), so conductor columns, J_z / E_z and the transport sign all
   follow `_curl_sign`, never a separate flip. The P0 fields B / H are (r-weighted) element means of the Whitney field,
   J / E / q constant per element. It shares no code path with the A-formulation solvers (no MirrorTotals mixin, no
-  coils; its external circuit is its own saddle port, below). Periodic / sector conditions: section above. No infinite
-  elements: an infinite layer would need the reduced field in the layer (lift on the inner edges plus an interface
-  load of the applied E for B_n continuity), the mapped mass (tensor_factor) and curl weight int 1 / det F, and must
-  refuse a net transport current (log-divergent 2D inductance: the held outer H_t = 0 is the return path); not done.
+  coils; its external circuit is its own saddle port, below). Periodic / sector conditions: section above.
+- Infinite elements (`set_infinite_elements`, feature `INFINITE_ELEMENTS_H_2D`): covariant pullback H = F^T H'; the
+  layer's mass rows are mu0 x `_layer_mass_unit` (int W . det F F^-1 F^-T W, axisymmetric x r'/r, on its own rule)
+  and `set_infinite_elements` OVERWRITES the layer rows of `_weight` (int 1 / det F, axisymmetric int r'/det F) and
+  `_curl_outer`: every element pass that multiplies by `_weight` is mapped for free (the air resistivity too), and the
+  layer joins the constant tangent part (kept-factor reuse unchanged). Beyond-layer elements get weight / mass 0 and
+  their dofs plus the layer's outer-surface dofs are held at 0 (`_far_field_dofs`; a natural face there raises).
+  Air only in the layer (mu 1, sigma 0; no conductor / superconductor / curve / probe in it or beyond); element
+  fields read 0 there (`_hidden_positions`). External field: total h inside, reduced r = h - f g in the layer, g =
+  H0 . edge on the interface dofs (`_lift_unit`); `_current(values, offset)` subtracts f J(g) on the layer, the
+  residual adds rate (L - M_L g) (`_lift_load`, L the interface load int E0 W . t of E0 = mu0 (H0y (x - xc) - H0x
+  (y - yc)) f', axisymmetric -B_z r / 2: B_n continuous), rate the BDF rate of the lift factor; `_history` entries
+  are (t, h, lift factor) and the committed `_lift_factor` is saved / restored; the energies add the lift terms
+  (`_lift_stored`, the layer work in `_HStep.layer`). Transport currents: no held line field beside the layer; planar
+  the driven currents must sum to 0 per step (`_check_net_current`, after the circuit solve) unless an odd mirror
+  plane gives the image return (2D inductance diverges logarithmically); axisymmetric free. Refused both orders:
+  periodic conditions.
 - Axisymmetric: every element integral carries the weight w_K (planar |K|, axisymmetric int r dA per radian, x depth
   2 pi in the scalars, as the A types): the r-weighted Whitney mass uses the exact cubic barycentric moments, the
   curl term w E c and tangent w dE/dJ c c^T are the same element arrays as planar (no per-step cost). Any new element
