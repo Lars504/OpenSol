@@ -646,6 +646,16 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   galerkin_rows of fem.bem_coupling) and the listed pairs (`galerkin_entries`: the H-matrix's near blocks and ACA rows /
   columns): a tier change reaches all of them; never give the H-matrix a quadrature of its own, or its near field
   stops equalling the dense matrix (the selftest compares the two).
+- Ring panels (`laplace_panels(corners, axisymmetric=True)`, (r, z) meridian segments, r >= 0): each is a ring;
+  measure 2 pi r_c L (ring area), diameter L, scale 1 / (4 pi eps) as in 3D. Kernel `ring_kernel` = 2 K(m) / (pi R+)
+  and its closed-form -grad (no 1 / r anywhere: D = (E - (1 - m) K) / m takes a series below RING_SERIES_M, so axis
+  points / panels touching the axis are safe). Inner integrals (`ring_integrals`) subtract the log 2 pi r' f ~ -2 ln
+  rho with the 2D segment closed forms and Gauss the rest ('ring' rule, RING_INNER_POINTS); the self pair is the
+  'self' outer rule x ring_integrals (never the planar closed form); the product / centroid tiers weight by r / r_c.
+  Every dispatch goes through `_pair_kernel` / `_point_kernel` / `_radial_weights`: a new tier must handle ring
+  panels there, and RING_RULE_POINTS (imported by the electrostatics_bem estimators) follows the rules. Images: only
+  the ground plane z = const (axis 1); a mirror in r is refused. galerkin_rows / double_layer_rows refuse ring panels
+  (`_flat_only`): the FEM-BEM exterior is planar / 3D only.
 
 - H-matrix (`bem_hmatrix.py`; electrostatics_bem method 'aca' only, the FEM-BEM exterior stays dense): everything
   inside is in cluster order (`ClusterTree.order`), products and `solve` take / return panel order. Blocks are stored
@@ -666,7 +676,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   as is, the 'middle' rule x the measure) shared by `point_sums` and `point_entries`, so the near pairs equal the direct
   sum; a tier change reaches both. Far pairs: ONE ACA of the stacked (potential, field) rows per point, field rows
   weighted by the block's centre distance and unweighted after; the first pivot is a potential row (a field row may
-  vanish identically). Planar 2D without images shifts the kernel by -ln R0 inside and takes the shift's sum off.
+  vanish identically). Planar 2D without images shifts the kernel by -ln R0 inside and takes the shift's sum off (ring
+  panels never: their kernel decays). The cluster tree of ring panels is on the (r, z) coordinates.
 - P1 traces (`galerkin_rows`, `double_layer_rows`, `surface_curls`, `trace_mass`; fem.bem_coupling): normals follow
   the corner order (3D counter-clockwise, 2D the LEFT normal of c0 -> c1); the double layer is set to 0 in a panel's
   own plane (coplanar pairs, the principal value), so own-face and seam-image pairs need no special case.
