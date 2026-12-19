@@ -10,8 +10,9 @@ backend) and on Kuhn tetrahedra (backward Euler: its numerical dissipation in cl
 by the same scheme (exact: uniform field), on linear and quadratic triangles and on Kuhn tetrahedra with adaptive BDF2;
 a ferroelectric capacitor (electric Jiles-Atherton hysteresis, component-wise and vector model) driven by a sine voltage
 against the scalar model replayed on the run's own steps (exact: uniform field), its loop (remanence, coercive field)
-and energy balance (the vector model at the point level: selftests_ferroelectric). Specs built fresh; registered by
-definition_transient."""
+and energy balance (the vector model at the point level: selftests_ferroelectric); a lossy capacitor charged through a
+diode (a nonlinear external circuit) against core.circuit_transient.simulate_transient with the plates as a lumped C ||
+G on the same steps. Specs built fresh; registered by definition_transient."""
 import math
 
 from ...core.constants import EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -419,6 +420,88 @@ def _check_disp(results_by_name):
     return checks.result()
 
 
+# ---- currents_transient_diode_circuit ----
+# A lossy parallel-plate capacitor (the field device) charged through a resistor and a diode by a voltage PULSE in the
+# external circuit: the diode conducts on the pulse, blocks after it (the plates hold their charge, leaking through
+# sigma). Every PULSE corner lies on the time_step grid, so the field run (one sub-step per study step) and the
+# standalone circuit (fixed steps of max_step from t = 0) step on the same times.
+_DIODE_SIZE = (1e-3, 1e-3)                  # m: plate gap (x), plate height (y); thickness 1 m out of plane
+_DIODE_THICKNESS = 1.0
+_DIODE_MATERIAL = {'sigma_dc': 1e-4, 'eps_dc': 100.0}   # C = eps0 eps A / d ~ 0.885 nF, leak 1 / G = 10 kOhm
+_DIODE_STEP, _DIODE_STEPS = 1e-7, 24        # s, steps (the pulse: corners at 2, 3, 13, 14 steps)
+_DIODE_VOLTAGE = 5.0                        # V, pulse level
+_DIODE_PULSE = f'PULSE(0 {_DIODE_VOLTAGE:g} 2e-7 1e-7 1e-7 1e-6 1e-5)'
+_DIODE_CIRCUIT = ('.model dmod D(IS=1e-14 N=1)\n'
+                  f'V1 in 0 {_DIODE_PULSE}\n'
+                  'R1 in a 1k\n'
+                  'D1 a t dmod\n')
+# both engines run the same Newton (core.circuit_mna, reltol 1e-3) on the same equations: the field device's port law
+# V = Z I + V0 is the lumped C || G up to the field solve's round-off, so only a converged-iteration decision taken
+# differently (an extra Newton step: ~ the quadratic remainder) separates them
+_DIODE_TOLERANCE = 1e-5                     # of the pulse level / the peak current
+_DIODE_TIMES = 1e-9                         # x time_step: the two time grids
+
+
+def _diode_parts():
+    """(C [F], G [S]) of the plates from the float32 material values."""
+    area = _DIODE_SIZE[1] * _DIODE_THICKNESS
+    return (EPS0 * float32_value(_DIODE_MATERIAL['eps_dc']) * area / _DIODE_SIZE[0],
+            float32_value(_DIODE_MATERIAL['sigma_dc']) * area / _DIODE_SIZE[0])
+
+
+def _diode_spec():
+    """The plates (terminal x_lo driven by the circuit as X1 t 0 drive, ground x_hi) on linear planar triangles,
+    backward Euler, fixed steps, from rest."""
+    features = [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'circuit'}),
+                FeatureSpec('ground', 'ground', ['x_hi']),
+                FeatureSpec('circuit', 'external_circuit', [], {'netlist': _DIODE_CIRCUIT + 'X1 t 0 drive'})]
+    return _spec('Transient currents: lossy capacitor charged through a diode (external circuit)', _DIODE_SIZE,
+                 features, MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CAP_CELL),
+                 [MaterialSpec('dielectric', properties=dict(_DIODE_MATERIAL), selection=['all'])], [],
+                 {'time_step': _DIODE_STEP, 'time_scheme': 'backward_euler', 'discretization': 'linear',
+                  'thickness': _DIODE_THICKNESS, 'adaptive_time_step': False}, _DIODE_STEPS * _DIODE_STEP)
+
+
+def _check_diode(results_by_name):
+    """The field run's circuit series (times, V(t), V(a)), its terminal voltage and current series against
+    core.circuit_transient.simulate_transient of the same netlist with the plates as C1 || R2 (C, 1 / G of
+    _diode_parts), backward Euler, fixed steps of time_step, from rest; the diode both conducts (forward voltage >
+    0.5 V on the pulse) and blocks (reverse at the end) in that reference."""
+    from ...core.circuit_transient import simulate_transient   # lazy: selftests import no numerics at module level
+    results = results_by_name['run']
+    capacitance, conductance = _diode_parts()
+    lumped = simulate_transient(_DIODE_CIRCUIT + f'C1 t 0 {capacitance:.17g}\nR2 t 0 {1.0 / conductance:.17g}\n',
+                                _DIODE_STEPS * _DIODE_STEP, scheme='backward_euler', max_step=_DIODE_STEP,
+                                adaptive=False, label='diode reference')
+    reference_times = [float(time) for time in lumped.times[1:]]
+    node_t = [float(value) for value in lumped.node_voltages['t'][1:]]
+    node_a = [float(value) for value in lumped.node_voltages['a'][1:]]
+    diode = [float(value) for value in lumped['I(D1.anode)'][1:]]
+    checks = SubChecks()
+    forward = max(a - t for a, t in zip(node_a, node_t))
+    checks.add_bound('reference_diode_conducts', forward, 0.5, at_least=True)
+    checks.add_bound('reference_diode_blocks', node_a[-1] - node_t[-1], 0.0)
+    circuit = results.result(_PHYSICS, 'circuit')
+    times = [float(time) for time in circuit['times']]
+    _, table = _table(results, 'drive')
+    terminal_voltage, terminal_current = table['voltage'][1:], table['current'][1:]
+    lengths = {len(reference_times), len(times), len(terminal_voltage)}
+    checks.add('steps', lengths == {_DIODE_STEPS}, value=sorted(lengths), expected=_DIODE_STEPS)
+    if lengths != {_DIODE_STEPS}:
+        return checks.result()
+    checks.add_error('times', max(abs(a - b) for a, b in zip(times, reference_times)) / _DIODE_STEP, _DIODE_TIMES)
+    for name, measured, expected in (('capacitor_voltage', circuit['voltage_t'], node_t),
+                                     ('anode_voltage', circuit['voltage_a'], node_a),
+                                     ('terminal_voltage', terminal_voltage, node_t)):
+        checks.add_error(name, max(abs(float(a) - b) for a, b in zip(measured, expected)) / _DIODE_VOLTAGE,
+                         _DIODE_TOLERANCE)
+    scale = max(abs(value) for value in diode)
+    checks.add_error('terminal_current', max(abs(a - b) for a, b in zip(terminal_current, diode)) / scale,
+                     _DIODE_TOLERANCE, peak_current=scale)
+    return checks.result(capacitance=capacitance, conductance=conductance, peak_voltage=max(node_t),
+                         final_voltage=node_t[-1], forward_voltage=forward)
+
+
 # ---- currents_transient_ferroelectric ----
 _FERRO_LENGTH = 1e-3                                # m between the terminal (x_lo) and the ground (x_hi)
 _FERRO_MATERIAL = {'eps_dc': 50.0, 'ferro_ps': 0.3, 'ferro_a': 1e6, 'ferro_k': 1e6, 'ferro_c': 0.1,
@@ -625,6 +708,23 @@ CURRENTS_TRANSIENT_SELFTEST_CASES = (
             'the ground current, joule_loss, dielectric_loss, electric_energy (field + polarisation), '
             f'kinetic_energy and numerical_dissipation; tolerance {_EXACT:g}.'),
         specs=lambda: {run: _disp_spec(run) for run in _DISP_RUNS}, check=_check_disp),
+    SelfTestCase(
+        name='currents_transient_diode_circuit',
+        label='Electric currents in time: lossy capacitor charged through a diode (nonlinear external circuit)',
+        description=(
+            f'electric_currents_transient on linear planar triangles (thickness {_DIODE_THICKNESS:g} m): plates '
+            f'{_DIODE_SIZE[0] * 1e3:g} mm apart, {_DIODE_SIZE[1] * 1e3:g} mm high, of {_DIODE_MATERIAL} (C = eps0 '
+            'eps A / d ~ 0.885 nF, G = sigma A / d = 1e-4 S), the x_lo terminal driven by an external_circuit '
+            f'{_DIODE_CIRCUIT!r} + X1 t 0 drive (x_hi grounded): the diode conducts on the pulse and blocks after it. '
+            f'Backward Euler, fixed time_step {_DIODE_STEP:g} s, {_DIODE_STEPS} steps from rest (every PULSE corner on '
+            'the step grid: one sub-step per step). Reference: core.circuit_transient.simulate_transient of the same '
+            'netlist with the plates as C1 t 0 C || R2 t 0 1 / G (float32 material values), backward Euler, '
+            'adaptive False, max_step = time_step, from rest (it must show the diode forward above 0.5 V and '
+            'reverse at the end). The circuit result\'s step times (within 1e-9 time_step), its V(t) and V(a) '
+            'series and the terminal voltage series (of the pulse level) and the terminal current series against '
+            f'the reference diode current (of its peak), each within {_DIODE_TOLERANCE:g} (both engines run the '
+            'same Newton of core.circuit_mna; set before a first run: uncalibrated).'),
+        specs=lambda: {'run': _diode_spec()}, check=_check_diode),
     SelfTestCase(
         name='currents_transient_ferroelectric',
         label='Electric currents in time: ferroelectric capacitor hysteresis loop (electric Jiles-Atherton)',

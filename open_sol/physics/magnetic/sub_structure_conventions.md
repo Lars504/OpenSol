@@ -1627,6 +1627,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `_bind_dispersive` builds it against homogenization.py's AC laws); a litz ring (5 x 5 x 1 cubes, zero current) under a
   field step along the coil axis: H stays uniform whatever the per-element law, so each probe follows the replay of
   its law (the fill from the ramp's exact mean section 8 cell^2 / (6 + sqrt(2))).
+- `selftests_inductance_matrix.py` (definition_magnetostatics): the planar 2D inductance_matrix of two windings in the
+  1D flux-tight slot (A = 0 on both x faces) with a band between them, against the layered-slot closed form in the
+  permeance coordinate R(x) = int mu dx (exact for P2); linear (kept factor: linkages, energy, the subcircuit read back
+  by parse_netlist with the feature's length) and saturating (frozen operator: the band's uniform |B| fixes the secant
+  mu_s, and the differential mu_d's matrix must miss by far, so a tangent operator fails); the reciprocity refusal on a
+  SimpleNamespace stand-in calling `MagneticFEMPhysics.inductance_matrix` unbound (a member it reads must be added to
+  `_fake_physics`). Uncalibrated tolerances.
 - Tensor (`selftests.py`, `selftests_ac.py`, `selftests_backend.py`): expectations are the exact DISCRETE solutions on
   the run's cells (`_planar_line_solution`, `_axisymmetric_line_solution` with the doubled axis conductance), float64
   CG 1e-12, tolerance 1e-6; circuit-row / Poynting identities enter the error scaled by 1e-6 / 1e-10. Triangles
