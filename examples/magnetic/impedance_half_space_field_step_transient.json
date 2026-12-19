@@ -1,0 +1,58 @@
+{
+  "title": "Field step on a thick copper wall: flux diffusing into the wall and wall loss (magnetic fields transient, impedance boundary, BDF2, analytic)",
+  "description": "A field step is applied in front of a thick copper wall; the field diffuses into the wall as erfc and the flux taken up by the wall grows as the square root of time. The wall is not meshed: an impedance boundary represents the conducting half space in time through a fitted, passive surface admittance.\n\n### Model\n- `magnetic_fields_transient`, planar, thickness 1 m, on a 1 mm x 0.5 mm window of 0.25 mm triangles (16 triangles) of air.\n- `wall`: `impedance_boundary` on x_lo, copper (conductivity `sigma_cu`, mu_r 1): the conductor fills x < 0; its sqrt(j omega) admittance is fitted over `f_min` .. `f_max` (covers 1 / (2 pi t_end) = 0.8 kHz to 1 / (2 pi dt) = 159 kHz).\n- Faces: perfect magnetic conductor on y_lo / y_hi (a 1D cut, no mirror images); `applied`: H_y = `H0` switched on at t = 0+ on x_hi.\n- `near_wall`: A_z probe at x = `x_probe`.\n- BDF2 (backward Euler on the first step), `dt_step` = 1 us up to `t_end` = 200 us.\n\n### Analytic\n- In the air B_y = mu0 H0 at once (A = a_wall - mu0 H0 x, exact in the linear elements); in the wall H_y = H0 erfc(-x / (2 sqrt(t / (mu0 sigma)))).\n- Flux taken up by the wall per unit height: Phi = 2 H0 sqrt(mu0 t / (pi sigma)) = -a_wall, so A at the probe is -2 H0 sqrt(mu0 t / (pi sigma)) - mu0 H0 x_probe (`A_exact`).\n- The wall's input H0 Phi splits into the stored energy (1 - 1 / sqrt(2) of it) and the eddy loss E = sqrt(2) mu0 H0^2 sqrt(t / (pi mu0 sigma)) per area (x h for the model).\n- Errors: the fit (about 1 % on the step response at these times) and the time scheme on the sqrt(t) rise (about 1 / (8 n) after n steps: the first samples carry most of it).\n\n### Probes tab\n`near_wall` (A_z) with the dashed `A_exact`.\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `Phi_wall` | flux in the wall at `t_end`, from the probe [Wb/m] | 3e-2 (fit ~1 %, scheme < 1e-3 at 200 steps) |\n| `E_wall` | wall energy dissipated up to `t_end` [J] | 5e-2 (fit, and the under-resolved first steps that carry the fastest loss) |\n\n### Notes\n200 steps on 16 triangles. Narrowing the band (e.g. `f_max` = 10 kHz) is warned when it misses 1 / (2 pi dt) and the early response goes wrong. The same wall meshed would need ~20 elements per skin depth at 159 kHz (0.17 mm) through a wall several diffusion lengths (2 sqrt(t / (mu0 sigma)) = 3.7 mm) deep.",
+  "version": 1,
+  "parameters": [
+    {"name": "H0", "expression": 1000.0, "description": "applied field step H_y [A/m]"},
+    {"name": "sigma_cu", "expression": 5.8e7, "description": "conductivity of the copper wall [S/m]"},
+    {"name": "L_air", "expression": "1*mm", "description": "air in front of the wall [m]"},
+    {"name": "h_cut", "expression": "0.5*mm", "description": "height of the modelled cut [m]"},
+    {"name": "x_probe", "expression": "0.125*mm", "description": "probe distance from the wall [m]"},
+    {"name": "f_min", "expression": 100.0, "description": "lower end of the admittance fit band [Hz]"},
+    {"name": "f_max", "expression": 1e6, "description": "upper end of the admittance fit band [Hz]"},
+    {"name": "dt_step", "expression": "1e-6", "description": "time step [s]"},
+    {"name": "t_end", "expression": "200*dt_step", "description": "study duration [s]"}
+  ],
+  "domain": {"size_x": "L_air", "size_y": "h_cut"},
+  "geometry": [
+    {"name": "wall_point", "kind": "point", "params": {"x": "x_probe", "y": "0.5*h_cut"}}
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient",
+      "settings": {"time_step": "dt_step", "time_scheme": "bdf2", "thickness": 1.0},
+      "features": [
+        {"name": "walls", "type": "perfect_magnetic_conductor", "selection": ["y_lo", "y_hi"], "params": {},
+         "enabled": true},
+        {"name": "applied", "type": "magnetic_field", "selection": ["x_hi"],
+         "params": {"H_x": 0.0, "H_y": "H0", "waveform": "constant"}, "enabled": true},
+        {"name": "wall", "type": "impedance_boundary", "selection": ["x_lo"],
+         "params": {"conductivity": "sigma_cu", "relative_permeability": 1.0, "f_min": "f_min", "f_max": "f_max"},
+         "enabled": true},
+        {"name": "near_wall", "type": "probe", "selection": ["wall_point"], "params": {"component": "A_z"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "0.25*mm"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end"},
+            "stored_fields": ["magnetic.B_y"], "sweep": null},
+  "derived_values": [
+    {"name": "Phi_wall", "expression": "-(values + mu0_const*H0*x_probe)", "selection": [], "operation": "last",
+     "source": "magnetic.near_wall", "reference": "2*H0*sqrt(mu0_const*t_end/(pi*sigma_cu))", "tolerance": 0.03},
+    {"name": "E_wall", "expression": "magnetic_surface_loss_energy", "selection": [], "operation": "expression",
+     "reference": "sqrt(2)*mu0_const*H0**2*sqrt(t_end/(pi*mu0_const*sigma_cu))*h_cut", "tolerance": 0.05}
+  ],
+  "analytic_curves": [
+    {"name": "A_exact", "target": "magnetic.near_wall",
+     "expression": "-2*H0*sqrt(mu0_const*t/(pi*sigma_cu)) - mu0_const*H0*x_probe", "tolerance": 0.03}
+  ]
+}

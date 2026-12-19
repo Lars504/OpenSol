@@ -1,0 +1,60 @@
+{
+  "title": "Thin copper sheet shielding a field step: delayed field behind the sheet and sheet loss (magnetic fields transient, thin layer, BDF2, analytic)",
+  "description": "A field step reaches a thin copper sheet in front of a closed air gap; the sheet's eddy current holds the field back, and the field behind the sheet rises with the L / R time constant of the sheet and the gap. The sheet is not meshed: a thin_layer carries it on an edge.\n\n### Model\n- `magnetic_fields_transient`, planar, thickness 1 m, on a 2 mm x 0.5 mm window of 0.25 mm triangles (32 triangles).\n- `sheet`: a `thin_layer` of copper (thickness `d_sheet`, conductivity `sigma_cu`, mu_r 1) on the edge x = `L_gap` of the object `right` (its window-edge parts are dropped): the gap 0 < x < `L_gap` lies behind the sheet.\n- Faces: magnetic insulation on x_lo (A = 0: the gap is closed there, its flux must pass the sheet), perfect magnetic conductor on y_lo / y_hi (a 1D cut, no mirror images), `applied`: H_y = `H0` switched on at t = 0+ on x_hi.\n- `gap`: B_y probe in the gap.\n- BDF2 (backward Euler on the first step), `dt_step` = tau / 40 up to `t_end` = 3 tau.\n\n### Analytic\n- The sheet carries the jump of H_y as a surface current K = H0 - H_gap; the flux in the gap, L mu0 H_gap per unit height, changes at the sheet's EMF K / (sigma d): mu0 L dH_gap/dt = (H0 - H_gap) / (sigma d).\n- H_gap = H0 (1 - exp(-t / tau)), tau = mu0 sigma d L = 0.364 us; B_gap = mu0 H_gap (`B_exact`).\n- Sheet loss K^2 / (sigma d) per area: P = H0^2 exp(-2 t / tau) / (sigma d) x h; dissipated energy E = mu0 H0^2 L h (1 - exp(-2 t / tau)) / 2 -> the energy stored in the gap.\n- A is linear in the air, exact in the linear elements: errors are the time scheme (BDF2: ~(dt / tau)^2 = 6e-4 of B0, the backward-Euler first step ~3e-4) and the sheet's own reluctance and mass (d / (3 L) = 2e-3 on tau).\n\n### Probes tab\n`gap` (B_y behind the sheet) with the dashed `B_exact`.\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `B_tau` | B_y in the gap at t = tau [T] | 5e-3 (time scheme ~1e-3, sheet thickness ~1e-3) |\n| `P_sheet_end` | sheet loss at `t_end` [W] | 3e-2 (exp(-6): 6 x the decay-rate error, ~1e-2) |\n| `E_sheet` | sheet energy dissipated up to `t_end` [J] | 1e-2 |\n\n### Notes\n120 steps on 32 triangles. Backward Euler lags by dt / (2 e tau) ~ 0.5 % of B0 at t = tau. A sheet thicker than half the skin depth at 1 / (2 pi dt) is warned: the thin_layer then misses the field's variation across it (mesh the sheet instead, or use the impedance boundary for a thick conductor).",
+  "version": 1,
+  "parameters": [
+    {"name": "H0", "expression": 1000.0, "description": "applied field step H_y [A/m]"},
+    {"name": "sigma_cu", "expression": 5.8e7, "description": "conductivity of the copper sheet [S/m]"},
+    {"name": "d_sheet", "expression": "5*um", "description": "sheet thickness [m]"},
+    {"name": "L_gap", "expression": "1*mm", "description": "air gap behind the sheet [m]"},
+    {"name": "h_cut", "expression": "0.5*mm", "description": "height of the modelled cut [m]"},
+    {"name": "tau", "expression": "mu0_const*sigma_cu*d_sheet*L_gap", "description": "time constant mu0 sigma d L [s]"},
+    {"name": "dt_step", "expression": "tau/40", "description": "time step [s]"},
+    {"name": "t_end", "expression": "3*tau", "description": "study duration [s]"}
+  ],
+  "domain": {"size_x": "2*L_gap", "size_y": "h_cut"},
+  "geometry": [
+    {"name": "right", "kind": "rectangle", "params": {"x0": "L_gap", "y0": 0.0, "x1": "2*L_gap", "y1": "h_cut"}},
+    {"name": "gap_point", "kind": "point", "params": {"x": "0.375*mm", "y": "0.5*h_cut"}}
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient",
+      "settings": {"time_step": "dt_step", "time_scheme": "bdf2", "thickness": 1.0},
+      "features": [
+        {"name": "ground", "type": "magnetic_insulation", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "walls", "type": "perfect_magnetic_conductor", "selection": ["y_lo", "y_hi"], "params": {},
+         "enabled": true},
+        {"name": "applied", "type": "magnetic_field", "selection": ["x_hi"],
+         "params": {"H_x": 0.0, "H_y": "H0", "waveform": "constant"}, "enabled": true},
+        {"name": "sheet", "type": "thin_layer", "selection": ["right"],
+         "params": {"thickness": "d_sheet", "conductivity": "sigma_cu", "relative_permeability": 1.0},
+         "enabled": true},
+        {"name": "gap", "type": "probe", "selection": ["gap_point"], "params": {"component": "B_y"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "0.25*mm"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end"},
+            "stored_fields": ["magnetic.B_y"], "sweep": null},
+  "derived_values": [
+    {"name": "B_tau", "expression": "values", "selection": [], "operation": "at", "source": "magnetic.gap",
+     "at": "tau", "reference": "mu0_const*H0*(1 - exp(-1))", "tolerance": 0.005},
+    {"name": "P_sheet_end", "expression": "magnetic_sheet_loss", "selection": [], "operation": "expression",
+     "reference": "H0**2*exp(-2*t_end/tau)/(sigma_cu*d_sheet)*h_cut", "tolerance": 0.03},
+    {"name": "E_sheet", "expression": "magnetic_surface_loss_energy", "selection": [], "operation": "expression",
+     "reference": "mu0_const*H0**2*L_gap*h_cut*(1 - exp(-2*t_end/tau))/2", "tolerance": 0.01}
+  ],
+  "analytic_curves": [
+    {"name": "B_exact", "target": "magnetic.gap", "expression": "mu0_const*H0*(1 - exp(-t/tau))", "tolerance": 0.01}
+  ]
+}

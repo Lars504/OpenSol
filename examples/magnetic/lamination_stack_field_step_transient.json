@@ -1,0 +1,75 @@
+{
+  "title": "Lamination stack under a field step: flux rise and sheet eddy loss (magnetic fields transient, homogenized laminated core, BDF2, analytic)",
+  "description": "A stack of thin conducting steel sheets is exposed to a suddenly applied field along the sheets; the homogenized laminated core reproduces the flux diffusing into each sheet and the sheet eddy-current loss without meshing a single sheet.\n\n### Model\n- `magnetic_fields_transient`, planar, thickness 1 m, on a 0.5 mm square of 0.25 mm triangles (8 triangles): a 1D cut through the stack.\n- `stack`: the whole window is a `laminated_core` of `steel` (sheet permeability `mu_s`, conductivity `sigma_s`), sheet thickness `d_sheet`, stacking factor `F_stack`, normal x (B_y runs along the sheets), 4 sheet modes kept exactly plus one lumped branch for the rest.\n- Faces: perfect magnetic conductor on y_lo / y_hi, magnetic insulation on x_lo, `applied`: H_y = `H0` switched on at t = 0+ on x_hi (waveform 'constant').\n- `flux`: B_y probe inside the stack.\n- BDF2 (backward Euler on the first step), `dt_step` = 2 us up to `t_end` = 200 us.\n\n### Analytic\n- In-plane the field is uniform over the window, so every point of the stack carries the same sheet response: the field inside a sheet obeys the 1D diffusion equation with H0 on both faces.\n- Mode series (tau = mu0 mu_s sigma d^2 / 4 = 157 us, q_k = (k - 1/2) pi, lambda_k = q_k^2 / tau):\n  - B(t) = mu0 H0 ((1 - F) + F mu_s (1 - sum_k 2 / q_k^2 exp(-lambda_k t))); the slowest mode decays in 1 / lambda_1 = 64 us (`t_1`).\n  - Sheet loss per stack volume: P / V = F 8 H0^2 / (sigma d^2) sum_k exp(-2 lambda_k t).\n  - Dissipated energy: E / V = F mu0 mu_s H0^2 (1/2 - sum_k (2 / q_k^2) exp(-2 lambda_k t) / 2) -> half the input energy H0 B(inf), as for any linear step.\n- The homogenized core carries modes 1-4 exactly; the time scheme errs by about (lambda_1 dt)^2 = 1e-3 of the slow mode, and the modes 3 and up (lambda dt > 0.5, 10 % of the dissipated energy) are not resolved in time by the 2 us step.\n\n### Probes tab\n`flux` (B_y in the stack) with the dashed `B_exact` (the first 6 sheet modes; misses the first few us, where the faster modes still matter).\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `B_t1` | B_y at t = 1 / lambda_1 = 64 us [T] | 5e-3 (BDF2 on mode 1: ~1e-3) |\n| `B_end` | B_y at `t_end` [T] | 5e-3 |\n| `P_stack_end` | sheet loss at `t_end` [W] (mode 1 alone by then) | 2e-2 (BDF2 on a 2 lambda_1 decay over 100 steps) |\n| `E_loss_end` | dissipated sheet energy up to `t_end` [J] | 5e-2 (the under-resolved fast modes: their discrete dissipation, a few %) |\n\n### Notes\n100 steps on 8 triangles. `n_modes` 0 is the classical lamination model (one branch with the exact dc share and the classical loss sigma d^2 / 12 (dB/dt)^2): the flux then rises with one exponential and `B_t1` misses by a few %. Halve `dt_step` to see `E_loss_end` converge.",
+  "version": 1,
+  "parameters": [
+    {"name": "H0", "expression": 100.0, "description": "applied field step H_y [A/m]"},
+    {"name": "mu_s", "expression": 1000.0, "description": "relative permeability of a sheet"},
+    {"name": "sigma_s", "expression": 2e6, "description": "conductivity of a sheet [S/m]"},
+    {"name": "d_sheet", "expression": "0.5*mm", "description": "sheet thickness [m]"},
+    {"name": "F_stack", "expression": 0.95, "description": "stacking factor (steel share of the stack)"},
+    {"name": "w_box", "expression": "0.5*mm", "description": "side of the modelled square [m]"},
+    {"name": "V_stack", "expression": "w_box**2*1.0", "description": "stack volume of the model (thickness 1 m) [m^3]"},
+    {"name": "tau", "expression": "mu0_const*mu_s*sigma_s*d_sheet**2/4", "description": "sheet diffusion time mu0 mu_s sigma d^2 / 4 [s]"},
+    {"name": "lam_1", "expression": "pi**2/(4*tau)", "description": "decay rate of the slowest sheet mode [1/s]"},
+    {"name": "t_1", "expression": "1/lam_1", "description": "decay time of the slowest mode [s]"},
+    {"name": "B_inf", "expression": "mu0_const*H0*((1 - F_stack) + F_stack*mu_s)", "description": "final stack flux density [T]"},
+    {"name": "dt_step", "expression": "2e-6", "description": "time step [s]"},
+    {"name": "t_end", "expression": "100*dt_step", "description": "study duration [s]"}
+  ],
+  "domain": {"size_x": "w_box", "size_y": "w_box"},
+  "geometry": [
+    {"name": "block", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "w_box", "y1": "w_box"}},
+    {"name": "probe_point", "kind": "point", "params": {"x": "0.3*w_box", "y": "0.5*w_box"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null, "properties": {"mu_dc": "mu_s", "sigma_dc": "sigma_s"}, "dispersion": null,
+     "selection": ["block"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient",
+      "settings": {"time_step": "dt_step", "time_scheme": "bdf2", "thickness": 1.0},
+      "features": [
+        {"name": "inner", "type": "magnetic_insulation", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "walls", "type": "perfect_magnetic_conductor", "selection": ["y_lo", "y_hi"], "params": {},
+         "enabled": true},
+        {"name": "applied", "type": "magnetic_field", "selection": ["x_hi"],
+         "params": {"H_x": 0.0, "H_y": "H0", "waveform": "constant"}, "enabled": true},
+        {"name": "stack", "type": "laminated_core", "selection": ["block"],
+         "params": {"normal": "x", "stacking_factor": "F_stack", "thickness": "d_sheet", "n_modes": 4},
+         "enabled": true},
+        {"name": "flux", "type": "probe", "selection": ["probe_point"], "params": {"component": "B_y"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "0.25*mm"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end"},
+            "stored_fields": ["magnetic.B_y"], "sweep": null},
+  "derived_values": [
+    {"name": "B_t1", "expression": "values", "selection": [], "operation": "at", "source": "magnetic.flux",
+     "at": "t_1", "reference": "mu0_const*H0*((1 - F_stack) + F_stack*mu_s*(1 - 8/pi**2*exp(-1) - 8/(9*pi**2)*exp(-9)))",
+     "tolerance": 0.005},
+    {"name": "B_end", "expression": "values", "selection": [], "operation": "last", "source": "magnetic.flux",
+     "reference": "mu0_const*H0*((1 - F_stack) + F_stack*mu_s*(1 - 8/pi**2*exp(-lam_1*t_end) - 8/(9*pi**2)*exp(-9*lam_1*t_end)))",
+     "tolerance": 0.005},
+    {"name": "P_stack_end", "expression": "magnetic_stack_loss", "selection": [], "operation": "expression",
+     "reference": "F_stack*8*H0**2/(sigma_s*d_sheet**2)*(exp(-2*lam_1*t_end) + exp(-18*lam_1*t_end))*V_stack",
+     "tolerance": 0.02},
+    {"name": "E_loss_end", "expression": "magnetic_homogenized_loss_energy", "selection": [], "operation": "expression",
+     "reference": "F_stack*mu0_const*mu_s*H0**2*V_stack*(0.5 - 4/pi**2*exp(-2*lam_1*t_end) - 4/(9*pi**2)*exp(-18*lam_1*t_end))",
+     "tolerance": 0.05}
+  ],
+  "analytic_curves": [
+    {"name": "B_exact", "target": "magnetic.flux",
+     "expression": "mu0_const*H0*((1 - F_stack) + F_stack*mu_s*(1 - 8/pi**2*(exp(-lam_1*t) + exp(-9*lam_1*t)/9 + exp(-25*lam_1*t)/25 + exp(-49*lam_1*t)/49 + exp(-81*lam_1*t)/81 + exp(-121*lam_1*t)/121)))"}
+  ]
+}

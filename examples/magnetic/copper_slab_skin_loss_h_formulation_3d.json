@@ -1,0 +1,70 @@
+{
+  "title": "Copper slab in an AC field: eddy-current loss per cycle and the field at its centre (magnetic fields H formulation 3D, BDF2, analytic)",
+  "description": "A 4 mm copper slab sits in a 1 kHz field tangential to both faces (skin depth 2.1 mm); the 3D H formulation (the magnetic field on edge elements of tetrahedra) gives the skin-effect loss per cycle and the damped, phase-shifted field in the middle of the slab.\n\n### Model\n- `magnetic_fields_h_transient_3d` on builtin Kuhn tetrahedra of 0.1 mm cubes (960 tetrahedra): a 0.2 x 0.2 mm column through the slab, which fills the window, `d_slab` thick along z.\n- `copper`: conductivity `sigma_cu` over the whole window (no air).\n- `applied`: external field B_x = mu0 `H_m` sin(2 pi `f` t) held on the outer faces; perfect magnetic conductor on x_lo / x_hi (H normal to them) and magnetic insulation on y_lo / y_hi (E_y normal to them): only H_x(z, t) and J_y(z, t) remain, the 1D slab.\n- `centre_B`: B_x probe in the middle of the slab.\n- BDF2, 100 steps per period, 3 periods; `cycle_loss` is the loss of the last whole period (the start-up decays with mu0 sigma d^2 / pi^2 = 0.12 ms, well before it).\n\n### Analytic\n- delta = sqrt(2 / (omega mu0 sigma)) = 2.09 mm, u = d / (2 delta) = 0.96, k = (1 + j) / delta.\n- Loss per cycle: Q = A H_m^2 (sinh 2u - sin 2u) / ((cosh 2u + cos 2u) sigma delta f) (both faces; A the face area) (`Q_exact`).\n- Field in the middle: H_x = H_m Im(exp(j omega t) / cosh(k d / 2)); with cosh((1 + j) u) = c_r + j c_i (c_r = cosh u cos u, c_i = sinh u sin u): B_x = mu0 H_m (c_r sin omega t - c_i cos omega t) / (c_r^2 + c_i^2), amplitude 0.80 mu0 H_m (`B_centre_exact`, drawn after the first period).\n- Errors: the lowest-order edge elements (h / delta = 0.05: ~(h / delta)^2 = 2e-3) and BDF2 at omega dt = 0.063 (~3e-3).\n\n### Probes tab\n`centre_B` with the dashed `B_centre_exact`.\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `Q_cycle` | eddy loss of the last period [J] | 1e-2 (mesh ~2e-3, BDF2 ~3e-3) |\n| `P_mean` | Q_cycle x f, the mean loss [W] | 1e-2 |\n| `balance_error` | energy_balance_error / loss_energy | no reference: the Newton residual, close to 0 |\n\n### Notes\n300 BDF2 steps on 960 tetrahedra. The H formulation suits superconductors (the power law enters directly): replace `copper` by a superconductor feature on a slab box to get Bean-like magnetisation loss in 3D. At higher frequencies refine `h_el` to keep h / delta small.",
+  "version": 1,
+  "parameters": [
+    {"name": "H_m", "expression": 1000.0, "description": "amplitude of the applied tangential field [A/m]"},
+    {"name": "f", "expression": 1000.0, "description": "frequency [Hz]"},
+    {"name": "sigma_cu", "expression": 5.8e7, "description": "conductivity of the copper [S/m]"},
+    {"name": "d_slab", "expression": "4*mm", "description": "slab thickness along z [m]"},
+    {"name": "L_side", "expression": "0.2*mm", "description": "column width along x and y [m]"},
+    {"name": "h_el", "expression": "0.1*mm", "description": "cube cell size of the builtin tetrahedra [m]"},
+    {"name": "delta", "expression": "sqrt(2/(2*pi*f*mu0_const*sigma_cu))", "description": "skin depth [m]"},
+    {"name": "u_s", "expression": "d_slab/(2*delta)", "description": "half-thickness in skin depths"},
+    {"name": "Q_exact", "expression": "L_side**2*H_m**2*(sinh(2*u_s) - sin(2*u_s))/((cosh(2*u_s) + cos(2*u_s))*sigma_cu*delta*f)",
+     "description": "eddy loss per cycle [J]"},
+    {"name": "c_r", "expression": "cosh(u_s)*cos(u_s)", "description": "Re cosh((1 + j) u)"},
+    {"name": "c_i", "expression": "sinh(u_s)*sin(u_s)", "description": "Im cosh((1 + j) u)"}
+  ],
+  "domain": {"size_x": "L_side", "size_y": "L_side", "size_z": "d_slab"},
+  "geometry": [
+    {"name": "slab", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "L_side", "y1": "L_side",
+                                               "z1": "d_slab"}},
+    {"name": "centre_point", "kind": "point", "params": {"x": "0.53*L_side", "y": "0.48*L_side", "z": "d_slab/2 + 0.01*mm"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "copper", "library": null, "properties": {"sigma_dc": "sigma_cu"}, "dispersion": null,
+     "selection": ["slab"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_h_transient_3d",
+      "settings": {"time_step": "1/(100*f)", "time_scheme": "bdf2"},
+      "features": [
+        {"name": "sides", "type": "perfect_magnetic_conductor", "selection": ["x_lo", "x_hi"], "params": {},
+         "enabled": true},
+        {"name": "walls", "type": "magnetic_insulation", "selection": ["y_lo", "y_hi"], "params": {},
+         "enabled": true},
+        {"name": "applied", "type": "external_field", "selection": ["all"],
+         "params": {"B_x": "mu0_const*H_m", "B_y": 0.0, "B_z": 0.0, "waveform": "sine", "frequency": "f",
+                    "phase": 0.0},
+         "enabled": true},
+        {"name": "centre_B", "type": "probe", "selection": ["centre_point"], "params": {"component": "B_x"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "tetrahedra", "kind": "tetrahedra", "mode": "uniform", "dx": "h_el", "mesher": "builtin"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "3/f", "output_interval": "1/(20*f)"},
+            "stored_fields": ["magnetic.B_abs", "magnetic.J_abs"], "sweep": null},
+  "derived_values": [
+    {"name": "Q_cycle", "expression": "magnetic_cycle_loss", "selection": [], "operation": "expression",
+     "reference": "Q_exact", "tolerance": 0.01},
+    {"name": "P_mean", "expression": "Q_cycle*f", "selection": [], "operation": "expression",
+     "reference": "Q_exact*f", "tolerance": 0.01},
+    {"name": "balance_error", "expression": "magnetic_energy_balance_error/magnetic_loss_energy", "selection": [],
+     "operation": "expression"}
+  ],
+  "analytic_curves": [
+    {"name": "B_centre_exact", "target": "magnetic.centre_B",
+     "expression": "where(t > 1/f, mu0_const*H_m*(c_r*sin(2*pi*f*t) - c_i*cos(2*pi*f*t))/(c_r**2 + c_i**2), sqrt(-1.0))",
+     "tolerance": 0.01}
+  ]
+}

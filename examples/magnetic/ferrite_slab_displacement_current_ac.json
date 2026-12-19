@@ -1,0 +1,74 @@
+{
+  "title": "Ferrite slab at 20 MHz where displacement current matters: field wave, loss and stored energies (magnetic fields AC with displacement current, analytic)",
+  "description": "A MnZn-like ferrite has a huge permittivity (eps_r 1e5) and a modest conductivity (50 S/m): at 20 MHz the displacement current exceeds the conduction current, so the field in a slab is a damped wave (wavelength ~1 mm) instead of a skin-effect decay. The `displacement_current` setting of magnetic_fields_ac adds j omega eps to sigma.\n\n### Model\n- `magnetic_fields_ac`, planar, quadratic (P2) triangles of 10 um on a 1 mm x 0.02 mm window (a 1D cut along x), `f` = 20 MHz, `displacement_current` on.\n- `ferrite` fills the window: `sigma_f`, `eps_f` (eps_dc), `mu_f` (mu_dc).\n- `drive`: `fixed_potential` A = `A0` on the strip 0 < x < `h_drive`; magnetic insulation (A = 0) on x_hi; symmetry on y_lo / y_hi (totals x 4, `n_mirror`).\n\n### Analytic\n- gamma^2 = j omega mu (sigma + j omega eps) = X + j Y, X = -omega^2 mu eps, Y = omega mu sigma; gamma = a + j b with a = sqrt((|gamma^2| + X) / 2) = 1302 1/m (decay length 0.77 mm), b = sqrt((|gamma^2| - X) / 2) = 6069 1/m (wavelength 2 pi / b = 1.04 mm). Without displacement current gamma would be (1 + j) 2810 1/m.\n- A = A0 sinh(gamma (L - x)) / sinh(gamma S), S = L - h; with |sinh(gamma y)|^2 = (cosh 2ay - cos 2by) / 2 and |cosh(gamma y)|^2 = (cosh 2ay + cos 2by) / 2 the energies integrate in closed form (I_s, I_c below):\n  - eddy loss P = n h_y A0^2 / |sinh gamma S|^2 sigma omega^2 / 2 I_s, I_s = (sinh(2aS) / (2a) - sin(2bS) / (2b)) / 2;\n  - electric energy W_e = n h_y A0^2 / |sinh gamma S|^2 eps omega^2 / 4 I_s;\n  - magnetic energy W_m = n h_y A0^2 / |sinh gamma S|^2 |gamma|^2 / (4 mu) I_c, I_c = (sinh(2aS) / (2a) + sin(2bS) / (2b)) / 2.\n- |gamma| h = 0.06: P2 errs below 1e-3 (the linear elements about 5e-3).\n\n### Line profile tab\n`A_line`: |A| (magnetic.A_abs) along the cut with the dashed closed form (held A0 on the strip, the damped wave beyond, its nodes where the forward and reflected waves cancel).\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `P_loss` | time-averaged eddy (conduction) loss [W/m] | 3e-3 (P2: < 1e-3) |\n| `W_magnetic` | time-averaged magnetic energy [J/m] | 3e-3 |\n| `W_electric` | time-averaged electric energy [J/m] | 3e-3 |\n| `ratio_e_m` | W_e / W_m | 3e-3 |\n\n### Notes\nOne P2 solve on 400 triangles. Switch `displacement_current` off to see the skin-effect solution instead (the loss and the profile change completely; the references then no longer hold). Above about sigma / (omega eps) = 1 the medium is a lossy dielectric rather than a conductor: in that range the displacement current cannot be dropped.",
+  "version": 1,
+  "parameters": [
+    {"name": "f", "expression": 2e7, "description": "frequency [Hz]"},
+    {"name": "sigma_f", "expression": 50.0, "description": "conductivity of the ferrite [S/m]"},
+    {"name": "eps_f", "expression": 1e5, "description": "relative permittivity of the ferrite"},
+    {"name": "mu_f", "expression": 2000.0, "description": "relative permeability of the ferrite"},
+    {"name": "A0", "expression": 1e-6, "description": "held vector potential on the drive strip [T m]"},
+    {"name": "L_x", "expression": "1*mm", "description": "window length [m]"},
+    {"name": "h_drive", "expression": "10*um", "description": "width of the held drive strip [m]"},
+    {"name": "h_y", "expression": "20*um", "description": "height of the cut [m]"},
+    {"name": "n_mirror", "expression": 4, "description": "mirror factor of the totals (y_lo and y_hi planes)"},
+    {"name": "omega", "expression": "2*pi*f", "description": "angular frequency [rad/s]"},
+    {"name": "X_g", "expression": "-omega**2*mu0_const*mu_f*eps0_const*eps_f", "description": "Re gamma^2 [1/m^2]"},
+    {"name": "Y_g", "expression": "omega*mu0_const*mu_f*sigma_f", "description": "Im gamma^2 [1/m^2]"},
+    {"name": "g2_abs", "expression": "sqrt(X_g**2 + Y_g**2)", "description": "|gamma|^2 [1/m^2]"},
+    {"name": "a_g", "expression": "sqrt((g2_abs + X_g)/2)", "description": "attenuation constant Re gamma [1/m]"},
+    {"name": "b_g", "expression": "sqrt((g2_abs - X_g)/2)", "description": "phase constant Im gamma [1/m]"},
+    {"name": "S_span", "expression": "L_x - h_drive", "description": "free span S [m]"},
+    {"name": "sinh2_S", "expression": "(cosh(2*a_g*S_span) - cos(2*b_g*S_span))/2", "description": "|sinh(gamma S)|^2"},
+    {"name": "I_s", "expression": "(sinh(2*a_g*S_span)/(2*a_g) - sin(2*b_g*S_span)/(2*b_g))/2", "description": "integral of |sinh(gamma y)|^2 over the span [m]"},
+    {"name": "I_c", "expression": "(sinh(2*a_g*S_span)/(2*a_g) + sin(2*b_g*S_span)/(2*b_g))/2", "description": "integral of |cosh(gamma y)|^2 over the span [m]"},
+    {"name": "scale", "expression": "n_mirror*h_y*A0**2/sinh2_S", "description": "common factor of the totals [m T^2 m^2]"},
+    {"name": "P_ref", "expression": "scale*sigma_f*omega**2/2*I_s", "description": "eddy loss [W/m]"},
+    {"name": "We_ref", "expression": "scale*eps0_const*eps_f*omega**2/4*I_s", "description": "electric energy [J/m]"},
+    {"name": "Wm_ref", "expression": "scale*g2_abs/(4*mu0_const*mu_f)*I_c", "description": "magnetic energy [J/m]"}
+  ],
+  "domain": {"size_x": "L_x", "size_y": "h_y"},
+  "geometry": [
+    {"name": "drive_strip", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "h_drive", "y1": "h_y"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "ferrite", "library": null, "properties": {"sigma_dc": "sigma_f", "eps_dc": "eps_f", "mu_dc": "mu_f"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_ac",
+      "settings": {"frequency": "f", "discretization": "quadratic", "displacement_current": true},
+      "features": [
+        {"name": "drive", "type": "fixed_potential", "selection": ["drive_strip"], "params": {"potential": "A0"},
+         "enabled": true},
+        {"name": "wall", "type": "magnetic_insulation", "selection": ["x_hi"], "params": {}, "enabled": true},
+        {"name": "mirror", "type": "symmetry", "selection": ["y_lo", "y_hi"], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "10*um"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.A_abs", "magnetic.B_abs"], "sweep": null},
+  "derived_values": [
+    {"name": "P_loss", "expression": "magnetic_eddy_loss", "selection": [], "operation": "expression",
+     "reference": "P_ref", "tolerance": 0.003},
+    {"name": "W_magnetic", "expression": "magnetic_energy", "selection": [], "operation": "expression",
+     "reference": "Wm_ref", "tolerance": 0.003},
+    {"name": "W_electric", "expression": "magnetic_electric_energy", "selection": [], "operation": "expression",
+     "reference": "We_ref", "tolerance": 0.003},
+    {"name": "ratio_e_m", "expression": "W_electric/W_magnetic", "selection": [], "operation": "expression",
+     "reference": "We_ref/Wm_ref", "tolerance": 0.003}
+  ],
+  "analytic_curves": [
+    {"name": "A_line", "target": "line",
+     "expression": "where(x < h_drive, A0, A0*sqrt((cosh(2*a_g*(L_x - x)) - cos(2*b_g*(L_x - x)))/2/sinh2_S))",
+     "tolerance": 0.003, "line": [0.0, "0.37*h_y", "L_x", "0.37*h_y"], "field": "magnetic.A_abs"}
+  ]
+}

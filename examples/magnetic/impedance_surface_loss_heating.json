@@ -1,0 +1,84 @@
+{
+  "title": "Induction heating of a thick steel plate through its surface impedance: wall loss and temperature rise (magnetic fields AC + heat, impedance boundary, analytic)",
+  "description": "A 1 MHz current sheet heats a thick stainless-steel plate whose skin (0.43 mm) is not meshed: an impedance boundary carries the eddy-current loss, the induction coupling puts it into the plate's skin elements, and steady heat conduction carries it to the cooled back face.\n\n### Model\n- `magnetic_fields_ac`, planar, quadratic (P2) triangles of 0.1 mm, `f` = 1 MHz, a 1D cut of height `h_y` (symmetry on y_lo / y_hi) along x.\n- `inductor`: current sheet 0 < x < `w_sheet`, density `H0` / `w_sheet` (sheet current `H0` per m of height); symmetry on x_lo (the inductor's mid-plane: a mirrored plate on the other side).\n- `wall`: `impedance_boundary` on the object `plate` (`x_p` < x < `x_p` + `D_p`; conductivity `sigma_p`, mu_r 1): the plate's cells leave the magnetic solve, its face against the air carries the Leontovich impedance (1 + j) / (sigma delta).\n- `heat`: steady conduction on the same mesh, air (`k_air`, insulated, a dead end) and steel (`k_p`); the back face x_hi held at `T0`.\n- `induction`: `magnetic_heat_induction` (AC -> heat): the wall loss goes into the plate's elements along the outline.\n\n### Analytic\n- The air gap carries H_y = H0 (Ampere from the mirror plane, where B_y = 0); A is linear there, exact in P2.\n- Surface loss per area q_s = H0^2 / (2 sigma delta), delta = 1 / sqrt(pi f mu0 sigma) = 0.425 mm (delta << D_p and the plate is flat: the Leontovich impedance is exact up to exp(-D / delta)).\n- Totals carry the mirror factor `n_mirror` = 8 (x_lo, y_lo, y_hi planes): P = 8 q_s h_y per m of depth.\n- All of q_s leaves through the back face (the air side is insulated): beyond the skin elements T - T0 = q_s (x_p + D_p - x) / k_p, linear and exact in the elements; at the face T - T0 = q_s D_p / k_p up to the width of the source layer (the outline triangles, centroid at dx / 3: ~dx / (3 D_p) = 3e-3).\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `P_wall` | wall loss (mirror images included) [W/m] | 1e-4 (P2 exact in the air; float32) |\n| `Q_total` | integral of the heat source [W/m] | 1e-4 |\n| `dT_mid` | temperature rise at mid-plate [K] | 1e-3 (exact beyond the skin layer; float32 source) |\n| `dT_face` | temperature rise at the plate face [K] | 1e-2 (the source spread over the 0.1 mm outline elements: ~3e-3) |\n\n### Line profile tab\n`T_rise_line`: heat.T_rise along the cut against the dashed piecewise-linear closed form (flat over the air, linear through the plate).\n\n### Notes\n460 triangles; one AC solve and one heat solve. A magnetic plate (mu_r > 1) loses sqrt(mu_r) times more at the same H0 (delta shrinks by sqrt(mu_r), the loss per area grows by it) as long as it stays linear. Meshing the 0.43 mm skin with P2 needs ~0.05 mm elements across the whole plate surface; the impedance boundary needs none.",
+  "version": 1,
+  "parameters": [
+    {"name": "f", "expression": 1e6, "description": "frequency [Hz]"},
+    {"name": "H0", "expression": 1e4, "description": "sheet current per m of height = tangential field at the plate [A/m]"},
+    {"name": "sigma_p", "expression": 1.4e6, "description": "conductivity of the stainless-steel plate [S/m]"},
+    {"name": "k_p", "expression": 16.0, "description": "thermal conductivity of the plate [W/(m K)]"},
+    {"name": "k_air", "expression": 0.026, "description": "thermal conductivity of the air [W/(m K)]; insulated, carries no heat"},
+    {"name": "T0", "expression": 293.15, "description": "back-face temperature, also the reference [K]"},
+    {"name": "dx_cell", "expression": "0.1*mm", "description": "triangle size [m]"},
+    {"name": "h_y", "expression": "2*dx_cell", "description": "height of the cut [m]; symmetry top and bottom"},
+    {"name": "n_mirror", "expression": 8, "description": "mirror factor of the totals: x 2 per plane (x_lo, y_lo, y_hi)"},
+    {"name": "w_sheet", "expression": "0.5*mm", "description": "thickness of the current sheet [m]"},
+    {"name": "x_p", "expression": "1.5*mm", "description": "position of the plate face [m]"},
+    {"name": "D_p", "expression": "10*mm", "description": "plate thickness [m]"},
+    {"name": "delta", "expression": "1/sqrt(pi*f*mu0_const*sigma_p)", "description": "skin depth of the plate [m]"},
+    {"name": "q_s", "expression": "H0**2/(2*sigma_p*delta)", "description": "surface loss per area [W/m^2]"},
+    {"name": "dT_face_ref", "expression": "q_s*D_p/k_p", "description": "temperature rise of the plate face [K]"}
+  ],
+  "domain": {"size_x": "x_p + D_p", "size_y": "h_y"},
+  "geometry": [
+    {"name": "sheet", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "w_sheet", "y1": "h_y"}},
+    {"name": "plate", "kind": "rectangle", "params": {"x0": "x_p", "y0": 0.0, "x1": "x_p + D_p", "y1": "h_y"}},
+    {"name": "mid_point", "kind": "point", "params": {"x": "x_p + D_p/2 + 0.03*mm", "y": "0.37*h_y"}},
+    {"name": "face_point", "kind": "point", "params": {"x": "x_p + 0.001*mm", "y": "0.37*h_y"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"k": "k_air"}, "dispersion": null, "selection": ["all"]},
+    {"name": "steel", "library": null, "properties": {"k": "k_p"}, "dispersion": null, "selection": ["plate"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_ac",
+      "settings": {"frequency": "f", "discretization": "quadratic"},
+      "features": [
+        {"name": "mirror", "type": "symmetry", "selection": ["x_lo", "y_lo", "y_hi"], "params": {}, "enabled": true},
+        {"name": "inductor", "type": "current_source", "selection": ["sheet"], "params": {"density": "H0/w_sheet"},
+         "enabled": true},
+        {"name": "wall", "type": "impedance_boundary", "selection": ["plate"],
+         "params": {"conductivity": "sigma_p", "relative_permeability": 1.0}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    },
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"T0": "T0"},
+      "features": [
+        {"name": "back_face", "type": "temperature", "selection": ["x_hi"], "params": {"temperature": "T0"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [
+    {"name": "induction", "type": "magnetic_heat_induction", "source": "magnetic", "target": "heat", "every": null,
+     "params": {}, "enabled": true}
+  ],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_cell"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.B_abs", "heat.T_rise"], "sweep": null},
+  "derived_values": [
+    {"name": "P_wall", "expression": "magnetic_wall_loss", "selection": [], "operation": "expression",
+     "reference": "n_mirror*q_s*h_y", "tolerance": 1e-4},
+    {"name": "Q_total", "expression": "heat_Q", "selection": ["all"], "operation": "integral",
+     "reference": "n_mirror*q_s*h_y", "tolerance": 1e-4},
+    {"name": "dT_mid", "expression": "heat_T_rise", "selection": [], "operation": "at", "point": "mid_point",
+     "reference": "q_s*(D_p/2 - 0.03*mm)/k_p", "tolerance": 1e-3},
+    {"name": "dT_face", "expression": "heat_T_rise", "selection": [], "operation": "at", "point": "face_point",
+     "reference": "dT_face_ref", "tolerance": 1e-2}
+  ],
+  "analytic_curves": [
+    {"name": "T_rise_line", "target": "line",
+     "expression": "q_s*min(x_p + D_p - x, D_p)/k_p",
+     "tolerance": 1e-2, "line": [0.0, "0.37*h_y", "x_p + D_p", "0.37*h_y"], "field": "heat.T_rise"}
+  ]
+}

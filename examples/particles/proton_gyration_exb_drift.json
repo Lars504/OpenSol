@@ -1,0 +1,99 @@
+{
+  "title": "Proton gyrating in a uniform magnetic field and drifting in crossed E and B: gyroradius, period and E x B drift (charged particle tracing, Boris, analytic)",
+  "description": "Two proton traces in uniform fields from field solutions: a 1 keV proton turning a quarter circle in a magnetic field (gyroradius and period), and a proton released at rest in crossed electric and magnetic fields, which rolls along a cycloid and drifts at E / B perpendicular to both fields.\n\n### Model\n- 40 x 20 mm planar window of 5 mm triangles (x, y in the plane, z out of it: the traces leave the plane freely).\n- `electrostatics`: 0 V on x_lo, `V0` on x_hi: E = -`V0` / `L_x` along x.\n- `magnetostatics`: external field B_y = `B0` over the window (uniform B along y). Both fields are linear potentials: exact in the elements.\n- `gyration` (charged_particle_tracing, proton, magnetic field only): one proton from (`x_g`, 10 mm) along +x with `E_kin`, Boris pusher at `T_c` / 400 for a quarter period.\n- `drift` (proton, both fields): one proton at rest from (`x_d`, 10 mm), Boris at `T_d` / 400 for one period of the cycloid.\n- Stationary study: the two field solves, then the traces.\n\n### Analytic\n- Gyration (relativistic, gamma = 1 + E_kin / (m c^2)): r_c = p / (e B0) = sqrt(E_kin (E_kin + 2 m c^2)) / (c e B0) = 9.14 mm (`r_c`), period T_c = 2 pi gamma m / (e B0) = 131 ns (`T_c`). v x B for a proton moving along +x in B along +y points along +z: after a quarter turn the proton is at x_g + r_c, z = +r_c (an electron would end at z = -r_c).\n- Kinetic energy is conserved (B does no work); Boris conserves it to round-off.\n- Crossed fields from rest: drift velocity E x B / B^2 = -(E0 / B0) z (`v_d` = 100 km/s, for either charge sign); the proton rolls on a cycloid of width 2 v_d / omega (`w_c` = 4.2 mm, towards -x) and is back at x_d after one lab period T_d = 2 pi gamma_d^3 m / (e B0) (gamma_d = 1 / sqrt(1 - (v_d / c)^2)), having drifted v_d T_d = 13.1 mm along -z.\n- Errors: Boris at T / 400 (omega dt = 2 pi / 400): radius ~(omega dt)^2 / 8 = 3e-5, phase (omega dt)^3 / 12 per step, ~1e-4 over the run.\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `x_quarter` | x travelled in the quarter turn [m] | 1e-3 (Boris ~1e-4) |\n| `z_quarter` | z reached in the quarter turn [m] | 1e-3 |\n| `energy_change` | relative change of the kinetic energy | 1e-9 absolute (round-off) |\n| `drift_distance` | -z after one cycloid period [m] | 1e-3 |\n| `x_return` | (end x - x_d) / cycloid width | 1e-3 absolute |\n\n### Notes\nTwo stationary field solves of 64 triangles and 500 Boris steps. Change `species` to electron (and the times: T_c scales with the mass) to see the opposite sense of rotation with the same drift. With `time_step` 0 the tracer picks the step from `steps_per_gyration` or adapts it with `tolerance` (integrator 'rk45').",
+  "version": 1,
+  "parameters": [
+    {"name": "V0", "expression": 2000.0, "description": "voltage on x_hi [V]"},
+    {"name": "L_x", "expression": "40*mm", "description": "window length along x [m]"},
+    {"name": "B0", "expression": 0.5, "description": "applied flux density along y [T]"},
+    {"name": "E_kin", "expression": 1000.0, "description": "kinetic energy of the gyrating proton [eV]"},
+    {"name": "m_p", "expression": 1.67262192369e-27, "description": "proton mass [kg] (the tracer's own constant)"},
+    {"name": "x_g", "expression": "5*mm", "description": "start x of the gyrating proton [m]"},
+    {"name": "x_d", "expression": "20*mm", "description": "start x of the drifting proton [m]"},
+    {"name": "W_rest", "expression": "m_p*c_const**2", "description": "proton rest energy [J]"},
+    {"name": "W_kin", "expression": "E_kin*e_const", "description": "kinetic energy [J]"},
+    {"name": "gamma_g", "expression": "1 + W_kin/W_rest", "description": "Lorentz factor of the gyrating proton"},
+    {"name": "r_c", "expression": "sqrt(W_kin*(W_kin + 2*W_rest))/(c_const*e_const*B0)", "description": "gyroradius [m]"},
+    {"name": "T_c", "expression": "2*pi*gamma_g*m_p/(e_const*B0)", "description": "gyration period [s]"},
+    {"name": "v_d", "expression": "V0/L_x/B0", "description": "E x B drift speed [m/s]"},
+    {"name": "gamma_d", "expression": "1/sqrt(1 - (v_d/c_const)**2)", "description": "Lorentz factor of the drift frame"},
+    {"name": "T_d", "expression": "2*pi*gamma_d**3*m_p/(e_const*B0)", "description": "lab period of the cycloid [s]"},
+    {"name": "w_c", "expression": "2*v_d*m_p/(e_const*B0)", "description": "cycloid width 2 v_d / omega [m]"}
+  ],
+  "domain": {"size_x": "L_x", "size_y": "20*mm"},
+  "geometry": [
+    {"name": "p_gyration", "kind": "point", "params": {"x": "x_g", "y": "10*mm"}},
+    {"name": "p_drift", "kind": "point", "params": {"x": "x_d", "y": "10*mm"}}
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "electrostatics",
+      "type": "electrostatics",
+      "settings": {},
+      "features": [
+        {"name": "low", "type": "voltage", "selection": ["x_lo"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "high", "type": "voltage", "selection": ["x_hi"], "params": {"voltage": "V0"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    },
+    {
+      "name": "magnetostatics",
+      "type": "magnetostatics",
+      "settings": {},
+      "features": [
+        {"name": "applied", "type": "external_field", "selection": ["all"], "params": {"B_x": 0.0, "B_y": "B0"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    },
+    {
+      "name": "gyration",
+      "type": "charged_particle_tracing",
+      "settings": {"electric_field_physics": null, "magnetic_field_physics": "magnetostatics", "species": "proton",
+                   "integrator": "boris", "time_step": "T_c/400", "max_time": "T_c/4", "max_steps": 100000},
+      "features": [
+        {"name": "beam", "type": "point_release", "selection": ["p_gyration"],
+         "params": {"count": 1, "energy": "E_kin", "direction": "vector", "dir_x": 1.0, "dir_y": 0.0, "dir_z": 0.0},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    },
+    {
+      "name": "drift",
+      "type": "charged_particle_tracing",
+      "settings": {"electric_field_physics": "electrostatics", "magnetic_field_physics": "magnetostatics",
+                   "species": "proton", "integrator": "boris", "time_step": "T_d/400", "max_time": "T_d",
+                   "max_steps": 100000},
+      "features": [
+        {"name": "beam", "type": "point_release", "selection": ["p_drift"],
+         "params": {"count": 1, "energy": 0.0, "direction": "vector", "dir_x": 1.0, "dir_y": 0.0, "dir_z": 0.0},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "5*mm"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["electrostatics.V"], "sweep": null},
+  "derived_values": [
+    {"name": "x_quarter", "expression": "end_x - x_g", "selection": [], "operation": "last",
+     "source": "gyration.beam", "reference": "r_c", "tolerance": 0.001},
+    {"name": "z_quarter", "expression": "end_z", "selection": [], "operation": "last",
+     "source": "gyration.beam", "reference": "r_c", "tolerance": 0.001},
+    {"name": "energy_change", "expression": "end_energy/start_energy - 1", "selection": [], "operation": "last",
+     "source": "gyration.beam", "reference": 0.0, "tolerance": 1e-9},
+    {"name": "drift_distance", "expression": "-end_z", "selection": [], "operation": "last",
+     "source": "drift.beam", "reference": "v_d*T_d", "tolerance": 0.001},
+    {"name": "x_return", "expression": "(end_x - x_d)/w_c", "selection": [], "operation": "last",
+     "source": "drift.beam", "reference": 0.0, "tolerance": 0.001}
+  ],
+  "analytic_curves": []
+}
