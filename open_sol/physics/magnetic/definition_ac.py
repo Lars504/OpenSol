@@ -36,6 +36,8 @@ from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, cor
 from .definition_curie import CURIE_PARAMS
 from .displacement import DISPLACEMENT_SETTING, ELECTRICALLY_SMALL, NO_EFFECT_RATIO
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
+from .definition_motion2d import (lu_factor_scale, lu_not_estimated, moving_conductor_feature_2d, moving_features,
+                                 moving_memory_items, moving_scalar_names, moving_time_items)
 from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CURVE, _BH_CURVE, _BOTH_GRIDS,
                                         _FEATURES as _DC_FEATURES,
                                         _GEOMETRY_PARAM, _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES,
@@ -255,7 +257,10 @@ _SCALARS_HELP = (
     'impedance_boundary <feature>_loss (its loss, not in eddy_loss but in the heat of magnetic_heat_induction; its '
     'energy is in energy); with displacement_current electric_energy: time-averaged (1/4) int eps0 eps_dc |E|^2 dV '
     'over the cells / elements carrying the displacement current (not in energy; eddy_loss unchanged: real eps_dc is '
-    'lossless); ' + CORE_LOSS_SCALARS_HELP
+    'lossless); with moving_conductor features (triangles) mechanical_power: the time average of int v . (J x B) dV '
+    'over them (the field\'s work rate on them; eddy_loss and q_eddy hold their full sigma_dc |E + v x B|^2 / 2) and '
+    'per feature <feature>_power, _loss, _force_x / _force_y / _torque_z (axisymmetric _force_z) and _axis_torque '
+    '(rotation); ' + CORE_LOSS_SCALARS_HELP
     + ' (W/m planar, W axisymmetric, unfolded).')
 _PHYSICS_DESCRIPTION = (
     '2D quasi-static time-harmonic magnetic fields (eddy currents): curl(nu curl A) + j omega sigma_dc A = J, nu = 1 / '
@@ -691,18 +696,19 @@ _FEM_POINT_VALUES = 12
 _FEM_CSR_COPIES = 6
 
 
-def _cudss_items(context, n_unknowns, entries) -> dict:
-    """harmonic_direct.cudss_ldlt_items with this type's operator properties."""
-    return cudss_ldlt_items(context, n_unknowns, entries, _OPERATOR_PROPERTY_NAMES)
+def _cudss_items(context, n_unknowns, entries, symmetric=True) -> dict:
+    """harmonic_direct.cudss_ldlt_items with this type's operator properties (symmetric False: the LU of moving
+    conductors)."""
+    return cudss_ldlt_items(context, n_unknowns, entries, _OPERATOR_PROPERTY_NAMES, symmetric=symmetric)
 
 
-def _harmonic_method(settings_values, context, sites, rows, labels, triangles) -> SolveMethod:
+def _harmonic_method(settings_values, context, sites, rows, labels, triangles, symmetric=True) -> SolveMethod:
     """harmonic_direct.harmonic_direct_method of a magnetic_fields_ac re-solve (MagneticACPhysics on the tensor window:
     the host system built in the study; MagneticACFEMPhysics on triangles: built by finalize) with the teaching
     fields of _ac_teaching."""
     teaching = _ac_teaching(is_axisymmetric(settings_values), triangles, float(settings_values['frequency']), rows)
     return harmonic_direct_method(settings_values, context, sites, rows, labels, triangles, _OPERATOR_PROPERTY_NAMES,
-                                  teaching=teaching)
+                                  teaching=teaching, symmetric=symmetric)
 
 
 def _ac_teaching(axisymmetric, triangles, frequency, rows) -> dict:
@@ -791,8 +797,10 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     points = triangle_rule(PLANAR_DEGREES[order] + int(is_axisymmetric(settings_values))).weights.size
     local = 6 if order == 2 else 3
     entries = int(round(lagrange_entries_per_dof(mesh, order) * dofs))
+    moving = bool(moving_features(context.physics_spec))   # the motion term makes the operator an LU
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
-                                      FEM_FILL_FACTOR * host_lu_bytes(unknowns), unknowns, entries)
+                                          FEM_FILL_FACTOR * host_lu_bytes(unknowns), unknowns, entries,
+                                          symmetric=not moving)
     built_items = (('host matrices (complex128 CSR copies)', _FEM_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('nodal A, B and loads (complex128)', 5 * COMPLEX128_BYTES * dofs),
                    ('curl quadrature cache (float64)', (2 * local + 3) * points * FLOAT64_BYTES * elements),
@@ -801,12 +809,14 @@ def _triangle_memory_estimate(settings_values, mesh, context):
                   _FEM_POINT_VALUES * points * COMPLEX128_BYTES * elements)
     built_items += nonlinear_memory_items(settings_values, context, elements, 2)
     built_items += displacement_memory_items(settings_values, elements, 1)
-    cudss = _cudss_items(context, unknowns, entries)
+    built_items += moving_memory_items(context.physics_spec, mesh, order, is_axisymmetric(settings_values), False)
+    cudss = _cudss_items(context, unknowns, entries, symmetric=not moving)
     method = _harmonic_method(settings_values, context, (dofs, 'mesh nodes' + (' and edges' if order == 2 else '')),
                               _circuit_rows(context.physics_spec),
                               {'assembled': [label for label, _ in built_items],
                                'factor': [label for label, _ in factor_items] + cudss.pop('factor'),
-                               'solve': cudss.pop('solve'), 'fields': [shown_item[0]]}, triangles=True)
+                               'solve': cudss.pop('solve'), 'fields': [shown_item[0]]}, triangles=True,
+                              symmetric=not moving)
     return MemoryEstimate.from_items(((f'element fields ({_N_FIELDS} x float32)',
                                        _N_FIELDS * FLOAT32_BYTES * elements),),
                                      host_items=factor_items + built_items + (shown_item,), methods=(method,),
@@ -910,8 +920,9 @@ def _time_estimate(settings_values, mesh, context):
                           factorizations=1.0, factorizations_per_step=False)
         host = {} if on_cudss else {'backend': 'cpu'}   # SuperLU: factorize_host on either backend
         counts['solves'] += ports * counts['factorizations']   # FieldCircuit: one solve per port column and operator
+        scale = lu_factor_scale(context.physics_spec, context, unknowns)   # moving conductors: an LU
         return context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=16, dimensions=2, **counts,
-                                   **host)
+                                   **host, **({'factor_scale': scale} if scale != 1.0 else {}))
 
     static = (1.0, 'bounded') if per_step else (1.0 + later, kind)
     if mesh.kind == TRIANGLE_MESH:
@@ -933,8 +944,13 @@ def _time_estimate(settings_values, mesh, context):
         skipped = ('triangle operator rebuilds' + ('' if on_cudss else ' and recycled-factor GMRES'),) if rebuilds else ()
         if nonlinear.items:
             skipped += ('triangle operator rebuilds of the effective permeability iterations',)
-        return te.combine((te.TimeEstimate((update,), not_estimated=skipped), linear_work(dofs + rows, entries),
-                           nonlinear))
+        skipped += lu_not_estimated(context.physics_spec, context)
+        # moving conductors: the motion blocks once (rebuilt with every operator rebuild: not counted) and their
+        # totals per field update
+        motion = moving_time_items(context.physics_spec, mesh, order, is_axisymmetric(settings_values), False,
+                                   count=1.0 if per_step else 1.0 + later, count_kind=kind, per_step=per_step)
+        return te.combine((te.TimeEstimate((update, *motion), not_estimated=skipped),
+                           linear_work(dofs + rows, entries), nonlinear))
     cells = float(context.window_cells())
     unknowns = cells + rows
     nnz = 5.0 * cells
@@ -1025,7 +1041,8 @@ def _scalar_outputs(settings_values, physics_spec):
             names.extend(f'{feature.name}_{key}' for key in COIL_RESULT_KEYS)
         elif feature.enabled and feature.type in _SURFACE_LOSS_FEATURES:
             names.append(f'{feature.name}_loss')
-    return tuple(names + core_loss_scalar_names(physics_spec))
+    return tuple(names + core_loss_scalar_names(physics_spec)
+                 + moving_scalar_names(physics_spec, is_axisymmetric(settings_values)))
 
 
 # ---- type ----
@@ -1140,6 +1157,7 @@ _FEATURES = (
     laminated_core_feature(_BOTH_GRIDS),
     impedance_matrix_feature(_BOTH_GRIDS, True),
     magnetic_force_feature(2, _BOTH_GRIDS, ac=True),
+    moving_conductor_feature_2d(False),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_AC_FIELD_INFOS.values())
