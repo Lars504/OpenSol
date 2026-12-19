@@ -16,10 +16,12 @@ from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.monitors import FieldProbe
 from ...core.solver_base import quasi_static_step
-from ...fem.assembly3d import assemble_lagrange_gradient_load_3d, assemble_lagrange_stiffness_3d, rule_values_3d
+from ...fem.assembly3d import (assemble_lagrange_gradient_load_3d, assemble_lagrange_stiffness_3d, point_values_3d,
+                               rule_values_3d)
 from ...fem.diffusion3d import FEMDiffusionPhysicsBase3D, coefficient_tensor_3d
 from ...fem.dofs3d import nedelec_dofs_3d
 from ...fem.elements3d import tetrahedron_geometry
+from ...fem.field_samplers import ElementLinearVectorSampler, ElementVectorSampler
 from ...fem.mesh3d import sliver_warnings
 from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.renderer3d import LagrangeSampleRenderer
@@ -45,6 +47,7 @@ _ANCHOR_TEXT = 'symmetry face, ideal iron region, external field or the corner a
 _PERMEABILITY_NAMES = ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')
 _AXES = 'xyz'
 _ELEMENT_FIELDS = ('B_x', 'B_y', 'B_z', 'B_abs', 'H_x', 'H_y', 'H_z', 'w_mag')
+_CORNERS = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])   # reference corners
 
 
 @dataclass(eq=False)
@@ -122,6 +125,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         # total-T rule values per element chunk (mesh- and current-constant): {'key': (element set, currents), chunk
         # key -> (m, q, 3)}; cleared at every full assembly (the active / held sets may change)
         self._coil_field_cache = {}
+        self._flux_drive = None         # (assembled mu, total-T dofs or None) of the solve behind _values
+        self._flux_sampler = None       # flux_sampler's kept sampler of that solve (None: build on the next call)
         self.prepare(domain)
 
     # --- PhysicsSolver contract ---------------------------------------------
@@ -133,6 +138,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         xp = self.xp
         self._state = {name: xp.zeros(count, dtype=DTYPE) for name in MAGNETIC_3D_FIELD_NAMES}
         self._values = {name: np.zeros(count) for name in (*_ELEMENT_FIELDS, 'B_rms')}
+        self._flux_drive = self._flux_sampler = None
         self._source_dirty = True
         self._saturation_stale = True
         self._log_permeability_state = None
@@ -189,11 +195,13 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
     # --- snapshot solutions (solver_hooks.SolutionStateSolver) ---
     def solution_state(self, materials=False) -> dict:
         """Host copies of what lagrange_field reads: the unknown u (phi_m; also the next solve's start), the per-element
-        fields and, while elements saturate, the assembled mu (mu_eff); materials: mu_dc_xx / _yy / _zz."""
+        fields and, while elements saturate, the assembled mu (mu_eff); the solve's (mu, coil T) of flux_sampler by
+        reference (both replaced, never written in place); materials: mu_dc_xx / _yy / _zz."""
         state = {'values': self.system.values.copy(),
                  'element_values': {name: values.copy() for name, values in self._values.items()},
                  'assembled': (self._assembled.copy() if self._nonlinear is not None and self._assembled is not None
-                               else None)}
+                               else None),
+                 'flux_drive': self._flux_drive}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
         return state
@@ -204,6 +212,7 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._values = {name: values.copy() for name, values in state['element_values'].items()}
         if state['assembled'] is not None:
             self._assembled = state['assembled'].copy()
+        self._flux_drive, self._flux_sampler = state['flux_drive'], None
         if 'materials' in state:
             write_host_copies(self._material_arrays(), state['materials'])
 
@@ -658,6 +667,43 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self.probes.append((probe, element, reference))
         return probe
 
+    def flux_sampler(self):
+        """fem.field_samplers sampler of B [T] = mu (mu0 T - grad u) + B_r of the solve behind the shown fields, at
+        located points (charged_particle_tracing reads it): an ElementVectorSampler of the element means where B is
+        constant per element (linear order, no coil: exact), else an ElementLinearVectorSampler of B at the element
+        corners (P2 grad u and Nedelec-1 T are linear on the affine elements the post-processing integrates: exact, the
+        means unchanged); 0 in held / inactive / infinite-layer elements. Kept until the next solve or restore
+        (fingerprint() digests it once)."""
+        if self.system.n_solves == 0 or self._flux_drive is None:
+            raise RuntimeError(f"{self.type_label} '{self.name}': the flux sampler needs a solve first")
+        if self._flux_sampler is None:
+            self._flux_sampler = self._build_flux_sampler()
+        return self._flux_sampler
+
+    def _build_flux_sampler(self):
+        """flux_sampler's sampler: corners = mean B + mu (X_k - mean_k X_k), X = mu0 T - grad u at the four reference
+        corners (B_r, constant per element, stays in the means; the corner mean of a linear field is its element
+        mean)."""
+        mean = np.column_stack([self._values[f'B_{axis}'] for axis in _AXES])
+        assembled, coil_dofs = self._flux_drive
+        system = self.system
+        order = int(system.full.order)
+        if order > 2:
+            raise NotImplementedError(f"{self.type_label} '{self.name}': flux_sampler assumes a linear grad u (order "
+                                      f'<= 2), got order {order}')
+        if order == 1 and coil_dofs is None:
+            return ElementVectorSampler(self.domain, mean)
+        corners = np.repeat(mean[:, None, :], 4, axis=1)
+        elements = self._field_elements()
+        for start in range(0, elements.size, POST_CHUNK):
+            chunk = elements[start:start + POST_CHUNK]
+            _, gradient = point_values_3d(system.full, system.values, chunk, _CORNERS)          # (m, 4, 3)
+            part = -gradient
+            if coil_dofs is not None:
+                part += MU0 * point_values_3d(self.edge_map, coil_dofs, chunk, _CORNERS)[0]
+            corners[chunk] += assembled[chunk][:, None, :] * (part - part.mean(axis=1, keepdims=True))
+        return ElementLinearVectorSampler(self.domain, corners)
+
     def rebuild_operator(self) -> None:
         self._assemble()
 
@@ -911,15 +957,16 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             flux_rms[chunk_positions] = np.sqrt(np.einsum('mqc,mqc,mq->m', flux, flux, weights) / weights.sum(axis=1))
         return flux_rms
 
-    def _field_chunks(self):
-        """Yield (chunk, B, weights, mu, B_r) per POST_CHUNK block of the free elements (active, not held, not in an
-        infinite-element layer: _layer_energy)."""
-        remanence = self._remanence()
-        coil_dofs = self._coil_dofs() if self.coils else None
+    def _field_elements(self) -> np.ndarray:
+        """int64 elements with a field: active, not held, not in an infinite-element layer (_layer_energy)."""
         free = self.system.active & ~self._held
         if self._infinite is not None:
             free &= ~self._infinite.layer
-        elements = np.flatnonzero(free)
+        return np.flatnonzero(free)
+
+    def _field_chunks(self, coil_dofs, remanence):
+        """Yield (chunk, B, weights, mu, B_r) per POST_CHUNK block of the _field_elements."""
+        elements = self._field_elements()
         for start in range(0, elements.size, POST_CHUNK):
             chunk = elements[start:start + POST_CHUNK]
             yield (chunk, *self._chunk_flux(chunk, coil_dofs, remanence))
@@ -958,7 +1005,9 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
                 and self._permeability is not None):
             saturated = np.full(count, -1, dtype=np.int64)
             saturated[self._nonlinear] = np.arange(self._nonlinear.size)
-        for chunk, flux, weights, mu, residual in self._field_chunks():
+        coil_dofs = self._coil_dofs() if self.coils else None
+        self._flux_drive, self._flux_sampler = (self._assembled, coil_dofs), None
+        for chunk, flux, weights, mu, residual in self._field_chunks(coil_dofs, self._remanence()):
             volume = weights.sum(axis=1)
             mean_flux = np.einsum('mqc,mq->mc', flux, weights) / volume[:, None]
             field_strength = (mean_flux - residual) / (MU0 * mu)

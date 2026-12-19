@@ -1,9 +1,12 @@
 """Field samplers (core.field_lines FieldSampler) on element meshes, at points located on a triangle mesh (the domain's
 PointLocator, the dof map's geometry order) or a tetrahedron mesh (its kept PointLocator3D): scale x grad u of a
 Lagrange field (E = -grad V: scale -1; the finite-element gradient itself, P2: linear inside each element, no
-recovery), B = curl of a 2D Lagrange vector potential (planar A_z or axisymmetric A_phi) and piecewise-constant
-vectors per element (element means). Each sampler also reads points located once by `locate_points` (`located`), so
-several fields at one point set share one location (particle tracing). Host numpy."""
+recovery), B = curl of a 2D Lagrange vector potential (planar A_z or axisymmetric A_phi), vectors constant per
+element (element means) and vectors linear per tetrahedron (corner values: magnetostatics_3d flux_sampler). Each
+sampler also reads points located once by `locate_points` (`located`), so several fields at one point set share one
+location (particle tracing). Host numpy."""
+import hashlib
+
 import numpy as np
 
 from .sampling import evaluate
@@ -113,20 +116,60 @@ class MagneticFluxSampler(_ElementSampler):
         return flux, valid
 
 
-class ElementVectorSampler(_ElementSampler):
+class _ElementValuesSampler(_ElementSampler):
+    """Shared part of the samplers over per-element value tables: `values` (the caller's float64 array, not copied) is
+    made read-only and digested once."""
+
+    def _init_values(self, domain, values, stop, label, shape):
+        self._init_common(domain, stop, label)
+        self.values = np.asarray(values, dtype=np.float64)
+        if self.values.shape != shape:
+            raise ValueError(f'{label}: values shape {self.values.shape} != {shape}')
+        self.values.flags.writeable = False   # fingerprint() digests once
+        self._fingerprint = None
+
+    def fingerprint(self) -> bytes:
+        """16-byte blake2b digest of the values (computed once; the table is read-only)."""
+        if self._fingerprint is None:
+            self._fingerprint = hashlib.blake2b(np.ascontiguousarray(self.values).tobytes(), digest_size=16).digest()
+        return self._fingerprint
+
+
+class ElementVectorSampler(_ElementValuesSampler):
     """FieldSampler of a vector constant per element: values host float64 (n_elements, d) (element means, e.g.
-    magnetostatics_3d B_x / B_y / B_z of lagrange_field); first order in the element size where the field varies, exact
-    for a uniform field. A point is valid in any element outside `stop` with finite values."""
+    magnetostatics_3d flux_sampler where B is constant per element); first order in the element size where the field
+    varies, exact for a field constant per element. A point is valid in any element outside `stop` with finite
+    values."""
 
     def __init__(self, domain, values, stop=None):
-        self._init_common(domain, stop, 'ElementVectorSampler')
-        self.values = np.asarray(values, dtype=np.float64)
-        if self.values.shape != (domain.mesh.n_elements, self.dimensions):
-            raise ValueError(f'ElementVectorSampler: values shape {self.values.shape} != '
-                             f'({domain.mesh.n_elements}, {self.dimensions})')
+        shape = (domain.mesh.n_elements, int(domain.dimensions))
+        self._init_values(domain, values, stop, 'ElementVectorSampler', shape)
 
     def located(self, points, element, location) -> tuple:
         """(values (n, d), valid (n,)) of the containing elements."""
         rows = self.values[np.maximum(element, 0)]
         valid = self._valid(element, np.isfinite(rows).all(axis=1))
         return np.where(valid[:, None], rows, 0.0), valid
+
+
+class ElementLinearVectorSampler(_ElementValuesSampler):
+    """FieldSampler of a vector linear per tetrahedron: values host float64 (n_elements, 4, 3), its values at each
+    element's corners in local node order (magnetostatics_3d flux_sampler: P2 grad u and Nedelec-1 T are linear on
+    affine elements, so exact there), read at the located points' affine reference coordinates xi as sum_k lambda_k
+    values[k] (lambda = (1 - sum xi, xi)); a point in a curved element's crescent (slightly outside [0, 1])
+    extrapolates, as the Lagrange reads do. Tetrahedra only. A point is valid in any element outside `stop` with a
+    finite value."""
+
+    def __init__(self, domain, values, stop=None):
+        if int(domain.dimensions) != 3:
+            raise ValueError('ElementLinearVectorSampler: needs a tetrahedron mesh')
+        self._init_values(domain, values, stop, 'ElementLinearVectorSampler', (domain.mesh.n_elements, 4, 3))
+
+    def located(self, points, element, location) -> tuple:
+        """(values (n, 3), valid (n,)) at points located by locate_points (reference coordinates (n, 3))."""
+        reference = np.asarray(location, dtype=np.float64)
+        corners = self.values[np.maximum(element, 0)]                                 # (n, 4, 3)
+        weights = np.column_stack([1.0 - reference.sum(axis=1), reference])           # (n, 4)
+        field = np.einsum('nk,nkc->nc', weights, corners)
+        valid = self._valid(element, np.isfinite(field).all(axis=1))
+        return np.where(valid[:, None], field, 0.0), valid

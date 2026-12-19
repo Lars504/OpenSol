@@ -13,10 +13,14 @@ feature texts in definition.py.
 
 ## Sources
 - Static only: electrostatics / electric_currents (E = -grad V of `nodal_field()`, `kind` in
-  `solver.ELECTRIC_SOURCE_KINDS`), magnetostatics on triangles (B = curl of `fem_field('A')`) and magnetostatics_3d on
-  tetrahedra (B = the element means of `lagrange_field('B_x' / '_y' / '_z')`: first order where B varies; a pointwise
-  B would need a public hook on the magnetic side). AC / transient types are refused by validate
-  (`definition.DYNAMIC_SOURCE_TYPES`): a new static source type joins the allowed tuples and `ChargedParticlePhysics._sources`.
+  `solver.ELECTRIC_SOURCE_KINDS`), magnetostatics on triangles (B = curl of `fem_field('A')`, pointwise) and
+  magnetostatics_3d on tetrahedra (B pointwise from the source's own hook `flux_sampler()`: a corner table read
+  linearly, or the element means where B is constant per element; never `lagrange_field` means, and never a per-type
+  case in the tracer: a new 3D B source exposes a `flux_sampler()` with `fingerprint()`). AC / transient types are
+  refused by validate (`definition.DYNAMIC_SOURCE_TYPES`): a new static source type joins the allowed tuples and
+  `ChargedParticlePhysics._sources`.
+- The 3D digest is the sampler's `fingerprint()` (computed once per source solve: the source keeps the sampler until
+  its next solve / restore), so reads stay cheap; the 2D digests hash the coefficient vectors per read.
 - No study hook: every read (step, fields, scalars, results) digests the source fields and re-traces on a change
   (`_ensure`), so the trace never depends on the runner order. step() traces only once every source has
   `n_solves > 0`; results raise before that, fields / scalars stay empty. A source must live on the same domain
@@ -39,4 +43,5 @@ feature texts in definition.py.
 
 ## Estimates
 - Memory and time are counted from the code per particle and per integrator round (definition.py constants); the
-  rounds of an automatic step are a guess (`rounds_guess`), counted by the tracer's `iterations` counter.
+  rounds of an automatic step are a guess (`rounds_guess`), counted by the tracer's `iterations` counter. A
+  magnetostatics_3d source adds the corner table its `flux_sampler` keeps (memory and one build, whatever its order).

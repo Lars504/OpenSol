@@ -17,8 +17,9 @@ _MAGNETOSTATICS = 'magnetostatics'
 _MAGNETOSTATICS_3D = 'magnetostatics_3d'
 _MM = 1e-3
 # uniform fields: V0 across L along x (E = -V0 / L x), B0 along y (planar, 3D) / the axis (axisymmetric); every field
-# is exact in the P2 / P0 spaces of the sources, so the errors are the pusher's: Boris at T / 400 (omega dt = 2 pi /
-# 400: radius ~ (omega dt)^2 / 8 = 3e-5, phase (omega dt)^3 / 12 per step), hit times by bisection (exact in a uniform E)
+# is exact in the P2 spaces of the sources (tetrahedra: B read at the point from magnetostatics_3d's corner table, the
+# pointwise path of quadratic elements), so the errors are the pusher's: Boris at T / 400 (omega dt = 2 pi / 400:
+# radius ~ (omega dt)^2 / 8 = 3e-5, phase (omega dt)^3 / 12 per step), hit times by bisection (exact in a uniform E)
 _LENGTH = 40.0 * _MM
 _HEIGHT = 20.0 * _MM
 _VOLTAGE = 10e3
@@ -221,7 +222,8 @@ PARTICLE_SELFTEST_CASES = (
                      f'{_POSITION_TOLERANCE:g} of the cycloid width) and drifted v_d T along -z ({_DRIFT_TOLERANCE:g} '
                      'relative). axisymmetric: an electron launched azimuthally at r = r_c circles the axis: after a '
                      f'quarter period r = r_c and phi = pi / 2 ({_POSITION_TOLERANCE:g} relative), z kept. '
-                     'tetrahedra: the E x B cycloid with magnetostatics_3d (B element means). error = the worst '
+                     'tetrahedra: the E x B cycloid with P2 magnetostatics_3d (B linear per element at the '
+                     'particle, flux_sampler corner table). error = the worst '
                      'deviation over its tolerance.'),
         specs=lambda: {'planar': _planar_spec(), 'axisymmetric': _axisymmetric_spec(),
                        'tetrahedra': _tetrahedra_spec()},
