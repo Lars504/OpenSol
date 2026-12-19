@@ -1263,7 +1263,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   it in validation (also a library value, naming its opt-out: `library_magnet_note`). magnetostatics_3d, the AC and H
   types and magnetostrictive_vibration do not list the Params; they declare `PhysicsType.ignored_material_properties`
   (`IGNORED_MAGNET_LAW_LINEAR_RECOIL` / `_NO_REMANENCE`: what the magnet does there), so model validation refuses a
-  user-set magnet_coercivity and warns for a library magnet's (ndfeb_n42, smco_2_17) with the opt-out
+  user-set magnet_coercivity (a warning when another physics of the model reads it) and warns for a library magnet's (ndfeb_n42, smco_2_17) with the opt-out
   magnet_coercivity 0. A new magnetic type without the law declares one of them (no per-type check of its own).
 - Law (MagnetLaw): along the axis J = J_a min(tanh((H + H_k) / H_w), m) + L(H), across it B = mu0 mu_rec H; B-indexed
   (H(B) by a bracketed Newton per point, RuntimeError if it fails), w(B) = H B - int_0^H B dH exact for the frozen

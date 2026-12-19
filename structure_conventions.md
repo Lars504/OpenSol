@@ -297,7 +297,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   field (`ez`, `hz`), never TE / TM. Same-named material properties of several types (rho, k, cp, ...) are one
   property: `register_physics` raises unless kind, unit, bounds and flags agree. A type that runs without a property
   another type reads and that changes the physics (magnet_coercivity: the magnet law) lists it in
-  `PhysicsType.ignored_material_properties`, so validate refuses a user-set value and warns for a library-merged one
+  `PhysicsType.ignored_material_properties`, so validate refuses a user-set value (warns when another present type
+  reads it) and warns for a library-merged one
   (model sub file, bullet "Validation never raises"), never silently.
 - A new EM type sets `family='em'` (coupling/definitions builds heat_em_thermo_optic / em_heat_joule from the
   registered family-'em' types), keeps `state()['q_accum']` (None allowed) and the EM loss protocol when it absorbs

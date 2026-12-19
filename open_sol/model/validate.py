@@ -605,7 +605,8 @@ class _Validator:
             if expanded == [] and not problems:
                 self.warning(path, 'not assigned to any domain; it has no effect')
             if ignored and expanded and not problems:
-                self._check_ignored_properties(path, material, properties, merged[index][1], ignored)
+                self._check_ignored_properties(path, material, properties, merged[index][1], ignored,
+                                               () if present_reads is None else present_reads[1])
             expanded_selections.append(None if problems else expanded)
         self._check_material_overrides(expanded_selections)
 
@@ -671,10 +672,11 @@ class _Validator:
                 ignored.setdefault(name, []).append((physics_type.name, consequence))
         return ignored
 
-    def _check_ignored_properties(self, path, material, properties, merged, ignored):
+    def _check_ignored_properties(self, path, material, properties, merged, ignored, read_names=()):
         """For a selected material, per present type that ignores a property it carries non-zero
-        (PhysicsType.ignored_material_properties): an error when the user set it, a warning naming the library material
-        when the merge brought it in (merged None: the merge failed, reported above)."""
+        (PhysicsType.ignored_material_properties): an error when the user set it and no other present type reads it
+        (read_names), else a warning (naming the library material when the merge brought it in; merged None: the merge
+        failed, reported above)."""
         for name, readers in ignored.items():
             raw = properties.get(name)
             from_library = raw is None and merged is not None and material.library not in (None, '')
@@ -682,7 +684,10 @@ class _Validator:
             if not evaluates_to(value, self.vctx.parameters, lambda number: number != 0.0):
                 continue   # unset or 0: the opt-out
             for type_name, consequence in readers:
-                if raw is not None:
+                if raw is not None and name in read_names:   # another present physics reads it: intended there
+                    self.warning(path, f"material '{material.name}' sets {name}, which {type_name} does not use "
+                                       f'(another physics of the model does): {consequence} in {type_name}')
+                elif raw is not None:
                     self.error(path, f"material '{material.name}' sets {name}, which {type_name} does not use: "
                                      f'{consequence}. Remove it (or set it 0) while {type_name} is in the model')
                 else:

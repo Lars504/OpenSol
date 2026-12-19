@@ -447,7 +447,8 @@ templates, describe. Current state, no changelog.
   and the valid alternatives. Material properties per present type are judged in `check_materials`, the one place:
   user-set ones no present type reads warn (`_check_unread_properties`; library-merged ones are never "unread"), and
   a property a present type declares in `PhysicsType.ignored_material_properties` (another type reads it, this one
-  runs without it) is an error when user-set and a warning naming the library material when merged from one
+  runs without it) is an error when user-set (a warning when another present type reads it) and a warning naming the
+  library material when merged from one
   (`_check_ignored_properties`, selected materials only): a type that silently drops a property that changes the
   physics declares it there instead of a check of its own. Checks see the base parameter values only; `_check_sweep` re-runs parameters, geometry,
   domain size, `estimate_mesh` and (with a budget) `estimate_memory` per sweep value.
