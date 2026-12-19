@@ -1,0 +1,65 @@
+{
+  "title": "Coaxial electrodes in low-pressure air: ionisation integral and inception voltage (electrostatics, breakdown integral, analytic)",
+  "description": "The Townsend ionisation integral along the radial field lines of a coaxial gap in air at a few Torr, and the voltage at which it reaches the streamer criterion, against the closed-form integral of the 1 / r field, swept over the pressure.\n\n### Model\n- `electrostatics` on planar triangles (quadratic elements of `a_c` / 10, curved along the circles); per metre of the coax.\n- `inner_electrode`: terminal on the inner conductor (radius `a_c`) at `V0`; `outer_electrode`: terminal on the outer conductor (everything beyond radius `b_c`) at 0 V. Air between them.\n- `gap`: breakdown_integral on the inner conductor: `n_lines` field lines from its surface outward, gas air (Townsend's constants) at `p_gas`, no attachment, streamer criterion k_critical = ln(1e8) (default), reference voltage the electrode spread `V0`.\n- Sweep of the pressure `p_gas` = 15, 40 and 20 Torr.\n\n### Analytic\n- Field E(r) = V0 / (r ln(b / a)) along every radial line.\n- Air: alpha = A p exp(-B p / E), A = 15 1/(cm Torr) = 11.25 1/(m Pa), B = 365 V/(cm Torr) = 273.8 V/(m Pa); with E ~ 1 / r the exponent is linear in r and the integral is closed: K = int_a^b alpha dr = A V0 / (B ln(b / a)) [exp(-B p a ln(b/a) / V0) - exp(-B p b ln(b/a) / V0)] (3.27 at 20 Torr, 600 V).\n- The inception voltage V_i solves K(V_i) = ln(1e8) (about 1.4 kV at 20 Torr).\n- Surface field E(a) = V0 / (a ln(b / a)) = 4.3e5 V/m; E / p = 162 V/(m Pa) there, inside the fit range of the air constants (75 .. 600 V/(m Pa)).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `K_max` | largest ionisation integral of the lines | ~5e-3 (tolerance 2e-2) |\n| `K_inception` | the closed-form K at the computed inception voltage | ln(1e8), ~3e-3 (tolerance 1e-2) |\n| `E_surface` | inner charge / (2 pi eps0 a): the mean surface field [V/m] | ~1e-4 (tolerance 2e-3) |\n\n### Sweep tab\n`K_max` against `p_gas` with the dashed `K_vs_pressure`: at higher pressure the field is too weak for the gas (alpha falls like exp(-B p / E)).\n\n### Notes\n- Error budget behind the tolerances: K grows with the surface field about as (B p a ln(b/a) / V0) = 1.7 times its relative error; the P2 field gradient near the inner conductor is off by ~2e-3 at a / 10, the adaptive line integration (5 % field change per step, each step exact for an exponential) adds ~1e-4.\n- The air constants underestimate alpha at E / p below the fit range (most of the gap beyond r ~ 2 a here); the example checks the integral, not the gas data.\n- A second or two per pressure on a CPU (about 14,000 triangles, 8 lines).",
+  "version": 2,
+  "parameters": [
+    {"name": "V0", "expression": 600.0, "description": "voltage of the inner conductor [V]; the outer conductor is at 0 V"},
+    {"name": "a_c", "expression": "1*mm", "description": "radius of the inner conductor [m]"},
+    {"name": "b_c", "expression": "4*mm", "description": "inner radius of the outer conductor [m]"},
+    {"name": "c0", "expression": "4.2*mm", "description": "x and y of the coax axis; the window is 2 c0 square [m]"},
+    {"name": "h_el", "expression": "a_c/10", "description": "triangle size [m]"},
+    {"name": "p_gas", "expression": "20*101325/760", "description": "air pressure [Pa] (20 Torr); swept"},
+    {"name": "A_air", "expression": "15/(0.01*101325/760)", "description": "Townsend constant A of air [1/(m Pa)]; 15 1/(cm Torr), as gas 'air' uses"},
+    {"name": "B_air", "expression": "365/(0.01*101325/760)", "description": "Townsend constant B of air [V/(m Pa)]; 365 V/(cm Torr), as gas 'air' uses"},
+    {"name": "L_ab", "expression": "log(b_c/a_c)", "description": "ln(b / a)"},
+    {"name": "K_ref", "expression": "A_air*V0/(B_air*L_ab)*(exp(-B_air*p_gas*a_c*L_ab/V0) - exp(-B_air*p_gas*b_c*L_ab/V0))",
+     "description": "analytic ionisation integral along a radial line at V0"}
+  ],
+  "domain": {"size_x": "2*c0", "size_y": "2*c0"},
+  "geometry": [
+    {"name": "inner", "kind": "circle", "params": {"cx": "c0", "cy": "c0", "r": "a_c"}},
+    {"name": "frame", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "2*c0", "y1": "2*c0"}},
+    {"name": "bore", "kind": "circle", "params": {"cx": "c0", "cy": "c0", "r": "b_c"}},
+    {"name": "outer", "kind": "difference", "params": {"base": "frame", "subtract": ["bore"]}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": null, "properties": {"eps_dc": 1.0}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "electrostatics",
+      "type": "electrostatics",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "inner_electrode", "type": "terminal", "selection": ["inner"], "params": {"voltage": "V0"},
+         "enabled": true},
+        {"name": "outer_electrode", "type": "terminal", "selection": ["outer"], "params": {"voltage": 0.0},
+         "enabled": true},
+        {"name": "gap", "type": "breakdown_integral", "selection": ["inner"],
+         "params": {"seeds": "surface", "n_lines": 8, "gas": "air", "pressure": "p_gas", "attachment": 0.0},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["electrostatics.V", "electrostatics.E_x"],
+            "sweep": {"parameter": "p_gas", "values": ["15*101325/760", "40*101325/760", "20*101325/760"]}},
+  "derived_values": [
+    {"name": "K_max", "expression": "electrostatics_gap_k_max", "selection": [], "operation": "expression",
+     "reference": "K_ref", "tolerance": 0.02},
+    {"name": "K_inception",
+     "expression": "A_air*electrostatics_gap_inception_voltage/(B_air*L_ab)*(exp(-B_air*p_gas*a_c*L_ab/electrostatics_gap_inception_voltage) - exp(-B_air*p_gas*b_c*L_ab/electrostatics_gap_inception_voltage))",
+     "selection": [], "operation": "expression", "reference": "log(1e8)", "tolerance": 0.01},
+    {"name": "E_surface", "expression": "electrostatics_charge_inner_electrode/(2*pi*eps0_const*a_c)", "selection": [],
+     "operation": "expression", "reference": "V0/(a_c*L_ab)", "tolerance": 0.002}
+  ],
+  "analytic_curves": [
+    {"name": "K_vs_pressure", "target": "sweep", "series": "K_max", "expression": "K_ref", "tolerance": 0.02}
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "title": "Wire grating between two ground planes from one periodic cell: capacitance per wire (electrostatics, periodic condition, analytic)",
+  "description": "An infinite row of thin parallel wires between two grounded planes (the grid of a triode or a wire chamber), modelled by one cell of the row with a periodic condition, against the thin-wire closed form, swept over the wire height.\n\n### Model\n- `electrostatics` on planar triangles (quadratic elements, curved along the wire circle); per metre of wire length.\n- One cell of width `p_g` (the wire pitch) and height `H_c` (the plane spacing): `bottom` (y_lo) and `top` (y_hi) are grounded planes (voltage 0 V); `wire`: a wire of radius `a_w` at height `h_w`, mid-cell, held at `V0`.\n- `cut`: periodic_condition, x_hi repeats x_lo (translation): the cell stands for the infinite row; all charges are those of one cell (one wire).\n- Nonuniform triangles: `p_g` / 20 in the cell, `a_w` / 8 on the wire.\n- Sweep of the wire height `h_w` = 0.75, 1.5 and 1 mm.\n\n### Analytic\nThin wires (a << p) of charge q per wire:\n- Far from the row (more than ~p / 2 away) the charge acts as a sheet q / p: uniform fields to both planes, splitting it in the ratio of the opposite distances; near a wire the row adds the logarithmic potential of a periodic line-charge row.\n- 1 / C = [ln(p / (2 pi a)) + 2 pi h (H - h) / (p H)] / (2 pi eps0), the capacitance of one wire per metre (10.4 pF/m at h = 1 mm).\n- Charge on the bottom plane: -q (H - h) / H; on the top plane: -q h / H.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `C_wire` | wire charge / V0 [F/m] | ~2e-4 (tolerance 2e-3) |\n| `split` | -bottom charge / wire charge | ~1e-4 (tolerance 2e-3) |\n| `balance` | (wire + bottom + top charge) / wire charge | 0 to round-off (absolute tolerance 1e-6) |\n\n### Sweep tab\n`C_wire` against `h_w` with the dashed `C_vs_height`: the capacitance is largest with the wire mid-way.\n\n### Notes\n- Error budget behind the tolerances: the closed form drops the images of the row in the planes, ~exp(-4 pi h / p) ~ 1e-4 at the lowest wire, and the non-uniform charge on the wire, ~(2 pi a / p)^4 / 144 ~ 1e-4; the P2 elements on the curved wire (about 50 edges around it) add ~1e-4.\n- The charge balance is exact up to round-off: the cell holds no other charge and the periodic faces carry no flux out of it.\n- Well under a second per height on a CPU.",
+  "version": 2,
+  "parameters": [
+    {"name": "V0", "expression": 1.0, "description": "voltage of the wires [V]; both planes are at 0 V"},
+    {"name": "p_g", "expression": "1*mm", "description": "wire pitch = width of the cell [m]"},
+    {"name": "a_w", "expression": "50*um", "description": "wire radius [m]"},
+    {"name": "H_c", "expression": "3*mm", "description": "spacing of the two ground planes = height of the cell [m]"},
+    {"name": "h_w", "expression": "1*mm", "description": "height of the wire above the bottom plane [m]; swept"},
+    {"name": "C_ref", "expression": "2*pi*eps0_const/(log(p_g/(2*pi*a_w)) + 2*pi*h_w*(H_c - h_w)/(p_g*H_c))",
+     "description": "thin-wire capacitance of one wire per metre [F/m]"}
+  ],
+  "domain": {"size_x": "p_g", "size_y": "H_c"},
+  "geometry": [
+    {"name": "wire", "kind": "circle", "params": {"cx": "p_g/2", "cy": "h_w", "r": "a_w"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_dc": 1.0}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "electrostatics",
+      "type": "electrostatics",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "wire", "type": "voltage", "selection": ["wire"], "params": {"voltage": "V0"}, "enabled": true},
+        {"name": "bottom", "type": "voltage", "selection": ["y_lo"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "top", "type": "voltage", "selection": ["y_hi"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "cut", "type": "periodic_condition", "selection": ["x_hi"],
+         "params": {"source_face": "x_lo", "periodicity": "periodic", "transform": "translation", "cells": 1},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "p_g/20", "max_ratio": 1.3,
+              "refinements": [{"object": "wire", "dx": "a_w/8"}]}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["electrostatics.V"],
+            "sweep": {"parameter": "h_w", "values": ["0.75*mm", "1.5*mm", "1*mm"]}},
+  "derived_values": [
+    {"name": "C_wire", "expression": "electrostatics_charge_wire/V0", "selection": [], "operation": "expression",
+     "reference": "C_ref", "tolerance": 0.002},
+    {"name": "split", "expression": "-electrostatics_charge_bottom/electrostatics_charge_wire", "selection": [],
+     "operation": "expression", "reference": "(H_c - h_w)/H_c", "tolerance": 0.002},
+    {"name": "balance",
+     "expression": "(electrostatics_charge_wire + electrostatics_charge_bottom + electrostatics_charge_top)/electrostatics_charge_wire",
+     "selection": [], "operation": "expression", "reference": 0.0, "tolerance": 1e-06}
+  ],
+  "analytic_curves": [
+    {"name": "C_vs_height", "target": "sweep", "series": "C_wire", "expression": "C_ref", "tolerance": 0.002}
+  ]
+}

@@ -541,6 +541,11 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 ## Self-tests and open items
 - Cases: `selftests*.py` (one module per area; each description states what it pins); uniform-mesh and
   axisymmetric / polar checks are the examples in `examples/potential/` (closed forms as their analytic references).
+- Element-mesh features with an analytic example each (cpu, listed in examples/README.md): capacitance /
+  conductance / admittance matrices, force_calculation, infinite_elements, periodic_condition, contact_layer,
+  current_shell, breakdown_integral, an external_circuit `.subckt`, 3D tetrahedra with symmetry planes. Matrix
+  derived values read the table by row index (`"operation": "at"`, row-major (i, j) in the order of the voltage /
+  terminal features): reordering those features moves the references.
 - Open: on triangles nonlinear electrolytes (a Newton loop on a per-quadrature-point Boltzmann mass: `DampedIteration`
   with `assemble_mass` of the tangent), driven terminals (would fit cheaply: one factor, each basis a lift) and
   azimuthal_order != 0 (validation refuses all three); a Stern layer on terminals / voltage object perimeters (needs
