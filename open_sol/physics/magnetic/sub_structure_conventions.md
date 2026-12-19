@@ -1458,8 +1458,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Conductor voltage (`_voltage`, the circuit port voltage): depth (-lambda_c + p_c . R_held), the multiplier plus the
   held profile's reaction (terminal voltage with the window edge as return path); at DC / with no held motion it is
   -depth lambda_c as before. Keep `_newton`'s final reactions (residual on the held rows) consistent with it.
-- External circuit (drive 'circuit' conductors are FieldCircuit X elements; 2D only, the 3D H type has no
-  multipliers and no circuit): the circuit current of the joined conductor sets both its C_c row (/ joined) and its
+- External circuit (drive 'circuit' conductors are FieldCircuit X elements; the 3D H type: its section below): the
+  circuit current of the joined conductor sets both its C_c row (/ joined) and its
   held line-field profile, so the profile moves within a step and the saddle system x = [dh; mu; nu] (nu = held
   reactions) needs the unmasked tangent columns K[:, held] (`_held_coupling`, kept only when circuit rows exist; the
   operator's linear key includes it). Port column [0; e_c; p_c] / joined, voltage_scale -depth joined, no series or
@@ -1503,7 +1503,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 
 ## magnetic_fields_h_transient_3d (MagneticHTransientFEMPhysics3D, `h_formulation3d.py`; tetrahedra only)
 - Standalone like the 2D H solver (no NedelecMagnetics3D, no MirrorTotals); it imports the 2D module's constants
-  (ALPHA_MAX, CLOSURE_TOLERANCE, line-search, ENERGY_NAMES, FieldNotConverged) and copies its `_advance` / line-search
+  (ALPHA_MAX, CLOSURE_TOLERANCE, line-search, ENERGY_NAMES, CONDUCTOR_DRIVES, MAX_EVENT_RETAKES, _landing_dt,
+  FieldNotConverged) and copies its `_advance` / line-search
   structure: keep the two in step when changing either. Unknowns: Whitney circulations on `nedelec_dofs_3d(mesh, 1)`
   (dof = mesh edge, lower -> higher node, no signs: tets keep ascending nodes); J = curl H per element; B / H are
   element means of the Whitney field ((grad L_b - grad L_a) / 4).
@@ -1529,6 +1530,18 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   The patch interiors are free (natural); a new face rule must keep them out of `_held` and out of the closure check
   (`_patch_face`). The voltage is the profile's reaction p_c . R_held (input_energy already holds V I: never add a
   separate transport term). The profile and all checks are per unit drawn current (prescribed = amplitude / joined).
+- External circuit (drive 'circuit', the 2D type's bullet "External circuit" mirrored; `_advance`, `_attempt` /
+  `_newton`, `_coupled_step`, `_discard`, `_accept` returning the flipped switches follow h_formulation: keep them in
+  step). With no multiplier the circuit current enters only through the held values (h_held = I / joined p_c + the
+  rest), so circuit_solve is x = [dh; nu] for rhs [a; d]: dh_held = d, dh_free = K_ff^-1 (a_f - K_fh d), nu = a_held -
+  K[held, :] dh (`_saddle`); port column [0; p_c / joined], voltage_scale -joined, no series / offset, so the port
+  voltage is exactly `_voltage` (p_c . R_held) and the circuit's V I the field's held-edge input. K_fh comes from the
+  tangent's held rows (`_held_coupling` = CSR K[held, :] of the same pattern data, symmetric; built in `_operator` only
+  with circuit ports, kept in `_linear_key` for a linear model, whose revision keys the circuit's response cache:
+  `operator_changed(('h', revision))` via `_noticed_revision`, `_build` forgets all). Any new tangent term must go
+  through the pattern data both `reduced` and `_coupling` read, else Z and the field step disagree. A circuit-driven
+  conductor counts as driven (`TransportConductor3D.driven`: profile, set-face and mirror-row refusals, validation
+  `_driven`); its amplitude stays 0 (no drive waveform for cycle_loss).
 - Mirror planes as 2D (`set_mirror_faces`, signs of J; symmetry must lie on +1 faces), J polar like the 3D A types
   (external_field parity: `check_external_field(..., 'vector_3d')`). Reached faces are those where a region's element
   owns an outer face (`_reached`; a line or point contact does not join). Images of a conductor reflect both patch
@@ -1675,7 +1688,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   half the cube with the field normal to its symmetry plane (the image factor of the energy). A third case: a
   superconducting slab one cube thick transversely (the copper-slab faces, 240 tetrahedra) under a quarter sine rising
   to H_p / 2, constant J_c and Kim, against a 1D power-law solution (energy, loss, 2 x magnetisation) and Bean (-Kim)
-  loosely, plus the energy balance (the Newton residual). Tolerances set before a first run (uncalibrated).
+  loosely, plus the energy balance (the Newton residual). A fourth case: the 'wire' bar (same mesh and steps) driven
+  by V1 through R1 = R_bar of an external circuit, as the 2D `magnetic_h_circuit_wire_dc` (DC current V / (R + R_bar),
+  its voltage, the circuit probes' sum dt V I against input_energy). Tolerances set before a first run
+  (uncalibrated).
 - `selftests_curie.py` (coupling/definitions_curie): the law, the scaled tables against tables rebuilt with B - mu0 H
   x s and the AC effective reluctivity of the rebuilt table (no run); a 1D core between two current sheets (P2,
   linear A: exact) from iron to air above T_c, and a magnet with all faces PMC (B = B_r(T)) in
