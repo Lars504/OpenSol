@@ -456,6 +456,36 @@ class FEMDiffusionSystemCommon:
                                       '(keep films / contact layers off the exterior faces)')
         return kept.term('exterior', (key, block), lambda: block.csr(positions, n_dofs))
 
+    def exterior_incident_load(self, field, offset) -> np.ndarray:
+        """Full-numbering float64 load of an incident potential u_inc(x) = offset - field . x (the unknown's units,
+        field (d,) the applied uniform field, x the mesh coordinates) on the BEM exterior (fem.bem_coupling header:
+        the exterior carries the scattered u - u_inc): coefficient x (unit D u_inc on the trace dofs + the face flux
+        int du_inc/dn v of every exterior face). The flux part is this system's own face load, so a medium of the
+        exterior's coefficient reproduces u_inc exactly (a P2 trace's flux on split P1 hats would not). The caller
+        checks u_inc against the image planes (bem_coupling.incident_plane_problems). ValueError without an exterior
+        or for a field of another dimension."""
+        block = self.exterior
+        if block is None:
+            raise ValueError(f'{self.label()}: an incident field needs a BEM exterior (set_exterior_block)')
+        dimensions = self.mesh.points.shape[1]
+        field = np.asarray(field, dtype=np.float64)
+        if field.shape != (dimensions,) or not np.all(np.isfinite(field)) or not math.isfinite(float(offset)):
+            raise ValueError(f'{self.label()}: the incident field must be {dimensions} finite components and a '
+                             f'finite offset, got {field.tolist()!r}, {offset!r}')
+        incident = float(offset) - self.full.dof_points()[block.full_ids] @ field
+        load = np.zeros(self.full.n_dofs)
+        load[block.full_ids] = block.unit @ incident
+        for face in block.faces:
+            normal_gradient = -float(field['xyz'.index(face[0])]) * (1.0 if face.endswith('hi') else -1.0)
+            if normal_gradient != 0.0:
+                load += self._outer_face_load(face, normal_gradient)
+        load *= block.coefficient
+        return load
+
+    def _outer_face_load(self, face, value) -> np.ndarray:
+        """Full-numbering int g phi_i over the window edges (2D) / faces (3D) of an outer face, g = value."""
+        raise NotImplementedError
+
     def free_ids(self) -> np.ndarray:
         """Full-mesh ids of the free dofs of the last assembly (the reduced unknowns, in their order)."""
         if self._free is None:
@@ -638,6 +668,9 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
 
     def _window_side(self, face) -> np.ndarray:
         return self.face_edges(face)
+
+    def _outer_face_load(self, face, value) -> np.ndarray:
+        return assemble_edge_load(self.full, self.face_edges(face), value, axisymmetric=self.axisymmetric)
 
     def _apply_split(self, split) -> None:
         from .interface_layers import split_dof_map

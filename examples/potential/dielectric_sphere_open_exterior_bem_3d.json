@@ -1,0 +1,57 @@
+{
+  "title": "Dielectric sphere in a uniform field in open space (electrostatics 3D, boundary-element exterior, analytic)",
+  "description": "An isolated dielectric sphere in a uniform applied field, an eighth of it on curved tetrahedra in a small box open to unbounded vacuum by boundary elements: the inside field 3/(eps+2) and the dipole potential outside.\n\n### Model\n- An eighth of a dielectric sphere (radius `a_s`, `eps_sph`, vacuum around) centred on the origin corner of a cube of side `L_box` = 2 a.\n- The field points along x, so the plane x = 0 through the centre is at 0 V by symmetry: `ground` holds x_lo at 0 V. The faces y_lo and z_lo carry no condition (insulating: the field runs along them). Outside the open boundary all three are infinite planes, by mirror images, so the eighth stands for the whole sphere.\n- `open`: the open exterior (boundary elements) on x_hi, y_hi and z_hi, with the applied field `applied_field_x` = `E0` and `applied_potential` 0 (the far potential -E0 x vanishes on the grounded plane). The box reaches only a beyond the sphere.\n- gmsh tetrahedra with curved (second-order) geometry: `h_air` in the box, `h_sph` on the sphere; quadratic elements; the automatic direct solver.\n- `probe`: the potential at (`x_p`, `y_p`, `y_p`) outside the sphere.\n\n### Analytic\nAn isolated sphere in a uniform field E0, K = (eps - 1) / (eps + 2):\n- inside: uniform E_x = E0 (1 - K) = 3 E0 / (eps + 2) (0.5 E0 at eps 4)\n- outside: V = -E0 x (1 - K a^3 / r^3), so the potential the sphere adds at the probe is K E0 a^3 x_p / r_p^3; the sphere's dipole moment is p = 4 pi eps0 K a^3 E0.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `E_in` | mean E_x / E0 over the sphere | ~2e-3 (tolerance 1e-2) |\n| `E_in_y` | mean E_y / E0 over the sphere | ~0 (absolute, tolerance 5e-3) |\n| `V_scat` | probe potential + E0 x_p: the sphere's own potential at the probe [V] | ~5e-3 (tolerance 3e-2) |\n\n### Notes\n- The tolerances come from the discretisation: the quadratic elements (a / 5 on the curved sphere, coarser in the air) give the mean inside field to a few 1e-3; the boundary elements (linear traces, curved faces split into four) carry the field the sphere adds at the box faces, ~K (a / 2a)^3 ~ 6 % of E0, with an error of a few percent of that, so E_in moves by ~1e-3. A closed box this small would be off by several percent (the image dipoles of its walls). V_scat is ~16 % of the probe potential, so its relative error is that of the potential times ~6.\n- Needs gmsh. A few seconds on a CPU; ~350 boundary dofs and 8 panel sets (the own faces and the 7 mirror images of the three planes).",
+  "version": 1,
+  "solver_defaults": {"backend": "cpu"},
+  "parameters": [
+    {"name": "E0", "expression": 1000.0, "description": "applied uniform field along x far away [V/m]"},
+    {"name": "a_s", "expression": "10*mm", "description": "sphere radius [m]"},
+    {"name": "eps_sph", "expression": 4.0, "description": "static relative permittivity of the sphere; vacuum around it"},
+    {"name": "L_box", "expression": "2*a_s", "description": "side of the modelled cube (an eighth of the space) [m]"},
+    {"name": "h_air", "expression": "0.4*a_s", "description": "tetrahedron size in the box [m]"},
+    {"name": "h_sph", "expression": "0.2*a_s", "description": "tetrahedron size on the sphere [m]"},
+    {"name": "x_p", "expression": "1.5*a_s", "description": "x of the potential probe [m]"},
+    {"name": "y_p", "expression": "0.25*a_s", "description": "y and z of the potential probe [m]"},
+    {"name": "K_pol", "expression": "(eps_sph - 1)/(eps_sph + 2)",
+     "description": "sphere polarisability factor (eps - 1) / (eps + 2)"}
+  ],
+  "domain": {"size_x": "L_box", "size_y": "L_box", "size_z": "L_box"},
+  "geometry": [
+    {"name": "sphere", "kind": "sphere", "params": {"cx": 0.0, "cy": 0.0, "cz": 0.0, "r": "a_s"}},
+    {"name": "probe_point", "kind": "point", "params": {"x": "x_p", "y": "y_p", "z": "y_p"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_dc": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "dielectric", "library": null, "properties": {"eps_dc": "eps_sph"}, "dispersion": null,
+     "selection": ["sphere"]}
+  ],
+  "physics": [
+    {
+      "name": "electrostatics",
+      "type": "electrostatics",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "ground", "type": "voltage", "selection": ["x_lo"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "open", "type": "bem_exterior", "selection": ["x_hi", "y_hi", "z_hi"],
+         "params": {"eps_r_exterior": 1.0, "applied_field_x": "E0", "applied_potential": 0.0}, "enabled": true},
+        {"name": "probe", "type": "potential_probe", "selection": ["probe_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "tetrahedra", "kind": "tetrahedra", "mode": "nonuniform", "dx": "h_air", "max_ratio": 1.3,
+              "mesher": "gmsh", "geometry_order": 2, "refinements": [{"object": "sphere", "dx": "h_sph"}]}],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "E_in", "expression": "E_x/E0", "selection": ["sphere"], "operation": "mean",
+     "reference": "3/(eps_sph + 2)", "tolerance": 0.01},
+    {"name": "E_in_y", "expression": "E_y/E0", "selection": ["sphere"], "operation": "mean", "reference": 0.0,
+     "tolerance": 0.005},
+    {"name": "V_scat", "expression": "values + E0*x_p", "selection": [], "operation": "last",
+     "source": "electrostatics.probe", "reference": "K_pol*E0*a_s**3*x_p/(x_p**2 + 2*y_p**2)**1.5",
+     "tolerance": 0.03}
+  ],
+  "analytic_curves": []
+}

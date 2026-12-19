@@ -1,7 +1,8 @@
 """FEM-BEM coupling of an unbounded homogeneous Laplace exterior to a triangle (planar 2D) or tetrahedron (3D) FEM
 model: the symmetric (Costabel) Steklov block on the trace dofs of selected window faces (the exterior's
-Dirichlet-to-Neumann map, dense), the window faces it does not cover taken as infinite planes by images, its size
-guards and estimates; host numpy / scipy (fem.bem_laplace kernels). The potential FEM types add it to their operator
+Dirichlet-to-Neumann map, dense), the window faces it does not cover taken as infinite planes by images, the plane
+check of an incident (applied uniform field) potential, its size guards and estimates; host numpy / scipy
+(fem.bem_laplace kernels). The potential FEM types add it to their operator
 (FEMDiffusionSystemCommon.set_exterior_block; physics/potential bem_exterior)."""
 # Formulation (n the unit normal out of the FEM domain Omega on Gamma, t = du/dn the exterior normal derivative, G the
 # Laplace kernel 1 / (4 pi r) in 3D, -ln r / (2 pi) in 2D, V / K / K' / W the single, double, adjoint double layer and
@@ -27,6 +28,12 @@ guards and estimates; host numpy / scipy (fem.bem_laplace kernels). The potentia
 # computed normal is the reflected outward normal; its trace dofs those of the own panels); V, K and W sum the sets
 # with their signs (the half-space Green's function: symmetric, the Maue identity holds on the closed union of the
 # sets). A grounded plane makes the kernel decay in 2D too (no gauge; the block anchors: the plane is the reference).
+# Incident potential (an applied uniform field: u_inc = offset - E0 . x, harmonic everywhere, not decaying): the
+# exterior carries the scattered u - u_inc, so -t = S (u - u_inc) - t_inc and the weak form gains the load
+# c_e (S u_inc + <t_inc, v>) on the right (FEMDiffusionSystemCommon.exterior_incident_load: D u_inc of the interpolated
+# trace, t_inc = -E0 . n per window face through the FEM's own face load, so a homogeneous model reproduces u_inc
+# exactly); the flux into the exterior is then c_e 1^T D u minus the load's sum. u_inc must obey the planes
+# (incident_plane_problems): E0 parallel to an insulating plane, normal to a grounded one with u_inc = 0 on it.
 import itertools
 import math
 import time
@@ -323,6 +330,38 @@ def exterior_block(surface, coefficient, *, max_boundary_dofs=MAX_BOUNDARY_DOFS,
                          surface.planes, n_p, counts=counts, seconds=time.perf_counter() - start)
 
 
+# ---- an incident (applied) potential ----
+def incident_plane_problems(field, offset, planes, window) -> list:
+    """Why an incident potential u_inc(x) = offset - field . x (field (d,), x the mesh coordinates) does not fit the
+    image planes ((face, sign), ...; window (lo..., hi...) places them): the exterior carries u - u_inc, which obeys
+    the planes only when u_inc does, so an insulating plane (+1) needs the field parallel to it and a grounded one
+    (-1) u_inc = 0 on it (the field normal to it, offset = field_n x its position); [] when it fits. Relative
+    tolerance 1e-12 of |field| (1e-9 of the offset scale)."""
+    field = np.asarray(field, dtype=np.float64)
+    dimensions = field.size
+    size = max(abs(float(window[axis + dimensions]) - float(window[axis])) for axis in range(dimensions))
+    magnitude = float(np.linalg.norm(field))
+    problems = []
+    for face, sign in planes:
+        axis = _AXES.index(face[0])
+        position = float(window[axis + (dimensions if face.endswith('hi') else 0)])
+        if sign > 0.0:
+            if abs(field[axis]) > 1e-12 * magnitude:
+                problems.append(f'{face} is an insulating plane, so the applied field must be parallel to it '
+                                f'({_AXES[axis]} component {field[axis]:g})')
+            continue
+        tangential = [other for other in range(dimensions) if other != axis
+                      and abs(field[other]) > 1e-12 * magnitude]
+        if tangential:
+            problems.append(f'{face} is a grounded plane, so the applied field must be normal to it ('
+                            + ', '.join(f'{_AXES[other]} component {field[other]:g}' for other in tangential) + ')')
+        level = float(offset) - float(field[axis]) * position
+        if abs(level) > 1e-9 * (abs(float(offset)) + magnitude * (size + abs(position))):
+            problems.append(f'{face} is a grounded plane at the reference, so the applied potential must vanish on '
+                            f'it: it is {level:g} there ({face[0]} = {position:g})')
+    return problems
+
+
 # ---- estimates ----
 def exterior_bytes(n_panels, n_dofs) -> int:
     """Host peak of steklov_unit: V (n_p^2), B / Z (n_p n_d), W and Z^T Z (2 n_d^2) float64, plus one chunk of pair
@@ -353,4 +392,4 @@ def factor_fill_bytes(n_dofs) -> int:
 
 __all__ = ('MAX_BOUNDARY_DOFS', 'ExteriorBlock', 'ExteriorSurface', 'checked_coefficient', 'exterior_block',
            'exterior_bytes', 'exterior_flops', 'exterior_pair_bytes', 'exterior_surface', 'factor_fill_bytes',
-           'image_sets', 'steklov_unit')
+           'image_sets', 'incident_plane_problems', 'steklov_unit')

@@ -648,6 +648,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   pattern sum, reduced split and factor; anchored_dofs only when block.anchors. Refused beside infinite elements,
   on interface-split trace dofs and on inactive trace dofs. Guards (max_boundary_dofs, host memory) run before any
   dense allocation; the estimators (exterior_bytes / flops) must follow steklov_unit's arrays.
+- Incident potential (`exterior_incident_load`): coefficient x (D u_inc of the interpolated trace + the system's OWN
+  face load of du_inc/dn per exterior face, `_outer_face_load`), never the BEM trace mass: P2 traces on split P1 hats
+  would break the patch test (a homogeneous model must return u_inc exactly). u_inc must obey the image planes.
 
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh
