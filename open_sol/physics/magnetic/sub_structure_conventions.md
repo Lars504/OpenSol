@@ -1341,7 +1341,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   -curl_z H: e_phi = -(e_r x e_z) with x = r, y = z), so conductor columns, J_z / E_z and the transport sign all
   follow `_curl_sign`, never a separate flip. The P0 fields B / H are (r-weighted) element means of the Whitney field,
   J / E / q constant per element. It shares no code path with the A-formulation solvers (no MirrorTotals mixin, no
-  circuit, no coils).
+  coils; its external circuit is its own saddle port, below). No infinite elements and no periodic conditions: an
+  infinite layer would need the reduced field in the layer (lift on the inner edges plus an interface load of the
+  applied E for B_n continuity), the mapped mass (tensor_factor) and curl weight int 1 / det F, and must refuse a net
+  transport current (log-divergent 2D inductance: the held outer H_t = 0 is the return path); not done.
 - Axisymmetric: every element integral carries the weight w_K (planar |K|, axisymmetric int r dA per radian, x depth
   2 pi in the scalars, as the A types): the r-weighted Whitney mass uses the exact cubic barycentric moments, the
   curl term w E c and tangent w dE/dJ c c^T are the same element arrays as planar (no per-step cost). Any new element
@@ -1369,6 +1372,21 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   edge circles sum I_c exactly (a face feature on a face that is no mirror plane is a validation error, the build
   raises too; the circle check runs only when every outer edge is held). Superconducting
   or conducting regions outside any conductor feature carry no constrained net current: their return path is the air.
+- Conductor voltage (`_voltage`, the circuit port voltage): depth (-lambda_c + p_c . R_held), the multiplier plus the
+  held profile's reaction (terminal voltage with the window edge as return path); at DC / with no held motion it is
+  -depth lambda_c as before. Keep `_newton`'s final reactions (residual on the held rows) consistent with it.
+- External circuit (drive 'circuit' conductors are FieldCircuit X elements; 2D only, the 3D H type has no
+  multipliers and no circuit): the circuit current of the joined conductor sets both its C_c row (/ joined) and its
+  held line-field profile, so the profile moves within a step and the saddle system x = [dh; mu; nu] (nu = held
+  reactions) needs the unmasked tangent columns K[:, held] (`_held_coupling`, kept only when circuit rows exist; the
+  operator's linear key includes it). Port column [0; e_c; p_c] / joined, voltage_scale -depth joined, no series or
+  offset. `circuit_solve` must stay linear and symmetric (FieldCircuit caches port responses per
+  `operator_changed(('h', revision))`; `_noticed_revision` triggers it, `_build` resets it). Newton converges only on
+  a coupled step (its size within tolerance and the circuit currents settled): the lift / constrained step that
+  follows is not judged alone, since it holds the currents fixed. `_advance` follows the A types' circuit step
+  control (anchored at circuit.time, breakpoints, switching-event retakes up to MAX_EVENT_RETAKES, flips -> restart,
+  adaptive norm max(h error, circuit.error_norm)); every rejected attempt must call circuit.discard. solution_state
+  carries the circuit snapshot (restore refuses a mismatch).
 - Newton: the line search is the exact minimum of the convex step functional along the direction (1D safeguarded
   Newton, bracket grown to ALPHA_MAX), not a residual-norm halving: E ~ J^n is far too steep for Armijo halving from
   the slow side. Both H solvers (2D and 3D) take the real kept-factor reuse (`RecycledFactor(real=True,
@@ -1549,8 +1567,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   run) against a 1D power-law solution in r (Bean only reported, as for the A slab); a cheap case of a saturating
   window (planar bh_curve, axisymmetric J_s) in a held uniform field: the relaxed B(H0) and the stored energy (H0 B -
   W) V (the table's reference integrates the rows itself, the J_s one is
-  `selftests_h_formulation3d.saturated_stored_energy`: neither calls saturation.py). Tolerances set before a first run
-  (uncalibrated).
+  `selftests_h_formulation3d.saturated_stored_energy`: neither calls saturation.py). A cheap normal wire
+  driven by V1 through R1 of an external circuit: the DC current V / (R + R_wire), its voltage and the energy balance
+  (circuit probes against the scalars). Tolerances set before a first run (uncalibrated).
 - `selftests_h_formulation3d.py` (definition_h3d), one case of three cheap runs: a copper slab filling the window (PMC x,
   insulation y, z faces holding a sine H_x; BDF2) against the 1D skin-effect loss per cycle, and a conducting block in
   a constant oblique field held on every face (the uniform-field relaxation: magnetic energy = (1/2) B0^2 / mu0 V checks

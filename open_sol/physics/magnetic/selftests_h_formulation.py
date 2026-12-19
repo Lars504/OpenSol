@@ -3,7 +3,9 @@
 energy balance; the magnetisation AC loss of a long superconducting cylinder in an axial field (axisymmetric, a half
 model on a symmetry plane) against an independent 1D power-law solution in r (Bean's closed form reported); a uniform
 applied field over a saturating window (planar bh_curve table, axisymmetric J_s curve) relaxing to B = B(H0) with the
-stored energy (H0 B(H0) - W(H0)) V. Registered by definition_h (H_FORMULATION_SELFTEST_CASES)."""
+stored energy (H0 B(H0) - W(H0)) V. External circuit: a wire driven by a voltage source through a resistor reaching
+its DC end state V / (R + R_wire), the field's input energy matching the circuit's V I. Registered by definition_h
+(H_FORMULATION_SELFTEST_CASES)."""
 import math
 
 from ...core.constants import MU0, TRIANGLE_MESH
@@ -294,6 +296,68 @@ def _check_saturable(results_by_name):
     return checks.result(**expected)
 
 
+# ---- magnetic_h_circuit_wire_dc ----
+_CIRCUIT_HALF, _CIRCUIT_SIDE = 2e-3, 1e-3         # m: half window, side of the square wire (centred)
+_CIRCUIT_COARSE, _CIRCUIT_FINE = 0.4e-3, 0.25e-3  # m: triangles outside, in the wire
+_CIRCUIT_SIGMA = 1e6                              # S/m: R_wire = 1 / (sigma side^2) = 1 Ohm per metre
+_CIRCUIT_SOURCE, _CIRCUIT_RESISTANCE = 1.0, 1.0   # V, Ohm
+# L ~ 0.3 uH/m and the wire's diffusion time ~ 0.3 us: both decay by ~1e-13 over 20 backward-Euler steps of 1 us
+_CIRCUIT_STEP, _CIRCUIT_STEPS = 1e-6, 20
+_CIRCUIT_TOLERANCE = 1e-6          # DC end state (float32 sigma 1e6 is exact; the transient has decayed to ~1e-13)
+_CIRCUIT_ENERGY_TOLERANCE = 1e-6   # field input energy against sum dt V I of the circuit; the field balance
+
+
+def _circuit_wire_spec():
+    """A square normal-conducting wire at the centre of a 4 mm square, a conductor feature over it with drive
+    'circuit', the netlist V1 (DC) -> R1 -> X1 (the conductor) -> ground, circuit probes of V(a) and I(X1); every
+    outer face at the default (the line field of the circuit current)."""
+    netlist = f'V1 in 0 DC {_CIRCUIT_SOURCE:g}\nR1 in a {_CIRCUIT_RESISTANCE:g}\nX1 a 0 wire_c'
+    features = [FeatureSpec('wire_c', 'conductor', ['wire'], {'drive': 'circuit'}),
+                FeatureSpec('supply', 'external_circuit', [], {'netlist': netlist}),
+                FeatureSpec('v_wire', 'circuit_probe', [], {'quantity': 'V(a)'}),
+                FeatureSpec('i_wire', 'circuit_probe', [], {'quantity': 'I(X1)'})]
+    low, high = _CIRCUIT_HALF - _CIRCUIT_SIDE / 2, _CIRCUIT_HALF + _CIRCUIT_SIDE / 2
+    return ModelSpec(
+        title='Normal-conducting wire driven by a voltage source through a resistor (H formulation, external circuit)',
+        domain=DomainSpec(size_x=2 * _CIRCUIT_HALF, size_y=2 * _CIRCUIT_HALF),
+        geometry=[GeometrySpec('wire', 'rectangle', {'x0': low, 'y0': low, 'x1': high, 'y1': high})],
+        materials=[MaterialSpec('metal', properties={'sigma_dc': _CIRCUIT_SIGMA}, selection=['wire'])],
+        physics=[PhysicsSpec(_PHYSICS, H_TYPE_NAME, settings={'time_step': _CIRCUIT_STEP, 'thickness': 1.0},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=_CIRCUIT_COARSE,
+                         refinements=[RefinementSpec('wire', _CIRCUIT_FINE)])],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _CIRCUIT_STEP * _CIRCUIT_STEPS}),
+        derived_values=[_value('I_wire', 'wire_c_current'), _value('V_wire', 'wire_c_voltage'),
+                        _value('E_in', 'input_energy'), _value('E_loss', 'loss_energy'),
+                        _value('balance_error', 'energy_balance_error')])
+
+
+def _check_circuit_wire(results_by_name):
+    """DC end state I = V / (R + R_wire), V_wire = R_wire I (the conductor scalars and the circuit's last samples);
+    the field's input_energy against the circuit's backward-Euler sum dt_k V_k I_k; the field's energy balance."""
+    import numpy as np
+    results = results_by_name['run']
+    derived = results.summary()['derived']
+    wire_resistance = 1.0 / (_CIRCUIT_SIGMA * _CIRCUIT_SIDE ** 2)
+    current = _CIRCUIT_SOURCE / (_CIRCUIT_RESISTANCE + wire_resistance)
+    voltage = results.result(_PHYSICS, 'v_wire')
+    circuit_current = results.result(_PHYSICS, 'i_wire')
+    times = np.asarray(voltage['t'], dtype=np.float64)
+    volts = np.asarray(voltage['values'], dtype=np.float64)
+    amps = np.asarray(circuit_current['values'], dtype=np.float64)
+    delivered = float(np.sum(np.diff(np.concatenate(([0.0], times))) * volts * amps))
+    checks = SubChecks()
+    checks.add_relative('dc_current', float(derived['I_wire']), current, _CIRCUIT_TOLERANCE)
+    checks.add_relative('dc_voltage', float(derived['V_wire']), wire_resistance * current, _CIRCUIT_TOLERANCE)
+    checks.add_relative('circuit_dc_current', float(amps[-1]), current, _CIRCUIT_TOLERANCE)
+    checks.add_relative('circuit_dc_voltage', float(volts[-1]), wire_resistance * current, _CIRCUIT_TOLERANCE)
+    checks.add_relative('input_energy_vs_circuit', float(derived['E_in']), delivered, _CIRCUIT_ENERGY_TOLERANCE)
+    checks.add_error('energy_balance', abs(float(derived['balance_error'])) / abs(float(derived['E_loss'])),
+                     _CIRCUIT_ENERGY_TOLERANCE)
+    return checks.result(dc_current_expected_A=current, wire_resistance_ohm=wire_resistance)
+
+
 H_FORMULATION_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h_norris_round_wire',
@@ -345,4 +409,20 @@ H_FORMULATION_SELFTEST_CASES = (
                      f'<= {_SAT_BALANCE_TOLERANCE:g}. Tolerances set before a first run (uncalibrated).'),
         specs=lambda: {'planar': _saturable_spec(False), 'axisymmetric': _saturable_spec(True)},
         check=_check_saturable),
+    SelfTestCase(
+        name='magnetic_h_circuit_wire_dc',
+        label='Magnetic fields, H formulation: a wire driven by a voltage source through a resistor (external circuit)',
+        description=(f'magnetic_fields_h_transient with an external_circuit: a square wire of side '
+                     f'{_CIRCUIT_SIDE * 1e3:g} mm (sigma_dc {_CIRCUIT_SIGMA:g} S/m: R_wire = 1 / (sigma side^2) = '
+                     f'{1.0 / (_CIRCUIT_SIGMA * _CIRCUIT_SIDE ** 2):g} Ohm per metre) centred in a '
+                     f'{2 * _CIRCUIT_HALF * 1e3:g} mm square, a conductor feature over it with drive circuit, netlist '
+                     f'V1 (DC {_CIRCUIT_SOURCE:g} V) - R1 ({_CIRCUIT_RESISTANCE:g} Ohm) - X1 (the wire) - ground, '
+                     f'{_CIRCUIT_STEPS} backward-Euler steps of {_CIRCUIT_STEP:g} s (the internal inductance and the '
+                     'wire diffusion time are ~0.3 us: the transient has decayed). DC end state I = V / (R + R_wire) '
+                     'and V_wire = R_wire I, from the conductor scalars and the last circuit_probe samples (relative '
+                     f'{_CIRCUIT_TOLERANCE:g}); the field input_energy against the backward-Euler sum dt V(a) I(X1) of '
+                     'the circuit series (the port voltage is the field reaction; relative '
+                     f'{_CIRCUIT_ENERGY_TOLERANCE:g}); |energy_balance_error| / loss_energy <= '
+                     f'{_CIRCUIT_ENERGY_TOLERANCE:g}.'),
+        specs=lambda: {'run': _circuit_wire_spec()}, check=_check_circuit_wire),
 )
