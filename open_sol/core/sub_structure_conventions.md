@@ -191,7 +191,7 @@ A new accepted sync joins this list.
   axisymmetric `AXIS_UNFOLD_TYPES` physics with that type's sign, which ring weights already count, so it never
   doubles a total. The true image at phi = pi is a rotation by pi about the axis, which one mirror sign reproduces only
   when no field mixes in-plane and azimuthal vector parts: +1 for scalar / (r, z) vector types, -1 for the A_phi
-  magnetic types; never the BOR EM types (E_phi beside E_r / E_z). A new axis type needs every renderer field's
+  magnetic types and the H formulation (J_phi); never the BOR EM types (E_phi beside E_r / E_z). A new axis type needs every renderer field's
   parity right under its sign.
 - `FieldInfo.parity` names a renderer field's image rule (`image_sign`; '' = even when unsigned, else unknown:
   `unfold_field` raises); `staggered` = axes of hi-face samples (plane value 0 when odd, else the nearest sample: exact
