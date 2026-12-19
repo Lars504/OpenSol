@@ -388,6 +388,14 @@ templates, describe. Current state, no changelog.
   (declared_force_suffixes of the model's dimensions). Mirror planes, sector copies and the
   infinite-element layer are resolved at apply (build errors where geometry decides; validation repeats them on
   bounding boxes / shared objects).
+- Time-stepped force types (`force_feature_type(transient=True)`: magnetic_fields_transient / _3d,
+  electric_currents_transient): the runtime is a `ForceSeries`, registered at apply through the solver's
+  `add_step_recorder` (a new time-stepped type needs that hook: record(solver) after each step whose fields are
+  published, clear() in reset_records); one stress evaluation per every_n_steps-th record, scalars from the latest
+  record or evaluated on read once per (n_steps, time). Its memory_estimate takes the context (the type needs its
+  own memory_estimate); the type adds `force_time_items` to its time estimate. A solver whose items partly live in
+  a turning rotor frame exposes `rotor_frame()` -> (rotor mask per item, to_lab, name): `ForceTotal` turns a body
+  whose stress items are all in it to the lab (before moment_about) and refuses one split across the frames.
 - BuildContext masks: the cached ones (`object_window_mask`, `object_box_mask`, `perimeter_mask` / `_weights`) are
   shared across features: never write into them (cupy has no read-only flag); `domain_mask` is fresh. Object-perimeter
   fluxes (heat_flux, convection, radiation, current_density, ...) take

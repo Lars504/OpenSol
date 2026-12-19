@@ -932,6 +932,17 @@ def _material_issues(vctx, physics_spec, kind, path):
     return issues
 
 
+def _force_refusal(physics_spec) -> list:
+    """electric_currents: an enabled force_calculation is refused with the reason (the type has no feature type of
+    that name: this error says why)."""
+    return [Issue('error', feature_path(physics_spec, feature),
+                  'force_calculation needs the electric displacement D = eps0 eps E, and electric_currents carries no '
+                  'permittivity (sigma_dc only: the stationary conduction field has no D of its own): use '
+                  'electrostatics (a dielectric), electric_currents_ac (0 Hz gives the DC field with eps_dc) or '
+                  'electric_currents_transient')
+            for feature in physics_spec.features if feature.enabled and feature.type == 'force_calculation']
+
+
 def _make_validate(kind):
     """validate(vctx, physics_spec, settings_values) of a potential type: anchor, precision, face / held-object
     conflicts, material checks and the axisymmetric rules."""
@@ -961,6 +972,8 @@ def _make_validate(kind):
         issues.extend(held_object_conflicts(vctx, physics_spec, held_features, frozenset({flux_feature}), path))
         issues.extend(_material_issues(vctx, physics_spec, kind, path))
         issues.extend(ferroelectric_refusal(vctx, physics_spec, names.type_name))   # electric_currents_transient only
+        if kind == 'currents':
+            issues.extend(_force_refusal(physics_spec))
         if KINDS[kind].with_ions:
             issues.extend(_nonlinear_precision_issues(vctx, physics_spec, settings_values, path))
             issues.extend(_driven_issues(vctx, physics_spec, path))

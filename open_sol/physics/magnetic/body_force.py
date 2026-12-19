@@ -1,16 +1,32 @@
 """Magnetic force on a body (the shared 'force_calculation' feature of model.definition_force): the (B, H) pair of
 magnetoelastic.stress_fields (the solver's own constitutive H: saturation, magnets, AC peak phasors time-averaged)
 for the Maxwell stress T = H B - 1/2 (H . B) I, and the FeatureTypes of magnetostatics (2D), magnetostatics_3d,
-magnetic_fields_ac and magnetic_fields_ac_3d. The coils' Lorentz totals (<coil>_force_*) stay the solvers' own."""
+magnetic_fields_ac, magnetic_fields_ac_3d and (per step, model.definition_force.ForceSeries) magnetic_fields_transient
+and magnetic_fields_transient_3d. The coils' Lorentz totals (<coil>_force_*) stay the solvers' own."""
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.definition_force import force_feature_type
+from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue
 from .magnetoelastic import stress_fields
 
 
 def magnetic_force_fields(solver) -> tuple:
-    """(B, H) tuples of 2 (planar / (r, z)) or 3 per-item arrays of the latest solve (magnetoelastic.stress_fields)."""
+    """(B, H) tuples of 2 (planar / (r, z)) or 3 per-item arrays of the latest solve: the solver's
+    host_stress_fields() when it has one (host element means: no device copy of the whole field for a surface
+    gather), else magnetoelastic.stress_fields."""
+    host = getattr(solver, 'host_stress_fields', None)
+    if host is not None:
+        return host()
     B, H, _ = stress_fields(solver)
     return B, H
+
+
+def _periodic_study_refusal(vctx, physics_spec, feature_spec, values, path) -> list:
+    """magnetic_fields_transient: no force series in the periodic steady-state study (no time steps to record)."""
+    if vctx.spec.study.type != PERIODIC_STEADY_STATE_STUDY:
+        return []
+    return [Issue('error', path, 'force_calculation records the force per time step: the periodic steady-state study '
+                                 'takes none (use a time_dependent study; the rotor torque of the period: '
+                                 'machine_outputs)')]
 
 
 _DESCRIPTION = (
@@ -28,10 +44,19 @@ _STATIC_SUMMARY = ('Computes the magnetic force and torque on the selected objec
 _AC_SUMMARY = ('Computes the time-averaged magnetic force and torque on the selected objects, for example the '
                'repulsion of a conducting plate above an alternating-current coil.')
 _AC_TEXT = 'Time average of the peak phasors (1/2 Re(H B*)), the steady part of the force at twice the frequency. '
+_TRANSIENT_SUMMARY = ('Computes the magnetic force and torque on the selected objects at every time step, for example '
+                      'the pull of an electromagnet on its armature while the current rises.')
+_TRANSIENT_TEXT = ("The step's B and its constitutive H (saturation, magnets, hysteresis: the H the step solved with, "
+                   'as magnetostatics takes it). Not in the periodic steady-state study. ')
 
 
-def magnetic_force_feature(dims, grids, ac=False):
-    """The force_calculation FeatureType of a magnetic type running in dims (2 or 3) on grids."""
+def magnetic_force_feature(dims, grids, ac=False, transient=False):
+    """The force_calculation FeatureType of a magnetic type running in dims (2 or 3) on grids; transient: the per-step
+    series of a time-stepped type (its solver has add_step_recorder)."""
+    if transient:
+        return force_feature_type(dims, grids=grids, stress_fields=magnetic_force_fields, summary=_TRANSIENT_SUMMARY,
+                                  description=_DESCRIPTION.format(extra=_TRANSIENT_TEXT),
+                                  validate=_periodic_study_refusal, transient=True)
     return force_feature_type(dims, grids=grids, stress_fields=magnetic_force_fields,
                               summary=_AC_SUMMARY if ac else _STATIC_SUMMARY,
                               description=_DESCRIPTION.format(extra=_AC_TEXT if ac else ''))

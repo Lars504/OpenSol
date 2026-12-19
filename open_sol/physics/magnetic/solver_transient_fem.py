@@ -832,6 +832,25 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         step and off the window."""
         return (self._state['B_x'], self._state['B_y']), (self._state['H_x'], self._state['H_y'])
 
+    def rotor_frame(self):
+        """None without a moving band, else (host bool per element: the rotor, window elements whose centroid lies
+        inside the band's inner radius (their fields in the rotor frame; the band annulus is the lab's), to_lab(force,
+        moment) turning a rotor-frame total (about the origin) by the committed band angle about its centre, the band
+        name) for force totals."""
+        band = self.band
+        if band is None:
+            return None
+        radius, _ = band.polar(self.domain.host_centroids(clamp_to_physical=False))
+        centre = np.array([band.centre[0], band.centre[1], 0.0])
+
+        def to_lab(force, moment):
+            cos, sin = math.cos(band.theta), math.sin(band.theta)
+            rotation = np.array([[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]])
+            lab_force = rotation @ np.asarray(force, dtype=np.float64)
+            return lab_force, np.cross(centre, lab_force) + rotation @ (np.asarray(moment, dtype=np.float64)
+                                                                        - np.cross(centre, force))
+        return self.window & (radius < band.r_inner), to_lab, band.name
+
     @property
     def n_solves(self) -> int:
         return self.n_steps

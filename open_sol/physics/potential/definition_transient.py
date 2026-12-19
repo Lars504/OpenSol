@@ -26,6 +26,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          face_conflicts, geometry_param, is_axisymmetric, linear_solver_cudss,
                                          material_follows_state, numpy_calls, plain_number, selected_material_sets,
                                          spec_merged_materials, validate_points_inside)
+from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
@@ -52,6 +53,7 @@ from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shel
                                 enabled_current_shells, with_shell_build_time)
 from .shells import SHELL_SCALAR_KEYS, SHELL_SCALAR_UNITS
 from .fields_ac import DISPERSION_ARRAYS, OPTIONAL_DISPERSION_SCHEMA
+from .forces import TRANSIENT_FORCE_FEATURE
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS,
                                EXTERIOR_CURRENT_SCALAR, INITIAL_STATES, OPTIONAL_FERRO_SCHEMA,
                                TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
@@ -712,6 +714,7 @@ def _time_estimate(settings_values, mesh, context):
                                      factorizations_kind=('guess' if rebuilds or adaptive else
                                                           'bounded' if strained else 'exact'),
                                      factorizations_per_step=refactors, **system)
+    items += tuple(force_time_items(physics_spec, mesh))
     parts = [te.TimeEstimate(items, dt_limit=float(settings_values['time_step'])), linear]
     if counts['solves']:
         parts.append(context.solver_work('linear', solves=float(counts['solves']), per_step=False,
@@ -894,6 +897,7 @@ _FEATURES = (
     current_shell_feature('transient', result=_current_shell_result),   # shells (definition_shells)
     infinite_elements_feature('transient'),   # open space, ground at infinity (open_boundaries.py)
     periodic_feature('transient'),   # periodic / antiperiodic / sector ties (open_boundaries.py)
+    TRANSIENT_FORCE_FEATURE,   # force_calculation per step (forces.py)
 )
 
 ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
@@ -930,8 +934,11 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
     time_estimate=_time_estimate,
     # the film split and matrices (definition_contact_layers), the shell matrices (definition_shells)
     build_time_estimate=with_shell_build_time(contact_layer_build_time),
-    scalar_outputs=_scalar_outputs,
-    scalar_outputs_help=_SCALARS_HELP + FILM_SCALARS_HELP['transient'] + SHELL_SCALARS_HELP['transient'],
+    scalar_outputs=with_force_scalars(_scalar_outputs),
+    scalar_outputs_dimensions=True,   # force scalars: planar 2D lists force_x / _y, torque_z only
+    scalar_outputs_help=_SCALARS_HELP + FILM_SCALARS_HELP['transient'] + SHELL_SCALARS_HELP['transient']
+    + force_scalars_help(None, ' At the latest step (instantaneous); 2D planar here the whole device (x thickness: N, '
+                               'N m), not per unit depth.'),
     solver_roles={'linear': CURRENTS_TRANSIENT_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled real system; the float32 element state on the Domain's xp
     grids=_GRIDS,

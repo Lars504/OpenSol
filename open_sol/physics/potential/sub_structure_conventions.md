@@ -138,18 +138,23 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   `selftests_terminals.py` (the three-electrode chain on cells, triangles, tetrahedra).
 
 ## Forces (`forces.py`, the shared force_calculation of `model.definition_force`)
-- electrostatics (every mesh kind) and electric_currents_ac carry the feature; electric_currents has no D and no
-  feature. `electric_stress_fields` reads the public state (D_*, E_*) on tensor / FEM solvers, the host float64
+- electrostatics (every mesh kind), electric_currents_ac and electric_currents_transient (per step, a ForceSeries
+  step recorder: the solver's `add_step_recorder`, called once per step() after `_publish`, not per sub-step) carry
+  the feature; electric_currents has no permittivity, no D and no feature (`definition._force_refusal` says why).
+  `electric_stress_fields` reads the public state (D_*, E_*) on tensor / FEM solvers, the host float64
   element means on the AC solver with D = eps0 eps_dc E (the real permittivity: the time-averaged dielectrophoresis
-  stress; conduction only shapes E) times the thickness in planar 2D (whole-device totals like its terminal
-  currents). The stress is taken beside the body (core sub file "Forces"), so held electrodes (E = D = 0) need no
-  special case. Refused beside an electrolyte (osmotic pressure missing) and on a moving mesh (the surface is the
-  reference mesh's; ALE has its own electrostatic force).
-- Self-test `selftests_forces.py` (parallel plates, tensor / triangles / mirrored half): the only check of the shared
-  feature; the AC and magnetic readers are not separately checked (they reuse surface_totals unchanged).
-- Both force types run in 2D and 3D: `scalar_outputs_dimensions=True` on electrostatics / electric_currents and
-  electric_currents_ac (planar 2D declares force_x / _y, torque_z only; model sub file). A new wrapper around their
-  scalar_outputs must pass dimensions= through to `with_force_scalars`' function (it is the outermost one).
+  stress; conduction only shapes E) and on the transient solver (`displacement_fields`: D = eps0 eps_inf E + the
+  ferroelectric P + the Debye / Lorentz pole polarisations `TransientPoles.polarisation_terms`, the D of its charge
+  balance), both times the thickness in planar 2D (whole-device totals like its terminal currents). The stress is
+  taken beside the body (core sub file "Forces"), so held electrodes (E = D = 0) need no special case. Refused
+  beside an electrolyte (osmotic pressure missing) and on a moving mesh (the surface is the reference mesh's; ALE has
+  its own electrostatic force).
+- Self-test `selftests_forces.py` (parallel plates, tensor / triangles / mirrored half) and the magnetic
+  `magnet_force_gap`: the shared surface path; the AC and transient electric readers are not separately checked.
+- The force types run in 2D and 3D: `scalar_outputs_dimensions=True` on electrostatics / electric_currents,
+  electric_currents_ac and electric_currents_transient (planar 2D declares force_x / _y, torque_z only; model sub
+  file). A new wrapper around their scalar_outputs must pass dimensions= through to `with_force_scalars`' function
+  (it is the outermost one).
 
 ## Motional EMF / inductionless MHD (`mhd.py`; couplings in `coupling/definitions_mhd.py`)
 - Tensor-grid planar electric_currents (`enable_motional_emf`, called by the EMF coupling's create, refuses the

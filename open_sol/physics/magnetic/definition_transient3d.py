@@ -19,6 +19,7 @@ from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_E
 from ...core.mirror import mirror_faces
 from ...core.solve_method import MethodStep, SolveMethod
 from ...fem.diffusion import painted_fraction
+from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts,
                                          element_order, enabled_feature_entities, evaluates_to, face_conflicts,
                                          linear_solver_cudss, numpy_calls, possible_material_names,
@@ -53,6 +54,7 @@ from .definition_waveforms import parse_harmonics, waveform_from_values, wavefor
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
 from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_3D, has_infinite_elements
+from .body_force import magnetic_force_feature
 from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
                                  machine_time_items)
 from .definition_sliding3d import (MOTION_ITERATIONS_GUESS, ROTOR_ENERGY_SUFFIXES, SLIDING_FEATURE,
@@ -1188,6 +1190,7 @@ def _time_estimate(settings_values, mesh, context):
     if _enabled(context.physics_spec, EXTERNAL_CIRCUIT_FEATURE):
         not_estimated += ('external circuit port responses per factorisation',)
     items += machine_time_items(context.physics_spec)
+    items += force_time_items(context.physics_spec, mesh)
     estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=not_estimated, dt_limit=time_step), linear))
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
                                               context.count('duration'))
@@ -1604,6 +1607,7 @@ _FEATURES = (
     INFINITE_ELEMENTS_TRANSIENT_3D,
     periodic_feature_type(three_d=True),
     SLIDING_FEATURE_TYPE,
+    magnetic_force_feature(3, _GRIDS, transient=True),   # force_calculation per step (body_force)
     machine_feature(_GRIDS, SLIDING_FEATURE, False),
     machine_series_feature(_GRIDS, False),
     *SURFACE_FEATURES_3D,
@@ -1637,8 +1641,8 @@ MAGNETIC_FIELDS_TRANSIENT_3D = PhysicsType(
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
     build_time_estimate=_build_time_estimate,   # definition_ac3d's: the interior sheets' dof split and face blocks
-    scalar_outputs=_scalar_outputs,
-    scalar_outputs_help=_SCALARS_HELP,
+    scalar_outputs=with_force_scalars(_scalar_outputs, 3),
+    scalar_outputs_help=_SCALARS_HELP + force_scalars_help(3, ' At the latest step (instantaneous).'),
     solver_roles={'linear': MAGNETIC_TRANSIENT_3D_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled real system; the float32 element state on the Domain's xp
     grids=_GRIDS,
