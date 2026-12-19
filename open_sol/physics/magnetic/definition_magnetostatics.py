@@ -9,6 +9,7 @@ from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, M
                                      diffusion_system_estimate, solver_item, window_cell_count)
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.solve_method import HeldObject, MethodStep
+from ...core import time_estimate as te
 from ...core.time_estimate import HeldValues, diffusion_probe_count, diffusion_time_estimate
 from ...fem.diffusion import (DiffusionWords, cudss_back_end, cudss_diffusion_estimate, diffusion_solve_method,
                               fem_diffusion_estimate, fem_time_system, lagrange_entries_per_dof, pcg_linear_solver)
@@ -28,6 +29,7 @@ from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
 from .definition_curie import CURIE_PARAMS, curie_issues
+from .definition_homogenization import inductance_matrix_feature
 from .definition_magnets import MAGNET_PARAMS, library_curve_note, magnet_material_issues, magnet_refusal_issues
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_PROPERTY_ARRAYS, MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY)
@@ -749,6 +751,34 @@ def _bh_curve_material_count(spec):
                if properties.get(BH_CURVE_PROPERTY) is not None)
 
 
+def coil_count(physics_spec) -> int:
+    """Enabled coil features of a magnetic physics spec."""
+    return sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'coil')
+
+
+def matrix_feature_count(physics_spec) -> int:
+    """Enabled inductance_matrix features of a magnetic physics spec (each computes its matrix per result)."""
+    return sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'inductance_matrix')
+
+
+def _inductance_matrix_memory(values, n_selected_cells, mesh, context):
+    """Host items of MagneticFEMPhysics.inductance_matrix while a result is computed: per coil the unit load and its
+    response (float64 window dofs) and the density (float64 per element), the n x n matrix; saturating: the point
+    state of the frozen operator's assembly (its factor replaces the Newton factor, already the physics' item)."""
+    coils = coil_count(context.physics_spec)
+    settings = context.physics_spec.settings if isinstance(context.physics_spec.settings, dict) else None
+    order = element_order(settings)
+    dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
+    elements = int(mesh.n_elements)
+    items = [('inductance matrix: unit loads, responses and densities (float64, transient)',
+              FLOAT64_BYTES * (coils * (2 * dofs + elements) + coils * coils))]
+    if context.material_sets(SATURATION_ARRAY) or _bh_curve_material_count(context.spec) > 0:
+        points = triangle_rule(PLANAR_DEGREES[order] + int(is_axisymmetric(settings))).weights.size
+        items.append(('inductance matrix: frozen operator point state (float64, transient)',
+                      _FEM_POINT_STATE * points * FLOAT64_BYTES * elements))
+    return MemoryEstimate.from_items(host_items=tuple(items))
+
+
 def _memory_estimate(settings_values, mesh, context):
     """MagneticFields2D (float32 full grid) + the window DiffusionSystem (its flux post-processing phase: the field
     update and the loop's |B| read flux_at_centres; the in-place field update stays within it) + the assembled nu of
@@ -1026,13 +1056,38 @@ def _time_estimate(settings_values, mesh, context):
     (uncalibrated)."""
     iterations = saturation_iterations(settings_values, context)
     if mesh.kind == TRIANGLE_MESH:
-        if iterations is not None:
+        saturating = iterations is not None
+        if saturating:
             iterations = (min(NEWTON_ITERATIONS_GUESS, iterations[1]) + 1, iterations[1] + 1)
         unknowns, entries = fem_time_system(mesh, element_order(settings_values))
-        return diffusion_time_estimate(context, unknowns, iterations=iterations, every_step=False,
-                                       held=_HELD_POTENTIAL, entries_per_row=entries)
+        estimate = diffusion_time_estimate(context, unknowns, iterations=iterations, every_step=False,
+                                           held=_HELD_POTENTIAL, entries_per_row=entries)
+        matrices = matrix_feature_count(context.physics_spec)
+        coils = coil_count(context.physics_spec)
+        if not (matrices and coils):
+            return estimate
+        return te.combine((estimate, inductance_matrix_solves(context, unknowns, entries, matrices * coils,
+                                                               matrices if saturating else 0)))
     return diffusion_time_estimate(context, context.window_cells(), iterations=iterations, every_step=False,
                                    held=_HELD_POTENTIAL)
+
+
+def inductance_matrix_solves(context, unknowns, entries, solves, factorizations, dimensions=2,
+                             held=_HELD_POTENTIAL):
+    """The 'linear' work of the inductance_matrix results (after the run, once per result; shared by
+    magnetostatics_3d): `solves` cold solves on the kept factor (linear) or the frozen operator, `factorizations` of it
+    (2D saturating: one per result), priced on the element operator (unknowns, entries per row) over the 5 / 7-point
+    stencil the solver curves assume."""
+    linear = context.solvers.get('linear')
+    precision = linear.values.get('precision', 'double') if linear is not None else 'double'
+    condition, modes = context.jacobi_conditioning(held)
+    scale = float(entries) / (7.0 if dimensions == 3 else 5.0)
+    return context.solver_work('linear', unknowns=float(unknowns), nnz=float(entries) * float(unknowns),
+                               value_bytes=4 if precision == 'single' else 8, dimensions=dimensions,
+                               solves=float(solves),
+                               solves_kind='exact', factorizations=float(factorizations), per_step=False,
+                               longest_axis=context.longest_axis(), jacobi_condition=condition,
+                               distinct_modes=modes, factor_scale=scale, solve_scale=scale)
 
 
 _FEM_NODAL_FIELDS = 5   # A and the B_x, B_y, H_x, H_y display averages (full-mesh float64)
@@ -1150,6 +1205,8 @@ _FEATURES = (
     INFINITE_ELEMENTS_2D,
     periodic_feature_type(three_d=False),
     MAGNETOSTATICS_FORCE_FEATURE,
+    inductance_matrix_feature((TRIANGLE_MESH,), planar=True,
+                              memory_estimate=_inductance_matrix_memory),   # MagneticFEMPhysics.inductance_matrix
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_FIELD_INFOS.values())
