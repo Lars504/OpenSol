@@ -5,7 +5,7 @@ The physics lives in the solvers (inductance_matrix / impedance_matrix / add_lam
 matrix features also write a SPICE subcircuit of the windings (core.circuit_export.lumped_subckt kind 'pair', through
 model.definition_helpers.subckt_export)."""
 from ...core.circuit_export import lumped_subckt
-from ...model.definition_helpers import apply_matrix_marker, subckt_export, subckt_name_issues
+from ...model.definition_helpers import MatrixMarker, apply_matrix_marker, subckt_export, subckt_name_issues
 from ...model.schema import FeatureType, Param, feature_path
 from .homogenization import LAMINATION_NORMALS_2D, LAMINATION_NORMALS_3D, WINDINGS
 
@@ -68,6 +68,21 @@ def _impedance_result_3d(session, solver, marker, feature_spec, options):
     return _impedance_result(solver, marker, feature_spec, False)
 
 
+def _apply_impedance_marker(ctx, solver, feature_spec, values, selection):
+    """MatrixMarker of a planar impedance_matrix; its 'length' (read per result) follows a reused sweep build
+    (BuildContext.follow_parameters; the AC solver must be a RerunSolver, else the sweep builds every value)."""
+    marker = MatrixMarker(feature_spec.name, values)
+
+    def set_length(length):
+        if not length > 0.0:
+            raise ValueError(f"impedance_matrix '{feature_spec.name}': length must be > 0 m, got {length}")
+        marker.values['length'] = float(length)
+
+    ctx.follow_parameters(feature_spec.params, values, ('length',), set_length, solver,
+                          f"feature '{feature_spec.name}'")
+    return marker
+
+
 def _validate_matrix(vctx, physics_spec, feature_spec, values):
     """Device names the subcircuit export cannot take as ports (warnings: the export is skipped, the matrices stay)."""
     names = [feature.name for feature in physics_spec.features if feature.enabled and feature.type in _DEVICE_TYPES]
@@ -94,9 +109,11 @@ def impedance_matrix_feature(grids, planar) -> FeatureType:
         network += '; planar geometry: the per-metre matrices times the length Param (no end effects), axisymmetric '\
                    'whole rings'
     params = (Param('length', 'float', 1.0, label='Subcircuit length', unit='m', min=0.0, min_exclusive=True,
+                    follows_parameters=True,
                     help='Planar geometry: out-of-plane length of the device; the subcircuit export multiplies the '
                          'per-metre resistance and inductance matrices by it (end windings and end effects are not '
-                         'included). Unused axisymmetric (whole rings).',
+                         'included). Unused axisymmetric (whole rings). Follows a reused sweep build (read per '
+                         'result).',
                     tip='Length of the device perpendicular to the drawing, used for the exported circuit.'),) \
         if planar else ()
     return FeatureType(
@@ -107,7 +124,8 @@ def impedance_matrix_feature(grids, planar) -> FeatureType:
                     'per metre of length). Stranded windings include their resistance on the diagonal (litz: its '
                     'skin impedance); voltage-driven solid conductors are refused (drive them by current).'
                     + _SUBCKT_TEXT.format(network=network),
-        apply=apply_matrix_marker, result=_impedance_result_2d if planar else _impedance_result_3d,
+        apply=_apply_impedance_marker if planar else apply_matrix_marker,
+        result=_impedance_result_2d if planar else _impedance_result_3d,
         validate=_validate_matrix, grids=grids)
 
 

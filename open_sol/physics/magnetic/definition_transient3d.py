@@ -29,7 +29,7 @@ from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECT
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE, TIME_TOLERANCE_SETTING,
-                               circuit_port_count, circuit_probe_feature, circuit_step_params,
+                               circuit_port_count, circuit_probe_feature, circuit_step_params, circuit_substep_item,
                                external_circuit_feature, validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_items, host_ldlt_factor_items
 from .coils_general3d import coil_path, coil_path_params
@@ -1017,8 +1017,9 @@ def _memory_estimate(settings_values, mesh, context):
 
 
 def _time_estimate(settings_values, mesh, context):
-    """Per time step (dt_limit = time_step; with an external circuit the steps are counted at time_step, its extra
-    sub-steps are not_estimated): the 'linear' solves (saturating or hysteretic: a guess of
+    """Per time step (dt_limit = time_step; with an external circuit the steps at time_step plus the item 'external
+    circuit sub-steps' of its breakpoint landings and adaptive steps, each priced as one step:
+    circuit_feature.circuit_substep_item): the 'linear' solves (saturating or hysteretic: a guess of
     NEWTON_ITERATIONS_GUESS, each a new operator, plus one per circuit port; linear: one solve on the kept factor,
     factorised once per c0 / dt: twice per run with BDF2), the Newton passes over the nonlinear elements, their
     Jiles-Atherton rows, the post-processing of the accepted step (the constants above) and the surface terms
@@ -1104,11 +1105,13 @@ def _time_estimate(settings_values, mesh, context):
         not_estimated += ('the extra work of the unsymmetric (LU) cuDSS factorisation of moving conductors (the 3D '
                           'cuDSS fit prices an LDL^T; host SuperLU is an LU either way)',)
     if _enabled(context.physics_spec, EXTERNAL_CIRCUIT_FEATURE):
-        not_estimated += ('external circuit sub-steps (breakpoints, switching events, retakes, adaptive steps: each '
-                          'a landing step and a backward-Euler restart, a linear model refactorising per new c0 / dt) '
-                          'and the port responses per factorisation',)
+        not_estimated += ('external circuit port responses per factorisation',)
     items += machine_time_items(context.physics_spec)
-    return te.combine((te.TimeEstimate(tuple(items), not_estimated=not_estimated, dt_limit=time_step), linear))
+    estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=not_estimated, dt_limit=time_step), linear))
+    substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
+                                              context.count('duration'))
+    return te.combine((estimate, te.TimeEstimate((() if substeps is None else (substeps,)), not_estimated=unpriced,
+                                                 dt_limit=time_step)))
 
 
 def _steps_in_time(settings_values):

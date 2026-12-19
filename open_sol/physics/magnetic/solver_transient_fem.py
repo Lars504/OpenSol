@@ -94,7 +94,7 @@ from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor, stranded_resistance
 from .core_loss import CoreLossRegion, CoreLossSet, TimeDomainCoreLoss
-from .foster_series import FIT_TOLERANCE, check_band
+from .foster_series import FIT_TOLERANCE, FosterSeries, check_band
 from .homogenization import WINDINGS, litz_conductivity, litz_winding
 from .hysteresis import JA_PARAMETERS, JilesAtherton
 from .magnet_law import (MAGNET_ARRAYS, MAGNET_COERCIVITY, MAGNET_KNEE_WIDTH, MAGNET_SATURATION, magnet_law_from_arrays,
@@ -366,7 +366,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
     def __init__(self, domain, time_step: float, thickness: float = 1.0, nonlinear_tolerance: float = 1e-8,
                  nonlinear_max_iterations: int = 30, host_solver=None, axisymmetric=False,
                  time_scheme='backward_euler', hysteresis_model='component', adaptive_time_step=False,
-                 time_tolerance=DEFAULT_TIME_TOLERANCE):
+                 time_tolerance=DEFAULT_TIME_TOLERANCE, periodic_study=False):
         if not (math.isfinite(time_step) and time_step > 0.0):
             raise ValueError(f'{self.type_label} needs a finite time_step > 0 s, got {time_step}')
         if not (math.isfinite(thickness) and thickness > 0.0):
@@ -381,6 +381,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if not 0.0 < time_tolerance <= 0.1:
             raise ValueError(f'{self.type_label}: time_tolerance must be in (0, 0.1], got {time_tolerance}')
         self.time_step = float(time_step)
+        # built for the periodic_steady_state study only: the harmonic balance takes the exact per-harmonic laws, so
+        # no time-domain series is built (litz proximity fit and skin ladder, impedance-boundary fit: their build
+        # errors and fit warnings would be spurious) and step raises
+        self.periodic_study = bool(periodic_study)
         self.adaptive_time_step = bool(adaptive_time_step)
         self.time_tolerance = float(time_tolerance)
         self.thickness = float(thickness)
@@ -574,7 +578,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             f'{100.0 * FIT_TOLERANCE:g} %): ' + ('the strands are not thin against the skin depth there: set '
                                                  'proximity_poles' if not coil.proximity_poles else
                                                  'raise proximity_poles or narrow the band')
-            for coil in self.coils if coil.winding_model == 'litz' and not coil.proximity_error <= FIT_TOLERANCE]
+            for coil in self.coils if coil.winding_model == 'litz' and not self.periodic_study
+            and not coil.proximity_error <= FIT_TOLERANCE]
 
     def materials_changed(self, names) -> None:
         names = set(names)
@@ -661,6 +666,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             return
         if not dt > 0.0:
             raise ValueError(f'{self._label()}: a step needs dt > 0, got {dt}')
+        if self.periodic_study:
+            raise ValueError(f'{self._label()}: built for the periodic steady-state study (no time-domain series of '
+                             'the litz windings or impedance boundaries): no time step')
         if self._periodic is not None:
             raise ValueError(f'{self._label()}: a time step after a periodic steady-state solve (its state is no '
                              'time-step history): reset the solver first')
@@ -1116,7 +1124,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         edges = np.unique(np.concatenate(edges))
         if not edges.size:
             raise ValueError(f"impedance boundary '{name}' selects no edge between a conductor and the solved region")
-        fit = fit_sqrt_admittance(float(f_min), float(f_max), int(n_poles))
+        fit = None if self.periodic_study else fit_sqrt_admittance(float(f_min), float(f_max), int(n_poles))
         return self._add_layer(FittedImpedanceBoundary(name, edges, excluded, float(sigma), float(mu_r), fit=fit,
                                                        kappa=admittance_scale(sigma, mu_r)))
 
@@ -1134,7 +1142,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         gap = isinstance(layer, ThinGap)
         result = {'loss': None if gap else scale * loss, 'energy': scale * energy,
                   'dissipated': None if gap else scale * dissipated}
-        if isinstance(layer, FittedImpedanceBoundary):
+        if isinstance(layer, FittedImpedanceBoundary) and layer.fit is not None:
             result['fit_error'] = layer.fit.max_relative_error
         return result
 
@@ -1212,7 +1220,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 raise ValueError(f"coil '{name}': a litz winding needs fill_factor 1 (its fill follows from the "
                                  f'strands), strands >= 1 and strand_diameter > 0, got {fill_factor}, {strands}, '
                                  f'{strand_diameter}')
-            check_band(*litz_band, proximity_poles, f"coil '{name}' litz band", min_poles=0)
+            if not self.periodic_study:   # (the harmonic balance takes the exact laws: no band)
+                check_band(*litz_band, proximity_poles, f"coil '{name}' litz band", min_poles=0)
         waveform = as_waveform(waveform, frequency, phase)
         elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
         if not elements.any():
@@ -1826,11 +1835,17 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             fill, radius = litz_winding(coil.name, 'stranded', 'litz', coil.turns, coil.strands, coil.strand_diameter,
                                         coil.fill_factor, float(self._section[positions].sum()))
             coil.litz_fill, coil.strand_radius, coil.strand_conductivity = fill, radius, conductivity
-            series, coil.proximity_error = proximity_series(conductivity, radius, fill, *coil.litz_band,
-                                                            coil.proximity_poles)
+            if self.periodic_study:   # the exact per-harmonic laws only: the series' dc value 1, no branch, no ladder
+                series = FosterSeries(1.0, 0.0, np.zeros(0), np.zeros(0))
+            else:
+                series, coil.proximity_error = proximity_series(conductivity, radius, fill, *coil.litz_band,
+                                                                coil.proximity_poles)
             coil.proximity = self._dispersive_region(coil.name, 'litz coil', positions, series, (0, 1),
                                                      np.zeros((positions.size, 2)), previous)
             coil.proximity.exact = ('litz', conductivity, radius, fill)
+            if self.periodic_study:
+                coil.skin = None
+                continue
             skin = SkinLadder(skin_series(conductivity, radius, fill, coil.litz_band[1]),
                               f"{label} litz coil '{coil.name}' skin ladder")
             if coil.skin is not None and self.n_steps:   # a rebuild during a run keeps the ladder's states

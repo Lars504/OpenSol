@@ -234,8 +234,8 @@ class TransientSurfaces:
 
     def reset(self) -> None:
         """At rest: branch states 0, the features' loss, energy and cumulative loss 0."""
-        self.states = [None if term.trace is None else np.zeros((term.fit.n_branches, term.nodes.size))
-                       for term in self.terms]
+        self.states = [None if term.fit is None else np.zeros((term.fit.n_branches, term.nodes.size))
+                       for term in self.terms]   # (fit None: a periodic-study build, no time step)
         self.previous_states = [None] * len(self.terms)
         for term in self.terms:
             term.loss = term.energy = term.dissipated = 0.0

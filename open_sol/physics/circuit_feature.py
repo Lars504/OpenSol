@@ -28,6 +28,12 @@ HARMONIC_ANALYSES = ('harmonic',)      # analyses that need a linear netlist (no
 ADAPTIVE_TIME_STEP_SETTING = 'adaptive_time_step'
 TIME_TOLERANCE_SETTING = 'time_tolerance'
 DEFAULT_TIME_TOLERANCE = 1e-3
+# run-time estimates of a transient physics with an external circuit (circuit_substep_item; stated guesses, not fitted):
+# a source / time-controlled switch corner inside a step splits it (the landing step, then a backward-Euler restart):
+# one more step per corner; an adaptive run takes this many steps per time_step step (edges refined, rejected steps
+# retaken)
+SUBSTEPS_PER_BREAKPOINT = 1.0
+ADAPTIVE_STEP_FACTOR_GUESS = 2.0
 _DEFAULT_NETLIST = 'V1 in 0 AC 1\nR1 in a 1\nX1 a 0 coil'
 
 
@@ -152,6 +158,51 @@ def circuit_port_count(physics_spec, device_feature_types=('coil',)) -> int:
     return sum(1 for feature in physics_spec.features
                if feature.enabled and feature.type in device_feature_types and isinstance(feature.params, dict)
                and feature.params.get('drive') == 'circuit')
+
+
+def circuit_breakpoint_count(physics_spec, duration):
+    """Distinct corner times in (0, duration] of the enabled external_circuit's sources and time-controlled switches
+    (core.circuit_sources.SourceSpec.breakpoints of the parsed netlist); 0 without an external circuit; None when the
+    netlist does not parse (validation reports it) or a waveform spans more periods than breakpoints() takes."""
+    import numpy as np
+    circuits = [feature for feature in physics_spec.features
+                if feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE]
+    if not circuits:
+        return 0
+    params = circuits[0].params if isinstance(circuits[0].params, dict) else {}
+    try:
+        netlist = parse_netlist(params.get('netlist', _DEFAULT_NETLIST), f"external_circuit '{circuits[0].name}'")
+        corners = [element.source.breakpoints(0.0, float(duration)) for element in netlist.elements
+                   if element.source is not None]
+    except ValueError:
+        return None
+    return int(np.unique(np.concatenate(corners)).size) if corners else 0
+
+
+def circuit_substep_item(estimate, physics_spec, settings_values, duration):
+    """(TimeItem 'external circuit sub-steps' or None, not-estimated labels) of a transient physics' run-time
+    estimate (per-step items at dt_limit = time_step) with an enabled external_circuit: the steps beyond duration /
+    time_step, SUBSTEPS_PER_BREAKPOINT per source / switch corner (circuit_breakpoint_count) plus, with
+    adaptive_time_step, (ADAPTIVE_STEP_FACTOR_GUESS - 1) x duration / time_step, each priced as one step of the
+    estimate (core.time_estimate.per_step_ops); the switching events of D / S / M / Q, retakes and the refactorisations
+    per new c0 / dt (a linear model's factor is per run) stay not estimated. (None, ()) without an external circuit; the
+    whole sub-step work not estimated when the duration (a study other than time_dependent) or the corners are
+    unknown."""
+    from ..core import time_estimate as te
+    if not any(feature.enabled and feature.type == EXTERNAL_CIRCUIT_FEATURE for feature in physics_spec.features):
+        return None, ()
+    events = ('external circuit switching events and retakes (D / S / M / Q state changes), refactorisations per new '
+              'c0 / dt of its sub-steps')
+    corners = None if duration is None else circuit_breakpoint_count(physics_spec, duration)
+    if corners is None:
+        return None, ('external circuit sub-steps (breakpoints, switching events, retakes, adaptive steps)',)
+    steps = SUBSTEPS_PER_BREAKPOINT * corners
+    if settings_values.get(ADAPTIVE_TIME_STEP_SETTING):
+        steps += (ADAPTIVE_STEP_FACTOR_GUESS - 1.0) * float(duration) / float(settings_values['time_step'])
+    if steps <= 0.0:
+        return None, (events,)
+    return (te.TimeItem('external circuit sub-steps (breakpoint landings, adaptive steps)', 'step', steps, 'guess',
+                        te.per_step_ops(estimate)), (events,))
 
 
 def validate_circuit_drive(vctx, physics_spec, feature_spec, values):

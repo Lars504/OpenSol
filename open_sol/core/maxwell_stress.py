@@ -59,6 +59,17 @@ def _checked(flux, intensity, d, measure):
         raise ValueError(f'Maxwell stress: measure shape {measure.shape} != field shape {flux[0].shape}')
 
 
+def _sum_by_index(xp, indices, values, n):
+    """Float64 (n,) sums of real values per index (all in [0, n)): numpy one bincount; cupy cupyx.scatter_add on the
+    device (cupy.bincount syncs on min / max of the indices per call)."""
+    if xp is np:
+        return np.bincount(indices, weights=values, minlength=n)
+    import cupyx   # (GPU-only branch: xp is cupy)
+    out = xp.zeros(n, dtype=np.float64)
+    cupyx.scatter_add(out, indices, values.astype(np.float64, copy=False))
+    return out
+
+
 # ---- triangle / tetrahedron meshes ----
 class StressFaces:
     """Faces of a triangle / tetrahedron mesh (host numpy, moved to the field backend on first use): owner a, neighbour
@@ -127,14 +138,14 @@ def mesh_force(geometry, flux, intensity, d, *, vacuum, measure=None):
     weight = xp.where(interior, face_weight(xp, measure[a], measure[b_safe]), 1.0)
     n = volume.shape[0]
     fg = sum(time_product(f, g) for f, g in zip(intensity, flux))
+    owners = xp.concatenate([a, b_safe])   # each face's traction into its owner, minus it into the neighbour
     force = []
     for i in range(d):
         def traction(items):
             flow = sum(time_product(intensity[i][items], flux[j][items]) * S[j] for j in range(d))
             return flow - 0.5 * fg[items] * S[i]
         t = weight * traction(a) + (1.0 - weight) * xp.where(interior, traction(b_safe), 0.0)
-        total = xp.bincount(a, weights=t, minlength=n) - xp.bincount(b_safe, weights=xp.where(interior, t, 0.0),
-                                                                     minlength=n)
+        total = _sum_by_index(xp, owners, xp.concatenate([t, -xp.where(interior, t, 0.0)]), n)
         force.append(total / volume)
     if r is not None:
         force[0] = force[0] + 0.5 * fg / r

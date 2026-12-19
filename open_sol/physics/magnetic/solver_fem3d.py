@@ -32,8 +32,9 @@ from .materials import (MAGNETIC_3D_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABIL
 from .lorentz3d import rule_positions
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .renderer import MAGNETIC_3D_FIELD_INFOS
-from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, nonlinear_set, run_saturation_loop,
-                         saturation_curve_terms, saturation_permeability, tabulated_curve_terms, tabulated_reluctivity)
+from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, curve_energy_density, nonlinear_set,
+                         run_saturation_loop, saturation_curve_terms, saturation_permeability, tabulated_curve_terms,
+                         tabulated_reluctivity)
 from .solver3d import REMEDY_TEXT_3D
 from .thin_layers import sheet_stiffness_3d
 
@@ -926,7 +927,9 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
 
     def _update_fields(self):
         """Per free element at the rule points: B = mu (mu0 T - grad u) + B_r; element means of B, H = (B - B_r) / (mu0
-        mu), w_mag = B^2 / (2 mu0 mu), B_abs = |mean B|, B_rms; the energy and each coil's linkage int T / I . B dV;
+        mu), w_mag = B^2 / (2 mu0 mu) (saturating elements: int_0^B H dB of their curves per point, _saturated_energy;
+        the energy scalar stays the secant W = I Lambda / 2), B_abs = |mean B|, B_rms; the energy and each coil's
+        linkage int T / I . B dV;
         phi_m at the centroids; 0 in held / shell elements. Copies the float32 state."""
         system = self.system
         count = self.domain.mesh.n_elements
@@ -934,6 +937,11 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         energy = 0.0
         coil_linkages = {coil.name: 0.0 for coil in self.coils}
         coil_forces = {coil.name: (np.zeros(3), np.zeros(3)) for coil in self.coils}
+        saturated = None   # row of each element among the saturating ones (-1 elsewhere) after a saturation loop
+        if (self._nonlinear is not None and self._log_permeability_state is not None
+                and self._permeability is not None):
+            saturated = np.full(count, -1, dtype=np.int64)
+            saturated[self._nonlinear] = np.arange(self._nonlinear.size)
         for chunk, flux, weights, mu, residual in self._field_chunks():
             volume = weights.sum(axis=1)
             mean_flux = np.einsum('mqc,mq->mc', flux, weights) / volume[:, None]
@@ -942,8 +950,11 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
                 values[f'B_{name}'][chunk] = mean_flux[:, axis]
                 values[f'H_{name}'][chunk] = field_strength[:, axis]
             values['B_abs'][chunk] = np.linalg.norm(mean_flux, axis=1)
-            # B^2 / (2 mu0 mu): the density of the energy scalar below (as 2D; B . H / 2 differs inside magnets)
+            # B^2 / (2 mu0 mu): the density of the energy scalar below (as 2D; B . H / 2 differs inside magnets), the
+            # curves' int_0^B H dB on saturating elements
             values['w_mag'][chunk] = np.einsum('mqc,mqc,mc,mq->m', flux, flux, 0.5 / (MU0 * mu), weights) / volume
+            if saturated is not None:
+                self._saturated_energy(chunk, saturated[chunk], flux, weights, volume, values['w_mag'])
             values['B_rms'][chunk] = np.sqrt(np.einsum('mqc,mqc,mq->m', flux, flux, weights) / volume)
             energy += float(np.einsum('mqc,mqc,mc,mq->', flux, flux, 0.5 / (MU0 * mu), weights))
             self._coil_linkages(chunk, flux, weights, coil_linkages, coil_forces)
@@ -962,6 +973,23 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
             self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)
         if MAGNETIC_3D_PERMEABILITY_NAME in self._state:
             self._state[MAGNETIC_3D_PERMEABILITY_NAME][...] = xp.asarray(self._assembled.mean(axis=1), dtype=DTYPE)
+
+    def _saturated_energy(self, chunk, rows, flux, weights, volume, w_mag) -> None:
+        """w_mag[chunk] of the chunk's saturating elements (rows >= 0: their rows among self._nonlinear) = the element
+        mean of int_0^|B| H dB of their curves at the rule points' |B| (saturation.curve_energy_density; J_s elements
+        have an isotropic mu_dc)."""
+        kept = np.flatnonzero(rows >= 0)
+        if not kept.size:
+            return
+        index = rows[kept]
+        magnitude = np.sqrt(np.einsum('mqc,mqc->mq', flux[kept], flux[kept]))
+        elements = self._nonlinear[index]
+        saturation = None if self._saturation is None else self._saturation[index][:, None]
+        curves = [(compact[index][:, None], curve) for compact, curve in self._compact_curves]
+        scale = None if self._magnetization_scale is None else self._magnetization_scale[index][:, None]
+        density = curve_energy_density(magnitude, (self._permeability[elements, 0][:, None],), saturation, curves,
+                                       scale, np)
+        w_mag[chunk[kept]] = np.einsum('mq,mq->m', density, weights[kept]) / volume[kept]
 
     def _layer_energy(self) -> float:
         """int |B'|^2 / (2 mu0) dV' of the infinite-element layer at its rule (B' = -F^-T grad (u - g) of the reduced

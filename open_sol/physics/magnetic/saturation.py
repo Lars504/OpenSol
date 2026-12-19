@@ -109,6 +109,26 @@ def saturation_curve_terms(flux_density, relative_permeability, saturation_polar
     return secant, differential, energy
 
 
+def curve_energy_density(flux_magnitude, permeabilities, saturation, compact_curves, scale, xp, shares=None):
+    """w_mag = int_0^B H dB [J/m^3] (k,) of the saturating items of the tensor 2D / 3D and tetrahedra loops at float64
+    |B| = flux_magnitude (k,): the J_s curve of initial mu_dc per entry of permeabilities (k,) each (saturation None:
+    linear nu B^2 / 2), the entries weighted by shares (per axis B_c^2 / |B|^2: the 2D tensor's per-axis J_s curves,
+    exact for isotropic mu_dc; None: one entry, weight 1), then each B-H table (compact mask, curve) on its items,
+    B-indexed (the curve the H-indexed loops propose from; scale: the Curie-law table scale (k,) or None)."""
+    if shares is None:
+        shares = (1.0,) * len(permeabilities)
+    energy = 0.0
+    for permeability, share in zip(permeabilities, shares):
+        if saturation is None:
+            density = 0.5 * flux_magnitude * flux_magnitude / (MU0 * permeability)
+        else:
+            density = saturation_curve_terms(flux_magnitude, permeability, saturation, xp)[2]
+        energy = energy + share * density
+    for mask, curve in compact_curves:
+        energy = xp.where(mask, tabulated_curve_terms(flux_magnitude, curve, xp, scale)[2], energy)
+    return energy
+
+
 @dataclass(frozen=True, eq=False)
 class BHCurve:
     """Piecewise-linear anhysteretic B-H table from the origin: strictly increasing float64 H [A/m] / B [T] nodes (xp

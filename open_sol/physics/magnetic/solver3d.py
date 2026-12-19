@@ -28,8 +28,8 @@ from .materials import (MAGNETIC_3D_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABIL
                         SATURATION_ARRAY)
 from .mirror_totals import MirrorTotals, tensor_touched_faces
 from .renderer import MagneticRenderer3D
-from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, nonlinear_set, run_saturation_loop,
-                         saturation_permeability, tabulated_reluctivity)
+from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, curve_energy_density, nonlinear_set,
+                         run_saturation_loop, saturation_permeability, tabulated_reluctivity)
 
 _ANCHOR_TEXT = 'symmetry face, ideal iron region, external-field ring or the corner anchor'
 REMEDY_TEXT_3D = 'Give every window {item} mu_dc > 0.'   # item: cell / element (solver_fem3d)
@@ -734,7 +734,8 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
     def _update_fields(self):
         """phi_m; B = operator face flux + drive face terms averaged to the centres (0 in held cells), H = (B - B_r) /
         (mu0 c) with the assembled c (secant mu in saturating cells), B_abs, w_mag = sum B_c^2 / (2 mu0 mu_c) (the
-        energy scalar's density, as 2D), mu_eff = the mean of the three c when allocated; edge-extended. Axis by axis:
+        energy scalar's density, as 2D), on saturating cells int_0^B H dB of their curves (the energy scalar stays the
+        secant W = I Lambda / 2), mu_eff = the mean of the three c when allocated; edge-extended. Axis by axis:
         one component's face flows and centre values at a time beside the two accumulators (|B|^2, energy)."""
         system = self.system
         xp = self.xp
@@ -767,8 +768,14 @@ class MagneticPhysics3D(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
                 energy += square   # B^2 / (mu0 mu): as 2D and the energy
             del square, scale
         fields.B_abs[window] = xp.sqrt(magnitude_squared)
-        del magnitude_squared
         energy *= 0.5
+        if (self._nonlinear_cells is not None and self._log_permeability_state is not None
+                and self._permeability is not None):   # int_0^B H dB of the curves on the saturating cells
+            cells = xp.unravel_index(self._nonlinear_flat, self.system.window_shape)
+            permeability = self._permeability[0][cells].astype(np.float64)   # (J_s cells: isotropic mu_dc)
+            energy[cells] = curve_energy_density(xp.sqrt(magnitude_squared[cells].astype(np.float64)), (permeability,),
+                                                 self._saturation, self._compact_curves, self._magnetization_scale, xp)
+        del magnitude_squared
         fields.w_mag[window] = energy
         del energy
         for destination, source in self._derived_pml_copies:

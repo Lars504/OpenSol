@@ -28,8 +28,8 @@ from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType
 from ...solvers.roles import resolved_precision
 from .coils_general3d import coil_path, coil_path_params
 from .definition_curie import CURIE_PARAMS, curie_issues
-from .definition_magnetostatics import (USE_LIBRARY_CURVE, _ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURVE_PROPOSAL_ARRAYS,
-                                        _MU_DC_TIP,
+from .definition_magnetostatics import (CURVE_ENERGY_ARRAYS, USE_LIBRARY_CURVE, _ANDERSON_STATE_ARRAYS, _BH_CURVE,
+                                        _CURVE_PROPOSAL_ARRAYS, _MU_DC_TIP,
                                         _NONLINEAR_SETTINGS, _bh_curve_material_count, _bh_curve_rows, _coil_result,
                                         _curve_material_issues, _face_setter,
                                         _material_property as _material_property_2d, _method_misfit,
@@ -186,8 +186,8 @@ _PHYSICS_DESCRIPTION = (
     'coil fields), B = mu0 mu_dc H + B_r, div B = 0, solved for u = mu0 phi_m with per-axis mu_dc (no cross terms) '
     'and face drive w = mu0 T + B_r / mu_dc, so the face flux is B (accurate also in high-mu cores); B averaged from '
     'the face fluxes to the cell centres, H = (B - B_r) / (mu0 mu_dc) per axis, w_mag = sum of B^2 / (2 mu0 mu_dc) '
-    'per axis (not B . H / 2 in magnets), J = curl T. Outer faces default to magnetic insulation. Saturating materials '
-    '(isotropic) run a fixed point on ln of the secant permeability, one assembly and warm-started solve per iteration '
+    'per axis (not B . H / 2 in magnets; saturating cells / elements: the curve energy int_0^B H dB), J = curl T. '
+    'Outer faces default to magnetic insulation. Saturating materials (isotropic) run a fixed point on ln of the secant permeability, one assembly and warm-started solve per iteration '
     "(settings nonlinear_*; no 'newton'); field mu_eff shows the assembled permeability. Lorentz force on the coils: "
     'scalars <coil>_force_* / _torque_*, density J x B into solid_mechanics_3d (magnetic_solid_lorentz_force_3d). No '
     'eddy currents. Linear solver pcg (Automatic: multigrid). A time-dependent study re-solves only when mu_dc, a '
@@ -469,7 +469,10 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                                        precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
     loop_arrays = int(saturation) * (_SATURATION_ARRAYS + (
         _ANDERSON_STATE_ARRAYS if settings_values.get('nonlinear_method') in ('auto', 'anderson') else 0))
-    post_item = ('post-processing block (rule-point temporaries)', _FEM_BLOCK_BYTES * min(elements, POST_CHUNK))
+    # (saturating: the curve energy at the 4 rule points per block element and the int64 row lookup per element)
+    post_item = ('post-processing block (rule-point temporaries)',
+                 (_FEM_BLOCK_BYTES + int(saturation) * CURVE_ENERGY_ARRAYS * 4 * FLOAT64_BYTES)
+                 * min(elements, POST_CHUNK) + int(saturation) * 8 * elements)
     loop_items = (('saturation state, proposal and Anderson history (host, per element)',
                    loop_arrays * FLOAT64_BYTES * elements),
                   # total T at 4 rule points x 3 components per element, kept across the saturation iterations up to
@@ -514,10 +517,10 @@ _WORDS_3D = DiffusionWords(
     fields_equation=(r'\mathbf{H} = \mathbf{T} - \nabla \Omega, \quad w = \sum_{c = x, y, z} \frac{B_{c}^{2}}{2 '
                      r'\mu_{0} \mu_{r, c}}, \quad \mathbf{F} = \int \mathbf{J} \times \mathbf{B} \, dV'),
     fields_symbols=((r'\mathbf{H}', 'magnetic field'),
-                    ('w', 'magnetic energy density, per axis with that axis\' permeability (a saturating cell: its '
-                          'present value); summed over the cells it gives the field energy. Exact for linear '
-                          'materials, only an approximation with a magnet (the energy of B alone, not the magnet '
-                          'co-energy) or saturation (the secant value, not the area under the B-H curve)'),
+                    ('w', 'magnetic energy density, per axis with that axis\' permeability; summed over the cells '
+                          'it gives the field energy. Exact for linear materials, only an approximation with a magnet '
+                          '(the energy of B alone, not the magnet co-energy); a saturating cell shows the area under '
+                          'its B-H curve up to B instead (the field energy total stays the secant value there)'),
                     (r'\mathbf{F}', 'Lorentz force on a coil current (with its moment about the origin; the density J '
                                     'x B is what a coupled solid_mechanics_3d receives)')))
 
@@ -565,6 +568,8 @@ def _memory_estimate(settings_values, mesh, context):
         run_items=(drive_item, loop_item, (KEPT_PRECONDITIONER_ITEM, kept_bytes)),
         transient_items=(('field update', 'field update temporaries (window, axis by axis)',
                           _POST_PROCESSING_ARRAYS * value_bytes * window_cells),
+                         ('field update', 'curve energy of the saturating cells (float64, compact: window bound)',
+                          CURVE_ENERGY_ARRAYS * FLOAT64_BYTES * window_cells * int(saturation)),
                          ('energy and flux linkage', 'energy and flux linkage temporaries (window, axis by axis)',
                           _SCALAR_ARRAYS * FLOAT64_BYTES * window_cells),
                          ('saturation loop setup', solver_item('linear', 'multigrid setup of a saturation-loop '

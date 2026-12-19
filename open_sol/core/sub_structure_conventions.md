@@ -217,6 +217,8 @@ A new accepted sync joins this list.
   = the vacuum stress over the body's outer faces; a change must keep that. Field-free items (E = D = 0 inside an
   ideal conductor / held electrode) have vacuum measure 0 and tie with vacuum (half the force): pass `measure`
   (large inside the body) there.
+- Per-item sums of face values on a mesh go through `maxwell_stress._sum_by_index` (numpy bincount, cupy
+  cupyx.scatter_add), never `xp.bincount`: cupy's bincount syncs on min / max of the indices per call.
 - Every force / torque total (Lorentz J x B, Maxwell-stress densities, any 2D or 3D layout) goes through
   `body_totals`: totals about the model origin as 3-vectors (2D padded: planar (F_x, F_y, 0) / (0, 0, M_z) per unit
   depth, axisymmetric (0, 0, ring_angle F_z) with the ring angle passed in, never 2 pi literal), `reached_planes` with

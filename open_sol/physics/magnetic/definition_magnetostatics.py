@@ -267,13 +267,16 @@ _SCALARS_HELP = (
     'their image). energy: field energy of the free cells, (1/2) A^T K A = integral of B^2 / (2 mu0 mu_dc) (J/m '
     'planar, J axisymmetric; with remanence the energy of B alone, not the co-energy; held cells and the '
     'external-field ring excluded, held-free faces count their free half cell; saturating: the secant value at the '
-    'converged nu; triangle mesh: the integral of H dB over the elements outside fixed_potential regions); '
+    'converged nu, W = I Lambda / 2, not the integral of w_mag, which is int H dB there; triangle mesh: the integral '
+    'of H dB over the elements outside fixed_potential regions); '
     '<coil>_flux_linkage (Wb/m, Wb) and <coil>_inductance (H/m, H) of every enabled coil, as its table result.')
 _PHYSICS_DESCRIPTION = (
     '2D magnetostatics, finite volumes (Jacobi-PCG): -div(nu grad A) = J, nu = 1 / (mu0 mu_dc); planar A_z of '
     'currents J_z (c_xx = nu_yy, c_yy = nu_xx: B_y = -dA/dx sees mu_yy), axisymmetric psi = r A_phi (setting '
     'geometry). B = curl A (planar B_x = dA/dy, B_y = -dA/dx; axisymmetric B_r = -(1/r) dpsi/dz, B_z = (1/r) dpsi/dr) '
-    'and H = nu (B - B_r) from the face fluxes averaged to the cell centres; w_mag = (nu_xx B_x^2 + nu_yy B_y^2) / 2. '
+    'and H = nu (B - B_r) from the face fluxes averaged to the cell centres; w_mag = (nu_xx B_x^2 + nu_yy B_y^2) / 2, '
+    'in saturating cells / elements (every mesh kind) the curve energy int_0^B H dB (per-axis J_s curves weighted by '
+    'B_x^2, B_y^2 / |B|^2). '
     'Outer faces default to magnetic insulation. mu_dc may depend on x, y and state fields (a stationary study '
     'iterates); saturation_polarization or bh_curve materials follow an anhysteretic B-H curve (settings nonlinear_*; '
     'study summary nonlinear_iterations; an unconverged loop warns). A time-dependent study re-solves only when mu_dc, '
@@ -735,6 +738,9 @@ _SATURATION_WINDOW_ARRAYS = 9
 # Anderson history per state component (2 per window cell): dX, dF (depth each), weighted (depth + 1), x, f previous
 _ANDERSON_STATE_ARRAYS = 3 * ANDERSON_DEPTH + 3
 _CURVE_PROPOSAL_ARRAYS = 4   # float64 window temporaries of one table proposal (|H|, B(|H|), its extension, nu)
+# float64 temporaries of the saturating cells' curve energy (saturation.curve_energy_density: |B|, mu, shares, the J_s
+# curve terms, a table's terms; compact: the window is their upper bound), one field update after the loop
+CURVE_ENERGY_ARRAYS = 14
 
 
 def _bh_curve_material_count(spec):
@@ -779,7 +785,9 @@ def _memory_estimate(settings_values, mesh, context):
          ('B-H curve masks (bool window)', BOOL_BYTES * window_cells * n_curves)),
         run_items=(remanence_item, loop_item, (KEPT_PRECONDITIONER_ITEM, kept_bytes)),
         transient_items=(('saturation loop setup', solver_item('linear', 'multigrid setup of a saturation-loop '
-                                                               'assembly (beside the loop state)'), loop_setup),))
+                                                               'assembly (beside the loop state)'), loop_setup),
+                         ('field update', 'curve energy of the saturating cells (float64, compact: window bound)',
+                          CURVE_ENERGY_ARRAYS * FLOAT64_BYTES * window_cells * int(saturation))))
     from ...model.schema import solver_backend   # where a multigrid setup aggregates
     # caller_arrays: c_xx, c_yy = nu / r of MagneticPhysics._assemble live through assemble and its solver setup,
     # beside the system's own copies
@@ -854,8 +862,9 @@ def _words_2d(axisymmetric, triangles=False) -> DiffusionWords:
                          + (' (a B-H curve: the area under the curve up to B, not the formula; with a magnet the '
                             'energy of B alone, not the magnet co-energy)' if triangles else
                             ', computed as written with the present reluctivity: exact for linear materials, only an '
-                            'approximation with a magnet (B includes the remanence; not the magnet co-energy) or a '
-                            'saturating material (the secant value, not the area under the B-H curve)'))))
+                            'approximation with a magnet (B includes the remanence; not the magnet co-energy); in a '
+                            'saturating cell the area under its B-H curve up to B instead of the formula (the field '
+                            'energy total stays the secant value there)'))))
 
 
 def with_solve_method(estimate, method) -> MemoryEstimate:

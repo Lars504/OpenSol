@@ -100,9 +100,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   y (z) faces keep the midpoint 1 / r_c, and the AC eddy mass sigma A_cell / r_c is the midpoint rule (exact for
   A_phi linear in r across the cell). The core refuses half ratios with c_xy, held walls and cut-cell apertures: an
   axisymmetric anisotropic or cut-cell tensor run raises there.
-- w_mag differs by mesh kind in saturating material: tensor 2D / 3D and tetrahedra the secant nu B^2 / 2, triangles
-  the curve energy int_0^B H dB (Newton's energy). Unifying on int H dB needs the curve terms per centre |B| in the
-  tensor `_update_fields` (and a choice for `field_energy`, which stays the secant identity W = I Lambda / 2).
+- w_mag in saturating material is the curve energy int_0^B H dB on every magnetostatics mesh kind (triangles: Newton's
+  energy; tensor 2D / 3D and tetrahedra: `saturation.curve_energy_density` overwrites the secant nu B^2 / 2 on the
+  saturating cells / elements in `_update_fields`; anisotropic J_s on the 2D tensor weighs each axis's curve by B_c^2
+  / |B|^2, an approximation). The energy SCALAR differs: tensor / tetrahedra keep `field_energy` = the secant identity
+  W = I Lambda / 2 (not the integral of w_mag), triangles the curve energy. magnetic_fields_transient (2D / 3D) also
+  reports int H dB; magnetic_fields_ac reports the time average Re(nu) |B|^2 / 4 of its (effective, ac_nonlinearity)
+  reluctivity: neither is comparable cell by cell with a static saturating w_mag. Its memory: CURVE_ENERGY_ARRAYS.
 - Mirror planes: the face's own sign (`core.mirror.FACE_FEATURE_SIGNS`: symmetry A even, insulation A odd; A / J
   polar_z, B / H axial). `symmetry` IS a model mirror plane (`MIRROR_FEATURES`, all three types; 3D -1),
   magnetic_insulation never is; the type has no Neumann face that is not a mirror, so a face next to ideal iron and
@@ -154,7 +158,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   Param); merged properties never hold it, so code keeps testing only `properties.get(BH_CURVE_PROPERTY)`. Messages
   about a library curve append `library_curve_note`, which names the opt-out.
 - Energy / inductance are secant values; `field_energy` (1/2 u^T K u) is the discrete identity W = I Lambda / 2, w_mag
-  (centre B) integrates to it only approximately at interfaces.
+  (centre B; the curve energy on saturating cells) integrates to it only in linear cells and only approximately at
+  interfaces.
 
 ## magnetostatics_3d (MagneticPhysics3D, tensor)
 - Against 2D: no xx / yy swap (c = mu_dc per axis); face kinds swapped (insulation = Neumann default, symmetry =
@@ -189,7 +194,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   nvmath-python, else host SuperLU. Constraints by `add_fixed_dofs` handles re-set per full assembly: no release
   ordering (unlike the tensor anchor).
 - Coil results carry 'energy' (also tensor): the identity check (in magnet3d_fem_cpu_gpu) reads it there, since field
-  derived values raise on tetrahedra. Not done: a tetrahedra mirror-plane self-test, nodal B display.
+  derived values raise on tetrahedra. The mirror-plane totals (unfolded energy / linkage, mirror_factor) are checked
+  by the 'reference_half' run of magnetic_ac_3d_coil_inductance (`selftests_ac_fem3d`); the slab self-tests check
+  only fields beside a symmetry face. Not done: nodal B display.
 - Self-tests that read volumes: the sample lattice has 96 points along the longest side whatever the element count
   (`fem/domain3d.py`), so a slender box makes the reads cheap, a coarser mesh does not.
 - Lorentz force (both 3D layouts; totals and unfolding in `core.body_totals`, `lorentz3d` keeps rule_positions):
@@ -595,6 +602,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (_TURNED_ANGLE_SOLVES = the solver's TURNED_ANGLE_SOLVES). JA sub-increments follow the fastest drive frequency
   (sum_of_sines: f x highest order). newton_iterations counts field solves; line-search
   steps add evaluations and residual norms. Circle nodes come from `_band_counts`.
+  An external circuit adds the item 'external circuit sub-steps' (both 2D and 3D, `circuit_feature.
+  circuit_substep_item`): the sources' breakpoints in [0, duration] x SUBSTEPS_PER_BREAKPOINT x
+  ADAPTIVE_STEP_FACTOR_GUESS, priced at one time step's ops (`time_estimate.per_step_ops`). Both constants are
+  uncalibrated guesses; switching events / retakes stay not-estimated. Keep the item last (it reads the combined
+  per-step ops).
 - Core loss (`core_loss.py` numpy model, `definition_core_loss.py` feature for all three types, field q_core, scalar
   <feature>_loss, coupling magnetic_heat_core_loss): a post-process, no feedback on the field. Phasor types use the
   ellipse major semi-axis of the B phasor (rotational loss not modelled) at quadrature points (triangles, tetrahedra)
@@ -647,6 +659,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   truncation / aliasing; input includes the circuit coils' I d(lambda)/dt, the surface terms' mean energy joins
   magnetic_energy); `layer_results` returns the period means after a periodic solve.
 - After a periodic solve `step` raises until `reset_records` (its state is no time-step history).
+- A solver created for a periodic_steady_state study (`periodic_study=True`, from `is_periodic_study` in
+  `definition_transient._create`) builds none of the time-stepping fits: no litz proximity Foster fit (an empty
+  `FosterSeries` placeholder, `proximity.exact` only), no skin ladder (`coil.skin = None`), no impedance-boundary
+  fit (`term.fit = None`, `TransientSurfaces` states None), no check_band warning; its `step` raises. Code reading
+  those fits must stay off the periodic path or test for None.
 - Commensurate tones: f0 = the largest base with every tone a whole multiple (order <= 1000); incommensurate tones are
   refused (a multi-time harmonic balance is not implemented). harmonics 'auto' keeps odd orders only when every drive
   order is odd, nothing is dc and no linear remanence (the saturating laws are odd in B).
@@ -1107,6 +1124,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   own `length` Param (magnetic_fields_ac has no thickness setting), axisymmetric / 3D are whole-device. Ports are the
   device names in solver order; a non-symmetric matrix (devices of different mirror factors), L not PD or R not PSD
   gives export_note, never a raise. The feature's resolved values reach the result through `MatrixMarker.values`.
+  The planar `length` follows reused sweep builds (`follows_parameters`, `_apply_impedance_marker` re-sets
+  `values['length']` through `ctx.follow_parameters`): a new resolved value read at build must do the same.
 - Homogenization (`homogenization.py`, its header holds the formulas): litz = stranded coil `winding` 'litz' (2D AC
   tensor and triangles): complex nu on the winding (proximity) and a COMPLEX stranded resistance (skin + local strand
   field) through `_stranded_resistance` (also the circuit port's series term on triangles); fill from turns x strands.

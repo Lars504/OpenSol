@@ -27,8 +27,8 @@ from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end, scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE, TIME_TOLERANCE_SETTING,
-                               circuit_probe_feature, circuit_step_params, external_circuit_feature,
-                               validate_circuit_drive)
+                               circuit_probe_feature, circuit_step_params, circuit_substep_item,
+                               external_circuit_feature, validate_circuit_drive)
 from ..harmonic_direct import RECYCLED_ITEM, cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
@@ -628,7 +628,8 @@ def _validate_transient(vctx, physics_spec, settings_values):
 
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
-    """MagneticTransientFEMPhysics with the build's 'linear' runtime, the model mirror faces (core.mirror.mirror_faces,
+    """MagneticTransientFEMPhysics with the build's 'linear' runtime (periodic_study: a periodic_steady_state study
+    builds no time-domain series), the model mirror faces (core.mirror.mirror_faces,
     this physics' signs; before the coils and conductors: their image factors) and one add_bh_curve per material
     region with a bh_curve."""
     from .solver_transient_fem import MagneticTransientFEMPhysics   # lazy: the solver imports cupy
@@ -639,7 +640,8 @@ def _create(ctx, physics_spec, values):
                                          axisymmetric=is_axisymmetric(values), time_scheme=values['time_scheme'],
                                          hysteresis_model=values['hysteresis_model'],
                                          adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING],
-                                         time_tolerance=values[TIME_TOLERANCE_SETTING])
+                                         time_tolerance=values[TIME_TOLERANCE_SETTING],
+                                         periodic_study=is_periodic_study(ctx.spec))
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     apply_periodic_conditions(ctx, physics_spec, solver)   # periodic / sector ties and copy factor: before the coils
     for region in ctx.material_regions:
@@ -961,9 +963,9 @@ def _time_estimate(settings_values, mesh, context):
     on the old host factor, else refactorised; a linear model factorises once, twice with bdf2, its turning rotor the
     first angles and then once more: the condensed band's small dense system per angle), the energies, fields and
     harmonic windows of the accepted step. Line-search halvings (counter line_search_steps) are not priced. With an
-    external circuit the steps are counted at time_step: the extra sub-steps of its breakpoints (each a landing step
-    and a restart), switching events, retakes and adaptive steps are not (not_estimated 'external circuit
-    sub-steps')."""
+    external circuit the steps are counted at time_step plus the item 'external circuit sub-steps' (its breakpoint
+    landings and adaptive steps, each priced as one step: circuit_feature.circuit_substep_item); switching events and
+    retakes are not estimated."""
     unknowns = float(_unknowns(mesh))
     elements = float(mesh.n_elements)
     axisymmetric = is_axisymmetric(settings_values)
@@ -1114,10 +1116,12 @@ def _time_estimate(settings_values, mesh, context):
                                  solve_scale=FEM_FILL_FACTOR, **({} if on_cudss else {'backend': 'cpu'}))
     missing = tuple(label for label, present in (
         ('core-loss windows', any(feature.type == 'core_loss' for feature in features)),
-        ('external circuit network solve', circuit_coils > 0),
-        ('external circuit sub-steps (breakpoints, switching events, retakes, adaptive steps)',
-         any(feature.type == EXTERNAL_CIRCUIT_FEATURE for feature in features))) if present)
-    return te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
+        ('external circuit network solve', circuit_coils > 0)) if present)
+    estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
+    substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
+                                              context.count('duration'))
+    return te.combine((estimate, te.TimeEstimate((() if substeps is None else (substeps,)), not_estimated=unpriced,
+                                                 dt_limit=time_step)))
 
 
 def _steps_in_time(settings_values):

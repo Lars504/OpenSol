@@ -1,9 +1,9 @@
 """Self-tests of magnetic_fields_ac_3d (MagneticACFEMPhysics3D on builtin Kuhn tetrahedra): the skin effect of a
 conducting slab in a tangential applied field against the 1D phasor solution (and of a lossy-dielectric slab with
 displacement_current), a coil around a permeable core (no conductor): the energy identity W = L I^2 / 4, the half
-model cut by its midplane, the inductance against magnetostatics_3d and the cpu vs gpu backends, the coil in an external
-circuit, a solid-conductor busbar (DC resistance, drives, skin-effect impedance, the Poynting identity, a circuit) and
-the proximity loss of a litz ring in a uniform field.
+model cut by its midplane (also in magnetostatics_3d), the inductance against magnetostatics_3d and the cpu vs gpu
+backends, the coil in an external circuit, a solid-conductor busbar (DC resistance, drives, skin-effect impedance, the
+Poynting identity, a circuit) and the proximity loss of a litz ring in a uniform field.
 Specs built fresh; registered by definition_ac3d (the busbar and coil builders are reused by selftests_mirror3d and
 selftests_transient3d)."""
 import cmath
@@ -192,19 +192,21 @@ def _coil_runs():
     return {'quadratic': _coil_spec('quadratic'), 'linear': _coil_spec('linear'),
             'quadratic_gpu': _coil_spec('quadratic', 'gpu'), 'half': _coil_spec('quadratic', half=True),
             'half_fine': _coil_spec('quadratic', cell=_COIL_CELL, half=True),
-            'reference': _coil_spec('quadratic', type_name='magnetostatics_3d', cell=_COIL_CELL)}
+            'reference': _coil_spec('quadratic', type_name='magnetostatics_3d', cell=_COIL_CELL),
+            'reference_half': _coil_spec('quadratic', type_name='magnetostatics_3d', cell=_COIL_CELL, half=True)}
 
 
 def _check_coil(results_by_name):
     """Energy identity W = L I^2 / 4 and R = 0 per AC run (the unfolded values of the half models), the half model
     against the full one on the coarse cells, the fine half model's inductance against magnetostatics_3d's, the gpu
-    inductance against the cpu one (when the gpu run ran)."""
+    inductance against the cpu one (when the gpu run ran); magnetostatics_3d's half model (tetrahedra mirror-plane
+    totals): W = L I^2 / 2 unfolded, inductance and energy against its full coil, mirror_factor 2."""
     checks = SubChecks()
     inductances = {}
     for run, results in results_by_name.items():
         coil = results.result(_MAGNETIC, 'coil')
         inductances[run] = float(coil['inductance'])
-        if run == 'reference':
+        if run.startswith('reference'):
             continue
         energy = float(coil['energy'])
         checks.add_error(f'{run}_energy_identity', abs(energy - 0.25 * inductances[run] * _COIL_CURRENT ** 2) / energy,
@@ -215,6 +217,13 @@ def _check_coil(results_by_name):
     for key in ('inductance', 'energy'):
         checks.add_relative(f'half_{key}', half[key], full[key], _COIL_HALF_TOLERANCE)
     checks.add_error('mirror_factor', abs(float(half['mirror_factor']) - 2.0), _FACTOR_TOLERANCE)
+    full, half = (results_by_name[run].result(_MAGNETIC, 'coil') for run in ('reference', 'reference_half'))
+    energy = float(half['energy'])
+    checks.add_error('static_half_energy_identity',
+                     abs(energy - 0.5 * float(half['inductance']) * _COIL_CURRENT ** 2) / energy, _IDENTITY_TOLERANCE)
+    for key in ('inductance', 'energy'):
+        checks.add_relative(f'static_half_{key}', half[key], full[key], _COIL_HALF_TOLERANCE)
+    checks.add_error('static_mirror_factor', abs(float(half['mirror_factor']) - 2.0), _FACTOR_TOLERANCE)
     checks.add_error('quadratic_vs_magnetostatics_3d',
                      relative_error(inductances['half_fine'], inductances['reference']), _REFERENCE_TOLERANCE)
     if 'quadratic_gpu' in inductances:
@@ -474,7 +483,9 @@ AC_FEM_3D_SELFTEST_CASES = (
                      'tetrahedra), the same identity, mirror_factor 2. The half on '
                      f'{_COIL_CELL * 1e6:g} um cubes: the unfolded inductance against the full coil in '
                      'magnetostatics_3d (reduced scalar potential, quadratic) on the same cubes, tolerance '
-                     f'{_REFERENCE_TOLERANCE:g} (the two discretisations bracket the true value).'),
+                     f'{_REFERENCE_TOLERANCE:g} (the two discretisations bracket the true value). The same half '
+                     'in magnetostatics_3d (tetrahedra mirror-plane totals): unfolded energy = L I^2 / 2, inductance '
+                     f'and energy against its full coil ({_COIL_HALF_TOLERANCE:g}), mirror_factor 2.'),
         specs=_coil_runs, check=_check_coil, backends=('cpu', 'gpu')),
     SelfTestCase(
         name='magnetic_ac_3d_litz_proximity',
