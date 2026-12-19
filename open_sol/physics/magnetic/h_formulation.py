@@ -50,6 +50,16 @@ elliptic-integral loop field). perfect_magnetic_conductor faces hold H_t = 0, ma
 axis) at the default (ValueError at the build); with every face held the applied profile must close (its circulation
 0).
 
+Periodic / sector conditions (add_periodic_condition, physics/magnetic/periodic.py): the cut faces are not held; every
+destination edge circulation = sign x the orientation of its image edge x the source circulation (H(T x) = sign R
+H(x); fem.periodic_constraints.nedelec_edge_pairs on matching cut meshes), eliminated as x = P y over all dofs (the
+held rows stay their own roots): the factor holds P^T K P, right-hand sides are restricted (P^T) and solutions
+prolonged (_solve), so every Newton, Schur and saddle solve stays on the full dof vectors. Totals count the copies
+(window_mirror_factor; a region reaching a cut x the copies, one off the cuts is one copy, its magnetisation that of
+the drawn part). Refused at the build: a conductor with a transport current (the held line field would need the
+row / ring of its copies), an external field that is no image of itself (sign R B0 != B0), a face condition or mirror
+plane on a cut, a rotation beside a mirror plane or another condition, an edge tied to minus itself.
+
 Model mirror planes (set_mirror_faces {face: sign of J}): +1 (J even: symmetry, or a perfect magnetic conductor on
 another physics' plane) holds H_t = 0 on the plane, -1 (J odd: magnetic insulation) is natural. Totals count the
 images: the window energies and losses x 2 per plane, a region's loss x 2 per plane it reaches (touch_factor), its
@@ -216,7 +226,7 @@ class TransportConductor:
 class MagneticHTransientFEMPhysics(PhysicsSolver):
     """Transient H formulation, planar or axisymmetric (r, z), on a fem.domain.TriangleDomain (Whitney edges of the
     window elements; held outer edges: the applied field, perfect magnetic conductor faces and even mirror planes 0;
-    magnetic insulation faces, odd mirror planes and the axisymmetric axis natural)."""
+    magnetic insulation faces, odd mirror planes and the axisymmetric axis natural; periodic cut faces tied)."""
 
     name = 'magnetic'
     type_label = 'magnetic_fields_h_transient'
@@ -292,6 +302,14 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         if self.axisymmetric:
             self._axis[self._face_dofs['x_lo']] = True
         self._bind_mirror_masks()
+        # periodic / sector conditions (add_periodic_condition): (condition, destination dofs, source dofs, signs), the
+        # tie classes, the cut-edge mask and the copy factor; the reduction over all dofs is bound at the build
+        self._periodic_conditions = []
+        self._ties = None
+        self._reduction = None
+        self._cut = np.zeros(n_dofs, dtype=bool)
+        self.periodic_faces, self.antiperiodic_faces = frozenset(), frozenset()
+        self.sector_factor, self.sector_rotation = 1, False
         self.superconductors, self.conductors, self.probes = [], [], []
         self.external = None
         self.circuit = None           # core.circuit.FieldCircuit of an external_circuit feature (its X elements: the
@@ -385,8 +403,9 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
 
     @property
     def window_mirror_factor(self) -> float:
-        """2 per model mirror plane: the window reaches every plane, so its energies and losses count each image."""
-        return touch_factor(self.mirror_faces, self.mirror_faces)
+        """2 per model mirror plane times the periodic copies (sector_factor): the window reaches every plane and is
+        one of the copies, so its energies and losses count each image."""
+        return touch_factor(self.mirror_faces, self.mirror_faces) * self.sector_factor
 
     def scalars(self) -> dict:
         """Energies [J] (input_energy, magnetic_energy, loss_energy, numerical_dissipation, energy_balance_error),
@@ -397,7 +416,8 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         multiplier and the reaction of its held line-field profile, the terminal voltage against the window edge as
         the return path; -lambda x depth at DC and for an isolated conductor). All for the depth
         (planar the thickness, axisymmetric the whole ring) with the mirror images (window totals x 2 per plane,
-        region totals x 2 per plane the region reaches); {} before a step."""
+        region totals x 2 per plane the region reaches) and the periodic copies (window totals x sector_factor, a
+        region reaching a cut x sector_factor, its magnetisation that of the drawn part); {} before a step."""
         if self.n_steps == 0:
             return {}
         if not self._built:   # a restored solution: the region faces and factors of the current features
@@ -408,8 +428,9 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         values['energy_balance_error'] = (values['input_energy'] - values['magnetic_energy'] - values['loss_energy']
                                           - values['numerical_dissipation'])
         period = common_period(self._drive_waveforms())
-        for region, touched in zip((*self.superconductors, *self.conductors), self._region_faces):
-            scale = depth * touch_factor(self.mirror_faces, touched)
+        for region, touched, copies in zip((*self.superconductors, *self.conductors), self._region_faces,
+                                           self._region_copies):
+            scale = depth * touch_factor(self.mirror_faces, touched) * copies
             magnetisation = self._magnetisation(region.positions, touched)
             values.update({f'{region.name}_loss': scale * region.loss, f'{region.name}_energy': scale * region.energy,
                            f'{region.name}_cycle_loss': scale * region.cycle_loss(period),
@@ -513,6 +534,63 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
     def set_perfect_magnetic_conductor(self, edges) -> None:
         """H_t = 0 held on outer edges (wins over the applied field there)."""
         self._pmc[self._outer(edges, 'a perfect magnetic conductor')] = True
+        self._built = False
+
+    def add_periodic_condition(self, condition) -> None:
+        """Periodic / sector condition (periodic.PeriodicCondition): every Whitney edge of the source face ties to the
+        edge between the images of its nodes on the destination face, h_dst = sign x orientation x h_src (H(T x) = sign
+        R H(x); fem.periodic_constraints.nedelec_edge_pairs within MATCH_TOLERANCE x the longest window side: a
+        differently meshed face raises); the faces are no longer held. Totals count condition.copies. Raises: faces off
+        FACES, a face of an earlier condition, a rotation beside another condition, a PML ring on a face, axisymmetric
+        anything but a translation along z (y_lo / y_hi), an edge tied to minus itself (an edge across the centre of a
+        periodic half turn: mesh with a node there). The build checks the rest (mirror planes and face conditions on
+        the faces, the external field's image, transport currents)."""
+        from ...fem.mesh import FACE_BITS
+        from ...fem.periodic_constraints import MATCH_TOLERANCE, PeriodicConstraints, nedelec_edge_pairs
+        label = f'{self._label()} periodic condition {condition.name!r}'
+        if self.n_steps:
+            raise ValueError(f'{label}: periodic conditions are added before the first step')
+        faces = tuple(condition.faces)
+        bad = [face for face in faces if face not in FACES]
+        if bad:
+            raise ValueError(f"{label} needs faces of {FACES}, got {', '.join(bad)}")
+        rotation = condition.symmetry.kind == 'rotation'
+        if self.axisymmetric and (rotation or 'x_lo' in faces or 'x_hi' in faces):
+            raise ValueError(f'{label}: an axisymmetric model takes a periodic condition only as a translation along z '
+                             f"(y_lo -> y_hi), got a {condition.symmetry.kind} on {', '.join(faces)}")
+        clash = sorted(set(faces) & self.periodic_faces)
+        if clash:
+            raise ValueError(f"{label} sits on {', '.join(clash)}, already a face of another periodic condition")
+        if (rotation or self.sector_rotation) and self.periodic_faces:
+            raise ValueError(f'{label}: a rotational sector condition combines with no other periodic condition (the '
+                             'images would not tile the full model)')
+        mesh = self.domain.mesh
+        ring = [face for face in faces if (mesh.pml_faces & FACE_BITS[face]).any()]
+        if ring:
+            raise ValueError(f"{label} sits on {', '.join(ring)}, which carries a PML layer: a periodic cut has no "
+                             'layer outside it')
+        x0, y0, x1, y1 = (float(value) for value in mesh.window[:4])
+        destination = np.unique(np.concatenate([window_face_edges(mesh, face) for face in condition.destination_faces]))
+        destination_edges, source_edges, orientation = nedelec_edge_pairs(
+            mesh, window_face_edges(mesh, condition.source_face), destination, condition.symmetry,
+            MATCH_TOLERANCE * max(x1 - x0, y1 - y0), label)
+        pairs = [(entry[1], entry[2], entry[3]) for entry in self._periodic_conditions]
+        pairs.append((self._edge_dof_order(destination_edges), self._edge_dof_order(source_edges),
+                      float(condition.sign) * orientation))
+        ties = PeriodicConstraints(self.dofs.n_dofs, *(np.concatenate(parts) for parts in zip(*pairs)),
+                                   label=self._label)
+        if ties.zero_of.any():
+            raise ValueError(f'{label}: {int(ties.zero_of.sum())} edges are tied to minus themselves (an edge across '
+                             'the centre of a periodic half turn): mesh with a node at the rotation centre (mesh '
+                             'mirror_x / mirror_y)')
+        self._periodic_conditions.append((condition, *pairs[-1]))
+        self._ties = ties
+        self._cut[self.dofs.edge_dofs(np.concatenate([window_face_edges(mesh, face) for face in faces]))] = True
+        self.periodic_faces = frozenset(self.periodic_faces | set(faces))
+        if condition.sign < 0.0:
+            self.antiperiodic_faces = frozenset(self.antiperiodic_faces | set(faces))
+        self.sector_rotation = self.sector_rotation or rotation
+        self.sector_factor = self.sector_factor * int(condition.copies)
         self._built = False
 
     def add_external_field(self, name, B_x, B_y, waveform='sine', frequency=50.0, phase=0.0) -> HExternalField:
@@ -681,6 +759,8 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._bind_held()
         self._bind_conductors(superconducting, sigma)
         self._region_faces = [self._touched(region.positions) for region in (*self.superconductors, *self.conductors)]
+        self._region_copies = [self.sector_factor if self._cut[self._element_dofs[region.positions].ravel()].any()
+                               else 1 for region in (*self.superconductors, *self.conductors)]
         self._built = True
         self._linear_key = None
         self._response_cache = None
@@ -728,9 +808,11 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         return {face for face in self.mirror_faces if reached[self._face_dofs[face]].any()}
 
     def _bind_held(self) -> None:
-        """Held dofs (outer edges that are not natural: magnetic insulation, odd mirror planes, the axisymmetric axis),
-        the identity-row mask of the tangent, the applied profile of the external field per unit waveform (0 on
-        perfect-magnetic-conductor, symmetry and even mirror edges); ValueError on contradicting face conditions."""
+        """Held dofs (outer edges that are not natural: magnetic insulation, odd mirror planes, the axisymmetric axis;
+        nor tied: the periodic cuts), the identity-row mask of the tangent, the applied profile of the external field
+        per unit waveform (0 on perfect-magnetic-conductor, symmetry and even mirror edges), the periodic reduction
+        over all dofs; ValueError on contradicting face conditions or an external field that is no image of itself."""
+        self._bind_periodic()
         stray = self._symmetry & ~self._mirror_even
         if stray.any():
             raise ValueError(f'{self._label()}: {int(stray.sum())} symmetry edges lie on no even mirror face (scripts: '
@@ -745,10 +827,10 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         zero = self._pmc | self._mirror_even
         held = np.zeros(self.dofs.n_dofs, dtype=bool)
         held[self._outer_dofs] = True
-        held &= ~natural
+        held &= ~(natural | self._cut)
         self._held = np.flatnonzero(held)
         self._free = ~held
-        self._closed = not natural[self._outer_dofs].any()   # every outer edge held: held loops must close
+        self._closed = not (natural | self._cut)[self._outer_dofs].any()   # every outer edge held: loops must close
         local_free = self._free[self._element_dofs].astype(np.float64)
         self._block_mask = local_free[:, :, None] * local_free[:, None, :]
         mesh = self.domain.mesh
@@ -764,6 +846,15 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                                  f"external_field '{self.external.name}' has {self.external.flux[0]:g} T)")
             # J and E_z parity as the 2D A_z (even: B normal to the plane, odd: along it)
             check_external_field(self.mirror_faces, self.external.flux, 'vector_2d', self._label())
+            from ...fem.periodic_constraints import IMAGE_RTOL, uniform_image_misfit
+            for condition, *_ in self._periodic_conditions:
+                misfit = uniform_image_misfit(condition.symmetry, condition.sign, self.external.flux)
+                if misfit > IMAGE_RTOL:
+                    raise ValueError(f"{self._label()}: external_field '{self.external.name}' {self.external.flux} T "
+                                     f'is no image of itself under periodic condition {condition.name!r} (sign x the '
+                                     f'rotated field differs by {misfit:.3g} relative): the cut faces are tied, the '
+                                     'held faces would contradict them. A periodic translation takes any uniform '
+                                     'field, a half-turn antiperiodic sector too; otherwise the field must be 0')
             self._external_profile = np.where(self._applied, (self._held_high - self._held_low) @ field_strength, 0.0)
         # ccw orientation of each outer edge (its one window element's sign): circulations of held profiles
         self._orientation = scatter_local(self.dofs.n_dofs, self._element_dofs, self._signs)[self._held]
@@ -774,6 +865,43 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                                  'conductor / symmetry faces leaves a circulation of '
                                  f'{closure * MU0:.6g} T m around the window (a net current through it): use '
                                  'magnetic_insulation on a face, or a field the held faces close')
+
+    def _bind_periodic(self) -> None:
+        """The cut faces against the other face conditions and the mirror planes (ValueError), and the reduction x = P
+        y over all dofs (None without a condition): held dofs are never tied, so they stay their own roots."""
+        self._reduction = None
+        if self._ties is None:
+            return
+        planes = sorted(self.periodic_faces & set(self.mirror_faces))
+        if planes:
+            raise ValueError(f"{self._label()}: the periodic cut(s) {', '.join(planes)} are model mirror planes")
+        if self.sector_rotation and self.mirror_faces:
+            raise ValueError(f'{self._label()}: a rotational sector condition combines with no mirror plane '
+                             f"({', '.join(sorted(self.mirror_faces))}: the images would not tile the full model)")
+        clash = self._cut & (self._insulated | self._pmc | self._symmetry | self._axis)
+        if clash.any():
+            raise ValueError(f'{self._label()}: {int(clash.sum())} periodic cut edges also carry a face condition '
+                             '(magnetic insulation, perfect magnetic conductor, symmetry) or lie on the axis')
+        self._reduction = self._ties.reduction(np.arange(self.dofs.n_dofs, dtype=np.int64))
+
+    def _edge_dof_order(self, edges) -> np.ndarray:
+        """Int64 dofs of mesh edges in their given order (Whitney degree 1: the dof's global id is its edge);
+        ValueError for an edge off the window elements."""
+        edges = np.asarray(edges, dtype=np.int64)
+        ids = self.dofs.global_ids
+        found = np.minimum(np.searchsorted(ids, edges), max(ids.size - 1, 0))
+        if edges.size and not np.array_equal(ids[found], edges):
+            raise ValueError(f'{self._label()}: a periodic face edge is not an edge of the window elements')
+        return found.astype(np.int64)
+
+    def _solve(self, matrix, rhs, revision, reference=0.0) -> np.ndarray:
+        """Full-length solution of the tangent of `revision` (held rows identity) for a full-length right-hand side
+        (zero on the held rows); with periodic ties the factor holds P^T K P: the right-hand side is restricted (P^T)
+        and the solution prolonged (P: every tied edge = sign x its class root)."""
+        reduction = self._reduction
+        if reduction is None:
+            return self._factor.solve(matrix, rhs, revision, reference=reference)
+        return reduction.prolong(self._factor.solve(matrix, reduction.restrict(rhs), revision, reference=reference))
 
     def _bind_conductors(self, superconducting, sigma) -> None:
         """Per conductor: its positions, the constraint column C_c (support off the held edges and the other
@@ -788,6 +916,11 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             raise ValueError(f"{self._label()}: conductor '{driven[0]}' carries a transport current: every outer face "
                              'that is no mirror plane must hold the applied field (no magnetic_insulation or '
                              'perfect_magnetic_conductor), so the window edge circles the net current')
+        if driven and self.periodic_faces:
+            raise ValueError(f"{self._label()}: conductor '{driven[0]}' carries a transport current beside the "
+                             f"periodic cut(s) {', '.join(sorted(self.periodic_faces))}: the window edge holds the "
+                             'line field of its current, which would need the infinite row (or ring) of its periodic '
+                             'copies; keep its current 0 (an isolated conductor) or model the whole device')
         images = self._image_maps()
         if driven and images is None:
             raise ValueError(f"{self._label()}: conductor '{driven[0]}' carries a transport current between two mirror "
@@ -1087,6 +1220,8 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         if self._held.size:
             diagonal[self._held] = float(np.mean(diagonal[self._free])) if self._free.any() else 1.0
         matrix.setdiag(diagonal)
+        if self._reduction is not None:   # the factor's operator: P^T K P on the tie classes' roots (_solve)
+            matrix = self._reduction.reduce(matrix)
         return matrix, coupling
 
     def _attempt(self, time, dt, dt_previous, coefficients=None) -> _HStep:
@@ -1168,8 +1303,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                 residual = self._residual(values, scale, mass_history, electric, magnetic)
             free_residual = np.where(self._free, residual, 0.0)
             # a kept-factor re-solve is judged against the state (max |h|: the convergence test's scale)
-            update = self._factor.solve(matrix, -free_residual, revision,
-                                        reference=float(np.abs(values).max(initial=0.0)))
+            update = self._solve(matrix, -free_residual, revision, reference=float(np.abs(values).max(initial=0.0)))
             if columns.shape[0]:
                 responses, schur = self._responses(matrix, revision)
                 multipliers = np.linalg.solve(schur, columns @ update - (currents - columns @ values))
@@ -1240,7 +1374,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                 raise RuntimeError(f'{self._label()}: a held-edge move without the tangent coupling (only conductors '
                                    "of drive 'circuit' move the held profile within a step)")
             free_rows = free_rows - np.where(self._free, self._held_coupling @ held, 0.0)
-        step = (self._factor.solve(matrix, free_rows, revision, reference=reference) if np.any(free_rows)
+        step = (self._solve(matrix, free_rows, revision, reference=reference) if np.any(free_rows)
                 else np.zeros(free_rows.size))
         multipliers = np.zeros(self._columns.shape[0])
         if multipliers.size:
@@ -1339,7 +1473,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         cached = self._response_cache
         if cached is not None and cached[0] == revision:
             return cached[1], cached[2]
-        responses = np.array([self._factor.solve(matrix, column, revision) for column in self._columns])
+        responses = np.array([self._solve(matrix, column, revision) for column in self._columns])
         responses[:, ~self._free] = 0.0
         schur = responses @ self._columns.T
         schur = 0.5 * (schur + schur.T)

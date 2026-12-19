@@ -4,7 +4,9 @@ energy balance; the magnetisation AC loss of a long superconducting cylinder in 
 model on a symmetry plane) against an independent 1D power-law solution in r (Bean's closed form reported); a uniform
 applied field over a saturating window (planar bh_curve table, axisymmetric J_s curve) relaxing to B = B(H0) with the
 stored energy (H0 B(H0) - W(H0)) V. External circuit: a wire driven by a voltage source through a resistor reaching
-its DC end state V / (R + R_wire), the field's input energy matching the circuit's V I. Registered by definition_h
+its DC end state V / (R + R_wire), the field's input energy matching the circuit's V I. Periodic condition: a field
+step on a copper strip one cell of a periodic row (x_lo -> x_hi) against the slab flux-diffusion series of
+selftests_transient3d (the tied edge circulations and the cell count of the totals). Registered by definition_h
 (H_FORMULATION_SELFTEST_CASES)."""
 import math
 
@@ -13,6 +15,8 @@ from ...model.schema import GLOBAL_DERIVED_OPERATION, TIME_DEPENDENT_STUDY, Self
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
+from .selftests_transient3d import (_SLAB_CELL, _SLAB_FIELD, _SLAB_RANGE, _SLAB_RUNS, _SLAB_SIGMA, _SLAB_SIZE,
+                                    _SLAB_SKIP, _SLAB_STEP, _SLAB_STEPS, _slab_centre_flux, _slab_eddy_loss)
 
 H_TYPE_NAME = 'magnetic_fields_h_transient'   # = definition_h.MAGNETIC_H_TYPE_NAME (not imported)
 _PHYSICS = 'magnetic'
@@ -358,6 +362,67 @@ def _check_circuit_wire(results_by_name):
     return checks.result(dc_current_expected_A=current, wire_resistance_ohm=wire_resistance)
 
 
+# ---- magnetic_h_periodic_slab_step ----
+# The magnetic_transient_3d_slab_step slab in 2D: x across the strip (two triangles wide, periodic), y through the
+# thickness d (the window), H_x = H0 stepped on at t = 0+ on y_lo / y_hi by a constant external field
+_PERIODIC_SLAB_CELLS = 3                                  # copies along x the totals count
+# m: half the 3D cell: the probe's element (Delaunay triangles) has its centroid within ~h / 2 of the centre, ~4e-3 of
+# mu0 H0 on the slowest mode at this size
+_PERIODIC_SLAB_TRIANGLE = 0.5 * _SLAB_CELL
+_PERIODIC_SLAB_WIDTH = 2 * _PERIODIC_SLAB_TRIANGLE        # m: strip width (two element columns)
+_PERIODIC_SLAB_THICKNESS = _SLAB_RANGE[1] - _SLAB_RANGE[0]   # m: d
+_PERIODIC_SLAB_PROBE, _PERIODIC_SLAB_LOSS = _SLAB_RUNS['linear'][1:]   # backward-Euler tolerances of the 3D case
+_PERIODIC_SLAB_BALANCE = 1e-6                             # |energy_balance_error| / loss_energy (direct solves)
+
+
+def _periodic_slab_spec():
+    """A copper strip filling a window 2 x 32 triangle sizes, x_lo -> x_hi periodic (_PERIODIC_SLAB_CELLS cells), the y
+    faces holding a constant external field B_x = mu0 H0 (1D diffusion through y), a B_x probe near the centre."""
+    features = [FeatureSpec('cell_x', 'periodic_condition', ['x_hi'],
+                            {'source_face': 'x_lo', 'periodicity': 'periodic', 'transform': 'translation',
+                             'cells': _PERIODIC_SLAB_CELLS}),
+                FeatureSpec('applied', 'external_field', ['all'], {'B_x': MU0 * _SLAB_FIELD, 'B_y': 0.0,
+                                                                   'waveform': 'constant'}),
+                FeatureSpec('centre_B', 'probe', ['centre_point'], {'component': 'B_x'})]
+    size = (_PERIODIC_SLAB_WIDTH, _PERIODIC_SLAB_THICKNESS)
+    return ModelSpec(
+        title='Field step on a periodic copper strip (H formulation, periodic condition)',
+        domain=DomainSpec(size_x=size[0], size_y=size[1]),
+        geometry=[GeometrySpec('strip', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': size[0], 'y1': size[1]}),
+                  GeometrySpec('centre_point', 'point', {'x': 0.37 * size[0], 'y': 0.493 * size[1]})],
+        materials=[MaterialSpec('copper', properties={'sigma_dc': _SLAB_SIGMA}, selection=['strip'])],
+        physics=[PhysicsSpec(_PHYSICS, H_TYPE_NAME, settings={'time_step': _SLAB_STEP, 'time_scheme': 'backward_euler',
+                                                              'thickness': 1.0},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_PERIODIC_SLAB_TRIANGLE)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _SLAB_STEP * _SLAB_STEPS}),
+        derived_values=[_value('P_loss', 'loss_power'), _value('E_loss', 'loss_energy'),
+                        _value('balance_error', 'energy_balance_error')])
+
+
+def _check_periodic_slab(results_by_name):
+    """The probed B_x (t >= _SLAB_SKIP dt) against the slab series (max error / mu0 H0), the final loss_power against
+    cells x width x the series loss per unit area (selftests_transient3d's loss over its x y section / that area), the
+    energy balance."""
+    import numpy as np
+    results = results_by_name['run']
+    derived = results.summary()['derived']
+    probe = results.result(_PHYSICS, 'centre_B')
+    times = np.asarray(probe['t'], dtype=np.float64)
+    values = np.asarray(probe['values'], dtype=np.float64)
+    kept = times >= _SLAB_SKIP * _SLAB_STEP * (1.0 - 1e-9)
+    error = float(np.abs(values[kept] - _slab_centre_flux(times[kept])).max()) / (MU0 * _SLAB_FIELD)
+    per_area = _slab_eddy_loss(_SLAB_STEP * _SLAB_STEPS) / (_SLAB_SIZE[0] * _SLAB_SIZE[1])   # W/m^2 of slab face
+    expected = _PERIODIC_SLAB_CELLS * _PERIODIC_SLAB_WIDTH * 1.0 * per_area   # thickness 1 m
+    checks = SubChecks()
+    checks.add_error('centre_B', error, _PERIODIC_SLAB_PROBE, samples=int(kept.sum()))
+    checks.add_relative('loss_power', float(derived['P_loss']), expected, _PERIODIC_SLAB_LOSS)
+    checks.add_error('energy_balance', abs(float(derived['balance_error'])) / abs(float(derived['E_loss'])),
+                     _PERIODIC_SLAB_BALANCE)
+    return checks.result(loss_power_expected_W=expected)
+
+
 H_FORMULATION_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h_norris_round_wire',
@@ -425,4 +490,22 @@ H_FORMULATION_SELFTEST_CASES = (
                      f'{_CIRCUIT_ENERGY_TOLERANCE:g}); |energy_balance_error| / loss_energy <= '
                      f'{_CIRCUIT_ENERGY_TOLERANCE:g}.'),
         specs=lambda: {'run': _circuit_wire_spec()}, check=_check_circuit_wire),
+    SelfTestCase(
+        name='magnetic_h_periodic_slab_step',
+        label='Magnetic fields, H formulation: field step on a periodic copper strip (periodic condition)',
+        description=(f'magnetic_fields_h_transient: the slab of magnetic_transient_3d_slab_step in 2D, a copper strip '
+                     f'(sigma_dc {_SLAB_SIGMA:g} S/m) filling a {_PERIODIC_SLAB_WIDTH * 1e3:g} x '
+                     f'{_PERIODIC_SLAB_THICKNESS * 1e3:g} mm window of {_PERIODIC_SLAB_TRIANGLE * 1e3:g} mm uniform '
+                     'triangles, a '
+                     f'periodic_condition x_lo -> x_hi ({_PERIODIC_SLAB_CELLS} cells: the Whitney edge circulations of '
+                     'the x faces tied, nothing held there) and a constant external_field B_x = mu0 H0 (H0 = '
+                     f'{_SLAB_FIELD:g} A/m) held on the y faces from t = 0+, {_SLAB_STEPS} backward-Euler steps of '
+                     f'{_SLAB_STEP:g} s (tau = mu0 sigma d^2 / pi^2 = 118 us). The probed B_x near the centre (t >= '
+                     f'{_SLAB_SKIP} dt) against mu0 H0 [1 - (4 / pi) sum (-1)^n exp(-(2n+1)^2 t / tau) / (2n+1)] (max '
+                     f'error / mu0 H0 <= {_PERIODIC_SLAB_PROBE:g}), the final loss_power against '
+                     f'{_PERIODIC_SLAB_CELLS} x width x 8 H0^2 / (sigma d) sum_k odd exp(-2 k^2 t / tau) per metre '
+                     f'(relative {_PERIODIC_SLAB_LOSS:g}: the backward-Euler damping of the slowest mode, as the 3D '
+                     f'case), |energy_balance_error| / loss_energy <= {_PERIODIC_SLAB_BALANCE:g} (P^T r = 0 on the '
+                     'tied edges).'),
+        specs=lambda: {'run': _periodic_slab_spec()}, check=_check_periodic_slab),
 )

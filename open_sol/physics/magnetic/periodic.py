@@ -2,18 +2,22 @@
 shared 'periodic_condition' feature (model.definition_periodic: PeriodicCondition, validation,
 apply_periodic_conditions, periodic_mesh_axes, re-exported here) on magnetostatics,
 magnetic_fields_ac and magnetic_fields_transient (triangles), magnetostatics_3d, magnetic_fields_ac_3d and
-magnetic_fields_transient_3d (tetrahedra). The solvers tie the dofs (add_periodic_condition) and count the copies in
-their totals (mirror_totals.MirrorTotals)."""
-# A_dst = sign A_src (3D: phi_m). Totals (energy, losses, coil linkage of a coil on a periodic cut, a moving band's
-# torque) count every copy: the full model is the window repeated `copies` times.
+magnetic_fields_transient_3d (tetrahedra), and of magnetic_fields_h_transient (triangles: h_periodic_feature_type,
+Whitney edge circulations of H tied with the edge orientation). The solvers tie the dofs (add_periodic_condition) and
+count the copies in their totals (mirror_totals.MirrorTotals; the H solver its own window_mirror_factor)."""
+# A_dst = sign A_src (3D: phi_m; H type: H(T x) = sign R H(x)). Totals (energy, losses, coil linkage of a coil on a
+# periodic cut, a moving band's torque) count every copy: the full model is the window repeated `copies` times.
+from ...fem.periodic_constraints import IMAGE_RTOL, uniform_image_misfit
+from ...model.definition_helpers import plain_number
 from ...model.definition_periodic import (PERIODIC_FEATURE, PERIODICITIES, PeriodicCondition,
                                           apply_periodic_conditions, periodic_condition, periodic_faces,
                                           periodic_mesh_axes, spec_window, validation_conditions)
 from ...model.definition_periodic import periodic_feature_type as _shared_feature_type
-from ...model.schema import Issue
+from ...model.schema import Issue, resolve_values
 
-__all__ = ('PERIODIC_FEATURE', 'PERIODICITIES', 'PeriodicCondition', 'apply_periodic_conditions', 'periodic_condition',
-           'periodic_faces', 'periodic_feature_type', 'periodic_mesh_axes', 'spec_window', 'validation_conditions')
+__all__ = ('PERIODIC_FEATURE', 'PERIODICITIES', 'PeriodicCondition', 'apply_periodic_conditions',
+           'h_periodic_feature_type', 'periodic_condition', 'periodic_faces', 'periodic_feature_type',
+           'periodic_mesh_axes', 'spec_window', 'validation_conditions')
 
 _NEDELEC_TYPES = ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d')   # vector-potential types: degree 1 only
 
@@ -67,3 +71,72 @@ def periodic_feature_type(three_d=False):
         cells_help='Copies of the window the totals count (energy, losses, linkage of a coil on the cut).',
         cells_tip='How many cells the full device has; energy and losses are reported for all of them.',
         condition_issues=_condition_issues, feature_issue=_feature_issue)
+
+
+# ---- magnetic_fields_h_transient (Whitney edge circulations of H) ----
+_H_DESCRIPTION = (
+    'Periodic or antiperiodic continuation across a pair of outer faces for the H formulation: the field on the '
+    'selected (destination) face is +- the image of the field on the source face, H(T x) = sign R H(x) (R the rotation '
+    'of the map), so every Whitney edge circulation of the destination face equals sign x the orientation of its '
+    'image edge x the circulation of the source edge (dof elimination, no extra unknowns; the faces are no longer '
+    'held). Translation: the opposite faces of a cell (meshed with matching sides). Rotation: a sector of a full turn '
+    '(sector_angle dividing 360) about a centre: 90 deg about the window\'s lower corner maps y_lo onto x_lo (a square '
+    'window, the two faces meshed alike), 180 deg about a face midpoint maps that face onto itself (a mirrored mesh, '
+    'mesh mirror_x / mirror_y, a node at the midpoint). Mesh edges that find no image raise. Energies and losses of '
+    'the window count every copy (cells, or 360 / angle sectors); a superconductor or conductor reaching a cut joins '
+    'its copies (x copies), one off the cuts is one copy. An external_field must be its own image (sign R B0 = B0: '
+    'periodic translations take any uniform field, a 180 deg antiperiodic rotation too, everything else only B0 = '
+    '0). Refused: a conductor carrying a transport current (current not 0, or drive circuit: the held line-current '
+    'field of the window edge would need the infinite row or ring of its copies; isolated conductors, current 0, are '
+    'allowed), a face condition or mirror plane on the faces, a rotation together with a mirror plane or another '
+    'periodic condition, axisymmetric anything but a translation along z.')
+_H_SUMMARY = ('Repeats the field of one domain edge on another, unchanged or reversed: model one cell of a row of '
+              'tapes or one sector of a ring; energies and losses count every copy.')
+
+
+def _h_condition_issues(vctx, physics_spec, condition, path):
+    """A transport current (conductor with drive 'circuit' or a current that is not a plain 0) and an external field
+    that is no image of itself under the condition (fem.periodic_constraints.uniform_image_misfit) are errors."""
+    issues = []
+    physics_type = vctx.registry.physics_type(physics_spec.type)
+    for feature in physics_spec.features:
+        if not feature.enabled:
+            continue
+        params = feature.params if isinstance(feature.params, dict) else {}
+        if feature.type == 'conductor' and (params.get('drive', 'current') == 'circuit'
+                                            or plain_number(params.get('current', 0.0), vctx.parameters) != 0.0):
+            issues.append(Issue('error', path, f"conductor '{feature.name}' carries a transport current beside the "
+                                               'periodic condition: the window edge holds the line field of its '
+                                               'current, which would need the infinite row (or ring) of its periodic '
+                                               'copies. Keep its current 0 (an isolated conductor), or model the '
+                                               'whole device'))
+        elif feature.type == 'external_field':
+            try:
+                values = resolve_values(physics_type.feature_type('external_field').params, params, vctx.parameters)
+                flux = (float(values['B_x']), float(values['B_y']))
+            except (ValueError, KeyError, TypeError):   # reported by the feature's own validation
+                continue
+            misfit = uniform_image_misfit(condition.symmetry, condition.sign, flux)
+            if misfit > IMAGE_RTOL:
+                kind = 'antiperiodic' if condition.sign < 0.0 else 'periodic'
+                issues.append(Issue('error', path, f"external_field '{feature.name}' ({flux[0]:g}, {flux[1]:g}) T is "
+                                                   f'no {kind} image of itself under the {condition.symmetry.kind} '
+                                                   '(sign x the rotated field must equal it): a periodic translation '
+                                                   'takes any uniform field, a half-turn antiperiodic sector too; '
+                                                   'otherwise set B_x = B_y = 0'))
+    return issues
+
+
+def h_periodic_feature_type():
+    """The 'periodic_condition' FeatureType of magnetic_fields_h_transient (triangles): the shared feature with the H
+    texts and rules (_h_condition_issues; an external field is checked there, not refused); applied at create after
+    the mirror faces (the solver checks faces, fields and conductors at its build)."""
+    return _shared_feature_type(
+        False, summary=_H_SUMMARY, description=_H_DESCRIPTION,
+        periodicity_help='periodic: H(T x) = R H(x) (edge circulations tied with their image orientation); '
+                         'antiperiodic: H(T x) = -R H(x) (one pole pitch).',
+        periodicity_tip='- Periodic: the field repeats unchanged.\n- Antiperiodic: the field repeats reversed, as '
+                        'from one magnet pole to the next.',
+        cells_help='Copies of the window the totals count (energies, losses; a region reaching the cut joins them).',
+        cells_tip='How many cells the full device has; energy and losses are reported for all of them.',
+        condition_issues=_h_condition_issues)

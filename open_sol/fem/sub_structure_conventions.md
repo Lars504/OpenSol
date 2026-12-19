@@ -414,7 +414,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Matching never guesses: an image farther than MATCH_TOLERANCE x the longest window side, two images on one point, or
   a destination point that is no image raises. Nedelec-1 pairs also need the two faces triangulated as images (Kuhn
   boxes: a quarter turn about z with equal x / y cells or a translation pair; a half turn of a face onto itself does
-  not, its diagonals flip). Degree-2 Nedelec face dofs are not mapped (callers refuse).
+  not, its diagonals flip). Degree-2 Nedelec face dofs are not mapped (callers refuse). `nedelec_edge_pairs` takes
+  triangle meshes too (2D Whitney edges); a uniform field held beside tied faces is judged by `uniform_image_misfit`
+  (sign R v = v), the one rule of its callers.
 - `attached(destination, source, sign)` re-ties fresh dofs onto existing classes without a union-find pass (a
   sliding interface's per-position ties): destinations must be untied, distinct and no source; the result keeps no
   reduction (each position builds its own P and slot map).
