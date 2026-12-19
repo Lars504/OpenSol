@@ -1308,7 +1308,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   off-diagonals into nu_cross; the skin factor sits in `ACCoil3D.impedance_factor` (set at host build): read
   `series_resistance` (coil_results, impedance_matrix, circuit ports), never `resistance` alone. The fill is per
   winding from S = turns V / int |curl T| dV (the coil result's fill_factor; `NedelecMagnetics3D._strand_directions`,
-  shared with the 3D transient). Not done: 2D magnetostatics coil matrices.
+  shared with the 3D transient).
 - Transient homogenization (2D magnetic_fields_transient; `transient_homogenization.py` header: what is exact and what
   approximated; `definition_transient_homogenization.py`): laminated_core (exact sheet modes + one lumped tail with the
   exact dc share and first moment) and coil `winding` 'litz' (proximity: low-order slope or a passive fit of nu_r(s)
@@ -1350,8 +1350,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   adding Re(a^H D_k a) / 4. A new consumer of the AFT force must keep that split. The litz skin factor goes into
   `port_series` (n_orders, n_ports) and `coil_impedance` per coil; `coil_ohmic` (period mean, drawn) is the
   machine_outputs copper loss. q_eddy of those elements holds the period-mean loss density at every sample. The
-  solver build still makes the time-domain proximity fit and skin ladder (unused here): their build errors / fit
-  warnings still fire, sized by litz_f_max.
+  periodic-study build makes no time-domain proximity fit or skin ladder (see the periodic_study rule above).
 - `foster_series.py` is the shared positive-real -> Foster series -> BDF branch-state module (impedance boundary,
   laminations, litz). RATE (power y dx/dt) vs LEVEL (power x dy/dt) decides the energy and loss formulas; the skin
   ladder uses a RATE series as an impedance (V = R z(s) I), so its loss is R (I^2 + sum z^2 / r), not
