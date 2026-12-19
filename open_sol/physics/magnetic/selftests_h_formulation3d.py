@@ -14,7 +14,10 @@ an independent 1D power-law solution, the magnetisation against Bean (-Kim) loos
 residual).
 Case four, one run: the case-two bar driven by a DC voltage source through a resistor of an external circuit (the DC
 end current V / (R + R_bar), the bar voltage, the field's input energy against the circuit's sum dt V I, the energy
-balance). Registered by definition_h3d (H3D_SELFTEST_CASES)."""
+balance).
+Case five, one run and a scripted pair: a copper slab periodic along x and y (periodic conditions) under a stepped
+field against the 1D diffusion series (probe, loss with the copies, energy balance), and a half-turn antiperiodic
+sector against its full model (element B and J, energies). Registered by definition_h3d (H3D_SELFTEST_CASES)."""
 import cmath
 import math
 
@@ -26,6 +29,16 @@ from ...model.selftest_helpers import SubChecks
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
 from .selftests_3d import _box
+from .selftests_transient3d import _SLAB_CELL as _STEP_CELL
+from .selftests_transient3d import _SLAB_FIELD as _STEP_FIELD
+from .selftests_transient3d import _SLAB_RANGE as _STEP_RANGE
+from .selftests_transient3d import _SLAB_RUNS as _STEP_RUNS
+from .selftests_transient3d import _SLAB_SIGMA as _STEP_SIGMA
+from .selftests_transient3d import _SLAB_SIZE as _STEP_SIZE
+from .selftests_transient3d import _SLAB_SKIP as _STEP_SKIP
+from .selftests_transient3d import _SLAB_STEP as _STEP_DT
+from .selftests_transient3d import _SLAB_STEPS as _STEP_COUNT
+from .selftests_transient3d import _slab_centre_flux, _slab_eddy_loss
 
 H3D_TYPE_NAME = 'magnetic_fields_h_transient_3d'   # = definition_h3d.MAGNETIC_H3D_TYPE_NAME (not imported)
 _PHYSICS = 'magnetic'
@@ -441,6 +454,144 @@ def _check_superconducting_slab(results_by_name):
     return checks.result(penetration_field_A_per_m=_SC_PENETRATION, **expected)
 
 
+
+# ---- magnetic_h3d_periodic_slab_step ----
+# The magnetic_transient_3d_slab_step slab in the 3D H formulation: copper filling a window 2 x 2 cubes across (x, y:
+# both periodic) and d thick along z, H_x = H0 stepped on at t = 0+ on z_lo / z_hi by a constant external field
+_STEP_CELLS = (3, 2)                                  # copies along x / y the totals count (x 3 x 2 = 6)
+# m: half the 3D A-formulation case's cube: the probe's element has its centroid within 3/4 cube of the slab centre
+# (~3e-3 of mu0 H0 on the slowest mode)
+_STEP_CUBE = 0.5 * _STEP_CELL
+_STEP_WIDTH = 2 * _STEP_CUBE                          # m: the window's x and y side (two cubes)
+_STEP_THICKNESS = _STEP_RANGE[1] - _STEP_RANGE[0]     # m: d (32 cubes)
+_STEP_PROBE_FRACTIONS = (0.37, 0.41, 0.493)           # of the window: near the slab centre, off the cube faces
+_STEP_PROBE, _STEP_LOSS = _STEP_RUNS['linear'][1:]    # backward-Euler tolerances of the 3D A-formulation case
+_STEP_BALANCE = 1e-6                                  # |energy_balance_error| / loss_energy (direct solves)
+# ---- its scripted antiperiodic sub-check: a half turn about z vs the full model ----
+_TURN_CUBE = 0.01                                     # m: Kuhn cubes
+_TURN_CUBES = (2, 2, 2)                               # half box x in [nx c, 2 nx c] (mirrored onto x < nx c)
+_TURN_SIGMA, _TURN_MU = 1e6, 5.0                      # S/m and relative mu of the block (mu0 sigma c^2 ~ 1.3 dt)
+_TURN_FLUX = (2e-3, -1e-3, 0.0)                       # T: normal to the axis: -R B0 = B0 (its antiperiodic image)
+_TURN_STEP, _TURN_STEPS = 1e-4, 2                     # s, backward-Euler steps
+_TURN_AIR_RESISTIVITY = 1e-3                          # Ohm m: air still ~1e3 x the block's rho, curl-curl / mass ~1e3
+_TURN_TOLERANCE = 1e-9                                # sector vs full: two direct solves of one discrete problem
+
+
+def _periodic_step_spec():
+    """Copper filling a window 2 x 2 x 32 cubes, x_lo -> x_hi and y_lo -> y_hi periodic (_STEP_CELLS), the z faces
+    holding a constant external field B_x = mu0 H0 (1D diffusion through z), a B_x probe near the centre."""
+    size = (_STEP_WIDTH, _STEP_WIDTH, _STEP_THICKNESS)
+    features = [FeatureSpec(f'cell_{axis}', 'periodic_condition', [f'{axis}_hi'],
+                            {'source_face': f'{axis}_lo', 'periodicity': 'periodic', 'transform': 'translation',
+                             'cells': cells})
+                for axis, cells in zip('xy', _STEP_CELLS)]
+    features += [FeatureSpec('applied', 'external_field', ['all'],
+                             {'B_x': MU0 * _STEP_FIELD, 'B_y': 0.0, 'B_z': 0.0, 'waveform': 'constant'}),
+                 FeatureSpec('centre_B', 'probe', ['centre_point'], {'component': 'B_x'})]
+    probe = {axis: fraction * extent for axis, fraction, extent in zip('xyz', _STEP_PROBE_FRACTIONS, size)}
+    return _spec('Field step on a periodic copper slab (3D H formulation, periodic conditions)', size, _STEP_CUBE,
+                 [_box('slab', (0.0, 0.0, 0.0), size), GeometrySpec('centre_point', 'point', probe)],
+                 [MaterialSpec('copper', properties={'sigma_dc': _STEP_SIGMA}, selection=['slab'])], features,
+                 {'time_step': _STEP_DT, 'time_scheme': 'backward_euler'}, _STEP_DT * _STEP_COUNT,
+                 [_value('P_loss', 'loss_power'), _value('E_loss', 'loss_energy'),
+                  _value('balance_error', 'energy_balance_error')])
+
+
+class _Reflection:
+    """x -> 2 x0 - x (the mirror that makes the half-turn cut's triangulation its own image; a _merged map)."""
+
+    def __init__(self, x0):
+        self.x0 = float(x0)
+
+    def points(self, points):
+        mirrored = np.array(points, dtype=np.float64)
+        mirrored[:, 0] = 2.0 * self.x0 - mirrored[:, 0]
+        return mirrored
+
+
+def _half_turn_models():
+    """(sector, full, maps, signs): the sector x in [0, 2 nx c], y in [0, ny c], z in [0, nz c] (a Kuhn half box
+    mirrored across x = nx c), 180 deg antiperiodic about z through (nx c, 0) on y_lo; the full model its two copies
+    (nodes merged, copy 0 first); a conducting permeable block against the cut (x > nx c, y < c, z < c) copied with the
+    materials; both under the constant _TURN_FLUX, _TURN_STEPS backward-Euler steps."""
+    from ...fem.domain3d import TetrahedronDomain
+    from ...fem.mesh3d import build_tetrahedron_mesh, structured_box_mesh
+    from ...fem.periodic_constraints import SymmetryMap
+    from .h_formulation3d import MagneticHTransientFEMPhysics3D
+    from .periodic import periodic_condition
+    from .selftests_periodic_symmetry import _assign, _merged, _tiled
+    nx, ny, nz = _TURN_CUBES
+    cube = _TURN_CUBE
+    centre = nx * cube
+    half = structured_box_mesh(cube * np.arange(nx, 2 * nx + 1), cube * np.arange(ny + 1), cube * np.arange(nz + 1))
+    points, tets = _merged(half.points, half.tets.astype(np.int64), [None, _Reflection(centre)], cube)
+    sector_mesh = build_tetrahedron_mesh(points, tets, window=(0.0, 0.0, 0.0, 2 * centre, ny * cube, nz * cube))
+    turn = SymmetryMap('rotation', angle=math.pi, centre=(centre, 0.0, 0.0), axis=2)
+    maps, signs = [None, turn], [1.0, -1.0]
+    points, tets = _merged(sector_mesh.points, sector_mesh.tets.astype(np.int64), maps, cube)
+    full_mesh = build_tetrahedron_mesh(points, tets, window=(0.0, -ny * cube, 0.0, 2 * centre, ny * cube, nz * cube))
+    x, y, z = sector_mesh.centroids().T
+    block = (x > centre) & (y < cube) & (z < cube)
+    mu, sigma = np.where(block, _TURN_MU, 1.0), np.where(block, _TURN_SIGMA, 0.0)
+    properties = {name: np.asarray(values, dtype=np.float32) for name, values in (
+        ('mu_dc_xx', mu), ('mu_dc_yy', mu), ('mu_dc_zz', mu),
+        ('sigma_dc_xx', sigma), ('sigma_dc_yy', sigma), ('sigma_dc_zz', sigma))}
+    condition = periodic_condition('turn', ['y_lo'], {'source_face': 'y_lo', 'periodicity': 'antiperiodic',
+                                                      'transform': 'rotation', 'sector_angle': 180.0, 'axis': 'z',
+                                                      'centre_x': centre, 'centre_y': 0.0, 'centre_z': 0.0},
+                                   sector_mesh.window)
+
+    def run(mesh, arrays, periodic):
+        domain = TetrahedronDomain(mesh, backend='cpu')
+        physics = MagneticHTransientFEMPhysics3D(domain, _TURN_STEP, air_resistivity=_TURN_AIR_RESISTIVITY)
+        _assign(domain, arrays)
+        if periodic is not None:
+            physics.add_periodic_condition(periodic)
+        physics.add_external_field('applied', *_TURN_FLUX, waveform='constant')
+        physics.finalize()
+        for index in range(_TURN_STEPS):
+            physics.step(index * _TURN_STEP, _TURN_STEP)
+        return physics
+
+    sector = run(sector_mesh, properties, condition)
+    full = run(full_mesh, _tiled(properties, maps, signs), None)
+    return sector, full, maps, signs
+
+
+def _check_periodic_step(results_by_name):
+    """The probed B_x (t >= _STEP_SKIP dt) against the slab series (max error / mu0 H0), the final loss_power against
+    cells x width^2 x the series loss per unit area (selftests_transient3d's loss over its x y section / that area), the
+    energy balance; the half-turn sector against its full model (element B and J, energies; window_mirror_factor 2)."""
+    from .selftests_periodic_symmetry import _flux_error
+    results = results_by_name['run']
+    derived = results.summary()['derived']
+    probe = results.result(_PHYSICS, 'centre_B')
+    times = np.asarray(probe['t'], dtype=np.float64)
+    values = np.asarray(probe['values'], dtype=np.float64)
+    kept = times >= _STEP_SKIP * _STEP_DT * (1.0 - 1e-9)
+    error = float(np.abs(values[kept] - _slab_centre_flux(times[kept])).max()) / (MU0 * _STEP_FIELD)
+    per_area = _slab_eddy_loss(_STEP_DT * _STEP_COUNT) / (_STEP_SIZE[0] * _STEP_SIZE[1])   # W/m^2 of slab face
+    expected = _STEP_CELLS[0] * _STEP_CELLS[1] * _STEP_WIDTH ** 2 * per_area
+    checks = SubChecks()
+    checks.add_error('centre_B', error, _STEP_PROBE, samples=int(kept.sum()))
+    checks.add_relative('loss_power', float(derived['P_loss']), expected, _STEP_LOSS)
+    checks.add_error('energy_balance', abs(float(derived['balance_error'])) / abs(float(derived['E_loss'])),
+                     _STEP_BALANCE)
+    sector, full, maps, signs = _half_turn_models()
+
+    def element(physics, quantity):
+        return np.stack([physics._element_values[f'{quantity}_{axis}'] for axis in 'xyz'], axis=1)
+
+    checks.add('turn_sector_factor', sector.window_mirror_factor == 2.0, sector.window_mirror_factor)
+    for quantity in ('B', 'J'):
+        checks.add_error(f'turn_{quantity}_elements', _flux_error(element(sector, quantity), element(full, quantity),
+                                                                  maps, signs), _TURN_TOLERANCE)
+    sector_scalars, full_scalars = sector.scalars(), full.scalars()
+    for name in ('magnetic_energy', 'loss_energy', 'input_energy'):
+        checks.add_relative(f'turn_{name}', sector_scalars[name], full_scalars[name], _TURN_TOLERANCE)
+    return checks.result(loss_power_expected_W=expected, turn_loss_energy_J=full_scalars['loss_energy'],
+                         turn_elements=[sector.domain.mesh.n_elements, full.domain.mesh.n_elements])
+
 H3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h3d_slab_and_uniform_field',
@@ -534,4 +685,32 @@ H3D_SELFTEST_CASES = (
             f'{_SC_REGION_TOLERANCE:g}). Tolerances set before a first run (uncalibrated).'),
         specs=lambda: {name: _superconducting_slab_spec(kim_field) for name, kim_field in _SC_RUNS.items()},
         check=_check_superconducting_slab),
+    SelfTestCase(
+        name='magnetic_h3d_periodic_slab_step',
+        label='Magnetic fields, H formulation 3D: field step on a periodic copper slab and a half-turn antiperiodic '
+              'sector (periodic conditions)',
+        description=(
+            'magnetic_fields_h_transient_3d: the slab of magnetic_transient_3d_slab_step in the H formulation, copper '
+            f'(sigma_dc {_STEP_SIGMA:g} S/m) filling a {_STEP_WIDTH * 1e3:g} x {_STEP_WIDTH * 1e3:g} x '
+            f'{_STEP_THICKNESS * 1e3:g} mm window of {_STEP_CUBE * 1e3:g} mm Kuhn cubes, periodic_condition x_lo -> '
+            f'x_hi ({_STEP_CELLS[0]} cells) and y_lo -> y_hi ({_STEP_CELLS[1]} cells: the Whitney edge circulations '
+            'of the x and y faces tied, nothing held there but the rims on the z faces) and a constant external_field '
+            f'B_x = mu0 H0 (H0 = {_STEP_FIELD:g} A/m) held on the z faces from t = 0+, {_STEP_COUNT} backward-Euler '
+            f'steps of {_STEP_DT:g} s (tau = mu0 sigma d^2 / pi^2 = 118 us). The probed B_x near the centre (t >= '
+            f'{_STEP_SKIP} dt) against mu0 H0 [1 - (4 / pi) sum (-1)^n exp(-(2n+1)^2 t / tau) / (2n+1)] (max error / '
+            f'mu0 H0 <= {_STEP_PROBE:g}), the final loss_power against {_STEP_CELLS[0] * _STEP_CELLS[1]} x width^2 x '
+            f'8 H0^2 / (sigma d) sum_k odd exp(-2 k^2 t / tau) (relative {_STEP_LOSS:g}: the backward-Euler damping '
+            f'of the slowest mode, as the 3D case), |energy_balance_error| / loss_energy <= {_STEP_BALANCE:g} (P^T r = '
+            '0 on the tied edges). Scripted antiperiodic sub-check (CPU): a sector of '
+            f'{2 * _TURN_CUBES[0]} x {_TURN_CUBES[1]} x {_TURN_CUBES[2]} cubes of {_TURN_CUBE * 1e3:g} mm (a Kuhn half '
+            'box mirrored across the middle of y_lo: the builtin meshes are not mirror symmetric), periodic_condition '
+            '180 deg antiperiodic about z through the midpoint of y_lo, a block (sigma_dc '
+            f'{_TURN_SIGMA:g} S/m, mu_dc {_TURN_MU:g}) one cube against the cut, air_resistivity '
+            f'{_TURN_AIR_RESISTIVITY:g} Ohm m, a constant external_field B0 = {_TURN_FLUX} T normal to the axis (its '
+            f'own antiperiodic image), {_TURN_STEPS} backward-Euler steps of {_TURN_STEP:g} s, against the full model '
+            '(the sector and its turned copy, nodes merged, materials copied): window_mirror_factor 2, every full '
+            'element B and J = -R x the sector element\'s (relative to the largest, '
+            f'{_TURN_TOLERANCE:g}), magnetic, loss and input energy (relative {_TURN_TOLERANCE:g}: two direct solves '
+            'of one discrete problem). Tolerances set before a first run (uncalibrated).'),
+        specs=lambda: {'run': _periodic_step_spec()}, check=_check_periodic_step),
 )

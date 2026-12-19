@@ -2,8 +2,9 @@
 shared 'periodic_condition' feature (model.definition_periodic: PeriodicCondition, validation,
 apply_periodic_conditions, periodic_mesh_axes, re-exported here) on magnetostatics,
 magnetic_fields_ac and magnetic_fields_transient (triangles), magnetostatics_3d, magnetic_fields_ac_3d and
-magnetic_fields_transient_3d (tetrahedra), and of magnetic_fields_h_transient (triangles: h_periodic_feature_type,
-Whitney edge circulations of H tied with the edge orientation). The solvers tie the dofs (add_periodic_condition) and
+magnetic_fields_transient_3d (tetrahedra), and of magnetic_fields_h_transient (triangles) and
+magnetic_fields_h_transient_3d (tetrahedra): h_periodic_feature_type, Whitney edge circulations of H tied with the edge
+orientation. The solvers tie the dofs (add_periodic_condition) and
 count the copies in their totals (mirror_totals.MirrorTotals; the H solver its own window_mirror_factor)."""
 # A_dst = sign A_src (3D: phi_m; H type: H(T x) = sign R H(x)). Totals (energy, losses, coil linkage of a coil on a
 # periodic cut, a moving band's torque) count every copy: the full model is the window repeated `copies` times.
@@ -90,6 +91,25 @@ _H_DESCRIPTION = (
     'field of the window edge would need the infinite row or ring of its copies; isolated conductors, current 0, are '
     'allowed), a face condition or mirror plane on the faces, a rotation together with a mirror plane or another '
     'periodic condition, axisymmetric anything but a translation along z.')
+_H3_DESCRIPTION = (
+    'Periodic or antiperiodic continuation across a pair of outer faces for the 3D H formulation: the field on the '
+    'selected (destination) face is +- the image of the field on the source face, H(T x) = sign R H(x) (R the rotation '
+    'of the map), so every Whitney edge circulation of the destination face equals sign x the orientation of its '
+    'image edge x the circulation of the source edge (dof elimination, no extra unknowns). The cut faces are no '
+    'longer held; their rim edges on the held faces stay held, so the held faces must be images of each other. '
+    'Translation: the opposite faces of a cell (meshed with matching sides; the builtin tetrahedron meshes are). '
+    'Rotation: a sector of a full turn (sector_angle dividing 360) about an axis through a centre: 90 deg about z at '
+    "the window's lower corner maps y_lo onto x_lo (a square cross-section, the two faces meshed alike), 180 deg about "
+    'a face midpoint maps that face onto itself (a mesh mirrored across the midpoint: the builtin Kuhn meshes are not; '
+    'edges on the axis of an antiperiodic sector are held at 0). Mesh edges that find no image raise. Energies and '
+    'losses of the window count every copy (cells, or 360 / angle sectors); a superconductor or conductor reaching a '
+    'cut joins its copies (x copies), one off the cuts is one copy; the magnetic moment and the magnetisations are '
+    'those of the drawn copy. An external_field must be its own image (sign R B0 = B0: periodic translations take any '
+    'uniform field, a periodic rotation one along its axis, a 180 deg antiperiodic rotation one normal to its axis, '
+    'everything else only B0 = 0). Refused: a conductor carrying a transport current (current not 0, or drive '
+    'circuit: the held line field of its current would need the infinite row or ring of its copies), a conductor '
+    'reaching a cut, a face condition or mirror plane on the faces, a rotation together with a mirror plane or another '
+    'periodic condition.')
 _H_SUMMARY = ('Repeats the field of one domain edge on another, unchanged or reversed: model one cell of a row of '
               'tapes or one sector of a ring; energies and losses count every copy.')
 
@@ -113,26 +133,29 @@ def _h_condition_issues(vctx, physics_spec, condition, path):
         elif feature.type == 'external_field':
             try:
                 values = resolve_values(physics_type.feature_type('external_field').params, params, vctx.parameters)
-                flux = (float(values['B_x']), float(values['B_y']))
+                flux = tuple(float(values[f'B_{axis}']) for axis in 'xyz' if f'B_{axis}' in values)
             except (ValueError, KeyError, TypeError):   # reported by the feature's own validation
                 continue
             misfit = uniform_image_misfit(condition.symmetry, condition.sign, flux)
             if misfit > IMAGE_RTOL:
                 kind = 'antiperiodic' if condition.sign < 0.0 else 'periodic'
-                issues.append(Issue('error', path, f"external_field '{feature.name}' ({flux[0]:g}, {flux[1]:g}) T is "
-                                                   f'no {kind} image of itself under the {condition.symmetry.kind} '
-                                                   '(sign x the rotated field must equal it): a periodic translation '
-                                                   'takes any uniform field, a half-turn antiperiodic sector too; '
-                                                   'otherwise set B_x = B_y = 0'))
+                text = ', '.join(f'{value:g}' for value in flux)
+                issues.append(Issue('error', path, f"external_field '{feature.name}' ({text}) T is no {kind} image "
+                                                   f'of itself under the {condition.symmetry.kind} (sign x the rotated '
+                                                   'field must equal it): a periodic translation takes any uniform '
+                                                   'field, a half-turn antiperiodic sector one normal to its axis (in '
+                                                   '2D the plane field), a periodic sector one along its axis (3D); '
+                                                   'otherwise set the field to 0'))
     return issues
 
 
-def h_periodic_feature_type():
-    """The 'periodic_condition' FeatureType of magnetic_fields_h_transient (triangles): the shared feature with the H
-    texts and rules (_h_condition_issues; an external field is checked there, not refused); applied at create after
-    the mirror faces (the solver checks faces, fields and conductors at its build)."""
+def h_periodic_feature_type(three_d=False):
+    """The 'periodic_condition' FeatureType of magnetic_fields_h_transient (triangles) or, three_d,
+    magnetic_fields_h_transient_3d (tetrahedra): the shared feature with the H texts and rules (_h_condition_issues;
+    an external field is checked there, not refused); applied at create after the mirror faces (the solver checks
+    faces, fields and conductors at its build)."""
     return _shared_feature_type(
-        False, summary=_H_SUMMARY, description=_H_DESCRIPTION,
+        three_d, summary=_H_SUMMARY, description=_H3_DESCRIPTION if three_d else _H_DESCRIPTION,
         periodicity_help='periodic: H(T x) = R H(x) (edge circulations tied with their image orientation); '
                          'antiperiodic: H(T x) = -R H(x) (one pole pitch).',
         periodicity_tip='- Periodic: the field repeats unchanged.\n- Antiperiodic: the field repeats reversed, as '
