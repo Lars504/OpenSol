@@ -26,6 +26,15 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   without a coupling never read each other, so the order within a chunk does not change a result.
   `study._run_harmonic_pulse` uses `advance_uncoupled` for its stride-1 solvers too. elastic_waves and em_fdtd_ez / _hz
   have it (physics/acoustics, physics/em sub files).
+- Initial transfer (opt-in, `CouplingTerm(initial_transfer=True)`; heat_currents_seebeck): a staggered coupling
+  first transfers after tick 0's steps, so its target's initial state and first step miss the source (a thermocouple
+  read 0 EMF for one step). With the flag, `advance` at tick 0 (a fresh run or after `Session.reset_run_records`;
+  study and scripts alike) runs `_initial_transfers` before any step: quasi-static sources solved at t
+  (`step(t, inf)`: one more solve and probe sample at t0 per run), transient sources read as they stand (their
+  initial condition, never stepped), then `apply_now`. One-way: no reverse coupling runs before tick 0. Opt in only
+  when every transient source type holds its initial condition in `state()` before its first step (heat does; a
+  transient potential solver starts lazily in its first step) and the target takes a slot before it starts; a
+  contributor term refuses the flag (raise).
 - `prepare`'s stride-cost `prepare_warnings` are warned only by `Simulation.run` (the model path validates strides).
   The runner never calls `solver.prepare` / `finalize` (`Simulation.finalize` does: builder, first `run`).
 - `flush()` (end of every time-dependent run, also after a cancel): the other couplings, the trailing solvers' partial
@@ -142,7 +151,8 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   Peltier slot: dropping either breaks the junction balance. electric_currents_transient too (explicitly staggered:
   the Peltier source is a dt-weighted S J_cond window enabled by its create, one reader per source; the Joule partner
   is currents_transient_heat_joule, picked per source type by `_validate_peltier`); not electric_currents_ac (a
-  static drive has no phasor).
+  static drive has no phasor). heat_currents_seebeck is an initial transfer (runner bullet above): the currents' t0
+  state and first step carry heat's start grad T; currents -> heat stays one step behind at t0.
 - Piezoresistive (`definitions_piezoresistive.py`; law, transform and conductivity in
   `physics/potential/piezoresistive.py`): solid_currents_piezoresistive (solid_mechanics / _3d -> electric_currents
   'resistivity_change', one float32 (6, n_elements) Voigt slot: same-mesh, element meshes only, like the

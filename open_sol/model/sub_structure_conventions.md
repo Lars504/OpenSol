@@ -511,6 +511,10 @@ templates, describe. Current state, no changelog.
   result content (`s_matrix_*` extras, normalised xy `fraction_*` series, a `q_factor` column, the terminal current /
   charge column), so a new result reusing those names is checked too. Solver balances cover the last build only (a
   sweep that builds per value: its last value; open: per-value hook records need the sweep table and api plumbing).
+- Time-dependent start: `_run_time_dependent` has no t0 pass of its own; couplings that must reach their target's
+  initial state opt in to the runner's initial transfer (`CouplingTerm(initial_transfer=True)`, coupling sub file
+  "Runner and couplings"), run by the first `advance` of a run, so reused sweep builds (clock reset) and scripts get it
+  too. Its t0 snapshot is recorded before that pass (the targets' unstarted state).
 - Study catalogue: `study.register` registers time_dependent, stationary, frequency_domain and mode_analysis, then the
   `study_*.py` modules in registry order; which physics types run a study is `PhysicsType.supported_studies`
   (api_reference per type), what a study does its `StudyType.description` and the module docstrings. frequency_domain
