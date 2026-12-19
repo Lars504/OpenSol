@@ -40,7 +40,8 @@ from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, TRANSIENT_FILM_UNITS
 from .definition import (MATERIAL_PROPERTIES as DC_MATERIAL_PROPERTIES, PIEZORESISTIVE_HOST_VALUES,
                          PIEZORESISTIVE_TRANSFORM_VALUES, piezoresistive_memory)
 from .definition_ac import (ELECTRIC_CURRENTS_AC, PIEZORESISTIVE_SLOT_TEXT, apply_pole_tables, dispersion_issues,
-                            dispersion_items, piezoresistive_coupled)
+                            dispersion_items)
+from .piezoresistive import piezoresistive_coupled
 from .definition_ferroelectric import (FERRO_MATERIAL_PROPERTIES, SUBSTEP_PASSES, ferroelectric_element_count,
                                        ferroelectric_issues)
 from .definition_contact_layers import (SCALARS_HELP as FILM_SCALARS_HELP, apply_contact_layers,

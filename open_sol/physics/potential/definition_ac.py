@@ -37,8 +37,8 @@ from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shel
                                 with_shell_build_time)
 from .definition_matrices import admittance_matrix_feature, admittance_memory_items, matrix_column_count
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
-from .piezoresistive import (OPTIONAL_PIEZORESISTIVE_SCHEMA, PIEZORESISTIVE_ARRAYS, PIEZORESISTIVE_COUPLING,
-                             RESISTIVITY_CHANGE_SLOT)
+from .piezoresistive import (OPTIONAL_PIEZORESISTIVE_SCHEMA, PIEZORESISTIVE_ARRAYS, RESISTIVITY_CHANGE_SLOT,
+                             piezoresistive_coupled)
 from .fields_ac import (CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS,
                         DISPERSION_PROPERTY_NAMES, EXTERIOR_CURRENT_KEYS, OPTIONAL_DISPERSION_SCHEMA,
                         POLE_TABLE_PROPERTIES, PROBE_COMPONENTS, RELAXATION_ARRAYS, TERMINAL_DRIVES,
@@ -194,12 +194,6 @@ PIEZORESISTIVE_SLOT_TEXT = (
     'Relative resistivity change Delta rho_ij / rho0 per element, one (6, n_elements) array in Voigt order xx, yy, '
     'zz, yz, xz, xy (tensor components): sigma_dc becomes sigma (I + Delta)^-1, a full tensor (sigma_dc must be '
     'isotropic where Delta != 0). Written by solid_currents_piezoresistive; each transfer replaces it.')
-
-
-def piezoresistive_coupled(context) -> bool:
-    """Whether an enabled solid_currents_piezoresistive coupling writes this physics' resistivity_change slot."""
-    return any(coupling.enabled and coupling.type == PIEZORESISTIVE_COUPLING
-               and coupling.target == context.physics_spec.name for coupling in context.spec.couplings)
 
 
 # ---- feature callbacks ----

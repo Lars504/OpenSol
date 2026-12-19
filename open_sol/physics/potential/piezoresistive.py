@@ -33,6 +33,13 @@ PIEZORESISTIVE_ARRAYS = (*PI_ARRAYS, GAUGE_FACTOR_ARRAY)
 # material's coefficients alone allocate nothing)
 OPTIONAL_PIEZORESISTIVE_SCHEMA = {name: (0.0, ()) for name in PIEZORESISTIVE_ARRAYS}
 
+
+def piezoresistive_coupled(context) -> bool:
+    """Whether an enabled solid_currents_piezoresistive coupling writes this physics' resistivity_change slot
+    (context: a definition estimate / build context with spec and physics_spec)."""
+    return any(coupling.enabled and coupling.type == PIEZORESISTIVE_COUPLING
+               and coupling.target == context.physics_spec.name for coupling in context.spec.couplings)
+
 VOIGT_PAIRS = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
 VOIGT_NAMES = ('xx', 'yy', 'zz', 'yz', 'xz', 'xy')
 # solid state fields per Voigt row: 2D solids carry no anti-plane shear (0) and no total strain_zz (only read by the

@@ -48,7 +48,8 @@ from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, EXTERIOR
                      SEEBECK_ARRAY, SEEBECK_COUPLING, SEEBECK_SLOT, TERMINAL_WAVEFORMS,
                      ElectrolyteRegion, HeldRegion, PotentialPhysics, TerminalWaveform, held_face_bc)
 from .piezoresistive import (GAUGE_FACTOR_ARRAY, OPTIONAL_PIEZORESISTIVE_SCHEMA, PI_ARRAYS, PIEZORESISTIVE_ARRAYS,
-                             PIEZORESISTIVE_COUPLING, RESISTIVITY_CHANGE_SLOT)
+                             PIEZORESISTIVE_COUPLING, RESISTIVITY_CHANGE_SLOT,
+                             piezoresistive_coupled)
 from .solver_fem import FEMHeldRegion, FEMPotentialPhysics
 from .mhd import EMF_COUPLING as MHD_EMF_COUPLING, MOTIONAL_DRIVE_ROWS, MOTIONAL_DRIVE_SLOT, motional_memory_items
 from .solver_fem3d import FEMHeldRegion3D, FEMPotentialPhysics3D
@@ -1068,12 +1069,6 @@ def _seebeck_coupled(context) -> bool:
 _SEEBECK_LOAD_ITEM = 'Seebeck load per solve (temperature_gradient slot)'
 
 
-def _piezoresistive_coupled(context) -> bool:
-    """Whether an enabled solid_currents_piezoresistive coupling writes this physics' resistivity_change slot."""
-    return any(coupling.enabled and coupling.type == PIEZORESISTIVE_COUPLING
-               and coupling.target == context.physics_spec.name for coupling in context.spec.couplings)
-
-
 _PIEZORESISTIVE_ITEM = 'Piezoresistive transfer and conductivity tensors (per solid solve)'
 _PIEZORESISTIVE_PHASE = 'piezoresistive transfer'
 # float64 values per element: the transform's Delta, the solid's stress / strain rows, the matrix product and its
@@ -1165,7 +1160,7 @@ def _make_memory_estimate(kind):
             parts = [fem_estimate, terminals]
             if _seebeck_coupled(context):
                 parts.append(_seebeck_memory(mesh, order))
-            if _piezoresistive_coupled(context):
+            if piezoresistive_coupled(context):
                 parts.append(piezoresistive_memory(mesh))
             return _with_potential_method(combine(parts), kind, settings_values, context,
                                           follows_state, unknowns, _FEM_UNKNOWNS_TEXTS[order], entries,
@@ -1388,7 +1383,7 @@ def _operator_changes(context, spec) -> bool:
     transfer re-assembles and re-factorises)."""
     return (_has_nonlinear_electrolyte(context.physics_spec)
             or material_follows_state(context, _coefficient_properties(spec))
-            or (spec is KINDS['currents'] and _piezoresistive_coupled(context)))
+            or (spec is KINDS['currents'] and piezoresistive_coupled(context)))
 
 
 def _coefficient_properties(spec) -> tuple:
@@ -1437,7 +1432,7 @@ def _make_time_estimate(kind):
                 linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
                     _SEEBECK_LOAD_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit,
                     per_step=rhs.per_step, counter=rhs.counter),))))
-            if _piezoresistive_coupled(context):   # transform + tensors beside each re-assembly (bounded by solves)
+            if piezoresistive_coupled(context):   # transform + tensors beside each re-assembly (bounded by solves)
                 rhs = next(item for item in linear.items if item.label == te.DIFFUSION_RHS_ITEM)
                 stream = FLOAT64_BYTES * float(mesh.n_elements) * (
                     PIEZORESISTIVE_TRANSFORM_VALUES + PIEZORESISTIVE_HOST_VALUES)
