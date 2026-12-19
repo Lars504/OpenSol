@@ -1,0 +1,64 @@
+{
+  "title": "Debye dielectric capacitor switched onto a voltage: absorption current, polarisation energy and loss (electric currents transient, dispersive dielectric, analytic)",
+  "description": "A plate capacitor filled with a leaky Debye dielectric is switched onto a voltage step; after the instantaneous charging the slow polarisation draws an exponentially decaying absorption current, checked against its closed form.\n\n### Model\n- `electric_currents_transient` on planar triangles (linear elements, 0.25 mm), out-of-plane thickness `t_out`: the dielectric slab `d_g` thick and `W_p` wide between two plates; the side faces are insulated, so the field is uniform.\n- `dielectric` fills the gap: static relative permittivity `eps_s` (eps_dc), one Debye relaxation of strength `d_eps` and time `tau_D` (relaxation_delta_eps, relaxation_tau; broadening and asymmetry unset: alpha 0, beta 1), so the high-frequency permittivity is eps_inf = `eps_s` - `d_eps` = 3; a small leakage conductivity `sigma_l`.\n- `plate`: terminal on y_hi at `V0` (no waveform: an ideal step at t = 0, the model starts at rest); `base`: ground on y_lo.\n- The relaxation is an auxiliary polarisation state stepped with the field's own scheme (BDF2, second-order backward differences) and eliminated from the field system; `dt_step` = tau_D / 100 up to `t_end` = 2 tau_D.\n\n### Analytic\n- Debye law: tau_D dP/dt + P = eps0 d_eps E. Empty-gap capacitance C_0 = eps0 W t / d = 8.85 pF; leakage conductance G = sigma W t / d = 10 uS.\n- After the step the instantaneous charge C_0 eps_inf V0 enters at once (a first-step spike); then the polarisation follows q(t) = V0 (1 - exp(-t / tau_D)) and the terminal current is i(t) = G V0 + d_eps C_0 V0 / tau_D exp(-t / tau_D) (absorption current 62 uA at t = 0+, leakage 10 uA).\n- Stored energy W = C_0 (eps_inf V0^2 + d_eps q^2) / 2; dielectric (relaxation) loss d_eps C_0 V0^2 / tau_D exp(-2 t / tau_D); Joule loss G V0^2.\n- The potential is linear across the slab, so the elements are exact in space: only the time scheme errs, by ~(dt / tau_D)^2.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `I_end` | terminal current at `t_end` [A] | ~1e-4 (tolerance 2e-3) |\n| `P_diel_end` | dielectric loss at `t_end` [W] | ~2e-4 (tolerance 3e-3) |\n| `W_end` | electric energy at `t_end` (field + polarisation) [J] | ~1e-4 (tolerance 1e-3) |\n| `P_joule` | Joule (leakage) loss [W] | 1e-5 |\n\n### Curves & tables\n`currents.plate` lists the terminal voltage and current at every step; pick the column `current` against `time` to see the dashed `i_exact` (the rest state at t = 0 and the first step's charging spike C_0 eps_inf V0 / dt lie off it; not compared).\n\n### Notes\n- About a second on a CPU (200 steps of a few hundred triangles, one factorisation).\n- With `d_eps` = 0 the current drops at once to the leakage G V0; with `sigma_l` = 0 it decays to zero (a lossless Debye dielectric charges to C_0 eps_s V0).\n- The same material properties give the frequency response in `electric_currents_ac` (`dispersive_dielectric_strips_ac`). Cole-Cole / Havriliak-Negami broadening (relaxation_alpha != 0, relaxation_beta != 1) and a constant loss (eps_dc_loss) have no time-domain form and are refused here; add further Debye terms through the `debye_poles` table.",
+  "version": 1,
+  "parameters": [
+    {"name": "V0", "expression": 1.0, "description": "step voltage of the plate [V]"},
+    {"name": "W_p", "expression": "10*mm", "description": "width of the plates [m]"},
+    {"name": "d_g", "expression": "1*mm", "description": "thickness of the dielectric slab [m]"},
+    {"name": "t_out", "expression": 0.1, "description": "out-of-plane thickness [m]"},
+    {"name": "eps_s", "expression": 10.0, "description": "static relative permittivity of the dielectric"},
+    {"name": "d_eps", "expression": 7.0, "description": "strength of the Debye relaxation"},
+    {"name": "tau_D", "expression": 1e-06, "description": "Debye relaxation time [s]"},
+    {"name": "sigma_l", "expression": 1e-05, "description": "leakage conductivity of the dielectric [S/m]"},
+    {"name": "eps_inf", "expression": "eps_s - d_eps", "description": "high-frequency relative permittivity; derived"},
+    {"name": "C_0", "expression": "eps0_const*W_p*t_out/d_g", "description": "capacitance of the empty gap [F]"},
+    {"name": "G_l", "expression": "sigma_l*W_p*t_out/d_g", "description": "leakage conductance [S]"},
+    {"name": "dt_step", "expression": "tau_D/100", "description": "time step [s]"},
+    {"name": "t_end", "expression": "2*tau_D", "description": "study duration [s]"},
+    {"name": "q_end", "expression": "V0*(1 - exp(-t_end/tau_D))", "description": "polarisation potential at t_end [V]; derived"}
+  ],
+  "domain": {"size_x": "W_p", "size_y": "d_g"},
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {"name": "dielectric", "library": null,
+     "properties": {"sigma_dc": "sigma_l", "eps_dc": "eps_s", "relaxation_delta_eps": "d_eps",
+                    "relaxation_tau": "tau_D"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents_transient",
+      "settings": {"time_step": "dt_step", "time_scheme": "bdf2", "discretization": "linear", "thickness": "t_out"},
+      "features": [
+        {"name": "plate", "type": "terminal", "selection": ["y_hi"], "params": {"drive": "voltage", "voltage": "V0"},
+         "enabled": true},
+        {"name": "base", "type": "ground", "selection": ["y_lo"], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "0.25*mm"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": "t_end/4"},
+            "stored_fields": ["currents.V"], "sweep": null},
+  "derived_values": [
+    {"name": "I_end", "expression": "currents_plate_current", "selection": [], "operation": "expression",
+     "reference": "G_l*V0 + d_eps*C_0*V0/tau_D*exp(-t_end/tau_D)", "tolerance": 0.002},
+    {"name": "P_diel_end", "expression": "currents_dielectric_loss", "selection": [], "operation": "expression",
+     "reference": "d_eps*C_0*V0**2/tau_D*exp(-2*t_end/tau_D)", "tolerance": 0.003},
+    {"name": "W_end", "expression": "currents_electric_energy", "selection": [], "operation": "expression",
+     "reference": "0.5*C_0*(eps_inf*V0**2 + d_eps*q_end**2)", "tolerance": 0.001},
+    {"name": "P_joule", "expression": "currents_joule_loss", "selection": [], "operation": "expression",
+     "reference": "G_l*V0**2", "tolerance": 1e-05}
+  ],
+  "analytic_curves": [
+    {"name": "i_exact", "target": "currents.plate", "series": "current", "x_column": "time",
+     "expression": "G_l*V0 + d_eps*C_0*V0/tau_D*exp(-x/tau_D)"}
+  ]
+}

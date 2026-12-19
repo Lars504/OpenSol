@@ -1,0 +1,74 @@
+{
+  "title": "Resistive wire switched onto a DC source through a resistor and an inductor: RL current rise (magnetic fields H formulation, external circuit, analytic)",
+  "description": "A square wire modelled in the H formulation is one element of a SPICE netlist (a 1 V step through R and L); its resistance and its own field inductance enter the loop, and the current follows the closed-form RL rise.\n\n### Model\n- `magnetic_fields_h_transient` (the magnetic field on edge elements, no vector potential), planar, thickness 1 m, on uniform 0.125 mm triangles of a 4 mm square window.\n- `wire`: a 1 mm square conductor at the window centre (`metal`: conductivity `sigma_w` = 1e6 S/m, so R_wire = 1 Ohm per metre); the air around it gets the type's air resistivity.\n- `wire_c`: transport-current conductor on the wire with drive 'circuit'; every outer face stays at the default, so the return current runs along the window edge (the held line field of the wire current).\n- `supply`: external_circuit netlist V1 (1 V DC from t = 0, the model at rest) -> R1 (`R_s` = 1 Ohm) -> L1 (`L_s` = 100 uH) -> X1 (the wire) -> ground.\n- `i_loop` (circuit_probe I(X1)): the loop current; `v_wire` (circuit_probe V(a)): the wire's terminal voltage.\n- BDF2 (second-order backward differences), `dt_step` = tau / 100 up to `t_end` = 3 tau.\n\n### Analytic\n- Wire resistance R_w = t / (sigma b^2) = 1 Ohm (b the side of the square).\n- Wire inductance with the window edge as return: the field outside the wire is that of a line current, so the energy in the square of half side s gives L_w = mu0 t / (2 pi) [ln(2 s / GMD) - 2 G / pi], with GMD = 0.447049 b the self geometric mean distance of a square (uniform current) and G = 0.9160 Catalan's constant (ln 2 - 2 G / pi is the square window's share beyond the inscribed circle): L_w = 0.322 uH.\n- i(t) = I_inf (1 - exp(-t / tau)), I_inf = V0 / (R_s + R_w) = 0.5 A, tau = (L_s + L_w) / (R_s + R_w) = 50.16 us. Leaving out L_w would shift i(tau) by 1.9e-3.\n- Wire voltage V_w = R_w i + L_w di/dt; field energy L_w i^2 / 2.\n- The magnetic diffusion time of the wire, mu0 sigma b^2 = 1.3 us, is short against tau: the current is uniform in the wire (DC resistance and inductance hold).\n\n### Probes tab\n`i_loop` with the dashed `i_exact`; `v_wire`.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `i_tau` | loop current at t = tau [A] | BDF2 ~1e-4 (tolerance 1e-3) |\n| `I_end` | conductor current at `t_end` [A] | tolerance 1e-3 |\n| `V_end` | wire voltage at `t_end` [V] | tolerance 1e-3 |\n| `W_end` | magnetic energy of the field at `t_end` [J] | edge elements on 0.125 mm: tolerance 2e-2 |\n| `balance` | energy_balance_error / loss_energy | about 0 (Newton residual of a linear model) |\n\n### Notes\n- 300 steps of a linear model (one factorisation) on 2,000 triangles: a few seconds on a CPU.\n- `R_s`, `L_s` and `V0` are written into the netlist (R1 ... 1, L1 ... 100u, DC 1): change them there too.\n- A superconducting wire: remove `metal` and put a `superconductor` feature on the wire (critical current density well above I_inf / b^2): R_w then drops out below the critical current and i(t) rises to V0 / R_s with tau = (L_s + L_w) / R_s; the wire voltage shows the small power-law flux-creep resistance.",
+  "version": 1,
+  "parameters": [
+    {"name": "V0", "expression": 1.0, "description": "source voltage of V1 [V] (written into the netlist)"},
+    {"name": "R_s", "expression": 1.0, "description": "series resistance R1 [Ohm] (written into the netlist)"},
+    {"name": "L_s", "expression": 0.0001, "description": "series inductance L1 [H] (written into the netlist as 100u)"},
+    {"name": "sigma_w", "expression": 1000000.0, "description": "electrical conductivity of the wire [S/m]"},
+    {"name": "b_w", "expression": "1*mm", "description": "side of the square wire [m]"},
+    {"name": "s_half", "expression": "2*mm", "description": "half side of the square window [m]"},
+    {"name": "t_depth", "expression": 1.0, "description": "out-of-plane length of the wire [m]"},
+    {"name": "G_catalan", "expression": 0.915965594177219, "description": "Catalan's constant"},
+    {"name": "R_w", "expression": "t_depth/(sigma_w*b_w**2)", "description": "DC resistance of the wire [Ohm]; derived"},
+    {"name": "L_w", "expression": "mu0_const*t_depth/(2*pi)*(log(2*s_half/(0.447049*b_w)) - 2*G_catalan/pi)",
+     "description": "inductance of the wire with the window edge as return [H]; derived"},
+    {"name": "I_inf", "expression": "V0/(R_s + R_w)", "description": "final loop current [A]; derived"},
+    {"name": "tau", "expression": "(L_s + L_w)/(R_s + R_w)", "description": "time constant of the loop [s]; derived"},
+    {"name": "dt_step", "expression": "tau/100", "description": "time step [s]"},
+    {"name": "t_end", "expression": "3*tau", "description": "study duration [s]"},
+    {"name": "h_el", "expression": "0.125*mm", "description": "triangle size [m]"}
+  ],
+  "domain": {"size_x": "2*s_half", "size_y": "2*s_half"},
+  "geometry": [
+    {"name": "wire", "kind": "rectangle",
+     "params": {"x0": "s_half - b_w/2", "y0": "s_half - b_w/2", "x1": "s_half + b_w/2", "y1": "s_half + b_w/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "metal", "library": null, "properties": {"sigma_dc": "sigma_w"}, "dispersion": null,
+     "selection": ["wire"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_h_transient",
+      "settings": {"time_step": "dt_step", "time_scheme": "bdf2", "thickness": "t_depth"},
+      "features": [
+        {"name": "wire_c", "type": "conductor", "selection": ["wire"], "params": {"drive": "circuit"},
+         "enabled": true},
+        {"name": "supply", "type": "external_circuit", "selection": [],
+         "params": {"netlist": "* 1 V step through R1 = 1 Ohm and L1 = 100 uH into the wire\nV1 in 0 DC 1\nR1 in b 1\nL1 b a 100u\nX1 a 0 wire_c"},
+         "enabled": true},
+        {"name": "i_loop", "type": "circuit_probe", "selection": [], "params": {"quantity": "I(X1)"},
+         "enabled": true},
+        {"name": "v_wire", "type": "circuit_probe", "selection": [], "params": {"quantity": "V(a)"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": "t_end/3"},
+            "stored_fields": ["magnetic.B_abs", "magnetic.J_z"], "sweep": null},
+  "derived_values": [
+    {"name": "i_tau", "expression": "values", "selection": [], "operation": "at", "source": "magnetic.i_loop",
+     "at": "tau", "reference": "I_inf*(1 - exp(-1))", "tolerance": 0.001},
+    {"name": "I_end", "expression": "magnetic_wire_c_current", "selection": [], "operation": "expression",
+     "reference": "I_inf*(1 - exp(-t_end/tau))", "tolerance": 0.001},
+    {"name": "V_end", "expression": "magnetic_wire_c_voltage", "selection": [], "operation": "expression",
+     "reference": "R_w*I_inf*(1 - exp(-t_end/tau)) + L_w*I_inf/tau*exp(-t_end/tau)", "tolerance": 0.001},
+    {"name": "W_end", "expression": "magnetic_magnetic_energy", "selection": [], "operation": "expression",
+     "reference": "0.5*L_w*(I_inf*(1 - exp(-t_end/tau)))**2", "tolerance": 0.02},
+    {"name": "balance", "expression": "magnetic_energy_balance_error/magnetic_loss_energy", "selection": [],
+     "operation": "expression"}
+  ],
+  "analytic_curves": [
+    {"name": "i_exact", "target": "magnetic.i_loop", "expression": "I_inf*(1 - exp(-t/tau))", "tolerance": 0.002}
+  ]
+}
