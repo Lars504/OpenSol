@@ -21,8 +21,9 @@ from ...fem.indicators import diffusion_indicator
 from ...fem.mesher import MERGE_TOLERANCE
 from ...fem.renderer import FEMFieldRenderer
 from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, checked_coefficient,
-                             contact_layer_notes, contact_layer_warnings, facet_nodes, film_flux, film_jump,
-                             film_quadratic, film_trace_terms, make_contact_layer)
+                             contact_layer_notes, contact_layer_warnings, facet_nodes, film_element_power,
+                             film_facet_power, film_flux, film_heat_density, film_jump, film_quadratic,
+                             film_trace_terms, make_contact_layer)
 from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS, species_concentration
 from .mhd import CURRENT_Z_FIELD, FORCE_FIELDS, MOTIONAL_DRIVE_SLOT, MotionalCurrentsFEM2D
@@ -711,6 +712,23 @@ class FEMPotentialMixin(DCShellMixin):
         quadratic = film_quadratic(jump, mass) * (1.0 if self.kind == 'currents' else 0.5)
         return factor * float(film_flux(jump, mass)), factor * quadratic
 
+    def _film_heat(self, measure) -> np.ndarray | None:
+        """(n_elements,) loss density [W/m^3] of the films at the last solve, half of each facet's G (V_in - V_out)^2
+        in the inner and half in the outer element (contact_layers header "Heat"), measure the element measures of
+        q_joule (element_integrals; x r axisymmetric, as the film mass); None without films or for electrostatics."""
+        if self.kind != 'currents' or not self.contact_layers:
+            return None
+        dofs, values = self._film_map()
+        n_elements = self.domain.mesh.n_elements
+        power = np.zeros(n_elements)
+        for layer in self.contact_layers:
+            first, second, (mass,) = film_trace_terms(dofs, layer, (self._film_coefficient(layer),),
+                                                      self.axisymmetric)
+            if mass is not None:
+                power += film_element_power(layer, film_facet_power(film_jump(values, first, second), mass),
+                                            n_elements)
+        return film_heat_density(power, measure, f"{self.spec.label} '{self.name}'")
+
     def _film_scalars(self) -> dict:
         """<prefix><feature> of every contact layer (contact_layers.DC_FILM_SCALAR_PREFIXES: flux, loss / energy)."""
         flux_prefix, power_prefix = DC_FILM_SCALAR_PREFIXES[self.kind]
@@ -879,7 +897,8 @@ class FEMPotentialMixin(DCShellMixin):
     def _publish_fields(self, integrals, gradient):
         """V at the centroids, E = -grad V and flux = c E (element means), q_joule = the element dissipation density
         (its integral = the stiffness energy, so V I balances exactly; + the current shells' loss in the elements beside
-        them: shells.DCShellMixin._shell_heat). With a motional drive (MHD): J = sigma (E + u x B), q_joule = |J|^2 /
+        them: shells.DCShellMixin._shell_heat, and the contact layers' film loss half in each element beside a film
+        facet: _film_heat). With a motional drive (MHD): J = sigma (E + u x B), q_joule = |J|^2 /
         sigma (triangles: + J_z^2 / sigma_zz), then the drive's force J x B and checks (mhd.MotionalCurrentsFEM3D /
         _FEM2D.publish)."""
         xp = self.xp
@@ -907,6 +926,9 @@ class FEMPotentialMixin(DCShellMixin):
             shell_heat = self._shell_heat(measure)
             if shell_heat is not None:
                 density = density + shell_heat
+            film_heat = self._film_heat(measure)
+            if film_heat is not None:
+                density = density + film_heat
             fields['q_joule'][...] = xp.asarray(density, dtype=DTYPE)
         if self.infinite is not None:   # stretched coordinates: no physical field in the layer and beyond it
             off = xp.asarray(self.infinite.layer | self.infinite.outside)

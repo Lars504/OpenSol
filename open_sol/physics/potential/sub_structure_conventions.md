@@ -284,6 +284,12 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   terminals sharing objects.
 - Callable coefficients are wrapped by `checked_coefficient` (every evaluation must be real, finite, >= 0). AC at 0 Hz
   and a transient stationary start need a conducting film (an insulating film leaves a floating island).
+- Heat: the G part of the film loss is put into q_joule half in the inner, half in the outer element of each facet
+  (DC `FEMPotentialMixin._film_heat` over element_integrals' measure; AC / transient `ContactLayerHost._film_heat` over
+  `_film_measure`, the q_joule rule's measures kept per dof-map object) and into the transient loss window, exactly as
+  the shell heat: the q_joule integral stays joule_loss (DC: sum V I). The film mass and the measure share the
+  axisymmetric x r weighting (no ring / mirror factor: those are the scalars' only). A heated element without measure
+  raises (`film_heat_density`), never drops the heat.
 - AC tetrahedra: the admittivity SplitCoefficient whose constant part is an (n, 3) diagonal is accepted by
   `assembly3d.tensor_coefficient_at` (complex included); the film coupling itself is a scalar per facet.
 - Self-tests (`selftests_contact_layers.py`): the series stack (V linear per layer, exact) in electric_currents (P1 / P2
@@ -301,7 +307,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   `ShellHost` (K_G, K_C kept per dof-map object: a later contact-layer split rebuilds them; added in `_build_host`).
 - Heat: the conductance part of the shell loss is put into q_joule of the elements beside it (half each side of an
   interior facet; 3D DC heated insulators use their mesh volumes) and into the transient loss window, so the heat
-  couplings need no change and the q_joule integral stays joule_loss. Contact-layer film losses are NOT in q_joule.
+  couplings need no change and the q_joule integral stays joule_loss. Contact-layer film losses are in q_joule the
+  same way (section "Contact layers").
 - DC 2D over an insulator: carriers join the active map (fem gotcha); their centroid V mixes shell values with held
   orphan values (cosmetic). A shell lying in a model mirror plane is refused (DC); AC / transient have no mirror
   factors (as films). Scalars: DC shell_loss_ / shell_energy_<feature>, AC / transient <feature>_loss / _energy.
@@ -473,9 +480,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   means of sigma |grad phi|^2 (one extra grad phi pass over the conducting elements outside the infinite-element
   layer: the time estimate prices it when the coupling exists), `take_loss_power` hands out the window mean and
   restarts it (one reader per physics), and the window is part of `solution_state`. Steady heat gets the same window
-  mean (a quasi-static temperature, the window set by the every); there is no 'whole run' mode. Film losses (surface
-  terms) and the layer's share are not transferred: the source's integral equals the dissipated_energy gain minus
-  those.
+  mean (a quasi-static temperature, the window set by the every); there is no 'whole run' mode. Contact-layer film and
+  current-shell losses join the window in the elements beside them; the infinite-element layer's share is not
+  transferred: the source's integral equals the dissipated_energy gain minus that share.
 - Thermoelectric and piezoresistive couplings (heat_currents_seebeck, currents_heat_peltier,
   solid_currents_piezoresistive): the Peltier window is enabled like the loss window (`enable_seebeck_flux_window`,
   one reader, part of `solution_state`) and shares its grad phi pass (`_accumulate_windows`); a transfer of Delta

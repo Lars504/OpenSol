@@ -2,7 +2,10 @@
 electric_currents_ac at 0 Hz and at 50 Hz heating a steady heat physics on the same P2 triangles
 (currents_ac_heat_joule: centre rise q L^2 / (8 k), the AC rise half the DC one), the same strip of
 electric_currents_transient switched on for half the run (currents_transient_heat_joule over one window: half the DC
-rise, the source's integral = dissipated_energy / duration), and a Jiles-Atherton sample in a
+rise, the source's integral = dissipated_energy / duration), a two-block series stack with a contact resistance
+between the blocks heating steady heat through currents_heat_joule (DC), currents_ac_heat_joule (50 Hz) and
+currents_transient_heat_joule (the film's loss in q_joule, half in each block: the integrals of the heat source per
+block against the closed form), and a Jiles-Atherton sample in a
 uniform sine field heating a steady heat physics through magnetic_transient_heat_loss with a one-period window (the
 centre rise of the last period's loop area x frequency), and a copper block in a 3D field step heating a steady heat
 physics through magnetic_transient_3d_heat_loss over the whole run (the window integral of the source against the
@@ -174,6 +177,89 @@ def _check_ja_heat(results_by_name):
     return checks.result(loss_density_W_m3=density, rise=rise)
 
 
+# ---- currents_heat_joule_contact_stack: blocks 'left' [0, L1] and 'right' [L1, L] in series along x with a contact
+# resistance R_c on their interface (the outline of 'left'; its window-edge parts take no film), V on x_lo, 0 on x_hi;
+# steady heat T0 on both x faces. V linear per block: P1 exact. Per metre of depth (thickness 1 m): I' = V W / (L1 / s1
+# + R_c + L2 / s2), film loss I'^2 R_c / W, half of it heating each block ----
+_STACK_LENGTH, _STACK_SPLIT, _STACK_WIDTH = 2e-3, 1e-3, 1e-3   # m: L, L1, W
+_STACK_ELEMENT = 2.5e-4                                         # m (x = L1 a mesh line)
+_STACK_SIGMA = {'left': 1e2, 'right': 1e1}                      # S/m (float32-exact)
+_STACK_CONTACT = 5e-5                                           # Ohm m^2: about a third of the stack resistance
+_STACK_VOLTAGE = 1.0                                            # V (AC: peak)
+_STACK_FREQUENCY = 50.0                                         # Hz (omega eps0 << sigma: no displacement loss)
+_STACK_STEP, _STACK_STEPS = 1e-6, 2                             # s, steps (transient: one loss window over the run)
+_STACK_SCALAR_EXACT = 1e-6                                      # relative: the film scalar (float64 solve)
+_STACK_RUNS = ('dc', 'ac', 'transient')
+
+
+def _stack_spec(run):
+    """run 'dc' electric_currents + currents_heat_joule, 'ac' electric_currents_ac at _STACK_FREQUENCY +
+    currents_ac_heat_joule, 'transient' electric_currents_transient (initial 'stationary', constant drive) +
+    currents_transient_heat_joule with heat every = the run's steps; the contact layer 'contact' on 'left'."""
+    contact = FeatureSpec('contact', 'contact_layer', ['left'],
+                          {'specify': 'contact_resistance', 'contact_resistance': _STACK_CONTACT})
+    extra = {} if run == 'dc' else {'eps_dc': 1.0}
+    if run == 'dc':
+        currents = PhysicsSpec('currents', 'electric_currents', settings={'discretization': 'linear'}, features=[
+            FeatureSpec('anode', 'voltage', ['x_lo'], {'voltage': _STACK_VOLTAGE}),
+            FeatureSpec('cathode', 'voltage', ['x_hi'], {'voltage': 0.0}), contact])
+        coupling, study, heat_every = 'currents_heat_joule', StudySpec(type=STATIONARY_STUDY), 1
+    else:
+        terminals = [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'voltage', 'voltage': _STACK_VOLTAGE}),
+                     FeatureSpec('ground', 'ground', ['x_hi']), contact]
+        if run == 'ac':
+            currents = PhysicsSpec('currents', _CURRENTS_AC_TYPE, features=terminals,
+                                   settings={'frequency': _STACK_FREQUENCY, 'discretization': 'linear'})
+            coupling, study, heat_every = CURRENTS_AC_JOULE, StudySpec(type=STATIONARY_STUDY), 1
+        else:
+            currents = PhysicsSpec('currents', _CURRENTS_TRANSIENT_TYPE, features=terminals,
+                                   settings={'time_step': _STACK_STEP, 'initial': 'stationary',
+                                             'discretization': 'linear'})
+            coupling, heat_every = CURRENTS_TRANSIENT_JOULE, _STACK_STEPS
+            study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _STACK_STEPS * _STACK_STEP})
+    film = 'currents_film_loss_contact' if run == 'dc' else 'currents_contact_loss'
+    derived = [DerivedValueSpec('P_film', film, [], GLOBAL_DERIVED_OPERATION),
+               *(DerivedValueSpec(f'Q_{name}', 'heat_Q', [name], 'integral') for name in ('all', 'left', 'right'))]
+    if run != 'dc':
+        derived.append(DerivedValueSpec('P_joule', 'currents_joule_loss', [], GLOBAL_DERIVED_OPERATION))
+    return ModelSpec(
+        title=f'Self-test: Joule heating of a contact-resistance stack ({run})',
+        domain=DomainSpec(size_x=_STACK_LENGTH, size_y=_STACK_WIDTH),
+        geometry=[GeometrySpec('left', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _STACK_SPLIT, 'y1': _STACK_WIDTH}),
+                  GeometrySpec('right', 'rectangle', {'x0': _STACK_SPLIT, 'y0': 0.0, 'x1': _STACK_LENGTH,
+                                                      'y1': _STACK_WIDTH})],
+        materials=[MaterialSpec(f'{name}_material', properties={'sigma_dc': sigma, 'k': _STRIP_K, **extra},
+                                selection=[name]) for name, sigma in _STACK_SIGMA.items()],
+        physics=[currents,
+                 PhysicsSpec('heat', _HEAT_TYPE, settings={'T0': _T0}, every=heat_every, features=[
+                     FeatureSpec('walls', 'temperature', ['x_lo', 'x_hi'], {'temperature': _T0})])],
+        couplings=[CouplingSpec('joule', coupling, 'currents', 'heat')],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_STACK_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=study, derived_values=derived)
+
+
+def _check_stack(results_by_name):
+    """Per run (AC: the period average, x 1/2 of the peak values): the film loss scalar against I'^2 R_c / W, the
+    heat source's integral over each block against its bulk loss I'^2 L_i / (s_i W) plus half the film loss, over the
+    window against the sum (AC / transient also against joule_loss)."""
+    resistances = {'left': _STACK_SPLIT / float32_value(_STACK_SIGMA['left']),
+                   'right': (_STACK_LENGTH - _STACK_SPLIT) / float32_value(_STACK_SIGMA['right'])}   # Ohm m^2
+    current = _STACK_VOLTAGE * _STACK_WIDTH / (sum(resistances.values()) + _STACK_CONTACT)   # A/m (AC: peak)
+    checks = SubChecks()
+    for run in _STACK_RUNS:
+        derived = {name: float(value) for name, value in results_by_name[run].summary()['derived'].items()}
+        scale = current ** 2 / _STACK_WIDTH * (0.5 if run == 'ac' else 1.0)   # W/m per Ohm m^2
+        film = scale * _STACK_CONTACT
+        blocks = {name: scale * resistance + 0.5 * film for name, resistance in resistances.items()}
+        checks.add_relative(f'{run}_film_loss', derived['P_film'], film, _STACK_SCALAR_EXACT)
+        for name, expected in blocks.items():
+            checks.add_relative(f'{run}_heat_{name}', derived[f'Q_{name}'], expected, _RISE_TOLERANCE)
+        checks.add_relative(f'{run}_heat_total', derived['Q_all'], sum(blocks.values()), _RISE_TOLERANCE)
+        if run != 'dc':
+            checks.add_relative(f'{run}_heat_joule_loss', derived['Q_all'], derived['P_joule'], _RISE_TOLERANCE)
+    return checks.result(current_per_metre=current)
+
+
 CURRENTS_AC_HEAT_CASES = (
     SelfTestCase(
         name='currents_ac_heat_joule_strip', label='AC currents + heat: Joule-heated strip at 0 Hz and 50 Hz',
@@ -185,6 +271,22 @@ CURRENTS_AC_HEAT_CASES = (
                      f'potential and the parabola; tolerance {_RISE_TOLERANCE:g} (float32 probe and materials).'),
         specs=lambda: {run: _strip_spec(frequency) for run, frequency in _STRIP_FREQUENCIES.items()},
         check=_check_strip),
+    SelfTestCase(
+        name='currents_heat_joule_contact_stack',
+        label='Currents (DC, AC, transient) + heat: contact resistance heat in both blocks',
+        description=(f'Two blocks {_STACK_SPLIT * 1e3:g} and {(_STACK_LENGTH - _STACK_SPLIT) * 1e3:g} mm long, '
+                     f'{_STACK_WIDTH * 1e3:g} mm wide (sigma_dc {_STACK_SIGMA["left"]:g} / '
+                     f'{_STACK_SIGMA["right"]:g} S/m) in series along x on uniform P1 triangles, a contact_layer '
+                     f'(contact resistance {_STACK_CONTACT:g} Ohm m^2) on their interface, {_STACK_VOLTAGE:g} V across '
+                     'x; steady heat on the same mesh held at T0 on both x faces. Runs dc (electric_currents, '
+                     f'currents_heat_joule), ac ({_STACK_FREQUENCY:g} Hz, peak V, currents_ac_heat_joule: period '
+                     'averages) and transient (initial stationary, constant drive, '
+                     f'{_STACK_STEPS} steps, one currents_transient_heat_joule window). Per run the film loss against '
+                     "I'^2 R_c / W (relative "
+                     f'{_STACK_SCALAR_EXACT:g}) and the integral of the heat source over each block against its bulk '
+                     "loss I'^2 L_i / (sigma_i W) plus half the film loss, over the window against the sum and (ac, "
+                     f'transient) joule_loss (relative {_RISE_TOLERANCE:g}: float32 sources).'),
+        specs=lambda: {run: _stack_spec(run) for run in _STACK_RUNS}, check=_check_stack),
 )
 
 CURRENTS_TRANSIENT_HEAT_CASES = (

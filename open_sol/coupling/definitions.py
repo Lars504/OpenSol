@@ -341,7 +341,9 @@ def _currents_joule_type():
                     "face's dissipation split between its two cells by their half-cell resistances, outer Dirichlet "
                     'faces to their cell) becomes the heat source Q (heat ignores the PML ring). '
                     + HEAT_SOURCE_SUM_TEXT + ' Its window integral equals the sum of V * current over the voltage / '
-                    'terminal features exactly (planar: per m of depth). Fixed point currents -> Q -> T -> '
+                    'terminal features exactly (planar: per m of depth). Element meshes: the loss of a contact_layer '
+                    'film (G dV^2 per facet) and of a current_shell is in q_joule too, half in each element beside a '
+                    'film facet / interior shell facet, so the sum still holds. Fixed point currents -> Q -> T -> '
                     'sigma_dc(T): give the material a sigma_dc expression of heat_T (no coupling needed; the currents '
                     're-solve after each heat step that changes it). Time-dependent study: leave every null or equal '
                     'to the heat every and the currents every at 1. Transient heat: each step uses the q_joule at its '

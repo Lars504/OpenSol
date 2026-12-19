@@ -148,9 +148,11 @@ CURRENTS_AC_HEAT_JOULE = CouplingType(
                 'value '
                 'sigma_dc E^2) becomes the heat source. '
                 + HEAT_SOURCE_SUM_TEXT + ' Its window integral (2D planar times the thickness setting, '
-                'axisymmetric over the rings) is joule_loss. Transfers right after each currents solve, which repeats '
-                'only when a material or drive changed (a sigma_dc or relaxation_tau expression of heat_T closes the '
-                'electro-thermal loop).',
+                'axisymmetric over the rings) is joule_loss (less the share of an infinite-element layer, the '
+                'exterior): the time-averaged loss G |dV|^2 / 2 of a contact_layer film and that of a current_shell '
+                'are in q_joule, half in each element beside a film facet / interior shell facet. Transfers right '
+                'after each currents solve, which repeats only when a material or drive changed (a sigma_dc or '
+                'relaxation_tau expression of heat_T closes the electro-thermal loop).',
     create=_create_currents_ac_joule,
     validate=_geometry_issues,
     writes=writes_heat_source,
@@ -167,10 +169,11 @@ CURRENTS_TRANSIENT_HEAT_JOULE = CouplingType(
                 'accepted step, dt-weighted over the steps and sub-steps since the previous transfer: '
                 'take_loss_power) becomes the heat source; ' + HEAT_SOURCE_SUM_TEXT + ' Its window integral (2D '
                 'planar times the thickness setting, axisymmetric over the rings) is the gain of dissipated_energy '
-                'over the window / its length, less two parts that are not volume heat in the drawn region: the '
-                'contact_layer film losses (surface terms, <feature>_loss) and the share of an infinite-element layer '
-                '(the exterior). The eps_inf displacement current dissipates nothing; with dielectric dispersion the '
-                'polarisation losses (dielectric_loss) are heat too. Transient heat: each heat step gets the mean '
+                'over the window / its length, less the share of an infinite-element layer (the exterior, not heat in '
+                'the drawn region); the losses of contact_layer films (G dV^2) and current_shells are in it, half in '
+                'each element beside a film facet / interior shell facet. The eps_inf displacement current '
+                'dissipates nothing; with dielectric dispersion the polarisation losses (dielectric_loss) are heat '
+                'too. Transient heat: each heat step gets the mean '
                 'loss of its window (every 1: the previous currents step). Steady heat (time_mode stationary): each '
                 'heat solve follows the mean loss of its window, a quasi-static temperature: choose the every (here, '
                 'or through the heat every) so a window spans whole periods of a periodic drive (e.g. every = the '
