@@ -35,28 +35,40 @@ _REACH_RTOL = 1e-9   # x the longest window side: a bounding box this close to a
 
 
 def declared_force_suffixes(dims, axisymmetric) -> tuple:
-    """core.body_totals suffixes a type declares: axisymmetric FORCE_SUFFIXES_AXISYMMETRIC, planar 2D types
-    FORCE_SUFFIXES_2D, 3D types and types running in 2D and 3D (dims None) all six (planar 2D runs then report 0 for
-    force_z, torque_x and torque_y)."""
-    if axisymmetric:
-        return FORCE_SUFFIXES_AXISYMMETRIC
-    return FORCE_SUFFIXES_2D if dims == 2 else FORCE_SUFFIXES
+    """core.body_totals suffixes of a run in `dims` (2 or 3; the model's dimensions for a type running in both):
+    axisymmetric FORCE_SUFFIXES_AXISYMMETRIC, planar 2D FORCE_SUFFIXES_2D, 3D all six. ValueError for another dims."""
+    if dims == 3:
+        return FORCE_SUFFIXES
+    if dims != 2:
+        raise ValueError(f'{FORCE_FEATURE}: force suffixes need the model dimensions 2 or 3, got {dims!r}')
+    return FORCE_SUFFIXES_AXISYMMETRIC if axisymmetric else FORCE_SUFFIXES_2D
 
 
 def force_scalar_names(settings_values, physics_spec, dims) -> tuple:
-    """<feature>_<suffix> per enabled force_calculation with an identifier name (declared_force_suffixes)."""
+    """<feature>_<suffix> per enabled force_calculation with an identifier name (declared_force_suffixes of the run's
+    dims)."""
+    features = [feature for feature in physics_spec.features
+                if feature.enabled and feature.type == FORCE_FEATURE and is_identifier(feature.name)]
+    if not features or dims == 1:   # a 1D model has no body surface: the feature's validation errors
+        return ()
     suffixes = declared_force_suffixes(dims, is_axisymmetric(settings_values))
-    return tuple(f'{feature.name}_{suffix}' for feature in physics_spec.features
-                 if feature.enabled and feature.type == FORCE_FEATURE and is_identifier(feature.name)
-                 for suffix in suffixes)
+    return tuple(f'{feature.name}_{suffix}' for feature in features for suffix in suffixes)
 
 
 def with_force_scalars(scalar_outputs, dims=None):
-    """PhysicsType.scalar_outputs of scalar_outputs (None: none of its own) plus force_scalar_names; a clash with a
-    name of its own is listed twice (validation reports it)."""
-    def outputs(settings_values, physics_spec):
+    """PhysicsType.scalar_outputs of scalar_outputs (None: none of its own; called without dimensions) plus
+    force_scalar_names; a clash with a name of its own is listed twice (validation reports it). dims None (a type
+    running in 2D and 3D): the type sets scalar_outputs_dimensions=True, so the model's dimensions arrive as
+    dimensions= (a missing one raises: the planar 2D names differ)."""
+    def outputs(settings_values, physics_spec, dimensions=None):
         own = () if scalar_outputs is None else tuple(scalar_outputs(settings_values, physics_spec))
-        return own + force_scalar_names(settings_values, physics_spec, dims)
+        run_dims = dims
+        if run_dims is None:
+            if dimensions is None:
+                raise ValueError(f'{FORCE_FEATURE} scalar names of a type running in 2D and 3D need the model '
+                                 'dimensions: set PhysicsType.scalar_outputs_dimensions=True')
+            run_dims = dimensions
+        return own + force_scalar_names(settings_values, physics_spec, run_dims)
     return outputs
 
 
@@ -64,8 +76,8 @@ def force_scalars_help(dims, unit_note='') -> str:
     """scalar_outputs_help text of the force scalars (appended to a type's own); unit_note: e.g. how a 2D depth
     scales them."""
     planar = ('<feature>_force_x / _y [N/m] and <feature>_torque_z [N] per unit depth' if dims == 2 else
-              '<feature>_force_x / _y / _z [N] and <feature>_torque_x / _y / _z [N m] (planar 2D: per unit depth, '
-              'N/m and N, force_z and torque_x / _y 0)')
+              '<feature>_force_x / _y / _z [N] and <feature>_torque_x / _y / _z [N m] (planar 2D: '
+              '<feature>_force_x / _y [N/m] and <feature>_torque_z [N] per unit depth only)')
     return (f' Per enabled force_calculation: {planar}; axisymmetric <feature>_force_z [N] (the whole ring) only. '
             'Force and torque about the reference point of the body (its images over the mirror planes it reaches '
             f'included; a body on a rotational sector cut joins all copies).{unit_note}')
@@ -180,7 +192,8 @@ def _apply(ctx, solver, feature_spec, values, selection, *, stress_fields, dims)
     ring = getattr(solver, 'ring_angle', None)
     ring = metric_ring_angle(0) if ring is None else float(ring)
     return ForceTotal(feature_spec.name, surface, stress_fields, planes, rotation, point,
-                      declared_force_suffixes(dims, axisymmetric), axisymmetric, ring)
+                      declared_force_suffixes(ctx.spec.dimensions if dims is None else dims, axisymmetric),
+                      axisymmetric, ring)
 
 
 # ---- validation (CPU) ----
@@ -321,7 +334,8 @@ def force_feature_type(dims=None, *, grids, stress_fields, summary, description,
     (3) or both (None): params reference_x / _y (/ _z), apply -> ForceTotal over stress_fields(solver) -> (flux,
     intensity) tuples of per-item arrays (the solver's field shape); validation: the shared rules, then
     validate(vctx, physics_spec, feature_spec, values, path) -> [Issue]. The type's scalar_outputs must go through
-    with_force_scalars(own, dims) and its help append force_scalars_help(dims)."""
+    with_force_scalars(own, dims) (dims None: the type sets scalar_outputs_dimensions=True) and its help append
+    force_scalars_help(dims)."""
     return FeatureType(
         FORCE_FEATURE, 'Force and torque', 'monitor', 'domain', params=_point_params(dims), summary=summary,
         description=description, apply=partial(_apply, stress_fields=stress_fields, dims=dims),

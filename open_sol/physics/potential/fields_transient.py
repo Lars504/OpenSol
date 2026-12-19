@@ -25,6 +25,7 @@ TRANSIENT_NODAL_FIELDS = ('V',)
 # per-terminal series / scalar keys: potential [V], current into the domain [A] = conduction + displacement parts
 TRANSIENT_TERMINAL_KEYS = ('voltage', 'current', 'conduction_current', 'displacement_current')
 TRANSIENT_TERMINAL_UNITS = ('V', 'A', 'A', 'A')
+EXTERIOR_CURRENT_SCALAR = 'exterior_current'   # infinite elements: the current to infinity [A] (> 0 out)
 # ferroelectric hysteresis (electric Jiles-Atherton, ferroelectric.py): material arrays Ps [C/m^2], a [V/m], k [V/m],
 # c [1], alpha [m/F], optional (allocated together when a material sets one; ferro_ps > 0 marks a hysteretic element)
 FERRO_PARAMETERS = ('ferro_ps', 'ferro_a', 'ferro_k', 'ferro_c', 'ferro_alpha')

@@ -45,9 +45,10 @@ from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shel
                                 enabled_current_shells, with_shell_build_time)
 from .shells import SHELL_SCALAR_KEYS, SHELL_SCALAR_UNITS
 from .fields_ac import DISPERSION_ARRAYS, OPTIONAL_DISPERSION_SCHEMA
-from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, INITIAL_STATES, OPTIONAL_FERRO_SCHEMA, TRANSIENT_PROBE_COMPONENTS,
-                               TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS, TRANSIENT_TERMINAL_UNITS,
-                               TRANSIENT_TOTALS, transient_field_names)
+from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS,
+                               EXTERIOR_CURRENT_SCALAR, INITIAL_STATES, OPTIONAL_FERRO_SCHEMA,
+                               TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
+                               TRANSIENT_TERMINAL_UNITS, TRANSIENT_TOTALS, transient_field_names)
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
 
 CURRENTS_TRANSIENT_TYPE_NAME = 'electric_currents_transient'   # = selftests_transient.CURRENTS_TRANSIENT_TYPE_NAME
@@ -101,20 +102,22 @@ _TIME_SCHEME_PARAM = Param(
 
 def _step_params():
     """circuit_step_params with this type's help: adaptive steps here also work without a circuit (the local error
-    of the potential at the free nodes)."""
+    of the potential at the free nodes, the dispersion pole states and the ferroelectric polarisation)."""
     adaptive, tolerance = circuit_step_params()
     return (replace(adaptive, help=(
                 'False: every step is time_step, shortened only to land on the waveform / circuit corners and '
                 'switching events (backward Euler restarts after each). True: the step length follows the local '
-                'truncation error of the potential at the free nodes (and, with an external circuit, of its charges '
-                'and fluxes and the terminal potentials) against time_tolerance (core.time_stepping.StepController: '
+                'truncation error of the potential at the free nodes, of the dispersion pole states and of the '
+                'ferroelectric polarisation (and, with an external circuit, of its charges and fluxes and the '
+                'terminal potentials) against time_tolerance (core.time_stepping.StepController: '
                 'rejected steps are retaken shorter, growth at most x2), time_step being the largest step, landing on '
                 'the same corners. Works with or without an external circuit.'),
                     tip='Let the solver choose shorter steps where the potential changes fast (switching edges) and '
                         'longer ones elsewhere, up to the time step.'),
             replace(tolerance, help=(
-                'Relative local-error tolerance of an adaptive step on the potential (absolute floor 1e-6 V; with an '
-                'external circuit also its charges, fluxes and currents): a step whose error norm exceeds 1 is '
+                'Relative local-error tolerance of an adaptive step on the potential and the pole states (absolute '
+                'floor 1e-6 V), the ferroelectric P (floor 1e-6 ferro_ps) and, with an external circuit, its charges, '
+                'fluxes and currents: a step whose error norm exceeds 1 is '
                 'retaken shorter. Unused with a fixed step.')))
 
 
@@ -639,7 +642,8 @@ def _time_estimate(settings_values, mesh, context):
 
 def _scalar_outputs(settings_values, physics_spec):
     """TRANSIENT_TOTALS, <terminal>_<TRANSIENT_TERMINAL_KEYS> per enabled terminal, <ground>_current per ground,
-    <layer>_<key> per enabled contact_layer, <shell>_<key> per enabled current_shell."""
+    <layer>_<key> per enabled contact_layer, <shell>_<key> per enabled current_shell, exterior_current with
+    infinite_elements."""
     names = list(TRANSIENT_TOTALS)
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'terminal':
@@ -648,6 +652,8 @@ def _scalar_outputs(settings_values, physics_spec):
             names.append(f'{feature.name}_current')
     names.extend(contact_layer_scalar_names(physics_spec, 'transient'))
     names.extend(current_shell_scalar_names(physics_spec, 'transient'))
+    if has_infinite_elements(physics_spec):
+        names.append(EXTERIOR_CURRENT_SCALAR)
     return tuple(names)
 
 
@@ -699,9 +705,10 @@ _SCALARS_HELP = (
     'hysteresis_energy [J]: the polarisation work int int E . dP dV of ferroelectric materials since the start '
     '(trapezoid per step; after whole cycles the hysteresis loss, the loop area x volume; 0 without); per enabled '
     'terminal <terminal>_'
-    + ', <terminal>_'.join(TRANSIENT_TERMINAL_KEYS) + ' [V, A]; per ground <ground>_current [A].'
-    ' Whole device: 2D planar x thickness, axisymmetric whole rings. Currents are into the '
-    'domain.')
+    + ', <terminal>_'.join(TRANSIENT_TERMINAL_KEYS) + ' [V, A]; per ground <ground>_current [A]; with '
+    'infinite_elements exterior_current [A]: the current to infinity (conduction + displacement out of the window '
+    'through the layer, > 0 out). Whole device: 2D planar x thickness, axisymmetric whole rings. Terminal and ground '
+    'currents are into the domain.')
 _PHYSICS_DESCRIPTION = (
     'Electric currents in the time domain: -div(sigma_dc grad V) - div(eps0 eps_dc d/dt grad V) = q, conduction and '
     'displacement currents in every material (insulators carry displacement current only; charge relaxation, '

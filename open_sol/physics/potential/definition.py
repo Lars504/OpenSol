@@ -42,7 +42,8 @@ from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLT
 from .renderer import (DESIGN_DENSITY_INFO, MHD_FIELD_INFOS, THREE_D_FIELD_INFOS, CurrentsRenderer,
                        ElectrostaticsRenderer)
 from .selftests import THERMO_OPTIC_HEATER_DESCRIPTION, THERMO_OPTIC_HEATER_LABEL, thermo_optic_heater_spec
-from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, HELD_SCALAR_PREFIXES, KINDS, NEWTON_MAX_STEP,
+from .solver import (DRIVE_VOLTAGE_PREFIX, ELECTROLYTE_SCALAR_PREFIXES, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES,
+                     KINDS, NEWTON_MAX_STEP,
                      OPTIONAL_POCKELS_SCHEMA, OPTIONAL_SEEBECK_SCHEMA, POCKELS_TENSOR_ARRAYS, POTENTIAL_PROPERTY_ARRAYS,
                      SEEBECK_ARRAY, SEEBECK_COUPLING, SEEBECK_SLOT, TERMINAL_WAVEFORMS,
                      ElectrolyteRegion, HeldRegion, PotentialPhysics, TerminalWaveform, held_face_bc)
@@ -771,8 +772,9 @@ def _make_held_result(kind):
 def _make_scalar_outputs(kind):
     """scalar_outputs: <prefix><feature> per enabled voltage / terminal (+ voltage_<feature> with a non-voltage
     drive), ionic_strength_ / debye_length_<feature> per enabled electrolyte (PotentialPhysics.scalars) and the film
-    / shell scalars per enabled contact_layer (definition_contact_layers) and current_shell (definition_shells);
-    invalid, repeated or field-named results are skipped (validation reports bad feature names at the feature)."""
+    / shell scalars per enabled contact_layer (definition_contact_layers) and current_shell (definition_shells),
+    exterior_current / exterior_charge with an enabled bem_exterior or infinite_elements (FEMPotentialMixin); invalid,
+    repeated or field-named results are skipped (validation reports bad feature names at the feature)."""
     prefixes_by_type = {feature_type: (HELD_SCALAR_PREFIXES[kind],) for feature_type in _ANCHOR_FEATURES}
     prefixes_by_type[_ELECTROLYTE_FEATURE] = tuple(ELECTROLYTE_SCALAR_PREFIXES)
     field_names = frozenset(_KIND_NAMES[kind].renderer_class.field_infos)
@@ -792,6 +794,9 @@ def _make_scalar_outputs(kind):
         for name in (*contact_layer_scalar_names(physics_spec, kind), *current_shell_scalar_names(physics_spec, kind)):
             if name not in names and name not in field_names:
                 names.append(name)
+        if (enabled_exterior(physics_spec) or has_infinite_elements(physics_spec)) and (
+                EXTERIOR_SCALAR_NAMES[kind] not in names):
+            names.append(EXTERIOR_SCALAR_NAMES[kind])
         return tuple(names)
     return scalar_outputs
 
@@ -804,7 +809,10 @@ _SCALAR_OUTPUTS_HELP = {
                 "physics, an EM bc_<face> symmetric / antisymmetric): the unfolded structure's value, x 2 per mirror "
                 'plane the voltage face or terminal touches (a face on the opposite side does not touch). '
                 'voltage_<feature> (V) per enabled voltage / terminal with drive floating or current: its solved '
-                'potential.',
+                'potential. exterior_current (A/m; 3D: A; axisymmetric: A) with a bem_exterior or infinite_elements '
+                '(element meshes): the current the window sends into the unbounded exterior / to infinity (> 0 out; '
+                'x 2 per model mirror plane; planar 2D bem_exterior without a grounded plane ~0, its net flux is '
+                'held at 0).',
     'electrostatics': 'charge_<feature> (C/m; axisymmetric and 3D: C) per enabled voltage / terminal: its table '
                       'result charge of the last solve. Example {"name": "C_top", "expression": '
                       '"electrostatics_charge_top / V_top"} = the diagonal entry C_top,top of the Maxwell capacitance '
@@ -814,7 +822,10 @@ _SCALAR_OUTPUTS_HELP = {
                       'electrolyte: ionic_strength_<feature> (mol/L, 1/2 sum z_i^2 c_i) and debye_length_<feature> '
                       '(m; bulk, linearised, at the mean eps_dc of its cells), constants of the build. Under a mirror '
                       "plane of the model (as currents): the unfolded structure's value, x 2 per mirror plane the "
-                      'voltage face or terminal touches.',
+                      'voltage face or terminal touches. exterior_charge (C/m; 3D and axisymmetric: C) with a '
+                      'bem_exterior or infinite_elements (element meshes): the electric flux the window sends into the '
+                      'unbounded exterior / to infinity (> 0 out), the net charge it encloses seen from outside (x 2 '
+                      'per model mirror plane; planar 2D bem_exterior without a grounded plane ~0, held at 0).',
 }
 
 
@@ -1771,6 +1782,7 @@ def _potential_physics_type(kind):
         # exterior block (definition_bem_exterior)
         build_time_estimate=with_exterior_build_time(with_shell_build_time(contact_layer_build_time)),
         scalar_outputs=with_force_scalars(with_breakdown_scalars(_make_scalar_outputs(kind))),
+        scalar_outputs_dimensions=True,   # force scalars: planar 2D lists force_x / _y, torque_z only
         scalar_outputs_help=_SCALAR_OUTPUTS_HELP[kind] + FILM_SCALARS_HELP[kind] + SHELL_SCALARS_HELP[kind] + (
             force_scalars_help(None) + BREAKDOWN_SCALARS_HELP if spec.with_ions else ''),
     )

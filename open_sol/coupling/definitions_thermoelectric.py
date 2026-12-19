@@ -174,7 +174,8 @@ _COMMON_TEXT = (
     ' Both physics on one triangle / tetrahedron mesh (not tensor meshes, not across meshes), planar, axisymmetric or '
     '3D alike; J = sigma_dc (E - S grad T), q = S T J - k grad T. A stationary study iterates heat and currents to '
     'their fixed point (relaxed / Anderson-mixed slots; a non-finite value raises); in a time-dependent study the '
-    'Peltier load lags one heat solve. Not in optimization studies.')
+    'Peltier load lags one heat solve. Not in optimization studies; electric_currents only (not electric_currents_ac: '
+    'a static Seebeck drive has no phasor; not electric_currents_transient: its solver has no Seebeck load).')
 
 SEEBECK_TYPE = CouplingType(
     SEEBECK_COUPLING, 'Seebeck effect (heat -> electric currents)', HEAT_TYPE_NAME, CURRENTS_TYPE_NAME,

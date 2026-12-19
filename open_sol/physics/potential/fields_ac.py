@@ -34,6 +34,7 @@ TERMINAL_DRIVES = ('voltage', 'current', 'floating', 'circuit')
 TERMINAL_RESULT_KEYS = ('voltage_re', 'voltage_im', 'current_re', 'current_im', 'impedance_re', 'impedance_im',
                         'power')
 TERMINAL_RESULT_UNITS = ('V', 'V', 'A', 'A', 'Ohm', 'Ohm', 'W')
+EXTERIOR_CURRENT_KEYS = ('exterior_current_re', 'exterior_current_im')   # infinite elements: the current to infinity
 PROBE_COMPONENTS = ('V_abs', 'V_phase', 'E_abs', 'J_abs')
 NODAL_FIELDS = ('V_re', 'V_im', 'V_abs')
 

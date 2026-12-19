@@ -47,6 +47,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   superposed in place into the fields' window views (`_superpose`: no work buffer); non-voltage potentials come from
   the per-step `UnitSolve` on host fluxes (no sync per step); held fluxes superpose the host float64 basis fluxes,
   never the float32 fields. Electrolytes are refused there (rho_ion is not a superposed plane).
+- Snapshots (tensor): solution_state adds the published `_amplitudes`, `_drive_time` and the host `_basis_fluxes` to the
+  fields (voltage() and the superposed held_flux read them); never `_drive_amplitudes` / `_drive_fluxes` (the next
+  drive solve's start). Without waveforms held_flux still reads the live system (FieldSnapshots convention).
 - Non-voltage regions without waveforms (`_solve_drives`, both kinds): no stored bases; unit solves give the drawn-half
   response once per operator change, then a real held solve (regions at their potentials), the Schur correction and
   a last held solve: fields, q_joule (quadratic, not superposable) and rho_ion stay exact. A linear electrolyte with
@@ -144,6 +147,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   reference mesh's; ALE has its own electrostatic force).
 - Self-test `selftests_forces.py` (parallel plates, tensor / triangles / mirrored half): the only check of the shared
   feature; the AC and magnetic readers are not separately checked (they reuse surface_totals unchanged).
+- Both force types run in 2D and 3D: `scalar_outputs_dimensions=True` on electrostatics / electric_currents and
+  electric_currents_ac (planar 2D declares force_x / _y, torque_z only; model sub file). A new wrapper around their
+  scalar_outputs must pass dimensions= through to `with_force_scalars`' function (it is the outermost one).
 
 ## Motional EMF / inductionless MHD (`mhd.py`; couplings in `coupling/definitions_mhd.py`)
 - Tensor-grid planar electric_currents only (`enable_motional_emf`, called by the EMF coupling's create, refuses the
@@ -198,6 +204,10 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   the Seebeck load, terminal matrices, `operator_tensor()`) is the strained one. A new assembly path must go through
   it too. 3D tetrahedra then assemble a full 3 x 3 tensor although their sigma_dc arrays are diagonal. The base must
   be isotropic where Delta != 0 (raises); renderer material fields still show the unstrained sigma_dc.
+- Piezoresistivity and Seebeck are electric_currents only (the coupling types' target / source type: validation
+  refuses the AC / transient types). Wiring them there is not cheap: both solvers assume diagonal sigma per axis
+  (admittivity, stretch SplitCoefficient constants, pole coefficients, per-axis J / q_joule / loss window) and have
+  no temperature_gradient slot or Seebeck load (AC: a static drive has no phasor).
 
 ## Open boundaries (`open_boundaries.py`: infinite_elements, periodic_condition)
 - Both features run on triangles and tetrahedra for electric_currents, electrostatics, electric_currents_ac and
@@ -238,8 +248,11 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   transient through `ContactLayerHost._split_contact_layers` (split_interface + split_dof_map on the full map, then
   `interface_coupling_matrix` added to the operator; G in conduction, C in capacitance for transient).
 - Facets are oriented out of the first selected object that holds them (positive film current leaves that object).
-  Facets on the outer surface or with no solved neighbour are dropped silently, except next to an unsolved held /
-  driven region in DC (`check_dc_contact_layers` raises: the held side would be split away from the film).
+  Facets on the outer surface or with fewer than two solved neighbours carry no film (`ContactLayer.dropped`): the
+  solvers' finalize reports the outer-surface count as a finalize_note (a selected object meeting the window: normal)
+  and the unsolved-neighbour count as a finalize_warning (`contact_layer_notes` / `_warnings`); no facet kept raises
+  (`film_sides`), as does one next to an unsolved held / driven region in DC (`check_dc_contact_layers`: the held
+  side would be split away from the film).
 - DC solved mask (window & diagonal coefficient > 0) is fixed at create: a material change that makes a film side
   insulating later is not re-checked. A swept film parameter rebuilds the session (no sweep reuse).
 - Refused on film entities: voltage outlines, grounds / terminals (AC, transient), periodic ties and the infinite
@@ -263,6 +276,10 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - DC 2D over an insulator: carriers join the active map (fem gotcha); their centroid V mixes shell values with held
   orphan values (cosmetic). A shell lying in a model mirror plane is refused (DC); AC / transient have no mirror
   factors (as films). Scalars: DC shell_loss_ / shell_energy_<feature>, AC / transient <feature>_loss / _energy.
+- Shell + contact layer on one facet = one film whose potential is linear across d (h = sigma / d normal, G_s =
+  sigma d tangential, cross blocks K / 6): the exact energy of that profile, consistent to the thin-layer order, so
+  not refused. Pinned only as a sum (`selftests_shells.py` stack cases: equal tangential fields on both traces); no
+  exactly representable field separates the 1/3 : 1/6 split (V1'' = V2'' wherever the jump is polynomial).
 
 ## electric_currents_ac (`definition_ac.py`, `solver_ac_fem.py`, `fields_ac.py`)
 - A separate complex solver (`PotentialACFEMPhysics`, triangles planar / axisymmetric and straight tetrahedra), not
@@ -335,9 +352,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   restart it. A restart point (initial state, landing, switch flip) is followed by two backward-Euler steps (BDF2
   history only from points after it: an ideal edge makes phi jump right after the breakpoint) and its first step is
   not error-judged. `_landing_dt` is a copy of the magnetic one (potential imports only magnetic.circuit).
-- Adaptive steps work without a circuit (local error of phi at the free dofs); with one, FieldCircuit.step_error is
-  called with flux_scales = scale and flux_atol = ERROR_VOLTAGE_ATOL: the port 'flux linkage' is the terminal
-  potential (voltage_scale = scale, not scale / c as for magnetic coils).
+- Adaptive steps work without a circuit (local error of phi at the free dofs, the pole states and P); with one,
+  FieldCircuit.step_error is called with flux_scales = scale and flux_atol = ERROR_VOLTAGE_ATOL: the port 'flux
+  linkage' is the terminal potential (voltage_scale = scale, not scale / c as for magnetic coils).
 - Factors: an LRU (`factor_cache`, default 3) of real LDL^T factors keyed by c0 / dt within SCALE_MATCH (t + dt
   rounding); the time_step operators (BE, BDF2 ratio 1) are evicted last; each landing step is a new factorisation.
   A material change rebuilds G / C and drops every kept factor (circuit operator_changed()).
@@ -370,8 +387,10 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   new operator (`_operator_matrix`, `_split_poles`), so it still depends only on s = c0 / dt (the factor LRU holds).
   Drude elements leave G (their conduction is the Drude term: J = -sigma grad u, tau u' + u = phi); `dc_sigma` keeps
   the static sigma for the stationary check and the DC start (beta = 1). The pole states ride in `_past` beside phi
-  (history on the same points and scheme), in `solution_state` and the restore; the adaptive error judges phi
-  only. A material change that changes the pole layout (`same_layout`) mid-run raises (the states do not map); poles
+  (history on the same points and scheme), in `solution_state` and the restore; the adaptive error judges them
+  with phi (`TransientPoles.error_states`: q of every pole dof and Lorentz r / omega_0, potential-like, phi's
+  weights) and the ferroelectric P (atol FERRO_ERROR_FRACTION x ferro_ps; a P reversal kink shortens the steps
+  there). A material change that changes the pole layout (`same_layout`) mid-run raises (the states do not map); poles
   in the infinite-element layer are refused. eps_dc_loss and fractional (alpha != 0 / beta != 1) relaxations have no
   finite pole form: validation errors and the solver raises. Totals: joule_loss includes the Drude dissipation,
   dielectric_loss the relaxation / pole losses, electric_energy the polarisation energy, kinetic_energy the Drude
@@ -457,7 +476,11 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   (electrolyte, Robin / Stern) and two regions on grounded planes.
 - Mutually exclusive with infinite_elements and periodic_condition (both orders raise); not axisymmetric, not on a
   moving mesh; every trace dof must be active (an insulator beside an exterior face raises at assembly).
-- exterior_flux(): the flux into the exterior from the block's row sums (drawn window, no mirror factor).
+- exterior_flux(): the flux into the exterior from the block's row sums (drawn window, no mirror factor). Scalar
+  `exterior_current` / `exterior_charge` (solver.EXTERIOR_SCALAR_NAMES, `_exterior_scalars`) with a bem_exterior or
+  an infinite-element layer (minus `system.infinity_reaction()`: the dofs the layer's conditions own), x 2 per model
+  mirror plane (the whole window is imaged, not touch-based); AC `exterior_current_re` / `_im`, transient
+  `exterior_current` = minus `_infinity_current`. Declared by `has_infinite_elements` / `enabled_exterior`.
 
 ## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`)
 - PotentialPhysics designs the kind's xx / yy coefficient arrays (sigma_dc or eps_dc; the coefficient carries

@@ -324,9 +324,12 @@ class PhysicsType:
     build_time_estimate: Callable | None = None
     # scalar_outputs(settings_values, physics_spec) -> tuple of names the solver's scalars() reports (derived values:
     # <physics>_<name>; physics_spec for names that follow its features, CPU only); scalar_outputs_help (units,
-    # meaning; describe) is required with it
+    # meaning; describe) is required with it; scalar_outputs_dimensions True: it also takes dimensions= (the model's
+    # spec.dimensions, for names that differ between 2D and 3D runs of one type); call it through
+    # physics_scalar_outputs, never directly
     scalar_outputs: Callable | None = None
     scalar_outputs_help: str = ''
+    scalar_outputs_dimensions: bool = False
     # model dimensions the type runs in: (2,) 2D only, (3,) 3D only (spec v2 size_z set), (2, 3) both, 1 = 1D models
     # (size_y null: a 2D Domain one cell across, symmetry 2.20); validate rejects a mismatch. A 3D-capable type builds
     # on core.domain3d.Domain3D (see the core sub file, 3D contracts)
@@ -1158,6 +1161,16 @@ def output_field_names(spec, registry):
     return _field_names(spec, registry, include_outputs=True)
 
 
+def physics_scalar_outputs(physics_type, settings_values, physics_spec, dimensions) -> tuple:
+    """PhysicsType.scalar_outputs of an instance in a model of `dimensions` (passed on when the type declares
+    scalar_outputs_dimensions); () without scalar_outputs."""
+    if physics_type.scalar_outputs is None:
+        return ()
+    if physics_type.scalar_outputs_dimensions:
+        return tuple(physics_type.scalar_outputs(settings_values, physics_spec, dimensions=dimensions))
+    return tuple(physics_type.scalar_outputs(settings_values, physics_spec))
+
+
 def scalar_output_names(spec, registry, parameters=None):
     """Expression name '<physics>_<scalar>' -> (physics instance, scalar) of every PhysicsType.scalar_outputs, settings
     resolved over `parameters` (None: the spec's own), and of the CouplingType.target_scalar_outputs of every enabled
@@ -1172,7 +1185,7 @@ def scalar_output_names(spec, registry, parameters=None):
             settings_values = resolve_values(physics_type.settings, physics_spec.settings, parameters)
         except (ValueError, TypeError, AttributeError):   # reported by validation
             continue
-        for scalar in physics_type.scalar_outputs(settings_values, physics_spec):
+        for scalar in physics_scalar_outputs(physics_type, settings_values, physics_spec, spec.dimensions):
             names[f'{physics_spec.name}_{scalar}'] = (physics_spec.name, scalar)
     for coupling_spec in spec.couplings:   # CouplingType.target_scalar_outputs, reported by the target solver
         if not coupling_spec.enabled:

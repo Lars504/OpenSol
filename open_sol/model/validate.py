@@ -46,8 +46,8 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DER
                      coupling_role_text, coupling_type_accepts, coupling_writes, default_precision_ignored,
                      effective_coupling_every, with_default_precision, with_node_precision, feature_precision_misfit,
                      fill_defaults, get_registry, memory_check_level, output_field_names, param_visible,
-                     restricted_feature_precisions, short_repr, solver_backend, solver_grid, solver_misfit,
-                     state_field_names, subpixel_smoothing_physics, valid_every)
+                     physics_scalar_outputs, restricted_feature_precisions, short_repr, solver_backend, solver_grid,
+                     solver_misfit, state_field_names, subpixel_smoothing_physics, valid_every)
 from .spec import OUTER_FACES, OUTER_FACES_3D, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS, outer_faces
 from .symmetry_check import symmetry_issues
 from .triangle_meshing import mirror_mismatch
@@ -986,7 +986,8 @@ class _Validator:
         """Scalar output names (E5): identifiers, unique, not a field of the same type, no parameter named
         '<physics>_<scalar>'; valid ones join self.scalar_names."""
         owner = f"physics type '{physics_type.name}' scalar_outputs"
-        scalars, ok = self._call(path, owner, lambda: list(physics_type.scalar_outputs(values, physics)))
+        scalars, ok = self._call(path, owner, lambda: list(physics_scalar_outputs(physics_type, values, physics,
+                                                                                  self.spec.dimensions)))
         if not ok:
             return
         field_names = {info.name for info in physics_type.state_fields + physics_type.output_fields}

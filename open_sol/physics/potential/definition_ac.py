@@ -38,9 +38,9 @@ from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shel
 from .definition_matrices import admittance_matrix_feature, admittance_memory_items, matrix_column_count
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
 from .fields_ac import (CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS,
-                        DISPERSION_PROPERTY_NAMES, OPTIONAL_DISPERSION_SCHEMA, POLE_TABLE_PROPERTIES,
-                        PROBE_COMPONENTS, RELAXATION_ARRAYS, TERMINAL_DRIVES, TERMINAL_RESULT_KEYS,
-                        TERMINAL_RESULT_UNITS, element_field_names)
+                        DISPERSION_PROPERTY_NAMES, EXTERIOR_CURRENT_KEYS, OPTIONAL_DISPERSION_SCHEMA,
+                        POLE_TABLE_PROPERTIES, PROBE_COMPONENTS, RELAXATION_ARRAYS, TERMINAL_DRIVES,
+                        TERMINAL_RESULT_KEYS, TERMINAL_RESULT_UNITS, element_field_names)
 
 CURRENTS_AC_TYPE_NAME = 'electric_currents_ac'   # = selftests_ac.CURRENTS_AC_TYPE_NAME (not imported)
 _GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
@@ -541,7 +541,8 @@ def _time_estimate(settings_values, mesh, context):
 
 def _scalar_outputs(settings_values, physics_spec):
     """joule_loss, dielectric_loss, electric_energy, <terminal>_<key> per enabled terminal, <ground>_current_re / _im
-    per ground, <layer>_<key> per enabled contact_layer, <shell>_<key> per enabled current_shell."""
+    per ground, <layer>_<key> per enabled contact_layer, <shell>_<key> per enabled current_shell, exterior_current_re
+    / _im with infinite_elements."""
     names = ['joule_loss', 'dielectric_loss', 'electric_energy']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'terminal':
@@ -550,6 +551,8 @@ def _scalar_outputs(settings_values, physics_spec):
             names.extend((f'{feature.name}_current_re', f'{feature.name}_current_im'))
     names.extend(contact_layer_scalar_names(physics_spec, 'ac'))
     names.extend(current_shell_scalar_names(physics_spec, 'ac'))
+    if has_infinite_elements(physics_spec):
+        names.extend(EXTERIOR_CURRENT_KEYS)
     return tuple(names)
 
 
@@ -581,8 +584,9 @@ _SCALARS_HELP = (
     'eps(omega) |E|^2 / 4 (the stored energy of a non-dispersive medium; with dispersion the field energy at Re eps, '
     'not the Brillouin energy of the polarisation; Drude kinetic energy excluded); per enabled terminal <terminal>_'
     + ', <terminal>_'.join(TERMINAL_RESULT_KEYS) + '; per ground '
-    '<ground>_current_re / _im. Whole device: 2D planar x thickness, axisymmetric whole rings. The terminal powers '
-    'sum to joule_loss (contact layers included).')
+    '<ground>_current_re / _im; with infinite_elements exterior_current_re / _im [A]: the current to infinity '
+    '(out of the window through the layer, > 0 out). Whole device: 2D planar x thickness, axisymmetric whole rings. '
+    'The terminal powers sum to joule_loss (contact layers included).')
 _PHYSICS_DESCRIPTION = (
     'Frequency-domain electric currents: -div((sigma(omega) + j omega eps0 eps(omega)) grad V) = 0 with phasors '
     'exp(+j omega t) of peak amplitude, conduction and displacement currents in every material (insulators carry '
@@ -682,6 +686,7 @@ ELECTRIC_CURRENTS_AC = PhysicsType(
     # the film split and matrices (definition_contact_layers), the shell matrices (definition_shells)
     build_time_estimate=with_shell_build_time(contact_layer_build_time),
     scalar_outputs=with_force_scalars(_scalar_outputs),
+    scalar_outputs_dimensions=True,   # force scalars: planar 2D lists force_x / _y, torque_z only
     scalar_outputs_help=_SCALARS_HELP + FILM_SCALARS_HELP['ac'] + SHELL_SCALARS_HELP['ac'] + force_scalars_help(
         None, ' Time averages; 2D planar here the whole device (x thickness: N, N m), not per unit depth.'),
     solver_roles={'linear': CURRENTS_AC_LINEAR_ROLE},

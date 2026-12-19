@@ -562,6 +562,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   `FEMDiffusionPhysicsCommon.set_infinite_elements(mask, kind, centre, axis, pole_distance)` builds the map (3D
   magnetostatics overrides it with its own background-field layer), `infinite` / `infinite_faces` (the reached window
   faces), and a reached face takes only Neumann 0 or Dirichlet reference_value (set_face_bc raises otherwise).
+  `infinity_reaction()` sums the reaction over the dofs those two conditions own (`_dof_owner` sequences, so a later
+  condition's shared dof counts there): the flux from infinity; keep the handle pair (`_infinite_conditions`) if the
+  holds change.
 - A planar 2D layer holds no net line charge with the outer surface at infinity: ln r' diverges there (and the natural
   condition would force zero total flux). Fix u = 0 there only for charge-neutral fields (dipoles); a monopole needs a
   finite pole (pole_distance > thickness) with a held value, or a held electrode taking the charge.

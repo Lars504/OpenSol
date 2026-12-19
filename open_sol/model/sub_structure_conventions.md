@@ -375,8 +375,10 @@ templates, describe. Current state, no changelog.
   scalar_outputs with `with_force_scalars(own, dims)` and appends `force_scalars_help(dims)`, never a copy. Its
   runtime `ForceTotal` reports the scalars itself: `solver_hooks.ScalarFeature.feature_scalars(solver)`, merged by
   `Session._physics_scalars` into the solver's `scalars()` (the one scalar read), so a new feature total needs no
-  edit of the solver classes. Types running in 2D and 3D (dims None) declare all six suffixes; their planar 2D runs
-  report 0 for the out-of-plane ones (scalar_outputs never sees the dimension). Mirror planes, sector copies and the
+  edit of the solver classes. Types running in 2D and 3D (dims None) set `PhysicsType.scalar_outputs_dimensions`
+  (their scalar_outputs then gets dimensions=, through `schema.physics_scalar_outputs`, the only caller; without it
+  the force names raise), so planar 2D declares force_x / _y, torque_z only and ForceTotal reports the same
+  (declared_force_suffixes of the model's dimensions). Mirror planes, sector copies and the
   infinite-element layer are resolved at apply (build errors where geometry decides; validation repeats them on
   bounding boxes / shared objects).
 - BuildContext masks: the cached ones (`object_window_mask`, `object_box_mask`, `perimeter_mask` / `_weights`) are

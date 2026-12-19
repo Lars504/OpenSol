@@ -18,15 +18,16 @@ from ...fem.diffusion import FEMDiffusionPhysicsBase, coefficient_tensor, elemen
 from ...fem.indicators import diffusion_indicator
 from ...fem.mesher import MERGE_TOLERANCE
 from ...fem.renderer import FEMFieldRenderer
-from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, checked_coefficient, facet_nodes,
-                             film_flux, film_jump, film_quadratic, film_trace_terms, make_contact_layer)
+from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, checked_coefficient,
+                             contact_layer_notes, contact_layer_warnings, facet_nodes, film_flux, film_jump,
+                             film_quadratic, film_trace_terms, make_contact_layer)
 from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS, species_concentration
 from .piezoresistive import RESISTIVITY_CHANGE_SLOT, piezoresistive_tensor
 from .shells import DCShellMixin
-from .solver import (DRIVE_VOLTAGE_PREFIX, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT, RENDERERS, SEEBECK_ARRAY,
-                     SEEBECK_SLOT, IonicMedium, _face_held_by, electrolyte_scalars, faces_touch_mirror, held_face_bc,
-                     ionic_medium)
+from .solver import (DRIVE_VOLTAGE_PREFIX, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT,
+                     RENDERERS, SEEBECK_ARRAY, SEEBECK_SLOT, IonicMedium, _face_held_by, electrolyte_scalars,
+                     faces_touch_mirror, held_face_bc, ionic_medium)
 from .terminal_matrix import fem_terminal_matrix, kind_matrix
 
 
@@ -564,7 +565,8 @@ class FEMPotentialMixin(DCShellMixin):
         elements (one per facet; contact_layers.oriented_facets): the jump term h (V_in - V_out) with h = conductance
         G [S/m^2] (electric_currents, > 0) or capacitance C [F/m^2] (electrostatics, > 0) per area (a number, one per
         mesh facet or a callable f(points, facets), checked real >= 0 at every evaluation); the other one must be 0.
-        Facets on the outer surface or beside an unsolved element (no conductivity / outside the window) are dropped.
+        Facets on the outer surface or beside an unsolved element (no conductivity / outside the window) are dropped
+        (counted: finalize_notes / finalize_warnings; all dropped: ValueError).
         fem.diffusion add_interface_layer on the elements solved at this call (the coefficient diagonal > 0 in the
         window): before the first assembly, the periodic ties and tied electrodes on split dofs raise there. Returns
         the ContactLayer (its film flux / loss: contact_layer_values)."""
@@ -637,7 +639,22 @@ class FEMPotentialMixin(DCShellMixin):
         scalars.update({f'{DRIVE_VOLTAGE_PREFIX}{region.name}': self.voltage(region) for region in self.drive_regions})
         scalars.update(self._film_scalars())
         scalars.update(self._shell_scalars())
+        scalars.update(self._exterior_scalars())
         return scalars
+
+    def _exterior_scalars(self) -> dict:
+        """{exterior_current | exterior_charge (EXTERIOR_SCALAR_NAMES): flux_unit} with an open boundary: the flux
+        leaving into the BEM exterior (exterior_flux) or to infinity through an infinite-element layer (minus
+        system.infinity_reaction), > 0 out; whole rings on (r, z), x 2 per model mirror plane (the window's images
+        share the exterior); {} without either."""
+        if self.system.exterior is not None:
+            flux = self.exterior_flux()
+        elif self.infinite is not None:
+            flux = -self.system.infinity_reaction()
+        else:
+            return {}
+        mirror = touch_factor(self.mirror_faces, self.mirror_faces) if self.mirror_faces else 1.0
+        return {EXTERIOR_SCALAR_NAMES[self.kind]: flux * self._ring_scale() * mirror}
 
     def _ring_scale(self) -> float:
         """ring_angle on (r, z) (system loads and reactions are per radian), else 1."""
@@ -830,11 +847,16 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         self.electrolytes = []   # ElectrolyteRegions of add_electrolyte_region, reported by scalars()
         self.ionic_media = []    # IonicMedium per add_electrolyte, mask_window = host bool per element
         self.runtime_warnings = []
+        self.finalize_warnings = []
         self._mean_potential = np.zeros(domain.mesh.n_elements)   # element mean V of the last solve (ionic terms)
         self.prepare(domain)
 
     def finalize(self) -> None:
+        """Assemble (fails early on unanchored regions); warnings on contact layers that lost selected facets."""
         self.rebuild_operator()
+        label = f"{self.spec.label} '{self.name}'"
+        self.finalize_warnings = contact_layer_warnings(self.contact_layers, label)
+        self.finalize_notes = contact_layer_notes(self.contact_layers, label)
 
     def solution_state(self, materials=False) -> dict:
         """FEMPotentialMixin.solution_state plus the element mean V of the ion concentrations."""

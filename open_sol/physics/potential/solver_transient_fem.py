@@ -16,7 +16,7 @@ dofs, x scale (2D planar: thickness, axisymmetric: 2 pi, 3D: 1), so terminals + 
 (conservation_records).
 
 Steps (_sub_steps): every step(t, dt) runs sub-steps with core.time_stepping.StepController (max_step = time_step;
-adaptive_time_step on the local error of phi at the free dofs, and with an external circuit also
+adaptive_time_step on the local error of phi at the free dofs, the pole states and P, and with an external circuit also
 FieldCircuit.step_error with the ports' terminal voltages as their 'flux linkages'), landing on the drive waveforms'
 and the circuit's breakpoints and switching events. Each sub-step is an _attempt (no committed state changes), then
 _accept-ed or _discard-ed (a circuit Newton failure retakes it shorter, a switching event retakes it to its time).
@@ -112,7 +112,8 @@ from ...fem.sampling3d import evaluate_lagrange_3d
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..magnetic.circuit import RecycledFactor
-from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic
+from .contact_layers import (TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, contact_layer_notes,
+                             contact_layer_warnings, film_flux, film_jump, film_quadratic)
 from .shells import ShellHost
 from .dispersion_transient import PoleState, pole_memory_items, transient_poles
 from .ferroelectric import (QUADRATIC_ROWS, FerroelectricTerm, FerroSubstepError, ferro_memory_items,
@@ -120,9 +121,9 @@ from .ferroelectric import (QUADRATIC_ROWS, FerroelectricTerm, FerroSubstepError
 from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS,
                         PERMITTIVITY_ARRAYS)
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, FERRO_PARAMETERS,
-                               INITIAL_STATES, TRANSIENT_NODAL_FIELDS, TRANSIENT_PROBE_COMPONENTS,
-                               TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS, TRANSIENT_TOTALS,
-                               transient_field_names)
+                               EXTERIOR_CURRENT_SCALAR, INITIAL_STATES, TRANSIENT_NODAL_FIELDS,
+                               TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
+                               TRANSIENT_TOTALS, transient_field_names)
 from .solver_ac_fem import (ORDERS, POST_CHUNK, DispersionHost, OpenBoundaryHost, claim_boundary,
                             element_rule_values, locate_window_point, propagated_held, terminal_partition,
                             terminal_ties)
@@ -136,6 +137,7 @@ SCALE_MATCH = 1e-9               # relative: operator scales c0 / dt this close 
 MAX_STEP_ATTEMPTS = 100_000
 MAX_EVENT_RETAKES = 64
 SERIES_VALUE_BYTES = 32          # one Python float in a series list (object + list slot), for the memory estimate
+FERRO_ERROR_FRACTION = 1e-6      # x ferro_ps: absolute tolerance of P in the adaptive local-error norm
 # ferroelectric Newton (_ferro_solve): the magnetic transient's line-search rules
 DEFAULT_NONLINEAR_TOLERANCE = 1e-6   # relative change of phi of a full Newton step that ends a step
 DEFAULT_NONLINEAR_MAX_ITERATIONS = 50
@@ -452,8 +454,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
                              'antiperiodic condition: without one the potential has no reference')
         self._check_initial()
         self._build_host()
-        if self.dimensions == 3:
-            self.finalize_warnings = sliver_warnings(self.domain.mesh)
+        self.finalize_warnings = ((sliver_warnings(self.domain.mesh) if self.dimensions == 3 else [])
+                                  + contact_layer_warnings(self.contact_layers, self._label()))
+        self.finalize_notes = contact_layer_notes(self.contact_layers, self._label())
 
     def materials_changed(self, names) -> None:
         # sigma_dc / eps_dc, the dispersion arrays and the ferroelectric ones (a change during the run raises at the
@@ -524,8 +527,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         accepted time; dissipated_energy, input_energy, numerical_dissipation, hysteresis_energy [J] since the start),
         per terminal
         <terminal>_<TRANSIENT_TERMINAL_KEYS>,
-        per ground <ground>_current; whole device (2D planar x thickness, axisymmetric whole ring); {} before the
-        initial state."""
+        per ground <ground>_current, with infinite elements exterior_current [A] (the current to infinity, > 0 out);
+        whole device (2D planar x thickness, axisymmetric whole ring); {} before the initial state."""
         if not self._started:
             return {}
         values = dict(self._totals)
@@ -537,6 +540,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
             values.update({f'{layer.name}_{key}': value for key, value in
                            zip(TRANSIENT_FILM_SCALAR_KEYS, self.contact_layer_values(layer, self.values, self._rate))})
         values.update(self._shell_scalars(self.values))   # <shell>_loss [W], _energy [J]
+        if self._infinite is not None:   # the current to infinity, > 0 out (_infinity_current flows in)
+            values[EXTERIOR_CURRENT_SCALAR] = -self._infinity_current
         return values
 
     def contact_layer_values(self, layer, values, rate) -> tuple:
@@ -1454,17 +1459,36 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
                                 f'{change:.3g})')
 
     def _step_error(self, step, previous) -> float:
-        """Local-error norm of an attempt (1 = on tolerance): phi at the free dofs (the pole states follow phi and are
-        not judged) from the points after the restart point (bdf_local_error of the step's order; weights
-        time_tolerance |phi| + ERROR_VOLTAGE_ATOL), with an external circuit the larger of that and
-        FieldCircuit.step_error (rtol = time_tolerance; the ports' 'flux linkages' are the terminal potentials:
-        flux_scales = scale, flux_atol = ERROR_VOLTAGE_ATOL)."""
-        free = self._host.free
+        """Local-error norm of an attempt (1 = on tolerance): the largest of phi at the free dofs, the dielectric
+        dispersion's pole states (TransientPoles.error_states: potential-like, same weights) and the ferroelectric P
+        (weights time_tolerance |P| + FERRO_ERROR_FRACTION ferro_ps per material point), each from the points after
+        the restart point (bdf_local_error of the step's order; phi weights time_tolerance |phi| +
+        ERROR_VOLTAGE_ATOL), with an external circuit also FieldCircuit.step_error (rtol = time_tolerance; the ports'
+        'flux linkages' are the terminal potentials: flux_scales = scale, flux_atol = ERROR_VOLTAGE_ATOL)."""
+        host = self._host
+        free = host.free
         kept = self._past[:self._since_restart]
         times = [step.time] + [point[0] for point in kept]
+        order = 1 if previous is None else 2
         values = [step.values[free]] + [point[1][free] for point in kept]
-        error = bdf_local_error(1 if previous is None else 2, times, values)
+        error = bdf_local_error(order, times, values)
         norm = error_norm(error, values[0], values[1], rtol=self.time_tolerance, atol=ERROR_VOLTAGE_ATOL)
+        if host.poles is not None:
+            states = [step.poles] + [point[2] for point in kept]
+            if any(state is None for state in states):
+                raise RuntimeError(f'{self._label()}: a history point without pole states (dispersion added mid-run)')
+            states = [host.poles.error_states(state) for state in states]
+            error = bdf_local_error(order, times, states)
+            norm = max(norm, error_norm(error, states[0], states[1], rtol=self.time_tolerance,
+                                        atol=ERROR_VOLTAGE_ATOL))
+        if host.ferro is not None:
+            states = [None if step.ferro is None else step.ferro[0]] + [point[3] for point in kept]
+            if any(state is None for state in states):
+                raise RuntimeError(f'{self._label()}: a history point without ferroelectric state')
+            polarisations = [state.P for state in states]
+            error = bdf_local_error(order, times, polarisations)
+            norm = max(norm, error_norm(error, polarisations[0], polarisations[1], rtol=self.time_tolerance,
+                                        atol=FERRO_ERROR_FRACTION * host.ferro.model.ps))
         if self.circuit is not None:
             ports = len(self.circuit.system.port_names)
             norm = max(norm, self.circuit.step_error(rtol=self.time_tolerance, flux_scales=np.full(ports, self.scale),
@@ -1726,9 +1750,12 @@ def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, ti
         host.append(('Joule loss window of the heat coupling (float64 and element ids per element)',
                      (FLOAT64_BYTES + INT64_BYTES) * float(n_elements)))
     host.extend(pole_memory_items(pole_dofs, pole_entries, pole_term_rows, past + 1, entries))
+    rows = float(ferro_elements) * (QUADRATIC_ROWS[dimensions] if local in (6, 10) else 1)
     if ferro_elements:
-        rows = float(ferro_elements) * (QUADRATIC_ROWS[dimensions] if local in (6, 10) else 1)
         host.extend(ferro_memory_items(rows, ferro_elements, local, dimensions, entries, past))
+    if adaptive and (pole_dofs or ferro_elements):   # _step_error: the judged states of past + 1 points + 3 work
+        host.append(('adaptive local error of the pole states (q, Lorentz r: up to 2 per pole dof) and P (float64)',
+                     (past + 4) * FLOAT64_BYTES * (2.0 * float(pole_dofs) + dimensions * rows)))
     if n_records:
         host.append(('terminal and total series (Python floats)',
                      SERIES_VALUE_BYTES * float(n_records)

@@ -164,7 +164,8 @@ class TransientPoles:
         self._gather_drude = self.gather[self._drude]
         self._tau_debye = table[self._debye, 0]
         self._tau_drude = table[self._drude, 0]
-        self._omega_sq = table[self._lorentz, 0] ** 2
+        self._omega = table[self._lorentz, 0]
+        self._omega_sq = self._omega ** 2
         self._gamma = table[self._lorentz, 1]
         self.elements_mask = np.zeros(self.n_elements, dtype=bool)
         for term in self.terms:
@@ -200,6 +201,14 @@ class TransientPoles:
         current = np.zeros(self.size)
         current[self._drude] = q[self._drude]
         return PoleState(q, current)
+
+    def error_states(self, state) -> np.ndarray:
+        """Potential-like [V] vector of the integrated states of `state` for a local-error norm (the solver's adaptive
+        steps judge it like phi): q of every pole dof (Debye / Lorentz polarisation potential, Drude u), then the
+        Lorentz rates r / omega_0 (the weight of r in the pole's stored energy)."""
+        if not self._lorentz.size:
+            return state.q
+        return np.concatenate((state.q, state.current[self._lorentz] / self._omega))
 
     def history(self, weight, state, weight_previous=0.0, previous=None) -> tuple:
         """(H_q, H_r) = w_n x_n + w_n-1 x_n-1 of q and of the current (H_r only with Lorentz terms: their r; else

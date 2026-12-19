@@ -48,11 +48,12 @@ from ...fem.sampling3d import evaluate_lagrange_3d
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..magnetic.circuit import RecycledFactor
-from .contact_layers import AC_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic
+from .contact_layers import (AC_FILM_SCALAR_KEYS, ContactLayerHost, contact_layer_notes, contact_layer_warnings,
+                             film_flux, film_jump, film_quadratic)
 from .shells import ShellHost
 from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS,
-                        CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS, NODAL_FIELDS, PERMITTIVITY_ARRAYS, PROBE_COMPONENTS,
-                        RELAXATION_ARRAYS, TERMINAL_DRIVES, TERMINAL_RESULT_KEYS, element_field_names)
+                        CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS, EXTERIOR_CURRENT_KEYS, NODAL_FIELDS, PERMITTIVITY_ARRAYS,
+                        PROBE_COMPONENTS, RELAXATION_ARRAYS, TERMINAL_DRIVES, TERMINAL_RESULT_KEYS, element_field_names)
 from .terminal_network import maxwell_from_hybrid, principal_pivot
 
 ORDERS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Lagrange order
@@ -480,8 +481,9 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
             raise ValueError(f'{self._label()} needs a ground, a voltage-driven terminal, infinite elements or an '
                              'antiperiodic condition: without one the potential has no reference')
         self._build_host()
-        if self.dimensions == 3:
-            self.finalize_warnings = sliver_warnings(self.domain.mesh)
+        self.finalize_warnings = ((sliver_warnings(self.domain.mesh) if self.dimensions == 3 else [])
+                                  + contact_layer_warnings(self.contact_layers, self._label()))
+        self.finalize_notes = contact_layer_notes(self.contact_layers, self._label())
 
     def materials_changed(self, names) -> None:
         if set(names) & AC_OPERATOR_ARRAYS:
@@ -551,7 +553,8 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         """joule_loss [W] (time average int Re(Y) |E|^2 / 2: conduction Re sigma(omega) plus dielectric omega eps0
         (-Im eps(omega))), dielectric_loss [W] (its dielectric part), electric_energy [J] (time average int eps0
         Re eps(omega) |E|^2 / 4), per terminal <terminal>_<TERMINAL_RESULT_KEYS>, per ground <ground>_current_re /
-        _im; whole device (2D planar x thickness, axisymmetric whole ring); {} before a solve."""
+        _im, with infinite elements exterior_current_re / _im [A] (the current to infinity, > 0 out); whole device (2D
+        planar x thickness, axisymmetric whole ring); {} before a solve."""
         if self._n_harmonic_solves == 0:
             return {}
         values = dict(self._totals)
@@ -565,6 +568,8 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
             result = self.contact_layer_results(layer)
             values.update({f'{layer.name}_{key}': result[key] for key in AC_FILM_SCALAR_KEYS})
         values.update(self._shell_scalars(self.values, self._mean_square()))   # <shell>_loss [W], _energy [J]
+        if self._infinite is not None:   # the current to infinity, > 0 out (_infinity_current flows in)
+            values.update(zip(EXTERIOR_CURRENT_KEYS, (-self._infinity_current.real, -self._infinity_current.imag)))
         return values
 
     def contact_layer_results(self, layer) -> dict:

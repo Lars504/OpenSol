@@ -11,7 +11,10 @@ PotentialACFEMPhysics and PotentialTransientFEMPhysics). Host numpy; imports no 
 #   charge is counted from the inner to the outer side, > 0 out of the object) and an outer one. Facets on the outer
 #   surface (one element) or with no solved element are dropped; facets with exactly one solved side are kept apart
 #   (one_sided): harmless beside an insulator, refused beside a held electrode's unsolved elements (DC: a contact on
-#   an unsolved electrode is a Robin condition).
+#   an unsolved electrode is a Robin condition). Neither carries film: a layer losing every facet raises, one losing
+#   some reports the counts (ContactLayer.dropped: beside an unsolved element a finalize warning,
+#   contact_layer_warnings; on the outer surface, where a selected object meets the window, an info note,
+#   contact_layer_notes).
 # - Coefficients: a number, one per mesh facet (n_facets,) or a callable f(points (k, q, d), facets (k,)); real,
 #   finite, >= 0, checked here (fem.diffusion leaves callables unchecked: checked_coefficient wraps them so every
 #   evaluation is checked).
@@ -39,7 +42,8 @@ class ContactLayer:
     """Runtime of a contact_layer feature: sorted int64 mesh facets (2D edges, 3D faces) joining two solved elements,
     their inner / outer elements (module header), the one-sided facets [facet, unsolved element] (j, 2), the film's
     conductance G [S/m^2] and capacitance C [F/m^2] per area (checked_coefficient forms; the DC kinds read one: G for
-    electric_currents, C for electrostatics) and, DC, the fem.diffusion add_interface_layer handle."""
+    electric_currents, C for electrostatics), the selected facets carrying no film (outer surface, fewer than two
+    solved sides; film_sides) and, DC, the fem.diffusion add_interface_layer handle."""
     name: str
     facets: np.ndarray
     inner: np.ndarray
@@ -47,6 +51,7 @@ class ContactLayer:
     one_sided: np.ndarray
     conductance: object = 0.0
     capacitance: object = 0.0
+    dropped: tuple = (0, 0)   # (on the outer surface, with fewer than two solved sides) of the selected facets
     handle: int | None = None
     cache: dict = field(default_factory=dict, repr=False)   # trace terms per dof map (film_trace_terms)
 
@@ -123,10 +128,12 @@ def oriented_facets(mesh, parts, label) -> tuple:
 
 
 def film_sides(mesh, facets, inner, solved, label) -> tuple:
-    """(facets, inner, outer, one_sided) of oriented facets (oriented_facets): the kept facets (sorted, inner / outer
-    aligned) join two `solved` elements (host bool per element); one_sided (j, 2) int64 [facet, unsolved element] of
-    facets with one solved side; facets on the outer surface (one element) or with no solved side are dropped.
-    ValueError for repeated facets, an inner element not holding its facet, or no facet kept."""
+    """(facets, inner, outer, one_sided, dropped) of oriented facets (oriented_facets): the kept facets (sorted, inner
+    / outer aligned) join two `solved` elements (host bool per element); one_sided (j, 2) int64 [facet, unsolved
+    element] of facets with one solved side; facets on the outer surface (one element) or with no solved side are
+    dropped; dropped = (outer-surface facets, facets with fewer than two solved sides: one_sided included), the
+    selected facets carrying no film. ValueError for repeated facets, an inner element not holding its facet, or no
+    facet kept."""
     facets = np.asarray(facets, dtype=np.int64).reshape(-1)
     inner = np.asarray(inner, dtype=np.int64).reshape(-1)
     if facets.shape != inner.shape:
@@ -139,6 +146,7 @@ def film_sides(mesh, facets, inner, solved, label) -> tuple:
         raise ValueError(f'{label}: an inner element does not hold its facet')
     outer = np.where(first, pairs[:, 1], pairs[:, 0])
     two = outer >= 0
+    n_surface = int(facets.size - two.sum())
     facets, inner, outer = facets[two], inner[two], outer[two]
     solved = np.asarray(solved, dtype=bool)
     inner_solved, outer_solved = solved[inner], solved[outer]
@@ -146,20 +154,42 @@ def film_sides(mesh, facets, inner, solved, label) -> tuple:
     lone = inner_solved ^ outer_solved
     one_sided = np.stack([facets[lone], np.where(inner_solved[lone], outer[lone], inner[lone])], axis=1)
     if not keep.any():
-        raise ValueError(f'{label}: no selected boundary facet joins two solved elements (a contact layer lies between '
-                         'two conducting / dielectric regions inside the window; the outer surface and the outline of '
-                         'an unsolved region take no film)')
+        raise ValueError(f'{label}: none of the {facets.size + n_surface} selected boundary facets joins two solved '
+                         f'elements ({n_surface} on the outer surface, {facets.size} beside an unsolved element: a '
+                         'contact layer lies between two conducting / dielectric regions inside the window; the outer '
+                         'surface and the outline of an unsolved region take no film)')
     order = np.argsort(facets[keep])
-    return facets[keep][order], inner[keep][order], outer[keep][order], one_sided
+    dropped = (n_surface, int(keep.size - keep.sum()))
+    return facets[keep][order], inner[keep][order], outer[keep][order], one_sided, dropped
 
 
 def make_contact_layer(mesh, name, facets, inner, solved, conductance, capacitance, label) -> ContactLayer:
     """ContactLayer of oriented facets on the `solved` elements with checked coefficients (film_sides,
     checked_coefficient)."""
-    kept, inner, outer, one_sided = film_sides(mesh, facets, inner, solved, label)
+    kept, inner, outer, one_sided, dropped = film_sides(mesh, facets, inner, solved, label)
     return ContactLayer(name, kept, inner, outer, one_sided,
                         checked_coefficient(conductance, f'{label} conductance'),
-                        checked_coefficient(capacitance, f'{label} capacitance'))
+                        checked_coefficient(capacitance, f'{label} capacitance'), dropped=dropped)
+
+
+def contact_layer_warnings(layers, label) -> list:
+    """finalize_warnings of the films that lost selected facets beside an unsolved element (an insulator, a held
+    electrode body, outside the window: ContactLayer.dropped[1]), with the counts: such a film is shorter than drawn."""
+    warnings = []
+    for layer in layers:
+        surface, unsolved = layer.dropped
+        if unsolved:
+            warnings.append(f"{label} contact layer '{layer.name}': {unsolved} of {layer.n_facets + unsolved} "
+                            'selected interior facets carry no film (an unsolved element beside them: an insulator, '
+                            'a held electrode body or outside the window); the film covers the other facets only')
+    return warnings
+
+
+def contact_layer_notes(layers, label) -> list:
+    """finalize_notes (info) of the films whose selected outlines reach the outer surface (ContactLayer.dropped[0]:
+    those facets take no film, as the feature documents)."""
+    return [f"{label} contact layer '{layer.name}': {layer.dropped[0]} selected facets on the outer surface take no "
+            f'film ({layer.n_facets} interior facets carry it)' for layer in layers if layer.dropped[0]]
 
 
 def facet_nodes(mesh, facets) -> np.ndarray:
@@ -249,7 +279,9 @@ class ContactLayerHost:
         """A film on mesh facets (2D edges, 3D faces) oriented out of the `inner` elements (one per facet;
         oriented_facets), its conductance G [S/m^2] and capacitance C [F/m^2] per area (numbers, one per mesh facet or
         callables f(points, facets); real >= 0): the jump term G + j omega C (AC) / G and C (transient). Facets on the
-        outer surface or beside a non-window element are dropped. Before any ground, terminal, probe, current source,
+        outer surface or beside a non-window element are dropped (counted: finalize_notes / finalize_warnings; all:
+        ValueError).
+        Before any ground, terminal, probe, current source,
         infinite-element layer or host build (RuntimeError): the dofs are split again over every film (the values
         restart at 0). Periodic ties on split dofs, overlapping films: ValueError. Returns the ContactLayer."""
         label = f"{self._label()} contact layer '{name}'"
@@ -351,5 +383,5 @@ class ContactLayerHost:
 
 __all__ = ('AC_FILM_SCALAR_KEYS', 'ContactLayer', 'ContactLayerHost', 'DC_FILM_SCALAR_PREFIXES',
            'TRANSIENT_FILM_SCALAR_KEYS', 'TRANSIENT_FILM_UNITS', 'check_dc_contact_layers', 'checked_coefficient',
-           'facet_nodes', 'film_flux', 'film_jump', 'film_quadratic', 'film_sides', 'film_trace_terms', 'is_zero',
-           'make_contact_layer', 'oriented_facets')
+           'contact_layer_notes', 'contact_layer_warnings', 'facet_nodes', 'film_flux', 'film_jump', 'film_quadratic',
+           'film_sides', 'film_trace_terms', 'is_zero', 'make_contact_layer', 'oriented_facets')

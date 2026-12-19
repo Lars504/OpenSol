@@ -99,6 +99,7 @@ class FEMDiffusionSystemCommon:
         self.periodic = None
         self.reduction = None
         self.stretch = None   # fem.infinite_elements.InfiniteElementMap of an infinite-element layer, or None
+        self._infinite_conditions = None   # (add_fixed_dofs handle, add_held index or None) holding it at infinity
         self.exterior = None  # fem.bem_coupling.ExteriorBlock of a FEM-BEM exterior (set_exterior_block), or None
         self._capacity_diagonal = None   # lumped / nodal capacity of the last assembly per system dof (None: none)
         # optional extra operator term: extra_operator(element ids, their dofs (m, n_local) in the assembly numbering,
@@ -409,11 +410,23 @@ class FEMDiffusionSystemCommon:
                              'end on the window edge or on elements beyond it)')
         ids = entity_dofs(outer)
         self.stretch = mapping
-        if mapping.outside.any():
-            self.add_held(mapping.outside, 0.0)
-        self.add_fixed_dofs(ids, 0.0)
+        held = self.add_held(mapping.outside, 0.0) if mapping.outside.any() else None
+        self._infinite_conditions = (self.add_fixed_dofs(ids, 0.0), held)
         self.operator_dirty = True
         return ids
+
+    def infinity_reaction(self) -> float:
+        """Reaction (A u - b summed) of the last solve over the dofs the infinite-element layer's conditions own (its
+        outer surface and the held elements beyond it; a dof a later condition took counts there): the flux entering
+        the domain from infinity [c u per m; axisymmetric per radian], minus what the domain sends there. ValueError
+        without a layer."""
+        if self._infinite_conditions is None:
+            raise ValueError(f'{self.label()}: no infinite-element layer')
+        if self._load is None or self._dof_owner is None:
+            raise RuntimeError(f'{self.label()}: the flux to infinity needs a solve first')
+        handle, held = self._infinite_conditions
+        sequences = [self.fixed_dofs[handle][2]] + ([] if held is None else [self.held[held][2]])
+        return self.reaction(np.flatnonzero(np.isin(self._dof_owner, sequences)))
 
     # ---- FEM-BEM exterior (fem.bem_coupling) ----
     def set_exterior_block(self, block) -> None:

@@ -97,6 +97,9 @@ HELD_DRIVES = {'currents': ('voltage', 'floating', 'current'), 'electrostatics':
 _ALL_DRIVES = frozenset(drive for drives in HELD_DRIVES.values() for drive in drives)
 # Scalar output prefix of a non-voltage drive: voltage_<feature> = its solved potential [V] (PotentialPhysics.voltage).
 DRIVE_VOLTAGE_PREFIX = 'voltage_'
+# Scalar of the element meshes' open boundary (a bem_exterior or an infinite-element layer): the flux the window sends
+# into the unbounded exterior / to infinity (> 0 out; FEMPotentialMixin._exterior_scalars).
+EXTERIOR_SCALAR_NAMES = {'currents': 'exterior_current', 'electrostatics': 'exterior_charge'}
 # Scalar outputs of an electrolyte feature: <prefix><feature> = the ElectrolyteRegion attribute.
 ELECTROLYTE_SCALAR_PREFIXES = {'ionic_strength_': 'ionic_strength', 'debye_length_': 'debye_length'}
 
@@ -800,6 +803,22 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
     def _material_arrays(self) -> dict:
         materials = self.domain.materials
         return {name: getattr(materials, name) for name in self.spec.coefficient_arrays[:2]}
+
+    def solution_state(self, materials=False) -> dict:
+        """FieldSnapshots.solution_state plus the drive-unit amplitudes of the fields, their time and (waveforms) the
+        host basis fluxes: voltage() and the superposed held_flux read them (host scalars; the stored bases are not
+        copied). Without waveforms held_flux reads the live system, as every FieldSnapshots solver."""
+        fluxes = self._basis_fluxes
+        return {**super().solution_state(materials), 'amplitudes': dict(self._amplitudes),
+                'drive_time': self._drive_time,
+                'basis_fluxes': None if fluxes is None else {unit: list(values) for unit, values in fluxes.items()}}
+
+    def restore_solution(self, state) -> None:
+        super().restore_solution(state)
+        self._amplitudes = dict(state['amplitudes'])   # reassigned per superposition / drive solve, never mutated
+        self._drive_time = state['drive_time']
+        fluxes = state['basis_fluxes']
+        self._basis_fluxes = None if fluxes is None else {unit: list(values) for unit, values in fluxes.items()}
 
     def add_held_region(self, region: HeldRegion) -> HeldRegion:
         """Keep a voltage / terminal region for scalars(); returns it. Non-voltage drives go through add_drive_region."""

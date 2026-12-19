@@ -13,6 +13,7 @@ from ...fem.diffusion import element_means
 from ...fem.diffusion3d import FEMDiffusionPhysicsBase3D, coefficient_tensor_3d
 from ...fem.mesh3d import PLANE_TOLERANCE, sliver_warnings
 from ...fem.renderer3d import LagrangeSampleRenderer
+from .contact_layers import contact_layer_notes, contact_layer_warnings
 from .electrolyte import ION_CONCENTRATION_FIELDS
 from .renderer import THREE_D_FIELD_INFOS
 from .solver import REMEDY_TEXT, RENDERERS
@@ -58,9 +59,12 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         self.prepare(domain)
 
     def finalize(self) -> None:
-        """Assemble (fails early on unanchored regions); a warning on sliver elements."""
+        """Assemble (fails early on unanchored regions); warnings on sliver elements and on contact layers that lost
+        selected interior facets, notes on their outer-surface facets."""
         self.rebuild_operator()
-        self.finalize_warnings = sliver_warnings(self.domain.mesh)
+        label = f"{self.spec.label} '{self.name}'"
+        self.finalize_warnings = sliver_warnings(self.domain.mesh) + contact_layer_warnings(self.contact_layers, label)
+        self.finalize_notes = contact_layer_notes(self.contact_layers, label)
 
     def state(self) -> dict:
         """The 2D state names (V, E_x / E_y, the x / y fluxes, sources, coefficients, q_joule / rho_ion) plus E_z, the z
