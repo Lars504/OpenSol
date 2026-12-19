@@ -617,7 +617,7 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Not in an infinite-element layer (NotImplementedError at assembly); complex h refused on the real systems.
 - Naming: diffusion3d's `_shell` / `_extend_into_shell` are the PML shell (dofs outside the window), unrelated.
 
-## Laplace boundary elements (`bem_laplace.py`; runtime: physics/potential electrostatics_bem)
+## Laplace boundary elements (`bem_laplace.py`, `bem_hmatrix.py`; runtime: physics/potential electrostatics_bem)
 - Host numpy only (scipy inside `cholesky_columns`), flat P0 panels (triangles 3D, segments 2D), Galerkin single
   layer. `galerkin_lower` fills only the LOWER triangle (incl. the diagonal) and `cholesky_columns` factors it in
   place: never symmetrise or copy the matrix in between (one n x n float64 is the memory budget the estimators use).
@@ -627,7 +627,19 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   Changing a factor or RULE_POINTS changes the estimators in physics/potential/definition_bem.py (they import them).
 - Images (`LaplacePanels.mirrored`) enter with sign -1 (grounded plane); the 2D kernel's R0 shift is only valid
   without images (the image pair cancels it).
+- The tier dispatch is one function (`_tier_values`) shared by the dense blocks (`_pair_block`: galerkin_lower,
+  galerkin_rows of fem.bem_coupling) and the listed pairs (`galerkin_entries`: the H-matrix's near blocks and ACA rows /
+  columns): a tier change reaches all of them; never give the H-matrix a quadrature of its own, or its near field
+  stops equalling the dense matrix (the selftest compares the two).
 
+- H-matrix (`bem_hmatrix.py`; electrostatics_bem method 'aca' only, the FEM-BEM exterior stays dense): everything
+  inside is in cluster order (`ClusterTree.order`), products and `solve` take / return panel order. Blocks are stored
+  once with the LATER cluster as rows (the lower convention of galerkin_lower: the target is the later panel) and
+  used with their transpose, so the operator is exactly symmetric; a new block kind keeps that (CG and the
+  block-Jacobi Cholesky assume it). ACA runs in lockstep over batches of blocks (ragged segments): per-block or
+  per-entry Python loops there cost more than the arithmetic at 1e5 panels. Admissibility tests the boxes of the panel
+  corners, not the centroids. Changing LEAF_SIZE, ETA, ACA_BATCH_VALUES or the rank / near-leaf models changes the
+  estimators in physics/potential/definition_bem.py and solver_bem.hmatrix_bytes (they import them).
 - P1 traces (`galerkin_rows`, `double_layer_rows`, `surface_curls`, `trace_mass`; fem.bem_coupling): normals follow
   the corner order (3D counter-clockwise, 2D the LEFT normal of c0 -> c1); the double layer is set to 0 in a panel's
   own plane (coplanar pairs, the principal value), so own-face and seam-image pairs need no special case.

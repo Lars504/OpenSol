@@ -10,6 +10,8 @@ from ...core.circuit_export import REFERENCE_PIN
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.mirror import mirror_faces
+from ...fem.bem_hmatrix import (ACA_BATCH_VALUES, CG_MAX_ITERATIONS, CG_TOLERANCE_FACTOR, ETA, LEAF_SIZE,
+                                 aca_rank_model, near_leaf_count, values_per_panel)
 from ...fem.bem_laplace import CHUNK_VALUES, FAR_FACTOR, NEAR_FACTOR, RULE_POINTS, TOUCH_FACTOR
 from ...model.definition_helpers import EXPORT_CLASH_NOTE, apply_matrix_marker, numpy_calls, validate_points_inside
 from ...model.expressions import is_identifier
@@ -17,7 +19,8 @@ from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, Physics
 from ...solvers.sparse_direct import scipy_available
 from .definition_matrices import matrix_tables, node_subckt_export, subckt_pin_issues
 from .definition_terminals import MATRIX_CONVENTIONS
-from .solver_bem import DRIVES, FIELD_INFOS, MAX_PANELS, MAX_REFINEMENT, state_names
+from .solver_bem import (ACA_TOLERANCE, AUTO_DENSE_PANELS, DRIVES, FIELD_INFOS, MAX_PANELS, MAX_REFINEMENT, METHODS,
+                         resolve_method, state_names)
 from .terminal_network import mutual_from_maxwell
 
 TYPE_NAME = 'electrostatics_bem'   # = selftests_bem.TYPE_NAME (selftests never import this)
@@ -26,7 +29,7 @@ CONDUCTOR_FEATURE = 'conductor'
 MATRIX_FEATURE = 'capacitance_matrix'
 PROBE_FEATURE = 'potential_probe'
 _GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
-_PANEL_LIMIT = 200_000
+_PANEL_LIMIT = 2_000_000
 # recipe (uncalibrated): float64 arrays a dense block streams per (target, panel) pair (centroid distances, ratio,
 # kernel, the lower-triangle test and listing); listed pairs per panel within TOUCH / NEAR / FAR_FACTOR diameters on a
 # smooth surface (3D: ~ pi rho^2 / 0.43 panels of area 0.43 d^2 within rho d; 2D: 2 rho along a curve), half of them
@@ -38,6 +41,16 @@ _ANALYTIC_BYTES = {3: 60 * 3 * FLOAT64_BYTES, 2: 20 * 2 * FLOAT64_BYTES}
 _PRODUCT_BYTES = 8 * FLOAT64_BYTES
 _FIELD_ARRAYS = 10
 _FACE_AREA = math.sqrt(3.0) / 4.0   # x h^2: an equilateral face of edge h
+# H-matrix recipe (uncalibrated; values per panel: fem.bem_hmatrix.values_per_panel): an ACA step streams the entry
+# generator's ~_BLOCK_ARRAYS arrays per generated value plus the gathers / reductions of the k earlier factors (3 k
+# values) and ~_ACA_STEP_CALLS numpy calls per lockstep step (a batch steps up to 2 x the model rank: its largest);
+# a CG iteration multiplies every stored value twice for the far factors (W^T x, W t) and once for the near / diagonal
+# blocks, applies the padded block-Jacobi inverses and loops over clusters (2 x 2 n / LEAF_SIZE products) and leaves.
+# CG iterations a priori: the single layer has a condition ~ (diameter / panel size), block-Jacobi on leaves of
+# LEAF_SIZE panels removes the leaf scale: kappa ~ (n / LEAF_SIZE)^(1 / (d - 1)), iterations 0.5 sqrt(kappa)
+# ln(2 / tolerance).
+_ACA_STEP_CALLS = 80
+_CG_CALLS_PER_CLUSTER = 3
 
 
 def _listed_per_panel(dimensions) -> dict:
@@ -78,11 +91,30 @@ _SETTINGS = (
                'analytic near panels); off: the conductors, charge density, probes and matrices only (V shows the '
                'conductor potentials, E 0).',
           tip='Compute the potential and field map on the mesh elements.'),
-    Param('max_panels', 'int', MAX_PANELS, label='Panel limit', min=1, max=_PANEL_LIMIT,
-          help='Refuse a model with more panels (dense matrix 8 n^2 bytes: 3.2 GB at 20,000; Cholesky n^3 / 3 '
-               'flops: minutes at 20,000). Raise it knowingly; the solver also refuses a matrix larger than the free '
-               'host memory.',
-          tip='Largest number of surface panels the solve accepts.'),
+    Param('method', 'choice', 'auto', label='Matrix method', choices=METHODS,
+          choice_labels=(('auto', 'Automatic'), ('dense', 'Dense (exact)'), ('aca', 'Compressed (large models)')),
+          help=f'dense: the full single-layer matrix (8 n^2 bytes) and its Cholesky factorisation (n^3 / 3 flops), '
+               'exact to the quadrature. aca: a hierarchical matrix (fem.bem_hmatrix): clusters of at most '
+               f'{LEAF_SIZE} panels, far cluster pairs (min diameter <= {ETA:g} x distance) by adaptive cross '
+               'approximation to aca_tolerance, near pairs exact; memory and assembly ~ n log n, solved by '
+               'conjugate gradients with a block-Jacobi preconditioner for all conductors at once (a run fails if '
+               f'they do not converge). auto: dense up to {AUTO_DENSE_PANELS:,} panels, aca beyond. Host numpy on '
+               'every backend. The field on the mesh (field_output) stays a direct sum over the panels either way.',
+          tip='How the surface-charge equations are stored and solved:\n\n- Automatic: exact for small models, '
+              'compressed for large ones.\n- Dense: exact, but memory grows with the square of the panel count.\n- '
+              'Compressed: approximates the interaction of distant panel groups, for large models.'),
+    Param('aca_tolerance', 'float', ACA_TOLERANCE, label='Compression tolerance', unit='1', min=1e-10, max=0.1,
+          visible_if=(('method', ('auto', 'aca')),),
+          help='Relative accuracy of each compressed far block (Frobenius norm) of method aca; the conjugate '
+               f'gradients stop at {CG_TOLERANCE_FACTOR:g} x it (relative residual). Capacitances follow it to about '
+               'the same relative level; ranks (memory) grow ~ log(1 / tolerance)^(d - 1).',
+          tip='Accuracy of the compressed matrix: smaller is more accurate but uses more memory and time.'),
+    Param('max_panels', 'int', 0, label='Panel limit', min=0, max=_PANEL_LIMIT,
+          help=f"Refuse a model with more panels; 0 = the method's own limit (dense {MAX_PANELS['dense']:,}: matrix "
+               "8 n^2 bytes, 3.2 GB, Cholesky minutes; aca "
+               f"{MAX_PANELS['aca']:,}). Raise it knowingly; the solver also refuses a matrix larger than the free "
+               'host memory (aca: its estimate).',
+          tip='Largest number of surface panels the solve accepts (0: automatic).'),
 )
 
 _DRIVE_LABELS = (('voltage', 'Voltage'), ('floating', 'Floating (uncharged)'), ('charge', 'Given charge'))
@@ -174,7 +206,8 @@ def _create(ctx, physics_spec, values):
     from .solver_bem import ElectrostaticsBEMPhysics   # lazy: solver code at create only
     return ElectrostaticsBEMPhysics(ctx.domain, eps_r=values['eps_r'], panel_refinement=values['panel_refinement'],
                                     ground_plane=values['ground_plane'], ground_position=values['ground_position'],
-                                    field_output=values['field_output'], max_panels=values['max_panels'])
+                                    field_output=values['field_output'], method=values['method'],
+                                    aca_tolerance=values['aca_tolerance'], max_panels=values['max_panels'])
 
 
 # ---- validation (CPU only) ----
@@ -189,7 +222,7 @@ def _drive(feature) -> str:
 
 def _validate(vctx, physics_spec, settings_values):
     """A conductor; planar 2D without a ground plane: >= 2 conductors and a voltage-driven one (the gauge); no model
-    mirror planes; scipy (the dense Cholesky)."""
+    mirror planes; scipy (the dense Cholesky; method aca needs numpy only)."""
     path = ('physics', physics_spec.name)
     if not settings_values:
         return []
@@ -213,9 +246,10 @@ def _validate(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, f"model mirror planes ({', '.join(sorted(planes))}) are not supported by "
                                            'electrostatics_bem (the boundary elements see the whole structure): draw '
                                            'the whole structure; a grounded plane is the ground_plane setting'))
-    if not scipy_available():
+    if settings_values.get('method') != 'aca' and not scipy_available():
         issues.append(Issue('error', path, 'electrostatics_bem factorises the dense matrix with scipy, which is not '
-                                           'installed: pip install scipy', missing_package='scipy'))
+                                           "installed: pip install scipy (or set method 'aca')",
+                            missing_package='scipy'))
     return issues
 
 
@@ -318,36 +352,90 @@ def _panel_count(settings_values, mesh, context) -> float:
 
 
 def _counts(settings_values, mesh, context) -> tuple:
-    """(panels, conductors, dimensions) of the estimates."""
-    return (_panel_count(settings_values, mesh, context), max(len(_conductors(context.physics_spec)), 1),
-            3 if mesh.kind == TETRAHEDRON_MESH else 2)
+    """(panels, conductors, dimensions, method) of the estimates (method: solver_bem.resolve_method of the bound)."""
+    panels = _panel_count(settings_values, mesh, context)
+    return (panels, max(len(_conductors(context.physics_spec)), 1), 3 if mesh.kind == TETRAHEDRON_MESH else 2,
+            resolve_method(settings_values['method'], panels))
+
+
+def _hmatrix_values(panels, dimensions, tolerance) -> dict:
+    """float64 values of the H-matrix parts (fem.bem_hmatrix.values_per_panel x panels)."""
+    return {part: panels * value for part, value in values_per_panel(dimensions, panels, tolerance).items()}
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """Device: the per-element state fields. Host: the panels, the dense single-layer matrix (factored in place),
-    the conductor columns and right-hand sides, the dense-block temporaries (panel count bounded, uncalibrated)."""
+    """Device: the per-element state fields. Host: the panels; dense: the single-layer matrix (factored in place),
+    the conductor columns and right-hand sides, the dense-block temporaries; aca: the H-matrix parts (near blocks,
+    padded diagonal blocks and their inverses, far factors at the model rank), the CG vectors, an ACA batch's factor
+    arrays and gathers (panel count bounded, uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return MemoryEstimate()
-    panels, conductors, dimensions = _counts(settings_values, mesh, context)
+    panels, conductors, dimensions, method = _counts(settings_values, mesh, context)
     names = state_names(dimensions)
     geometry = int(FLOAT64_BYTES * panels * (dimensions * dimensions + dimensions + 4))
+    if method == 'dense':
+        solve = (('dense single-layer matrix (bounded panels; Cholesky in place)', int(FLOAT64_BYTES * panels ** 2)),
+                 (f'conductor columns and right-hand sides ({conductors} x 2 float64 per panel)',
+                  int(2 * FLOAT64_BYTES * panels * conductors)),
+                 ('dense block temporaries', int(_BLOCK_ARRAYS * FLOAT64_BYTES * min(CHUNK_VALUES, panels * panels))))
+    else:
+        tolerance = settings_values['aca_tolerance']
+        values = _hmatrix_values(panels, dimensions, tolerance)
+        rank = aca_rank_model(dimensions, tolerance)
+        solve = (('H-matrix near blocks (exact entries)', int(FLOAT64_BYTES * values['near'])),
+                 ('H-matrix diagonal leaf blocks and block-Jacobi inverses (padded)',
+                  int(FLOAT64_BYTES * values['diagonal'])),
+                 (f'H-matrix far blocks (ACA factors, model rank {rank})', int(FLOAT64_BYTES * values['far'])),
+                 (f'CG vectors and conductor columns ({conductors} x 7 float64 per panel)',
+                  int(7 * FLOAT64_BYTES * panels * conductors)),
+                 ('ACA batch factors and entry temporaries',
+                  int(FLOAT64_BYTES * (4 * rank * min(panels, ACA_BATCH_VALUES)
+                                       + _BLOCK_ARRAYS * min(CHUNK_VALUES, panels * panels)))))
     return MemoryEstimate.from_items(
         ((f'element state ({len(names)} x float32)', len(names) * FLOAT32_BYTES * int(mesh.n_elements)),),
-        host_items=(('boundary panels (corners, centroids, sizes, owners)', geometry),
-                    ('dense single-layer matrix (bounded panels; Cholesky in place)', int(FLOAT64_BYTES * panels ** 2)),
-                    (f'conductor columns and right-hand sides ({conductors} x 2 float64 per panel)',
-                     int(2 * FLOAT64_BYTES * panels * conductors)),
-                    ('dense block temporaries', int(_BLOCK_ARRAYS * FLOAT64_BYTES * min(CHUNK_VALUES,
-                                                                                        panels * panels)))))
+        host_items=(('boundary panels (corners, centroids, sizes, owners)', geometry), *solve))
+
+
+def _cg_iterations(panels, dimensions, tolerance) -> int:
+    """A priori CG iterations of the block-Jacobi H-matrix solve (recipe above)."""
+    kappa = max(panels / LEAF_SIZE, 1.0) ** (1.0 / (dimensions - 1))
+    return max(1, math.ceil(0.5 * math.sqrt(kappa) * math.log(2.0 / (CG_TOLERANCE_FACTOR * tolerance))))
+
+
+def _hmatrix_time_items(panels, conductors, dimensions, tolerance, listed_stream, counters) -> list:
+    """The H-matrix assembly (near blocks, ACA far blocks, block-Jacobi factors) and the CG iterations (recipe
+    above)."""
+    values = _hmatrix_values(panels, dimensions, tolerance)
+    rank = aca_rank_model(dimensions, tolerance)
+    near_leaves = near_leaf_count(dimensions, ETA)
+    levels = max(math.log2(max(panels, 1.0) / LEAF_SIZE), 0.0)
+    leaves = 2.0 * panels / LEAF_SIZE
+    extent = panels * near_leaves * levels
+    steps = 2.0 * rank * math.ceil(extent / ACA_BATCH_VALUES)
+    generated = values['near'] + 0.5 * values['diagonal'] + values['far']
+    stream = (_BLOCK_ARRAYS * FLOAT64_BYTES * generated + listed_stream + 3.0 * rank * FLOAT64_BYTES * values['far'])
+    far_blocks = 2.0 * panels * near_leaves / LEAF_SIZE
+    setup = te.TimeItem('H-matrix (exact near blocks, ACA far blocks) and block-Jacobi factors', 'setup', 1, 'exact',
+                        (te.HostStream(stream), te.DenseFlops(4.0 * panels * LEAF_SIZE ** 2, host=True),
+                         numpy_calls(_ACA_STEP_CALLS * steps + 10.0 * leaves + 4.0 * far_blocks)),
+                        counter=counters + ('assemblies',), seconds_counter=counters + ('assembly_seconds',))
+    stored = 2.0 * values['far'] + 2.0 * values['near'] + values['diagonal']
+    iteration = (te.HostStream(FLOAT64_BYTES * stored), te.DenseFlops(2.0 * conductors * stored, host=True),
+                 numpy_calls(_CG_CALLS_PER_CLUSTER * (2.0 * 2.0 * leaves + 2.0 * leaves) + 20.0))
+    solve = te.TimeItem('conductor columns by block-Jacobi CG on the H-matrix', 'iteration',
+                        _cg_iterations(panels, dimensions, tolerance), 'guess', iteration, limit=CG_MAX_ITERATIONS,
+                        counter=counters + ('cg_iterations',), seconds_counter=counters + ('cg_seconds',))
+    return [setup, solve]
 
 
 def _time_estimate(settings_values, mesh, context):
-    """One assembly + Cholesky per build (the far pairs' dense blocks over the lower triangle, the listed near pairs
-    by tier, n^3 / 3 flops, the conductor columns), per solve the field at the dielectric element centroids
-    (field_output: elements x panels far sums; near pairs not counted). Panels bounded, uncalibrated."""
+    """Dense: one assembly + Cholesky per build (the far pairs' dense blocks over the lower triangle, the listed near
+    pairs by tier, n^3 / 3 flops, the conductor columns); aca: the H-matrix assembly and the CG iterations
+    (_hmatrix_time_items); per solve the field at the dielectric element centroids (field_output: elements x panels
+    far sums; near pairs not counted). Panels bounded, uncalibrated."""
     if mesh.kind not in _GRIDS:
         return te.TimeEstimate(not_estimated=('electrostatics_bem on a rectangular-cell mesh',))
-    panels, conductors, dimensions = _counts(settings_values, mesh, context)
+    panels, conductors, dimensions, method = _counts(settings_values, mesh, context)
     if not panels:
         return te.TimeEstimate(not_estimated=('electrostatics_bem panels (no conductor surface or element size)',))
     counters = ('solvers', context.name, 'counters')
@@ -356,12 +444,17 @@ def _time_estimate(settings_values, mesh, context):
     analytic = panels * (listed['touch'] * points['touch'] + listed['near'] * points['near']
                          + (points['self'] if dimensions == 3 else 0))
     product = panels * listed['middle'] * points['middle']
-    stream = (_BLOCK_ARRAYS * FLOAT64_BYTES * 0.5 * panels * panels + _ANALYTIC_BYTES[dimensions] * analytic
-              + _PRODUCT_BYTES * product)
-    items = [te.TimeItem('single-layer matrix (dense blocks and near pairs) and Cholesky', 'setup', 1, 'exact',
-                         (te.HostStream(stream), te.DenseFlops(panels ** 3 / 3.0 + 2.0 * panels * panels * conductors,
-                                                                host=True), numpy_calls(60)),
-                         counter=counters + ('assemblies',), seconds_counter=counters + ('assembly_seconds',))]
+    listed_stream = _ANALYTIC_BYTES[dimensions] * analytic + _PRODUCT_BYTES * product
+    if method == 'dense':
+        stream = _BLOCK_ARRAYS * FLOAT64_BYTES * 0.5 * panels * panels + listed_stream
+        items = [te.TimeItem('single-layer matrix (dense blocks and near pairs) and Cholesky', 'setup', 1, 'exact',
+                             (te.HostStream(stream),
+                              te.DenseFlops(panels ** 3 / 3.0 + 2.0 * panels * panels * conductors, host=True),
+                              numpy_calls(60)),
+                             counter=counters + ('assemblies',), seconds_counter=counters + ('assembly_seconds',))]
+    else:
+        items = _hmatrix_time_items(panels, conductors, dimensions, settings_values['aca_tolerance'], listed_stream,
+                                    counters)
     if settings_values['field_output']:
         field_pairs = float(mesh.n_elements) * panels
         items.append(te.TimeItem('field at the dielectric element centroids', 'solve', 1, 'bounded',
@@ -427,8 +520,11 @@ ELECTROSTATICS_BEM = PhysicsType(
                 'Galerkin single-layer equation int_i V sigma = int_i phi (symmetric positive definite; kernel 1 / (4 '
                 'pi eps r) in 3D, -ln(r) / (2 pi eps) in planar 2D) with analytic inner integrals of the near pairs '
                 '(Wilton potential of a flat triangle, closed-form segment integrals) and Gauss / centroid rules for '
-                'far pairs, dense on the host (8 n^2 bytes, Cholesky n^3 / 3 flops; refused beyond max_panels or the '
-                'free host memory). One solve per conductor gives the Maxwell capacitance matrix; conductors are '
+                'far pairs, on the host (every backend): dense (8 n^2 bytes, Cholesky n^3 / 3 flops) or, beyond '
+                f'{AUTO_DENSE_PANELS:,} panels (setting method), a hierarchical matrix with adaptive cross '
+                'approximation of far cluster pairs (~n log n memory) solved by block-Jacobi conjugate gradients; '
+                'refused beyond the panel limit or the free host memory. One solve per conductor gives the Maxwell '
+                'capacitance matrix; conductors are '
                 'voltage, floating or charge driven. Reference: infinity in 3D, the optional ground plane (image '
                 'panels, sign -1); planar 2D without one holds the total charge at 0 (the potential at infinity is '
                 'the free constant; a lone 2D conductor has no capacitance: refused). Outputs: conductor voltages and '
@@ -436,8 +532,8 @@ ELECTROSTATICS_BEM = PhysicsType(
                 'E at probes and at the dielectric element centroids. The dielectric (setting eps_r) is homogeneous '
                 'and unbounded: the materials are not read, the window and the elements outside the conductors are '
                 'ignored (display only), conductors must be closed inside the window. Not here: several dielectrics '
-                '(FEM-BEM), model mirror planes (refused), fast multipole / ACA compression (dense only), '
-                'axisymmetric (r, z).',
+                '(FEM-BEM), model mirror planes (refused), a compressed field on the mesh (field_output is a direct '
+                'elements x panels sum), axisymmetric (r, z).',
     settings=_SETTINGS,
     features=_FEATURES,
     state_fields=tuple(FIELD_INFOS[name] for name in state_names(2)),

@@ -1,6 +1,7 @@
 """Laplace boundary elements on flat panels (triangles in 3D, straight segments in planar 2D): the single-layer
-Galerkin matrix of constant panel densities (the lower triangle for electrostatics_bem's conductors, or full row
-blocks; analytic inner integrals of near pairs, optional image panels of a grounded plane), its Cholesky solve, the
+Galerkin matrix of constant panel densities (the lower triangle for electrostatics_bem's dense conductors, full row
+blocks, or listed entries for fem.bem_hmatrix; analytic inner integrals of near pairs, optional image panels of a
+grounded plane), its Cholesky solve, the
 potential / field sums of panel charges at points, and for P1 traces (the FEM-BEM exterior of fem.bem_coupling) the
 double layer of linear densities, the surface curls and the trace mass; host numpy (scipy inside functions)."""
 # Kernels K = 1 / r (3D) and K = ln r (2D), r = |x - y|, R = x - y. Per panel j the integrals I_j(x) = int_j K dS_y and
@@ -21,7 +22,9 @@ double layer of linear densities, the surface curls and the trace mass; host num
 # integral is continuous on the panel, with log-type slopes at its edges), 2D exactly L^2 (ln L - 3/2). Only i >= j is
 # assembled (scipy's Cholesky of the transposed, Fortran-ordered view reads exactly that triangle, in place: one n x n
 # float64 array is the whole peak). Image panels (a grounded plane: K(x, y) - K(x, P y)) keep the matrix symmetric
-# (|x - P y| = |P x - y|) and positive definite; their pairs take the same tiers (never self).
+# (|x - P y| = |P x - y|) and positive definite; their pairs take the same tiers (never self). galerkin_entries gives
+# any listed (target, source) pairs by the same tiers (_tier_values, shared with the dense blocks), so an H-matrix's
+# near blocks equal the dense entries and its ACA rows / columns are the dense matrix's rows / columns.
 import math
 from dataclasses import dataclass
 from functools import lru_cache
@@ -286,22 +289,51 @@ def _pair_block(target, source, low, high, own, out, scale, counts, lower=True):
     del ratio2
     rows = local + low
     diagonal = (columns == rows) if own else np.zeros(rows.size, dtype=bool)
+    values[local, columns] = _tier_values(target, source, rows, columns, tier_ratio, diagonal, counts)
+    values *= scale
+    out += values
+
+
+def _tier_values(target, source, rows, columns, tier_ratio, diagonal, counts) -> np.ndarray:
+    """(m,) I_ij of listed pairs below FAR_FACTOR (target rows[k], source columns[k]; tier_ratio: centroid distance /
+    max(d_i, d_j); diagonal: the 'self' pairs) by their tier (module header). counts (dict, updated): pairs per tier."""
+    out = np.empty(rows.size)
     groups = {'self': diagonal, 'touch': (tier_ratio < TOUCH_FACTOR) & ~diagonal,
               'near': (tier_ratio >= TOUCH_FACTOR) & (tier_ratio < NEAR_FACTOR), 'middle': tier_ratio >= NEAR_FACTOR}
     for tier, mask in groups.items():
         if not mask.any():
             continue
-        pick_rows, pick_columns, pick_local = rows[mask], columns[mask], local[mask]
+        pick_rows, pick_columns = rows[mask], columns[mask]
         if tier == 'self':
-            corrected = _self_integrals(target, pick_rows)
+            out[mask] = _self_integrals(target, pick_rows)
         elif tier == 'middle':
-            corrected = _product_pairs(target, source, pick_rows, pick_columns, dimensions)
+            out[mask] = _product_pairs(target, source, pick_rows, pick_columns, target.dimensions)
         else:
-            corrected = _analytic_pairs(target, source, pick_rows, pick_columns, tier)
-        values[pick_local, pick_columns] = corrected
+            out[mask] = _analytic_pairs(target, source, pick_rows, pick_columns, tier)
         counts[tier] = counts.get(tier, 0) + int(mask.sum())
-    values *= scale
-    out += values
+    return out
+
+
+def _listed_integrals(target, source, rows, columns, own, counts) -> np.ndarray:
+    """(m,) I_ij of listed (target rows[k], source columns[k]) pairs: the centroid rule from FAR_FACTOR on, nearer
+    pairs by their tier (_tier_values); own: the sources are the targets (rows == columns takes the 'self' tier)."""
+    dimensions = target.dimensions
+    r2 = np.zeros(rows.size)
+    for axis in range(dimensions):
+        difference = target.centroid[rows, axis] - source.centroid[columns, axis]
+        r2 += difference * difference
+    size = np.maximum(target.diameter[rows], source.diameter[columns])
+    ratio2 = r2 / (size * size)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        values = _kernel(r2, dimensions)
+    values *= target.measure[rows] * source.measure[columns]
+    listed = np.flatnonzero(ratio2 < FAR_FACTOR * FAR_FACTOR)
+    if listed.size:
+        pick_rows, pick_columns = rows[listed], columns[listed]
+        diagonal = (pick_rows == pick_columns) if own else np.zeros(listed.size, dtype=bool)
+        values[listed] = _tier_values(target, source, pick_rows, pick_columns, np.sqrt(ratio2[listed]), diagonal,
+                                      counts)
+    return values
 
 
 def galerkin_lower(panels, *, scale, image=None, shift=0.0, counts=None) -> np.ndarray:
@@ -325,6 +357,32 @@ def galerkin_lower(panels, *, scale, image=None, shift=0.0, counts=None) -> np.n
         if image is not None:
             _pair_block(panels, image, low, high, False, out, -float(scale), counts)
     return matrix
+
+
+def galerkin_entries(panels, rows, columns, *, scale, image=None, shift=0.0, counts=None) -> np.ndarray:
+    """(m,) float64 A_ij = scale (I_ij - I'_ij) + shift a_i a_j of listed panel pairs, panel rows[k] the target (outer
+    rule) and columns[k] the source, each by the tier of galerkin_lower (whose lower triangle i >= j holds exactly
+    these pairs; I' the image panels, none without `image`), in batches of CHUNK_VALUES pairs. The entry generator of
+    fem.bem_hmatrix (near blocks and the ACA rows / columns). counts (dict, updated): listed pairs per tier."""
+    rows = np.asarray(rows, dtype=np.int64).reshape(-1)
+    columns = np.asarray(columns, dtype=np.int64).reshape(-1)
+    if rows.size != columns.size:
+        raise ValueError(f'galerkin_entries: {rows.size} rows but {columns.size} columns')
+    if image is not None and (image.count != panels.count or image.dimensions != panels.dimensions):
+        raise ValueError('image panels must mirror the panels one to one')
+    counts = {} if counts is None else counts
+    out = np.empty(rows.size)
+    for low in range(0, rows.size, CHUNK_VALUES):
+        part = slice(low, min(rows.size, low + CHUNK_VALUES))
+        pick_rows, pick_columns = rows[part], columns[part]
+        values = _listed_integrals(panels, panels, pick_rows, pick_columns, True, counts)
+        if image is not None:
+            values -= _listed_integrals(panels, image, pick_rows, pick_columns, False, counts)
+        values *= float(scale)
+        if shift:
+            values += float(shift) * panels.measure[pick_rows] * panels.measure[pick_columns]
+        out[part] = values
+    return out
 
 
 def galerkin_rows(target, source, low, high, *, own, counts=None) -> np.ndarray:
