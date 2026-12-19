@@ -257,6 +257,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   current targets must balance per waveform). DC / AC element fields read 0 in it and beyond; the AC totals
   add the layer's share as V^H K V of real stretched layer matrices (`_HostSystem.layer_terms`), the AC current to
   infinity enters `conservation_records`.
+- A radial layer's inner surface must be nodes on one circle / sphere (`fem.infinite_elements.infinite_element_map`
+  raises otherwise), so on builtin Kuhn tetrahedra (curved objects a staircase) only a 'cartesian' layer works; a
+  spherical one needs gmsh. Beside mirror planes the cartesian layer leaves them unstretched (no centring rule).
 - Planar 2D with pole_distance 0 has no solution for a net line charge / current (ln r): validation errors for
   sources and unbalanced charge / current targets, a warning for voltage electrodes (converges like 1 / ln size);
   scripts calling `set_infinite_elements` directly are not checked.
@@ -584,6 +587,11 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 ## Self-tests and open items
 - Cases: `selftests*.py` (one module per area; each description states what it pins); uniform-mesh and
   axisymmetric / polar checks are the examples in `examples/potential/` (closed forms as their analytic references).
+- Open boundaries (`selftests_open_boundaries.py`): infinite elements on axisymmetric triangles (sphere:
+  electrostatics, AC, transient) and on builtin Kuhn tetrahedra (an eighth sphere on three symmetry planes in a
+  cartesian layer: loose C, tight far field and Gauss); periodic cells on planar triangles (electrostatics, transient,
+  and an AC strip cell whose second current path exists only through the cut). Breakdown (`selftests_breakdown.py`):
+  plates (tensor), coax (planar P2), concentric spheres (axisymmetric P2, erf closed form); none on tetrahedra.
 - Element-mesh features with an analytic example each (cpu, listed in examples/README.md): capacitance /
   conductance / admittance matrices, force_calculation, infinite_elements, periodic_condition, contact_layer,
   current_shell, breakdown_integral, an external_circuit `.subckt`, 3D tetrahedra with symmetry planes. Matrix

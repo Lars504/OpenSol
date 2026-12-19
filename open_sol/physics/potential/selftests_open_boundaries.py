@@ -1,21 +1,24 @@
 """Analytic self-tests of the open boundaries of the potential types (open_boundaries.py): an isolated sphere at 1 V in
-an infinite-element layer (electrostatics, axisymmetric triangles: C = 2 pi eps0 a of the half model), a periodic
-parallel-plate cell with dielectric columns across the periodic cut (electrostatics, planar triangles: between two
-plates, and with the upper plate replaced by a cartesian layer at a finite pole distance) and a sphere in a lossy
-medium (electric_currents_ac, axisymmetric triangles: Y = 2 pi a (sigma + j omega eps0 eps) of the half model, the
-layer's share of joule_loss / electric_energy) and, for electric_currents_transient, the same sphere charged by a
-constant current (C = tau G, also in the stretched layer, makes phi_n = a_n phi_DC exactly: the backward-Euler
-recursion of a_n) plus the periodic column cell switched onto a voltage (uniform field per column: exact). Specs built
-fresh, cpu backend, Automatic solvers; registered by definition (electrostatics cases), definition_ac (the AC case)
-and definition_transient (the transient case)."""
+an infinite-element layer (electrostatics, axisymmetric triangles: C = 2 pi eps0 a of the half model; builtin Kuhn
+tetrahedra: one eighth on three symmetry planes in a cartesian layer, C = 4 pi eps0 a of the unfolded sphere, the far
+field against the charge and the charge to infinity), a periodic parallel-plate cell with dielectric columns across the
+periodic cut (electrostatics, planar triangles: between two plates, and with the upper plate replaced by a cartesian
+layer at a finite pole distance) and a sphere in a lossy medium (electric_currents_ac, axisymmetric triangles: Y = 2 pi
+a (sigma + j omega eps0 eps) of the half model, the layer's share of joule_loss / electric_energy) plus a periodic cell
+of electrode strips between layers whose second current path runs across the periodic cut (electric_currents_ac, planar
+triangles: Y = G + j omega C exact) and, for electric_currents_transient, the same sphere charged by a constant current
+(C = tau G, also in the stretched layer, makes phi_n = a_n phi_DC exactly: the backward-Euler recursion of a_n) plus the
+periodic column cell switched onto a voltage (uniform field per column: exact). Specs built fresh, cpu backend,
+Automatic solvers; registered by definition (electrostatics cases), definition_ac (the AC cases) and
+definition_transient (the transient case)."""
 import math
 
-from ...core.constants import EPS0, TRIANGLE_MESH
+from ...core.constants import EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import SubChecks, float32_value
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           SolverDefaultsSpec, StudySpec)
-from .selftests_ac import _admittivity, _derived, _spec, _terminal
+from ...model.selftest_helpers import SubChecks, float32_value, last_value
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshAxisSpec,
+                           MeshSegmentSpec, MeshSpec, ModelSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec)
+from .selftests_ac import _EXACT as _AC_EXACT, _add_circuit_checks, _admittivity, _derived, _spec, _terminal
 from .selftests_transient import _derived as _transient_derived, _spec as _transient_spec, _table as _transient_table
 
 _ELECTROSTATICS = 'electrostatics'   # physics name and type
@@ -43,9 +46,37 @@ _COLUMN_EPS = 4.0
 _CELL_EXACT = 1e-6                 # relative (host direct solve, float64 reactions)
 _CELL_LAYER_TOLERANCE = 2e-3       # relative: P2 across the rational depth map s P / (P - s)
 
+# Octant sphere (builtin Kuhn tetrahedra, P2): the sphere r <= a centred on the window corner, symmetry on x_lo, y_lo,
+# z_lo (the drawn eighth; charges are the unfolded sphere's, x 8), the window [0, 2 L]^3 with a cartesian layer beyond
+# the inner box [0, L]^3 on the x_hi / y_hi / z_hi sides (pole_distance 0). Depth w = L makes the mapped point x' =
+# L + s w / (w - s) = L^2 / (L - s), so the far field a / x' is linear in the depth along each axis. Custom axis
+# segments: 10 cells across the inner box, 3 across the layer, alike on every axis. The sphere is a staircase of the
+# tetrahedra whose centroids lie inside r = a (between r = a - 0.94 h and a + 0.94 h, h = 0.15 a): its capacitance is
+# that of a slightly larger sphere, and the coarse P2 energy (Q = 2 W / V^2: an upper bound) adds to it, so C sits a few
+# % above 4 pi eps0 a (loose tolerance). The far-field potential at r_p (1.35 a, on the cube diagonal, one element
+# beyond the staircase) is Q / (4 pi eps0 r_p) whatever the staircase (octahedral symmetry: next multipole l = 4,
+# ~(a / r_p)^5): a tighter check of the layer. Gauss: the charge to infinity equals the sphere's to round-off.
+_OCTANT_BOX = 1.5 * _RADIUS        # m, L: inner box side = layer depth w
+_OCTANT_CELLS = (10, 3)            # cells per axis across the inner box / the layer
+_OCTANT_JUMP = 4.0                 # axis max_ratio: the 0.15 a -> 0.5 a step into the layer (static: no reflections)
+_OCTANT_PROBE = 1.35 * _RADIUS     # m, r_p
+_OCTANT_CAPACITANCE_TOLERANCE = 0.1   # relative: staircase sphere (+ a few %) and the P2 upper bound
+_OCTANT_FAR_FIELD_TOLERANCE = 3e-2    # |4 pi eps0 r_p V_p / Q - 1|: P2 at h = 0.15 a, three layer cells
+_OCTANT_GAUSS = 1e-6               # |Q_infinity / Q - 1| (host direct solve, float64 reactions)
+
 # AC sphere: lossy medium everywhere (sigma ~ omega eps0 eps at the frequency)
 _AC_SIGMA, _AC_EPS = 1e-3, 80.0
 _AC_FREQUENCY = 2e5                # Hz
+
+# AC periodic cell (planar P2 triangles, x periodic x_lo -> x_hi): strips 'drive' (1 V) on x in [0.2 W, 0.3 W] and
+# 'sink' (ground) on [0.6 W, 0.7 W] spanning the cell height H, the AC sphere's medium everywhere but a dielectric
+# 'lead' on [0, 0.2 W] (sigma 0, eps _AC_DIELECTRIC_EPS). Two paths in parallel: the medium between the strips (0.3 W)
+# and, only through the periodic tie, the medium [0.7 W, W] in series with the lead across the cut (0.3 W + 0.2 W).
+# V is piecewise linear in x (y faces insulating): exact in P2.
+_AC_CELL_HEIGHT = 0.25e-3          # m, H
+_AC_CELL_THICKNESS = 1e-3          # m out of plane
+_AC_DIELECTRIC_EPS = 200.0         # omega eps0 eps ~ 2 sigma of the medium at _AC_FREQUENCY
+_AC_CELL_STRIPS = {'drive': (0.2, 0.3), 'sink': (0.6, 0.7)}   # x0, x1 / W; the lead fills [0, drive x0]
 
 # Transient sphere: the AC medium, a constant current I into the sphere from rest, backward Euler, 5 steps per tau
 # (tau = eps0 eps / sigma), duration 2 tau. Transient cell: the periodic plate cell ('plates' layout) with conducting
@@ -146,6 +177,54 @@ def _check_cell(results_by_name):
     return checks.result(distances=distances)
 
 
+# ---- electrostatics: octant sphere on Kuhn tetrahedra ----
+def _octant_spec():
+    """Terminal 'sphere' (1 V) on the eighth r <= a, symmetry 'mirror' on x_lo / y_lo / z_lo, cartesian
+    infinite_elements 'open_space' on the frame 'layer' = window - inner box, potential_probe 'probe' at r_p on the
+    diagonal; vacuum, P2 on builtin tetrahedra of custom axis segments; the charge to infinity read back."""
+    box, size = _OCTANT_BOX, 2.0 * _OCTANT_BOX
+    corner = _OCTANT_PROBE / math.sqrt(3.0)
+    segments = [MeshSegmentSpec(_OCTANT_CELLS[0], box), MeshSegmentSpec(_OCTANT_CELLS[1])]
+    return ModelSpec(
+        title='Self-test: one eighth of an isolated sphere in a cartesian infinite-element layer (electrostatics, '
+              'Kuhn tetrahedra)',
+        domain=DomainSpec(size_x=size, size_y=size, size_z=size),
+        geometry=[GeometrySpec('sphere', 'sphere', {'cx': 0.0, 'cy': 0.0, 'cz': 0.0, 'r': _RADIUS}),
+                  GeometrySpec('frame', 'box', {'x0': 0.0, 'y0': 0.0, 'z0': 0.0, 'x1': size, 'y1': size, 'z1': size}),
+                  GeometrySpec('inner_box', 'box', {'x0': 0.0, 'y0': 0.0, 'z0': 0.0, 'x1': box, 'y1': box,
+                                                    'z1': box}),
+                  GeometrySpec('layer', 'difference', {'base': 'frame', 'subtract': ['inner_box']}),
+                  GeometrySpec('probe_point', 'point', {'x': corner, 'y': corner, 'z': corner})],
+        materials=[MaterialSpec('vacuum', properties={'eps_dc': 1.0}, selection=['all'])],
+        physics=[PhysicsSpec(_ELECTROSTATICS, _ELECTROSTATICS, settings={'discretization': 'quadratic'}, features=[
+            FeatureSpec('sphere', 'terminal', ['sphere'], {'voltage': 1.0}),
+            FeatureSpec('mirror', 'symmetry', ['x_lo', 'y_lo', 'z_lo']),
+            FeatureSpec('open_space', 'infinite_elements', ['layer'],
+                        {'geometry_type': 'cartesian', 'center_x': 0.0, 'center_y': 0.0, 'center_z': 0.0}),
+            FeatureSpec('probe', 'potential_probe', ['probe_point'])])],
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=box / _OCTANT_CELLS[1],
+                         mesher='builtin', axes=[MeshAxisSpec(axis, max_ratio=_OCTANT_JUMP, segments=list(segments))
+                                                 for axis in 'xyz'])],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=[DerivedValueSpec('Q_infinity', f'{_ELECTROSTATICS}_exterior_charge', operation='expression')])
+
+
+def _check_octant(results_by_name):
+    """The unfolded sphere's charge at 1 V against 4 pi eps0 a (loose: staircase), the probe potential against Q / (4 pi
+    eps0 r_p) and the charge to infinity against Q (Gauss)."""
+    results = results_by_name['octant']
+    charge = float(results.result(_ELECTROSTATICS, 'sphere')['charge'])
+    expected = 4.0 * math.pi * EPS0 * _RADIUS
+    probe = last_value(results, _ELECTROSTATICS, 'probe')
+    far_field = charge / (4.0 * math.pi * EPS0 * _OCTANT_PROBE)
+    checks = SubChecks()
+    checks.add_relative('capacitance', charge, expected, _OCTANT_CAPACITANCE_TOLERANCE,
+                        equivalent_radius_over_a=charge / expected)
+    checks.add_relative('far_field', probe, far_field, _OCTANT_FAR_FIELD_TOLERANCE)
+    checks.add_relative('charge_to_infinity', float(results.summary()['derived']['Q_infinity']), charge, _OCTANT_GAUSS)
+    return checks.result(expected_capacitance=expected)
+
+
 # ---- electric_currents_ac: sphere in a lossy medium ----
 def _ac_sphere_spec():
     """Terminal 'drive' at 1 V on the sphere outline, the medium everywhere, no ground: infinity is the reference."""
@@ -176,6 +255,50 @@ def _check_ac_sphere(results_by_name):
     checks.add_relative('electric_energy', _derived(results, 'electric_energy'),
                         0.5 * math.pi * _RADIUS * EPS0 * float32_value(_AC_EPS) * square, _SPHERE_TOLERANCE)
     return checks.result(expected_admittance=[expected.real, expected.imag])
+
+
+def _ac_cell_spec():
+    """The periodic strip cell (module comment): terminal 'drive' (1 V) and ground 'ground' on the strip outlines,
+    periodic_condition 'cut' (x_lo -> x_hi)."""
+    geometry = [GeometrySpec(name, 'rectangle', {'x0': x0 * _CELL_WIDTH, 'y0': 0.0, 'x1': x1 * _CELL_WIDTH,
+                                                 'y1': _AC_CELL_HEIGHT})
+                for name, (x0, x1) in _AC_CELL_STRIPS.items()]
+    geometry.append(GeometrySpec('lead', 'rectangle', {'x0': 0.0, 'y0': 0.0,
+                                                       'x1': _AC_CELL_STRIPS['drive'][0] * _CELL_WIDTH,
+                                                       'y1': _AC_CELL_HEIGHT}))
+    return _spec('AC currents: periodic strip cell, one current path across the periodic cut (planar triangles)',
+                 (_CELL_WIDTH, _AC_CELL_HEIGHT),
+                 [FeatureSpec('cut', 'periodic_condition', ['x_hi'], {'source_face': 'x_lo'}),
+                  FeatureSpec('drive', 'terminal', ['drive'], {'drive': 'voltage', 'voltage': 1.0}),
+                  FeatureSpec('ground', 'ground', ['sink'])],
+                 MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CELL_ELEMENT),
+                 [MaterialSpec('medium', properties={'sigma_dc': _AC_SIGMA, 'eps_dc': _AC_EPS}, selection=['all']),
+                  MaterialSpec('dielectric', properties={'sigma_dc': 0.0, 'eps_dc': _AC_DIELECTRIC_EPS},
+                               selection=['lead'])],
+                 geometry=geometry,
+                 settings={'frequency': _AC_FREQUENCY, 'discretization': 'quadratic',
+                           'thickness': _AC_CELL_THICKNESS})
+
+
+def _check_ac_cell(results_by_name):
+    """Y = A (y_m / d_direct + 1 / (d_m / y_m + d_lead / y_d)) = G + j omega C, A = H x thickness, y = sigma + j omega
+    eps0 eps (exact: V piecewise linear in x), the current balance and the terminal power = joule_loss
+    (selftests_ac._add_circuit_checks)."""
+    area = _AC_CELL_HEIGHT * _AC_CELL_THICKNESS
+    medium = _admittivity(_AC_SIGMA, _AC_EPS, _AC_FREQUENCY)
+    lead = _admittivity(0.0, _AC_DIELECTRIC_EPS, _AC_FREQUENCY)
+    (drive_lo, drive_hi), (sink_lo, sink_hi) = _AC_CELL_STRIPS['drive'], _AC_CELL_STRIPS['sink']
+    direct = medium * area / ((sink_lo - drive_hi) * _CELL_WIDTH)
+    wrap = area / ((1.0 - sink_hi) * _CELL_WIDTH / medium + drive_lo * _CELL_WIDTH / lead)   # lead [0, drive_lo]
+    expected = direct + wrap
+    checks = SubChecks()
+    results = results_by_name['cell']
+    voltage, _, _ = _terminal(results, 'drive')
+    _add_circuit_checks(checks, 'cell', results, expected, _AC_EXACT,
+                        joule_expected=0.5 * expected.real * abs(voltage) ** 2)
+    omega = 2.0 * math.pi * _AC_FREQUENCY
+    return checks.result(expected_conductance=expected.real, expected_capacitance=expected.imag / omega,
+                         wrap_share=abs(wrap) / abs(expected))
 
 
 # ---- electric_currents_transient: sphere charged by a current; periodic column cell ----
@@ -287,6 +410,22 @@ OPEN_BOUNDARY_SELFTEST_CASES = (
                      f'(tolerance {_CELL_LAYER_TOLERANCE:g}). Charge per metre of the lower plate against eps0 (eps_c '
                      'W / 2 + W / 2) / d, d = h or h + w P / (P - w).'),
         specs=lambda: {run: _cell_spec(run) for run in ('plates', 'open')}, check=_check_cell),
+    SelfTestCase(
+        name='potential_infinite_octant_tetrahedra',
+        label='Electrostatics on tetrahedra: cartesian infinite elements, isolated sphere from one eighth',
+        description=(f'An isolated sphere of radius a = {_RADIUS * 1e3:g} mm at 1 V, one eighth drawn with its centre '
+                     'on the window corner and symmetry on x_lo, y_lo and z_lo (charges of the unfolded sphere: x 8), '
+                     'vacuum, P2 on builtin Kuhn tetrahedra (no gmsh): the window [0, 2 L]^3, L = '
+                     f'{_OCTANT_BOX / _RADIUS:g} a, of custom axis segments ({_OCTANT_CELLS[0]} cells across [0, L], '
+                     f'{_OCTANT_CELLS[1]} across the layer, alike on every axis), a cartesian infinite-element layer '
+                     'beyond the inner box [0, L]^3 on the x_hi, y_hi and z_hi sides (depth L, pole_distance 0), the '
+                     'sphere a staircase of the elements whose centroids lie inside it. The charge against C = 4 pi '
+                     f'eps0 a (relative tolerance {_OCTANT_CAPACITANCE_TOLERANCE:g}: the staircase sphere and the '
+                     'coarse P2 energy, both upward), the potential_probe at r_p = '
+                     f'{_OCTANT_PROBE / _RADIUS:g} a on the cube diagonal against Q / (4 pi eps0 r_p) (the far field '
+                     f'of any near-sphere; tolerance {_OCTANT_FAR_FIELD_TOLERANCE:g}) and the exterior_charge (to '
+                     f'infinity) against Q (Gauss, {_OCTANT_GAUSS:g}).'),
+        specs=lambda: {'octant': _octant_spec()}, check=_check_octant),
 )
 
 OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES = (
@@ -321,4 +460,19 @@ OPEN_BOUNDARY_AC_SELFTEST_CASES = (
                      'a), joule_loss = the terminal power = pi a sigma |V|^2 and electric_energy = pi a eps0 eps |V|^2 '
                      f'/ 2 (each with the layer share), relative tolerance {_SPHERE_TOLERANCE:g}.'),
         specs=lambda: {'sphere': _ac_sphere_spec()}, check=_check_ac_sphere),
+    SelfTestCase(
+        name='currents_ac_periodic_cell',
+        label='Electric currents AC on triangles: periodic strip cell, a current path across the cut',
+        description=(f'A planar cell {_CELL_WIDTH * 1e3:g} mm wide and {_AC_CELL_HEIGHT * 1e3:g} mm high '
+                     f'(periodic_condition x_lo -> x_hi, thickness {_AC_CELL_THICKNESS * 1e3:g} mm), a 1 V terminal '
+                     'on the outline of a strip on x in [0.2 W, 0.3 W] and a ground on one on [0.6 W, 0.7 W], both '
+                     f'spanning the height, at {_AC_FREQUENCY:g} Hz: a lossy medium (sigma_dc {_AC_SIGMA:g} S/m, '
+                     f'eps_dc {_AC_EPS:g}) everywhere but a dielectric lead (sigma 0, eps_dc {_AC_DIELECTRIC_EPS:g}) '
+                     'on [0, 0.2 W]. Two paths in parallel: the medium between the strips, and the medium [0.7 W, W] '
+                     'in series with the lead across the periodic cut (without the tie it carries nothing). P2 '
+                     f'triangles of {_CELL_ELEMENT * 1e6:g} um: the admittance against Y = G + j omega C = A (y_m / '
+                     '(0.3 W) + 1 / (0.3 W / y_m + 0.2 W / y_d)), y = sigma + j omega eps0 eps, A = H x thickness, '
+                     'joule_loss = Re(Y) |V|^2 / 2, the terminal + ground current and the terminal power = joule_loss '
+                     f'(V piecewise linear in x: exact within {_AC_EXACT:g}).'),
+        specs=lambda: {'cell': _ac_cell_spec()}, check=_check_ac_cell),
 )
