@@ -25,6 +25,9 @@ module)."""
 # 'aca' an H-matrix (near leaf blocks exact, far blocks by ACA to aca_tolerance; ~O(n log n) values) solved for all
 # conductor columns at once by block-Jacobi PCG to CG_TOLERANCE_FACTOR x aca_tolerance; 'auto' dense up to
 # AUTO_DENSE_PANELS panels. The H-matrix is dropped after the solve like the dense factor (Y is kept).
+# Field sums at points (evaluate: mesh centroids, probes): dense, or fewer than FAST_FIELD_PAIRS points x panels, the
+# direct sum (fem.bem_laplace.point_sums); aca beyond, fem.bem_hmatrix.point_sums_hmatrix on the kept panel cluster tree
+# (near leaf pairs exact, far pairs by ACA of the stacked potential / field rows to aca_tolerance).
 import math
 import time
 from dataclasses import dataclass, field
@@ -37,7 +40,8 @@ from ...core.host_memory import available_bytes
 from ...core.iteration_log import IterationStream, active_log
 from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver, quasi_static_step
-from ...fem.bem_hmatrix import CG_TOLERANCE_FACTOR, HMatrix, aca_rank_model, block_tree, cluster_tree
+from ...fem.bem_hmatrix import (CG_TOLERANCE_FACTOR, HMatrix, aca_rank_model, block_tree, cluster_tree,
+                                 point_sums_hmatrix)
 from ...fem.bem_laplace import (FOUR_PI, cholesky_columns, galerkin_lower, laplace_panels, log_capacity_radius,
                                 point_sums)
 from .terminal_network import solve_units
@@ -49,6 +53,13 @@ MAX_PANELS = {'dense': 20_000, 'aca': 200_000}   # max_panels 0: the limit of th
 ACA_TOLERANCE = 1e-4         # default relative ACA tolerance per far block
 MAX_REFINEMENT = 3
 DENSE_COPIES = 1             # n x n float64 arrays alive at once (assembled and factored in place)
+FAST_FIELD_PAIRS = 10_000_000   # method aca: field points x panels above this go through point_sums_hmatrix
+
+
+def fast_field(method, points, panels) -> bool:
+    """Whether the field sums at `points` points of `panels` panels take fem.bem_hmatrix.point_sums_hmatrix (resolved
+    method 'aca' and more than FAST_FIELD_PAIRS pairs) rather than the direct sum (evaluate, estimators)."""
+    return method == 'aca' and float(points) * float(panels) > FAST_FIELD_PAIRS
 
 
 def resolve_method(method, panels) -> str:
@@ -67,8 +78,9 @@ def panel_limit(method, max_panels) -> int:
 
 def hmatrix_bytes(blocks, dimensions, tolerance, conductors) -> float:
     """Host bytes of the H-matrix solve of a BlockTree (the finalize check): the near blocks, the padded diagonal
-    blocks and their inverses (exact), the far factors at fem.bem_hmatrix.aca_rank_model per block (uncalibrated) and
-    the CG vectors (x, r, z, p, A p, b per conductor)."""
+    blocks and their inverses (exact), the far factors at fem.bem_hmatrix.aca_rank_model per block (uncalibrated; the
+    recompressed ranks are lower, so this is an upper estimate) and the CG vectors (x, r, z, p, A p, b per
+    conductor)."""
     leaves = int(blocks.tree.leaves.size)
     padded = 2.0 * leaves * blocks.leaf_width ** 2
     far = float(blocks.far_extent) * aca_rank_model(dimensions, tolerance, blocks.eta)
@@ -285,6 +297,7 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
         self.cg_seconds = 0.0
         self.cg_iterations = 0
         self.hmatrix_counts = {}
+        self.field_counts = {}        # the last point_sums_hmatrix statistics (fast field sums)
 
     @property
     def neutral(self) -> bool:
@@ -420,7 +433,8 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
                 'assemblies': self.n_assemblies, 'solves': self.n_solves, 'listed_pairs': dict(self.pair_counts),
                 'assembly_seconds': self.assembly_seconds, 'factor_seconds': self.factor_seconds,
                 'cg_iterations': self.cg_iterations, 'cg_seconds': self.cg_seconds,
-                'hmatrix': dict(self.hmatrix_counts), 'field_seconds': self.field_seconds}
+                'hmatrix': dict(self.hmatrix_counts), 'field_hmatrix': dict(self.field_counts),
+                'field_seconds': self.field_seconds}
 
     # --- definition API -----------------------------------------------------
     def add_conductor(self, name, mask, drive='voltage', value=0.0) -> Conductor:
@@ -527,7 +541,8 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
     # --- evaluation -------------------------------------------------------------
     def evaluate(self, points) -> tuple:
         """(V (p,), E (p, d)) host float64 of the solved charges at points (p, d) [m]: inside a conductor element its
-        potential and E = 0, at or below the ground plane 0; elsewhere (outside the mesh too) the panel sums."""
+        potential and E = 0, at or below the ground plane 0; elsewhere (outside the mesh too) the panel sums (direct,
+        or the H-matrix point sums: fast_field)."""
         if self.density is None:
             raise RuntimeError(f'{self._label()}: not solved yet')
         points = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, self.dimensions)
@@ -546,7 +561,15 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
         if self.ground_plane:
             outside &= points[:, self.dimensions - 1] > self.ground_position
         if outside.any():
-            sums, gradients = point_sums(self.panels, self.density, points[outside], image=self.image)
+            targets = points[outside]
+            if fast_field(self.resolved_method, targets.shape[0], self.panels.count):
+                statistics = {}
+                sums, gradients = point_sums_hmatrix(self.panels, self.density, targets, tolerance=self.aca_tolerance,
+                                                     image=self.image, panel_tree=self._blocks.tree,
+                                                     statistics=statistics)
+                self.field_counts = statistics
+            else:
+                sums, gradients = point_sums(self.panels, self.density, targets, image=self.image)
             if self.dimensions == 3:
                 potential[outside] = sums / (FOUR_PI * self.permittivity)
                 field_values[outside] = gradients / (FOUR_PI * self.permittivity)

@@ -490,8 +490,10 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   curvature raises), 'auto' = dense up to AUTO_DENSE_PANELS. `resolve_method` is the one resolution (finalize,
   estimators); max_panels 0 = the resolved method's MAX_PANELS. The aca block tree is built at finalize (its exact
   near size feeds the host-memory check, the far part the rank model) and handed to conductor_columns; the
-  H-matrix is dropped after the solve like the dense factor (Y is kept). The field on the mesh / probes
-  (`point_sums`) stays a direct elements x panels sum for both methods.
+  H-matrix is dropped after the solve like the dense factor (Y is kept; the panel cluster tree too). The field on the
+  mesh / probes (`evaluate`): dense always the direct elements x panels sum (`point_sums`); aca beyond
+  FAST_FIELD_PAIRS points x panels `fem.bem_hmatrix.point_sums_hmatrix` on the kept tree (`fast_field` is the one
+  decision: evaluate and the estimators), to aca_tolerance; the few probes stay direct.
 - Y = A^-1 B (n x conductors) is kept: changing a conductor's voltage / charge (or drive values in a sweep) needs no
   reassembly; drives go through `terminal_network.solve_units` on the Maxwell matrix (`conductor_solution`).
 - Planar 2D gauge: the kernel is -ln(r / R0) / (2 pi eps) with R0 = 2 x the conductors' bounding-box diagonal

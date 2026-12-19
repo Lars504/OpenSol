@@ -1,8 +1,10 @@
 """Hierarchical (H-) matrix of the Laplace single-layer Galerkin matrix of fem.bem_laplace panels: a cluster tree of the
 panel centroids (bounding-box bisection), the block tree (admissible far blocks, near leaf blocks), the near blocks as
 the exact dense entries, the far blocks by partially pivoted adaptive cross approximation (ACA) run in lockstep over
-batches of blocks, the symmetric product, a block-Jacobi preconditioner (Cholesky-factored diagonal leaf blocks) and
-a simultaneous preconditioned CG of several right-hand sides; host numpy only (no scipy)."""
+batches of blocks and recompressed (QR + truncated SVD), the symmetric product, a block-Jacobi preconditioner
+(Cholesky-factored diagonal leaf blocks) and a simultaneous preconditioned CG of several right-hand sides; and the
+potential / field sums of panel charges at many points through a cluster tree of the points (point_sums_hmatrix);
+host numpy only (no scipy)."""
 # Ordering: every array here is in the cluster order (`ClusterTree.order`: position p holds panel order[p]); a cluster
 # is the contiguous range [start, stop) of it, so two disjoint clusters lie one wholly after the other.
 # Lower convention (as bem_laplace.galerkin_lower): an entry (i, j), i > j in cluster order, takes panel i as the target
@@ -17,16 +19,31 @@ a simultaneous preconditioned CG of several right-hand sides; host numpy only (n
 # rows and columns are bem_laplace.galerkin_entries (the dense tiers, images and 2D shift included: no cheaper point
 # rule). Lockstep: every active block of a batch takes its k-th step in the same vectorised call (ragged segments),
 # so the Python loop runs over the rank only, not over blocks or entries.
+# Recompression (_recompressed): after a batch's ACA each block U V^T (rank k) is cut to the smallest rank r whose
+# dropped singular values have a Frobenius norm <= tolerance x the block's: R_U, R_V of QR(U), QR(V) (numpy mode 'r'
+# on zero-padded stacks of the batch's blocks of equal k), the SVD R_U R_V^T = W S Z^T, then U' = U R_V^T Z_r S_r^-1/2
+# and V' = V R_U^T W_r S_r^-1/2 (= Q_U W_r S_r^1/2 and Q_V Z_r S_r^1/2 without forming Q; valid for rank-deficient
+# factors too). It adds at most the tolerance to the ACA error; the rank model (aca_rank_model) does not count it.
 # Storage: per cluster C one matrix W_C (|C|, K_C) of the factors of every far block it belongs to (U at its row
 # cluster, V at its column cluster); the product is t_C = W_C^T x_C for every C, then y_C += W_C t[partner_C] (each
 # factor column's partner is the same block's factor at the other cluster): both halves of A_IJ = U V^T and
 # A_JI = V U^T from one stored pair.
+# Point sums (point_sums_hmatrix): a ClusterTree of the points (point_cluster_tree: boxes of the points themselves,
+# coincident points stay one leaf), the cross block tree against the panels' tree (cross_blocks: admissible pairs need
+# a positive box distance, a point cluster may be a single point), near leaf pairs by the exact point entries
+# (bem_laplace.point_entries: the tiers of point_sums, images included), far pairs by ONE lockstep ACA of the stacked
+# rows (potential, field components) per point (d + 1 rows: the row space in y is shared, so the stacked rank is about
+# the potential's; a pivot column evaluates each (point, panel) pair once for all its rows), the field rows weighted by
+# the distance of the blocks' box centres (field x distance ~ potential, so one relative tolerance holds for both),
+# applied to the density at once (no factors kept, no recompression). Planar 2D without images: the kernel is shifted
+# to ln(r / R0) (R0 of bem_laplace.log_capacity_radius: O(1) around the conductors, where ln r alone can be a large
+# constant that the relative ACA tolerance would measure against) and the shift's sum taken off again.
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
-from .bem_laplace import LaplacePanels, galerkin_entries
+from .bem_laplace import CHUNK_VALUES, LaplacePanels, galerkin_entries, log_capacity_radius, point_entries
 
 LEAF_SIZE = 48              # panels per leaf cluster at most
 ETA = 1.5                   # admissibility min(diam) <= ETA x distance
@@ -38,8 +55,9 @@ CG_MAX_ITERATIONS = 2000
 
 @dataclass(frozen=True, eq=False)
 class ClusterTree:
-    """Clusters of panels (module comment): order (n,) panel per cluster-order position, start / stop (c,) ranges,
-    children (c, 2) (-1 for a leaf), low / high (c, d) boxes of the panels' corners, leaves (l,) leaf ids by start."""
+    """Clusters of panels or points (module comment): order (n,) item per cluster-order position, start / stop (c,)
+    ranges, children (c, 2) (-1 for a leaf), low / high (c, d) boxes of the panels' corners (of the points), leaves
+    (l,) leaf ids by start."""
     order: np.ndarray
     start: np.ndarray
     stop: np.ndarray
@@ -83,15 +101,16 @@ class BlockTree:
         return int(np.max(self._sizes(self.tree.leaves)))
 
 
-def cluster_tree(panels, leaf_size=LEAF_SIZE) -> ClusterTree:
-    """ClusterTree of the panel centroids: a cluster of more than leaf_size panels splits at the middle of its
-    centroids' bounding box across its longest side (the median when that leaves a side empty); ValueError when more
-    than leaf_size panels share one centroid."""
+def _bisection_tree(centroid, item_low, item_high, leaf_size, coincident) -> ClusterTree:
+    """ClusterTree of items with centroids (n, d) and boxes item_low / item_high (n, d): a cluster of more than
+    leaf_size items splits at the middle of its centroids' bounding box across its longest side (the median when that
+    leaves a side empty); items sharing one centroid: ValueError (coincident None) or one leaf (coincident 'leaf')."""
     leaf_size = int(leaf_size)
     if leaf_size < 1:
         raise ValueError(f'leaf_size must be >= 1, got {leaf_size}')
-    centroid = panels.centroid
-    n = panels.count
+    n = int(centroid.shape[0])
+    if n < 1:
+        raise ValueError('a cluster tree needs at least one item')
     order = np.arange(n, dtype=np.int64)
     start, stop, children = [0], [n], [[-1, -1]]
     index = 0
@@ -102,40 +121,55 @@ def cluster_tree(panels, leaf_size=LEAF_SIZE) -> ClusterTree:
             points = centroid[members]
             extent = points.max(axis=0) - points.min(axis=0)
             axis = int(np.argmax(extent))
-            if not extent[axis] > 0.0:
-                raise ValueError(f'{high - low} panels share one centroid: coincident panels')
-            coordinate = points[:, axis]
-            left = coordinate <= 0.5 * (coordinate.min() + coordinate.max())
-            count = int(left.sum())
-            if count in (0, high - low):
-                left = np.zeros(high - low, dtype=bool)
-                left[np.argsort(coordinate, kind='stable')[:(high - low) // 2]] = True
+            if extent[axis] > 0.0:
+                coordinate = points[:, axis]
+                left = coordinate <= 0.5 * (coordinate.min() + coordinate.max())
                 count = int(left.sum())
-            order[low:high] = np.concatenate([members[left], members[~left]])
-            children[index] = [len(start), len(start) + 1]
-            start += [low, low + count]
-            stop += [low + count, high]
-            children += [[-1, -1], [-1, -1]]
+                if count in (0, high - low):
+                    left = np.zeros(high - low, dtype=bool)
+                    left[np.argsort(coordinate, kind='stable')[:(high - low) // 2]] = True
+                    count = int(left.sum())
+                order[low:high] = np.concatenate([members[left], members[~left]])
+                children[index] = [len(start), len(start) + 1]
+                start += [low, low + count]
+                stop += [low + count, high]
+                children += [[-1, -1], [-1, -1]]
+            elif coincident != 'leaf':
+                raise ValueError(f'{high - low} panels share one centroid: coincident panels')
         index += 1
     start, stop = np.array(start, dtype=np.int64), np.array(stop, dtype=np.int64)
     children = np.array(children, dtype=np.int64)
     leaves = np.flatnonzero(children[:, 0] < 0)
     leaves = leaves[np.argsort(start[leaves], kind='stable')]
     if not (start[leaves[0]] == 0 and np.all(start[leaves[1:]] == stop[leaves[:-1]]) and stop[leaves[-1]] == n):
-        raise RuntimeError('cluster tree: the leaves do not tile the panels')
-    corners = panels.corners[order]
-    panel_low, panel_high = corners.min(axis=1), corners.max(axis=1)
-    dimensions = panels.dimensions
+        raise RuntimeError('cluster tree: the leaves do not tile the items')
+    item_low, item_high = item_low[order], item_high[order]
+    dimensions = centroid.shape[1]
     low = np.empty((start.size, dimensions))
     high = np.empty((start.size, dimensions))
-    low[leaves] = np.minimum.reduceat(panel_low, start[leaves], axis=0)
-    high[leaves] = np.maximum.reduceat(panel_high, start[leaves], axis=0)
+    low[leaves] = np.minimum.reduceat(item_low, start[leaves], axis=0)
+    high[leaves] = np.maximum.reduceat(item_high, start[leaves], axis=0)
     for cluster in range(start.size - 1, -1, -1):   # children are numbered after their parent
         first, second = children[cluster]
         if first >= 0:
             low[cluster] = np.minimum(low[first], low[second])
             high[cluster] = np.maximum(high[first], high[second])
     return ClusterTree(order, start, stop, children, low, high, leaves)
+
+
+def cluster_tree(panels, leaf_size=LEAF_SIZE) -> ClusterTree:
+    """ClusterTree of the panel centroids (boxes of the panels' corners; _bisection_tree); ValueError when more than
+    leaf_size panels share one centroid."""
+    return _bisection_tree(panels.centroid, panels.corners.min(axis=1), panels.corners.max(axis=1), leaf_size, None)
+
+
+def point_cluster_tree(points, leaf_size=LEAF_SIZE) -> ClusterTree:
+    """ClusterTree of points (p, d) (their own boxes; coincident points stay one leaf, which may then hold more than
+    leaf_size points)."""
+    points = np.ascontiguousarray(points, dtype=np.float64)
+    if points.ndim != 2:
+        raise ValueError(f'points must have shape (p, d), got {points.shape}')
+    return _bisection_tree(points, points, points, leaf_size, 'leaf')
 
 
 def block_tree(tree, eta=ETA) -> BlockTree:
@@ -186,10 +220,55 @@ def block_tree(tree, eta=ETA) -> BlockTree:
     return BlockTree(tree, eta, far_rows, far_columns, near_rows, near_columns)
 
 
+def cross_blocks(targets, sources, eta=ETA) -> tuple:
+    """(far_rows, far_columns, near_rows, near_columns) of a target ClusterTree (rows) against a source ClusterTree
+    (columns), one frontier of cluster pairs at a time from (root, root): a pair at a positive box distance with
+    min(diameters) <= eta x distance is far, a pair of leaves near, else the pairs of the children of its non-leaf
+    clusters."""
+    eta = float(eta)
+    if not eta > 0.0:
+        raise ValueError(f'eta must be > 0, got {eta}')
+    if targets.low.shape[1] != sources.low.shape[1]:
+        raise ValueError(f'{targets.low.shape[1]}D targets against {sources.low.shape[1]}D sources')
+    target_first, target_second = targets.children[:, 0], targets.children[:, 1]
+    source_first, source_second = sources.children[:, 0], sources.children[:, 1]
+    target_diameter = np.sqrt(np.sum((targets.high - targets.low) ** 2, axis=1))
+    source_diameter = np.sqrt(np.sum((sources.high - sources.low) ** 2, axis=1))
+    a = np.zeros(1, dtype=np.int64)
+    b = np.zeros(1, dtype=np.int64)
+    far_a, far_b, near_a, near_b = [], [], [], []
+    while a.size:
+        gap = np.maximum(0.0, np.maximum(targets.low[a] - sources.high[b], sources.low[b] - targets.high[a]))
+        distance = np.sqrt(np.sum(gap * gap, axis=1))
+        admissible = (distance > 0.0) & (np.minimum(target_diameter[a], source_diameter[b]) <= eta * distance)
+        far_a.append(a[admissible])
+        far_b.append(b[admissible])
+        leaf_a, leaf_b = target_first[a] < 0, source_first[b] < 0
+        near = ~admissible & leaf_a & leaf_b
+        near_a.append(a[near])
+        near_b.append(b[near])
+        split = ~admissible & ~near
+        sa, sb = a[split], b[split]
+        keep_a, keep_b = leaf_a[split], leaf_b[split]
+        a1 = np.where(keep_a, sa, target_first[sa])
+        a2 = np.where(keep_a, -1, target_second[sa])
+        b1 = np.where(keep_b, sb, source_first[sb])
+        b2 = np.where(keep_b, -1, source_second[sb])
+        pairs_a, pairs_b = [a1], [b1]
+        for left, right in ((a1, b2), (a2, b1), (a2, b2)):
+            keep = (left >= 0) & (right >= 0)
+            pairs_a.append(left[keep])
+            pairs_b.append(right[keep])
+        a, b = np.concatenate(pairs_a), np.concatenate(pairs_b)
+    return np.concatenate(far_a), np.concatenate(far_b), np.concatenate(near_a), np.concatenate(near_b)
+
+
 def aca_rank_model(dimensions, tolerance, eta=ETA) -> int:
     """A priori ACA rank of an admissible block (estimators, host-memory check; uncalibrated): the expansion order p
     with (eta / (2 + eta))^p = tolerance (two clusters of diameter D at distance D / eta: radius ratio eta / (2 + eta)),
-    p terms per direction of the panel manifold (2 in 3D, 1 in planar 2D)."""
+    p terms per direction of the panel manifold (2 in 3D, 1 in planar 2D). The ACA rank: the stored rank after
+    recompression (HMatrix statistics 'max_rank' / 'aca_max_rank') is typically 30-50 % lower; not modelled (no
+    principled factor), so the far-memory estimates stay upper estimates."""
     ratio = float(eta) / (2.0 + float(eta))
     order = math.ceil(math.log(1.0 / float(tolerance)) / math.log(1.0 / ratio))
     return (int(dimensions) - 1) * max(order, 1)
@@ -237,29 +316,29 @@ def _segment_argmax(values, starts, segment) -> np.ndarray:
 
 
 def _widened(array, columns):
-    out = np.empty((array.shape[0], columns))
+    out = np.zeros((array.shape[0], columns))
     out[:, :array.shape[1]] = array
     return out
 
 
-def _aca_batch(entries, tree, rows, columns, tolerance) -> list:
-    """[(U (|I|, k), V (|J|, k))] of the far blocks (row clusters `rows`, column clusters `columns`): A_IJ ~ U V^T by
-    partially pivoted ACA, every block's k-th step in one vectorised call (module comment)."""
-    row_start = tree.start[rows]
-    height = tree.stop[rows] - row_start
-    column_start = tree.start[columns]
-    width = tree.stop[columns] - column_start
-    row_offset = np.concatenate([[0], np.cumsum(height)[:-1]])
-    column_offset = np.concatenate([[0], np.cumsum(width)[:-1]])
+def _aca_lockstep(entries, row_start, height, column_start, width, tolerance, first_pivot=None) -> tuple:
+    """(u (sum height, K), v (sum width, K), rank (b,), row_offset (b,), column_offset (b,)) of b far blocks (rows
+    row_start + [0, height), columns column_start + [0, width) of the entries(rows, columns, block) matrix, block the
+    index into these arrays): A ~ u[block rows, :rank] v[block columns, :rank]^T by partially pivoted ACA from the
+    rows first_pivot (b,) within the blocks (None: the middle ones), every block's k-th step in one vectorised call
+    (module comment). Columns from a block's rank on are 0 or pair with a zero column, so u v^T over all K columns is
+    the approximation too."""
+    row_offset = np.concatenate([[0], np.cumsum(height)[:-1]]).astype(np.int64)
+    column_offset = np.concatenate([[0], np.cumsum(width)[:-1]]).astype(np.int64)
     full = np.minimum(height, width)
     capacity = int(min(ACA_INITIAL_RANK, full.max()))
-    u = np.empty((int(height.sum()), capacity))
-    v = np.empty((int(width.sum()), capacity))
+    u = np.zeros((int(height.sum()), capacity))
+    v = np.zeros((int(width.sum()), capacity))
     used = np.zeros(u.shape[0], dtype=bool)
-    rank = np.zeros(rows.size, dtype=np.int64)
-    norm2 = np.zeros(rows.size)
-    pivot = height // 2
-    active = np.arange(rows.size)
+    rank = np.zeros(height.size, dtype=np.int64)
+    norm2 = np.zeros(height.size)
+    pivot = height // 2 if first_pivot is None else np.array(first_pivot, dtype=np.int64)
+    active = np.arange(height.size)
     tolerance2 = float(tolerance) ** 2
     step = 0
     while active.size:
@@ -273,7 +352,7 @@ def _aca_batch(entries, tree, rows, columns, tolerance) -> list:
         used[pivot_rows] = True
         column_flat = column_offset[active][column_segment] + column_within
         residual_row = entries(np.repeat(row_start[active] + pivot[active], widths),
-                               column_start[active][column_segment] + column_within)
+                               column_start[active][column_segment] + column_within, active[column_segment])
         if step:
             residual_row -= np.einsum('ek,ek->e', u[pivot_rows, :step][column_segment], v[column_flat, :step])
         pivot_flat = _segment_argmax(np.abs(residual_row), column_starts, column_segment)
@@ -283,7 +362,7 @@ def _aca_batch(entries, tree, rows, columns, tolerance) -> list:
         residual_row /= np.where(live, pivot_value, 1.0)[column_segment]
         row_flat = row_offset[active][row_segment] + row_within
         residual_column = entries(row_start[active][row_segment] + row_within,
-                                  np.repeat(column_start[active] + pivot_column, heights))
+                                  np.repeat(column_start[active] + pivot_column, heights), active[row_segment])
         if step:
             residual_column -= np.einsum('ek,ek->e', u[row_flat, :step],
                                          v[column_offset[active] + pivot_column, :step][row_segment])
@@ -304,8 +383,60 @@ def _aca_batch(entries, tree, rows, columns, tolerance) -> list:
         pivot[active] = row_within[_segment_argmax(score, row_starts, row_segment)]
         active = active[~done]
         step += 1
-    return [(u[row_offset[b]:row_offset[b] + height[b], :rank[b]].copy(),
-             v[column_offset[b]:column_offset[b] + width[b], :rank[b]].copy()) for b in range(rows.size)]
+    return u, v, rank, row_offset, column_offset
+
+
+def _extent_batches(extent):
+    """Index arrays of lockstep batches of blocks (sorted by extent, the rows + columns of a block): at most
+    ACA_BATCH_VALUES rows + columns per batch, a larger block alone."""
+    order = np.argsort(extent, kind='stable')
+    cumulative = np.cumsum(extent[order])
+    low = 0
+    while low < order.size:
+        before = int(cumulative[low - 1]) if low else 0
+        high = max(low + 1, int(np.searchsorted(cumulative, before + ACA_BATCH_VALUES, side='right')))
+        yield order[low:high]
+        low = high
+
+
+def _padded(flat, offset, size, rank) -> np.ndarray:
+    """(g, max size, rank) stack of the blocks flat[offset[i]:offset[i] + size[i], :rank], zero-padded rows."""
+    within = np.arange(int(size.max()))
+    index = np.minimum(offset[:, None] + within[None, :], flat.shape[0] - 1)
+    return np.where((within[None, :] < size[:, None])[:, :, None], flat[index, :rank], 0.0)
+
+
+def _recompressed(u, v, rank, row_offset, height, column_offset, width, tolerance) -> list:
+    """[(U (height, r), V (width, r))] of _aca_lockstep factors cut to the smallest rank r whose dropped singular values
+    have a Frobenius norm <= tolerance x the block's (module comment), batched over the blocks of equal ACA rank and
+    equal power-of-two size classes of rows and columns (padding below 2x)."""
+    out = [None] * rank.size
+    tolerance = float(tolerance)
+    classes = (rank * 64 + np.ceil(np.log2(height)).astype(np.int64)) * 64 + np.ceil(np.log2(width)).astype(np.int64)
+    for key in np.unique(classes):
+        group = np.flatnonzero(classes == key)
+        k = int(rank[group[0]])
+        if k <= 1:
+            for index in group:
+                out[index] = (u[row_offset[index]:row_offset[index] + height[index], :k].copy(),
+                              v[column_offset[index]:column_offset[index] + width[index], :k].copy())
+            continue
+        left = _padded(u, row_offset[group], height[group], k)            # (g, m, k)
+        right = _padded(v, column_offset[group], width[group], k)         # (g, n, k)
+        r_left = np.linalg.qr(left, mode='r')                              # (g, k, k): left = Q R
+        r_right = np.linalg.qr(right, mode='r')
+        w, singular, zt = np.linalg.svd(r_left @ np.swapaxes(r_right, 1, 2))
+        tail = np.sqrt(np.cumsum(singular[:, ::-1] ** 2, axis=1))[:, ::-1]   # tail[:, i] = |singular[:, i:]|
+        keep = np.sum(tail > tolerance * tail[:, :1], axis=1)
+        kept = (np.arange(k)[None, :] < keep[:, None]) & (singular > 0.0)
+        root = np.where(kept, 1.0 / np.sqrt(np.where(kept, singular, 1.0)), 0.0)[:, None, :]
+        new_left = left @ (np.swapaxes(r_right, 1, 2) @ (np.swapaxes(zt, 1, 2) * root))
+        new_right = right @ (np.swapaxes(r_left, 1, 2) @ (w * root))
+        del left, right
+        for slot, index in enumerate(group):
+            r = int(keep[slot])
+            out[index] = (new_left[slot, :height[index], :r].copy(), new_right[slot, :width[index], :r].copy())
+    return out
 
 
 # ---- the H-matrix ----
@@ -329,7 +460,7 @@ class HMatrix:
         ordered_image = None if image is None else _reordered(image, self.order)
         counts = {} if counts is None else counts
 
-        def entries(rows, columns):
+        def entries(rows, columns, block=None):
             values = galerkin_entries(ordered, rows, columns, scale=scale, image=ordered_image, shift=shift,
                                       counts=counts)
             if not np.all(np.isfinite(values)):
@@ -372,24 +503,28 @@ class HMatrix:
         self.near_values = int(sum(item[3].size for item in self.near) + self.diagonal.size)
 
     def _far_blocks(self, entries) -> None:
-        """ACA of every far block in lockstep batches of ACA_BATCH_VALUES rows + columns (blocks sorted by size), then
-        one factor matrix per cluster and the partner positions (module comment)."""
+        """ACA of every far block in lockstep batches of ACA_BATCH_VALUES rows + columns (blocks sorted by size), each
+        batch recompressed, then one factor matrix per cluster and the partner positions (module comment)."""
         tree, blocks = self.tree, self.blocks
         rows, columns = blocks.far_rows, blocks.far_columns
-        extent = (tree.stop[rows] - tree.start[rows]) + (tree.stop[columns] - tree.start[columns])
-        order = np.argsort(extent, kind='stable')
+        row_size = tree.stop[rows] - tree.start[rows]
+        column_size = tree.stop[columns] - tree.start[columns]
         factors = [None] * rows.size
-        cumulative = np.cumsum(extent[order])
-        low = 0
-        while low < order.size:
-            before = int(cumulative[low - 1]) if low else 0
-            high = max(low + 1, int(np.searchsorted(cumulative, before + ACA_BATCH_VALUES, side='right')))
-            batch = order[low:high]
-            for index, pair in zip(batch, _aca_batch(entries, tree, rows[batch], columns[batch], self.tolerance)):
+        aca_ranks = np.zeros(rows.size, dtype=np.int64)
+        for batch in _extent_batches(row_size + column_size):
+            u, v, rank, row_offset, column_offset = _aca_lockstep(
+                entries, tree.start[rows[batch]], row_size[batch], tree.start[columns[batch]], column_size[batch],
+                self.tolerance)
+            aca_ranks[batch] = rank
+            pairs = _recompressed(u, v, rank, row_offset, row_size[batch], column_offset, column_size[batch],
+                                  self.tolerance)
+            del u, v
+            for index, pair in zip(batch, pairs):
                 factors[index] = list(pair)
-            low = high
         ranks = np.array([pair[0].shape[1] for pair in factors], dtype=np.int64)
         self.far_blocks = int(rows.size)
+        self.aca_max_rank = int(aca_ranks.max()) if aca_ranks.size else 0
+        self.aca_far_values = int(np.sum(aca_ranks * (row_size + column_size)))
         self.max_rank = int(ranks.max()) if ranks.size else 0
         self.mean_rank = float(ranks.mean()) if ranks.size else 0.0
         # positions of each block's two factors in their clusters' matrices (side 0: U at the row cluster)
@@ -530,10 +665,133 @@ class HMatrix:
         return out, iteration
 
     def statistics(self) -> dict:
-        """Counts of the assembled H-matrix (work counters)."""
+        """Counts of the assembled H-matrix (work counters): far_values / max_rank / mean_rank of the stored
+        (recompressed) factors, aca_far_values / aca_max_rank of the ACA factors before recompression."""
         return {'leaves': int(self.tree.leaves.size), 'near_values': self.near_values, 'far_blocks': self.far_blocks,
                 'far_values': int(self.far_values), 'max_rank': self.max_rank, 'mean_rank': self.mean_rank,
-                'bytes': self.nbytes}
+                'aca_far_values': self.aca_far_values, 'aca_max_rank': self.aca_max_rank, 'bytes': self.nbytes}
+
+
+# ---- sums at points ----
+def _near_point_sums(ordered, image, points, density, target, source, rows, columns, shift, out) -> int:
+    """out (p, d + 1) += the exact point entries (potential, field) of the near leaf pairs (point clusters rows,
+    panel clusters columns; everything in cluster order) times the density, in chunks of about CHUNK_VALUES pairs;
+    returns the pair count."""
+    order = np.argsort(target.start[rows], kind='stable')
+    rows, columns = rows[order], columns[order]
+    height = target.stop[rows] - target.start[rows]
+    width = source.stop[columns] - source.start[columns]
+    cumulative = np.cumsum(height * width)
+    total = int(cumulative[-1]) if cumulative.size else 0
+    low = 0
+    while low < rows.size:
+        before = int(cumulative[low - 1]) if low else 0
+        high = max(low + 1, int(np.searchsorted(cumulative, before + CHUNK_VALUES, side='right')))
+        sizes = height[low:high] * width[low:high]
+        segment, within, _ = _segments(sizes)
+        block_width = width[low:high][segment]
+        point = target.start[rows[low:high]][segment] + within // block_width
+        panel = source.start[columns[low:high]][segment] + within % block_width
+        potential, field = point_entries(ordered, points, point, panel, image=image, shift=shift)
+        weight = density[panel]
+        first = int(point.min())
+        local = point - first
+        span = int(point.max()) - first + 1
+        out[first:first + span, 0] += np.bincount(local, weights=potential * weight, minlength=span)
+        for axis in range(field.shape[1]):
+            out[first:first + span, 1 + axis] += np.bincount(local, weights=field[:, axis] * weight, minlength=span)
+        low = high
+    return total
+
+
+def point_sums_hmatrix(panels, density, points, *, tolerance, image=None, panel_tree=None, eta=ETA,
+                       leaf_size=LEAF_SIZE, statistics=None) -> tuple:
+    """(sum_j density_j (I_j - I'_j) (p,), sum_j density_j (F_j - F'_j) (p, d)) at points (p, d) off the panels, as
+    bem_laplace.point_sums (same tiers, images), through a cluster tree of the points against the panels' (module
+    comment "Point sums"): near leaf pairs exact, far pairs by ACA of the stacked potential / field rows to the
+    relative `tolerance` per block. panel_tree: the panels' ClusterTree (an HMatrix's; None: built here). statistics
+    (dict, updated): point_leaves, near_pairs, far_blocks, far_values (ACA factor values), max_rank."""
+    tolerance = float(tolerance)
+    if not 0.0 < tolerance < 1.0:
+        raise ValueError(f'ACA tolerance must lie in (0, 1), got {tolerance!r}')
+    dimensions = panels.dimensions
+    points = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, dimensions)
+    density = np.asarray(density, dtype=np.float64).reshape(-1)
+    if density.size != panels.count:
+        raise ValueError(f'{density.size:,} densities for {panels.count:,} panels')
+    if image is not None and (image.count != panels.count or image.dimensions != dimensions):
+        raise ValueError('image panels must mirror the panels one to one')
+    statistics = {} if statistics is None else statistics
+    count = points.shape[0]
+    if count == 0:
+        return np.zeros(0), np.zeros((0, dimensions))
+    source = cluster_tree(panels, leaf_size) if panel_tree is None else panel_tree
+    if source.count != panels.count:
+        raise ValueError(f'panel cluster tree of {source.count:,} panels for {panels.count:,} panels')
+    target = point_cluster_tree(points, leaf_size)
+    far_rows, far_columns, near_rows, near_columns = cross_blocks(target, source, eta)
+    ordered = _reordered(panels, source.order)
+    ordered_image = None if image is None else _reordered(image, source.order)
+    ordered_points = points[target.order]
+    ordered_density = density[source.order]
+    shift = -math.log(log_capacity_radius(panels)) if dimensions == 2 and image is None else 0.0
+    stacked = dimensions + 1   # rows per point: potential, field components
+    out = np.zeros((count, stacked))
+    near_pairs = _near_point_sums(ordered, ordered_image, ordered_points, ordered_density, target, source, near_rows,
+                                  near_columns, shift, out)
+    height = stacked * (target.stop[far_rows] - target.start[far_rows])
+    width = source.stop[far_columns] - source.start[far_columns]
+    centre_gap = (0.5 * (target.low[far_rows] + target.high[far_rows])
+                  - 0.5 * (source.low[far_columns] + source.high[far_columns]))
+    length = np.sqrt(np.sum(centre_gap * centre_gap, axis=1))   # > 0: admissible pairs lie apart
+    flat_out = out.reshape(-1)
+    far_values, max_rank = 0, 0
+    for batch in _extent_batches(height + width):
+        weight = length[batch]
+
+        def entries(rows, columns, block):
+            point, component = np.divmod(rows, stacked)
+            index = np.arange(rows.size)
+            lead = index - component
+            lead = np.where(lead >= 0, lead, index)
+            # a (point, panel) pair already listed for its potential row: its field rows reuse that evaluation
+            reuse = (component > 0) & (rows[lead] == rows - component) & (columns[lead] == columns)
+            compute = np.flatnonzero(~reuse)
+            slot = np.empty(rows.size, dtype=np.int64)
+            slot[compute] = np.arange(compute.size)
+            slot[reuse] = slot[lead[reuse]]
+            potential, field = point_entries(ordered, ordered_points, point[compute], columns[compute],
+                                             image=ordered_image, shift=shift)
+            values = np.column_stack([potential, field])[slot, component]
+            if not np.all(np.isfinite(values)):
+                raise ValueError('non-finite point entries: a field point on a panel')
+            return values * np.where(component > 0, weight[block], 1.0)
+        row_start = stacked * target.start[far_rows[batch]]
+        column_start = source.start[far_columns[batch]]
+        # first pivot: the middle point's potential row (a field row may vanish: points in a plate's plane)
+        u, v, rank, _, _ = _aca_lockstep(entries, row_start, height[batch], column_start, width[batch], tolerance,
+                                         stacked * (height[batch] // stacked // 2))
+        column_segment, column_within, column_starts = _segments(width[batch])
+        charge = ordered_density[column_start[column_segment] + column_within]
+        reduced = np.add.reduceat(v * charge[:, None], column_starts, axis=0)        # (b, K): V^T density
+        del v
+        row_segment, row_within, _ = _segments(height[batch])
+        values = np.einsum('ek,ek->e', u, reduced[row_segment])
+        del u
+        position = row_start[row_segment] + row_within                               # point x stacked + row
+        values /= np.where(position % stacked > 0, weight[row_segment], 1.0)
+        np.add.at(flat_out, position, values)
+        far_values += int(np.sum(rank * (height[batch] + width[batch])))
+        max_rank = max(max_rank, int(rank.max()))
+    statistics.update(point_leaves=int(target.leaves.size), near_pairs=near_pairs, far_blocks=int(far_rows.size),
+                      far_values=far_values, max_rank=max_rank)
+    if shift:
+        out[:, 0] -= shift * float(panels.measure @ density)
+    potential = np.empty(count)
+    field = np.empty((count, dimensions))
+    potential[target.order] = out[:, 0]
+    field[target.order] = out[:, 1:]
+    return potential, field
 
 
 def _reordered(panels, order) -> LaplacePanels:
