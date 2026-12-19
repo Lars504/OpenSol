@@ -339,6 +339,12 @@ class PhysicsType:
     # physics of this type has one of those features enabled; the builder skips writes into unallocated ones
     # (meshing.optional_material_arrays; em_fdtd_3d's eps_xx / eps_yy / sigma_m; the solids' thermoelastic arrays)
     optional_material_schema: dict = field(default_factory=dict)
+    # material property name another (earlier registered) type reads -> what a material carrying it does in this type
+    # instead (one clause, e.g. 'no magnet law here: the magnet stays linear'): a numeric property whose 0 / unset is
+    # the opt-out. Validation (check_materials) refuses a user-set non-zero value on a selected material while this
+    # type is present (error) and warns for one merged from the material's library entry, naming it and the opt-out
+    # (set it 0 on the material); register_physics checks the names (magnetic types without the magnet law)
+    ignored_material_properties: dict = field(default_factory=dict)
     group: str = ''                    # PHYSICS_GROUPS key (GUI Add physics submenu); '' = 'Other'
     # SPACES_2D the type runs in (used when 2 in dimensions), and space -> {setting: value} putting an instance into
     # that space (heat 'axisymmetric'); GUI only: Add physics offers the types sharing a space with the physics present
@@ -1017,11 +1023,20 @@ class Registry:
             raise KeyError(f"unknown {what} '{name}'; registered: {', '.join(table) or 'none'}") from None
 
     def register_physics(self, physics_type):
-        """Add a PhysicsType; ValueError when a material property disagrees with a same-named registered one or a
+        """Add a PhysicsType; ValueError when a material property disagrees with a same-named registered one, an
+        ignored_material_properties name is no earlier type's material property (or one it reads itself), or a
         SolverRole names an unregistered (or unfitting) default solver type."""
         if isinstance(physics_type, PhysicsType):
             for registered_type in self._physics.values():
                 _require_matching_material_properties(registered_type, physics_type)
+            known = {prop.name for registered_type in self._physics.values()
+                     for prop in registered_type.material_properties}
+            own = {prop.name for prop in physics_type.material_properties}
+            for name, consequence in physics_type.ignored_material_properties.items():
+                if name not in known or name in own or not (isinstance(consequence, str) and consequence):
+                    raise ValueError(f"PhysicsType '{physics_type.name}': ignored_material_properties entry {name!r} "
+                                     'must name a material property of an earlier registered type that this type '
+                                     'does not read, with a non-empty consequence text')
             for role, solver_role in physics_type.solver_roles.items():
                 for type_name in {solver_role.default_type, *(name for name, _ in solver_role.backend_defaults.values()),
                                   *(name for name, _ in solver_role.grid_defaults.values())}:

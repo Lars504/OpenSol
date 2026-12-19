@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from .definition_homogenization import inductance_matrix_feature
 from ...core.body_totals import FORCE_SUFFIXES
-from ...core.constants import MU0, TENSOR_MESH, TETRAHEDRON_MESH
+from ...core.constants import FACES_3D, MU0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
                                      diffusion_system_estimate, solver_item)
@@ -17,17 +17,22 @@ from ...fem.diffusion import DiffusionWords, cudss_back_end, cudss_diffusion_est
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATION_PARAM, cg_solver_issues,
-                                         element_order, evaluates_to, face_conflicts, held_object_conflicts,
-                                         linear_solver_direct, linear_solver_mixed, linear_solver_multigrid,
-                                         linear_solver_precision, mirror_feature_issues, point_cells,
+                                         element_order, enabled_feature_entities, evaluates_to, face_conflicts,
+                                         held_object_conflicts, linear_solver_direct, linear_solver_mixed,
+                                         linear_solver_multigrid, linear_solver_precision, mirror_feature_issues,
+                                         point_cells,
                                          reports_model_checks, single_precision_contrast_issues,
                                          validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
+from ...model.definition_infinite import has_infinite_elements
+from ...model.definition_periodic import periodic_faces, spec_window
+from ...model.geometry import bounding_box, expand_entities, z_extent
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
 from ...solvers.roles import resolved_precision
 from .coils_general3d import coil_path, coil_path_params
 from .definition_curie import CURIE_PARAMS, curie_issues
+from .definition_magnets import IGNORED_MAGNET_LAW_LINEAR_RECOIL
 from .definition_magnetostatics import (CURVE_ENERGY_ARRAYS, USE_LIBRARY_CURVE, _ANDERSON_STATE_ARRAYS, _BH_CURVE,
                                         _CURVE_PROPOSAL_ARRAYS, _MU_DC_TIP,
                                         _NONLINEAR_SETTINGS, _bh_curve_material_count, _bh_curve_rows, _coil_result,
@@ -241,12 +246,86 @@ def _apply_coil(ctx, solver, feature_spec, values, selection):
 
 
 def _validate_coil_path(vctx, physics_spec, feature_spec, values):
-    """A computed current path needs tetrahedra (error on the tensor grid)."""
+    """A computed current path needs tetrahedra (error on the tensor grid); a 'window_face' one the terminal rules
+    (computed_coil_terminal_issues: an insulation side) and a side the external field leaves free (without infinite
+    elements it holds phi_m on every window side that is no model mirror plane: solver_fem3d._check_coil_terminals)."""
+    path = feature_path(physics_spec, feature_spec)
     if values.get('path') == 'computed' and vctx.mesh is not None and vctx.mesh.kind == TENSOR_MESH:
-        return [Issue('error', feature_path(physics_spec, feature_spec),
+        return [Issue('error', path,
                       "path 'computed' (a winding of any shape) needs a tetrahedron mesh; the tensor grid winds "
                       "around the coil axis only (path 'axis')")]
-    return []
+    issues = computed_coil_terminal_issues(
+        vctx, physics_spec, feature_spec, values, frozenset({'magnetic_insulation', 'symmetry'}),
+        frozenset({'magnetic_insulation'}), 'magnetic insulation (a symmetry face would force the tangential H, the '
+                                            "coil field's part included, to 0)")
+    side = values.get('terminal_face')
+    if (values.get('path') == 'computed' and values.get('terminal') == 'window_face' and not issues
+            and any(feature.enabled and feature.type == 'external_field' for feature in physics_spec.features)
+            and not has_infinite_elements(physics_spec) and side not in mirror_faces(vctx.spec, physics_spec.name)):
+        issues.append(Issue('error', path, f"terminal 'window_face' on {side}, where the external_field holds the "
+                                           'magnetic potential (on every window side that is no model mirror plane), '
+                                           'but the coil field crosses that side: drop the external field or add an '
+                                           'infinite_elements layer'))
+    return issues
+
+
+def computed_coil_terminal_issues(vctx, physics_spec, feature_spec, values, face_features, terminal_kinds,
+                                  terminal_text) -> list:
+    """The spec-level form of the build's coil terminal checks (nedelec_common3d / solver_fem3d
+    `_check_coil_terminals`, kept as the backstop) for a 'window_face' computed coil path of a 3D type: errors when
+    terminal_face is set by a whole-side face feature (of face_features, the last one wins; unset =
+    magnetic_insulation) outside terminal_kinds (the coil field T is free and nonzero on the side, so it must be
+    insulation: terminal_text says which), is a periodic / sector cut of the physics (T stays off a cut), or lies
+    beyond the bounding box of every selected winding object (no winding end can lie on it). Partial face selections
+    and what the mesh decides stay with the build. [] for other paths."""
+    if values.get('path') != 'computed' or values.get('terminal') != 'window_face':
+        return []
+    side = values.get('terminal_face')
+    if side not in FACES_3D:
+        return []   # the choice check reports it
+    path = feature_path(physics_spec, feature_spec)
+    issues = []
+    kind = 'magnetic_insulation'
+    for feature, entities in enabled_feature_entities(vctx, physics_spec, face_features):
+        if side in entities:
+            kind = feature.type
+    if kind not in terminal_kinds:
+        issues.append(Issue('error', path, f"terminal 'window_face' on {side}, which the {kind} feature sets: the coil "
+                                           f'field crosses that side, so it must be {terminal_text}'))
+    if side in periodic_faces(vctx, physics_spec):
+        issues.append(Issue('error', path, f"terminal 'window_face' on {side}, a periodic / sector cut of the physics: "
+                                           'the coil field must stay off a cut; put the terminals on another side'))
+    if not _winding_may_reach(vctx, feature_spec, side):
+        issues.append(Issue('error', path, f"terminal 'window_face' on {side}, but no selected winding object reaches "
+                                           'that window side (bounding boxes): both winding ends must lie on it'))
+    return issues
+
+
+def _winding_may_reach(vctx, feature_spec, side) -> bool:
+    """False only when the bounding box of every selected object stays clear of the window side (True when it cannot
+    be judged: 'all', an unresolved selection, domain size or object)."""
+    window = spec_window(vctx)
+    try:
+        names = expand_entities(vctx.spec, feature_spec.selection)
+    except (ValueError, KeyError, TypeError):   # reported by the selection checks
+        return True
+    if window is None or len(window) != 6 or not names or 'all' in names:
+        return True
+    axis = 'xyz'.index(side[0])
+    lo, hi = window[axis], window[axis + 3]
+    tolerance = 1e-9 * max(window[3:])
+    for name in names:
+        try:
+            x0, y0, x1, y1 = bounding_box(name, vctx.shapes)
+            z0, z1 = z_extent(name, vctx.shapes)
+        except (KeyError, ValueError, TypeError):   # unresolved object: the geometry checks report it
+            return True
+        low, high = ((x0, x1), (y0, y1), (z0, z1))[axis]
+        if math.isnan(low) or math.isnan(high):
+            return True
+        if (high >= hi - tolerance) if side.endswith('_hi') else (low <= lo + tolerance):
+            return True
+    return False
 
 
 _LATTICE_POINT_BYTES = 80   # coil lattice per point: points, element, reference, flags, ramp (uncalibrated)
@@ -690,6 +769,7 @@ MAGNETOSTATICS_3D = PhysicsType(
     features=_FEATURES,
     grids=_GRIDS,   # tetrahedra: MagneticFEMPhysics3D (solver_fem3d.py)
     material_properties=_MATERIAL_PROPERTIES,
+    ignored_material_properties=dict(IGNORED_MAGNET_LAW_LINEAR_RECOIL),
     material_schema=dict(MAGNETIC_3D_SCHEMA),
     optional_material_schema=dict(OPTIONAL_MAGNETIC_3D_SCHEMA),
     state_fields=_FIELD_INFOS,

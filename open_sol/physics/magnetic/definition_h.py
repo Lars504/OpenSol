@@ -28,7 +28,7 @@ from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_magnetostatics import (USE_LIBRARY_CURVE, _BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES,
                                          _curve_material_issues, external_field_mirror_issues,
                                          mirror_plane_issues, validate_whole_window)
-from .definition_magnets import superconductor_feature
+from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, superconductor_feature
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
 from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, SATURATION_ARRAY
 from .renderer import MAGNETIC_H_FIELD_INFOS
@@ -697,6 +697,7 @@ MAGNETIC_FIELDS_H_TRANSIENT = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    ignored_material_properties=dict(IGNORED_MAGNET_LAW_NO_REMANENCE),
     material_schema=dict(MAGNETIC_AC_SCHEMA),
     optional_material_schema=dict(H_OPTIONAL_MATERIAL_SCHEMA),
     state_fields=_FIELD_INFOS,

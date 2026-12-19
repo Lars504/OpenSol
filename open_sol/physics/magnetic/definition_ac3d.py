@@ -31,7 +31,7 @@ from ..circuit_feature import circuit_port_count, external_circuit_feature, vali
 from ..harmonic_direct import cudss_ldlt_items, harmonic_direct_method, host_ldlt_factor_items
 from .coils_general3d import coil_path, coil_path_params
 from .circuit import COIL_RESULT_KEYS
-from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
+from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES, computed_coil_terminal_issues
 from .ac_nonlinear import NO_NONLINEARITY, SMALL_SIGNAL
 from .definition_ac import (AC_NONLINEAR_SETTINGS, DISPLACEMENT_PARAM, EPS_DC_HELP_VALUES, EPS_DC_TIP, FREQUENCY_PARAM,
                             MAGNETIC_AC_MATERIAL_PROPERTIES, add_effective_curves, displacement_issues,
@@ -39,6 +39,7 @@ from .definition_ac import (AC_NONLINEAR_SETTINGS, DISPLACEMENT_PARAM, EPS_DC_HE
                             nonlinear_material_issues, nonlinear_memory_items, nonlinear_setting_issues,
                             nonlinear_time_estimate, saturating_material_names)
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
+from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .definition_curie import CURIE_PARAMS, curie_issues
@@ -140,9 +141,19 @@ def _apply_coil(ctx, solver, feature_spec, values, selection):
                            strand_diameter=values['strand_diameter'])
 
 
+def nedelec_coil_terminal_issues(vctx, physics_spec, feature_spec, values):
+    """definition3d.computed_coil_terminal_issues of a coil of both 3D vector-potential types: a 'window_face'
+    terminal side needs n x A = 0 (magnetic_insulation or antisymmetry), as nedelec_common3d._check_coil_terminals."""
+    return computed_coil_terminal_issues(vctx, physics_spec, feature_spec, values, NEDELEC_FACE_FEATURES,
+                                         _ELECTRODE_FEATURES, 'n x A = 0: magnetic_insulation (the default) or '
+                                                              'antisymmetry')
+
+
 def _validate_coil(vctx, physics_spec, feature_spec, values):
-    """validate_circuit_drive; a litz winding computes its fill factor (fill_factor must stay 1)."""
-    issues = validate_circuit_drive(vctx, physics_spec, feature_spec, values)
+    """validate_circuit_drive and nedelec_coil_terminal_issues; a litz winding computes its fill factor (fill_factor
+    must stay 1)."""
+    issues = (list(validate_circuit_drive(vctx, physics_spec, feature_spec, values))
+              + nedelec_coil_terminal_issues(vctx, physics_spec, feature_spec, values))
     if values.get('winding') == 'litz' and float(values.get('fill_factor', 1.0)) != 1.0:
         issues.append(Issue('error', feature_path(physics_spec, feature_spec),
                             "winding 'litz' computes its fill factor from turns, strands and the strand diameter: "
@@ -1048,6 +1059,7 @@ MAGNETIC_FIELDS_AC_3D = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    ignored_material_properties=dict(IGNORED_MAGNET_LAW_NO_REMANENCE),
     material_schema=dict(MAGNETIC_AC_3D_SCHEMA),
     optional_material_schema={'mu_dc_loss': (0.0, ('mu_dc_loss',)),
                               SATURATION_ARRAY: OPTIONAL_MAGNETIC_3D_SCHEMA[SATURATION_ARRAY], **OPTIONAL_CURIE_SCHEMA,

@@ -38,8 +38,8 @@ from .definition_ac3d import (_FEATURES as _AC_3D_FEATURES, _SHEET_TRACE_DOFS, M
                               NEDELEC_FACE_FEATURES, _apply_thin_layer, _build_time_estimate, _interior_sheets,
                               _outer_faces, _validate_thin_layer, bordered_conductor_rows, coil_memory_3d,
                               conductor_memory_3d, conductor_potential_step, free_unknowns, mirror_feature_types,
-                              nedelec_mirror_issues, sheet_copy_dofs, sheet_faces_guess, validate_external_field_3d,
-                              validate_solid_conductor)
+                              nedelec_coil_terminal_issues, nedelec_mirror_issues, sheet_copy_dofs, sheet_faces_guess,
+                              validate_external_field_3d, validate_solid_conductor)
 from .definition_transient import (_ja_increments, _sets_ja, jiles_atherton_ops, load_torque_issues,
                                    vector_jiles_atherton_ops)
 from .definition_transient_homogenization import (LITZ_COIL_DESCRIPTION_3D,
@@ -268,6 +268,12 @@ def _validate_external_field(vctx, physics_spec, feature_spec, values):
     waveform settings."""
     return (validate_external_field_3d(vctx, physics_spec, feature_spec, values)
             + waveform_issues(vctx, physics_spec, feature_spec, values))
+
+
+def _validate_coil(vctx, physics_spec, feature_spec, values):
+    """validate_circuit_drive and the 'window_face' terminal rules (definition_ac3d.nedelec_coil_terminal_issues)."""
+    return (list(validate_circuit_drive(vctx, physics_spec, feature_spec, values))
+            + nedelec_coil_terminal_issues(vctx, physics_spec, feature_spec, values))
 
 
 def _with_waveform(validate):
@@ -1452,7 +1458,7 @@ _FEATURES = (
                         *coil_path_params(), *LITZ_COIL_PARAMS),
                 summary='A winding of many thin turns; reports its current, voltage and flux linkage at every step.',
                 description=_COIL_DESCRIPTION + LITZ_COIL_DESCRIPTION_3D, apply=_apply_coil, result=_coil_result,
-                validate=_with_waveform(validate_circuit_drive),
+                validate=_with_waveform(_validate_coil),
                 memory_estimate=coil_memory_3d, grids=_GRIDS),
     FeatureType('solid_conductor', 'Solid conductor', 'domain_condition', 'domain', result_kind='table',
                 params=(Param('plus_face', 'choice', 'x_lo', label='Plus terminal', choices=FACES_3D,

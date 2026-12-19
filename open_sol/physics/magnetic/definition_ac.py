@@ -35,6 +35,7 @@ from .circuit import CIRCUIT_DRIVE, COIL_RESULT_KEYS, CONDUCTORS, DRIVES, triang
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .definition_curie import CURIE_PARAMS
 from .displacement import DISPLACEMENT_SETTING, ELECTRICALLY_SMALL, NO_EFFECT_RATIO
+from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
 from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CURVE, _BH_CURVE, _BOTH_GRIDS,
                                         _FEATURES as _DC_FEATURES,
                                         _GEOMETRY_PARAM, _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES,
@@ -1166,6 +1167,7 @@ MAGNETIC_FIELDS_AC = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    ignored_material_properties=dict(IGNORED_MAGNET_LAW_NO_REMANENCE),
     material_schema=dict(MAGNETIC_AC_SCHEMA),
     optional_material_schema={**OPTIONAL_MAGNETIC_AC_SCHEMA,
                               SATURATION_ARRAY: OPTIONAL_MAGNETIC_SCHEMA[SATURATION_ARRAY]},

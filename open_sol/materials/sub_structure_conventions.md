@@ -80,7 +80,8 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   both components. They do hold magnet_coercivity (the nonlinear magnet law), so a model selecting one without a
   remanence fails the magnet-law check (loudly, by design), and tensor-mesh magnetostatics / the periodic steady state
   refuse it: their messages name the library value and its opt-out, magnet_coercivity 0 on the material
-  (`definition_magnets.library_magnet_note`). Their sigma_dc makes the magnet an eddy-current region in the AC /
+  (`definition_magnets.library_magnet_note`). The magnetic types without the law warn instead (the magnet runs
+  linear there; `PhysicsType.ignored_material_properties`, model validate `check_materials`). Their sigma_dc makes the magnet an eddy-current region in the AC /
   transient types. The Curie data (curie_temperature, remanence_ / coercivity_temperature_coefficient) sit in the
   magnetic dict like the soft magnets'.
 - `pi_11` / `pi_12` / `pi_44` (cube axes, 1/Pa) and `gauge_factor` (electrical dict) are read only with

@@ -23,7 +23,7 @@ from ..mechanics.definition_common import DENSITY_PARAM, LOSS_PROPERTIES
 from ..mechanics.material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_magnetostatics import MAGNETOSTATICS_MATERIAL_PROPERTIES
-from .definition_magnets import library_curve_note
+from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, library_curve_note
 from .materials import BH_CURVE_PROPERTY, SATURATION_ARRAY, USE_LIBRARY_CURVE_PROPERTY
 from .solver_vibration import (FIELD_INFOS, MAGNETOSTRICTION_ARRAYS, MATERIAL_SCHEMA, PROBE_QUANTITIES, TONES,
                                TYPE_NAME)
@@ -436,6 +436,7 @@ MAGNETOSTRICTIVE_VIBRATION = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    ignored_material_properties=dict(IGNORED_MAGNET_LAW_NO_REMANENCE),
     material_schema=dict(MATERIAL_SCHEMA),
     optional_material_schema={name: (0.0, (name,)) for name in (SATURATION_ARRAY, *MAGNETOSTRICTION_ARRAYS)},
     output_fields=tuple(FIELD_INFOS.values()),

@@ -19,8 +19,8 @@ from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESUL
 from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_NAMES, ExpressionError,
                           compile_expression, error_message, evaluate_parameters, evaluate_scalar, is_identifier,
                           is_reserved_name, referenced_names)
-from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, holds_azimuthal_order,
-                                 is_axisymmetric, mesh_kind_of, ring_angle_conflict)
+from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, evaluates_to, holds_azimuthal_order,
+                                 is_axisymmetric, merged_materials, mesh_kind_of, ring_angle_conflict)
 from .interface_sampling import interface_selection, partner_component
 from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, SHEET_KIND, array_overlap, boundary_entities,
                        bounding_box, box_window, composite_inputs, is_array_copy,
@@ -570,8 +570,10 @@ class _Validator:
     def check_materials(self):
         property_params = {param.name: param for _, param in self.registry.material_property_params()}
         present_reads = self._present_material_reads()
+        ignored = self._ignored_material_properties()
+        merged = merged_materials(self.vctx) if ignored else None
         expanded_selections = []
-        for material in self.spec.materials:
+        for index, material in enumerate(self.spec.materials):
             path = ('material', material.name)
             library = material.library   # None or '' = no library (as materials.effective_material_data)
             if library not in (None, '') and (not isinstance(library, str) or library not in MATERIAL_LIBRARY):
@@ -597,11 +599,13 @@ class _Validator:
                 if message is not None:
                     self.error(path, f"property '{key}': {message}")
             if present_reads is not None:
-                self._check_unread_properties(path, properties, property_params, *present_reads)
+                self._check_unread_properties(path, properties, property_params, *present_reads, ignored)
             self._check_table_opt_outs(path, material.library, properties)
             problems, expanded = self._check_selection(path, material.selection, 'domain', outside_quiet=True)
             if expanded == [] and not problems:
                 self.warning(path, 'not assigned to any domain; it has no effect')
+            if ignored and expanded and not problems:
+                self._check_ignored_properties(path, material, properties, merged[index][1], ignored)
             expanded_selections.append(None if problems else expanded)
         self._check_material_overrides(expanded_selections)
 
@@ -651,12 +655,48 @@ class _Validator:
                                         for param in physics_type.material_properties))
         return list(present_types), read_names
 
-    def _check_unread_properties(self, path, properties, property_params, type_names, read_names):
+    def _ignored_material_properties(self):
+        """{material property name: [(present physics type name, consequence)]} over the
+        PhysicsType.ignored_material_properties of the registered present types (unknown types: check_physics)."""
+        ignored, seen = {}, set()
+        for physics in self.spec.physics:
+            try:
+                physics_type = self.registry.physics_type(physics.type)
+            except (KeyError, TypeError):
+                continue
+            if physics_type.name in seen:
+                continue
+            seen.add(physics_type.name)
+            for name, consequence in physics_type.ignored_material_properties.items():
+                ignored.setdefault(name, []).append((physics_type.name, consequence))
+        return ignored
+
+    def _check_ignored_properties(self, path, material, properties, merged, ignored):
+        """For a selected material, per present type that ignores a property it carries non-zero
+        (PhysicsType.ignored_material_properties): an error when the user set it, a warning naming the library material
+        when the merge brought it in (merged None: the merge failed, reported above)."""
+        for name, readers in ignored.items():
+            raw = properties.get(name)
+            from_library = raw is None and merged is not None and material.library not in (None, '')
+            value = raw if raw is not None else (merged.get(name) if from_library else None)
+            if not evaluates_to(value, self.vctx.parameters, lambda number: number != 0.0):
+                continue   # unset or 0: the opt-out
+            for type_name, consequence in readers:
+                if raw is not None:
+                    self.error(path, f"material '{material.name}' sets {name}, which {type_name} does not use: "
+                                     f'{consequence}. Remove it (or set it 0) while {type_name} is in the model')
+                else:
+                    self.warning(path, f"material '{material.name}': {name} = {short_repr(value)} comes from library "
+                                       f"material '{material.library}', which {type_name} does not use: "
+                                       f'{consequence}. Set {name} 0 on the material to silence this')
+
+    def _check_unread_properties(self, path, properties, property_params, type_names, read_names, ignored):
         """Warn for user-set properties no present physics type declares (the builder ignores them); permittivity
-        and gyration names are left to the EM types' own checks when any present type reads permittivity."""
+        and gyration names are left to the EM types' own checks when any present type reads permittivity, the
+        ignored_material_properties of present types to _check_ignored_properties."""
         reads_permittivity = any(name in PERMITTIVITY_PROPERTY_NAMES for name in read_names)
         unread = [key for key, raw in properties.items()
-                  if raw is not None and key in property_params and key not in read_names
+                  if raw is not None and key in property_params and key not in read_names and key not in ignored
                   and not (reads_permittivity and key in PERMITTIVITY_PROPERTY_NAMES + GYRATION_PROPERTY_NAMES)]
         if unread:
             self.warning(path, f"{', '.join(unread)} {'is' if len(unread) == 1 else 'are'} not read by the present "

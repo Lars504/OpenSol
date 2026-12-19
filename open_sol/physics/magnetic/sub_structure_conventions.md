@@ -879,6 +879,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     (Pe ~ 1e-4) only as a path check. Its scale and sign are checked at the function level
     (`magnetic_transient_3d_streamline_weight`: upwind_weight and one tetrahedron's block against the hand-integrated
     int B . N B dV at Pe 2-5); the solved O(h) effect at Pe >~ 1 has no closed-form check (Rm ~ 12 Pe there).
+  - The invariance refusal runs in no solved self-test or example (all set check_invariance off): it is covered at
+    the function level (`magnetic_transient_3d_invariance_refusal`: a square bar on a Kuhn box, rotating refused,
+    translating along it passes, across it refused, anisotropic sigma refused). A change of the test motions or the
+    one-layer tolerance keeps the bar's rotation misfit (~2 cells there) above the tolerance and the along-bar
+    translation inside it.
   - dynamics 'dynamic' (rotation only; `_spin_step`, `moving_band.RigidRotor`): backward Euler on the step-end speed,
     secant on g(omega) = speed_after(T_em(omega)) - omega, each trial rescales the unit-speed C (`_motion_parts`),
     recomputes the streamline term and refactorises (also drops the per-position operator cache). The committed speed
@@ -1164,6 +1169,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   external-field hold there). Checked at every build: add_coil stores `coil.terminal` = (side, faces where T is free
   and nonzero; `open_terminal`) and `_check_coil_terminals` (NedelecMagnetics3D: face kinds of those faces, in
   `_build_host` / `_build`; magnetostatics_3d: bcs[side] in `_assemble`) raises; a new 3D solver must do the same.
+  Validation decides what the spec shows first (`definition3d.computed_coil_terminal_issues`, called by each 3D type's
+  coil validate; the A types through `definition_ac3d.nedelec_coil_terminal_issues`): a whole-side face feature
+  outside the type's insulation kinds, a periodic / sector cut, no selected winding object whose bounding box reaches
+  the side; magnetostatics_3d also an external_field without infinite elements unless the side is a model mirror
+  plane. Partial face selections, infinite-element reach and the mesh stay with the build check (the backstop): a
+  new terminal rule goes into both.
 - Cost: one KKT (RT0 / P0 + one constraint row) SuperLU on the winding and one SPD normal-equation SuperLU (C^T C on
   the cotree edges) on S, both host, both outside the memory estimate (coil_memory_3d prices the axis ramp only). A
   winding whose bounding box spans most of the model makes S the whole window: fine to ~1e5 elements, heavy beyond.
@@ -1249,7 +1260,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the arrays are `materials.py` optional schemas, appended there by `.update`). An element is a nonlinear magnet where
   `magnet_coercivity` > 0: it needs a remanence (the easy axis) and an isotropic mu_dc (the recoil permeability), never
   beside saturation_polarization / bh_curve / ja_ms (validation and the solvers refuse). Tensor magnetostatics refuses
-  it in validation; magnetostatics_3d and the AC types do not list the Params (the unread-property check reports them).
+  it in validation (also a library value, naming its opt-out: `library_magnet_note`). magnetostatics_3d, the AC and H
+  types and magnetostrictive_vibration do not list the Params; they declare `PhysicsType.ignored_material_properties`
+  (`IGNORED_MAGNET_LAW_LINEAR_RECOIL` / `_NO_REMANENCE`: what the magnet does there), so model validation refuses a
+  user-set magnet_coercivity and warns for a library magnet's (ndfeb_n42, smco_2_17) with the opt-out
+  magnet_coercivity 0. A new magnetic type without the law declares one of them (no per-type check of its own).
 - Law (MagnetLaw): along the axis J = J_a min(tanh((H + H_k) / H_w), m) + L(H), across it B = mu0 mu_rec H; B-indexed
   (H(B) by a bracketed Newton per point, RuntimeError if it fails), w(B) = H B - int_0^H B dH exact for the frozen
   caps, so energy Armijo (magnetostatics, 3D) and the residual search (2D transient) both hold. evaluate never changes

@@ -26,7 +26,7 @@ from .definition_ac3d import MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES
 from .definition_h import (H_BH_CURVE_HELP, H_OPTIONAL_MATERIAL_SCHEMA, H_SATURATION_HELP, add_h_bh_curves,
                            h_saturable_fraction, h_saturates, h_saturation_issues)
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
-from .definition_magnets import superconductor_feature
+from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, superconductor_feature
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
 from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_3D_SCHEMA, SATURATION_ARRAY
 from .renderer import MAGNETIC_H_3D_FIELD_INFOS
@@ -638,6 +638,7 @@ MAGNETIC_FIELDS_H_TRANSIENT_3D = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    ignored_material_properties=dict(IGNORED_MAGNET_LAW_NO_REMANENCE),
     material_schema=dict(MAGNETIC_AC_3D_SCHEMA),
     optional_material_schema=dict(H_OPTIONAL_MATERIAL_SCHEMA),
     state_fields=_FIELD_INFOS,

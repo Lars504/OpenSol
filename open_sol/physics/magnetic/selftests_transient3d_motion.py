@@ -7,7 +7,8 @@ the rotation, so this is the drawn instant's answer: check_invariance off), so t
 -sigma omega B0^2 L w_y w_x^3 / 12, the mechanical power int v . (J x B) dV = omega T and the ohmic loss -omega T once
 the field step has diffused in. Linear elements with backward Euler and quadratic with BDF2; the energy bookkeeping
 (with the mechanical term) closes. The streamline stabilisation (invisible at the bar's Pe) is checked at the function
-level at Pe 2-5 (_check_streamline: no run). Registered by definition_transient3d."""
+level at Pe 2-5 (_check_streamline: no run), and so is the invariance refusal that the bar case switches off
+(_check_invariance: refuse_variant_region on a small Kuhn box mesh, no run). Registered by definition_transient3d."""
 import math
 
 import numpy as np
@@ -19,7 +20,7 @@ from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import FeatureSpec, MaterialSpec
 from .selftests_3d import _box
-from .motion3d import moving_conductor, streamline_blocks, upwind_weight
+from .motion3d import moving_conductor, refuse_variant_region, streamline_blocks, upwind_weight
 from .selftests_transient3d import _QUIET_GAUGE, _derived, _scalar_value, _spec
 
 _SPIN_SIZE = (6e-3, 6e-3, 1.5e-3)      # m window: 8 x 8 x 2 cubes, 4 x 4 across the bar (no variation along z)
@@ -190,6 +191,63 @@ def _check_streamline(_results):
     return checks.result(peclet=_STREAM_PECLET)
 
 
+# ---- magnetic_transient_3d_invariance_refusal (function level, no run) ----
+# 16 x 16 x 4 Kuhn cubes of 0.5 mm; the bar spans 10 x 10 of them across (x, y in 1.5 - 6.5 mm) and the full height,
+# so rotating it by the 0.7 rad test angle moves its corner faces ~0.9 mm (~2 cells, beyond the one-layer tolerance)
+# off its sides, while the images stay inside the window
+_INV_EDGES = (np.linspace(0.0, 8e-3, 17), np.linspace(0.0, 8e-3, 17), np.linspace(0.0, 2e-3, 5))   # m
+_INV_BAR = (1.5e-3, 6.5e-3)             # m: the bar's x and y range (cell edges)
+_INV_CENTRE = (4e-3, 4e-3, 0.0)         # m: its axis, along z
+_INV_SIGMA = 1e6                        # S/m
+
+
+def _check_invariance(_results):
+    """refuse_variant_region on a square bar along z through the window (touching z_lo / z_hi): rotating about its
+    own axis is refused (geometry: its corners sweep out of it), and so is anisotropic sigma across the axis (the
+    tensor rule); translating along its axis passes (an infinite slab direction), translating across it is refused
+    (it would leave through x_hi, which it does not reach)."""
+    from types import SimpleNamespace
+    from ...core.constants import FACES_3D
+    from ...fem.mesh3d import structured_box_mesh, window_faces
+    from ...fem.sampling3d import PointLocator3D
+    mesh = structured_box_mesh(*_INV_EDGES)
+    domain = SimpleNamespace(mesh=mesh, locate=PointLocator3D(mesh).locate)   # the two members the check reads
+    centroids = mesh.centroids()
+    low, high = _INV_BAR
+    mask = ((centroids[:, :2] > low) & (centroids[:, :2] < high)).all(axis=1)
+    elements = np.flatnonzero(mask)
+    side_faces = np.unique(np.concatenate([window_faces(mesh, face) for face in FACES_3D]))
+    touched = {'z_lo', 'z_hi'}
+    isotropic = np.full((elements.size, 3), _INV_SIGMA)
+    permeability = np.ones((elements.size, 3))
+    label = 'invariance self-test'
+
+    def region(motion, velocity=(0.0, 0.0, 0.0)):
+        return moving_conductor('bar', mask, motion, velocity, (0.0, 0.0, 1.0), _INV_CENTRE, 100.0, 1.0, label)
+
+    def refusal(motion, velocity=(0.0, 0.0, 0.0), sigma=isotropic):
+        try:
+            refuse_variant_region(domain, region(motion, velocity), elements, side_faces, touched, sigma,
+                                  permeability, label)
+        except ValueError as exc:
+            return str(exc)
+        return None
+
+    checks = SubChecks()
+    message = refusal('rotation')
+    checks.add('rotating_square_bar_refused', message is not None and 'not invariant under its rotation' in message,
+               message)
+    anisotropic = isotropic * np.array([1.0, 2.0, 1.0])
+    message = refusal('rotation', sigma=anisotropic)
+    checks.add('rotating_anisotropic_sigma_refused', message is not None and 'per-axis sigma_dc' in message, message)
+    message = refusal('translation', (0.0, 0.0, 1.0))
+    checks.add('translation_along_bar_passes', message is None, message)
+    message = refusal('translation', (1.0, 0.0, 0.0))
+    checks.add('translation_across_bar_refused',
+               message is not None and 'not invariant under its translation' in message, message)
+    return checks.result(elements=int(elements.size), mesh_elements=int(mesh.n_elements))
+
+
 TRANSIENT_3D_MOTION_CASES = (
     SelfTestCase(
         name='magnetic_transient_3d_spinning_bar_drag',
@@ -217,4 +275,15 @@ TRANSIENT_3D_MOTION_CASES = (
                      'zero for B along a translation velocity, and the block symmetric '
                      f'({_STREAM_BLOCK_TOLERANCE:g}).'),
         specs=lambda: {}, check=_check_streamline),
+    SelfTestCase(
+        name='magnetic_transient_3d_invariance_refusal',
+        label='Magnetic fields transient 3D: moving-conductor invariance refusal (no run)',
+        description=('Function level (compute-light, no run): motion3d.refuse_variant_region, which every moving '
+                     'conductor self-test and example switches off (check_invariance), on a 16 x 16 x 4 Kuhn box of '
+                     '0.5 mm cubes holding a 5 x 5 mm square bar along z through the window (touching z_lo / z_hi). '
+                     'Pass / fail: rotating the bar about its own axis is refused (its corners sweep about two cells '
+                     'out of it, beyond the one-layer tolerance), so is an anisotropic sigma across the axis; '
+                     'translating along the bar passes (an infinite slab direction), translating across it is '
+                     'refused (it would leave through x_hi, which it does not reach).'),
+        specs=lambda: {}, check=_check_invariance),
 )

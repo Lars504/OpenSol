@@ -444,7 +444,12 @@ templates, describe. Current state, no changelog.
   / counts, `requires_uniform_mesh`): do not repeat them; ValidationContext helpers return None / [] for problems
   reported elsewhere. Model-wide material checks run once (`definition_helpers.reports_model_checks`; EM: the first
   physics of family 'em'); domain size is reported at ('geometry',). Messages name the offending value (`short_repr`)
-  and the valid alternatives. Checks see the base parameter values only; `_check_sweep` re-runs parameters, geometry,
+  and the valid alternatives. Material properties per present type are judged in `check_materials`, the one place:
+  user-set ones no present type reads warn (`_check_unread_properties`; library-merged ones are never "unread"), and
+  a property a present type declares in `PhysicsType.ignored_material_properties` (another type reads it, this one
+  runs without it) is an error when user-set and a warning naming the library material when merged from one
+  (`_check_ignored_properties`, selected materials only): a type that silently drops a property that changes the
+  physics declares it there instead of a check of its own. Checks see the base parameter values only; `_check_sweep` re-runs parameters, geometry,
   domain size, `estimate_mesh` and (with a budget) `estimate_memory` per sweep value.
 - Worker (`worker.py`; GUI side: gui sub file): the only thread touching cupy or a Session in the GUI process; events
   carry CPU data; Progress / LiveFrame / LiveResults / MemoryStatus are `take_latest` slots, the rest queued. Each job
