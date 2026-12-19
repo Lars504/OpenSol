@@ -1224,12 +1224,14 @@ def _selftest_cases():
     from .selftests_ac_fem import AC_FEM_SELFTEST_CASES
     from .selftests_ac_nonlinear import AC_NONLINEAR_CASES
     from .selftests_backend import AC_BACKEND_SELFTEST_CASES
+    from .selftests_body_force import BODY_FORCE_AC_SELFTEST_CASES
     from .selftests_core_loss import CORE_LOSS_AC_CASES
     from .selftests_homogenization import HOMOGENIZATION_SELFTEST_CASES
     from .selftests_infinite import INFINITE_AC_CASES
     from .selftests_thin_layers import THIN_LAYER_AC_CASES
     return (AC_SELFTEST_CASES + AC_BACKEND_SELFTEST_CASES + AC_FEM_SELFTEST_CASES + CORE_LOSS_AC_CASES
-            + AC_NONLINEAR_CASES + INFINITE_AC_CASES + THIN_LAYER_AC_CASES + HOMOGENIZATION_SELFTEST_CASES)
+            + AC_NONLINEAR_CASES + INFINITE_AC_CASES + THIN_LAYER_AC_CASES + HOMOGENIZATION_SELFTEST_CASES
+            + BODY_FORCE_AC_SELFTEST_CASES)
 
 
 def register(registry):
