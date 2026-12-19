@@ -78,6 +78,12 @@ class FEMPotentialMixin(DCShellMixin):
         # max boundary dofs) of the block built at assembly onto system.exterior (None: no exterior)
         self.bem_faces = frozenset()
         self._exterior_setup = None
+        # its applied uniform field (set_exterior_applied_field): (field tuple [V/m], potential at the origin [V]) or
+        # None; (block, applied, full-numbering load) of the last incident load; the load's sum in the last solve
+        # (exterior_flux subtracts it)
+        self._applied_field = None
+        self._incident = None
+        self._incident_total = 0.0
         # contact layers (add_contact_layer; contact_layers.py) and the elements their sides are grouped on
         self.contact_layers = []
         self._contact_solved = None
@@ -121,7 +127,11 @@ class FEMPotentialMixin(DCShellMixin):
         seebeck = self._seebeck_load()
         if seebeck is not None:
             extra = seebeck if extra is None else extra + seebeck
+        incident = self._incident_load()
+        if incident is not None:
+            extra = incident if extra is None else extra + incident
         self.system.solve(self._source(), extra)
+        self._incident_total = 0.0 if incident is None else float(incident.sum())
         self._publish()
         self._source_dirty = False
 
@@ -449,6 +459,50 @@ class FEMPotentialMixin(DCShellMixin):
         self._exterior_setup = (faces, checked_coefficient(coefficient) * self.spec.coefficient_scale, limit)
         self.system.operator_dirty = True
 
+    def set_exterior_applied_field(self, field, potential=0.0) -> None:
+        """Uniform applied field of the BEM exterior (set_bem_exterior first): field E0 [V/m], one component per mesh
+        axis, potential [V] its potential at the coordinate origin; far away V -> potential - E0 . x (x the mesh
+        coordinates [m]) and the exterior carries the scattered rest (fem.bem_coupling header; the load
+        FEMDiffusionSystemCommon.exterior_incident_load: no re-assembly, also a reused sweep build's setter). All zero:
+        none. The window faces outside the exterior must fit it (bem_coupling.incident_plane_problems, checked at the
+        next solve): an insulating plane parallel to E0, a grounded one normal to it with the applied potential 0 V on
+        it. Planar 2D without a grounded plane leaves the potential level free (a voltage reference is still needed)."""
+        label = f"{self.spec.label} '{self.name}'"
+        if self._exterior_setup is None:
+            raise ValueError(f'{label}: an applied field needs a BEM exterior (set_bem_exterior)')
+        dimensions = len(self._faces) // 2
+        values = tuple(float(value) for value in np.ravel(field))
+        if len(values) != dimensions or not all(math.isfinite(value) for value in values + (float(potential),)):
+            raise ValueError(f'{label}: the applied field needs {dimensions} finite components and a finite potential, '
+                             f'got {field!r}, {potential!r}')
+        applied = (values, float(potential))
+        self._applied_field = None if not any(values) and applied[1] == 0.0 else applied
+        self._source_dirty = True
+
+    def _incident_load(self):
+        """Full-numbering load of the applied field on the current exterior block (None: no applied field), kept while
+        the block and the field repeat; ValueError when it does not fit the image planes."""
+        applied, block = self._applied_field, self.system.exterior
+        if applied is None:
+            return None
+        if block is None:
+            raise RuntimeError(f"{self.spec.label} '{self.name}': the applied field needs the exterior block (assemble "
+                               'first)')
+        cached = self._incident
+        if cached is not None and cached[0] is block and cached[1] == applied:
+            return cached[2]
+        from ...fem.bem_coupling import incident_plane_problems
+        field, potential = applied
+        offset = potential - self.reference_value
+        window = tuple(float(value) for value in self.system.mesh.window)
+        problems = incident_plane_problems(field, offset, block.planes, window)
+        if problems:
+            raise ValueError(f"{self.spec.label} '{self.name}': the applied field of the BEM exterior does not fit the "
+                             f"infinite planes outside it: {'; '.join(problems)}")
+        load = self.system.exterior_incident_load(field, offset)
+        self._incident = (block, applied, load)
+        return load
+
     def _exterior_planes(self) -> tuple:
         """((face, sign), ...) of the window faces outside the BEM exterior: +1 insulating (Neumann 0), -1 grounded
         (Dirichlet at the reference); ValueError for any other condition or a tied (floating / charge / current)
@@ -498,13 +552,14 @@ class FEMPotentialMixin(DCShellMixin):
     def exterior_flux(self) -> float:
         """Flux [flux_unit; planar 2D per metre] leaving the window through the BEM exterior faces into the exterior at
         the last solve (> 0 out; the drawn window, no mirror factor; planar 2D without a grounded plane ~0, the
-        gauge); 0.0 without an exterior."""
+        gauge; with an applied field the total field's flux: the block's minus the incident load's sum); 0.0 without
+        an exterior."""
         block = self.system.exterior
         if block is None:
             return 0.0
         if self.system.n_solves == 0:
             raise RuntimeError(f"{self.spec.label} '{self.name}': the exterior flux needs a solve first")
-        return block.outward_flux(self.system.values)
+        return block.outward_flux(self.system.values) - self._incident_total
 
     def exterior_plane_region(self):
         """The voltage region holding the grounded planes of the BEM exterior (None: no exterior, no grounded plane
@@ -757,7 +812,8 @@ class FEMPotentialMixin(DCShellMixin):
     def solution_state(self, materials=False) -> dict:
         """Host copies of what the renderer reads: the unknown (V nodal), the per-element fields; materials: the
         rendered coefficient arrays (_rendered_material_names)."""
-        state = {'values': self.system.values.copy(), 'fields': host_copies(self.fields)}
+        state = {'values': self.system.values.copy(), 'fields': host_copies(self.fields),
+                 'incident_total': self._incident_total}
         if materials:
             state['materials'] = host_copies(self._rendered_materials())
         return state
@@ -766,6 +822,7 @@ class FEMPotentialMixin(DCShellMixin):
         """Write a solution_state back in place (no solve or assembly state changes)."""
         write_host_into(self.system.values, state['values'])
         write_host_copies(self.fields, state['fields'])
+        self._incident_total = state['incident_total']
         if 'materials' in state:
             write_host_copies(self._rendered_materials(), state['materials'])
 

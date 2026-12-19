@@ -1,0 +1,55 @@
+{
+  "title": "Wire above a ground plane in open space (electrostatics, boundary-element exterior, analytic)",
+  "description": "A charged wire above an infinite grounded plane, on triangles in a small window open to unbounded vacuum by boundary elements that image the plane: charge per metre 2 pi eps0 V0 / acosh(h/a) and the potential above the wire.\n\n### Model\n- `wire_shape`: a wire of radius `a_w`, its centre `h_w` above the bottom face, held at `V0` by the terminal `wire`.\n- `ground`: the bottom face y_lo at 0 V. It lies outside the open boundary, so the boundary elements take it as an infinite grounded plane (by mirror images), not just the drawn strip.\n- `open`: the open exterior (boundary elements) on x_lo, x_hi and y_hi: vacuum continues forever beyond them. The window reaches only 1 mm above and 2 mm beside the wire.\n- Quadratic triangles of `h_el` (a / 8), curved along the circle; the automatic direct solver.\n- `probe`: the potential at `y_p`, halfway between the top of the wire and the top face.\n\n### Analytic\nThe wire and the plane are matched by a line charge at height d = sqrt(h^2 - a^2) and its image at -d (h = `h_w`, a = `a_w`):\n- charge per metre Q' = 2 pi eps0 V0 / acosh(h / a) (acosh(2) = 1.317 here)\n- potential above the wire centre: V(y) = V0 ln((y + d) / (y - d)) / acosh(h / a)\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `Q_wire` | charge per metre on the wire [C/m] | ~2e-3 (tolerance 1e-2) |\n| `V_above` | potential at the probe [V] | ~2e-3 (tolerance 1e-2) |\n\n### Line profile tab\n`V_above_wire`: V on the vertical through the wire centre, from the top of the wire to the top face, against the closed form (per-element values).\n\n### Notes\n- The tolerances come from the discretisation: the quadratic elements on the curved circle edges give the charge to ~1e-4; the boundary elements (linear traces, quadratic faces split at their midpoints) carry the whole field that leaves this small window, with an error of a few 1e-3 at this element size (the same as the self-test `bem_exterior_models`, two wires in a small window). Cutting the window off with insulated or 0 V faces this close would change the charge by tens of percent.\n- About a second on a CPU; ~225 boundary dofs (112 window edges).",
+  "version": 1,
+  "solver_defaults": {"backend": "cpu"},
+  "parameters": [
+    {"name": "V0", "expression": 1.0, "description": "voltage of the wire [V]; the plane is at 0 V"},
+    {"name": "a_w", "expression": "1*mm", "description": "wire radius [m]"},
+    {"name": "h_w", "expression": "2*mm", "description": "height of the wire centre above the ground plane [m]"},
+    {"name": "x_c", "expression": "3*mm", "description": "x of the wire centre [m]; the window is 2 x_c wide"},
+    {"name": "Ly", "expression": "h_w + 2*a_w", "description": "window height [m]: 1 mm above the wire"},
+    {"name": "h_el", "expression": "a_w/8", "description": "triangle size [m]"},
+    {"name": "y_p", "expression": "h_w + 1.5*a_w", "description": "height of the potential probe above the plane [m]"},
+    {"name": "d_line", "expression": "sqrt(h_w**2 - a_w**2)",
+     "description": "height of the equivalent line charge above the plane [m]"},
+    {"name": "acosh_ha", "expression": "log(h_w/a_w + sqrt((h_w/a_w)**2 - 1))", "description": "acosh(h / a)"}
+  ],
+  "domain": {"size_x": "2*x_c", "size_y": "Ly"},
+  "geometry": [
+    {"name": "wire_shape", "kind": "circle", "params": {"cx": "x_c", "cy": "h_w", "r": "a_w"}},
+    {"name": "probe_point", "kind": "point", "params": {"x": "x_c", "y": "y_p"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_dc": 1.0}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "electrostatics",
+      "type": "electrostatics",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "wire", "type": "terminal", "selection": ["wire_shape"], "params": {"voltage": "V0"}, "enabled": true},
+        {"name": "ground", "type": "voltage", "selection": ["y_lo"], "params": {"voltage": 0.0}, "enabled": true},
+        {"name": "open", "type": "bem_exterior", "selection": ["x_lo", "x_hi", "y_hi"],
+         "params": {"eps_r_exterior": 1.0}, "enabled": true},
+        {"name": "probe", "type": "potential_probe", "selection": ["probe_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "study": {"type": "stationary", "settings": {}, "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "Q_wire", "expression": "charge", "selection": [], "operation": "last", "source": "electrostatics.wire",
+     "reference": "2*pi*eps0_const*V0/acosh_ha", "tolerance": 0.01},
+    {"name": "V_above", "expression": "values", "selection": [], "operation": "last", "source": "electrostatics.probe",
+     "reference": "V0*log((y_p + d_line)/(y_p - d_line))/acosh_ha", "tolerance": 0.01}
+  ],
+  "analytic_curves": [
+    {"name": "V_above_wire", "target": "line", "expression": "V0*log((y + d_line)/(y - d_line))/acosh_ha",
+     "line": ["x_c", "h_w + a_w", "x_c", "Ly"], "field": "electrostatics.V"}
+  ]
+}

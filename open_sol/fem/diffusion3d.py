@@ -64,6 +64,9 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
     def _window_side(self, face) -> np.ndarray:
         return self.face_faces(face)
 
+    def _outer_face_load(self, face, value) -> np.ndarray:
+        return assemble_face_load_3d(self.full, self.face_faces(face), value)
+
     def _apply_split(self, split) -> None:
         self.reference_full = split_dof_map_3d(lagrange_dofs_3d(self.mesh, self.order), split)
         self.full = (self.reference_full if self.geometry is self.mesh

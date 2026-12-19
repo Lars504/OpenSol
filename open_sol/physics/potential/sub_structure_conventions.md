@@ -481,6 +481,13 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   an infinite-element layer (minus `system.infinity_reaction()`: the dofs the layer's conditions own), x 2 per model
   mirror plane (the whole window is imaged, not touch-based); AC `exterior_current_re` / `_im`, transient
   `exterior_current` = minus `_infinity_current`. Declared by `has_infinite_elements` / `enabled_exterior`.
+- Applied field (`applied_field_*`, `applied_potential`; `set_exterior_applied_field`, followed by reused sweeps): the
+  incident load (fem.bem_coupling header) joins `extra` in `_re_solve`, kept per (block object, field); a new field
+  only marks the source dirty. The level on a grounded plane is checked at the solve (`incident_plane_problems`;
+  validation checks only the components). `exterior_flux` subtracts the load sum of the last solve (`_incident_total`,
+  in solution_state). Terminal-matrix solves leave it out (columns are differences). Analytic coverage: the examples
+  `dielectric_cylinder_open_exterior_bem`, `wire_above_ground_plane_bem` (grounded plane, no field),
+  `dielectric_sphere_open_exterior_bem_3d` (three image planes).
 
 ## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`)
 - PotentialPhysics designs the kind's xx / yy coefficient arrays (sigma_dc or eps_dc; the coefficient carries

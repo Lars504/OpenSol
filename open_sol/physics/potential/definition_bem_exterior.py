@@ -1,7 +1,8 @@
 """The 'bem_exterior' feature of electrostatics and electric_currents on triangles (planar 2D) and tetrahedra: exact
 open space beyond the selected window faces by a FEM-BEM coupling (fem.bem_coupling; solver side FEMPotentialMixin.
-set_bem_exterior): Params, texts, application, validation, memory and build-time estimates and the solve-method
-sentence. Rectangular cells and axisymmetric models take none."""
+set_bem_exterior, set_exterior_applied_field), optionally in a uniform applied field: Params, texts, application,
+validation, memory and build-time estimates and the solve-method sentence. Rectangular cells and axisymmetric models
+take none."""
 import math
 
 from ...core import time_estimate as te
@@ -48,7 +49,29 @@ def _params(kind):
              'with a dense n_p x n_p Cholesky). Raise it knowingly; the build also refuses a block larger than the '
              'free host memory.',
         tip='Largest number of mesh values on the exterior faces the build accepts.')
-    return coefficient, limit
+    return (coefficient, limit, *_APPLIED_PARAMS)
+
+
+_APPLIED_HELP = (
+    'Uniform applied field far away (E0 [V/m], the field of distant electrodes), {axis} component: the potential '
+    'tends to applied_potential - E0 . x at infinity (x the model coordinates) and the exterior carries only what the '
+    'structure adds (the incident potential enters the boundary-element right-hand side). The window faces outside '
+    'the exterior must fit it: E0 parallel to an insulating plane (no condition, symmetry), normal to a grounded one '
+    '(0 V voltage) with applied_potential - E0 . x = 0 on it (a grounded x_lo at x = 0: applied_potential 0). Planar '
+    '2D: x / y only, and without a grounded plane the potential level stays free (a voltage reference is still '
+    'needed). Follows reuse_build (a new right-hand side, no re-assembly).')
+_APPLIED_PARAMS = tuple(
+    Param(f'applied_field_{axis}', 'float', 0.0, label=f'Applied field, {axis} component', unit='V/m',
+          follows_parameters=True, help=_APPLIED_HELP.format(axis=axis),
+          tip=f'Strength along {axis} of a uniform field imposed from far away; 0 for none.')
+    for axis in 'xyz') + (
+    Param('applied_potential', 'float', 0.0, label='Applied potential at the origin', unit='V',
+          follows_parameters=True,
+          help='Potential of the applied field at the coordinate origin (x = y = z = 0): far away the potential tends '
+               'to applied_potential - E0 . x. With the field 0 and this value set, 3D: the potential at infinity '
+               '(planar 2D: no effect). A grounded plane outside the exterior needs the applied potential 0 V on it.',
+          tip='Potential of the imposed far field at the coordinate origin.'),)
+_APPLIED_NAMES = tuple(param.name for param in _APPLIED_PARAMS)
 
 
 # ---- application ----
@@ -66,6 +89,16 @@ def _apply(kind):
             faces = FACES_3D if ctx.domain.grid_kind == TETRAHEDRON_MESH else FACES
         setter(faces, values[name], max_boundary_dofs=values['max_boundary_dofs'])
         ctx.follow_parameters(feature_spec.params, values, (name,), solver.set_exterior_coefficient, solver,
+                              f"feature '{feature_spec.name}'")
+        dimensions = 3 if ctx.domain.grid_kind == TETRAHEDRON_MESH else 2
+
+        def applied(field_x, field_y, field_z, potential):
+            if dimensions == 2 and field_z:
+                raise ValueError(f"{BEM_EXTERIOR_FEATURE} '{feature_spec.name}': applied_field_z needs a 3D model, "
+                                 f'got {field_z!r}')
+            solver.set_exterior_applied_field((field_x, field_y, field_z)[:dimensions], potential)
+        applied(*(values[key] for key in _APPLIED_NAMES))
+        ctx.follow_parameters(feature_spec.params, values, _APPLIED_NAMES, applied, solver,
                               f"feature '{feature_spec.name}'")
         return None
     return apply
@@ -154,8 +187,34 @@ def _issues(kind):
                     issues.append(Issue('error', path, f"{feature.type} '{feature.name}' on {', '.join(on_plane)}: "
                                                        'a window face outside the exterior is an infinite plane; it '
                                                        f'takes no {problem}'))
+        issues.extend(Issue('error', path, text) for text in _applied_problems(vctx, physics_spec, planes, values))
         return issues
     return issues_of
+
+
+def _applied_problems(vctx, physics_spec, planes, values) -> list:
+    """The applied field against the planes (set_exterior_applied_field checks the potential level at the solve): no
+    z component in 2D, parallel to an insulating plane, normal to a grounded one (a face of an enabled voltage
+    feature)."""
+    field = {axis: float((values or {}).get(f'applied_field_{axis}') or 0.0) for axis in 'xyz'}
+    problems = []
+    if not vctx.spec.is_3d and field['z']:
+        problems.append('applied_field_z needs a 3D model (planar 2D: x / y only)')
+    grounded = set()
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type == 'voltage':
+            grounded |= _entities(vctx.spec, feature.selection)
+    for face in planes:
+        axis = face[0]
+        if face in grounded:
+            others = [other for other in 'xyz' if other != axis and field[other]]
+            if others:
+                problems.append(f"the grounded plane {face} needs the applied field normal to it (applied_field_"
+                                f"{', applied_field_'.join(others)} must be 0)")
+        elif field[axis]:
+            problems.append(f'the insulating plane {face} needs the applied field parallel to it (applied_field_{axis} '
+                            'must be 0)')
+    return problems
 
 
 # ---- estimates ----
@@ -262,7 +321,11 @@ def _description(kind) -> str:
         f'potential is 0 at infinity (a voltage reference: the {flux} to infinity leaves the terminal balance there). '
         f'Planar 2D: the net {flux} into the exterior is held at 0 (a net line {flux} has a potential growing like '
         'ln r) and the potential at infinity is free, so a voltage reference is needed (a voltage feature, or a '
-        'grounded plane). The elements beside the exterior faces must be solved (conducting / dielectric). Not with '
+        'grounded plane). applied_field_x / _y / _z and applied_potential impose a uniform field from far away (V -> '
+        'applied_potential - E0 . x at infinity: a dielectric or a conductor in a uniform field); the exterior carries '
+        'only the scattered part, the incident potential enters the right-hand side, and it must fit the planes '
+        '(parallel to an insulating one, normal to a grounded one and 0 V on it). The elements beside the exterior '
+        'faces must be solved (conducting / dielectric). Not with '
         'infinite elements, periodic conditions, other conditions on the exterior faces, axisymmetric models, moving '
         'meshes or rectangular cells; one per physics.')
 
