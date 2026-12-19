@@ -557,7 +557,9 @@ class MachineOutputs:
                           torque_mismatch=mismatch, line_voltage_rms=line_voltage, line_current_rms=line_current)
         # power balance
         losses = window['losses']
-        core = float(sum(region.loss for region in getattr(getattr(solver, '_core_losses', None), 'regions', ())))
+        # the core_loss features' latest closed windows: both transient solvers keep a CoreLossSet (empty, 0 W,
+        # without core_loss features), so a solver without core_losses fails here instead of a silent 0
+        core = float(sum(region.loss for region in solver.core_losses.regions))
         p_mech, p_phases, p_other = window['p_mech'], window['p_phases'], window['p_other']
         p_in = p_phases + p_other
         values.update(mechanical_power=p_mech, electrical_power=p_phases, other_electrical_power=p_other,

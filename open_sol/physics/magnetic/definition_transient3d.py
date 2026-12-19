@@ -2,7 +2,8 @@
 currents by the vector potential on Nedelec edge elements, tetrahedra only: settings, faces with waveforms, stranded
 coils driven by a current / voltage waveform or an external circuit, solid conductors with terminals, external
 uniform fields, saturating curves, Jiles-Atherton hysteresis (component-wise or vector), permanent magnets, B-H loops,
-the harmonic analysis, thin layers and impedance boundaries (the AC 3D feature types with the time-domain model of
+the harmonic analysis, core loss (the shared core_loss feature on the 3D element-mean B), thin layers and impedance
+boundaries (the AC 3D feature types with the time-domain model of
 magnetic_fields_transient: definition_transient_surfaces' fit params, table result, scalars and warnings), material
 vocabulary, validation, estimates, scalars) and its selftest loader; registered
 through
@@ -22,7 +23,7 @@ from ...fem.diffusion import painted_fraction
 from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts,
                                          element_order, enabled_feature_entities, evaluates_to, face_conflicts,
-                                         linear_solver_cudss, numpy_calls, optional_material_param,
+                                         linear_solver_cudss, numpy_calls, optional_material_param, plain_number,
                                          possible_material_names, reports_model_checks, selected_material_data,
                                          validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
@@ -35,6 +36,9 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEAT
                                external_circuit_feature, validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_items, host_ldlt_factor_items
 from .coils_general3d import coil_path, coil_path_params
+from .core_loss import CORE_LOSS_CLOSE_CALLS, CORE_LOSS_STEP_CALLS, window_bytes, window_operations
+from .definition_core_loss import (CORE_LOSS_FEATURE, CORE_LOSS_SCALARS_HELP, core_loss_feature,
+                                   core_loss_scalar_names)
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import (_FEATURES as _AC_3D_FEATURES, _SHEET_TRACE_DOFS, MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES,
                               NEDELEC_FACE_FEATURES, _apply_thin_layer, _build_time_estimate, _interior_sheets,
@@ -47,7 +51,7 @@ from .definition_transient import (TRANSIENT_DISPLACEMENT_PARAM, TRANSIENT_EPS_D
                                    jiles_atherton_ops, load_torque_issues, transient_displacement_issues,
                                    vector_jiles_atherton_ops)
 from .definition_transient_homogenization import (LITZ_COIL_DESCRIPTION_3D,
-                                                  LITZ_COIL_PARAMS, homogenization_issues,
+                                                  LITZ_COIL_PARAMS, feature_painted_elements, homogenization_issues,
                                                   homogenization_memory_items, homogenization_scalar_names,
                                                   homogenization_time_items, transient_laminated_core_feature)
 from .definition_transient_surfaces import (_FIT_PARAMS, IMPEDANCE_FEATURE, SURFACE_LOSS_FEATURES, THIN_LAYER_FEATURE,
@@ -402,10 +406,20 @@ def _moving_result(session, solver, region, feature_spec, options):
 
 
 def _validate_moving(vctx, physics_spec, feature_spec, values):
-    """A zero rotation axis (literal values); dynamics 'dynamic': a translation, a load_torque expression error, a
-    periodic condition, an external circuit / external field or another dynamic rotor beside it (errors)."""
+    """A zero rotation axis (literal values); a core_loss sharing an object with it (or 'all'); dynamics 'dynamic': a
+    translation, a load_torque expression error, a periodic condition, an external circuit / external field or
+    another dynamic rotor beside it (errors)."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
+    selections = {feature.name: set(entities) for feature, entities
+                  in enabled_feature_entities(vctx, physics_spec, ('moving_conductor', CORE_LOSS_FEATURE))}
+    own = selections.get(feature_spec.name, set())
+    for feature in _enabled(physics_spec, CORE_LOSS_FEATURE):
+        other = selections.get(feature.name, set())
+        if own and other and (own & other or 'all' in own | other):
+            issues.append(Issue('error', path, f"core_loss '{feature.name}' shares objects with this moving conductor: "
+                                               'its elements see the lab-frame B, not the waveform of the moving iron '
+                                               '(a rotor in a sliding_interface sees its own frame)'))
     if values.get('dynamics') == 'dynamic':
         if values.get('motion') != 'rotation':
             issues.append(Issue('error', path, "dynamics 'dynamic' needs motion 'rotation' (a translating conductor's "
@@ -945,13 +959,16 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
             ' (a Newton correction while the materials saturate).' if saturating else '.'),
         factor=tuple(labels['factor']), solve=tuple(labels['solve']))
     steps += [factorise, solved]
+    core_loss = bool(_enabled(context.physics_spec, CORE_LOSS_FEATURE))
     steps.append(MethodStep(
         'fields', 'Write the fields back to the mesh and close the energy balance',
         'B, H, the current density, the losses and the Lorentz force density become element fields; the coil and '
         'conductor currents, voltages and flux linkages, the force and torque totals'
         + (', the drag power of the moving conductors' if moving else '')
-        + ' and the energy balance (input = stored + losses + numerical dissipation) are summed after every step.',
-        creates=tuple(labels['fields']), work=(_STEP_ITEM,),
+        + ' and the energy balance (input = stored + losses + numerical dissipation) are summed after every step'
+        + ('; the core-loss windows take the element-mean B of the core elements' if core_loss else '') + '.',
+        creates=tuple(labels['fields']),
+        work=(_STEP_ITEM,) + ((_CORE_LOSS_STEP_ITEM, _CORE_LOSS_CLOSE_ITEM) if core_loss else ()),
         equation=(r'\mathbf{J} = \mathbf{J}_{c} - \sigma \frac{\partial \mathbf{A}}{\partial t}' + applied + motion
                   + r', \quad p = \frac{\left| \mathbf{J}_{e} \right|^{2}}{\sigma}, \quad \mathbf{f} = \mathbf{J} '
                     r'\times \mathbf{B}'),
@@ -990,6 +1007,41 @@ def _port_counts(physics_spec) -> tuple:
     return circuit_port_count(physics_spec, _DEVICE_FEATURES), voltage
 
 
+_CORE_LOSS_STEP_ITEM = 'core-loss windows: projections and rate sums of the core elements'
+_CORE_LOSS_CLOSE_ITEM = 'core-loss window closes: trajectory diameters and densities'
+
+
+def _core_loss_regions(context, mesh, time_step) -> list:
+    """[(elements, window closes per step)] of the enabled core_loss features (elements: the share the materials on
+    their objects paint, an upper bound; closes: time_step / period, at most 1, 1 for a period that is no plain
+    number)."""
+    out = []
+    for feature in _enabled(context.physics_spec, CORE_LOSS_FEATURE):
+        params = feature.params if isinstance(feature.params, dict) else {}
+        period = plain_number(params.get('period', 0.02), context.parameters)
+        closes = 1.0 if period is None or not period > 0.0 else min(1.0, float(time_step) / period)
+        out.append((feature_painted_elements(context.spec, mesh, feature), closes))
+    return out
+
+
+def _core_loss_time_items(context, mesh, time_step) -> list:
+    """Per step: the window accumulation over the core elements (core_loss.window_operations) and its share of the
+    window closes; [] without core_loss."""
+    regions = _core_loss_regions(context, mesh, time_step)
+    if not regions:
+        return []
+    step_flops, step_bytes, close_bytes = window_operations(3)
+    elements = sum(count for count, _ in regions)
+    closes = sum(count * rate for count, rate in regions)
+    calls = sum(rate for _, rate in regions)
+    return [te.TimeItem(_CORE_LOSS_STEP_ITEM, 'step', 1.0, 'exact',
+                        (te.DenseFlops(step_flops * elements, host=True), te.HostStream(step_bytes * elements),
+                         numpy_calls(CORE_LOSS_STEP_CALLS)), per_step=True),
+            te.TimeItem(_CORE_LOSS_CLOSE_ITEM, 'step', 1.0, 'exact',
+                        (te.HostStream(close_bytes * closes), numpy_calls(CORE_LOSS_CLOSE_CALLS * calls)),
+                        per_step=True)]
+
+
 def _memory_estimate(settings_values, mesh, context):
     """Host: the pattern (indices) and its float64 data arrays, the factor (real SuperLU from the 3D curl-curl
     heuristic, an LU anyway; MUMPS / PARDISO scaled, LDL^T or with moving conductors LU; cuDSS: harmonic_direct items
@@ -1003,8 +1055,9 @@ def _memory_estimate(settings_values, mesh, context):
     periodic / sector condition (the factor counted on all dofs: an upper figure); the external-field lifts and, beside
     infinite elements, their inner lifts, loads and the layer gauge; the thin layers / impedance boundaries
     (_surface_memory_items); the laminated cores' / litz windings' branch states and element data
-    (homogenization_memory_items at the region rule: 1 point per element linear, 4 quadratic); device: the float32
-    element state (uncalibrated). The unknowns include the bordered conductor rows. Its solve method:
+    (homogenization_memory_items at the region rule: 1 point per element linear, 4 quadratic); the core-loss windows
+    and a step's temporaries (core_loss.window_bytes per core element); device: the float32 element state
+    (uncalibrated). The unknowns include the bordered conductor rows. Its solve method:
     _transient_method."""
     from .solver_transient_fem3d import ASSEMBLY_CHUNK, OPERATOR_CACHE_SIZE   # lazy: the solver imports cupy
     order = element_order(settings_values)
@@ -1062,6 +1115,11 @@ def _memory_estimate(settings_values, mesh, context):
                          + _TIE_INDEX_ARRAYS * INT64_BYTES * dofs),)
     built_items += _surface_memory_items(context, mesh, order)
     built_items += homogenization_memory_items(context, mesh, _REGION_POINTS[order], three_d=True)
+    core_elements = sum(count for count, _ in _core_loss_regions(context, mesh, settings_values['time_step']))
+    if core_elements:   # the windows (kept) and the per-step / close temporaries, the weights and B stacks (7 x 8 B)
+        kept, transient = window_bytes(3)
+        built_items += (('core-loss windows of the core elements and their step temporaries (host float64)',
+                         int((kept + transient + 7 * FLOAT64_BYTES) * core_elements)),)
     if any(context.material_sets(name) for name in REMANENCE_3D_ARRAYS):
         built_items += (('magnet remanence nu B_r and its load (host float64)',
                          3 * FLOAT64_BYTES * elements + FLOAT64_BYTES * dofs),)
@@ -1134,7 +1192,8 @@ def _time_estimate(settings_values, mesh, context):
     factorised once per c0 / dt: twice per run with BDF2), the Newton passes over the nonlinear elements, their
     Jiles-Atherton rows, the post-processing of the accepted step (the constants above) and the surface terms
     (_surface_time_items; their dof split and blocks at the build: definition_ac3d._build_time_estimate) and the
-    laminated cores' / litz windings' auxiliary states (homogenization_time_items: the step context and the commit)."""
+    laminated cores' / litz windings' auxiliary states (homogenization_time_items: the step context and the commit)
+    and the core-loss windows (_core_loss_time_items)."""
     order = element_order(settings_values)
     elements, points, local = float(mesh.n_elements), _RULE_POINTS[order], _LOCAL_DOFS[order]
     unknowns = float(free_unknowns(mesh, settings_values, context) + bordered_conductor_rows(context.physics_spec))
@@ -1174,6 +1233,7 @@ def _time_estimate(settings_values, mesh, context):
          numpy_calls(_STEP_NUMPY_CALLS), te.Transfer(_N_FIELDS * FLOAT32_BYTES * elements)), per_step=True)]
     items += _surface_time_items(context, mesh, order)
     items += homogenization_time_items(context, mesh, _REGION_POINTS[order], 1.0, 'exact', three_d=True)
+    items += _core_loss_time_items(context, mesh, time_step)
     if settings_values.get(DISPLACEMENT_SETTING):   # (the s^2 M_eps data rides on the constant operator's sum)
         conducting = elements * painted_fraction(mesh, possible_material_names(context.spec, _conducting_material))
         items += [te.TimeItem('displacement current mass assembly', 'build', 1.0, 'exact',
@@ -1265,7 +1325,8 @@ def _scalar_outputs(settings_values, physics_spec):
     <feature>_steady, _steady_time, _change; per enabled sliding_interface <feature>_angle, _speed, _torque, _power
     (dynamic: + ROTOR_ENERGY_SUFFIXES); per enabled thin_layer / impedance_boundary <feature>_loss, then
     surface_loss_energy; the laminated-core / litz losses and homogenized_loss_energy (homogenization_scalar_names);
-    then the outputs of each enabled machine_outputs (definition_machine.machine_scalar_names)."""
+    <feature>_loss per enabled core_loss; then the outputs of each enabled machine_outputs
+    (definition_machine.machine_scalar_names)."""
     names = ['energy', 'eddy_loss', 'eddy_energy', 'hysteresis_energy', 'mechanical_power', 'mechanical_energy',
              'input_energy', *(('electric_energy',) if settings_values.get(DISPLACEMENT_SETTING) else ()),
              'numerical_dissipation', 'energy_balance_error', *(f'lorentz_{suffix}' for suffix in FORCE_SUFFIXES)]
@@ -1290,7 +1351,7 @@ def _scalar_outputs(settings_values, physics_spec):
             continue
         names.extend(f'{feature.name}_{suffix}' for suffix in FORCE_SUFFIXES)
     return tuple(names + surface_scalar_names(physics_spec) + homogenization_scalar_names(physics_spec)
-                 + machine_scalar_names(physics_spec))
+                 + core_loss_scalar_names(physics_spec) + machine_scalar_names(physics_spec))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1422,6 +1483,7 @@ _SCALARS_HELP = (
     'their stored energy is in energy); with displacement_current electric_energy [J] = (1/2) int eps0 eps_dc '
     '|dA/dt|^2 dV at the latest step (stored, a term of energy_balance_error; the scheme\'s dissipation of the '
     'displacement term is in numerical_dissipation, the Lorentz totals stay on the conduction current); '
+    + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window (unfolded; 0 before the first); '
     + MACHINE_SCALARS_HELP + '.')
 _PHYSICS_DESCRIPTION = (
     '3D time-domain magnetics with eddy currents by the modified vector potential: curl(H(B)) + sigma_dc dA/dt = '
@@ -1456,7 +1518,8 @@ _PHYSICS_DESCRIPTION = (
     'sliding interface (sliding_interface: step-locked positions of a structured air-gap surface, linear elements; '
     'rotor eddy currents in the rotor frame). Homogenized windings and cores in time: laminated_core (sheet eddy '
     "currents by exact sheet modes on the in-plane axes) and coils with winding 'litz' (proximity effect across and "
-    'along the strands and skin effect by auxiliary states). Not here: saturating or hysteretic permanent magnets, a '
+    'along the strands and skin effect by auxiliary states). Iron loss as a post-process: feature core_loss '
+    '(Steinmetz / iGSE / Bertotti over windows of the element-mean B(t), field q_core). Not here: saturating or hysteretic permanent magnets, a '
     'speed from the equation of motion, a non-matching (mortar) sliding surface.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 3D with eddy currents, saturating iron, coils and solid '
                     'conductors driven by waveforms or circuits, on tetrahedron meshes.')
@@ -1669,6 +1732,8 @@ _FEATURES = (
     machine_series_feature(_GRIDS, False),
     *SURFACE_FEATURES_3D,
     transient_laminated_core_feature(_GRIDS, three_d=True),
+    core_loss_feature(_GRIDS, True, 'W', 'mean over the latest closed window of each region, in W with the mirror '
+                                         'images and periodic copies', three_d=True),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_TRANSIENT_3D_FIELD_INFOS.values())
@@ -1719,9 +1784,11 @@ def _selftest_cases():
     from .selftests_transient3d_sliding import TRANSIENT_3D_SLIDING_CASES
     from .selftests_thin_layers import THIN_LAYER_TRANSIENT_3D_CASES
     from .selftests_transient_homogenization import TRANSIENT_HOMOGENIZATION_3D_CASES
+    from .selftests_core_loss import CORE_LOSS_TRANSIENT_3D_CASES
     return (*TRANSIENT_3D_SELFTEST_CASES, *MIRROR_TRANSIENT_3D_CASES, *TRANSIENT_3D_HYSTERESIS_CASES,
             *TRANSIENT_3D_MOTION_CASES, *TRANSIENT_3D_FIELD_CASES, *TRANSIENT_3D_MAGNET_CASES,
-            *THIN_LAYER_TRANSIENT_3D_CASES, *TRANSIENT_3D_SLIDING_CASES, *TRANSIENT_HOMOGENIZATION_3D_CASES)
+            *THIN_LAYER_TRANSIENT_3D_CASES, *TRANSIENT_3D_SLIDING_CASES, *TRANSIENT_HOMOGENIZATION_3D_CASES,
+            *CORE_LOSS_TRANSIENT_3D_CASES)
 
 
 def register(registry):

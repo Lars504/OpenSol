@@ -671,15 +671,19 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   ADAPTIVE_STEP_FACTOR_GUESS, priced at one time step's ops (`time_estimate.per_step_ops`). Both constants are
   uncalibrated guesses; switching events / retakes stay not-estimated. Keep the item last (it reads the combined
   per-step ops).
-- Core loss (`core_loss.py` numpy model, `definition_core_loss.py` feature for all three types, field q_core, scalar
+- Core loss (`core_loss.py` numpy model, `definition_core_loss.py` feature for all four types, field q_core, scalar
   <feature>_loss, coupling magnetic_heat_core_loss): a post-process, no feedback on the field. Phasor types use the
   ellipse major semi-axis of the B phasor (rotational loss not modelled) at quadrature points (triangles, tetrahedra)
-  or cell centres (tensor), totals x window_mirror_factor (2D) and rings; the transient type keeps windows per element
-  (`TimeDomainCoreLoss`, on the element-mean B; first windows start from B at rest): sums of |dB/dt|^p dt per step
-  and 16 projection extremes for dB_pp (refined by a parabola), closed every `period` of accumulated step time;
-  q_core holds the last closed window (0 before the first). Elements in the moving band are refused. Overlapping
-  core_loss selections raise. Densities from the region parameters only: a core with sigma_dc or Jiles-Atherton also
-  has that loss resolved, so the heat coupling would count it twice.
+  or cell centres (tensor), totals x window_mirror_factor and rings; both transient types keep windows per element
+  (`TimeDomainCoreLoss(components=2 / 3)`, on the element-mean B; first windows start from B at rest): sums of
+  |dB/dt|^p dt per step and projection extremes for dB_pp (2D: 16 in-plane directions, one parabola; 3D: the 57
+  directions of a (theta, phi) half-sphere grid, parabolas along the peak's meridian and latitude, at the pole along
+  two perpendicular meridians: the latitude wraps at phi = pi onto theta -> pi - theta, so keep the azimuth count
+  even and change `_diameter_3d` with the grid), closed every `period` of accumulated step time; q_core holds the
+  last closed window (0 before the first). 2D: elements in the moving band are refused. Overlapping core_loss
+  selections raise. Densities from the region parameters only: a core with sigma_dc or Jiles-Atherton also has that
+  loss resolved, so the heat coupling would count it twice. Readers of the totals (machine_outputs) take the
+  solver's `core_losses` (a CoreLossSet, empty without the feature), never a getattr default.
 - `magnetic_stress_fields()` -> ((B_x, B_y), (H_x, H_y)) float32 element means of the latest step (`_state`, the
   constitutive H of `_finish_step`: nu (B - B_r), the curve H per point, JA H of the mean B, band elements B / mu0;
   axisymmetric means r-weighted); restored with the solution state. Without it the magneto-elastic couplings had no
@@ -826,7 +830,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   Schur complement closes around it (its port columns carry 0 there; R_dc may be 0). Both drives work beside a
   circuit. The outer Newton also needs these port currents settled (`_currents_settled`, as 2D).
 - Heat: magnetic_transient_3d_heat_loss (`coupling/definitions_acdc.py`) reads `take_loss_power` (window-averaged
-  q_eddy plus the hysteretic work rate plus the thin-layer / impedance heat) like the planar type.
+  q_eddy plus the hysteretic work rate plus the thin-layer / impedance heat) like the planar type; q_core (core_loss)
+  goes through magnetic_heat_core_loss, never into the loss window.
+- Core loss (`add_core_loss`, `_bind_core_losses` at the end of `_build`): the 2D window model on 3 components of
+  the element means `_publish` writes (the previous step's from `_element_values` before they are replaced, so a
+  restored state or reset_records needs nothing more; B at rest is 0: A starts at 0). Weights = volume x
+  window_mirror_factor, so region totals and <feature>_loss are already unfolded (scalars() adds no factor). Refused
+  at the build: impedance-boundary conductors (out of the solve), the infinite-element layer and beyond, moving
+  conductors (Eulerian: the element B is the lab-frame field, not the moving iron's waveform); sliding-interface
+  rotor elements are fine (Lagrangian: their B is in the rotor frame). The windows survive rebuilds and live in
+  solution_state.
 - Thin layers / impedance boundaries: see "Thin layers, thin gaps, impedance boundaries" (`_bind_surfaces`, the
   pattern groups, the cache key, the refusals).
 - Self-tests (`selftests_transient3d.py`) set gauge_regularization 1e-9 where an identity is checked to 1e-5 or
@@ -1029,8 +1042,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   it; `resampled` says whether they were already uniform). Cumulative quantities (band / tie work, energies) are
   differenced at the window ends, with the solver's rest (0 at t = 0) before the first record. P_mech = that work / T,
   not torque x speed (2D: frozen-flux band work). Efficiency: motoring (P_mech > 0) (P_mech - core_loss) / P_in,
-  generating P_in / (P_mech_in + core_loss) with signs flipped; NaN otherwise. core_loss (the core_loss features) is
-  post-processing, so it is not in power_balance_error.
+  generating P_in / (P_mech_in + core_loss) with signs flipped; NaN otherwise. core_loss (the core_loss features, `solver.core_losses`:
+  0 W without any, both types) is post-processing, so it is not in power_balance_error.
 
 ## Magneto-elastic law (`magnetoelastic_law.py`, `magnetoelastic_writers.py`)
 - One energy for everything magneto-elastic that needs consistency (static two-way coupling, small-signal
@@ -1606,9 +1619,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   quadratic A(t) over uneven steps (no run; they are the 3D solver's too, so 3D has no run of its own), and a 2D
   ferrite slab (the AC displacement slab's material) in a sine external field against the phasor A = -B0 L sinh(gamma
   x) / sinh(gamma L) (tolerance set before a first run: uncalibrated).
-- `selftests_core_loss.py` (registered by definition_ac and definition_ac3d) and `selftests_transient_motion.py`
-  (definition_transient): air in a held external field gives an exactly uniform B, so the AC core-loss totals are
-  checked against density x volume at round-off; the pendulum / synchronous rotor use a weak magnet (B_r 0.01 T in
+- `selftests_core_loss.py` (registered by definition_ac, definition_ac3d and definition_transient3d) and
+  `selftests_transient_motion.py` (definition_transient): air in a held external field gives an exactly uniform B, so
+  the AC core-loss totals are checked against density x volume at round-off; the 3D transient twin holds B along a
+  grid direction of the 3D projections (its diameter exact; off-grid directions are checked in core_loss_formulas); the pendulum / synchronous rotor use a weak magnet (B_r 0.01 T in
   0.25 T) so the magnet's image torque stays ~1e-3 of the field torque, and compare against the measured stiffness
   where the P1 band traces (~1e-2) would dominate. `magnetic_transient_condensed_band` steps one physics on a
   hand-built polar mesh twice (`_condense_bands` True / False). `magnetic_transient_sector_band` (hand-built quarter

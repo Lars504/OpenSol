@@ -69,7 +69,9 @@ sigma R + ... = J with the field's scheme on both A and R (R eliminated: the con
 and stays symmetric; R_n-1 rides with A_n-1 through retakes, restarts and snapshots). The balance gains
 electric_energy (1/2) R . M_eps R, the scheme's damping of it is numerical_dissipation; the J means include -eps
 d2A/dt2 (q_eddy, the Lorentz density and the J probes stay conduction). Never beside solid or moving conductors or a
-sliding interface (_bind_permittivity)."""
+sliding interface (_bind_permittivity). Core loss (add_core_loss; core_loss.TimeDomainCoreLoss with 3
+components): Steinmetz / iGSE / Bertotti over windows of the element-mean B(t) of the accepted steps, q_core and
+<feature>_loss (x the window mirror factor); a post-process the field does not see."""
 import math
 from collections import namedtuple
 from dataclasses import dataclass, replace
@@ -96,6 +98,7 @@ from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor
 from .coils_general3d import coil_per_ampere, open_terminal
+from .core_loss import CoreLossRegion, CoreLossSet, TimeDomainCoreLoss
 from .displacement import absolute_permittivity, acceleration, displacement_load, electric_energy, rate_history
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
@@ -544,6 +547,12 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._dispersive_mask = np.zeros(n_elements, dtype=bool)
         self._dispersive_load = None
         self._region_degree = max(1, 2 * (self.order - 1))
+        # core_loss features (add_core_loss): the regions (empty without), the window accumulator of their elements
+        # (TimeDomainCoreLoss, built at the build and kept across rebuilds; None without) and the elements' volumes x
+        # window_mirror_factor (its weights)
+        self._core_losses = CoreLossSet(n_elements, self._label())
+        self._core_time = None
+        self._core_weights = None
 
     def finalize(self) -> None:
         """Validate the drives against the circuit, build the operator data (bad inputs fail before the first step);
@@ -649,6 +658,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         for region in self._dispersive:
             region.reset()
         self._dispersive_load = None
+        if self._core_time is not None:   # windows from B at rest (A = 0), densities and totals 0
+            self._core_time.reset(np.zeros((self._core_time.items.size, 3)))
         for coil in self.coils:
             coil.current = coil.voltage = coil.flux_linkage = 0.0
             coil.circuit_current = 0j
@@ -894,6 +905,12 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
     def host_factor_bytes(self):
         return self._factor.factor_bytes
 
+    @property
+    def core_losses(self) -> CoreLossSet:
+        """The core_loss regions (core_loss.CoreLossSet; empty, no regions, without a core_loss feature): each
+        region's totals [W] of its latest closed window, unfolded over the mirror planes (0 before the first)."""
+        return self._core_losses
+
     def scalars(self) -> dict:
         """energy [J] (int w dV of the single-valued materials at the latest step), eddy_loss [W] (ohmic loss int sigma
         |E|^2 dV of eddy currents and solid conductors at the latest step), eddy_energy [J] (cumulative, eddy_loss x dt
@@ -911,8 +928,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         laminated core <feature>_loss [W] (sheet eddy currents) and per litz coil <coil>_proximity_loss and
         <coil>_ohmic_loss [W] (R_dc and skin effect: its strand ladder, the unfolded winding) of the latest step, with
         homogenized_loss_energy [J] (the cores' and proximity losses summed over time, a term of the balance); with
-        displacement_current electric_energy [J] (the stored (1/2) int eps |dA/dt|^2 dV, a term of the balance); {}
-        before a step."""
+        displacement_current electric_energy [J] (the stored (1/2) int eps |dA/dt|^2 dV, a term of the balance); per
+        core_loss <feature>_loss [W] (its latest closed window, unfolded; 0 before the first); {} before a step."""
         if self.n_steps == 0:
             return {}
         factor = self.window_mirror_factor
@@ -933,6 +950,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                           - values.get('electric_energy', 0.0))
         for core in self.laminations:
             values[f'{core.name}_loss'] = factor * core.region.loss
+        values.update({f'{region.name}_loss': region.loss for region in self._core_losses.regions})   # unfolded
         for coil in self.coils:
             if coil.winding_model == 'litz':
                 values[f'{coil.name}_proximity_loss'] = factor * coil.proximity.loss
@@ -1118,6 +1136,21 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self.coils.append(coil)
         self._host_dirty = True   # the winding loses its eddy currents
         return coil
+
+    def add_core_loss(self, name, mask, parameters) -> CoreLossRegion:
+        """core_loss feature (core_loss.CoreLossParameters with a period) on the masked window elements: windows of
+        the element-mean B(t) give q_core and the region totals [W] (x window_mirror_factor); before the first step;
+        refused at the build outside the solved elements, in or beyond an infinite-element layer and on moving
+        conductors (_bind_core_losses)."""
+        if self.n_steps:
+            raise ValueError(f'{self._label()}: core_loss features must exist before the first step')
+        if parameters.period is None:
+            raise ValueError(f"{self._label()}: core_loss '{name}' needs a period > 0 s in the time domain")
+        elements = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        region = self._core_losses.add(name, elements, parameters)
+        self._core_time = None
+        self._host_dirty = True
+        return region
 
     def add_lamination(self, name, mask, normal, stacking_factor, thickness,
                        n_modes=DEFAULT_LAMINATION_MODES) -> LaminatedCore:
@@ -1660,6 +1693,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                  'surfaces': None if self._surfaces is None else self._surfaces.state(),
                  'dispersive': [region.state() for region in self._dispersive],
                  'skins': [None if coil.skin is None else coil.skin.state() for coil in self.coils],
+                 'core_time': None if self._core_time is None else self._core_time.state(),
+                 'core_totals': [dict(region.totals) for region in self._core_losses.regions],
                  'circuit': None if self.circuit is None else self.circuit.snapshot()}
         if materials:
             state['materials'] = host_copies(self._material_arrays())
@@ -1748,6 +1783,15 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             raise ValueError(f'{self._label()}: a saved state and this build disagree on the nonlinear magnets')
         if caps is not None:
             self._magnet.cap = caps.copy()
+        core_time = state.get('core_time')
+        if core_time is not None and self._core_time is None and self._host_dirty:
+            self._build()   # the windows exist from the build on
+        if (core_time is None) != (self._core_time is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their core-loss windows')
+        if core_time is not None:
+            self._core_time.restore(core_time)
+        for region, totals in zip(self._core_losses.regions, state.get('core_totals', [])):
+            region.totals = dict(totals)
         for name in TRANSIENT_3D_FIELD_NAMES:
             self._state[name][...] = self.xp.asarray(self._element_values[name], dtype=DTYPE)
         if 'materials' in state:
@@ -2131,6 +2175,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                                      'linear curl part only): keep an air layer between them')
         if self._sliding is not None:
             self._check_sliding(permeability, sigma, curve_index, winding)
+        self._bind_core_losses()
         self._operator_key = None
         self._drop_operator_cache()
         if self.circuit is not None:
@@ -2138,6 +2183,37 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._voltage_responses = None
         self._host_dirty = False
         self._built = True
+
+    def _bind_core_losses(self) -> None:
+        """The window accumulator of the core-loss elements (TimeDomainCoreLoss on 3 components, kept across rebuilds:
+        a material change keeps the windows; add_core_loss refuses new regions after the first step) and their weights
+        (volume x window_mirror_factor). Refuses (ValueError) core_loss elements outside the solve (impedance-boundary
+        conductors: no field), in or beyond an infinite-element layer (stretched coordinates: no physical B there) and
+        in moving conductors (Eulerian: their elements see the lab-frame B, not the waveform of the moving iron)."""
+        core = self._core_losses
+        if not core:
+            self._core_time = self._core_weights = None
+            return
+        label = self._label()
+        solved = np.zeros(self.window.size, dtype=bool)
+        solved[self.elements] = True
+        beyond = (None if self._infinite is None
+                  else (self._infinite.layer | self._infinite.outside) & self.window)
+        for region in core.regions:
+            if not solved[region.items].all():
+                raise ValueError(f"{label}: core_loss '{region.name}' reaches an impedance-boundary conductor (left "
+                                 'out of the solve: no field there)')
+            if beyond is not None and beyond[region.items].any():
+                raise ValueError(f"{label}: core_loss '{region.name}' reaches the infinite-element layer or beyond it: "
+                                 'keep it inside')
+            for moving in self.moving:
+                if moving.mask[region.items].any():
+                    raise ValueError(f"{label}: core_loss '{region.name}' overlaps moving conductor '{moving.name}': "
+                                     'its elements see the lab-frame B, not the waveform of the moving iron')
+        items = core.items
+        if self._core_time is None:   # from B at rest (A = 0); a restored run overwrites the windows next
+            self._core_time = TimeDomainCoreLoss(core, items, components=3)
+        self._core_weights = self.domain.mesh.volumes(items) * self.window_mirror_factor
 
     def _bind_permittivity(self, sigma, sigma_eddy, conducting) -> None:
         """displacement_current: eps0 eps_dc on the eddy axes (sigma_eddy > 0; an unset eps_dc reads 1, vacuum),
@@ -3708,6 +3784,12 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
             right_work += region_work - dt * region_loss   # the rest (the scheme's dissipation) stays numerical
             self._energies['homogenized_loss_energy'] += dt * region_loss
         values['w_hyst'] += work_density
+        if self._core_time is not None:   # the core-loss windows: element-mean B at the step's end and start
+            items = self._core_time.items
+            flux = np.stack([values[f'B_{axis}'][items] for axis in AXES], axis=1)
+            previous = np.stack([self._element_values[f'B_{axis}'][items] for axis in AXES], axis=1)
+            self._core_time.accept(flux, previous, dt, self._core_weights)
+            values['q_core'][items] = self._core_time.total_density
         self._element_values = values
         self._mean_field = mean_field
         for loop in self.bh_loops:

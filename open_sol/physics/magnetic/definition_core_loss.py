@@ -1,6 +1,7 @@
 """Model-layer vocabulary of the 'core_loss' feature shared by magnetic_fields_ac (tensor, triangles),
-magnetic_fields_ac_3d and magnetic_fields_transient: Steinmetz / iGSE / Bertotti iron-loss densities (core_loss.py)
-over the selected domains as the q_core field, per-feature scalars and a table result. Imports no cupy."""
+magnetic_fields_ac_3d, magnetic_fields_transient and magnetic_fields_transient_3d: Steinmetz / iGSE / Bertotti
+iron-loss densities (core_loss.py) over the selected domains as the q_core field, per-feature scalars and a table
+result. Imports no cupy."""
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from .core_loss import CORE_LOSS_COMPONENTS, CORE_LOSS_MODELS, CoreLossParameters
 
@@ -90,11 +91,20 @@ CORE_LOSS_SCALARS_HELP = ('per enabled core_loss <feature>_loss: its iron loss (
                           'its table result)')
 
 
-def core_loss_feature(grids, time_domain, loss_unit, totals_text) -> FeatureType:
+def core_loss_feature(grids, time_domain, loss_unit, totals_text, three_d=False) -> FeatureType:
     """The core_loss FeatureType of one physics type: grids, time_domain (waveform windows with a period, else the
-    phasor amplitude), loss_unit of the totals (text, or a callable of the solver) and the text saying what they
-    cover."""
-    if time_domain:
+    phasor amplitude), loss_unit of the totals (text, or a callable of the solver), the text saying what they cover;
+    three_d with time_domain: the 3D element-mean B of magnetic_fields_transient_3d."""
+    if time_domain and three_d:
+        how = ('From the element-mean B(t) (3 components) of every accepted step (straight between steps) over '
+               'consecutive windows of the period: dB_pp the diameter of the B trajectory (largest peak-to-peak of '
+               'its projections on 57 directions of a half-sphere grid, refined by parabolas along two great circles: '
+               'exact along the axes and multiples of 22.5 deg in the coordinate planes, ~1e-4 .. 1e-3 relative '
+               'otherwise), |dB/dt| per step. q_core holds the mean density of the latest closed window per element (0 '
+               'before the first). Rotor elements of a sliding_interface see B in the rotor frame; refused on moving '
+               'conductors (their elements see the lab-frame B, not the moving iron\'s), in or beyond the '
+               'infinite-element layer and on impedance-boundary conductors (no field).')
+    elif time_domain:
         how = ('From the element B(t) of every accepted step (P1: piecewise linear in time) over consecutive windows '
                'of the period: dB_pp the diameter of the B trajectory (largest peak-to-peak of 16 projections, refined '
                'by a parabola: ~1e-4 relative), |dB/dt| per step. q_core holds the mean density of the latest closed '
