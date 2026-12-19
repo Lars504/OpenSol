@@ -11,7 +11,7 @@ from ...core import time_estimate as te
 from ...core.circuit import response_cache_bytes
 from ...core.constants import AXISYMMETRIC, GEOMETRY_SETTING, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     INT64_BYTES, MemoryEstimate, host_lu_bytes)
+                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
 from ...fem.quadrature import triangle_rule
@@ -19,8 +19,8 @@ from ...model.definition_force import force_scalars_help, force_time_items, with
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, enabled_feature_entities, evaluates_to, face_conflicts,
                                          geometry_param, is_axisymmetric, linear_solver_cudss, mirror_feature_issues,
-                                         numpy_calls, plain_number, possible_material_names, reports_model_checks,
-                                         selected_material_data, validate_points_inside)
+                                         numpy_calls, optional_material_param, plain_number, possible_material_names,
+                                         reports_model_checks, selected_material_data, validate_points_inside)
 from ...model.expressions import ExpressionError, compile_expression, error_message
 from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
@@ -31,7 +31,7 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEAT
                                circuit_probe_feature, circuit_step_params, circuit_substep_item,
                                external_circuit_feature, validate_circuit_drive)
 from ..harmonic_direct import RECYCLED_ITEM, cudss_ldlt_estimate_items, host_ldlt_factor_items
-from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
+from .definition_ac import EPS_DC_TIP, MAGNETIC_AC_MATERIAL_PROPERTIES, displacement_limit_issues
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .body_force import magnetic_force_feature
 from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
@@ -55,10 +55,11 @@ from .definition_magnetostatics import (USE_LIBRARY_CURVE, _BH_CURVE, MAGNETOSTA
                                         _curve_material_issues,
                                         external_field_mirror_issues, mirror_plane_issues, validate_whole_window)
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
+from .displacement import DISPLACEMENT_SETTING
 from .hysteresis import MAX_SUBSTEP_FRACTION
 from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_2D, has_infinite_elements
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA,
-                        REMANENCE_ARRAYS, SATURATION_ARRAY)
+                        PERMITTIVITY_ARRAYS, REMANENCE_ARRAYS, SATURATION_ARRAY)
 from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes,
                        spec_window, validation_conditions)
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
@@ -102,6 +103,32 @@ _GEOMETRY_PARAM = geometry_param(
     'currents flow out of the drawing and results are for the thickness.',
     'Currents circle the axis; results are for the whole ring.',
     axis_text='A_phi = 0 held; a face feature on x_lo is a validation error')
+# public: magnetic_fields_transient_3d shares the Param object (its help states both types' rules)
+TRANSIENT_DISPLACEMENT_PARAM = Param(
+    DISPLACEMENT_SETTING, 'bool', False, label='Displacement current',
+    help='Off (default): magnetoquasistatic, eps_dc is not read. On: the eddy term sigma_dc dA/dt gains eps0 eps_dc '
+         'd2A/dt2 (J_total = sigma_dc E + eps0 eps_dc dE/dt, E = -dA/dt): the time-domain form of '
+         "magnetic_fields_ac's setting (lossy dielectrics, tissue, ferrites near dimensional resonance). Stepped as "
+         'the first-order system in A and its rate R = dA/dt with time_scheme on both (backward Euler: the second '
+         'difference; BDF2: its variable-step weights on A and on R), R eliminated: the step matrix K + (c0 / dt) '
+         'M_sigma + (c0 / dt)^2 M_eps stays symmetric positive definite and the state carries R beside A, so '
+         'adaptive steps, retakes, restarts (backward Euler from the committed rate) and snapshots keep it; an '
+         'external circuit is unaffected (its flux linkages read A; the field operator carries the term). Where: '
+         'magnetic_fields_transient in every element but windings and laminated cores, vacuum (eps_dc = 1) included '
+         '(the 2D wave equation inside the closed window: outer faces reflect; eps_dc must stay 1 in an '
+         'infinite-element layer); magnetic_fields_transient_3d only on axes with sigma_dc > 0 (eps_dc != 1 on an '
+         'insulator axis is an error, as in magnetic_fields_ac_3d). Outputs: scalar electric_energy = (1/2) int eps0 '
+         'eps_dc |dA/dt|^2 dV, part of the energy balance; J (J_z) includes the displacement current (3D J probes: '
+         'the conduction current), q_eddy / eddy_loss stay ohmic; the scheme\'s own dissipation of the electric part '
+         'goes to numerical_dissipation. Refused beside solid conductors (their terminal potential carries no rate '
+         'state), moving conductors, a moving band or sliding interface (the rate history is not moved with the '
+         'material or rotor) and in the periodic_steady_state study (the harmonic balance has no displacement term). '
+         'Validation warns as for magnetic_fields_ac at the fastest rate of the run, f = max(highest periodic drive '
+         'frequency, 1 / (2 pi time_step)): no effect (omega eps0 eps_dc / sigma_dc < 1e-6 everywhere, 2D also (k '
+         'L)^2 of the insulators) or not electrically small (window diagonal > lambda / 20: full wave).',
+    tip='Adds the current that flows through a changing electric field (as in a capacitor) to the eddy currents.\n\n'
+        'Turn it on for weakly conducting or strongly polarisable materials at high frequencies or fast transients, '
+        'for example biological tissue, wet materials or ferrites. Leave it off for metals.')
 _SETTINGS = (
     _GEOMETRY_PARAM,
     Param('time_step', 'float', 1e-4, label='Time step', unit='s', min=0.0, min_exclusive=True,
@@ -145,7 +172,11 @@ _SETTINGS = (
                'rotating fields. Both agree for fields along one axis.',
           tip='How the hysteresis model treats fields that change direction. Choose the vector model for rotating '
               'fields; only used by materials with hysteresis.'),
+    TRANSIENT_DISPLACEMENT_PARAM,
 )
+# public: magnetic_fields_transient_3d builds its own eps_dc Param (three arrays) with these values
+TRANSIENT_EPS_DC_VALUES = ('Constant in time (no dispersion). Typical: biological tissue 1e2 - 1e4, water 80, MnZn '
+                           'ferrite 1e4 - 1e5, coil insulation 2 - 5.')
 
 
 # ---- material vocabulary (the magnetostatics mu_dc / remanence / curve Params, the AC sigma_dc Params, the
@@ -211,6 +242,11 @@ _MATERIAL_PROPERTIES = (
     *MAGNET_PARAMS,        # nonlinear magnets and the initial JA magnetisation (definition_magnets)
     *JA_INITIAL_PARAMS,
     *CURIE_PARAMS,         # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
+    # kind, unit and bounds as the electrostatics eps_dc (min 1)
+    optional_material_param('eps_dc', 'Static relative permittivity', '1', PERMITTIVITY_ARRAYS, 1.0,
+                            'Read only with the setting displacement_current (then eps0 eps_dc d2A/dt2 joins the eddy '
+                            'term); unset = 1 (vacuum). The electrostatics eps_dc: sets eps_dc_xx and _yy, which must '
+                            'be equal here (the out-of-plane field). ' + TRANSIENT_EPS_DC_VALUES, EPS_DC_TIP),
 )
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES if param.name not in REMANENCE_ARRAYS)
 _PERMEABILITY_NAMES = ('mu_dc', 'mu_dc_xx', 'mu_dc_yy')
@@ -565,6 +601,68 @@ def _material_issues(vctx, physics_spec):
     return issues
 
 
+def displacement_rate_frequency(physics_spec, settings_values, parameters, drive_features):
+    """f = max(highest periodic drive frequency, 1 / (2 pi time_step)) [Hz] of displacement_current's validation
+    limits (both transient types): the fastest rate the run carries (the step resolves rates up to 1 / time_step; a
+    faster drive is still applied); every enabled `drive_features` feature with a sine / sum_of_sines waveform counts
+    (sum of sines: its fundamental x its largest order), circuit drives not (their sources are not read here). None
+    when time_step or a drive frequency is no plain number."""
+    time_step = plain_number(settings_values.get('time_step'), parameters)
+    if time_step is None or not time_step > 0.0:
+        return None
+    fastest = 1.0 / (2.0 * math.pi * time_step)
+    for feature in physics_spec.features:
+        params = feature.params if isinstance(feature.params, dict) else {}
+        if not feature.enabled or feature.type not in drive_features or params.get('drive') == 'circuit':
+            continue
+        kind = params.get('waveform', 'sine')
+        if kind not in PERIODIC_KINDS:
+            continue
+        order = 1.0
+        if kind == 'sum_of_sines':
+            try:
+                order = max(term[0] for term in parse_harmonics(params.get('harmonics', '1 1 0')))
+            except ValueError:   # reported by the feature
+                order = 1.0
+        frequency = plain_number(params.get('frequency', 50.0), parameters)
+        if frequency is None:
+            return None
+        fastest = max(fastest, frequency * order)
+    return fastest
+
+
+def transient_displacement_issues(vctx, physics_spec, settings_values, type_name, three_d, drive_features,
+                                  refused_features, periodic) -> list:
+    """Setting displacement_current of both transient types (once per physics): an error per enabled feature of
+    `refused_features` (solid conductors: their terminal potential carries no rate state; moving conductors, a moving
+    band / sliding interface: the rate history is not moved with the material or rotor) and in the periodic_steady_state
+    study (`periodic`: the harmonic balance has no displacement term); then definition_ac.displacement_limit_issues
+    at displacement_rate_frequency (3D: eps_dc != 1 on an insulator axis is an error)."""
+    if not settings_values.get(DISPLACEMENT_SETTING):
+        return []
+    path = ('physics', physics_spec.name)
+    issues = []
+    if periodic:
+        issues.append(Issue('error', path, f'{DISPLACEMENT_SETTING} in the periodic_steady_state study: the harmonic '
+                                           'balance has no displacement term; use a time_dependent study (or '
+                                           'magnetic_fields_ac per frequency)'))
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type in refused_features:
+            reason = ('its terminal potential carries no rate state, so eps dE/dt of its g v part is not stepped'
+                      if feature.type == 'solid_conductor' else
+                      'the rate history of the displacement term is not moved with the moving material or rotor')
+            issues.append(Issue('error', feature_path(physics_spec, feature),
+                                f"{feature.type} '{feature.name}' beside {DISPLACEMENT_SETTING}: {reason}; turn "
+                                f'{DISPLACEMENT_SETTING} off or drop the feature'))
+    frequency = displacement_rate_frequency(physics_spec, settings_values, vctx.parameters, drive_features)
+    if frequency is not None:
+        issues.extend(displacement_limit_issues(
+            vctx, physics_spec, frequency, type_name, three_d,
+            f'at the fastest rate of the run (f = {frequency:.4g} Hz: the highest periodic drive frequency or 1 / '
+            '(2 pi time_step), whichever is larger)'))
+    return issues
+
+
 _CHOOSE_PARITY = ('Set a magnetic_insulation (odd image), or a symmetry or perfect_magnetic_conductor (even image) '
                   'feature there to choose the image parity explicitly')
 
@@ -573,8 +671,8 @@ def _validate_transient(vctx, physics_spec, settings_values):
     """Face conflicts, the mirror planes (mirror_plane_issues: no magnetic_field on any plane), a moving band beside a
     plane or axisymmetric, the axisymmetric axis rules, adaptive_time_step without an external circuit, one external
     field and no natural face condition on the faces it holds (not beside infinite elements: the field is applied at
-    infinity, the build checks those faces), the material rules (once per model), scipy, a cusolver_qr node (error),
-    the host direct size limits."""
+    infinity, the build checks those faces), the material rules (once per model), displacement_current
+    (transient_displacement_issues), scipy, a cusolver_qr node (error), the host direct size limits."""
     path = ('physics', physics_spec.name)
     axisymmetric = is_axisymmetric(settings_values)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
@@ -615,6 +713,10 @@ def _validate_transient(vctx, physics_spec, settings_values):
                                     f'{feature.type} feature sets a natural condition: remove it from the face (only '
                                     'model mirror planes keep their own condition)'))
     issues.extend(_material_issues(vctx, physics_spec))
+    issues.extend(transient_displacement_issues(vctx, physics_spec, settings_values, MAGNETIC_TRANSIENT_TYPE_NAME,
+                                                False, _DRIVE_FEATURES,
+                                                ('solid_conductor', 'moving_conductor', 'moving_band'),
+                                                is_periodic_study(vctx.spec)))
     issues.extend(surface_issues(vctx, physics_spec, settings_values, _FACE_FEATURES | {'external_field'}, mirrors))
     issues.extend(homogenization_issues(vctx, physics_spec, settings_values, is_periodic_study(vctx.spec)))
     if is_periodic_study(vctx.spec):
@@ -655,7 +757,8 @@ def _create(ctx, physics_spec, values):
                                          hysteresis_model=values['hysteresis_model'],
                                          adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING],
                                          time_tolerance=values[TIME_TOLERANCE_SETTING],
-                                         periodic_study=is_periodic_study(ctx.spec))
+                                         periodic_study=is_periodic_study(ctx.spec),
+                                         displacement=bool(values[DISPLACEMENT_SETTING]))
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     apply_periodic_conditions(ctx, physics_spec, solver)   # periodic / sector ties and copy factor: before the coils
     for region in ctx.material_regions:
@@ -688,6 +791,11 @@ _BAND_COPIES = 4       # complex CSR copies of the band block: pattern, slots, k
 # complex (orders, elements) arrays of the harmonic field window: the running sums, the coefficients of the last two
 # windows, one segment's integrals and the new coefficients at a window close
 _HARMONIC_COMPLEX_COPIES = 5
+# displacement_current (solver_transient_fem._bind_permittivity, the rate state): float64 per FEM element (eps0 eps_dc
+# and the 3 x 3 mass block) and per dof (rate, rate one step back, the step's rate history, its displacement load,
+# acceleration, M_eps acceleration)
+_PERMITTIVITY_ELEMENT_VALUES = 10
+_RATE_VECTORS = 6
 # condensed band: dense (amplitudes)^2 arrays (compliance, turned system, its LU copy) and float64 (dofs, columns) blocks
 # of the set-up's block solve (loads, responses) of moving_band._COMPLIANCE_COLUMNS columns
 _CONDENSED_DENSE_COPIES = 3
@@ -766,6 +874,10 @@ def _memory_estimate(settings_values, mesh, context):
                                                                                            * dofs)),)
     if any(context.material_sets(name) for name in REMANENCE_ARRAYS):
         built_items += (('remanent flux density B_r (host float64)', 2 * FLOAT64_BYTES * elements),)
+    if settings_values.get(DISPLACEMENT_SETTING):
+        built_items += (('displacement current: permittivity mass blocks and matrix, rate state (host float64)',
+                         _PERMITTIVITY_ELEMENT_VALUES * FLOAT64_BYTES * elements + FLOAT64_CSR_ENTRY_BYTES * entries
+                         + _RATE_VECTORS * FLOAT64_BYTES * dofs),)
     circuit_coils = _circuit_coils(context)
     saturating = _saturating_fraction(context, mesh)
     nonlinear = bool(saturating or context.material_sets('ja_ms') or context.material_sets(MAGNET_PARAMS[0].name)
@@ -860,6 +972,12 @@ _STEP_NUMPY_CALLS = 250
 _JA_BYTES_PER_VALUE = 400           # per field component of JilesAtherton.evaluate around its sub-increments
 _JA_FLOPS_PER_INCREMENT = 200       # per component and sub-increment: sinh and tanh (~40 each), 6 divisions, ~25 others
 _JA_NUMPY_CALLS = 50
+# displacement_current per accepted step: the products M_eps (load, acceleration, electric energy) and ~8 vector passes;
+# a nonlinear model adds one M_eps product per residual (_mass_term); the mass blocks once per build
+_DISPLACEMENT_STEP_PRODUCTS = 3
+_DISPLACEMENT_BYTES_PER_DOF = 128
+_DISPLACEMENT_NUMPY_CALLS = 20
+_PERMITTIVITY_BLOCK_BYTES_PER_ELEMENT = 300   # the mass blocks (as the sigma mass's) and their CSR
 # VectorJilesAtherton's host twin per row and sub-increment, flops = first + second x components^2 (a division ~15, as
 # above): sinh, tanh, the norms and limiter / the Jacobian, the c x c elimination with c right sides, the products
 _VECTOR_JA_FLOPS = (240, 64)
@@ -1092,6 +1210,17 @@ def _time_estimate(settings_values, mesh, context):
                                count=1.0 + (3.0 * iterations if nonlinear else 0.0),
                                count_kind=iterations_kind if nonlinear else 'exact', per_step=True)
     items += homogenization_time_items(context, mesh, points_per_element, evaluations, evaluations_kind)
+    if settings_values.get(DISPLACEMENT_SETTING):   # (the s^2 M_eps blocks ride on the tangent assembly)
+        items += [te.TimeItem('displacement current mass assembly', 'build', 1.0, 'exact',
+                              (te.HostStream(_PERMITTIVITY_BLOCK_BYTES_PER_ELEMENT * elements
+                                             + 2.0 * csr_entry_bytes * entries), numpy_calls(10))),
+                  te.TimeItem('displacement current: rate history, load and electric energy', 'step', 1.0, 'exact',
+                              (te.HostStream(_DISPLACEMENT_STEP_PRODUCTS * csr_entry_bytes * entries
+                                             + _DISPLACEMENT_BYTES_PER_DOF * unknowns),
+                               numpy_calls(_DISPLACEMENT_NUMPY_CALLS)), per_step=True)]
+        if nonlinear:   # the M_eps product of each residual (the base residual and two norms per iteration)
+            items.append(te.TimeItem('displacement term of the residuals', 'solve', 3.0 * iterations, 'guess',
+                                     (te.HostStream(csr_entry_bytes * entries), numpy_calls(2)), per_step=True))
     items += machine_time_items(context.physics_spec)
     items += force_time_items(context.physics_spec, mesh)
     orders = _harmonic_orders(context)
@@ -1157,12 +1286,14 @@ def _steps_in_time(settings_values):
 
 
 def _scalar_outputs(settings_values, physics_spec):
-    """hysteresis_energy, eddy_energy, eddy_loss, the energy bookkeeping, then <coil>_current / _voltage /
-    _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled solid_conductor, <band>_torque / _angle
-    / _speed / _mechanical_work / _mechanical_power (+ _kinetic_energy / _friction_energy / _load_energy of a dynamic
-    rotor) of an enabled moving band, <feature>_steady / _steady_time / _change of a harmonic_analysis, <feature>_loss per core_loss, then the outputs of
-    each enabled machine_outputs (definition_machine.machine_scalar_names)."""
+    """hysteresis_energy, eddy_energy, eddy_loss, the energy bookkeeping (electric_energy with displacement_current),
+    then <coil>_current / _voltage / _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled
+    solid_conductor, <band>_torque / _angle / _speed / _mechanical_work / _mechanical_power (+ _kinetic_energy /
+    _friction_energy / _load_energy of a dynamic rotor) of an enabled moving band, <feature>_steady / _steady_time /
+    _change of a harmonic_analysis, <feature>_loss per core_loss, then the outputs of each enabled machine_outputs
+    (definition_machine.machine_scalar_names)."""
     names = ['hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
+             *(('electric_energy',) if settings_values.get(DISPLACEMENT_SETTING) else ()),
              'numerical_dissipation', 'energy_balance_error']
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
@@ -1288,7 +1419,9 @@ _SCALARS_HELP = (
     'external field\'s held potential and V I dt of the solid conductors; magnetic_energy = stored energy of the '
     'linear and saturating elements (exact int H dB of their curves) and the band; numerical_dissipation = the '
     "algorithmic loss of the time scheme ((1/2) dH . dB dV + (1/2) dA . K_band dA per backward-Euler step, BDF2's "
-    'remainder); energy_balance_error = input_energy - magnetic_energy - mechanical_work - hysteresis_energy - '
+    'remainder); with displacement_current electric_energy = (1/2) int eps0 eps_dc |dA/dt|^2 dV (stored, at the '
+    'latest step; the scheme\'s dissipation of the displacement term is in numerical_dissipation); '
+    'energy_balance_error = input_energy - magnetic_energy (- electric_energy) - mechanical_work - hysteresis_energy - '
     'eddy_energy - numerical_dissipation (- mechanical_energy), 0 up to the solve (Newton) residual. With '
     'moving_conductor features: mechanical_power [W] = int v . (J x B) dV over them at the latest step (the field\'s '
     'work rate on them), mechanical_energy [J] its cumulative sum, eddy_energy with their full motional loss, the '
@@ -1367,8 +1500,9 @@ _PHYSICS_DESCRIPTION = (
     'steady state and harmonics: feature harmonic_analysis. Unmeshed thin regions: thin_layer (a conducting / '
     'magnetic sheet, low-order in time), thin_gap and impedance_boundary (a good conductor by its fitted surface '
     'admittance). Homogenized windings and cores in time: laminated_core (sheet eddy currents by exact sheet modes) and '
-    "coils with winding 'litz' (proximity and skin effect by auxiliary states). Outer faces default to magnetic "
-    'insulation.')
+    "coils with winding 'litz' (proximity and skin effect by auxiliary states). Setting displacement_current: eps0 "
+    'eps_dc d2A/dt2 joins the eddy term (lossy dielectrics; the rate dA/dt a state of the scheme). Outer faces default '
+    'to magnetic insulation.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 2D, flat or around an axis, with eddy currents, saturation, '
                     'magnetic hysteresis, permanent magnets and rotating machines: B-H loops, losses, torque, coils '
                     'driven by waveforms or circuits, harmonics and the periodic steady state.')
@@ -1633,9 +1767,10 @@ def _selftest_cases():
     from .selftests_thin_layers import THIN_LAYER_TRANSIENT_CASES
     from .selftests_transient_homogenization import TRANSIENT_HOMOGENIZATION_CASES
     from .selftests_infinite import INFINITE_TRANSIENT_CASES
+    from .selftests_transient_displacement import TRANSIENT_DISPLACEMENT_CASES
     return (TRANSIENT_SELFTEST_CASES + TRANSIENT_MOTION_SELFTEST_CASES + PERIODIC_SELFTEST_CASES
             + TRANSIENT_MAGNET_CASES + THIN_LAYER_TRANSIENT_CASES + TRANSIENT_HOMOGENIZATION_CASES
-            + INFINITE_TRANSIENT_CASES)
+            + INFINITE_TRANSIENT_CASES + TRANSIENT_DISPLACEMENT_CASES)
 
 
 def register(registry):

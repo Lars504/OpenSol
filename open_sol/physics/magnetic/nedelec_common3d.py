@@ -30,6 +30,8 @@ from ...fem.mesh3d import window_faces
 from ...fem.nedelec_faces3d import (assemble_tangential_load, face_local_dofs, face_set, region_faces,
                                     tangential_mass_blocks)
 from ...fem.quadrature3d import tetrahedron_rule
+from .displacement import permittivity_columns
+from .materials import PERMITTIVITY_3D_ARRAYS
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .thin_layers import LAYER_BACKINGS
 
@@ -296,6 +298,24 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         if not (np.isfinite(sigma[self.window]).all() and (sigma[self.window] >= 0.0).all()):
             raise ValueError(f'{self._label()}: sigma_dc must be finite and >= 0 in every window element')
         return np.where(self.window[:, None], sigma, 0.0)
+
+    def _permittivity(self, sigma):
+        """displacement_current (AC 3D, transient 3D): (n_elements, 3) eps_dc per axis (1 off the window), None when no
+        material set eps_dc (vacuum); ValueError where eps_dc != 1 on a window element axis with sigma_dc = 0 (an
+        insulator: no displacement current there in this A formulation)."""
+        materials = self.domain.materials
+        window = self.window
+        values = permittivity_columns(materials, PERMITTIVITY_3D_ARRAYS,
+                                      lambda name: np.where(window, self._host_material(name), 1.0), self._label())
+        if values is None:
+            return None
+        insulating = window[:, None] & (sigma == 0.0)
+        if (values[insulating] != 1.0).any():
+            raise ValueError(f'{self._label()}: eps_dc != 1 on an insulator (sigma_dc = 0 on that axis): with '
+                             'displacement_current the A formulation adds the displacement current only where '
+                             'sigma_dc > 0 (in insulators A is fixed only by the gauge regularisation); keep eps_dc '
+                             'unset there or model the dielectric with em_fdfd_3d (full wave)')
+        return values
 
     def _to_solve_map(self, edge_values):
         """Nedelec-1 coefficients (n_edges,) of a continuous field on the solve's map (exact prolongation for degree 2;

@@ -75,25 +75,30 @@ OPTIONAL_PERMITTIVITY_3D_SCHEMA = {name: (1.0, ('eps_dc',)) for name in PERMITTI
 # is hysteretic where ja_ms > 0, its mu_dc then unused), the remanence (linear magnets H = nu (B - B_r); beside ja_ms
 # the shifted law H = H_JA(B - B_r)) and the saturation polarisation J_s of the single-valued curve (isotropic; the
 # bh_curve table property also saturates, no array). Not J_s or bh_curve beside ja_ms or a remanence in one element.
+# The permittivity eps_dc_xx / _yy as magnetic_fields_ac's (read only with the setting displacement_current).
 MAGNETIC_TRANSIENT_SCHEMA = {**MAGNETIC_SCHEMA, 'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0}
-OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA = {name: (0.0, (name,)) for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS,
-                                                                        SATURATION_ARRAY)}
+OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA = {**{name: (0.0, (name,)) for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS,
+                                                                           SATURATION_ARRAY)},
+                                      **{name: (1.0, ('eps_dc',)) for name in PERMITTIVITY_ARRAYS}}
 MAGNETIC_TRANSIENT_PROPERTY_ARRAYS = {
     'mu_dc': ('mu_dc_xx', 'mu_dc_yy'), 'mu_dc_xx': ('mu_dc_xx',), 'mu_dc_yy': ('mu_dc_yy',),
     'sigma_dc': ('sigma_dc_xx', 'sigma_dc_yy'), 'sigma_dc_xx': ('sigma_dc_xx',), 'sigma_dc_yy': ('sigma_dc_yy',),
     **{name: (name,) for name in (*JA_PARAMETERS, *REMANENCE_ARRAYS, SATURATION_ARRAY)},
+    'eps_dc': PERMITTIVITY_ARRAYS,
 }
 TRANSIENT_OPERATOR_ARRAYS = frozenset(MAGNETIC_TRANSIENT_SCHEMA)
 
 # magnetic_fields_transient_3d: the magnetic_fields_ac_3d arrays (mu_dc and sigma_dc per axis) plus the optional J_s of
 # the saturating curve (allocated only when a material sets one; isotropic: refused beside differing mu_dc axes), the
 # optional Jiles-Atherton set (hysteretic where ja_ms > 0; not beside J_s or a bh_curve in one element) and the optional
-# remanence of linear magnets (H = nu (B - B_r); not beside J_s, a bh_curve or ja_ms in one element).
+# remanence of linear magnets (H = nu (B - B_r); not beside J_s, a bh_curve or ja_ms in one element); the permittivity
+# per axis as magnetic_fields_ac_3d's (setting displacement_current).
 MAGNETIC_TRANSIENT_3D_SCHEMA = dict(MAGNETIC_AC_3D_SCHEMA)
-OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA = {name: (0.0, (name,))
-                                         for name in (SATURATION_ARRAY, *JA_PARAMETERS, *REMANENCE_3D_ARRAYS)}
+OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA = {**{name: (0.0, (name,))
+                                            for name in (SATURATION_ARRAY, *JA_PARAMETERS, *REMANENCE_3D_ARRAYS)},
+                                         **OPTIONAL_PERMITTIVITY_3D_SCHEMA}
 MAGNETIC_TRANSIENT_3D_PROPERTY_ARRAYS = {
-    **{name: arrays for name, arrays in MAGNETIC_AC_3D_PROPERTY_ARRAYS.items() if name not in ('mu_dc_loss', 'eps_dc')},
+    **{name: arrays for name, arrays in MAGNETIC_AC_3D_PROPERTY_ARRAYS.items() if name != 'mu_dc_loss'},
     SATURATION_ARRAY: (SATURATION_ARRAY,),
     **{name: (name,) for name in (*JA_PARAMETERS, *REMANENCE_3D_ARRAYS)},
 }
