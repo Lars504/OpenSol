@@ -40,6 +40,26 @@ def spice_name(name, what='name') -> str:
     return token
 
 
+def rename_subckt(text, name) -> str:
+    """lumped_subckt text with its `.subckt` / `.ends` name replaced by spice_name(name) (the run-directory clash rule
+    of model.definition_helpers.run_export); ValueError unless the text holds exactly one `.subckt` line and one
+    `.ends` line naming the same subckt (the lumped_subckt layout)."""
+    lines = str(text).split('\n')
+    heads = [index for index, line in enumerate(lines) if line.split()[:1] == ['.subckt']]
+    ends = [index for index, line in enumerate(lines) if line.split()[:1] == ['.ends']]
+    if len(heads) != 1 or len(ends) != 1:
+        raise ValueError(f'rename_subckt: expected one .subckt and one .ends line (lumped_subckt text), got '
+                         f'{len(heads)} and {len(ends)}')
+    head = lines[heads[0]].split()
+    if len(head) < 2 or lines[ends[0]].split()[1:] != head[1:2]:
+        raise ValueError(f'rename_subckt: .subckt line {lines[heads[0]]!r} and .ends line {lines[ends[0]]!r} do not '
+                         'name the same subckt')
+    subckt = spice_name(name, 'rename_subckt name')
+    lines[heads[0]] = ' '.join(['.subckt', subckt] + head[2:])
+    lines[ends[0]] = f'.ends {subckt}'
+    return '\n'.join(lines)
+
+
 def _number(value) -> str:
     return '%.12g' % float(value)
 

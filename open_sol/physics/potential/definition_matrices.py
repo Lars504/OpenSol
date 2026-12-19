@@ -9,7 +9,7 @@ import numpy as np
 from ...core.circuit_export import REFERENCE_PIN, lumped_subckt, spice_name
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, solver_items
 from ...fem.diffusion import cudss_back_end
-from ...model.definition_helpers import apply_matrix_marker, subckt_export
+from ...model.definition_helpers import EXPORT_CLASH_NOTE, apply_matrix_marker, subckt_export
 from ...model.schema import FeatureType, Issue, feature_path
 from .terminal_network import TERMINAL_COLUMNS, matrix_table, principal_pivot
 
@@ -172,8 +172,9 @@ _ADMITTANCE_DESCRIPTION = (
     'DC conduction): the conductance (and resistance) only, the permittivity is not part of the operator. Result: a '
     'table of (terminal_i, terminal_j) rows plus names, frequency and the full matrices (keys conductance, '
     'capacitance, resistance, reactance), and a SPICE subcircuit (export_file <feature>.sub, written into the run '
-    'directory; export_text): pins = the terminals then ref (the grounds), branch capacitors C and resistors R = 1 / '
-    'G of the Maxwell matrices (to ref the row sums, between terminals -Y_ij). 2D planar: the per-length matrices '
+    f'directory, {EXPORT_CLASH_NOTE}; export_text): pins = the terminals then ref (the grounds), branch capacitors '
+    'C and resistors R = 1 / G of the Maxwell matrices (to ref the row sums, between terminals -Y_ij). 2D planar: '
+    'the per-length matrices '
     'times the out-of-plane thickness as the length (the subcircuit says so). A network with a negative branch (e.g. '
     'the capacitance part of a frequency-dependent Maxwell-Wagner admittance) has no RC subcircuit: export_note says '
     'why and the matrices stay. One per physics.')

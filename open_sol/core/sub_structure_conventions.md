@@ -699,6 +699,8 @@ A new accepted sync joins this list.
   parser: it writes `.subckt <name> <pins>` / `.ends <name>`, H elements naming 0 V V sense sources and K naming the
   L of the same subckt (circuit_netlist resolves those inside the instance). 'node'
   subckts end with the pin `ref` (connect to '0' for ground / infinity); ports named '0', 'gnd' or 'ref' raise.
+  `rename_subckt` swaps only the `.subckt` / `.ends` name of such text (the run-directory clash rule of
+  model.definition_helpers.run_export) and raises on any other layout.
 
 ## Circuit devices (`circuit_devices`, numpy only, no MNA)
 - Evaluators return terminal currents INTO the device and terminal charges (both sum to zero) with their Jacobians

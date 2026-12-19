@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 
-from ..core.circuit_export import spice_name
+from ..core.circuit_export import rename_subckt, spice_name
 from ..core.constants import (AXISYMMETRIC, AZIMUTHAL_ORDER_SETTING, FACES_3D, GEOMETRY_SETTING, TENSOR_MESH,
                               TETRAHEDRON_MESH, TRIANGLE_MESH)
 from ..core.fv_diffusion import BCSide
@@ -1277,6 +1277,9 @@ def apply_matrix_marker(ctx, solver, feature_spec, values, selection):
 
 
 SUBCKT_EXTENSION = '.sub'   # export_file of a matrix feature's subcircuit: '<feature>.sub' in the run directory
+# help-text phrase of the run-directory clash rule (run_export), shared by every feature with an export_file
+EXPORT_CLASH_NOTE = ("'<physics>.<feature><ext>' instead when another physics of the run has a feature of the same "
+                     "name (a SPICE .sub then also names its subckt <physics>_<feature>)")
 
 
 def run_export_file(physics, feature, export_file, built_features) -> str:
@@ -1287,6 +1290,21 @@ def run_export_file(physics, feature, export_file, built_features) -> str:
     if any(name == feature and owner != physics for owner, name in built_features):
         return f'{physics}.{export_file}'
     return export_file
+
+
+def run_export(physics, feature, result, built_features) -> dict:
+    """The feature result with its 'export_file' made unique across the run (run_export_file; a copy when renamed: a
+    callback may return a kept dict). A renamed SPICE subcircuit (SUBCKT_EXTENSION) also takes the new stem as its
+    .subckt name (core.circuit_export.rename_subckt: spice_name, '.' -> '_'), so file and subckt agree and two
+    physics' files can sit in one netlist (a plain feature literally named '<physics>_<feature>' would still meet
+    it)."""
+    export_file = run_export_file(physics, feature, str(result['export_file']), built_features)
+    if export_file == result['export_file']:
+        return result
+    renamed = {**result, 'export_file': export_file}
+    if export_file.endswith(SUBCKT_EXTENSION):
+        renamed['export_text'] = rename_subckt(result['export_text'], export_file[:-len(SUBCKT_EXTENSION)])
+    return renamed
 
 
 def subckt_export(feature_name, text_fn) -> dict:

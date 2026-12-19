@@ -11,7 +11,7 @@ from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.mirror import mirror_faces
 from ...fem.bem_laplace import CHUNK_VALUES, FAR_FACTOR, NEAR_FACTOR, RULE_POINTS, TOUCH_FACTOR
-from ...model.definition_helpers import apply_matrix_marker, numpy_calls, validate_points_inside
+from ...model.definition_helpers import EXPORT_CLASH_NOTE, apply_matrix_marker, numpy_calls, validate_points_inside
 from ...model.expressions import is_identifier
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.sparse_direct import scipy_available
@@ -402,8 +402,8 @@ _FEATURES = (
                              "a table of (terminal_i, terminal_j) rows with both conventions (the 'convention' one "
                              'first), names, unit, convention, the full matrices (keys capacitance, '
                              f'mutual_capacitance) and a SPICE subcircuit of the Maxwell matrix (export_file '
-                             f'<feature>.sub, export_text; pin {REFERENCE_PIN} = the reference; planar 2D per metre '
-                             'written for 1 m). One per physics.')),
+                             f'<feature>.sub, {EXPORT_CLASH_NOTE}; export_text; pin {REFERENCE_PIN} = the '
+                             'reference; planar 2D per metre written for 1 m). One per physics.')),
     FeatureType(PROBE_FEATURE, 'Potential probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 result_kind='table', apply=_apply_probe, result=_probe_result, validate=validate_points_inside,
                 grids=_GRIDS,

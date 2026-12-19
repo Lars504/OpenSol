@@ -10,7 +10,7 @@ import numpy as np
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import pool_used_bytes
 from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, is_curve_source, result_value, split_key
-from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export_file
+from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export
 from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar, referenced_names
 from .field_access import DISPLAY_MAX_PIXELS
 from .field_access_tensor import LineAccess, MappedAccess, TensorAccess
@@ -605,7 +605,8 @@ class Session:
     def feature_result(self, physics, feature, **options) -> dict:
         """FeatureType.result of an enabled, built feature (options passed through as a dict); the callback gets the
         mesh view of the physics (session.domain = its mesh's). An 'export_file' is made unique across the run's
-        physics here (definition_helpers.run_export_file), so live, saved and loaded results name the written file."""
+        physics here (definition_helpers.run_export: a SPICE .sub's subckt name follows the file), so live, saved and
+        loaded results name the written file."""
         self._require_open()
         key = (physics, feature)
         if key not in self.features:
@@ -618,9 +619,7 @@ class Session:
         result = feature_type.result(self._physics_view(physics), self.physics[physics], self.features[key],
                                      feature_spec, dict(options))
         if isinstance(result, dict) and result.get('export_file'):
-            export_file = run_export_file(physics, feature, str(result['export_file']), self.features)
-            if export_file != result['export_file']:
-                result = {**result, 'export_file': export_file}   # a copy: a callback may return a kept dict
+            result = run_export(physics, feature, result, self.features)
         return result
 
     # ---- derived values ----

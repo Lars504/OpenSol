@@ -5,17 +5,18 @@ The physics lives in the solvers (inductance_matrix / impedance_matrix / add_lam
 matrix features also write a SPICE subcircuit of the windings (core.circuit_export.lumped_subckt kind 'pair', through
 model.definition_helpers.subckt_export)."""
 from ...core.circuit_export import lumped_subckt
-from ...model.definition_helpers import MatrixMarker, apply_matrix_marker, subckt_export, subckt_name_issues
+from ...model.definition_helpers import (EXPORT_CLASH_NOTE, MatrixMarker, apply_matrix_marker, subckt_export,
+                                         subckt_name_issues)
 from ...model.schema import FeatureType, Param, feature_path
 from .homogenization import LAMINATION_NORMALS_2D, LAMINATION_NORMALS_3D, WINDINGS
 
 # feature types whose names are the matrices' ports (coils; 3D AC: then the solid conductors), as the solvers order them
 _DEVICE_TYPES = ('coil', 'solid_conductor')
 _SUBCKT_TEXT = (
-    ' The result also carries a SPICE subcircuit of the windings (export_file \'<feature>.sub\' in the run directory; '
-    'pins <device>_p / <device>_n per device, current entering at _p): {network}. A matrix that has no passive network '
-    '(not symmetric, e.g. devices of different mirror factors; L not positive definite; R not positive semidefinite) '
-    'gives export_note with the reason instead; the matrices stay.')
+    ' The result also carries a SPICE subcircuit of the windings (export_file \'<feature>.sub\' in the run directory, '
+    + EXPORT_CLASH_NOTE + '; pins <device>_p / <device>_n per device, current entering at _p): {network}. A matrix '
+    'that has no passive network (not symmetric, e.g. devices of different mirror factors; L not positive definite; '
+    'R not positive semidefinite) gives export_note with the reason instead; the matrices stay.')
 
 _MATRIX_DESCRIPTION = (
     'Coil matrix by superposition: after the solve, each coil (and current-driven solid conductor) is driven alone at '

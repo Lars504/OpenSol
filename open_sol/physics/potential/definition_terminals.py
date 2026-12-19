@@ -8,7 +8,8 @@ from ...core import time_estimate as te
 from ...core.circuit_export import REFERENCE_PIN
 from ...core.constants import FACES_3D, FREE_MESH_KINDS, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, window_cell_count
-from ...model.definition_helpers import apply_matrix_marker, enabled_feature_entities, held_outline, mesh_kind_of
+from ...model.definition_helpers import (EXPORT_CLASH_NOTE, apply_matrix_marker, enabled_feature_entities,
+                                         held_outline, mesh_kind_of)
 from ...model.definition_periodic import enabled_periodic, periodic_faces
 from ...model.expressions import evaluate_scalar
 from ...model.geometry import bounding_box, expand_entities, z_extent
@@ -424,8 +425,9 @@ def matrix_feature_type(kind, grids) -> FeatureType:
             'mirror factors make it nonsymmetric. Result: a table of (terminal_i, terminal_j) rows with both '
             f"conventions (the 'convention' one first) plus names, unit, convention and the full matrices (keys "
             f'{quantity}, mutual_{quantity}), and a SPICE subcircuit of the Maxwell matrix (export_file '
-            f'<feature>.sub in the run directory, export_text): pins = the terminals then {REFERENCE_PIN} (the '
-            f'reference), branch {element}s of the mutual values; planar 2D per metre of depth written for 1 m (the '
+            f'<feature>.sub in the run directory, {EXPORT_CLASH_NOTE}; export_text): pins = the terminals then '
+            f'{REFERENCE_PIN} (the reference), branch {element}s of the mutual values; planar 2D per metre of depth '
+            'written for 1 m (the '
             'type has no depth setting: scale the values by your depth), a 1D slab for 1 m^2, axisymmetric and 3D '
             'whole devices. A nonsymmetric matrix or a negative branch has no subcircuit: export_note says why, the '
             'matrices stay. Errors: a nonlinear electrolyte, an outer face selected by two voltage features, an '
