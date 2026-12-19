@@ -1,0 +1,67 @@
+{
+  "title": "Litz bundle in an alternating field: proximity loss against frequency (magnetic fields transient, homogenized litz winding, analytic)",
+  "description": "A litz bundle (16 thin copper strands) without net current sits in an alternating magnetic field; the homogenized litz winding gives the proximity (eddy-current) loss in the strands, which grows as the square of the frequency.\n\n### Model\n- `magnetic_fields_transient`, planar, thickness 1 m, on a 0.5 mm square of 0.25 mm triangles (8 triangles): a 1D cut through the bundle.\n- `winding`: the whole window is a `coil` with winding 'litz', `N_strands` strands of diameter `d_strand`, 1 turn, current 0 (waveform 'constant'): only the proximity effect acts; low-order proximity model (proximity_poles 0: H = nu0 B + (phi sigma a^2 / 4) dB/dt), band `f_field` / 100 .. 50 `f_field` (covers 1 / (2 pi dt)).\n- `strands`: copper (mu_dc 1, conductivity `sigma_cu`) on the window.\n- Faces: perfect magnetic conductor on y_lo / y_hi, magnetic insulation on x_lo; `applied`: H_y = `H0` sin(2 pi `f_field` t) on x_hi.\n- Backward Euler, 200 steps over one period; the sweep runs `f_field` = 0.5, 2 and 5 kHz.\n\n### Analytic\n- Fill factor phi = N pi a^2 / w^2 = 0.503 (a = d / 2 = 50 um; the skin depth of copper is at least 0.93 mm here, so a / delta < 0.06 and the classical low-frequency limit holds to (a / delta)^4).\n- Classical proximity loss per bundle volume: P / V = phi sigma a^2 omega^2 B0^2 / 8, B0 = mu0 H0 (`P_classical`).\n- The bundle's time constant mu0 phi sigma a^2 / 4 = 23 ns is far below the period, so the run is periodic from its first step; the period mean is `homogenized_loss_energy` x f_field.\n- Errors: backward Euler's rate of the sine (omega dt)^2 / 12 = 8e-5 and omega tau phi / 4 < 2e-4 (5 kHz).\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `P_mean` | proximity loss averaged over the period [W] | 3e-3 at every frequency (time scheme ~1e-4) |\n| `P_per_f2` | `P_mean` / f^2 [W/Hz^2]: constant in the classical regime | 3e-3 |\n\n### Sweep tab\n`P_mean` against `f_field` with the dashed `P_classical_vs_f` (f^2).\n\n### Probes tab\n`flux`: B_y in the bundle (mu0 H0 sin(omega t) to within the tiny proximity lag).\n\n### Notes\nThree runs of 200 steps on 8 triangles. Set proximity_poles to 6 to replace the low-order model by a passive fit of the exact bundle reluctivity (needed once a / delta approaches 1, i.e. hundreds of kHz for these strands). The litz winding's skin effect acts only on a net current (here zero): drive the coil with a current to see `winding_ohmic_loss`.",
+  "version": 1,
+  "parameters": [
+    {"name": "H0", "expression": 1000.0, "description": "amplitude of the applied H_y [A/m]"},
+    {"name": "f_field", "expression": 500.0, "description": "frequency of the applied field [Hz]; swept"},
+    {"name": "sigma_cu", "expression": 5.8e7, "description": "conductivity of the copper strands [S/m]"},
+    {"name": "N_strands", "expression": 16, "description": "strands in the bundle (written into the coil feature)"},
+    {"name": "d_strand", "expression": "0.1*mm", "description": "strand diameter [m]"},
+    {"name": "w_box", "expression": "0.5*mm", "description": "side of the modelled square [m]"},
+    {"name": "V_bundle", "expression": "w_box**2*1.0", "description": "bundle volume of the model (thickness 1 m) [m^3]"},
+    {"name": "phi_fill", "expression": "N_strands*pi*(d_strand/2)**2/w_box**2", "description": "copper fill factor"},
+    {"name": "P_classical", "expression": "phi_fill*sigma_cu*(d_strand/2)**2*(2*pi*f_field)**2*(mu0_const*H0)**2/8*V_bundle",
+     "description": "classical proximity loss phi sigma a^2 omega^2 B0^2 / 8 x V [W]"},
+    {"name": "dt_step", "expression": "1/(200*f_field)", "description": "time step [s]"},
+    {"name": "t_end", "expression": "1/f_field", "description": "study duration: one period [s]"}
+  ],
+  "domain": {"size_x": "w_box", "size_y": "w_box"},
+  "geometry": [
+    {"name": "block", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "w_box", "y1": "w_box"}},
+    {"name": "probe_point", "kind": "point", "params": {"x": "0.3*w_box", "y": "0.5*w_box"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "strands", "library": null, "properties": {"mu_dc": 1.0, "sigma_dc": "sigma_cu"}, "dispersion": null,
+     "selection": ["block"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient",
+      "settings": {"time_step": "dt_step", "time_scheme": "backward_euler", "thickness": 1.0},
+      "features": [
+        {"name": "inner", "type": "magnetic_insulation", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "walls", "type": "perfect_magnetic_conductor", "selection": ["y_lo", "y_hi"], "params": {},
+         "enabled": true},
+        {"name": "applied", "type": "magnetic_field", "selection": ["x_hi"],
+         "params": {"H_x": 0.0, "H_y": "H0", "waveform": "sine", "frequency": "f_field"}, "enabled": true},
+        {"name": "winding", "type": "coil", "selection": ["block"],
+         "params": {"drive": "current", "current": 0.0, "waveform": "constant", "direction": "+z", "turns": 1,
+                    "fill_factor": 1.0, "winding": "litz", "strands": 16, "strand_diameter": "d_strand",
+                    "litz_f_min": "f_field/100", "litz_f_max": "50*f_field", "proximity_poles": 0},
+         "enabled": true},
+        {"name": "flux", "type": "probe", "selection": ["probe_point"], "params": {"component": "B_y"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "0.25*mm"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end"},
+            "stored_fields": ["magnetic.B_y"], "sweep": {"parameter": "f_field", "values": [500.0, 2000.0, 5000.0]}},
+  "derived_values": [
+    {"name": "P_mean", "expression": "magnetic_homogenized_loss_energy*f_field", "selection": [],
+     "operation": "expression", "reference": "P_classical", "tolerance": 0.003},
+    {"name": "P_per_f2", "expression": "P_mean/f_field**2", "selection": [], "operation": "expression",
+     "reference": "P_classical/f_field**2", "tolerance": 0.003}
+  ],
+  "analytic_curves": [
+    {"name": "P_classical_vs_f", "target": "sweep", "series": "P_mean", "expression": "P_classical", "tolerance": 0.003}
+  ]
+}

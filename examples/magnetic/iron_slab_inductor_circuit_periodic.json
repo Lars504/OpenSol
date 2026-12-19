@@ -1,0 +1,84 @@
+{
+  "title": "Iron-slab inductor fed by a sine source through a resistor: steady-state current, impedance and eddy loss (magnetic fields transient + circuit, harmonic balance, analytic)",
+  "description": "A winding around a solid, conducting iron slab is fed by a 200 Hz sine voltage through a resistor; the periodic steady state is found directly by harmonic balance (no start-up transient) and its current, impedance and eddy loss are checked against the closed-form slab impedance.\n\n### Model\n- `magnetic_fields_transient`, planar, thickness `D_depth`, on uniform 0.05 mm triangles (16 per skin depth); study `periodic_steady_state` (harmonic balance, orders 1 and 3 of `f_drive`, odd orders only: harmonics 'auto').\n- `iron` (0 < x < `a_iron`, the half-thickness of the slab): linear, relative permeability `mu_r`, conductivity `sigma_fe`; x = 0 is the slab's mid-plane (magnetic insulation, A = 0).\n- `coil`: a stranded winding strip `c_in` < x < `c_in` + `w_coil` in air, `N_turns` turns, drive 'circuit', no conductivity (its resistance is R1).\n- Faces: perfect magnetic conductor on y_lo, y_hi (the slab and the winding continue along y: a 1D cut of height `h_cell`) and on x_hi (H_y = 0 outside the winding); no mirror factor, so the coil values and the losses are those of the modelled slice.\n- `drive`: V1 = SIN(0 `V0` `f_drive`) in series with R1 = `R_s` and the winding (X1).\n- `harmonics`: harmonic_analysis of one period (the period must be set: external-circuit sources are not read by it), orders 0..3 of the coil current and voltage.\n\n### Analytic\n- The winding is a current sheet H0 = N i / h over the slab; inside the slab H_y = H0 cosh(gamma x) / cosh(gamma a), gamma = (1 + j) / delta, delta = sqrt(2 / (omega mu0 mu_r sigma)) = 0.80 mm (u = a / delta = 1.26).\n- Coil impedance Z_c = R_c + j X_c, with N^2 D / h = 5000 (per turn and unit area of the sheet):\n  - R_c = N^2 D / h (sinh 2u - sin 2u) / (sigma delta (cosh 2u + cos 2u)) = 3.223 Ohm (`R_coil`).\n  - X_c = N^2 D / h [(sinh 2u + sin 2u) / (sigma delta (cosh 2u + cos 2u)) + omega mu0 (c_in - a + w / 3)] = 3.909 Ohm (`X_coil`; the air gap and the winding add 2.1 mOhm).\n- Loop current amplitude I = V0 / |R_s + Z_c| = 13.6 mA (`I_peak`); eddy loss P = I^2 R_c / 2 = 0.299 mW (`P_eddy_exact`); power factor of the winding cos(phi_V - phi_I) = R_c / |Z_c| = 0.638.\n- The linear model decouples per order: order 3 stays zero (no third-harmonic drive), the fundamental is exactly magnetic_fields_ac's P1 system at 200 Hz, so only the space discretisation errs: about (h / delta)^2 / 12 = 3e-4 of the slab impedance (h / delta = 1/16).\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `I_1` | fundamental amplitude of the loop current [A] | 5e-3 (P1 in the slab: ~3e-4) |\n| `Z_winding` | voltage / current amplitude of the winding fundamental [Ohm] | 5e-3 |\n| `power_factor` | cos of the winding's voltage-current phase difference | 5e-3 |\n| `P_eddy` | period-mean eddy loss in the slab [W] | 5e-3 |\n| `L_winding` | X_c / omega from `Z_winding` and `power_factor` [H] | 5e-3 |\n| `balance` | energy_balance_error per period / eddy energy per period | 1e-3 absolute (harmonic truncation and Newton residual only) |\n\n### Curves & tables\nThe `harmonics` table lists the mean (order 0) and orders 1-3 of the coil current, voltage and flux linkage (sine amplitude and phase in degrees); the `n_samples` stored snapshots show B_y, J_z and the eddy loss density at 8 instants of the period.\n\n### Notes\nA few Newton steps (the model is linear) with one sparse factor per kept order on 320 triangles. A time-dependent study of the same model needs about 5 time constants of the slab's slowest mode (mu sigma (2a)^2 / pi^2 = 1 ms) before it settles; the harmonic balance reaches the same state in one solve. Add `saturation_polarization` to the iron to see the odd harmonics of a saturating core (raise `highest_order`).",
+  "version": 1,
+  "parameters": [
+    {"name": "V0", "expression": 0.1, "description": "amplitude of the sine source V1 [V] (written into the netlist)"},
+    {"name": "f_drive", "expression": 200.0, "description": "source frequency [Hz] (written into the netlist)"},
+    {"name": "R_s", "expression": 3.0, "description": "series resistance R1 [Ohm] (written into the netlist)"},
+    {"name": "N_turns", "expression": 10, "description": "turns of the winding (written into the coil feature)"},
+    {"name": "mu_r", "expression": 1000.0, "description": "relative permeability of the iron"},
+    {"name": "sigma_fe", "expression": 2e6, "description": "conductivity of the iron [S/m]"},
+    {"name": "a_iron", "expression": "1*mm", "description": "half-thickness of the slab [m]"},
+    {"name": "c_in", "expression": "1.2*mm", "description": "inner edge of the winding [m]"},
+    {"name": "w_coil", "expression": "0.2*mm", "description": "width of the winding strip [m]"},
+    {"name": "h_cell", "expression": "0.2*mm", "description": "height of the modelled cut [m]"},
+    {"name": "D_depth", "expression": 0.01, "description": "model thickness [m]"},
+    {"name": "omega", "expression": "2*pi*f_drive", "description": "angular frequency [rad/s]"},
+    {"name": "delta", "expression": "sqrt(2/(omega*mu0_const*mu_r*sigma_fe))", "description": "skin depth of the iron [m]"},
+    {"name": "u_s", "expression": "a_iron/delta", "description": "half-thickness in skin depths"},
+    {"name": "k_geo", "expression": "N_turns**2*D_depth/h_cell", "description": "N^2 D / h [1]"},
+    {"name": "den_s", "expression": "cosh(2*u_s) + cos(2*u_s)", "description": "cosh 2u + cos 2u"},
+    {"name": "R_coil", "expression": "k_geo*(sinh(2*u_s) - sin(2*u_s))/(sigma_fe*delta*den_s)",
+     "description": "winding resistance from the slab's eddy currents [Ohm]"},
+    {"name": "X_coil", "expression": "k_geo*((sinh(2*u_s) + sin(2*u_s))/(sigma_fe*delta*den_s) + omega*mu0_const*(c_in - a_iron + w_coil/3))",
+     "description": "winding reactance [Ohm]; slab plus air gap and winding"},
+    {"name": "Z_abs", "expression": "sqrt(R_coil**2 + X_coil**2)", "description": "|Z_c| [Ohm]"},
+    {"name": "I_peak", "expression": "V0/sqrt((R_s + R_coil)**2 + X_coil**2)", "description": "loop current amplitude [A]"},
+    {"name": "P_eddy_exact", "expression": "I_peak**2*R_coil/2", "description": "period-mean eddy loss [W]"}
+  ],
+  "domain": {"size_x": "2*mm", "size_y": "h_cell"},
+  "geometry": [
+    {"name": "iron", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "a_iron", "y1": "h_cell"}},
+    {"name": "winding", "kind": "rectangle", "params": {"x0": "c_in", "y0": 0.0, "x1": "c_in + w_coil", "y1": "h_cell"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "iron", "library": null, "properties": {"mu_dc": "mu_r", "sigma_dc": "sigma_fe"}, "dispersion": null,
+     "selection": ["iron"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient",
+      "settings": {"time_step": "1/(400*f_drive)", "time_scheme": "bdf2", "thickness": "D_depth"},
+      "features": [
+        {"name": "mid_plane", "type": "magnetic_insulation", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "pmc", "type": "perfect_magnetic_conductor", "selection": ["y_lo", "y_hi", "x_hi"], "params": {},
+         "enabled": true},
+        {"name": "coil", "type": "coil", "selection": ["winding"],
+         "params": {"drive": "circuit", "direction": "+z", "turns": 10, "fill_factor": 1.0}, "enabled": true},
+        {"name": "drive", "type": "external_circuit", "selection": [],
+         "params": {"netlist": "* 0.1 V, 200 Hz sine through R1 = 3 Ohm into the winding\nV1 in 0 SIN(0 0.1 200)\nR1 in a 3\nX1 a 0 coil"},
+         "enabled": true},
+        {"name": "harmonics", "type": "harmonic_analysis", "selection": [],
+         "params": {"period": "1/f_drive", "n_harmonics": 3, "field": "B_y"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "0.05*mm"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "periodic_steady_state",
+            "settings": {"period": 0.0, "highest_order": 3, "harmonics": "auto", "n_samples": 8,
+                         "newton_tolerance": 1e-10, "newton_max_iterations": 10},
+            "stored_fields": ["magnetic.B_y", "magnetic.J_z"], "sweep": null},
+  "derived_values": [
+    {"name": "I_1", "expression": "coil_current_amplitude", "selection": [], "operation": "at",
+     "source": "magnetic.harmonics", "at": 1, "reference": "I_peak", "tolerance": 0.005},
+    {"name": "Z_winding", "expression": "coil_voltage_amplitude/coil_current_amplitude", "selection": [],
+     "operation": "at", "source": "magnetic.harmonics", "at": 1, "reference": "Z_abs", "tolerance": 0.005},
+    {"name": "power_factor", "expression": "cos((coil_voltage_phase - coil_current_phase)*pi/180)", "selection": [],
+     "operation": "at", "source": "magnetic.harmonics", "at": 1, "reference": "R_coil/Z_abs", "tolerance": 0.005},
+    {"name": "P_eddy", "expression": "magnetic_eddy_loss", "selection": [], "operation": "expression",
+     "reference": "P_eddy_exact", "tolerance": 0.005},
+    {"name": "L_winding", "expression": "Z_winding*sqrt(1 - power_factor**2)/omega", "selection": [],
+     "operation": "expression", "reference": "X_coil/omega", "tolerance": 0.005},
+    {"name": "balance", "expression": "magnetic_energy_balance_error/magnetic_eddy_energy", "selection": [],
+     "operation": "expression", "reference": 0.0, "tolerance": 0.001}
+  ],
+  "analytic_curves": []
+}

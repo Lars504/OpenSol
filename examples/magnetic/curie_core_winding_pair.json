@@ -1,0 +1,74 @@
+{
+  "title": "Iron core losing its permeability near the Curie temperature: core flux density against temperature (magnetostatics + heat, Curie law, analytic)",
+  "description": "A go and return winding pair drives a fixed field through an iron core held at a uniform temperature; as the temperature approaches the Curie point the core's permeability falls with the Curie law and the core flux (so the inductance of the winding) falls to the air value.\n\n### Model\n- `magnetostatics`, planar, quadratic (P2) triangles of 25 um on a 1 mm x 0.05 mm window: a 1D cut along x.\n- `go` (0.2 < x < 0.3 mm) and `ret` (0.7 < x < 0.8 mm): current sources +`J0` and -`J0`; `core` (0.3 < x < 0.7 mm) between them: linear iron, `mu_dc` = `mu_ref` at `T_ref`, Curie law (`curie_temperature` `T_c`, `curie_reference_temperature` `T_ref`, `curie_exponent` `beta`; Curie-Weiss constant 0: no paramagnetic tail).\n- Faces: magnetic insulation on x_lo (A = 0), symmetry on x_hi, y_lo, y_hi (no field outside the pair).\n- `heat`: steady conduction (k = 1 everywhere, no source) with x_lo held at `T_core`: the whole window sits at `T_core`.\n- `curie`: coupling `heat_magnetic_curie` (heat -> magnetic): every element's permeability from its temperature.\n- The sweep runs `T_core` from 300 K (the reference) to 1100 K (above T_c).\n\n### Analytic\n- Between the sheets H_y = J0 t (Ampere, t the sheet width), whatever the core's permeability: B_core = mu0 mu_r(T) J0 t.\n- Curie law: mu_r(T) = 1 + m(T) (mu_ref - 1), m(T) = (max(T_c - T, 0) / (T_c - T_ref))^beta: m falls as (T_c - T)^(1/2) towards T_c (`mu_exact`), mu_r = 1 above it.\n- P2 holds A exactly (quadratic in the sheets, linear in the core): only the float32 storage of the permeability and the field errs (~1e-7).\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `B_core` | mean B_y in the core [T] | 1e-5 at every temperature (float32 ~1e-7) |\n| `mu_core` | B_core / (mu0 J0 t): the core's relative permeability | 1e-5 |\n\n### Sweep tab\n`mu_core` against `T_core` with the dashed `mu_vs_T` (the Curie law), steep just below T_c.\n\n### Notes\nSix stationary solves of 160 P2 triangles. With a Curie-Weiss constant `curie_weiss_constant` > 0 the permeability jumps at T_c to the paramagnetic 1 + C / (T - T_c) instead of 1 (then the reference above T_c changes). A heat source (e.g. the core loss of magnetic_fields_ac through magnetic_heat_induction) makes the temperature, so the permeability, non-uniform: the Curie coupling then needs a fixed-point iteration between the two physics.",
+  "version": 1,
+  "parameters": [
+    {"name": "T_core", "expression": 900.0, "description": "core temperature [K]; swept 300 .. 1100 K"},
+    {"name": "T_c", "expression": 1043.0, "description": "Curie temperature of the iron [K]"},
+    {"name": "T_ref", "expression": 300.0, "description": "reference temperature of mu_dc [K]"},
+    {"name": "beta", "expression": 0.5, "description": "Curie exponent of the magnetisation"},
+    {"name": "mu_ref", "expression": 1000.0, "description": "relative permeability at T_ref"},
+    {"name": "J0", "expression": 1e6, "description": "current density of the go sheet (the return carries -J0) [A/m^2]"},
+    {"name": "t_sheet", "expression": "0.1*mm", "description": "width of each sheet [m]"},
+    {"name": "mu_exact", "expression": "1 + (max(T_c - T_core, 0)/(T_c - T_ref))**beta*(mu_ref - 1)",
+     "description": "Curie-law relative permeability at T_core"}
+  ],
+  "domain": {"size_x": "1*mm", "size_y": "0.05*mm"},
+  "geometry": [
+    {"name": "go", "kind": "rectangle", "params": {"x0": "0.2*mm", "y0": 0.0, "x1": "0.3*mm", "y1": "0.05*mm"}},
+    {"name": "core", "kind": "rectangle", "params": {"x0": "0.3*mm", "y0": 0.0, "x1": "0.7*mm", "y1": "0.05*mm"}},
+    {"name": "ret", "kind": "rectangle", "params": {"x0": "0.7*mm", "y0": 0.0, "x1": "0.8*mm", "y1": "0.05*mm"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "background", "library": null, "properties": {"k": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "iron", "library": null,
+     "properties": {"mu_dc": "mu_ref", "curie_temperature": "T_c", "curie_reference_temperature": "T_ref",
+                    "curie_exponent": "beta", "k": 1.0},
+     "dispersion": null, "selection": ["core"]}
+  ],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {},
+      "features": [
+        {"name": "wall", "type": "temperature", "selection": ["x_lo"], "params": {"temperature": "T_core"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    },
+    {
+      "name": "magnetic",
+      "type": "magnetostatics",
+      "settings": {"discretization": "quadratic"},
+      "features": [
+        {"name": "wall", "type": "magnetic_insulation", "selection": ["x_lo"], "params": {}, "enabled": true},
+        {"name": "mirror", "type": "symmetry", "selection": ["x_hi", "y_lo", "y_hi"], "params": {}, "enabled": true},
+        {"name": "go", "type": "current_source", "selection": ["go"], "params": {"density": "J0"}, "enabled": true},
+        {"name": "ret", "type": "current_source", "selection": ["ret"], "params": {"density": "-J0"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [
+    {"name": "curie", "type": "heat_magnetic_curie", "source": "heat", "target": "magnetic", "every": null,
+     "params": {}, "enabled": true}
+  ],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "25*um"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.B_y", "heat.T"],
+            "sweep": {"parameter": "T_core", "values": [300.0, 600.0, 900.0, 1000.0, 1040.0, 1100.0]}},
+  "derived_values": [
+    {"name": "B_core", "expression": "abs(magnetic_B_y)", "selection": ["core"], "operation": "mean",
+     "reference": "mu0_const*mu_exact*J0*t_sheet", "tolerance": 1e-5},
+    {"name": "mu_core", "expression": "B_core/(mu0_const*J0*t_sheet)", "selection": [], "operation": "expression",
+     "reference": "mu_exact", "tolerance": 1e-5}
+  ],
+  "analytic_curves": [
+    {"name": "mu_vs_T", "target": "sweep", "series": "mu_core", "expression": "mu_exact", "tolerance": 1e-5}
+  ]
+}

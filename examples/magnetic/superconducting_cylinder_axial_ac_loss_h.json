@@ -1,0 +1,64 @@
+{
+  "title": "AC magnetisation loss of a superconducting cylinder in an axial field against amplitude (magnetic fields H formulation, axisymmetric, power-law superconductor)",
+  "description": "A long superconducting rod sits in an axial AC field; screening currents enter from its surface and the loss per cycle follows Bean's critical-state formula for a cylinder, the limit of an ideal superconductor, to 10-20 %.\n\n### Model\n- `magnetic_fields_h_transient` (H formulation: the magnetic field on edge elements, no gauge, the E-J power law used directly), axisymmetric (x = r from the axis, y = z), on 20 um triangles.\n- `rod` fills the window r < `R_rod`, two triangle rows high above a symmetry plane on y_lo (the unfolded model is 2 `h_cut` long); nothing changes along z: the infinite cylinder.\n- `rod_sc`: E = E_c (J / J_c)^n with `J_c` = 1e8 A/m^2, `E_c` = 1e-4 V/m, `power_index` n = 30.\n- `applied`: external field B_z = mu0 `H_m` sin(2 pi `frequency` t), 1 Hz, held on the outer faces.\n- `H_p` = J_c R = 100 kA/m is the full-penetration field; the sweep runs `amplitude_ratio` = H_m / H_p = 0.5, 0.7, 0.9 (partial penetration).\n- Two periods of 200 backward-Euler steps; `rod_sc_cycle_loss` is the loss of the last whole period (the image across the symmetry plane included).\n\n### Analytic\nBean's critical-state model, H_m < H_p: the current shell of density J_c reaches R - H_m / J_c; the loss per cycle and length is Q / l = (4 pi / 3) mu0 H_m^3 (R - H_m / (2 J_c)) / J_c (the slab's 2 mu0 H_m^3 / (3 J_c) per surface area with the ring weights of the shell), here x 2 `h_cut` (`Q_bean`).\n\nWhy a finite n differs: below E_c the current left by earlier parts of the cycle creeps under J_c, so the flux goes deeper and the loss lies above Bean's, the more the smaller the amplitude (10-20 % at n = 30). The mesh (5-25 triangles across the shell) and the time steps add a few % (the self-test of the same model agrees with an independent 1D power-law solution to 5 %).\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `Q_cycle` | AC loss of the last period [J] | against Bean: 10-20 % above (tolerance 25 %) |\n| `loss_factor` | Q_cycle per volume / (2 mu0 H_m^2) | as `Q_cycle` |\n| `balance_error` | energy_balance_error / loss_energy | no reference: Newton residual, close to 0 |\n\n### Sweep tab\n`Q_cycle` against `amplitude_ratio` with the dashed `bean_loss` (cubic at small amplitude).\n\n### Field tab\n`J_z` (the azimuthal current density) and `J_ratio`: the shells of opposite current entering after each turn of the field.\n\n### Notes\nThree runs of 400 steps on 200 triangles. Above `amplitude_ratio` 1 Bean's loss changes formula (full penetration); raise `power_index` to approach Bean (smaller steps then). The same model in the A formulation (magnetic_fields_transient with a superconductor) needs a regularised power law; the H formulation takes it as it is.",
+  "version": 1,
+  "parameters": [
+    {"name": "J_c", "expression": 1e8, "description": "critical current density [A/m^2]"},
+    {"name": "power_index", "expression": 30, "description": "exponent n of the power law"},
+    {"name": "E_c", "expression": 1e-4, "description": "electric field at J_c [V/m]"},
+    {"name": "R_rod", "expression": "1*mm", "description": "rod radius = window width [m]"},
+    {"name": "h_mesh", "expression": "20*um", "description": "triangle size [m]"},
+    {"name": "h_cut", "expression": "2*h_mesh", "description": "drawn height above the symmetry plane [m]; unfolded 2 h_cut"},
+    {"name": "frequency", "expression": 1.0, "description": "frequency of the applied field [Hz]"},
+    {"name": "amplitude_ratio", "expression": 0.5, "description": "H_m / H_p; swept 0.5 .. 0.9"},
+    {"name": "H_p", "expression": "J_c*R_rod", "description": "full-penetration field [A/m]"},
+    {"name": "H_m", "expression": "amplitude_ratio*H_p", "description": "field amplitude [A/m]"},
+    {"name": "V_rod", "expression": "pi*R_rod**2*2*h_cut", "description": "unfolded rod volume [m^3]"},
+    {"name": "Q_bean", "expression": "4*pi/3*mu0_const*H_m**3*(R_rod - H_m/(2*J_c))/J_c*2*h_cut",
+     "description": "Bean's loss per cycle of the unfolded rod [J]"}
+  ],
+  "domain": {"size_x": "R_rod", "size_y": "h_cut"},
+  "geometry": [
+    {"name": "rod", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "R_rod", "y1": "h_cut"}}
+  ],
+  "selections": [],
+  "materials": [],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_h_transient",
+      "settings": {"geometry": "axisymmetric", "time_step": "1/(200*frequency)", "nonlinear_tolerance": 1e-8,
+                   "nonlinear_max_iterations": 100},
+      "features": [
+        {"name": "rod_sc", "type": "superconductor", "selection": ["rod"],
+         "params": {"critical_current_density": "J_c", "power_index": "power_index", "critical_field": "E_c"},
+         "enabled": true},
+        {"name": "applied", "type": "external_field", "selection": ["all"],
+         "params": {"B_x": 0.0, "B_y": "mu0_const*H_m", "waveform": "sine", "frequency": "frequency"},
+         "enabled": true},
+        {"name": "midplane", "type": "symmetry", "selection": ["y_lo"], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent",
+            "settings": {"duration": "2/frequency", "output_interval": "1/(20*frequency)"},
+            "stored_fields": ["magnetic.J_z", "magnetic.J_ratio", "magnetic.B_y"],
+            "sweep": {"parameter": "amplitude_ratio", "values": [0.5, 0.7, 0.9]}},
+  "derived_values": [
+    {"name": "Q_cycle", "expression": "magnetic_rod_sc_cycle_loss", "selection": [], "operation": "expression",
+     "reference": "Q_bean", "tolerance": 0.25},
+    {"name": "loss_factor", "expression": "Q_cycle/V_rod/(2*mu0_const*H_m**2)", "selection": [],
+     "operation": "expression", "reference": "Q_bean/V_rod/(2*mu0_const*H_m**2)", "tolerance": 0.25},
+    {"name": "balance_error", "expression": "magnetic_energy_balance_error/magnetic_loss_energy", "selection": [],
+     "operation": "expression"}
+  ],
+  "analytic_curves": [
+    {"name": "bean_loss", "target": "sweep", "series": "Q_cycle", "expression": "Q_bean", "tolerance": 0.25}
+  ]
+}

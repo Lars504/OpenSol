@@ -1,0 +1,60 @@
+{
+  "title": "PZT capacitor driven by a sine voltage: ferroelectric hysteresis loop, remanent polarisation and coercive field (electric currents transient, electric Jiles-Atherton)",
+  "description": "A 1 mm PZT-like ferroelectric plate between two electrodes is driven from the unpoled state by a 1 kHz sine voltage of three times its coercive field: the polarisation follows the virgin curve, then a hysteresis loop. The run reports the remanent polarisation, the coercive field and the loop work; the Jiles-Atherton loop has no closed form, so only the linear parts carry references.\n\n### Model\n- `electric_currents_transient` on linear planar triangles of 0.25 mm, out-of-plane thickness `t_out`: the plate `L_gap` thick along x, `W_plate` wide.\n- `pzt`: library material `pzt_ferroelectric` (background eps_dc 300, ferro_ps 0.35 C/m^2, ferro_k 1 MV/m, ferro_a 0.4 MV/m, ferro_c 0.05, ferro_alpha 1e5; an ideal insulator), component-wise model (`ferroelectric_model` 'component': the field stays along x).\n- `drive`: terminal on x_lo, voltage `V0` SIN(0 1 `f`); `ground` on x_hi.\n- `probe_P`, `probe_E`: polarisation P_x and field E_x in the middle of the plate.\n- Backward Euler, 100 steps per period, 1.25 periods from rest (the virgin curve to the first peak, then one full descending and ascending branch to the next peak).\n\n### Analytic\n- The plate is uniform: E = V(t) / L everywhere (exact in linear elements), D = eps0 eps_dc E + P(E, history).\n- At `t_end` = 1.25 T the voltage is back at its peak: the field energy (1/2) eps0 eps_dc (V0 / L)^2 x volume (`electric_energy` counts the background permittivity; the polarisation work goes to `hysteresis_energy`).\n- Remanent polarisation P_r (P where E falls through 0, at t = T / 2), coercive field E_c (-E where P falls through 0), loop work: no closed form for the Jiles-Atherton model (reported, no reference). Expect P_r a little below ferro_ps and E_c near ferro_k.\n\n### Probes tab\n`probe_P` and `probe_E` against time; plot one against the other to see the loop (P_x(E_x)).\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `E_peak` | largest probe field [V/m] | 1e-6 (exact: a step lands on the peak; float32 probe) |\n| `W_field_end` | electric_energy at `t_end` [J] | 1e-6 (exact; float32 eps_dc) |\n| `P_remanent` | P_x at t = T / 2, where E = 0 on the descending branch [C/m^2] | no reference |\n| `t_coercive` | time where P_x falls through 0 on that branch (the minimum of P^2, parabola-refined) [s] | no reference |\n| `E_coercive` | -E at `t_coercive`, the coercive field [V/m] | no reference |\n| `W_hysteresis` | polarisation work since the start [J] (the virgin curve plus one loop) | no reference |\n\n### Notes\n125 Newton-iterated steps on 16 triangles. Halving the time step moves `E_coercive` by about one step's field change (2 pi f dt V0 / L ~ 0.2 MV/m here near the crossing): refine the step to pin the coercive field. Switch `ferroelectric_model` to 'vector' for rotating fields; along one axis it gives the same loop.",
+  "version": 1,
+  "parameters": [
+    {"name": "V0", "expression": 3000.0, "description": "voltage amplitude [V]: 3 MV/m over the plate, three times ferro_k"},
+    {"name": "f", "expression": 1000.0, "description": "drive frequency [Hz] (written into the terminal waveform)"},
+    {"name": "L_gap", "expression": "1*mm", "description": "plate thickness between the electrodes [m]"},
+    {"name": "W_plate", "expression": "0.5*mm", "description": "modelled plate width [m]"},
+    {"name": "t_out", "expression": "1*mm", "description": "out-of-plane thickness [m]"},
+    {"name": "eps_bg", "expression": 300.0, "description": "background relative permittivity of pzt_ferroelectric (eps_dc)"},
+    {"name": "T_period", "expression": "1/f", "description": "drive period [s]"},
+    {"name": "dt_step", "expression": "T_period/100", "description": "time step [s]"},
+    {"name": "t_end", "expression": "1.25*T_period", "description": "study duration [s]"}
+  ],
+  "domain": {"size_x": "L_gap", "size_y": "W_plate"},
+  "geometry": [
+    {"name": "middle", "kind": "point", "params": {"x": "0.5*L_gap", "y": "0.5*W_plate"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "pzt", "library": "pzt_ferroelectric", "properties": {}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents_transient",
+      "settings": {"time_step": "dt_step", "time_scheme": "backward_euler", "discretization": "linear",
+                   "thickness": "t_out", "nonlinear_tolerance": 1e-12, "ferroelectric_model": "component"},
+      "features": [
+        {"name": "drive", "type": "terminal", "selection": ["x_lo"],
+         "params": {"drive": "voltage", "voltage": "V0", "waveform": "SIN(0 1 1000)"}, "enabled": true},
+        {"name": "ground", "type": "ground", "selection": ["x_hi"], "params": {}, "enabled": true},
+        {"name": "probe_P", "type": "probe", "selection": ["middle"], "params": {"component": "P_x"}, "enabled": true},
+        {"name": "probe_E", "type": "probe", "selection": ["middle"], "params": {"component": "E_x"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "0.25*mm"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": "T_period/20"},
+            "stored_fields": ["currents.V", "currents.P_x"], "sweep": null},
+  "derived_values": [
+    {"name": "E_peak", "expression": "values", "selection": [], "operation": "max", "source": "currents.probe_E",
+     "reference": "V0/L_gap", "tolerance": 1e-6},
+    {"name": "W_field_end", "expression": "currents_electric_energy", "selection": [], "operation": "expression",
+     "reference": "0.5*eps0_const*eps_bg*(V0/L_gap)**2*L_gap*W_plate*t_out", "tolerance": 1e-6},
+    {"name": "P_remanent", "expression": "values", "selection": [], "operation": "at", "source": "currents.probe_P",
+     "at": "T_period/2"},
+    {"name": "t_coercive", "expression": "-values**2", "selection": [], "operation": "argmax",
+     "source": "currents.probe_P", "window": ["T_period/2", "0.75*T_period"]},
+    {"name": "E_coercive", "expression": "-V0*sin(2*pi*f*t_coercive)/L_gap", "selection": [], "operation": "expression"},
+    {"name": "W_hysteresis", "expression": "currents_hysteresis_energy", "selection": [], "operation": "expression"}
+  ],
+  "analytic_curves": []
+}
