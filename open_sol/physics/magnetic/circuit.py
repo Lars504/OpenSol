@@ -10,6 +10,7 @@ import numpy as np
 
 from ...solvers.host_direct import factor_label
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.pcg import kept_factor_krylov
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS
 
 CONDUCTORS = ('stranded', 'solid')   # coil kinds of magnetic_fields_ac
@@ -113,40 +114,115 @@ def triangle_size_issue(n_unknowns, order, back_end='scipy_splu'):
     return None
 
 
+# Real kept-factor reuse under a Newton loop (RecycledFactor reuse_tolerance = newton_reuse_tolerance): the inner
+# error target is KEPT_FACTOR_NEWTON_FRACTION x the Newton tolerance (relative change of the state), so a re-solved
+# update moves the converged state by at most 1 % of that tolerance; never below KEPT_FACTOR_TOLERANCE_FLOOR (the
+# float64 floor of the estimate ||M^-1 r||), and off (every tangent factorised) when that floor would exceed 0.1 x the
+# Newton tolerance
+KEPT_FACTOR_NEWTON_FRACTION = 0.01
+KEPT_FACTOR_TOLERANCE_FLOOR = 1e-13
+# Estimators of that reuse (uncalibrated guesses): a Newton step refactorises about once (its first tangent, after the
+# step's jump of dt / history; later ones re-solve), a re-solve takes this many CG iterations, each one
+# back-substitution and one CSR product, plus 2 of each (start, true-residual check); CG keeps this many float64
+# vectors of n (solution, residual, correction, direction, product, the scaled start), GMRES its cycle's
+# RECYCLE_MAX_ITERATIONS + 4
+KEPT_FACTOR_REFACTORIZATIONS_GUESS = 1.0
+KEPT_FACTOR_CG_ITERATIONS_GUESS = 6
+KEPT_FACTOR_CG_VECTORS = 6
+
+
+def newton_reuse_tolerance(nonlinear_tolerance):
+    """RecycledFactor(real=True) reuse_tolerance of a Newton loop converged on a relative change <= nonlinear_tolerance
+    (module rule above): KEPT_FACTOR_NEWTON_FRACTION x it, at least KEPT_FACTOR_TOLERANCE_FLOOR; None (no reuse) when
+    that floor exceeds 0.1 x nonlinear_tolerance."""
+    tolerance = float(nonlinear_tolerance)
+    target = max(KEPT_FACTOR_NEWTON_FRACTION * tolerance, KEPT_FACTOR_TOLERANCE_FLOOR)
+    return target if target <= 0.1 * tolerance else None
+
+
+def kept_factor_newton_work(iterations, solves_per_iteration=1.0) -> dict:
+    """Estimator work of a Newton step of `iterations` tangents on a reusing RecycledFactor (a recyclable host factor;
+    cuDSS refactorises every tangent): {'factorizations': KEPT_FACTOR_REFACTORIZATIONS_GUESS (at most iterations),
+    'solves': direct solves of the factorised tangents + (KEPT_FACTOR_CG_ITERATIONS_GUESS + 2) back-substitutions per
+    re-solve, 'products': as many CSR products of the re-solves} (solves_per_iteration: solves per tangent, e.g. 1 +
+    the Schur columns)."""
+    iterations = float(iterations)
+    factorizations = min(iterations, KEPT_FACTOR_REFACTORIZATIONS_GUESS)
+    resolves = (iterations - factorizations) * float(solves_per_iteration)
+    per_resolve = float(KEPT_FACTOR_CG_ITERATIONS_GUESS + 2)
+    return {'factorizations': factorizations,
+            'solves': factorizations * float(solves_per_iteration) + per_resolve * resolves,
+            'products': per_resolve * resolves}
+
+
+def kept_factor_krylov_item(n_unknowns, positive_definite=True) -> tuple:
+    """(label, host bytes) of the real reuse's Krylov vectors: KEPT_FACTOR_CG_VECTORS float64 vectors of n_unknowns
+    (CG), RECYCLE_MAX_ITERATIONS + 4 for GMRES."""
+    if positive_definite:
+        return (f'kept-factor CG vectors ({KEPT_FACTOR_CG_VECTORS} x float64, host)',
+                KEPT_FACTOR_CG_VECTORS * 8.0 * float(n_unknowns))
+    return (f'kept-factor GMRES basis ({RECYCLE_MAX_ITERATIONS + 4} x float64, host)',
+            (RECYCLE_MAX_ITERATIONS + 4) * 8.0 * float(n_unknowns))
+
+
 class RecycledFactor:
     """The factorisation of a bordered host system through a 'linear' sparse_direct runtime and its reuse: direct
-    solves while the operator revision matches, after a change GMRES preconditioned by the old factor (recyclable
-    SuperLU factors of the same size), else refactorised (a cuDSS factor on its plan). An operator that stays (BDF2 at
-    fixed dt) is refactorised once its solves took RECYCLE_MAX_ITERATIONS in all. real: a real symmetric system
-    (factorize_host(real=True)): every change refactorises (the recycled GMRES works in complex128), solutions are
-    float64 for a real rhs. symmetric False: a general (LU) factor, e.g. an operator with a motion term (the owner may
-    switch it between builds; the next factorisation follows)."""
+    solves while the operator revision matches, after a change a Krylov solve preconditioned by the old factor
+    (recyclable SuperLU / MUMPS / PARDISO factors of the same size; a cuDSS factor is not: it is refactorised on its
+    plan), else refactorised. An operator that stays (BDF2 at fixed dt) is refactorised once its solves took
+    RECYCLE_MAX_ITERATIONS in all. Complex: GMRES (complex128) to the true residual RECYCLE_RTOL, always on. real: a
+    real symmetric system (factorize_host(real=True); float64 solutions for a real rhs) refactorises on every change
+    unless the caller opts in with reuse_tolerance: then solvers.pcg.kept_factor_krylov in float64 (CG when
+    positive_definite, else GMRES) accepts a re-solve whose error estimate ||M^-1 r||_2 is <= reuse_tolerance x
+    max(reference, ||x||_2) (solve's reference; Newton callers take newton_reuse_tolerance), with the same cap and the
+    same fallback (a fresh factorisation when it fails, stalls or breaks down); a complex rhs always refactorises.
+    Both count on the runtime (count_recycled: recycled_solves, gmres_iterations = every Krylov iteration).
+    symmetric False: a general (LU) factor, e.g. an operator with a motion term (the owner may switch it between
+    builds; the next factorisation follows)."""
 
-    def __init__(self, host_solver, real=False, symmetric=True):
+    def __init__(self, host_solver, real=False, symmetric=True, reuse_tolerance=None, positive_definite=False):
         self.host_solver = host_solver
         self.real = bool(real)
         self.symmetric = bool(symmetric)
+        if reuse_tolerance is not None and not (self.real and 0.0 < float(reuse_tolerance) < 1.0):
+            raise ValueError('RecycledFactor: reuse_tolerance is the opt-in of a real factor (complex ones always '
+                             f'recycle at RECYCLE_RTOL) and must be in (0, 1), got {reuse_tolerance!r} '
+                             f'(real={self.real})')
+        if positive_definite and not self.symmetric:
+            raise ValueError('RecycledFactor: positive_definite needs a symmetric system')
+        self.reuse_tolerance = None if reuse_tolerance is None else float(reuse_tolerance)
+        self.positive_definite = bool(positive_definite)   # the real reuse runs CG (matrix and old factor SPD)
         self.factorization = None
         self.revision = None          # operator revision the factorisation belongs to
-        self.last_solution = None     # GMRES start of the next recycled solve
+        self.last_solution = None     # Krylov start of the next recycled solve
         self.recycled_revision = None   # operator revision of the latest recycled solves
-        self.recycled_iterations = 0    # GMRES iterations they took in all
+        self.recycled_iterations = 0    # Krylov iterations they took in all
         self.factor_bytes = None      # host L + U of the last factorisation (0: a device factor)
 
-    def solve(self, matrix, rhs, revision) -> np.ndarray:
-        """Host solution of matrix x = rhs (matrix: the operator of `revision`; complex unless real with a real rhs)."""
+    def solve(self, matrix, rhs, revision, reference=0.0) -> np.ndarray:
+        """Host solution of matrix x = rhs (matrix: the operator of `revision`; complex unless real with a real rhs).
+        reference (the real reuse only): the scale its error target is relative to when larger than ||x||_2, e.g. the
+        state norm (max |state| for a max-norm test) when x is a Newton increment."""
         factorization = self.factorization
         solution = None
         if factorization is not None and self.revision == revision:
             solution = factorization.solve_host(rhs)
-        elif (not self.real and factorization is not None and getattr(factorization, 'recyclable', False)
-              and factorization.n_unknowns == rhs.size):
+        elif (factorization is not None and getattr(factorization, 'recyclable', False)
+              and factorization.n_unknowns == rhs.size
+              and (not self.real or (self.reuse_tolerance is not None and np.asarray(rhs).dtype.kind != 'c'))):
             if self.recycled_revision != revision:
                 self.recycled_revision, self.recycled_iterations = revision, 0
             if self.recycled_iterations < RECYCLE_MAX_ITERATIONS:
                 start = (self.last_solution if self.last_solution is not None and self.last_solution.size == rhs.size
                          else None)
-                solution, iterations = self.host_solver.solve_recycled_host(factorization, matrix, rhs, start)
+                if self.real:
+                    solution, iterations = kept_factor_krylov(
+                        factorization.solve_host, matrix, rhs, self.reuse_tolerance, RECYCLE_MAX_ITERATIONS,
+                        initial=None if start is None or start.dtype.kind == 'c' else start, reference=reference,
+                        positive_definite=self.positive_definite)
+                    self.host_solver.count_recycled(iterations, solution is not None)
+                else:
+                    solution, iterations = self.host_solver.solve_recycled_host(factorization, matrix, rhs, start)
                 self.recycled_iterations += iterations
         if solution is None:
             self.factorize(matrix, revision)

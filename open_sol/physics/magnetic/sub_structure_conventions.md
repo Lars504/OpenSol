@@ -338,6 +338,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `host_direct.factor_label`); cusolver_qr is a validation error.
 - Memory (`harmonic_direct.cudss_ldlt_items`, `host_ldlt_factor_items`): uncalibrated; circuit border entries, assembly,
   post-processing and GMRES are left out.
+- Real kept-factor reuse (`circuit.RecycledFactor(real=True, reuse_tolerance=...)`, opt-in; users: the H solvers and
+  potential's ferroelectric Newton): a changed real operator is re-solved by `solvers.pcg.kept_factor_krylov` on the
+  old factor (CG with positive_definite, else float64 GMRES) before refactorising, judged on the error estimate
+  ||M^-1 r||_2 <= reuse_tolerance x max(reference, ||x||_2), not on RECYCLE_RTOL; the per-revision iteration cap and
+  the refactorise fallback (failure, CG stall projection, breakdown) are the complex path's. Newton callers take
+  `newton_reuse_tolerance(nonlinear_tolerance)` (1 % of it, floor 1e-13, None below 1e-12): never a fixed rtol, or a
+  tight Newton tolerance is never met / a loose one wastes iterations. Without reuse_tolerance (every other real
+  user: the A transients, moving_band's K0, potential's kept operators) every change still refactorises. cuDSS factors
+  are not recyclable: they refactorise on their plan, so the estimators' reuse branch (`kept_factor_newton_work`,
+  `kept_factor_krylov_item`) applies only off cuDSS. The counters go to the runtime's count_recycled
+  (recycled_solves, gmres_iterations: CG iterations included).
 - External field beside symmetry planes: the tensor solver inherits `_external_ring` from MagneticPhysics, the
   triangles pass `mirror_faces` to `system_fem.set_external_field` (rule: see MagneticPhysics).
 - Run-time estimate on triangles: `_FEM_*` in `definition_ac.py` count the numpy passes and calls of
@@ -1304,8 +1315,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   or conducting regions outside any conductor feature carry no constrained net current: their return path is the air.
 - Newton: the line search is the exact minimum of the convex step functional along the direction (1D safeguarded
   Newton, bracket grown to ALPHA_MAX), not a residual-norm halving: E ~ J^n is far too steep for Armijo halving from
-  the slow side. Every failure raises FieldNotConverged, which `_advance` turns into StepController.newton_failed
-  (also without adaptive steps: a quarter step, growing back); the run stops only below min_step.
+  the slow side. Both H solvers (2D and 3D) take the real kept-factor reuse (`RecycledFactor(real=True,
+  positive_definite=True, reuse_tolerance=newton_reuse_tolerance(tolerance))`, bullet "Real kept-factor reuse"): the
+  update solve passes `reference=max |h|` (the update is an increment: its error is judged against the state, the
+  convergence test's scale); the 2D Schur columns K^-1 C keep the default (their own norm). The descent test of the
+  line search holds because the re-solve error is <= 1 % of tolerance x max |h| < 1 % of |update| before convergence.
+  Every failure raises FieldNotConverged, which `_advance` turns into StepController.newton_failed (also without
+  adaptive steps: a quarter step, growing back); the run stops only below min_step.
 - A linear model (no superconductor) keeps its factor while c0 / dt holds (`_linear_key`); invalidate it on any
   material or face change (`_built` False rebuilds; the Kim J_c lag uses `_mean_flux` of the last accepted step).
 - Energies per depth inside, x depth (thickness / 2 pi) x the window mirror factor in `scalars`; the balance error is

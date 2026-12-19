@@ -524,11 +524,13 @@ def _memory_estimate(settings_values, mesh, context):
     Newton tangent is the one kept factor then), the thermoelectric ports (the Seebeck terms of a heat_currents_seebeck
     target and the load's temporaries, fem.diffusion.gradient_load_estimates; the S J window of a currents_heat_peltier
     source) and a piezoresistive target's kept tensor plus definition.piezoresistive_memory; the infinite_elements
-    feature books its own items), kept_factor_count
+    feature books its own items; with ferroelectrics the CG vectors of the tangents' kept-factor re-solves:
+    magnetic.circuit.kept_factor_krylov_item), kept_factor_count
     real LDL^T factors (SuperLU heuristic:
     2D FEM fill, 3D n^(4/3), float64; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items per factor);
     device: the float32 element state."""
     from .solver_transient_fem import kept_factor_count, transient_memory_items   # lazy: the solver imports cupy
+    from ..magnetic.circuit import kept_factor_krylov_item, newton_reuse_tolerance
     three_d = mesh.kind == TETRAHEDRON_MESH
     dimensions = 3 if three_d else 2
     dofs = _unknowns(mesh, settings_values)
@@ -571,6 +573,8 @@ def _memory_estimate(settings_values, mesh, context):
     for group in ('run_items', 'external_items'):   # every kept operator holds its own cuDSS factor and copies
         cudss[group] = [(f'{label}{kept}', factors * size) for label, size in cudss[group]]
     host_items = factor_items + parts['host_items'] + dispersion_items(context.spec, elements, dimensions)
+    if ferro_elements and newton_reuse_tolerance(settings_values['nonlinear_tolerance']) is not None:
+        host_items += (kept_factor_krylov_item(dofs),)   # the Newton tangents re-solved on the kept factor
     if seebeck:   # the load's assembly temporaries, once per transfer
         host_items += gradient_load_estimates(mesh, order, 'Seebeck load temporaries (host float64, per transfer)')[0]
     estimate = MemoryEstimate.from_items(parts['device_items'], host_items=host_items, **cudss)
@@ -589,6 +593,10 @@ _POST_PASSES = 6            # float64 passes per rule-point value: gather, gradi
 _POLE_DOF_PASSES = 40
 _POLE_CSR_PRODUCTS = 3
 _POLE_NUMPY_CALLS = (40, 12)
+# per CG iteration of a kept-factor re-solve (magnetic.circuit RecycledFactor): float64 dof vector passes (the update,
+# residual, direction, three dots, the norm) and numpy calls besides its CSR product and back-substitution
+_CG_VECTOR_PASSES = 12
+_CG_NUMPY_CALLS = 10
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -596,18 +604,20 @@ def _time_estimate(settings_values, mesh, context):
     element fields (and, read by currents_transient_heat_joule, the loss window's grad phi pass), the dielectric
     dispersion's pole update and its element fields / loss window passes per term element (_pole_counts), with
     ferroelectric materials the Newton per step (a guess of NEWTON_ITERATIONS_GUESS iterations, each a tangent assembly,
-    a factorisation and a solve, and ~1.5 model evaluations of _FERRO_SUBSTEPS_GUESS sub-increments per material point
-    and axis, definition_ferroelectric.ferro_substep_values passes each: ferroelectric_model) instead of the one solve
-    on a kept factor; once per run the factorisations of the distinct step lengths (transient_solve_counts: the
-    time_step operators, two per waveform / circuit corner, the stationary start) and the extra solves of the corner
-    landings, the stationary start and the circuit port columns. An operator following a state (sigma_dc of heat_T)
-    rebuilds and refactorises once per step (a guess), a piezoresistive target at most once per step (each transfer: the
-    transform, the strained tensors, a rebuild and refactorisation); a Seebeck target recomputes its load at most once
-    per step (each transfer) and adds it to every right-hand side; a Peltier source shares the heat window's grad phi
-    pass (one of its own without the Joule coupling). Adaptive sub-steps and the circuit's own network solves are not
-    priced."""
+    a solve (on a recyclable host factor: magnetic.circuit.kept_factor_newton_work, about one factorisation per step and
+    CG re-solves on the kept factor; on cuDSS a factorisation each), and ~1.5 model evaluations of
+    _FERRO_SUBSTEPS_GUESS sub-increments per material point and axis, definition_ferroelectric.ferro_substep_values
+    passes each: ferroelectric_model) instead of the one solve on a kept factor; once per run the factorisations of
+    the distinct step lengths (transient_solve_counts: the time_step operators, two per waveform / circuit corner, the
+    stationary start) and the extra solves of the corner landings, the stationary start and the circuit port columns.
+    An operator following a state (sigma_dc of heat_T) rebuilds and refactorises once per step (a guess), a
+    piezoresistive target at most once per step (each transfer: the transform, the strained tensors, a rebuild and
+    refactorisation); a Seebeck target recomputes its load at most once per step (each transfer) and adds it to every
+    right-hand side; a Peltier source shares the heat window's grad phi pass (one of its own without the Joule
+    coupling). Adaptive sub-steps and the circuit's own network solves are not priced."""
     from .ferroelectric import QUADRATIC_ROWS   # lazy: the model imports core.kernels
     from .solver_transient_fem import NEWTON_ITERATIONS_GUESS, transient_solve_counts   # lazy: imports cupy
+    from ..magnetic.circuit import kept_factor_newton_work, newton_reuse_tolerance
     three_d = mesh.kind == TETRAHEDRON_MESH
     dimensions = 3 if three_d else 2
     order = element_order(settings_values)
@@ -680,7 +690,18 @@ def _time_estimate(settings_values, mesh, context):
                                numpy_calls(int(newton * 60))), per_step=True),)
     host = {} if linear_solver_cudss(context.solvers) else {'backend': 'cpu'}
     system = dict(unknowns=unknowns, nnz=entries, value_bytes=FLOAT64_BYTES, dimensions=dimensions, **host)
-    if ferro_elements:   # every Newton iteration factorises its tangent and solves once
+    reuse = (ferro_elements and not linear_solver_cudss(context.solvers)
+             and newton_reuse_tolerance(settings_values['nonlinear_tolerance']) is not None)
+    if reuse:   # the Newton tangents: about one factorisation per step, the others CG on the kept factor
+        work = kept_factor_newton_work(newton)
+        items += (te.TimeItem('ferroelectric Newton: CG products and vectors of the kept-factor re-solves',
+                              'iteration', work['products'], 'guess',
+                              (te.HostStream(csr_entry_bytes * entries + _CG_VECTOR_PASSES * FLOAT64_BYTES * unknowns),
+                               numpy_calls(_CG_NUMPY_CALLS)), per_step=True),)
+        linear = context.solver_work('linear', solves=work['solves'], solves_kind='guess', per_step=True,
+                                     factorizations=work['factorizations'], factorizations_kind='guess',
+                                     factorizations_per_step=True, **system)
+    elif ferro_elements:   # cuDSS (no kept-factor re-solve) or a tolerance below its floor: one factor per iteration
         linear = context.solver_work('linear', solves=newton, solves_kind='guess', per_step=True,
                                      factorizations=newton, factorizations_kind='guess', factorizations_per_step=True,
                                      **system)
@@ -795,7 +816,8 @@ _PHYSICS_DESCRIPTION = (
     'ferro_c, ferro_alpha: an electric Jiles-Atherton model per axis, or the isotropic vector model with setting '
     "ferroelectric_model 'vector', D = eps0 eps_dc E + P(E, history); with sigma_dc "
     '0 the quasi-static charging of a ferroelectric capacitor): each step a Newton iteration (settings '
-    'nonlinear_tolerance / nonlinear_max_iterations, one factorisation per iteration), P as a field and at probes, the '
+    'nonlinear_tolerance / nonlinear_max_iterations; each tangent re-solved by CG on the factor of an earlier one when '
+    'that converges, else factorised), P as a field and at probes, the '
     'loop work as hysteresis_energy. Heat: currents_transient_heat_joule (Joule + dielectric loss + the polarisation '
     'work); thermoelectric: heat_currents_seebeck (J_cond = sigma_dc (E - S grad T), the Seebeck load per step) and '
     'currents_heat_peltier (the mean S J_cond of each transfer window into heat); not with Drude carriers.')

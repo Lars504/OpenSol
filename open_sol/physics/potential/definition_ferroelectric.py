@@ -25,7 +25,8 @@ _HELP = ('Ferroelectric hysteresis (electric_currents_transient only): an electr
          'eps0 eps_dc E + P, eps_dc then the background (lattice) permittivity. An element is hysteretic where ferro_ps '
          '> 0; it needs ferro_a, ferro_k > 0 in the same material, ferro_c and ferro_alpha default to 0, and ferro_alpha '
          'ferro_ps (2 (1 - ferro_c) / ferro_k + ferro_c / (3 ferro_a)) < ' + f'{MAX_FERRO_FEEDBACK:g}' + '. Each '
-         'time step is then nonlinear (Newton, one factorisation per iteration). Not with dielectric dispersion '
+         'time step is then nonlinear (Newton; a tangent is re-solved by CG on the factor of an earlier one when that '
+         'converges, else factorised). Not with dielectric dispersion '
          '(relaxation_*, debye_poles, lorentz_poles, drude_tau) in the same material, not inside infinite elements; '
          'other electric types refuse it. Constant during a run. ')
 

@@ -62,8 +62,10 @@ Ferroelectric hysteresis (ferroelectric.py: electric Jiles-Atherton, component-w
 0; eps_dc there is the background permittivity): the charge vector becomes C phi - b(P(phi)), so a step is nonlinear and
 solved by Newton (_ferro_solve) on the reduced residual with the tangent G + s C (+ poles: refused beside them) + s
 K_chi (the differential permittivity dP/dE of the last sub-increment; the first iteration the upper slope at the
-committed state), refactorised every iteration on one kept RecycledFactor (the operator LRU keeps only G + s C, whose
-matrix is reused), a residual-norm line search (RESIDUAL_DECREASE, MIN_STEP, FIELD_ROUNDING: the magnetic transient's
+committed state), on one kept RecycledFactor (the operator LRU keeps only G + s C, whose matrix is reused): each new
+tangent is first re-solved by CG on the factor of an earlier one (reuse_tolerance = magnetic.circuit
+newton_reuse_tolerance: estimated error <= 1 % of nonlinear_tolerance x |phi|), refactorised when that fails or stalls;
+a residual-norm line search (RESIDUAL_DECREASE, MIN_STEP, FIELD_ROUNDING: the magnetic transient's
 rules), converged on the relative change of phi (nonlinear_tolerance) with the circuit port currents settled. A failed
 Newton (or a model evaluation needing too many sub-increments) raises FieldNotConverged, which retakes the sub-step
 shorter (StepController.newton_failed), with or without a circuit. The polarisation state rides in _past beside phi
@@ -128,7 +130,7 @@ from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
-from ..magnetic.circuit import RecycledFactor
+from ..magnetic.circuit import RecycledFactor, newton_reuse_tolerance
 from .contact_layers import (TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, contact_layer_notes,
                              contact_layer_warnings, film_flux, film_jump, film_quadratic)
 from .shells import ShellHost
@@ -428,7 +430,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         self._split_capacitance = ReducedSplit()
         self._split_poles = ReducedSplit()   # the poles' operator part (one per new operator scale)
         self._split_ferro = ReducedSplit()   # the ferroelectric tangent (one per Newton iteration)
-        self._tangent_factor = RecycledFactor(self.host_solver, real=True)   # the Newton operator's (refactorised)
+        # the Newton tangent's (SPD): re-solved by CG on the kept factor of an earlier tangent when that converges
+        self._tangent_factor = RecycledFactor(self.host_solver, real=True, positive_definite=True,
+                                              reuse_tolerance=newton_reuse_tolerance(self.tolerance))
         self._tangent_revision = 0   # Newton operators factorised so far (the tangent factor's revision)
         self._newton_iterations = 0
         self._line_search_steps = 0
@@ -1514,9 +1518,10 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         """(phi, (trial FerroState, P rate s P - H_P / dt)) of a step with ferroelectric hysteresis (module header):
         Newton on the reduced residual r(x) = A x - rhs - P^T (s b(P(phi)) - b(H_P) / dt)_free - the circuit ports'
         load, A = G + s C (the selected operator's matrix), from the committed phi (held values at `time`). Each
-        iteration factorises J = A + s P^T K_chi P (K_chi of the rows' slopes: the committed state's upper slope first,
-        then the last sub-increment's) on the kept tangent factor and solves J x' = rhs + P^T (s b(P_k) - b(H_P) /
-        dt)_free + s P^T K_chi P x_k (+ ports, through the circuit); converged when phi changes by <= tolerance relative
+        iteration solves J x' = rhs + P^T (s b(P_k) - b(H_P) / dt)_free + s P^T K_chi P x_k (+ ports, through the
+        circuit), J = A + s P^T K_chi P (K_chi of the rows' slopes: the committed state's upper slope first, then the
+        last sub-increment's), on the kept tangent factor (CG on an earlier tangent's factor, else a new
+        factorisation); converged when phi changes by <= tolerance relative
         to |phi| with the port currents settled, or when the iterate's residual is at its rounding floor; else a full
         step when it lowers the residual norm enough, halved down to MIN_STEP (the port load J x' - right-hand side of
         the solve frozen). FieldNotConverged when the line search or the loop fails."""

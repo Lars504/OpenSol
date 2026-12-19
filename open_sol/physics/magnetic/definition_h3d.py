@@ -17,6 +17,7 @@ from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import ADAPTIVE_TIME_STEP_SETTING, DEFAULT_TIME_TOLERANCE, TIME_TOLERANCE_SETTING
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
+from .circuit import kept_factor_krylov_item, kept_factor_newton_work, newton_reuse_tolerance
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
@@ -37,8 +38,9 @@ _REGION_KEYS = ('loss', 'energy', 'cycle_loss', 'magnetization_x', 'magnetizatio
 # = h_formulation3d.H3_PROBE_COMPONENTS (the element fields)
 _PROBE_COMPONENTS = ('B_abs', 'B_x', 'B_y', 'B_z', 'H_abs', 'H_x', 'H_y', 'H_z', 'J_abs', 'J_x', 'J_y', 'J_z', 'E_x',
                      'E_y', 'E_z', 'q_loss', 'J_ratio')
-# The 'linear' job: one real symmetric (SPD) factor per Newton tangent (circuit.RecycledFactor real=True; a linear
-# model keeps it while c0 / dt holds); Automatic on the gpu backend with nvmath-python a double cuDSS factor.
+# The 'linear' job: one real symmetric (SPD) factor (circuit.RecycledFactor real=True; a changed Newton tangent is first
+# re-solved by CG on it, a cuDSS factor refactorised; a linear model keeps it while c0 / dt holds); Automatic on the
+# gpu backend with nvmath-python a double cuDSS factor.
 MAGNETIC_H3D_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                                       setting_choices={'back_end': MAGNETIC_AC_DIRECT_BACK_ENDS},
                                       auto_back_ends={TETRAHEDRON_MESH: 'cudss'})
@@ -216,8 +218,9 @@ def _validate_h3d(vctx, physics_spec, settings_values):
                                                    f'{SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host direct '
                                                    'solver: coarsen the mesh or run on the gpu with cuDSS'))
             elif unknowns > SPLU_VECTOR_3D_WARN_UNKNOWNS:
-                issues.append(Issue('warning', path, f'{unknowns:,} unknowns: every Newton iteration refactorises a '
-                                                     'host factor of many GB; consider cuDSS on the gpu backend'))
+                issues.append(Issue('warning', path, f'{unknowns:,} unknowns: a Newton iteration whose CG '
+                                                     're-solve on the kept factor fails refactorises a host '
+                                                     'factor of many GB; consider cuDSS on the gpu backend'))
         rho = (settings_values or {}).get('air_resistivity', _AIR_RESISTIVITY)
         step = (settings_values or {}).get('time_step')
         if isinstance(rho, (int, float)) and isinstance(step, (int, float)) and mesh.dx_min > 0.0:
@@ -284,7 +287,8 @@ def _memory_estimate(settings_values, mesh, context):
     cudss_ldlt_estimate_items at 8 B on the 3D fill law), the pattern and its data arrays, the full mass and the reduced
     tangent, the element and dof arrays, one build chunk, the superconductors' tangent arrays (all elements: an upper
     figure), the transport conductors' held profiles (no Schur columns: the held boundary carries their currents), the
-    element results; device: the float32 element fields (uncalibrated)."""
+    element results, with superconductors the kept-factor CG vectors (circuit.kept_factor_krylov_item); device: the
+    float32 element fields (uncalibrated)."""
     from .h_formulation3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
     dofs = _unknowns(mesh)
     elements = int(mesh.n_elements)
@@ -313,6 +317,8 @@ def _memory_estimate(settings_values, mesh, context):
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, tuple(param.name for param in _MATERIAL_PROPERTIES),
                                       value_bytes=FLOAT64_BYTES, dimensions=3)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
+    if _kept_factor_reuse(settings_values, context):   # the Newton tangents re-solved by CG on the kept factor
+        built_items += (kept_factor_krylov_item(dofs),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
 
 
@@ -326,14 +332,29 @@ _CONDUCTOR_BYTES_PER_DOF = 48                # per conductor and step: its held 
 _ITERATION_NUMPY_CALLS = 60
 _ACCEPT_NUMPY_CALLS = 120
 
+# per CG iteration of a kept-factor re-solve (circuit.RecycledFactor): float64 edge vector passes (the update,
+# residual, direction, three dots, the norm) and numpy calls besides its CSR product and back-substitution
+_CG_VECTOR_PASSES = 12
+_CG_NUMPY_CALLS = 10
+
+
+def _kept_factor_reuse(settings_values, context) -> bool:
+    """Whether the Newton tangents re-solve by CG on the kept factor (superconductors, a recyclable host factor: not
+    cuDSS, a nonlinear_tolerance with a circuit.newton_reuse_tolerance)."""
+    tolerance = (settings_values or {}).get('nonlinear_tolerance', 1e-6)
+    return (bool(_enabled(context, SUPERCONDUCTOR_FEATURE)) and not linear_solver_cudss(context.solvers)
+            and isinstance(tolerance, (int, float)) and newton_reuse_tolerance(tolerance) is not None)
+
 
 def _time_estimate(settings_values, mesh, context):
     """Per time step (dt_limit = time_step): with superconductors NEWTON_ITERATIONS_GUESS Newton iterations, each a
-    tangent assembly (all elements as superconducting: an upper figure), two residual passes, one factorisation and
-    one solve, a line search of LINE_SEARCH_EVALUATIONS_GUESS law evaluations; a linear model one solve per step on a
-    factor kept while c0 / dt holds (factorised once, twice with bdf2); the accepted step's energies and fields, and
-    per transport conductor its held values and voltage (no extra solve: the held boundary carries the current).
-    Adaptive steps, rejections and Newton retakes are not counted (not_estimated)."""
+    tangent assembly (all elements as superconducting: an upper figure), two residual passes and one solve (on a
+    recyclable host factor about one factorisation per step and CG re-solves on the kept factor:
+    circuit.kept_factor_newton_work; on cuDSS a factorisation each), a line search of LINE_SEARCH_EVALUATIONS_GUESS
+    law evaluations; a linear model one solve per step on a factor kept while c0 / dt holds (factorised once, twice
+    with bdf2); the accepted step's energies and fields, and per transport conductor its held values and voltage (no
+    extra solve: the held boundary carries the current). Adaptive steps, rejections and Newton retakes are not counted
+    (not_estimated)."""
     unknowns = float(_unknowns(mesh))
     elements = float(mesh.n_elements)
     entries = float(_entries(mesh))
@@ -367,9 +388,17 @@ def _time_estimate(settings_values, mesh, context):
                                  per_step=True,
                                  counter=('solvers', context.name, 'counters', 'line_search_evaluations')))
     on_cudss = linear_solver_cudss(context.solvers)
+    solves, factorizations = iterations, iterations if nonlinear else (2.0 if bdf2 else 1.0)
+    if nonlinear and _kept_factor_reuse(settings_values, context):   # about one factorisation per step, CG re-solves
+        work = kept_factor_newton_work(iterations, 1.0)
+        solves, factorizations = work['solves'], work['factorizations']
+        items.append(te.TimeItem('CG products and vectors of the kept-factor re-solves', 'iteration', work['products'],
+                                 'guess', (te.HostStream(csr_entry_bytes * entries
+                                                         + _CG_VECTOR_PASSES * FLOAT64_BYTES * unknowns),
+                                           numpy_calls(_CG_NUMPY_CALLS)), per_step=True))
     linear = context.solver_work('linear', unknowns=unknowns, nnz=entries, value_bytes=8, dimensions=3,
-                                 solves=iterations, solves_kind=kind, per_step=True,
-                                 factorizations=iterations if nonlinear else (2.0 if bdf2 else 1.0),
+                                 solves=solves, solves_kind=kind, per_step=True,
+                                 factorizations=factorizations,
                                  factorizations_kind=kind, factorizations_per_step=nonlinear,
                                  **({} if on_cudss else {'backend': 'cpu'}))
     missing = tuple(label for label, present in (
