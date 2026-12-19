@@ -54,6 +54,7 @@ from .definition_magnetostatics import (USE_LIBRARY_CURVE, _BH_CURVE, MAGNETOSTA
                                         external_field_mirror_issues, mirror_plane_issues, validate_whole_window)
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
 from .hysteresis import MAX_SUBSTEP_FRACTION
+from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_2D, has_infinite_elements
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY)
 from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes,
@@ -569,8 +570,9 @@ _CHOOSE_PARITY = ('Set a magnetic_insulation (odd image), or a symmetry or perfe
 def _validate_transient(vctx, physics_spec, settings_values):
     """Face conflicts, the mirror planes (mirror_plane_issues: no magnetic_field on any plane), a moving band beside a
     plane or axisymmetric, the axisymmetric axis rules, adaptive_time_step without an external circuit, one external
-    field and no natural face condition on the faces it holds, the material rules (once per model), scipy, a
-    cusolver_qr node (error), the host direct size limits."""
+    field and no natural face condition on the faces it holds (not beside infinite elements: the field is applied at
+    infinity, the build checks those faces), the material rules (once per model), scipy, a cusolver_qr node (error),
+    the host direct size limits."""
     path = ('physics', physics_spec.name)
     axisymmetric = is_axisymmetric(settings_values)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
@@ -600,7 +602,7 @@ def _validate_transient(vctx, physics_spec, settings_values):
     if len(externals) > 1:
         issues.append(Issue('error', path, f"{len(externals)} external_field features ({', '.join(externals)}): at "
                                            'most one per physics (each holds the same window edge)'))
-    if externals:
+    if externals and not has_infinite_elements(physics_spec):   # (beside a layer: applied at infinity)
         held = [face for face in _OUTER_FACES
                 if face not in mirrors and not (axisymmetric and face == 'x_lo')]
         for feature, entities in enabled_feature_entities(vctx, physics_spec, _NATURAL_FACE_FEATURES):
@@ -975,7 +977,8 @@ def _time_estimate(settings_values, mesh, context):
     harmonic windows of the accepted step. Line-search halvings (counter line_search_steps) are not priced. With an
     external circuit the steps are counted at time_step plus the item 'external circuit sub-steps' (its breakpoint
     landings and adaptive steps, each priced as one step: circuit_feature.circuit_substep_item); switching events and
-    retakes are not estimated."""
+    retakes are not estimated. An infinite-element layer's elements stay priced as FEM elements (an upper bound of
+    its one constant CSR product per evaluation; its build-time blocks are one pass like the FEM elements')."""
     unknowns = float(_unknowns(mesh))
     elements = float(mesh.n_elements)
     axisymmetric = is_axisymmetric(settings_values)
@@ -1215,7 +1218,9 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'slab centred on c carries no net current, one off c does); a solid_conductor holds its own net current and '
     'removes the dependence. Mirror planes keep their own condition and the field must fit each (else validation '
     'error; the build raises naming the plane and component): normal to an even plane (symmetry), along an odd plane, '
-    'and two odd planes on one axis with a field along them are refused.')
+    'and two odd planes on one axis with a field along them are refused. With an infinite_elements layer the field is '
+    'applied at infinity instead (the total A held only on the insulation faces of the region inside the layer; '
+    'natural faces there must be crossed normally; see that feature).')
 _COIL_DESCRIPTION = (
     'Stranded coil side on the selected domains: J = direction turns I(t) / S over the winding (S its cross-section; '
     'no eddy current there), I(t) the waveform x current (drive current) or set by an external_circuit feature naming '
@@ -1556,6 +1561,7 @@ _FEATURES = (
     transient_laminated_core_feature(_GRIDS),
     periodic_feature_type(three_d=False),
     magnetic_force_feature(2, _GRIDS, transient=True),   # force_calculation per step (body_force)
+    INFINITE_ELEMENTS_TRANSIENT_2D,
     machine_feature(_GRIDS, 'moving_band', True),
     machine_series_feature(_GRIDS, True),
     *TRANSIENT_SURFACE_FEATURES,
@@ -1608,8 +1614,10 @@ def _selftest_cases():
     from .selftests_periodic import PERIODIC_SELFTEST_CASES
     from .selftests_thin_layers import THIN_LAYER_TRANSIENT_CASES
     from .selftests_transient_homogenization import TRANSIENT_HOMOGENIZATION_CASES
+    from .selftests_infinite import INFINITE_TRANSIENT_CASES
     return (TRANSIENT_SELFTEST_CASES + TRANSIENT_MOTION_SELFTEST_CASES + PERIODIC_SELFTEST_CASES
-            + TRANSIENT_MAGNET_CASES + THIN_LAYER_TRANSIENT_CASES + TRANSIENT_HOMOGENIZATION_CASES)
+            + TRANSIENT_MAGNET_CASES + THIN_LAYER_TRANSIENT_CASES + TRANSIENT_HOMOGENIZATION_CASES
+            + INFINITE_TRANSIENT_CASES)
 
 
 def register(registry):

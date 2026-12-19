@@ -44,9 +44,15 @@ on doubled trace dofs, the sheet eddy current sigma d dA/dt; the AC two-port's l
 normal-flux stiffness and the Leontovich boundary with kappa sqrt(s) fitted by a Foster RL ladder
 (surface_impedance_fit, branch states per boundary dof, eliminated per step: the operator depends on c0 / dt, so the
 keyed operator cache holds); laid out at the first build (_bind_surfaces: impedance conductors leave the FEM, the
-sheet edges split self.dofs), their loss in surface_loss_energy and the heat port, never beside periodic ties. The
-periodic steady state (periodic_fem.py) takes the same layout but their exact per-harmonic frequency-domain blocks
-(thin_layers admittances), not the low-order / fitted time-domain terms.
+sheet edges split self.dofs), their loss in surface_loss_energy and the heat port, never beside periodic ties or
+infinite elements. The periodic steady state (periodic_fem.py) takes the same layout but their exact per-harmonic
+frequency-domain blocks (thin_layers admittances), not the low-order / fitted time-domain terms.
+
+Infinite elements (set_infinite_elements, fem.infinite_elements): the layer and the elements beyond it leave the FEM
+elements; the layer is source-free linear air with sigma 0, so it adds only its constant mapped curl-curl blocks to
+the stiffness (one block-row list with the FEM elements: _blocks_matrix; the keyed operator cache holds) and K_layer r
+to the force (_constitutive), r = A or, beside an external field applied at infinity, the reduced A - g (g = f(t) x the
+lift on the modelled region's dofs: _layer_values); element fields read 0 there, the energies include it.
 
 Laminated cores (add_lamination) and litz windings (add_coil winding 'litz'), transient_homogenization.py: their
 elements take curve index DISPERSIVE (B-linear, the model stays linear): per rule point an affine law H = nu(c) B -
@@ -88,7 +94,7 @@ from ...fem.elements import element_geometry, lagrange_basis, physical_gradients
 from ...fem.indicators import lagrange_at
 from ...fem.interface_layers import edge_local_dofs, edge_trace_mass, split_dof_map, split_interface
 from ...fem.magnetostatics import CurlBlock, curl_operator, curl_tangent_blocks
-from ...fem.quadrature import triangle_rule
+from ...fem.quadrature import TRIANGLE_DEGREES, triangle_rule
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
@@ -352,6 +358,7 @@ class _Evaluation:
     current_force: np.ndarray = None     # (n_dofs,) -int phi J(E) dV of the superconductors (None: none / no step)
     superconductor: tuple = None         # (E (s, q), J (s, q), dJ/dE (s, q)) of the superconducting elements
     dispersive: list = None              # per DispersiveRegion (trial branch states or None, loss rate (e,) per depth)
+    layer_energy: float = 0.0            # 1/2 r . K_layer r of an infinite-element layer (r: _layer_values) per depth
 
 
 class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
@@ -422,6 +429,15 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self.element_map = lagrange_dofs(mesh, 0)
         self.band = None
         self._band_elements = np.zeros(self.window.size, dtype=bool)
+        # infinite-element layer (set_infinite_elements): its InfiniteElementMap, its elements, their constant mapped
+        # curl-curl blocks (l, 3, 3), the FEM elements then the layer's (the operator's block rows) and its CSR; beside
+        # an external field the unit lift g on the modelled region's dofs, the unit applied load int_inner nu0 Q^T B0,
+        # the committed lift f(t_n) g (0 at rest) and the trial one of the step being solved (_layer_values)
+        self._infinite = None
+        self._layer_elements = np.zeros(0, dtype=np.int64)
+        self._layer_blocks = self._block_rows = self._layer_matrix = None
+        self._lift_unit = self._applied_load = self._layer_lift = self._trial_lift = None
+        self._last_layer_energy = 0.0
         # thin layers, thin gaps and impedance boundaries (transient_surfaces): the features, the outer faces they
         # claim, their TransientSurfaces of the build (None without), the impedance conductors left out of the FEM, the
         # per-element measure (x r axisymmetric) their heat is spread over
@@ -624,6 +640,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             self._surfaces.reset()
         for array in (self._last_H, self._last_B, self._last_mean_B, self._last_energy):
             array[...] = 0.0
+        self._last_layer_energy = 0.0
+        self._trial_lift = None
+        if self._layer_lift is not None:   # back at rest: no lift
+            self._layer_lift = np.zeros_like(self._layer_lift)
         self._element_values = {name: np.zeros(self.window.size) for name in TRANSIENT_FIELD_NAMES}
         for name in TRANSIENT_FIELD_NAMES:
             self._state[name][...] = 0.0
@@ -1011,9 +1031,12 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         face condition, held values propagate through the classes, the free dofs solve on their class roots (P^T K P
         with the border and circuit columns restricted). Totals count condition.copies (MirrorTotals). Before the
         coils and conductors and before a moving band (which becomes one sector of a rotation: add_moving_band), refused
-        beside an external field and, axisymmetric, anything but a translation along z."""
+        beside an external field or infinite elements and, axisymmetric, anything but a translation along z."""
         from ...fem.mesh import FACE_BITS
         from ...fem.periodic_constraints import MATCH_TOLERANCE, PeriodicConstraints, lagrange_pairs
+        if self._infinite is not None:
+            raise ValueError(f'{self._label()}: periodic condition {condition.name!r} beside infinite elements is not '
+                             'supported')
         faces = tuple(condition.faces)
         bad = [face for face in faces if face not in _FACES]
         if bad:
@@ -1194,6 +1217,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             raise ValueError(f"{self._label()}: '{layer.name}' beside a periodic / sector condition: thin layers, "
                              'gaps and impedance boundaries are not supported there (the dof split and the periodic '
                              'ties share no numbering)')
+        if self._infinite is not None:
+            raise ValueError(f"{self._label()}: '{layer.name}' beside infinite elements: thin layers, gaps and "
+                             'impedance boundaries are not supported there (the dof split and the layer share no '
+                             'numbering)')
         self._layers.append(layer)
         self._surface_dirty = True
         self._linear_dirty = True
@@ -1214,6 +1241,52 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self.external = ExternalField(name, flux, as_waveform(waveform, frequency, phase))
         self._linear_dirty = True
         return self.external
+
+    def set_infinite_elements(self, mask, kind: str, center, pole_distance: float = 0.0):
+        """Infinite-element layer on the masked window elements (fem.infinite_elements.infinite_element_map: kind
+        'cartesian' / 'cylindrical' / 'spherical' (axisymmetric), centre (x, y) [m], pole_distance [m], 0 = the outer
+        surface at infinity): the layer and the elements beyond its outer surface leave the FEM elements; the layer
+        adds its constant mapped curl-curl matrix (air, sigma 0: no mass term) to every step's stiffness, the elements
+        beyond it are held at 0 (the far field). Beside an external field the field is applied at infinity (the total
+        A in the modelled region, the reduced A - g in the layer: _bind_held). The layer must be source-free linear
+        air (checked at the build: _bind_infinite). Before the first step, one per physics; refused beside periodic /
+        sector conditions and thin layers, gaps and impedance boundaries (both orders). Returns the map."""
+        from ...fem.infinite_elements import infinite_element_map
+        label = self._label()
+        if self.n_steps:
+            raise ValueError(f'{label}: infinite elements must exist before the first step')
+        if self._infinite is not None:
+            raise ValueError(f'{label}: one infinite-element layer per physics (select every part of it in one '
+                             'feature)')
+        if self._periodic_pairs:
+            raise ValueError(f'{label}: infinite elements beside a periodic / sector condition are not supported')
+        if self._layers:
+            raise ValueError(f"{label}: infinite elements beside '{self._layers[0].name}': thin layers, gaps and "
+                             'impedance boundaries are not supported there (the dof split and the layer share no '
+                             'numbering)')
+        mesh = self.domain.mesh
+        layer = np.asarray(to_host(mask), dtype=bool).reshape(-1)
+        if layer.size != mesh.n_elements:
+            raise ValueError(f'{label} infinite elements: mask has {layer.size} values, expected one per element '
+                             f'({mesh.n_elements})')
+        self._infinite = infinite_element_map(mesh.points, mesh.triangles, self.window, layer & self.window, kind,
+                                              center, pole_distance=float(pole_distance),
+                                              axisymmetric=self.axisymmetric, label=f'{label} infinite elements')
+        self._set_active(self._solved_elements())
+        self._linear_dirty = True
+        return self._infinite
+
+    def _layer_mask(self) -> np.ndarray:
+        """Bool (n_elements,) window elements of the infinite-element layer and beyond its outer surface (none
+        without a layer)."""
+        if self._infinite is None:
+            return np.zeros(self.window.size, dtype=bool)
+        return (self._infinite.layer | self._infinite.outside) & self.window
+
+    def _solved_elements(self) -> np.ndarray:
+        """The FEM elements: the window minus the moving band, the impedance conductors, an infinite-element layer
+        and the elements beyond it."""
+        return self.window & ~self._band_elements & ~self._excluded & ~self._layer_mask()
 
     def add_coil(self, name, mask, turns=1, direction='+z', current=1.0, waveform='sine', frequency=50.0, phase=0.0,
                  fill_factor=1.0, drive='current', winding='uniform', strands=1, strand_diameter=0.0,
@@ -1382,7 +1455,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             raise ValueError(f"moving band '{name}': no window element has its centroid between the radii")
         self.band = band
         self._band_elements = inside
-        self._set_active(self.window & ~inside)
+        self._set_active(self._solved_elements())
         self._surface_dirty = bool(self._layers)   # laid out again around the band (from the unsplit map)
         self._linear_dirty = True
         return band
@@ -1472,6 +1545,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'energies': dict(self._energies), 'last_H': self._last_H.copy(), 'last_B': self._last_B.copy(),
                  'last_mean_B': self._last_mean_B.copy(), 'last_energy': self._last_energy.copy(),
+                 'last_layer_energy': self._last_layer_energy,
+                 'layer_lift': None if self._layer_lift is None else self._layer_lift.copy(),
                  'ja_state': None if self._ja is None else self._ja.state,
                  'magnet_caps': None if self._magnet is None else self._magnet.cap.copy(),
                  'superconductors': [(region.loss, region.energy, list(region.times), list(region.energies))
@@ -1506,6 +1581,13 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._loss_energy = loss_energy.copy()
         self._last_H, self._last_B = state['last_H'].copy(), state['last_B'].copy()
         self._last_mean_B, self._last_energy = state['last_mean_B'].copy(), state['last_energy'].copy()
+        self._last_layer_energy = state.get('last_layer_energy', 0.0)
+        layer_lift = state.get('layer_lift')   # (before the first build: kept by _bind_infinite_external)
+        if not self._linear_dirty and (layer_lift is None) != (self._lift_unit is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their external field beside '
+                             'infinite elements')
+        self._layer_lift = None if layer_lift is None else layer_lift.copy()
+        self._trial_lift = None
         if (state['ja_state'] is None) != (self._ja is None):
             raise ValueError(f'{self._label()}: the saved state and this run differ in their hysteretic elements')
         if self._ja is not None:
@@ -1950,9 +2032,10 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                                        basis_values)
 
     def _build_linear(self):
-        """Materials, conductivities, held dofs (insulation, axis, external field), the mirror-plane checks, coil
-        loads and resistances, the harmonic analysis; the operator follows at the next step. First the thin-layer
-        layout (_bind_surfaces: the dof split and the impedance conductors change the FEM elements)."""
+        """Materials, conductivities, the infinite-element layer, held dofs (insulation, axis, external field), the
+        mirror-plane checks, coil loads and resistances, the harmonic analysis; the operator follows at the next step.
+        First the thin-layer layout (_bind_surfaces: the dof split and the impedance conductors change the FEM
+        elements)."""
         self._bind_surfaces()
         names = self.domain.materials.property_names()
         sigma = self._set_materials(names)
@@ -1962,6 +2045,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 raise ValueError(f"{self._label()}: coil '{coil.name}' overlaps another coil")
             winding |= coil.winding
         self._sigma_eddy = np.where((winding | self._laminated)[self.elements], 0.0, sigma)
+        self._bind_infinite(winding, names)
         if self.band is not None:
             self._bind_band(winding, names)
         self._bind_core_losses()
@@ -1994,8 +2078,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if self.circuit is not None:
             self.circuit.operator_changed()   # keyed port responses of the old operators are stale too
         self._forget_turning()
+        zero = np.zeros(self.dofs.n_dofs)
         self._remanent_load = (0.0 if self._nonlinear or self._linear_remanence is None
-                               else -self._constitutive(np.zeros(self.dofs.n_dofs)).force)
+                               else -self._constitutive(zero, lift=zero).force)
         self._linear_dirty = False
 
     def _bind_surfaces(self) -> None:
@@ -2033,7 +2118,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                                      'the solve)')
             if any(excluded[loop.element] for loop in self.bh_loops):
                 raise ValueError(f'{label}: a bh_loop point lies in an impedance-boundary conductor (no field there)')
-        active = self.window & ~self._band_elements & ~excluded
+        active = self.window & ~self._band_elements & ~excluded & ~self._layer_mask()
         sheets = [item.edges for item in self._layers if isinstance(item, ThinLayer)]
         sheet_edges = np.unique(np.concatenate(sheets)) if sheets else np.zeros(0, dtype=np.int64)
         if sheet_edges.size and self.band is not None and np.isin(mesh.edges[sheet_edges],
@@ -2103,13 +2188,19 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         return float(np.linalg.norm(mass[self._free]))
 
     def _bind_held(self) -> None:
-        """Held dofs: those no FEM element touches, the insulation edges (outer edges not natural), the axis
-        (axisymmetric x_lo, A_phi = 0), the external field's faces (A0 profile; the faces no mirror plane holds),
-        one pinned dof of an otherwise floating model; the mirror-plane face checks; the free list."""
+        """Held dofs: those no FEM or infinite-element layer element touches, the insulation edges (outer edges not
+        natural), the dofs of the elements beyond an infinite-element layer (0: the far field), the axis
+        (axisymmetric x_lo, A_phi = 0), the external field's faces (A0 profile; the faces no mirror plane holds;
+        beside infinite elements: _bind_infinite_external), one pinned dof of an otherwise floating model; the
+        mirror-plane face checks; the free list."""
         held = np.ones(self.dofs.n_dofs, dtype=bool)
         held[self._local_dofs.ravel()] = False
+        if self._infinite is not None:
+            held[self.dofs.element_dofs[self._layer_elements].ravel()] = False
         insulation = self._outer_edges[~self._natural[self._outer_edges]]
         held[self.dofs.edge_dofs(insulation)] = True
+        if self._infinite is not None:
+            held[self.dofs.element_dofs[self._infinite.outside & self.window].ravel()] = True
         for face, sign in sorted(self.mirror_faces.items()):
             edges = self._face_edges.get(face)
             if edges is None or not edges.size:
@@ -2133,7 +2224,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 raise ValueError(f'{self._label()}: x_lo is the axis (A_phi = 0): no natural face condition there')
             held[self.dofs.edge_dofs(axis)] = True
         external = self.external
-        if external is not None:
+        if external is not None and self._infinite is not None:
+            self._bind_infinite_external(held)
+        elif external is not None:
             from .mirror_fields import check_external_field, reference_point
             check_external_field(self.mirror_faces, external.flux, 'vector_2d', self._label())
             faces = [face for face in _FACES if face not in self.mirror_faces
@@ -2188,6 +2281,48 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             raise ValueError(f"{self._label()}: moving band '{self.band.name}' has held dofs on its circles (an "
                              'insulation face or the external field reaches the band): keep the band inside the window')
 
+    def _bind_infinite_external(self, held) -> None:
+        """The external field beside an infinite-element layer (as magnetostatics' MagneticFEMSystem.background_terms):
+        applied at infinity, so the unknown is the total A in the modelled region (the map's `inner` elements) and the
+        reduced A - g in the layer, g = f(t) x the unit lift (planar B_x (y - c_y) - B_y (x - c_x) about the layer
+        centre c, axisymmetric B_y r / 2) on the modelled region's dofs. The held dofs of the modelled region
+        (insulation faces, odd mirror planes) hold the total f(t) g (external.dofs / profile); the step load gains f(t)
+        int_inner nu0 Q^T B0 dV (_applied_load), the layer force reads K_layer (A - g) (_layer_values). ValueError when
+        a natural face of the modelled region (symmetry, perfect magnetic conductor, applied field) is not crossed at
+        right angles by the field. The committed lift starts at 0 (rest) or, on a rebuild during a run, is kept."""
+        from .mirror_fields import check_external_field
+        external, mapping = self.external, self._infinite
+        label = self._label()
+        check_external_field(self.mirror_faces, external.flux, 'vector_2d', label)
+        B_x, B_y = external.flux
+        n_dofs = self.dofs.n_dofs
+        inner = np.unique(self.dofs.element_dofs[mapping.inner & self.window])
+        for face in _FACES:
+            if self.axisymmetric and face == 'x_lo':
+                continue
+            edges = self._face_edges[face]
+            natural = edges[self._natural[edges]]
+            tangential = B_y if face[0] == 'x' else B_x
+            if tangential != 0.0 and natural.size and np.intersect1d(self.dofs.edge_dofs(natural), inner).size:
+                raise ValueError(f"{label}: external_field '{external.name}' has a component along the natural face "
+                                 f'{face} of the modelled region: with infinite elements the applied field must cross '
+                                 'every symmetry / perfect magnetic conductor / applied-field face at right angles')
+        points = self.dofs.dof_points()[inner]
+        lift = np.zeros(n_dofs)
+        center_x, center_y = mapping.center
+        lift[inner] = (0.5 * B_y * points[:, 0] if self.axisymmetric
+                       else B_x * (points[:, 1] - center_y) - B_y * (points[:, 0] - center_x))
+        ids = inner[held[inner]]
+        external.dofs, external.profile = ids, lift[ids]
+        positions = np.flatnonzero(mapping.inner[self.elements])
+        field = np.array([0.0, B_y] if self.axisymmetric else [B_x, B_y]) / MU0
+        self._applied_load = scatter_local(n_dofs, self._local_dofs[positions],
+                                           np.einsum('wqcn,wq,c->wn', self._operator[positions],
+                                                     self._weights[positions], field))
+        self._lift_unit = lift
+        if self._layer_lift is None or self._layer_lift.size != n_dofs:
+            self._layer_lift = external.factor(self.time) * lift if self.n_steps else np.zeros(n_dofs)
+
     def _check_periodic_edges(self) -> None:
         """The periodic faces stay natural, carry no applied field and meet no external field (build raise)."""
         edges = self._periodic_edges
@@ -2234,6 +2369,101 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                              '(air, left out of the FEM)')
         self._core_positions = np.searchsorted(self.elements, items)
         self._core_time = TimeDomainCoreLoss(core, items)
+
+    def _bind_infinite(self, winding, names) -> None:
+        """The infinite-element layer of the build: refuses (ValueError) anything but source-free linear air in it
+        (mu_dc 1, no remanence, saturation, Jiles-Atherton, magnet law or bh_curve) and in it or beyond it (sigma_dc,
+        a coil, solid conductor, superconductor, laminated core, core_loss region or bh_loop point; a moving band
+        touching it, and one beside an external field: the applied load of the modelled region would miss the band
+        annulus); then its element blocks, the operator's block rows and the layer CSR. The lift and the applied load
+        of an external field follow in _bind_held."""
+        import scipy.sparse   # lazy, as _with_border
+        self._lift_unit = self._applied_load = None
+        if self._infinite is None:
+            self._layer_elements = np.zeros(0, dtype=np.int64)
+            self._layer_blocks = self._block_rows = self._layer_matrix = None
+            self._layer_lift = None
+            return
+        label = f'{self._label()}: the infinite-element layer'
+        beyond = self._layer_mask()
+        layer = self._infinite.layer & self.window
+
+        def material(name, where):
+            return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)[where]
+        if (material('sigma_dc_xx', beyond) != 0.0).any():
+            raise ValueError(f'{label} or the elements beyond it have sigma_dc != 0: it represents empty space (no '
+                             'eddy current there); keep conductors inside it')
+        mu = np.stack([material('mu_dc_xx', layer), material('mu_dc_yy', layer)])
+        if not np.allclose(mu, 1.0, rtol=0.0, atol=1e-9):
+            raise ValueError(f'{label} must be vacuum / air (mu_dc = 1): it represents the unbounded exterior; put '
+                             'magnetic materials inside it')
+        for name in ('ja_ms', SATURATION_ARRAY, MAGNET_COERCIVITY, *REMANENCE_ARRAYS):
+            if name in names and (material(name, layer) != 0.0).any():
+                raise ValueError(f'{label} has {name} != 0: the layer is linear air; keep magnets, hysteretic and '
+                                 'saturating materials inside it')
+        claims = [(f"coil '{coil.name}'", coil.winding) for coil in self.coils]
+        claims += [(f"solid conductor '{conductor.name}'", conductor.mask) for conductor in self.conductors]
+        claims += [(f"superconductor '{region.name}'", region.mask) for region in self.superconductors]
+        claims += [(f"laminated core '{core.name}'", core.mask) for core in self.laminations]
+        claims += [(f"core_loss '{region.name}'", np.isin(np.arange(beyond.size), region.items))
+                   for region in self._core_losses.regions]
+        claims += [('a bh_curve material', mask) for mask, _ in self._bh_curves]
+        for what, mask in claims:
+            if (mask & beyond).any():
+                raise ValueError(f'{label} or the elements beyond it overlap {what}: the layer is source-free air; '
+                                 'keep it inside')
+        if any(beyond[loop.element] for loop in self.bh_loops):
+            raise ValueError(f'{label}: a bh_loop point lies in it or beyond it (no element B / H there)')
+        if self.band is not None:
+            mesh = self.dofs.mesh
+            if np.intersect1d(mesh.triangles[self._band_elements], mesh.triangles[beyond]).size:
+                raise ValueError(f"{label} touches moving band '{self.band.name}': keep the band inside the modelled "
+                                 'region, stator elements between them')
+            if self.external is not None:
+                raise ValueError(f"{label} beside moving band '{self.band.name}' and external_field "
+                                 f"'{self.external.name}': the applied field's load of the modelled region would miss "
+                                 'the band annulus (not supported)')
+        if self._layers:
+            raise ValueError(f'{label} beside thin layers, gaps or impedance boundaries is not supported')
+        self._layer_elements = np.flatnonzero(layer)
+        self._layer_blocks = self._layer_stiffness(self._layer_elements)
+        self._block_rows = np.concatenate((self.elements, self._layer_elements))
+        local = self.dofs.element_dofs[self._layer_elements]
+        shape = self._layer_blocks.shape
+        self._layer_matrix = scipy.sparse.coo_matrix(
+            (self._layer_blocks.ravel(), (np.broadcast_to(local[:, :, None], shape).ravel(),
+                                          np.broadcast_to(local[:, None, :], shape).ravel())),
+            shape=(self.dofs.n_dofs, self.dofs.n_dofs)).tocsr()
+        if self.external is None:
+            self._layer_lift = None
+
+    def _layer_stiffness(self, elements) -> np.ndarray:
+        """Element blocks (l, 3, 3) of int Q'^T nu0 Q' dV' (per depth) of the infinite-element layer's elements: the
+        curl of P1 A at the mapped points (InfiniteElementMap.curl_transform_2d: B' = F B / det F, axisymmetric the A /
+        r term at the mapped radius) with the mapped weights, at the static P1 rule degree (2, + 1 axisymmetric)
+        raised by the map's quadrature_degree."""
+        mapping = self._infinite
+        rule = triangle_rule(min(mapping.quadrature_degree(2 + int(self.axisymmetric)), TRIANGLE_DEGREES[-1]))
+        geometry = element_geometry(self.dofs.mesh, elements, rule.points, self.dofs.geometry_order)
+        values, reference_gradients = lagrange_basis(1, rule.points)
+        gradients = physical_gradients(reference_gradients, geometry.inverse)
+        weights = rule.weights[None, :] * geometry.determinant
+        if self.axisymmetric:
+            weights = weights * geometry.points[..., 0]
+        operator, factor, points = mapping.curl_transform_2d(values, gradients, geometry.points, self.axisymmetric)
+        tangent = np.zeros(weights.shape + (2, 2))
+        tangent[..., 0, 0] = tangent[..., 1, 1] = 1.0 / MU0
+        block = CurlBlock(elements, self.dofs.element_dofs[elements], weights * factor, points, values, operator)
+        return curl_tangent_blocks([block], [tangent])[0]
+
+    def _layer_values(self, values, lift=None) -> np.ndarray:
+        """A as the infinite-element layer reads it: values - g beside an external field (the reduced field there; g
+        = lift, default the trial lift of the step being solved, else the committed one), values itself without."""
+        if self._layer_lift is None:
+            return values
+        if lift is None:
+            lift = self._layer_lift if self._trial_lift is None else self._trial_lift
+        return values - lift
 
     def _bind_conductors(self, winding) -> None:
         """Coupling vectors int sigma g phi dV and conductances int sigma g^2 dV (per depth; g = 1 planar, 1 / r
@@ -2378,10 +2608,12 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             return self.values[self.dofs.element_dofs].mean(axis=1)
         return self._element_values[name]
 
-    def _constitutive(self, values) -> _Evaluation:
+    def _constitutive(self, values, lift=None) -> _Evaluation:
         """B, H, energies, tangents and the internal force at nodal A (_Evaluation). Linear elements H = diag(nu) (B -
         B_r); saturating points H = nu(|B|) B, D = nu I + (nu_d - nu) e e^T; hysteretic elements H = H_JA(mean B - B_r)
-        from the accepted state (trial, not accepted), constant over the element."""
+        from the accepted state (trial, not accepted), constant over the element. An infinite-element layer adds K_layer
+        r to the force and 1/2 r . K_layer r as layer_energy, r = _layer_values(values, lift) (the reduced field beside
+        an external field; lift None: the step's trial lift, else the committed one)."""
         local = values[self._local_dofs]
         flux = np.einsum('wqcn,wn->wqc', self._operator, local)
         mean_flux = np.einsum('wcn,wn->wc', self._mean_operator, local)
@@ -2452,8 +2684,14 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             strength, current, local, slope = terms.evaluate(values)
             current_force = scatter_local(self.dofs.n_dofs, terms.local_dofs, local)
             superconductor = (strength, current, slope)
+        layer_energy = 0.0
+        if self._layer_matrix is not None:   # linear air on the mapped exterior (no element of the FEM)
+            reduced = self._layer_values(values, lift)
+            layer_force = self._layer_matrix @ reduced
+            force += layer_force
+            layer_energy = 0.5 * float(reduced @ layer_force)
         return _Evaluation(flux, H, mean_flux, mean_field, energy, curve_tangent, hysteresis_tangent, trial, force,
-                           magnet_tangent, magnet_along, current_force, superconductor, dispersive)
+                           magnet_tangent, magnet_along, current_force, superconductor, dispersive, layer_energy)
 
     def _tangent_matrix(self, evaluation, scale):
         """CSR of int Q^T D Q dV + scale M_sigma of the FEM elements (full numbering; the element blocks summed on
@@ -2480,11 +2718,19 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         return self._element_matrix(blocks, scale)
 
     def _element_matrix(self, blocks, scale):
-        """CSR of the FEM element blocks, plus the thin layers', gaps' and impedance boundaries' blocks at c0 / dt =
-        scale on their shared fixed pattern (TransientSurfaces.matrix) when there are any."""
+        """CSR of the FEM element blocks (with an infinite-element layer's: _blocks_matrix), plus the thin layers',
+        gaps' and impedance boundaries' blocks at c0 / dt = scale on their shared fixed pattern
+        (TransientSurfaces.matrix) when there are any (never beside a layer: _bind_infinite)."""
         if self._surfaces is None:
-            return blocks_csr(self.dofs, self.elements, blocks)
+            return self._blocks_matrix(blocks)
         return self._surfaces.matrix(blocks, scale)
+
+    def _blocks_matrix(self, blocks):
+        """CSR of FEM element blocks (w, 3, 3) and the infinite-element layer's constant blocks on one block-row list
+        (_block_rows: one kept pattern; periodic_fem assembles its stiffness here too)."""
+        if self._layer_blocks is None:
+            return blocks_csr(self.dofs, self.elements, blocks)
+        return blocks_csr(self.dofs, self._block_rows, np.concatenate((blocks, self._layer_blocks)))
 
     def _assembled_operator(self, evaluation, scale):
         """CSR K_t + scale M_sigma of the FEM elements (full numbering), kept by a linear model while scale holds (its
@@ -2603,8 +2849,11 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         return scipy.sparse.bmat([[matrix, columns], [columns.T, diagonal]], format='csr')
 
     def _prescribed_load(self, time) -> np.ndarray:
-        """Coil, applied-field and voltage-driven conductor loads (coupling x V(t) / depth) at `time`."""
+        """Coil, applied-field, voltage-driven conductor (coupling x V(t) / depth) and, beside infinite elements, the
+        external field's (f(t) int_inner nu0 Q^T B0 dV) loads at `time`."""
         load = np.zeros(self.dofs.n_dofs)
+        if self._applied_load is not None:
+            load += self.external.factor(time) * self._applied_load
         for coil in self.coils:
             if coil.drive == 'current':
                 load += coil.prescribed(time) * coil.load
@@ -2639,6 +2888,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         rest = self._constitutive(start)   # hysteretic magnets: H_JA(-B_r) from the remanent state (not accepted)
         self._last_B, self._last_H, self._last_mean_B = rest.flux, rest.field, rest.mean_flux
         self._last_energy = rest.energy
+        self._last_layer_energy = rest.layer_energy
         if self._ja_initial is not None:   # pre-magnetised JA elements start from their state (B = mu0 M0, H = 0)
             positions, state = self._hysteretic, self._ja.state
             shift = 0.0 if self._hysteretic_remanence is None else self._hysteretic_remanence
@@ -2689,6 +2939,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         if self._sc is not None:   # J_c (Kim) at the step-start B: a one-step lag
             self._sc.set_step(scale, history / dt, self._last_mean_B)
         band = self.band
+        if self._lift_unit is not None:   # external field beside infinite elements: the layer reads A - g(time)
+            self._trial_lift = self.external.factor(time) * self._lift_unit
         try:
             if band is not None and band.dynamic:
                 values, border, evaluation, theta = self._solve_motion(time, dt, scale, history, load, guess)
@@ -2712,6 +2964,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         self._set_conductors(step.values, step.history, step.time, step.dt, step.scale, step.border)
         self._finish_step(step.values, step.start, step.history, step.evaluation, step.time, step.dt, step.scale,
                           step.theta, step.speed, step.load, step.surface)
+        self._trial_lift = None   # committed by _finish_step
         self._commit_magnets(step.evaluation)
         if self._sc is not None:
             self._sc.clear_step()
@@ -2730,6 +2983,7 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
     def _release_step(self, currents) -> None:
         """End an attempt that is not accepted: the step context of the superconductors, the coils' circuit
         currents."""
+        self._trial_lift = None
         if self._sc is not None:
             self._sc.clear_step()
         self._end_dispersive()
@@ -2814,6 +3068,8 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         """Right-hand side of a linear model's step (the free rows, then the conductor rows), the held values of `guess`
         moved to it; it does not depend on the rotor angle (no band circle dof is held but at A = 0: _bind_held)."""
         rows = self._mass @ history / dt + load + self._remanent_load
+        if self._trial_lift is not None:   # the layer force K_layer (A - g): its lift part moves to the right side
+            rows = rows + self._layer_matrix @ self._trial_lift
         if self._dispersive_load is not None:   # the history part of the dispersive laws (nonlinear: in the force)
             rows = rows + self._dispersive_load
         held_values = guess.copy()
@@ -3000,7 +3256,11 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         windings (DispersiveRegion.accept: their branch states): their stored energy is in the element energies, dt x
         their loss rate moves from the dissipation to homogenized_loss_energy (the rest, the backward-Euler (1/2)
         sum dz^2 / r, stays numerical) and into q_eddy / the heat window; a litz coil's voltage takes its skin ladder's
-        R (gain I - u) (SkinLadder.accept)."""
+        R (gain I - u) (SkinLadder.accept). An infinite-element layer (its force K_layer r in evaluation.force, r = A -
+        g, g the lift of an external field beside it, else A): its energy 1/2 r . K_layer r joins the stored change,
+        (1/2) dr . K_layer dr stays numerical; beside an external field the input gains f(t) applied . dA (the load of
+        the modelled region) - dg . K_layer r_n+1, which the right-point work loses (dA . K_layer r = dr . K_layer r +
+        dg . K_layer r), and the committed lift moves to g(t_n+1)."""
         depth = self.depth
         rate = scale * values - history / dt
         change = values - start
@@ -3043,6 +3303,13 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
         positions = self._hysteretic
         hysteresis_work = float(point_work[positions].sum())
         stored_change = float(evaluation.energy.sum() - self._last_energy.sum())
+        lift = self._trial_lift
+        if self._layer_matrix is not None:   # linear air: its energy 1/2 r . K_layer r (r = A - g beside a field)
+            stored_change += evaluation.layer_energy - self._last_layer_energy
+            if lift is not None:   # dA . K_layer r = dr . K_layer r (right-point work) + dg . K_layer r (input)
+                lift_work = float((lift - self._layer_lift) @ (self._layer_matrix @ self._layer_values(values, lift)))
+                right_work -= lift_work
+                supplied += self.external.factor(time) * float(self._applied_load @ change) - lift_work
         dissipation = right_work - stored_change - hysteresis_work + remainder
         if self.band is not None:
             band_energy = depth * self.band.energy_of(values, theta)
@@ -3144,6 +3411,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
                 fields[name][inside] = value
         self._last_B, self._last_H, self._last_mean_B = B, H, mean_B
         self._last_energy = evaluation.energy
+        self._last_layer_energy = evaluation.layer_energy
+        if lift is not None:
+            self._layer_lift = lift
         self._previous, self._dt_previous = start, dt
         self.values = values
         self.time = time

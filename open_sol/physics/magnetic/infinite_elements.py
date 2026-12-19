@@ -1,10 +1,10 @@
-"""The 'infinite_elements' feature of the magnetic types on element meshes (magnetostatics and magnetic_fields_ac on
-triangles, magnetostatics_3d, magnetic_fields_ac_3d and magnetic_fields_transient_3d on tetrahedra): its FeatureTypes
-(2D, 3D scalar potential, the two 3D edge-element types) over the shared factory of model.definition_infinite (Params,
-apply, shared validation) with the magnetic texts, the external-field centring rule, the edge-element types' entity
-rules and the memory estimates; the map itself is fem.infinite_elements, the solvers apply it in their assembly
-(system_fem / solver_ac_fem curl blocks, solver_fem3d stiffness, nedelec_common3d mapped curl / mass coefficients).
-Imports no cupy at module level."""
+"""The 'infinite_elements' feature of the magnetic types on element meshes (magnetostatics, magnetic_fields_ac and
+magnetic_fields_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d and magnetic_fields_transient_3d on
+tetrahedra): its FeatureTypes (2D, 2D transient, 3D scalar potential, the two 3D edge-element types) over the shared
+factory of model.definition_infinite (Params, apply, shared validation) with the magnetic texts, the external-field
+centring rule, the entity rules and the memory estimates; the map itself is fem.infinite_elements, the solvers apply
+it in their assembly (system_fem / solver_ac_fem curl blocks, solver_transient_fem layer blocks, solver_fem3d
+stiffness, nedelec_common3d mapped curl / mass coefficients). Imports no cupy at module level."""
 from functools import partial
 
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
@@ -13,10 +13,10 @@ from ...model.definition_infinite import (INFINITE_ELEMENTS_FEATURE, has_infinit
                                           infinite_elements_feature_type)
 from ...model.definition_periodic import PERIODIC_FEATURE
 from ...model.geometry import expand_entities
-from ...model.schema import Issue
+from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue
 
 __all__ = ('INFINITE_ELEMENTS_2D', 'INFINITE_ELEMENTS_3D', 'INFINITE_ELEMENTS_AC_3D', 'INFINITE_ELEMENTS_FEATURE',
-           'INFINITE_ELEMENTS_TRANSIENT_3D', 'has_infinite_elements')
+           'INFINITE_ELEMENTS_TRANSIENT_2D', 'INFINITE_ELEMENTS_TRANSIENT_3D', 'has_infinite_elements')
 
 _DESCRIPTION = (
     'Infinite-element domain: the selected domain objects form a layer around the modelled region (a frame of '
@@ -186,3 +186,68 @@ INFINITE_ELEMENTS_TRANSIENT_3D = infinite_elements_feature_type(
     mirror_reason=_MIRROR_REASON, centred_on_mirrors=_external_field,
     validate=partial(_nedelec_issues, domain_features=_TRANSIENT_3D_DOMAIN_FEATURES, periodic=True),
     memory_estimate=partial(_nedelec_memory, complex_values=False))
+
+
+# ---- magnetic_fields_transient (2D, P1 triangles) ----
+_TRANSIENT_2D_DESCRIPTION = (
+    _DESCRIPTION + ' magnetic_fields_transient: the layer and the elements beyond it leave the time-stepped elements; '
+    'the layer adds only its constant mapped curl-curl matrix to the stiffness of every step (sigma_dc must be 0 in '
+    'it and beyond it: no eddy current, no mass term), so the step operators and their cache are unchanged otherwise. '
+    'No coil, solid conductor, superconductor, laminated core, core_loss region, bh_loop point, bh_curve, '
+    'Jiles-Atherton or magnet material there (build errors; features sharing domain objects with the layer: '
+    'validation errors); a moving band must not touch it. Not beside periodic / sector conditions or thin layers, gaps '
+    'and impedance boundaries. With external_field the field is applied at infinity as in magnetostatics, its waveform '
+    'scaling the lift and the load; the energy then counts the scattered field in the layer and the bookkeeping stays '
+    'exact; not beside a moving band, and not in a periodic_steady_state study (the harmonic balance takes the layer '
+    'without an external field).')
+_TRANSIENT_2D_DOMAIN_FEATURES = ('coil', 'solid_conductor', 'superconductor', 'laminated_core', 'core_loss')
+_TRANSIENT_2D_REFUSED = ('thin_layer', 'thin_gap', 'impedance_boundary')
+_TRANSIENT_LAYER_RULE_POINTS = 7    # the layer's rule (Dunavant degree 5, axisymmetric; planar 4: 6 points)
+_TRANSIENT_LAYER_POINT_VALUES = 30  # float64 per layer rule point at its assembly: Q', gradients, F, weights, tangent
+_TRANSIENT_LIFT_VECTORS = 4         # float64 per dof beside an external field: unit lift, applied load, two lifts
+
+
+def _transient_2d_issues(vctx, physics_spec, feature_spec, values, path) -> list:
+    """The edge-element rules without the periodic one's exception (domain features sharing objects with the layer,
+    a periodic / sector condition beside it), thin layers / gaps / impedance boundaries beside it, and beside an
+    external field a moving band or a periodic_steady_state study (errors)."""
+    issues = _nedelec_issues(vctx, physics_spec, feature_spec, values, path,
+                             domain_features=_TRANSIENT_2D_DOMAIN_FEATURES)
+    enabled = [feature for feature in physics_spec.features if feature.enabled and feature is not feature_spec]
+    externals = [feature.name for feature in enabled if feature.type == 'external_field']
+    for feature in enabled:
+        if feature.type in _TRANSIENT_2D_REFUSED:
+            issues.append(Issue('error', path, f"{feature.type} '{feature.name}' beside infinite elements is not "
+                                               'supported by this physics (the sheet dof split and the layer share no '
+                                               'numbering)'))
+        elif feature.type == 'moving_band' and externals:
+            issues.append(Issue('error', path, f"moving band '{feature.name}' beside infinite elements and "
+                                               f"external_field '{externals[0]}' is not supported (the applied "
+                                               "field's load of the modelled region would miss the band annulus)"))
+    if externals and getattr(vctx.spec.study, 'type', None) == PERIODIC_STEADY_STATE_STUDY:
+        issues.append(Issue('error', path, f"external_field '{externals[0]}' beside infinite elements in a periodic "
+                                           'steady-state study is not supported (the lift of the field applied at '
+                                           'infinity moves with time); run the time-dependent study'))
+    return issues
+
+
+def _transient_2d_memory(values, n_selected_cells, mesh):
+    """Host bool masks of the layer, its inner region and outside (per element); the layer's element blocks (3 x 3),
+    their CSR and block rows; its rule-point arrays of the one assembly pass; beside an external field the lift,
+    applied load and the committed / trial lifts (float64 per dof; elements as their upper bound)."""
+    elements = int(getattr(mesh, 'n_elements', 0))
+    layer = int(n_selected_cells)
+    return MemoryEstimate.from_items(host_items=(
+        ('infinite-element masks (host bool)', 3 * BOOL_BYTES * elements),
+        ('infinite-element layer blocks, CSR and block rows (host)',
+         layer * (9 * FLOAT64_BYTES + 9 * FLOAT64_CSR_ENTRY_BYTES + 4 * INT64_BYTES) + INT64_BYTES * elements),
+        ('infinite-element layer quadrature of its assembly (host float64)',
+         _TRANSIENT_LAYER_RULE_POINTS * _TRANSIENT_LAYER_POINT_VALUES * FLOAT64_BYTES * layer),
+        ('infinite-element external-field lifts and load (host float64)',
+         _TRANSIENT_LIFT_VECTORS * FLOAT64_BYTES * elements)))
+
+
+INFINITE_ELEMENTS_TRANSIENT_2D = infinite_elements_feature_type(
+    three_d=False, summary=_SUMMARY, description=_TRANSIENT_2D_DESCRIPTION, centre_note=_CENTRE_NOTE,
+    mirror_reason=_MIRROR_REASON, centred_on_mirrors=_external_field, validate=_transient_2d_issues,
+    memory_estimate=_transient_2d_memory)
