@@ -1,0 +1,79 @@
+{
+  "title": "Sphere electrode in moist soil from 100 kHz to 30 MHz: admittance G + j omega C with infinite elements (electric currents AC, axisymmetric, analytic)",
+  "description": "A metal sphere buried deep in a uniform lossy medium is driven at 1 V against remote earth; infinite elements carry the field to infinity, and the admittance follows Y = 4 pi a (sigma + j omega eps0 eps_r) through the conduction-displacement crossover.\n\n### Model\n- `electric_currents_ac` on axisymmetric (r, z) triangles (quadratic elements, curved along the circles), the sphere centred at the origin. Only z >= 0 is drawn: the bottom face y_lo (z = 0) is insulating (nothing set on it), an exact symmetry of the sphere's field; the derived values double the drawn half.\n- `soil` fills the window: conductivity `sigma_m` = 0.01 S/m and relative permittivity `eps_m` = 20 (moist soil), constant over frequency.\n- `electrode`: terminal at `V0` on the outline of the sphere of radius `a_s`.\n- `open_space`: a spherical infinite-element layer `r_in` < r < `r_out` about the origin (a quarter ring) maps the medium onto unbounded space and grounds it at infinity; the window corner beyond it is held at 0 V with it. No ground feature: infinity is the reference.\n- `probe`: potential amplitude at (`x_p`, `z_p`).\n- Triangles of `h_el` = a / 20; one direct solve per frequency; the sweep runs `f` = 0.1, 1, 3, 10 and 30 MHz.\n\n### Analytic\n- In a uniform medium the potential of the sphere is V(r) = V0 a / r at every frequency (the medium only scales the current), so the admittance of the isolated sphere is Y = 4 pi a (sigma + j omega eps0 eps_r): G = 4 pi a sigma = 6.28 mS (R = 159 Ohm) and C = 4 pi eps0 eps_r a = 111 pF.\n- Conduction and displacement currents are equal at f_c = sigma / (2 pi eps0 eps_r) = 9.0 MHz; the phase of Y is atan(omega eps0 eps_r / sigma): 0.6 deg at 100 kHz, 48 deg at 10 MHz, 73 deg at 30 MHz.\n- Time-averaged loss P = G V0^2 / 2 = 2 pi a sigma V0^2; electric energy W_e = C V0^2 / 4 = pi eps0 eps_r a V0^2 (peak phasors).\n- The model is quasi-static (no induction or radiation): valid while the sphere and the layer are far smaller than the wavelength and the skin depth in the medium (here > 0.9 m at 30 MHz).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `G_sphere` | conductance Re(I) / V0 of the whole sphere [S] | ~1e-3 (tolerance 5e-3) at every f |\n| `C_sphere` | capacitance Im(I) / (omega V0) of the whole sphere [F] | ~1e-3 (tolerance 5e-3) |\n| `phase_Y` | phase of the admittance [deg] | tolerance 5e-3 |\n| `P_loss` | time-averaged loss of the whole sphere's field [W] | tolerance 5e-3 |\n| `W_electric` | time-averaged electric energy of the whole field [J] | tolerance 5e-3 |\n| `I_balance` | current to infinity / electrode current (real parts) | 1 to round-off (tolerance 1e-5) |\n| `V_probe` | probe potential amplitude [V] | tolerance 5e-3 |\n\n### Sweep tab\n`phase_Y` against `f` with the dashed `phase_vs_f` (log f axis): the admittance turns from conductive to capacitive around 9 MHz; `G_sphere` and `C_sphere` stay flat.\n\n### Notes\n- The tolerances come from the discretisation: the faceted sphere (chord sagitta h^2 / 8 a) and P2 in the rational depth map of the layer (20 elements across). A grounded box of the same size would be off by about a / L.\n- `P_loss` and `W_electric` include the layer's share (its real stretched matrices), so the electrode power equals the total loss.\n- About a second per frequency on a CPU (8,000 quadratic triangles, complex direct solve).\n- Real soils are dispersive (sigma and eps_r change with f): give the material a Debye relaxation (relaxation_delta_eps, relaxation_tau) to see it in Y.",
+  "version": 1,
+  "parameters": [
+    {"name": "V0", "expression": 1.0, "description": "voltage amplitude of the sphere against remote earth [V]"},
+    {"name": "f", "expression": 1000000.0, "description": "frequency [Hz]; swept 0.1 .. 30 MHz"},
+    {"name": "omega", "expression": "2*pi*f", "description": "angular frequency [rad/s]"},
+    {"name": "sigma_m", "expression": 0.01, "description": "electrical conductivity of the medium [S/m]"},
+    {"name": "eps_m", "expression": 20.0, "description": "relative permittivity of the medium"},
+    {"name": "a_s", "expression": 0.05, "description": "radius of the sphere electrode [m]"},
+    {"name": "r_in", "expression": "2*a_s", "description": "inner radius of the infinite-element layer [m]"},
+    {"name": "r_out", "expression": "3*a_s", "description": "outer radius of the infinite-element layer (infinity) [m]"},
+    {"name": "L_win", "expression": "3.2*a_s", "description": "side of the drawn (r, z) window [m]"},
+    {"name": "h_el", "expression": "a_s/20", "description": "triangle size [m]"},
+    {"name": "x_p", "expression": "1.2*a_s", "description": "radius r of the probe point [m]"},
+    {"name": "z_p", "expression": "0.9*a_s", "description": "height z of the probe point [m]"},
+    {"name": "G_ref", "expression": "4*pi*a_s*sigma_m", "description": "conductance of the isolated sphere [S]; derived: 4 pi a sigma"},
+    {"name": "C_ref", "expression": "4*pi*eps0_const*eps_m*a_s", "description": "capacitance of the isolated sphere [F]; derived: 4 pi eps0 eps_r a"}
+  ],
+  "domain": {"size_x": "L_win", "size_y": "L_win"},
+  "geometry": [
+    {"name": "sphere", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": "a_s"}},
+    {"name": "layer_outer", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": "r_out"}},
+    {"name": "layer_hole", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": "r_in"}},
+    {"name": "layer", "kind": "difference", "params": {"base": "layer_outer", "subtract": ["layer_hole"]}},
+    {"name": "probe_point", "kind": "point", "params": {"x": "x_p", "y": "z_p"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "soil", "library": null, "properties": {"sigma_dc": "sigma_m", "eps_dc": "eps_m"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents_ac",
+      "settings": {"frequency": "f", "geometry": "axisymmetric", "discretization": "quadratic"},
+      "features": [
+        {"name": "electrode", "type": "terminal", "selection": ["sphere"],
+         "params": {"drive": "voltage", "voltage": "V0"}, "enabled": true},
+        {"name": "open_space", "type": "infinite_elements", "selection": ["layer"],
+         "params": {"geometry_type": "spherical", "center_x": 0.0, "center_y": 0.0, "pole_distance": 0.0},
+         "enabled": true},
+        {"name": "probe", "type": "probe", "selection": ["probe_point"], "params": {"component": "V_abs"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["currents.V_abs", "currents.q_joule"],
+            "sweep": {"parameter": "f", "values": [100000.0, 1000000.0, 3000000.0, 10000000.0, 30000000.0]}},
+  "derived_values": [
+    {"name": "G_sphere", "expression": "2*currents_electrode_current_re/V0", "selection": [],
+     "operation": "expression", "reference": "G_ref", "tolerance": 0.005},
+    {"name": "C_sphere", "expression": "2*currents_electrode_current_im/(omega*V0)", "selection": [],
+     "operation": "expression", "reference": "C_ref", "tolerance": 0.005},
+    {"name": "phase_Y", "expression": "atan(currents_electrode_current_im/currents_electrode_current_re)*180/pi",
+     "selection": [], "operation": "expression", "reference": "atan(omega*eps0_const*eps_m/sigma_m)*180/pi",
+     "tolerance": 0.005},
+    {"name": "P_loss", "expression": "2*currents_joule_loss", "selection": [], "operation": "expression",
+     "reference": "2*pi*a_s*sigma_m*V0**2", "tolerance": 0.005},
+    {"name": "W_electric", "expression": "2*currents_electric_energy", "selection": [], "operation": "expression",
+     "reference": "pi*eps0_const*eps_m*a_s*V0**2", "tolerance": 0.005},
+    {"name": "I_balance", "expression": "currents_exterior_current_re/currents_electrode_current_re", "selection": [],
+     "operation": "expression", "reference": 1.0, "tolerance": 1e-05},
+    {"name": "V_probe", "expression": "values", "selection": [], "operation": "last", "source": "currents.probe",
+     "reference": "V0*a_s/sqrt(x_p**2 + z_p**2)", "tolerance": 0.005}
+  ],
+  "analytic_curves": [
+    {"name": "phase_vs_f", "target": "sweep", "series": "phase_Y",
+     "expression": "atan(omega*eps0_const*eps_m/sigma_m)*180/pi", "tolerance": 0.005}
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  "title": "Ferrite slab under a 20 MHz surface field with displacement current: periodic steady state of the damped wave (magnetic fields transient, analytic)",
+  "description": "The lossy-dielectric ferrite of `ferrite_slab_displacement_current_ac`, stepped in time from rest under a sine surface field until it settles; the fundamental of A_z at three depths is checked against the AC phasor with displacement current.\n\n### Model\n- `magnetic_fields_transient`, planar, linear triangles of 10 um on a 1 mm x 0.02 mm window (a 1D cut along x), setting `displacement_current` on: eps0 eps_dc d2A/dt2 joins the eddy term sigma dA/dt.\n- `ferrite` fills the window: `sigma_f` = 50 S/m, `eps_f` = 1e5 (eps_dc), `mu_f` = 2000 (mu_dc); at 20 MHz omega eps0 eps_f / sigma_f = 2.2, so the displacement current exceeds the conduction current.\n- `drive`: applied tangential field H_y = `H0` sin(2 pi `f` t) on x_lo (magnetic_field); `wall`: magnetic insulation (A = 0) on x_hi; `sides`: perfect magnetic conductor on y_lo / y_hi (the slab continues along y; no mirror images).\n- `A_quarter`, `A_half`, `A_three_quarters`: A_z probes at x = L / 4, L / 2, 3 L / 4 on the mesh's middle node row.\n- `harmonics`: harmonic_analysis of one period 1 / `f` (windows tiling time from t = 0), orders 0..3.\n- BDF2 (second-order backward differences), 200 steps per period, 7.05 periods from rest (the last closed window is 6 T .. 7 T).\n\n### Analytic\n- gamma^2 = j omega mu (sigma + j omega eps) with mu = mu0 mu_f, eps = eps0 eps_f: gamma = a + j b, a = 1301 1/m (decay length 0.77 mm), b = 6069 1/m (wavelength 1.04 mm); without displacement current gamma would be (1 + j) 2810 1/m.\n- A'' = gamma^2 A with B_y = -dA/dx, H_y(0) = H0 and A(L) = 0: the phasor (sine convention, x(t) = |A| sin(omega t + arg A)) is A(x) = mu H0 sinh(gamma (L - x)) / (gamma cosh(gamma L)); `A_q_ref`, `A_h_ref`, `A_t_ref` are its magnitudes at the probes, `phase_h_ref` its angle at L / 2 in degrees.\n- Start-up: every free mode of eps s^2 + sigma s + k^2 / mu = 0 is underdamped here and decays as exp(-sigma t / (2 eps)) = 0.24 per period, so the last window holds ~2e-4 of it.\n- Errors: BDF2 at 200 steps per period shifts j omega by ~(omega dt)^2 / 3 = 3e-4, P1 at 10 um gamma by (gamma h)^2 / 24 = 1.6e-4; with |gamma L| ~ 6.2 they give ~3e-3 of A.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `A_quarter_1` | fundamental amplitude of A_z at L / 4 [T m] | ~3e-3 (tolerance 1e-2) |\n| `A_half_1` | fundamental amplitude of A_z at L / 2 [T m] | ~3e-3 (tolerance 1e-2) |\n| `A_three_quarters_1` | fundamental amplitude of A_z at 3 L / 4 [T m] | ~3e-3 (tolerance 1e-2) |\n| `phase_half` | fundamental phase of A_z at L / 2 [deg] (102 deg) | tolerance 1e-2 (1 deg) |\n| `balance` | energy_balance_error / eddy_energy (the electric energy is a term) | 0, absolute 1e-6 |\n\n### Curves & tables\nThe `harmonics` table lists orders 0..3 of each probe (amplitude, phase in degrees): orders 0, 2 and 3 stay near zero (a linear model driven by a pure sine). The stored fields `harmonic_amplitude` / `harmonic_phase` map B_y's fundamental over the window.\n\n### Probes tab\nThe three A_z probes over the whole run: the start-up dies out within about three periods.\n\n### Notes\n- 1410 BDF2 steps of a linear model (one factorisation) on 200 triangles: about a second on a CPU.\n- Switch `displacement_current` off to see the skin-effect decay instead (amplitudes at the probes then follow gamma = (1 + j) / delta: 3.15e-6, 1.64e-6, 7.6e-7 T m; the references no longer hold).\n- The frequency-domain twin is `ferrite_slab_displacement_current_ac` (held A on a strip there, an applied surface field here).",
+  "version": 1,
+  "parameters": [
+    {"name": "f", "expression": 20000000.0, "description": "frequency of the applied field [Hz]"},
+    {"name": "sigma_f", "expression": 50.0, "description": "conductivity of the ferrite [S/m]"},
+    {"name": "eps_f", "expression": 100000.0, "description": "relative permittivity of the ferrite"},
+    {"name": "mu_f", "expression": 2000.0, "description": "relative permeability of the ferrite"},
+    {"name": "H0", "expression": 10.0, "description": "amplitude of the applied H_y on x_lo [A/m]"},
+    {"name": "L_x", "expression": "1*mm", "description": "slab thickness = window length [m]"},
+    {"name": "h_y", "expression": "20*um", "description": "height of the cut [m]"},
+    {"name": "h_el", "expression": "10*um", "description": "triangle size [m]"},
+    {"name": "x_q", "expression": "0.25*L_x", "description": "x of the probe A_quarter [m]"},
+    {"name": "x_h", "expression": "0.5*L_x", "description": "x of the probe A_half [m]"},
+    {"name": "x_t", "expression": "0.75*L_x", "description": "x of the probe A_three_quarters [m]"},
+    {"name": "omega", "expression": "2*pi*f", "description": "angular frequency [rad/s]"},
+    {"name": "X_g", "expression": "-omega**2*mu0_const*mu_f*eps0_const*eps_f", "description": "Re gamma^2 [1/m^2]"},
+    {"name": "Y_g", "expression": "omega*mu0_const*mu_f*sigma_f", "description": "Im gamma^2 [1/m^2]"},
+    {"name": "g2_abs", "expression": "sqrt(X_g**2 + Y_g**2)", "description": "|gamma|^2 [1/m^2]"},
+    {"name": "a_g", "expression": "sqrt((g2_abs + X_g)/2)", "description": "attenuation constant Re gamma [1/m]"},
+    {"name": "b_g", "expression": "sqrt((g2_abs - X_g)/2)", "description": "phase constant Im gamma [1/m]"},
+    {"name": "A_q_ref", "expression": "abs(mu0_const*mu_f*H0*sinh((a_g + 1j*b_g)*(L_x - x_q))/((a_g + 1j*b_g)*cosh((a_g + 1j*b_g)*L_x)))",
+     "description": "closed-form amplitude of A_z at x_q [T m]; derived"},
+    {"name": "A_h_ref", "expression": "abs(mu0_const*mu_f*H0*sinh((a_g + 1j*b_g)*(L_x - x_h))/((a_g + 1j*b_g)*cosh((a_g + 1j*b_g)*L_x)))",
+     "description": "closed-form amplitude of A_z at x_h [T m]; derived"},
+    {"name": "A_t_ref", "expression": "abs(mu0_const*mu_f*H0*sinh((a_g + 1j*b_g)*(L_x - x_t))/((a_g + 1j*b_g)*cosh((a_g + 1j*b_g)*L_x)))",
+     "description": "closed-form amplitude of A_z at x_t [T m]; derived"},
+    {"name": "phase_h_ref", "expression": "arg(sinh((a_g + 1j*b_g)*(L_x - x_h))/((a_g + 1j*b_g)*cosh((a_g + 1j*b_g)*L_x)))*180/pi",
+     "description": "closed-form phase of A_z at x_h, sine convention [deg]; derived"},
+    {"name": "dt_step", "expression": "1/(200*f)", "description": "time step: 200 per period [s]"},
+    {"name": "t_end", "expression": "7.05/f", "description": "study duration: past the end of the 7th period [s]"}
+  ],
+  "domain": {"size_x": "L_x", "size_y": "h_y"},
+  "geometry": [
+    {"name": "quarter_point", "kind": "point", "params": {"x": "x_q", "y": "h_y/2"}},
+    {"name": "half_point", "kind": "point", "params": {"x": "x_h", "y": "h_y/2"}},
+    {"name": "three_quarters_point", "kind": "point", "params": {"x": "x_t", "y": "h_y/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "ferrite", "library": null, "properties": {"sigma_dc": "sigma_f", "eps_dc": "eps_f", "mu_dc": "mu_f"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient",
+      "settings": {"time_step": "dt_step", "time_scheme": "bdf2", "displacement_current": true, "thickness": 1.0},
+      "features": [
+        {"name": "drive", "type": "magnetic_field", "selection": ["x_lo"],
+         "params": {"H_x": 0.0, "H_y": "H0", "waveform": "sine", "frequency": "f"}, "enabled": true},
+        {"name": "wall", "type": "magnetic_insulation", "selection": ["x_hi"], "params": {}, "enabled": true},
+        {"name": "sides", "type": "perfect_magnetic_conductor", "selection": ["y_lo", "y_hi"], "params": {},
+         "enabled": true},
+        {"name": "A_quarter", "type": "probe", "selection": ["quarter_point"], "params": {"component": "A_z"},
+         "enabled": true},
+        {"name": "A_half", "type": "probe", "selection": ["half_point"], "params": {"component": "A_z"},
+         "enabled": true},
+        {"name": "A_three_quarters", "type": "probe", "selection": ["three_quarters_point"],
+         "params": {"component": "A_z"}, "enabled": true},
+        {"name": "harmonics", "type": "harmonic_analysis", "selection": [],
+         "params": {"period": "1/f", "n_harmonics": 3, "n_periods": 1, "field": "B_y", "field_order": 1},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end", "output_interval": "1/f"},
+            "stored_fields": ["magnetic.A_z", "magnetic.B_y", "magnetic.harmonic_amplitude"], "sweep": null},
+  "derived_values": [
+    {"name": "A_quarter_1", "expression": "A_quarter_amplitude", "selection": [], "operation": "at",
+     "source": "magnetic.harmonics", "at": 1, "reference": "A_q_ref", "tolerance": 0.01},
+    {"name": "A_half_1", "expression": "A_half_amplitude", "selection": [], "operation": "at",
+     "source": "magnetic.harmonics", "at": 1, "reference": "A_h_ref", "tolerance": 0.01},
+    {"name": "A_three_quarters_1", "expression": "A_three_quarters_amplitude", "selection": [], "operation": "at",
+     "source": "magnetic.harmonics", "at": 1, "reference": "A_t_ref", "tolerance": 0.01},
+    {"name": "phase_half", "expression": "A_half_phase", "selection": [], "operation": "at",
+     "source": "magnetic.harmonics", "at": 1, "reference": "phase_h_ref", "tolerance": 0.01},
+    {"name": "balance", "expression": "magnetic_energy_balance_error/magnetic_eddy_energy", "selection": [],
+     "operation": "expression", "reference": 0.0, "tolerance": 1e-06}
+  ],
+  "analytic_curves": []
+}
