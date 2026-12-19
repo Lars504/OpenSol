@@ -11,7 +11,10 @@ on a symmetry plane (the joined conductor's totals), and the uniform-field run o
 Case three, two runs: a superconducting slab one cube thick transversely (the copper-slab faces) in a field rising
 over a quarter period to half its penetration field, constant J_c and Kim J_c(B): energy, loss and magnetisation against
 an independent 1D power-law solution, the magnetisation against Bean (-Kim) loosely, the energy balance (the Newton
-residual). Registered by definition_h3d (H3D_SELFTEST_CASES)."""
+residual).
+Case four, one run: the case-two bar driven by a DC voltage source through a resistor of an external circuit (the DC
+end current V / (R + R_bar), the bar voltage, the field's input energy against the circuit's sum dt V I, the energy
+balance). Registered by definition_h3d (H3D_SELFTEST_CASES)."""
 import cmath
 import math
 
@@ -64,6 +67,13 @@ _WIRE_HALF_PROBE = (0.0226, 0.0249, 0.0026)
 # J, loss and voltage of the uniform bar current: the air's parallel path (rho_c / rho_air ~ 1e-7 x the area ratio)
 # and the float32 element field
 _WIRE_TOLERANCE = 1e-5
+# ---- run of magnetic_h3d_circuit_wire_dc: the 'wire' bar driven by V1 (DC) through R1 of an external circuit ----
+_CIRCUIT_SOURCE = 1.0                  # V
+_CIRCUIT_RESISTANCE = 1e-5             # Ohm: = R_bar = L / (sigma A) (both terms of V / (R + R_bar) count alike)
+# L ~ 3.5 nH (the held boundary at ~2.5 cm): L / (R + R_bar) ~ 0.2 ms and the bar's diffusion time ~ 6e-5 s decay by
+# ~1e-11 over the 6 backward-Euler steps of 10 ms (_WIRE_STEP, _WIRE_STEPS)
+_CIRCUIT_ENERGY_TOLERANCE = 1e-6       # field input energy against sum dt V I of the circuit series (the port voltage
+#                                        is the field reaction: equal to the solve's round-off)
 
 
 def _value(name, scalar):
@@ -179,6 +189,23 @@ def _wire_spec(half):
                   _value('E_in', 'input_energy'), _value('balance_error', 'energy_balance_error')])
 
 
+def _circuit_wire_spec():
+    """The 'wire' bar with a conductor feature of drive 'circuit', the netlist V1 (DC) -> R1 -> X1 (the bar) -> ground,
+    circuit probes of V(a) and I(X1); every outer face at the default (the line field of the circuit current)."""
+    low, high = _BAR
+    netlist = f'V1 in 0 DC {_CIRCUIT_SOURCE:g}\nR1 in a {_CIRCUIT_RESISTANCE:g}\nX1 a 0 wire'
+    features = [FeatureSpec('wire', 'conductor', ['bar'], {'drive': 'circuit'}),
+                FeatureSpec('supply', 'external_circuit', [], {'netlist': netlist}),
+                FeatureSpec('v_wire', 'circuit_probe', [], {'quantity': 'V(a)'}),
+                FeatureSpec('i_wire', 'circuit_probe', [], {'quantity': 'I(X1)'})]
+    return _spec('Bar driven by a voltage source through a resistor (3D H formulation, external circuit)',
+                 _WIRE_WINDOW, _WIRE_CELL, [_box('bar', (low, low, 0.0), (high, high, _WIRE_WINDOW[2]))],
+                 [MaterialSpec('metal', properties={'sigma_dc': _BAR_SIGMA}, selection=['bar'])], features,
+                 {'time_step': _WIRE_STEP, 'time_scheme': 'backward_euler'}, _WIRE_STEP * _WIRE_STEPS,
+                 [_value('I_wire', 'wire_current'), _value('V_wire', 'wire_voltage'), _value('E_in', 'input_energy'),
+                  _value('balance_error', 'energy_balance_error')])
+
+
 def _half_cube_spec():
     """The 'uniform' run on x in [0, _CUBE / 2] with a symmetry feature on x_hi, the field along x (normal to the
     plane), the block cut at the plane."""
@@ -266,6 +293,29 @@ def _check_transport(results_by_name):
     checks.add_error('half_cube_energy_balance', abs(float(half['balance_error'])) / abs(float(half['E_in'])),
                      _BALANCE_TOLERANCE)
     return checks.result(wire_loss_expected_W=_WIRE_CURRENT ** 2 * resistance, half_cube_energy_expected_J=energy)
+
+
+def _check_circuit_wire(results_by_name):
+    """DC end state I = V / (R + R_bar), V_bar = R_bar I (the conductor scalars and the circuit's last samples); the
+    field's input_energy against the circuit's backward-Euler sum dt_k V_k I_k; the field's energy balance."""
+    results = results_by_name['run']
+    derived = results.summary()['derived']
+    bar_resistance = _WIRE_WINDOW[2] / (_BAR_SIGMA * (_BAR[1] - _BAR[0]) ** 2)
+    current = _CIRCUIT_SOURCE / (_CIRCUIT_RESISTANCE + bar_resistance)
+    voltage = results.result(_PHYSICS, 'v_wire')
+    times = np.asarray(voltage['t'], dtype=np.float64)
+    volts = np.asarray(voltage['values'], dtype=np.float64)
+    amps = np.asarray(results.result(_PHYSICS, 'i_wire')['values'], dtype=np.float64)
+    delivered = float(np.sum(np.diff(np.concatenate(([0.0], times))) * volts * amps))
+    checks = SubChecks()
+    checks.add_relative('dc_current', float(derived['I_wire']), current, _WIRE_TOLERANCE)
+    checks.add_relative('dc_voltage', float(derived['V_wire']), bar_resistance * current, _WIRE_TOLERANCE)
+    checks.add_relative('circuit_dc_current', float(amps[-1]), current, _WIRE_TOLERANCE)
+    checks.add_relative('circuit_dc_voltage', float(volts[-1]), bar_resistance * current, _WIRE_TOLERANCE)
+    checks.add_relative('input_energy_vs_circuit', float(derived['E_in']), delivered, _CIRCUIT_ENERGY_TOLERANCE)
+    checks.add_error('energy_balance', abs(float(derived['balance_error'])) / abs(float(derived['E_in'])),
+                     _BALANCE_TOLERANCE)
+    return checks.result(dc_current_expected_A=current, bar_resistance_ohm=bar_resistance)
 
 
 # ---- magnetic_h3d_superconducting_slab: a slab one cube thick transversely, H_x rising to H_m < H_p ----
@@ -442,6 +492,22 @@ H3D_SELFTEST_CASES = (
             'bar is not checked (the 5 mm cells resolve 1 / r poorly there).'),
         specs=lambda: {'wire': _wire_spec(False), 'wire_half': _wire_spec(True), 'half_cube': _half_cube_spec()},
         check=_check_transport),
+    SelfTestCase(
+        name='magnetic_h3d_circuit_wire_dc',
+        label='Magnetic fields, H formulation 3D: a bar driven by a voltage source through a resistor (external '
+              'circuit)',
+        description=(
+            "magnetic_fields_h_transient_3d with an external_circuit: the 'wire' bar of "
+            'magnetic_h3d_transport_and_mirror (R_bar = L / (sigma A) = '
+            f'{_WIRE_WINDOW[2] / (_BAR_SIGMA * (_BAR[1] - _BAR[0]) ** 2):g} Ohm, the same mesh and steps), a conductor '
+            f'feature over it with drive circuit, netlist V1 (DC {_CIRCUIT_SOURCE:g} V) - R1 '
+            f'({_CIRCUIT_RESISTANCE:g} Ohm) - X1 (the bar) - ground, {_WIRE_STEPS} backward-Euler steps of '
+            f'{_WIRE_STEP:g} s (the L/R transient and the bar diffusion have decayed): DC end state I = V / (R + '
+            'R_bar) and V_bar = R_bar I from the conductor scalars and the last circuit_probe samples (relative '
+            f"{_WIRE_TOLERANCE:g}: the air's parallel path), the field input_energy against the backward-Euler sum dt "
+            'V(a) I(X1) of the circuit series (the port voltage is the held profile\'s reaction; relative '
+            f'{_CIRCUIT_ENERGY_TOLERANCE:g}), |energy_balance_error| / input_energy <= {_BALANCE_TOLERANCE:g}.'),
+        specs=lambda: {'run': _circuit_wire_spec()}, check=_check_circuit_wire),
     SelfTestCase(
         name='magnetic_h3d_superconducting_slab',
         label='Magnetic fields, H formulation 3D: superconducting slab in a rising field (power law, Kim J_c, '

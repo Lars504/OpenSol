@@ -2,11 +2,13 @@
 magnetics on tetrahedra, with model mirror planes: E-J power-law superconductors, normal conductors, transport currents
 through conductors crossing the window, a uniform applied field; settings, materials, features, validation, estimates,
 scalars) and its selftest loader; registered through definition.py. The create builds MagneticHTransientFEMPhysics3D
-(h_formulation3d.py) with the model mirror faces. Imports no cupy at module level."""
+(h_formulation3d.py) with the model mirror faces; conductors take drive 'current' or 'circuit' (external_circuit).
+Imports no cupy at module level."""
 import math
 from dataclasses import replace
 
 from ...core import time_estimate as te
+from ...core.circuit import RESPONSE_CACHE_SIZE, response_cache_bytes
 from ...core.constants import MU0, TETRAHEDRON_MESH
 from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES,
                                      MemoryEstimate, host_lu_bytes)
@@ -18,7 +20,9 @@ from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, Phy
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
-from ..circuit_feature import ADAPTIVE_TIME_STEP_SETTING, DEFAULT_TIME_TOLERANCE, TIME_TOLERANCE_SETTING
+from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, DEFAULT_TIME_TOLERANCE, EXTERNAL_CIRCUIT_FEATURE,
+                               TIME_TOLERANCE_SETTING, circuit_port_count, circuit_probe_feature, circuit_substep_item,
+                               external_circuit_feature, validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .circuit import kept_factor_krylov_item, kept_factor_newton_work, newton_reuse_tolerance
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
@@ -69,7 +73,10 @@ _SETTINGS = (
     Param(ADAPTIVE_TIME_STEP_SETTING, 'bool', False, label='Adaptive time step',
           help='True: the step length follows the local truncation error of the edge circulations h against '
                'time_tolerance (core.time_stepping.StepController, steps up to time_step, rejected steps retaken '
-               'shorter; the first step from rest is accepted unjudged and restarts). False: time_step throughout.',
+               'shorter; the first step from rest is accepted unjudged and restarts), with an external_circuit also '
+               'that of the circuit charges / fluxes (FieldCircuit.error_norm). False: time_step throughout. Either '
+               'way the steps land on the circuit breakpoints and switching events (backward Euler restarts after '
+               'each).',
           tip='Let the step length follow the accuracy of the solution.'),
     Param(TIME_TOLERANCE_SETTING, 'float', DEFAULT_TIME_TOLERANCE, label='Time tolerance', unit='1', min=0.0,
           min_exclusive=True, max=0.1, visible_if=((ADAPTIVE_TIME_STEP_SETTING, (True,)),),
@@ -127,8 +134,20 @@ def _apply_external_field(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_conductor(ctx, solver, feature_spec, values, selection):
-    return solver.add_conductor(feature_spec.name, ctx.domain_mask(selection.entities), values['current'],
-                                waveform_from_values(values, ctx.parameters))
+    circuit = values['drive'] == 'circuit'
+    return solver.add_conductor(feature_spec.name, ctx.domain_mask(selection.entities),
+                                0.0 if circuit else values['current'],
+                                'constant' if circuit else waveform_from_values(values, ctx.parameters),
+                                drive=values['drive'])
+
+
+def _validate_conductor(vctx, physics_spec, feature_spec, values):
+    """drive 'circuit' needs an external_circuit naming the conductor (validate_circuit_drive); drive 'current' the
+    waveform checks."""
+    issues = validate_circuit_drive(vctx, physics_spec, feature_spec, values)
+    if values.get('drive', 'current') == 'current':
+        issues = issues + waveform_issues(vctx, physics_spec, feature_spec, values)
+    return issues
 
 
 _CONDUCTOR_COLUMNS = ('current', 'voltage', 'loss', 'cycle_loss')
@@ -162,20 +181,17 @@ def _validate_external_field(vctx, physics_spec, feature_spec, values):
             + waveform_issues(vctx, physics_spec, feature_spec, values))
 
 
-def _validate_waveform(vctx, physics_spec, feature_spec, values):
-    return waveform_issues(vctx, physics_spec, feature_spec, values)
-
-
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
     """The shared mirror-feature rules (definition_helpers.mirror_feature_issues)."""
     return mirror_feature_issues(vctx, physics_spec, feature_spec, _SETTINGS)
 
 
 def _driven(vctx, physics_spec) -> list:
-    """Names of the enabled conductors whose current amplitude may be nonzero."""
+    """Names of the enabled conductors whose current may be nonzero (a nonzero amplitude, or drive 'circuit')."""
     return [feature.name for feature in physics_spec.features
             if feature.enabled and feature.type == 'conductor'
-            and plain_number(feature.params.get('current', 0.0), vctx.parameters) != 0.0]
+            and (feature.params.get('drive', 'current') == 'circuit'
+                 or plain_number(feature.params.get('current', 0.0), vctx.parameters) != 0.0)]
 
 
 _CHOOSE_PARITY = ('Set a magnetic_insulation (odd image), or a symmetry or perfect_magnetic_conductor (even image) '
@@ -278,6 +294,22 @@ def _enabled(context, feature_type) -> list:
     return [feature for feature in context.physics_spec.features if feature.enabled and feature.type == feature_type]
 
 
+def _circuit_ports(context) -> int:
+    """Enabled conductors with drive 'circuit' (the external circuit's ports; 0 without an external_circuit)."""
+    if not _enabled(context, EXTERNAL_CIRCUIT_FEATURE):
+        return 0
+    return circuit_port_count(context.physics_spec, ('conductor',))
+
+
+def _held_edges(mesh) -> int:
+    """Edges on the outer window faces (an upper figure of the held edges): 3/2 per outer face, the outer faces 2 x
+    faces - 4 x elements; every edge when the estimate carries no face count (gmsh)."""
+    faces = int(getattr(mesh, 'n_faces', 0))
+    if not faces:
+        return _unknowns(mesh)
+    return min(int(round(1.5 * max(2 * faces - 4 * int(mesh.n_elements), 0))), _unknowns(mesh))
+
+
 _N_FIELDS = 17                   # h_formulation3d.H3_FIELD_NAMES
 _REAL_FACTOR_SHARE = 12.0 / 20.0   # real SuperLU factor bytes / complex (8 B values + indices against 16 B + indices)
 _PATTERN_DATA = 4                # float64 data arrays on the pattern: mass, linear curl, constant, the Newton copy
@@ -307,7 +339,9 @@ def _memory_estimate(settings_values, mesh, context):
     figure), the transport conductors' held profiles (no Schur columns: the held boundary carries their currents), the
     element results, with superconductors or saturable materials the kept-factor CG vectors
     (circuit.kept_factor_krylov_item), the saturable elements' point arrays (definition_h.h_saturable_fraction of the
-    elements: SATURABLE_ELEMENT_VALUES_3D); device: the float32 element fields (uncalibrated)."""
+    elements: SATURABLE_ELEMENT_VALUES_3D), with circuit-driven conductors the external circuit's port columns and
+    responses over the edges and held edges (core.circuit.response_cache_bytes, RESPONSE_CACHE_SIZE operators) and the
+    tangent's held rows (CSR, _held_edges x the row entries); device: the float32 element fields (uncalibrated)."""
     from .h_formulation3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
     dofs = _unknowns(mesh)
     elements = int(mesh.n_elements)
@@ -342,6 +376,15 @@ def _memory_estimate(settings_values, mesh, context):
     if saturable:
         built_items += (('saturable elements: Whitney functions, weights and curve terms at the points (host float64)',
                          SATURABLE_ELEMENT_VALUES_3D * FLOAT64_BYTES * saturable + 36 * INT64_BYTES * saturable),)
+    ports = _circuit_ports(context)
+    if ports:   # core.circuit.FieldCircuit: columns and responses [dh; nu] per port and operator (LRU), the held rows
+        held = _held_edges(mesh)
+        size = dofs + held
+        built_items += (('external-circuit port columns and responses (host float64)',
+                         int(response_cache_bytes(size, ports, FLOAT64_BYTES, entries=RESPONSE_CACHE_SIZE))
+                         + ports * FLOAT64_BYTES * size),
+                        ('tangent held rows K[held, :] (CSR, external circuit, host float64)',
+                         int(FLOAT64_CSR_ENTRY_BYTES * _ROW_ENTRIES * held)))
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
 
 
@@ -390,8 +433,12 @@ def _time_estimate(settings_values, mesh, context):
     circuit.kept_factor_newton_work; on cuDSS a factorisation each), a line search of LINE_SEARCH_EVALUATIONS_GUESS
     law evaluations; a linear model one solve per step on a factor kept while c0 / dt holds (factorised once, twice
     with bdf2); the accepted step's energies and fields, and per transport conductor its held values and voltage (no
-    extra solve: the held boundary carries the current). Adaptive steps, rejections and Newton retakes are not counted
-    (not_estimated)."""
+    extra solve: the held boundary carries the current). With an external circuit per tangent also the coupled solve
+    (base + one response per circuit-driven conductor: per step, an upper figure for a linear model, whose responses
+    are cached per operator) and, nonlinear, the move of the held edges onto the circuit currents, the tangent's held
+    rows beside each assembly, and the sub-steps of its breakpoints and adaptive steps
+    (circuit_feature.circuit_substep_item). Adaptive steps, rejections, Newton retakes and the circuit's own network
+    solves are not counted (not_estimated)."""
     unknowns = float(_unknowns(mesh))
     elements = float(mesh.n_elements)
     entries = float(_entries(mesh))
@@ -439,14 +486,27 @@ def _time_estimate(settings_values, mesh, context):
             te.TimeItem('saturable points: B history and stored energies', 'step', 4.0 if bdf2 else 3.0, 'exact',
                         (te.HostStream(_SATURABLE_LAW_BYTES * saturable), numpy_calls(12)), per_step=True)))
     on_cudss = linear_solver_cudss(context.solvers)
-    solves, factorizations = iterations, iterations if nonlinear else (2.0 if bdf2 else 1.0)
+    ports = _circuit_ports(context)
+    circuit = bool(_enabled(context, EXTERNAL_CIRCUIT_FEATURE))
+    # per tangent: the update; with an external circuit also the coupled solve (base + one response per port:
+    # FieldCircuit) and, nonlinear, the held edges moved onto the circuit currents; linear: the coupled solve alone
+    per_tangent = 1.0 + ((1.0 + ports + (1.0 if ports and nonlinear else 0.0)) if circuit else 0.0)
+    if circuit and not nonlinear:   # one coupled solve per step: its base, the port responses
+        per_tangent = 1.0 + ports
+    solves, factorizations = iterations * per_tangent, iterations if nonlinear else (2.0 if bdf2 else 1.0)
     if nonlinear and _kept_factor_reuse(settings_values, context):   # about one factorisation per step, CG re-solves
-        work = kept_factor_newton_work(iterations, 1.0)
+        work = kept_factor_newton_work(iterations, per_tangent)
         solves, factorizations = work['solves'], work['factorizations']
         items.append(te.TimeItem('CG products and vectors of the kept-factor re-solves', 'iteration', work['products'],
                                  'guess', (te.HostStream(csr_entry_bytes * entries
                                                          + _CG_VECTOR_PASSES * FLOAT64_BYTES * unknowns),
                                            numpy_calls(_CG_NUMPY_CALLS)), per_step=True))
+    if ports:   # the tangent's held rows K[held, :] beside every tangent assembly
+        items.append(te.TimeItem('tangent held rows (external circuit)', 'iteration',
+                                 iterations if nonlinear else (2.0 if bdf2 else 1.0), kind,
+                                 (te.HostStream(2.0 * csr_entry_bytes * _ROW_ENTRIES * _held_edges(mesh)),
+                                  numpy_calls(10)),
+                                 per_step=nonlinear, counter=counter if nonlinear else ()))
     linear = context.solver_work('linear', unknowns=unknowns, nnz=entries, value_bytes=8, dimensions=3,
                                  solves=solves, solves_kind=kind, per_step=True,
                                  factorizations=factorizations,
@@ -454,8 +514,13 @@ def _time_estimate(settings_values, mesh, context):
                                  **({} if on_cudss else {'backend': 'cpu'}))
     missing = tuple(label for label, present in (
         ('adaptive sub-steps, error rejections and Newton retakes',
-         bool((settings_values or {}).get(ADAPTIVE_TIME_STEP_SETTING)) or nonlinear),) if present)
-    return te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
+         bool((settings_values or {}).get(ADAPTIVE_TIME_STEP_SETTING)) or nonlinear),
+        ('external circuit network solve', circuit)) if present)
+    estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
+    substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
+                                              context.count('duration'))
+    return te.combine((estimate, te.TimeEstimate((() if substeps is None else (substeps,)), not_estimated=unpriced,
+                                                 dt_limit=time_step)))
 
 
 def _steps_in_time(settings_values):
@@ -532,7 +597,12 @@ _CONDUCTOR_DESCRIPTION = (
     'current is that of the joined conductor (the drawn part carries half per plane); reaching an odd plane raises; a '
     'driven conductor between two mirror planes on one axis is refused. Refused at the build: closed rings and bodies '
     'inside the window (a ring\'s current needs a cut: not supported), one patch or more than two, both on one side, a '
-    'patch on a face set by a face feature. current 0: no net current (eddy currents only). Reports '
+    'patch on a face set by a face feature. current 0: no net current (eddy currents only). Drive circuit: the '
+    'current is that of the X element naming this feature in the external_circuit (from n+ into the conductor = from '
+    'the entry patch to the exit patch; that of the joined conductor), solved with the field in each Newton iteration '
+    '(the field gives the resistance and inductance of the conductor over the step through the held boundary field '
+    'of its current); the outer faces then hold the field of the circuit current, and its voltage below is the device '
+    'voltage of the circuit. Reports '
     '<feature>_current [A] (of the joined conductor), _voltage [V] (its share of the boundary work per ampere: V I is '
     'the power its drive feeds in, resistive and inductive), _loss [W], _energy [J], _cycle_loss [J] (AC loss of the '
     'last whole drive period), _magnetization_x / _y / _z [A/m], and a table row per step.')
@@ -567,7 +637,8 @@ _PHYSICS_DESCRIPTION = (
     'superconductors (isotropic on |J|, with the Kim field dependence), normal conductors (sigma_dc, diagonal), and '
     'air_resistivity in every other element (no gauge needed); a uniform applied field held on the outer faces; '
     'transport currents per conductor feature through conductors that cross the window (held by the field on the '
-    'outer faces, giving their voltage). Model mirror planes: symmetry features (current even, n x H = 0 held), the '
+    'outer faces, giving their voltage), the current prescribed or set by an external circuit (SPICE-like netlist '
+    'solved with the field). Model mirror planes: symmetry features (current even, n x H = 0 held), the '
     'planes of other physics (their parity: perfect magnetic conductor even, magnetic insulation odd, natural); totals '
     'count the images. Backward Euler or BDF2, optional adaptive steps; Newton with an exact line search per step, a '
     'failed step retaken shorter. Outputs: B, H, J, E, the loss density and J / J_c per element; the AC loss per '
@@ -604,15 +675,23 @@ _FEATURES = (
                 validate=_validate_external_field, grids=_GRIDS),
     superconductor_feature(_GRIDS, description=_SC_DESCRIPTION),
     FeatureType('conductor', 'Transport-current conductor', 'domain_condition', 'domain', result_kind='table',
-                params=(Param('current', 'float', 0.0, label='Current amplitude', unit='A',
+                params=(Param('drive', 'choice', 'current', label='Drive', choices=('current', 'circuit'),
+                              choice_labels=(('current', 'Current waveform'), ('circuit', 'External circuit')),
+                              help="'current': the net current below x the waveform; 'circuit': an external_circuit "
+                                   'feature naming this conductor (X element, current from n+ into it = from the '
+                                   'entry side to the exit side) sets the current; its voltage is the conductor '
+                                   'voltage of this feature.',
+                              tip='Whether the current is given or set by an external circuit.'),
+                        Param('current', 'float', 0.0, label='Current amplitude', unit='A',
+                              visible_if=(('drive', ('current',)),),
                               help='Net current from the entry side to the exit side (the side first in x_lo, x_hi, '
                                    'y_lo, y_hi, z_lo, z_hi is the entry), times the waveform (0: no net current).',
                               tip='Net current through the conductor; 0 for no net current.'),
-                        *waveform_params()),
+                        *waveform_params((('drive', ('current',)),))),
                 summary='Imposes a net transport current through selected domains that cross the window and reports '
                         'their voltage and AC loss.',
                 description=_CONDUCTOR_DESCRIPTION, apply=_apply_conductor, result=_conductor_result,
-                validate=_validate_waveform, grids=_GRIDS),
+                validate=_validate_conductor, grids=_GRIDS),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=_PROBE_COMPONENTS,
                               choice_labels=tuple((name, MAGNETIC_H_3D_FIELD_INFOS[name].label)
@@ -622,6 +701,8 @@ _FEATURES = (
                 summary='Records a magnetic quantity at a point after every time step.',
                 description=_PROBE_DESCRIPTION, apply=_apply_probe, result=_probe_result,
                 validate=validate_points_inside, grids=_GRIDS),
+    external_circuit_feature(('conductor',), _GRIDS, analyses=('transient',)),
+    circuit_probe_feature(_GRIDS),
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_H_3D_FIELD_INFOS.values())
