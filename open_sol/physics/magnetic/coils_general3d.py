@@ -149,7 +149,7 @@ def _centroids(mesh, elements):
     return mesh.points[mesh.tets[elements]].mean(axis=1)
 
 
-def _component_labels(edge_rows):
+def patch_labels(edge_rows):
     """Connected components (labels, count) of faces given their edges (n, 3) (faces sharing an edge connect)."""
     import scipy.sparse
     from scipy.sparse.csgraph import connected_components
@@ -231,7 +231,7 @@ def _winding_fluxes(mesh, winding, elements, turns, path, label):
         # each straddling face is seen from both owners: keep the owner-0 view (sign +1)
         rows, columns = np.nonzero(straddle & (sign > 0.0))
         cut_faces = element_faces[rows, columns]
-        labels, n_parts = _component_labels(edge_rows[rows, columns])
+        labels, n_parts = patch_labels(edge_rows[rows, columns])
         face_centres = mesh.points[mesh.faces[cut_faces]].mean(axis=1)
         pick = _pick_component(labels, n_parts, face_centres, path.cut_side, label,
                                f'the cut plane {path.cut_axis} = {path.cut_position:.6g} m')
@@ -251,7 +251,7 @@ def _winding_fluxes(mesh, winding, elements, turns, path, label):
         on_side = ~inner & np.isin(element_faces, side)
         rows, columns = np.nonzero(on_side)
         side_faces = element_faces[rows, columns]
-        labels, n_parts = _component_labels(edge_rows[rows, columns])
+        labels, n_parts = patch_labels(edge_rows[rows, columns])
         if n_parts != 2:
             raise ValueError(f"{label}: the winding meets the window side {path.terminal_face} in {n_parts} patches; "
                              "terminal 'window_face' needs exactly two (its two ends)")
