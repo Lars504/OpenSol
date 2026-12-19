@@ -1,0 +1,102 @@
+{
+  "title": "Two nested solenoids as a transformer: impedance matrix and short-circuit input impedance (magnetic fields AC, axisymmetric, analytic)",
+  "description": "The impedance_matrix of two coupled copper windings, resistance from their wire and inductance from the field, against the closed forms; the primary's input impedance with the secondary shorted, swept over the frequency.\n\n### Model\n- `magnetic_fields_ac`, axisymmetric (x = r, y = z), quadratic triangles of `h_el` (about 500): a slice of height `l_slice` of two infinitely long coaxial solenoids, the layout of `concentric_solenoids_inductance_matrix`.\n- `inner` (primary): a stranded coil on `a1` < r < `a1` + `t1` with `N1` turns; `outer` (secondary): on `a2` < r < `a2` + `t2` with `N2` turns. Both windings are copper (`sigma_cu`) with the copper fill factor `fill` = 0.6; no other conductor, so the field has no eddy currents.\n- Faces: `symmetry` on the top and bottom of the slice (the solenoids continue); the outer face r = `R_t` keeps the default magnetic insulation, a flux-tight tube.\n- The two symmetry faces are model mirror planes: every entry counts the slice and its images (x 4, `m_mirror`), a section 4 `l_slice` long with 4 x the drawn turns.\n- `zmatrix` (impedance_matrix): after the solve each coil is driven alone at 1 A on the kept factor; Z_ij = V_i / I_j. The automatic direct solver.\n- Parameter sweep of the frequency `f` over 100 Hz - 100 kHz, cpu.\n\n### Analytic\n- Resistance of a stranded winding: the wire's DC resistance, turns^2 / (fill sigma area^2) times the integral of the turn length 2 pi r over the cross-section: R = m 2 pi N^2 (a + t / 2) / (fill sigma t l). The windings' resistance is unaffected by frequency here (no skin or proximity effect in a 'uniform' stranded winding: the coil's winding model 'litz' adds those); no mutual resistance.\n- Inductances, the flux-tight long-solenoid closed forms of `concentric_solenoids_inductance_matrix` (q_k the mean squared radius of winding k, s_k its own-linkage mean): L_kk = m pi mu0 N_k^2 / l (s_k - q_k^2 / R^2), M = m pi mu0 N1 N2 / l (q1 - q1 q2 / R^2). Exact at every frequency here: no eddy current changes the field.\n- Coupling k = M / sqrt(L11 L22), about 0.49.\n- Secondary shorted: Z_in = Z11 - Z12 Z21 / Z22, i.e. R_in = R11 + w^2 M^2 R22 / (R22^2 + w^2 L22^2) and L_in = L11 - w^2 M^2 L22 / (R22^2 + w^2 L22^2) with w = 2 pi f: the open-circuit L11 at low frequency, falling to the leakage inductance L11 (1 - k^2) once w L22 >> R22, while the secondary's copper loss shows up in the primary's resistance in between.\n\n### Derived values tab\nRead from the `zmatrix` table (rows (inner, inner), (inner, outer), (outer, inner), (outer, outer); columns resistance and inductance).\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `R11` | resistance of the primary [Ohm] | round-off (tolerance 1e-6) |\n| `R22` | resistance of the secondary [Ohm] | round-off (tolerance 1e-6) |\n| `R12` | mutual resistance [Ohm] | no reference: 0 |\n| `L11` | self inductance of the primary [H] | below 1e-4 (tolerance 1e-3) |\n| `M12` | mutual inductance [H] | below 1e-4 (tolerance 1e-3) |\n| `M21` | the reciprocal entry, equal to `M12` [H] | below 1e-4 (tolerance 1e-3) |\n| `L22` | self inductance of the secondary [H] | below 1e-4 (tolerance 1e-3) |\n| `k_coupling` | coupling coefficient | below 1e-4 (tolerance 1e-3) |\n| `R_in_short` | primary input resistance, secondary shorted [Ohm] | below 1e-4 (tolerance 2e-3) |\n| `L_in_short` | primary input inductance, secondary shorted [H] | below 1e-4 (tolerance 2e-3) |\n\nThe resistances are integrals of the turn length over straight-sided triangles, exact; the inductances carry the quadratic elements' error of the 1 / r terms (~1e-5).\n\n### Sweep tab\nUse a logarithmic `f` axis. `R_in_short` and `L_in_short` versus `f` with their dashed curves: the step from L11 to the leakage inductance around f = R22 / (2 pi L22), about 2 kHz. The matrix entries are flat.\n\n### Curves & tables\n`magnetic.zmatrix` lists the four entries at the last frequency. The run directory (`python -m open_sol run`) holds `zmatrix.sub`: each winding as its resistance in series with its inductance, coupled by K = k, pins `inner_p inner_n outer_p outer_n`.\n\n### Notes\n- Well under a second on a CPU per frequency.\n- The impedance matrix is not available beside thin layers, thin gaps, impedance boundaries or periodic conditions.",
+  "version": 1,
+  "parameters": [
+    {"name": "f", "expression": "10*kHz", "description": "frequency [Hz]; swept 100 Hz - 100 kHz"},
+    {"name": "I1", "expression": 1.0, "description": "current amplitude of the inner coil in the base solve [A]"},
+    {"name": "I2", "expression": 0.0, "description": "current amplitude of the outer coil in the base solve [A]"},
+    {"name": "N1", "expression": 20, "description": "turns of the inner coil (primary) in the drawn slice"},
+    {"name": "N2", "expression": 10, "description": "turns of the outer coil (secondary) in the drawn slice"},
+    {"name": "a1", "expression": "8*mm", "description": "inner radius of the inner coil [m]"},
+    {"name": "t1", "expression": "1*mm", "description": "radial thickness of the inner coil [m]"},
+    {"name": "a2", "expression": "12*mm", "description": "inner radius of the outer coil [m]"},
+    {"name": "t2", "expression": "1*mm", "description": "radial thickness of the outer coil [m]"},
+    {"name": "R_t", "expression": "15*mm", "description": "radius of the flux-tight tube (domain width) [m]"},
+    {"name": "l_slice", "expression": "1*mm", "description": "height of the modelled slice [m]"},
+    {"name": "h_el", "expression": "0.25*mm", "description": "triangle size [m]"},
+    {"name": "sigma_cu", "expression": 5.8e7, "description": "electrical conductivity of the copper wire [S/m]"},
+    {"name": "fill", "expression": 0.6, "description": "copper share of the winding cross-sections"},
+    {"name": "m_mirror", "expression": 4, "description": "mirror factor of the two symmetry planes (x 2 each)"},
+    {"name": "omega", "expression": "2*pi*f", "description": "angular frequency [rad/s]"},
+    {"name": "q1", "expression": "(a1**2 + a1*(a1 + t1) + (a1 + t1)**2)/3", "description": "mean squared radius of the inner winding [m^2]"},
+    {"name": "q2", "expression": "(a2**2 + a2*(a2 + t2) + (a2 + t2)**2)/3", "description": "mean squared radius of the outer winding [m^2]"},
+    {"name": "s1", "expression": "a1**2 + 2*a1*t1/3 + t1**2/6", "description": "own-linkage mean of the inner winding [m^2]"},
+    {"name": "s2", "expression": "a2**2 + 2*a2*t2/3 + t2**2/6", "description": "own-linkage mean of the outer winding [m^2]"},
+    {"name": "L11_exact", "expression": "m_mirror*pi*mu0_const*N1**2/l_slice*(s1 - q1**2/R_t**2)",
+     "description": "self inductance of the inner coil [H]; derived: 4 pi mu0 N1^2 / l (s1 - q1^2 / R^2)"},
+    {"name": "L22_exact", "expression": "m_mirror*pi*mu0_const*N2**2/l_slice*(s2 - q2**2/R_t**2)",
+     "description": "self inductance of the outer coil [H]; derived: 4 pi mu0 N2^2 / l (s2 - q2^2 / R^2)"},
+    {"name": "M_exact", "expression": "m_mirror*pi*mu0_const*N1*N2/l_slice*(q1 - q1*q2/R_t**2)",
+     "description": "mutual inductance [H]; derived: 4 pi mu0 N1 N2 / l (q1 - q1 q2 / R^2)"},
+    {"name": "R11_exact", "expression": "m_mirror*2*pi*N1**2*(a1 + t1/2)/(fill*sigma_cu*t1*l_slice)",
+     "description": "resistance of the inner coil [Ohm]; derived: 4 2 pi N1^2 (a1 + t1 / 2) / (fill sigma t1 l)"},
+    {"name": "R22_exact", "expression": "m_mirror*2*pi*N2**2*(a2 + t2/2)/(fill*sigma_cu*t2*l_slice)",
+     "description": "resistance of the outer coil [Ohm]; derived: 4 2 pi N2^2 (a2 + t2 / 2) / (fill sigma t2 l)"},
+    {"name": "D_short", "expression": "R22_exact**2 + omega**2*L22_exact**2", "description": "|Z22|^2 of the shorted secondary [Ohm^2]"},
+    {"name": "R_in_exact", "expression": "R11_exact + omega**2*M_exact**2*R22_exact/D_short",
+     "description": "primary input resistance, secondary shorted [Ohm]"},
+    {"name": "L_in_exact", "expression": "L11_exact - omega**2*M_exact**2*L22_exact/D_short",
+     "description": "primary input inductance, secondary shorted [H]"}
+  ],
+  "domain": {"size_x": "R_t", "size_y": "l_slice"},
+  "geometry": [
+    {"name": "inner", "kind": "rectangle", "params": {"x0": "a1", "y0": 0.0, "x1": "a1 + t1", "y1": "l_slice"}},
+    {"name": "outer", "kind": "rectangle", "params": {"x0": "a2", "y0": 0.0, "x1": "a2 + t2", "y1": "l_slice"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "copper", "library": null, "properties": {"mu_dc": 1.0, "sigma_dc": "sigma_cu"}, "dispersion": null,
+     "selection": ["inner", "outer"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_ac",
+      "settings": {"geometry": "axisymmetric", "frequency": "f", "discretization": "quadratic"},
+      "features": [
+        {"name": "ends", "type": "symmetry", "selection": ["y_lo", "y_hi"], "params": {}, "enabled": true},
+        {"name": "inner", "type": "coil", "selection": ["inner"],
+         "params": {"conductor": "stranded", "current": "I1", "turns": "N1", "fill_factor": "fill"}, "enabled": true},
+        {"name": "outer", "type": "coil", "selection": ["outer"],
+         "params": {"conductor": "stranded", "current": "I2", "turns": "N2", "fill_factor": "fill"}, "enabled": true},
+        {"name": "zmatrix", "type": "impedance_matrix", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.B_abs"],
+            "sweep": {"parameter": "f", "values": [100, 1000, 3000, 10000, 100000]}},
+  "derived_values": [
+    {"name": "R11", "expression": "resistance", "selection": [], "operation": "at", "source": "magnetic.zmatrix",
+     "at": 0, "reference": "R11_exact", "tolerance": 1e-6},
+    {"name": "R12", "expression": "resistance", "selection": [], "operation": "at", "source": "magnetic.zmatrix",
+     "at": 1},
+    {"name": "R22", "expression": "resistance", "selection": [], "operation": "at", "source": "magnetic.zmatrix",
+     "at": 3, "reference": "R22_exact", "tolerance": 1e-6},
+    {"name": "L11", "expression": "inductance", "selection": [], "operation": "at", "source": "magnetic.zmatrix",
+     "at": 0, "reference": "L11_exact", "tolerance": 0.001},
+    {"name": "M12", "expression": "inductance", "selection": [], "operation": "at", "source": "magnetic.zmatrix",
+     "at": 1, "reference": "M_exact", "tolerance": 0.001},
+    {"name": "M21", "expression": "inductance", "selection": [], "operation": "at", "source": "magnetic.zmatrix",
+     "at": 2, "reference": "M_exact", "tolerance": 0.001},
+    {"name": "L22", "expression": "inductance", "selection": [], "operation": "at", "source": "magnetic.zmatrix",
+     "at": 3, "reference": "L22_exact", "tolerance": 0.001},
+    {"name": "k_coupling", "expression": "M12/sqrt(L11*L22)", "selection": [], "operation": "expression",
+     "reference": "M_exact/sqrt(L11_exact*L22_exact)", "tolerance": 0.001},
+    {"name": "R_in_short", "expression": "R11 + omega**2*M12*M21*R22/(R22**2 + omega**2*L22**2)", "selection": [],
+     "operation": "expression", "reference": "R_in_exact", "tolerance": 0.002},
+    {"name": "L_in_short", "expression": "L11 - omega**2*M12*M21*L22/(R22**2 + omega**2*L22**2)", "selection": [],
+     "operation": "expression", "reference": "L_in_exact", "tolerance": 0.002}
+  ],
+  "analytic_curves": [
+    {"name": "R_in_exact_curve", "target": "sweep", "series": "R_in_short", "expression": "R_in_exact", "tolerance": 0.002},
+    {"name": "L_in_exact_curve", "target": "sweep", "series": "L_in_short", "expression": "L_in_exact", "tolerance": 0.002},
+    {"name": "leakage_limit", "target": "sweep", "series": "L_in_short", "expression": "L11_exact*(1 - M_exact**2/(L11_exact*L22_exact))"}
+  ]
+}

@@ -1,0 +1,91 @@
+{
+  "title": "Iron loss of a wound ring core: Bertotti hysteresis, eddy and excess terms (magnetic fields AC, core loss, analytic)",
+  "description": "The core_loss post-process of a toroidal transformer core on a sinusoidal flux, its hysteresis, classical eddy-current and excess parts against the closed-form integral over the core, swept over the frequency.\n\n### Model\n- Planar `magnetic_fields_ac` on quadratic triangles: the cross-section of a toroidal winding through its mid-plane. The core `core` (radii `a` = 20 mm to `b` = 30 mm, relative permeability `mu_core` = 2000, no conductivity: a laminated core whose sheet eddy currents are the loss model's classical term) sits between the inner side of the winding `winding_in` (a disc of radius `r_w`) and its outer side `winding_out` (an annulus `r_o1` - `r_o2`).\n- `winding_in` and `winding_out` (stranded coils) carry `N_turns` = 100 turns at the peak current `I_peak` and -`I_peak`: the toroid's turns go down on the inside and up on the outside. The window edges keep the default magnetic insulation; no field reaches them.\n- `iron` (core_loss, model 'bertotti') on `core`: hysteresis k_h f^alpha B^beta, classical k_c f^2 B^2 and excess k_e f^1.5 B^1.5 with the peak flux density B at each point, coefficients of a 0.35 mm non-oriented electrical steel (k_c = pi^2 sigma d^2 / 6 of its sheets).\n- Parameter sweep of the frequency `f` over 50 Hz - 1 kHz, cpu.\n\n### Analytic\n- Ampere's law around a circle of radius r inside the core: H = N I / (2 pi r) whatever the permeability, so the peak flux density is B(r) = C / r with C = mu0 mu_r N I / (2 pi): 1.5 T at the inner radius, 1.0 T at the outer one.\n- The field does not depend on f (no eddy current in the solve), so each loss term scales with its own power of f.\n- Loss per metre of core height, the integral of the density over the ring with B = C / r: for a term k f^x B^y, `P = k f^x 2 pi C^y (b^(2 - y) - a^(2 - y)) / (2 - y)` (y = 2: `2 pi C^2 ln(b / a)`).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `P_core` | iron loss per metre of core height [W/m] | ~1e-4 (tolerance 5e-3) |\n| `P_hysteresis` | its hysteresis part [W/m] | ~1e-4 (tolerance 5e-3) |\n| `P_classical` | its classical eddy-current part [W/m] | ~1e-4 (tolerance 5e-3) |\n| `P_excess` | its excess part [W/m] | ~1e-4 (tolerance 5e-3) |\n| `B_mid` | peak flux density at the mid radius [T] | ~1e-3 (tolerance 5e-3): B averaged to the mesh nodes |\n\nThe small errors come from the quadratic elements following the 1 / r field.\n\n### Sweep tab\nUse logarithmic axes. `P_core` versus `f` with the dashed total: hysteresis (proportional to f) dominates at 50 Hz, the classical part (f^2) overtakes it near 300 Hz. The three parts each against their own curve.\n\n### Field tab\n`q_core`: the loss density, highest at the inner radius (it falls as r^-2 for the classical part).\n\n### Notes\n- Under a second on a CPU per frequency. The loss is a post-process: it does not damp the field.\n- Loss per kilogram: divide `P_core` by the density (7650 kg/m^3) and the core area pi (b^2 - a^2); about 1.4 W/kg at 50 Hz here, the order of the grade's 2.7 W/kg limit at 1.5 T.\n- With the steel's conductivity on `core` the solve would add its own eddy currents to the classical term: keep `sigma_dc` off laminated cores.",
+  "version": 1,
+  "parameters": [
+    {"name": "f", "expression": 50.0, "description": "frequency of the winding current [Hz]; swept 50 Hz - 1 kHz"},
+    {"name": "N_turns", "expression": 100, "description": "turns of the toroidal winding"},
+    {"name": "I_peak", "expression": 0.75, "description": "peak current of the winding [A]"},
+    {"name": "mu_core", "expression": 2000.0, "description": "relative permeability of the core"},
+    {"name": "a", "expression": "20*mm", "description": "inner radius of the core [m]"},
+    {"name": "b", "expression": "30*mm", "description": "outer radius of the core [m]"},
+    {"name": "r_w", "expression": "15*mm", "description": "radius of the inner side of the winding (a disc) [m]"},
+    {"name": "r_o1", "expression": "32*mm", "description": "inner radius of the outer side of the winding [m]"},
+    {"name": "r_o2", "expression": "35*mm", "description": "outer radius of the outer side of the winding [m]"},
+    {"name": "half_window", "expression": "40*mm", "description": "half the window side, the position of the toroid's axis [m]"},
+    {"name": "k_h", "expression": 120.0, "description": "hysteresis loss coefficient at 1 Hz and 1 T peak [W/m^3]"},
+    {"name": "alpha_h", "expression": 1.0, "description": "frequency exponent of the hysteresis term"},
+    {"name": "beta_h", "expression": 1.9, "description": "flux density exponent of the hysteresis term"},
+    {"name": "k_c", "expression": 0.38, "description": "classical eddy-current coefficient at 1 Hz and 1 T [W/m^3]; pi^2 sigma d^2 / 6 of 0.35 mm sheets"},
+    {"name": "k_e", "expression": 1.0, "description": "excess loss coefficient at 1 Hz and 1 T [W/m^3]"},
+    {"name": "h_core", "expression": "1*mm", "description": "triangle size in the core [m]"},
+    {"name": "h_far", "expression": "3*mm", "description": "largest triangle size [m]"},
+    {"name": "C_B", "expression": "mu0_const*mu_core*N_turns*I_peak/(2*pi)", "description": "peak B times radius in the core [T m]; derived: mu0 mu_r N I / (2 pi)"},
+    {"name": "P_h_ref", "expression": "k_h*f**alpha_h*2*pi*C_B**beta_h*(b**(2 - beta_h) - a**(2 - beta_h))/(2 - beta_h)",
+     "description": "hysteresis loss per metre [W/m]; derived: k_h f^alpha 2 pi C^beta (b^(2-beta) - a^(2-beta)) / (2 - beta)"},
+    {"name": "P_c_ref", "expression": "k_c*f**2*2*pi*C_B**2*log(b/a)",
+     "description": "classical eddy-current loss per metre [W/m]; derived: k_c f^2 2 pi C^2 ln(b / a)"},
+    {"name": "P_e_ref", "expression": "k_e*f**1.5*2*pi*C_B**1.5*(b**0.5 - a**0.5)/0.5",
+     "description": "excess loss per metre [W/m]; derived: k_e f^1.5 2 pi C^1.5 (b^0.5 - a^0.5) / 0.5"},
+    {"name": "P_ref", "expression": "P_h_ref + P_c_ref + P_e_ref", "description": "total iron loss per metre [W/m]"},
+    {"name": "r_mid", "expression": "(a + b)/2", "description": "mid radius of the core [m]"}
+  ],
+  "domain": {"size_x": "2*half_window", "size_y": "2*half_window"},
+  "geometry": [
+    {"name": "core_outer", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "b"}},
+    {"name": "core_hole", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "a"}},
+    {"name": "core", "kind": "difference", "params": {"base": "core_outer", "subtract": ["core_hole"]}},
+    {"name": "winding_in", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "r_w"}},
+    {"name": "winding_out_outer", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "r_o2"}},
+    {"name": "winding_out_inner", "kind": "circle", "params": {"cx": "half_window", "cy": "half_window", "r": "r_o1"}},
+    {"name": "winding_out", "kind": "difference", "params": {"base": "winding_out_outer", "subtract": ["winding_out_inner"]}},
+    {"name": "p_mid", "kind": "point", "params": {"x": "half_window + r_mid", "y": "half_window"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "steel", "library": null, "properties": {"mu_dc": "mu_core"}, "dispersion": null, "selection": ["core"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_ac",
+      "settings": {"geometry": "planar", "frequency": "f", "discretization": "quadratic"},
+      "features": [
+        {"name": "winding_in", "type": "coil", "selection": ["winding_in"],
+         "params": {"conductor": "stranded", "current": "I_peak", "turns": "N_turns"}, "enabled": true},
+        {"name": "winding_out", "type": "coil", "selection": ["winding_out"],
+         "params": {"conductor": "stranded", "current": "-I_peak", "turns": "N_turns"}, "enabled": true},
+        {"name": "iron", "type": "core_loss", "selection": ["core"],
+         "params": {"model": "bertotti", "k_h": "k_h", "alpha": "alpha_h", "beta": "beta_h", "k_c": "k_c", "k_e": "k_e"},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "h_far", "max_ratio": 1.2,
+              "refinements": [{"object": "core", "dx": "h_core"}]}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["magnetic.B_abs", "magnetic.q_core"],
+            "sweep": {"parameter": "f", "values": [50, 100, 200, 400, 1000]}},
+  "derived_values": [
+    {"name": "P_core", "expression": "magnetic_iron_loss", "selection": [], "operation": "expression",
+     "reference": "P_ref", "tolerance": 5e-3},
+    {"name": "P_hysteresis", "expression": "hysteresis_loss", "selection": [], "operation": "at",
+     "source": "magnetic.iron", "at": 0, "reference": "P_h_ref", "tolerance": 5e-3},
+    {"name": "P_classical", "expression": "classical_loss", "selection": [], "operation": "at",
+     "source": "magnetic.iron", "at": 0, "reference": "P_c_ref", "tolerance": 5e-3},
+    {"name": "P_excess", "expression": "excess_loss", "selection": [], "operation": "at",
+     "source": "magnetic.iron", "at": 0, "reference": "P_e_ref", "tolerance": 5e-3},
+    {"name": "B_mid", "expression": "magnetic_B_abs", "selection": [], "operation": "at", "point": "p_mid",
+     "reference": "C_B/r_mid", "tolerance": 5e-3}
+  ],
+  "analytic_curves": [
+    {"name": "total_loss", "target": "sweep", "series": "P_core", "expression": "P_ref", "tolerance": 5e-3},
+    {"name": "hysteresis_part", "target": "sweep", "series": "P_hysteresis", "expression": "P_h_ref", "tolerance": 5e-3},
+    {"name": "classical_part", "target": "sweep", "series": "P_classical", "expression": "P_c_ref", "tolerance": 5e-3},
+    {"name": "excess_part", "target": "sweep", "series": "P_excess", "expression": "P_e_ref", "tolerance": 5e-3}
+  ]
+}

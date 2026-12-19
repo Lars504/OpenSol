@@ -1,0 +1,340 @@
+{
+  "title": "Library electrical steel toroid driven into saturation: B against the M270-35A curve (magnetostatics, analytic)",
+  "description": "A toroid of the library electrical steel M270-35A driven past its knee: the flux density in a thin ring of the core against the library B-H table read at H = N I / (2 pi r), swept over the drive.\n\n### Model\n- Planar `magnetostatics` on quadratic triangles: the cross-section of a toroidal winding through its mid-plane. The core `core` (radii `a` = 20 mm to `b` = 40 mm) is the library material `electrical_steel_m270_35a`: its B-H table (bh_curve) comes with it, so the core saturates. It sits between the inner side of the winding `winding_in` (a disc of radius `r_w`) and its outer side `winding_out` (an annulus `r_o1` - `r_o2`); air elsewhere.\n- `winding_in` and `winding_out` (coils) carry `N_turns` = 100 turns at `I_coil` and -`I_coil`: the toroid's turns go down on the inside and up on the outside. The window edges keep the default magnetic insulation; no field reaches them.\n- `probe_ring`: a 1 mm wide ring of the core around the radius `r_p` = 30 mm, meshed finer, over which the flux density and field are averaged.\n- Newton iteration for the saturation (triangle meshes: automatic), tolerance 1e-8.\n- Parameter sweep of `H_p`, the field strength at the probe ring, over 42.5 - 7500 A/m on one reused build (each Newton loop starts from the previous value's field); the coil current follows: `I_coil` = 2 pi `r_p` `H_p` / `N_turns`, 0.08 - 14 A.\n\n### Analytic\n- Ampere's law around a circle of radius r inside the core: H = N I / (2 pi r), whatever the material, saturated or not; the flux density there is the B-H curve at that H. The field strength across the core falls 2:1 from the inner to the outer radius, so the inner part saturates first.\n- `B_lib_ref`: the library table interpolated linearly at `H_p` (from the origin through every row: 35 A/m 0.10 T, 50 A/m 0.25 T, ... 10 kA/m 1.82 T; slope mu0 past the last row), as the solver reads it.\n- Averages over the probe ring (radii r1, r2): the mean of H = N I / (2 pi r) over its area is N I / (pi (r1 + r2)) = `H_p`. Each sweep value puts `H_p` in the middle of one table segment and the ring stays inside that segment (H varies by +-1.7 % across it), where B is linear in H: the mean flux density is the table at `H_p` exactly.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `B_ring` | mean flux density in the probe ring [T] | ~1e-4 (tolerance 5e-3) |\n| `H_ring` | mean field strength in the probe ring [A/m]: Ampere's law, the same for any material | ~1e-4 (tolerance 5e-3) |\n| `mu_ring` | secant relative permeability B / (mu0 H) of the ring: about 7000 at the knee, 190 at 7.5 kA/m | ~1e-4 (tolerance 1e-2) |\n\n### Sweep tab\nUse logarithmic axes. `B_ring` versus `H_p` with the dashed library curve: the ring traces the table, steep below 100 A/m, saturating above about 1.5 T. `H_ring` lies on the line H = `H_p`.\n\n### Line profile tab\nLast sweep value, `H_p` = 7500 A/m: `H_along_radius`, the field strength along a radius from the inner winding to the outer one, N I / (2 pi r) straight through the air, the core and the air again (the tangential field is continuous). B_y along the same line jumps by the permeability at the core's edges.\n\n### Field tab\n`B_abs`: highest at the core's inner edge.\n\n### Notes\n- A few seconds on a CPU for the whole sweep.\n- The library table is typical datasheet data, not a measured product. `B_lib_ref` writes its rows out: if the library table changes, change them too (the check then fails loudly). To model a linear core instead set the material's `use_library_curve` to false (its `mu_dc` 2300 is then used).\n- The toroid is the textbook way to measure a B-H curve (an Epstein frame or ring sample): a thin ring has nearly one H, a thick one averages over the range shown here.",
+  "version": 1,
+  "parameters": [
+    {
+      "name": "H_p",
+      "expression": 250.0,
+      "description": "field strength at the probe ring [A/m]; swept 42.5 - 7500"
+    },
+    {
+      "name": "N_turns",
+      "expression": 100,
+      "description": "turns of the toroidal winding"
+    },
+    {
+      "name": "r_p",
+      "expression": "30*mm",
+      "description": "mean radius of the probe ring [m]"
+    },
+    {
+      "name": "w_p",
+      "expression": "1*mm",
+      "description": "radial width of the probe ring [m]"
+    },
+    {
+      "name": "I_coil",
+      "expression": "2*pi*r_p*H_p/N_turns",
+      "description": "winding current [A]; derived: 2 pi r_p H_p / N"
+    },
+    {
+      "name": "a",
+      "expression": "20*mm",
+      "description": "inner radius of the core [m]"
+    },
+    {
+      "name": "b",
+      "expression": "40*mm",
+      "description": "outer radius of the core [m]"
+    },
+    {
+      "name": "r_w",
+      "expression": "15*mm",
+      "description": "radius of the inner side of the winding (a disc) [m]"
+    },
+    {
+      "name": "r_o1",
+      "expression": "42*mm",
+      "description": "inner radius of the outer side of the winding [m]"
+    },
+    {
+      "name": "r_o2",
+      "expression": "45*mm",
+      "description": "outer radius of the outer side of the winding [m]"
+    },
+    {
+      "name": "half_window",
+      "expression": "50*mm",
+      "description": "half the window side, the position of the toroid's axis [m]"
+    },
+    {
+      "name": "h_core",
+      "expression": "1*mm",
+      "description": "triangle size in the core [m]"
+    },
+    {
+      "name": "h_ring",
+      "expression": "0.25*mm",
+      "description": "triangle size in the probe ring [m]"
+    },
+    {
+      "name": "h_far",
+      "expression": "4*mm",
+      "description": "largest triangle size [m]"
+    },
+    {
+      "name": "B_lib_ref",
+      "expression": "0.1/35*min(H_p, 35) + 0.15/15*max(min(H_p, 50) - 35, 0) + 0.15/10*max(min(H_p, 60) - 50, 0) + 0.15/10*max(min(H_p, 70) - 60, 0) + 0.15/10*max(min(H_p, 80) - 70, 0) + 0.15/15*max(min(H_p, 95) - 80, 0) + 0.15/20*max(min(H_p, 115) - 95, 0) + 0.1/30*max(min(H_p, 145) - 115, 0) + 0.1/55*max(min(H_p, 200) - 145, 0) + 0.1/100*max(min(H_p, 300) - 200, 0) + 0.1/200*max(min(H_p, 500) - 300, 0) + 0.1/500*max(min(H_p, 1000) - 500, 0) + 0.08/1000*max(min(H_p, 2000) - 1000, 0) + 0.03/500*max(min(H_p, 2500) - 2000, 0) + 0.1/2500*max(min(H_p, 5000) - 2500, 0) + 0.11/5000*max(min(H_p, 10000) - 5000, 0) + 0.1/10000*max(min(H_p, 20000) - 10000, 0) + 0.12/30000*max(min(H_p, 50000) - 20000, 0) + 0.07/50000*max(min(H_p, 100000) - 50000, 0) + 0.13/100000*max(min(H_p, 200000) - 100000, 0) + mu0_const*max(H_p - 200000, 0)",
+      "description": "library B-H table of M270-35A at H_p, linear between the rows [T]"
+    }
+  ],
+  "domain": {
+    "size_x": "2*half_window",
+    "size_y": "2*half_window"
+  },
+  "geometry": [
+    {
+      "name": "core_outer",
+      "kind": "circle",
+      "params": {
+        "cx": "half_window",
+        "cy": "half_window",
+        "r": "b"
+      }
+    },
+    {
+      "name": "core_hole",
+      "kind": "circle",
+      "params": {
+        "cx": "half_window",
+        "cy": "half_window",
+        "r": "a"
+      }
+    },
+    {
+      "name": "core",
+      "kind": "difference",
+      "params": {
+        "base": "core_outer",
+        "subtract": [
+          "core_hole"
+        ]
+      }
+    },
+    {
+      "name": "ring_outer",
+      "kind": "circle",
+      "params": {
+        "cx": "half_window",
+        "cy": "half_window",
+        "r": "r_p + w_p/2"
+      }
+    },
+    {
+      "name": "ring_inner",
+      "kind": "circle",
+      "params": {
+        "cx": "half_window",
+        "cy": "half_window",
+        "r": "r_p - w_p/2"
+      }
+    },
+    {
+      "name": "probe_ring",
+      "kind": "difference",
+      "params": {
+        "base": "ring_outer",
+        "subtract": [
+          "ring_inner"
+        ]
+      }
+    },
+    {
+      "name": "winding_in",
+      "kind": "circle",
+      "params": {
+        "cx": "half_window",
+        "cy": "half_window",
+        "r": "r_w"
+      }
+    },
+    {
+      "name": "winding_out_outer",
+      "kind": "circle",
+      "params": {
+        "cx": "half_window",
+        "cy": "half_window",
+        "r": "r_o2"
+      }
+    },
+    {
+      "name": "winding_out_inner",
+      "kind": "circle",
+      "params": {
+        "cx": "half_window",
+        "cy": "half_window",
+        "r": "r_o1"
+      }
+    },
+    {
+      "name": "winding_out",
+      "kind": "difference",
+      "params": {
+        "base": "winding_out_outer",
+        "subtract": [
+          "winding_out_inner"
+        ]
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "steel",
+      "library": "electrical_steel_m270_35a",
+      "properties": {},
+      "dispersion": null,
+      "selection": [
+        "core"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetostatics",
+      "settings": {
+        "geometry": "planar",
+        "discretization": "quadratic",
+        "nonlinear_tolerance": 1e-08,
+        "nonlinear_max_iterations": 50
+      },
+      "features": [
+        {
+          "name": "winding_in",
+          "type": "coil",
+          "selection": [
+            "winding_in"
+          ],
+          "params": {
+            "current": "I_coil",
+            "turns": "N_turns"
+          },
+          "enabled": true
+        },
+        {
+          "name": "winding_out",
+          "type": "coil",
+          "selection": [
+            "winding_out"
+          ],
+          "params": {
+            "current": "-I_coil",
+            "turns": "N_turns"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "nonuniform",
+      "dx": "h_far",
+      "max_ratio": 1.2,
+      "refinements": [
+        {
+          "object": "core",
+          "dx": "h_core"
+        },
+        {
+          "object": "probe_ring",
+          "dx": "h_ring"
+        }
+      ]
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "cpu"
+  },
+  "study": {
+    "type": "stationary",
+    "settings": {},
+    "stored_fields": [
+      "magnetic.B_abs",
+      "magnetic.H_y"
+    ],
+    "sweep": {
+      "parameter": "H_p",
+      "values": [
+        42.5,
+        65,
+        87.5,
+        130,
+        250,
+        400,
+        750,
+        1500,
+        3750,
+        7500
+      ],
+      "reuse_build": true
+    }
+  },
+  "derived_values": [
+    {
+      "name": "B_ring",
+      "expression": "magnetic_B_abs",
+      "selection": [
+        "probe_ring"
+      ],
+      "operation": "mean",
+      "reference": "B_lib_ref",
+      "tolerance": 0.005
+    },
+    {
+      "name": "H_ring",
+      "expression": "sqrt(magnetic_H_x**2 + magnetic_H_y**2)",
+      "selection": [
+        "probe_ring"
+      ],
+      "operation": "mean",
+      "reference": "H_p",
+      "tolerance": 0.005
+    },
+    {
+      "name": "mu_ring",
+      "expression": "B_ring/(mu0_const*H_ring)",
+      "selection": [],
+      "operation": "expression",
+      "reference": "B_lib_ref/(mu0_const*H_p)",
+      "tolerance": 0.01
+    }
+  ],
+  "analytic_curves": [
+    {
+      "name": "library_curve",
+      "target": "sweep",
+      "series": "B_ring",
+      "expression": "B_lib_ref",
+      "tolerance": 0.005
+    },
+    {
+      "name": "amperes_law",
+      "target": "sweep",
+      "series": "H_ring",
+      "expression": "H_p",
+      "tolerance": 0.005
+    },
+    {
+      "name": "H_along_radius",
+      "target": "line",
+      "expression": "N_turns*I_coil/(2*pi*(x - half_window))",
+      "tolerance": 0.02,
+      "line": [
+        "half_window + r_w + 1*mm",
+        "half_window",
+        "half_window + r_o1 - 1*mm",
+        "half_window"
+      ],
+      "field": "magnetic.H_y"
+    }
+  ]
+}
