@@ -61,8 +61,23 @@ Energy per accepted step (per depth, x depth and the window mirror factor in the
 + h_held^T R_held), loss = dt sum w_K E J, magnetic W = (1/2) h^T M h + the saturable points' int H dB = H . B - W(H)
 (not mu H^2 / 2), numerical dissipation h^T M (c0 h - hist) + sum_q w_q H . (c0 B - B_hist) - dW (backward Euler,
 linear: (1/2) dh^T M dh); energy_balance_error = input - W - loss - dissipation (the Newton residual outside span C).
-The transport voltage V_c = -lambda_c x depth (lambda_c the least-squares multiplier of the converged residual), its
-power V I."""
+The transport voltage V_c = depth (-lambda_c + p_c . R_held) (lambda_c the least-squares multiplier of the converged
+residual, p_c the conductor's held line-field profile per unit drawn current, R_held the held rows' residual): the
+terminal voltage with the window edge as the return path, so sum_c V_c I_c + the applied field's h_ext . R_held f is
+the input power (at DC and for an isolated conductor V_c = -lambda_c depth).
+
+External circuit (solver.circuit = core.circuit.FieldCircuit; conductors of drive 'circuit' are its X elements, the
+current of the joined conductor the circuit unknown): steps follow the circuit's step control (_advance: landing on its
+breakpoints with a restart, switching events retaken to end there, flips at a commit restart, adaptive steps judged on
+max(the h error, circuit.error_norm)). Each Newton iteration solves the linearised field with the circuit closed: the
+saddle system K dh + C mu + B nu = -r, C^T dh = I - C^T h, dh_held = sum_c p_c dI_c (B selects the held edges, nu their
+reaction) is circuit_solve, linear in its right-hand side; port c's column is [0; e_c; p_c] / joined and its voltage
+-depth joined (mu_c + p_c . nu) = V_c, so FieldCircuit's Schur complement V = Z I + V0 holds the conductors' resistance
+and inductance of the step (Z = depth S^-1 plus the held-profile terms). Converged when that coupled step is within
+nonlinear_tolerance and the circuit currents settled (a linear field: one coupled solve per step); otherwise the field
+is lifted onto the new currents and takes the constrained Newton step with its line search. The held profile moves
+with the circuit current within a step, so the tangent's unmasked held columns K[:, held] are kept beside it
+(_held_coupling)."""
 import math
 from collections import namedtuple
 from dataclasses import dataclass, field
@@ -70,6 +85,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ...core.backend import to_host
+from ...core.circuit import TIME_MATCH, CircuitNotConverged
+from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
 from ...core.constants import DTYPE, MU0, TRIANGLE_MESH
 from ...core.mirror import touch_factor
 from ...core.monitors import FieldProbe
@@ -101,6 +118,8 @@ ALPHA_MAX = 64.0                             # longest line-search step / Newton
 LINE_SEARCH_TOLERANCE = 1e-2                 # |dPhi/dalpha| / |dPhi/dalpha(0)| that ends the line search
 LINE_SEARCH_ITERATIONS = 60
 MAX_STEP_ATTEMPTS = 100_000                  # step attempts per step() call
+MAX_EVENT_RETAKES = 50                       # consecutive switching-event retakes at one time (external circuit)
+CONDUCTOR_DRIVES = ('current', 'circuit')
 CLOSURE_TOLERANCE = 1e-9                     # circulation of a closed held profile / its sum of |values|
 FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 RING_GAUSS_POINTS = 6                        # Gauss-Legendre points per held edge of the axisymmetric loop field
@@ -109,14 +128,25 @@ ENERGY_NAMES = ('input_energy', 'magnetic_energy', 'loss_energy', 'loss_power', 
 _A, _B = np.array([1, 2, 0]), np.array([2, 0, 1])
 
 # An attempted step (_attempt -> _accept): end time, dt, the converged h, history (w_n h_n + w_prev h_n-1), c0 / dt,
-# element J and E, the conductor currents and multipliers, the held reaction power h_held^T R_held, Newton iterations,
-# the saturable elements' (stored energy, magnetic work dt h . r_mag, element-mean B (p, 2)) or None without them
-_HStep = namedtuple('_HStep', 'time dt values history scale current field currents multipliers held_power iterations '
-                              'saturable')
+# element J and E, the conductor currents (drawn parts) and multipliers, their voltages [V], the held reaction power
+# h_held^T R_held, Newton iterations, the saturable elements' (stored energy, magnetic work dt h . r_mag, element-mean B
+# (p, 2)) or None without them, the conductors' circuit currents before the attempt (restored when it is dropped)
+_HStep = namedtuple('_HStep', 'time dt values history scale current field currents multipliers voltages held_power '
+                              'iterations saturable saved')
 
 
 class FieldNotConverged(RuntimeError):
     """The Newton loop of one H-formulation step failed (the step is retaken shorter)."""
+
+
+def _landing_dt(start, t_new) -> float:
+    """dt with start + dt == t_new in floating point when one exists (the circuit's stage time is its committed time +
+    dt: a step landing on an ideal source edge must evaluate the source exactly there)."""
+    dt = t_new - start
+    reached = start + dt
+    if reached != t_new:
+        dt += t_new - reached
+    return dt
 
 
 @dataclass(eq=False)
@@ -132,31 +162,44 @@ class HExternalField:
 
 @dataclass(eq=False)
 class TransportConductor:
-    """One 'conductor' feature: a net current amplitude x waveform through its (parallel) domains, held by a Lagrange
-    multiplier on the circulation of H around them; its records (per depth: x depth at the scalars). amplitude is
-    the current of the joined conductor when it reaches even mirror planes (the drawn part carries amplitude /
-    joined)."""
+    """One 'conductor' feature: a net current through its (parallel) domains, held by a Lagrange multiplier on the
+    circulation of H around them; drive 'current' (amplitude x waveform) or 'circuit' (the current of its X element in
+    the physics' external circuit: circuit_current, written by core.circuit.FieldCircuit); its records (per depth: x
+    depth at the scalars). amplitude / circuit_current are the current of the joined conductor when it reaches even
+    mirror planes (the drawn part carries it / joined)."""
     name: str
     mask: np.ndarray                 # host bool (n_elements,)
-    amplitude: float                 # A (0: isolated, no net current)
+    amplitude: float                 # A (0: isolated, no net current; unused with drive 'circuit')
     waveform: object
+    drive: str = 'current'           # CONDUCTOR_DRIVES
     positions: np.ndarray = None     # positions among the window elements (build)
     column: np.ndarray = None        # C_c (n_dofs,)
     centre: tuple = None             # area centroid [m]
     joined: float = 1.0              # 2 per even mirror plane it reaches (build): its images in parallel
+    circuit_current: complex = 0j    # drive 'circuit': the circuit's current of the joined conductor [A]
     current: float = 0.0             # I of the drawn part at the latest step [A]
     multiplier: float = 0.0          # lambda [V/m] of the latest step
+    voltage: float = 0.0             # V = depth (-lambda + p_c . R_held) [V] of the latest step
     loss: float = 0.0                # int E . J dA of the latest step [W/m]
     energy: float = 0.0
     times: list = field(default_factory=list)
     energies: list = field(default_factory=list)
 
+    @property
+    def driven(self) -> bool:
+        """It may carry a net current (a nonzero amplitude, or drive 'circuit')."""
+        return self.drive == 'circuit' or self.amplitude != 0.0
+
     def prescribed(self, time) -> float:
-        """Current of the drawn part [A] at `time` (the joined conductor's / joined)."""
+        """Current of the drawn part [A] at `time` (the joined conductor's / joined; drive 'circuit': the latest circuit
+        current)."""
+        if self.drive == 'circuit':
+            return float(np.real(self.circuit_current)) / self.joined
         return waveform_value(self.waveform, self.amplitude, 0.0, 0.0, time) / self.joined
 
     def clear(self) -> None:
-        self.current = self.multiplier = self.loss = self.energy = 0.0
+        self.current = self.multiplier = self.voltage = self.loss = self.energy = 0.0
+        self.circuit_current = 0j
         self.times.clear()
         self.energies.clear()
 
@@ -251,6 +294,12 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._bind_mirror_masks()
         self.superconductors, self.conductors, self.probes = [], [], []
         self.external = None
+        self.circuit = None           # core.circuit.FieldCircuit of an external_circuit feature (its X elements: the
+        #                               conductors with drive 'circuit')
+        self._step_operator = None    # (tangent, revision) of the Newton iteration (circuit_solve reads it)
+        self._held_coupling = None    # CSC K[:, held] of that tangent unmasked (circuit-driven conductors only)
+        self._noticed_revision = None   # operator revision last announced to the circuit (its response cache key)
+        self._solve_reference = 0.0   # max |h| of the iterate: the kept-factor reuse scale of a coupled solve
         self._bh_curves = []          # (host bool mesh-element mask, saturation.BHCurve), later wins
         self._saturable = None        # h_saturation.SaturableMass of the saturating elements (build), None: linear mu
         self._built = False
@@ -277,9 +326,17 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._history = []
         for region in (*self.superconductors, *self.conductors):
             region.clear()
+        if self.circuit is not None:
+            self.circuit.reset()
 
     def finalize(self) -> None:
-        """Materials, regions, held edges and conductor constraints now (bad inputs fail before the first step)."""
+        """Materials, regions, held edges and conductor constraints now (bad inputs fail before the first step); a
+        conductor with drive 'circuit' that no external circuit names is an error."""
+        unbound = [conductor.name for conductor in self.conductors
+                   if conductor.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(conductor))]
+        if unbound:
+            raise ValueError(f"{self._label()}: conductor(s) {', '.join(unbound)} have drive 'circuit' but no "
+                             'external_circuit feature names them')
         self._build()
 
     def materials_changed(self, names) -> None:
@@ -336,7 +393,9 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         loss_power [W] of the latest step; per superconductor / conductor <name>_loss [W], _energy [J], _cycle_loss [J]
         (the last whole common drive period), _magnetization_x / _y [A/m] (planar the area mean of (y - y_c) J,
         -(x - x_c) J about its centroid; axisymmetric 0 and the axial moment pi int r^2 J dA over the ring volume);
-        per conductor _current [A] (of the joined conductor) and _voltage [V] (-lambda x depth). All for the depth
+        per conductor _current [A] (of the joined conductor) and _voltage [V] (depth (-lambda + p_c . R_held): the
+        multiplier and the reaction of its held line-field profile, the terminal voltage against the window edge as
+        the return path; -lambda x depth at DC and for an isolated conductor). All for the depth
         (planar the thickness, axisymmetric the whole ring) with the mirror images (window totals x 2 per plane,
         region totals x 2 per plane the region reaches); {} before a step."""
         if self.n_steps == 0:
@@ -358,7 +417,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                            f'{region.name}_magnetization_y': magnetisation[1]})
         for conductor in self.conductors:
             values[f'{conductor.name}_current'] = conductor.current * conductor.joined
-            values[f'{conductor.name}_voltage'] = -conductor.multiplier * depth
+            values[f'{conductor.name}_voltage'] = conductor.voltage
         return values
 
     def work_counters(self) -> dict:
@@ -386,7 +445,9 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'regions': [(region.loss, region.energy, list(region.times), list(region.energies))
                              for region in (*self.superconductors, *self.conductors)],
-                 'conductors': [(conductor.current, conductor.multiplier) for conductor in self.conductors]}
+                 'conductors': [(conductor.current, conductor.multiplier, conductor.voltage, conductor.circuit_current)
+                                for conductor in self.conductors],
+                 'circuit': None if self.circuit is None else self.circuit.snapshot()}
         if materials:
             state['materials'] = {name: np.asarray(to_host(getattr(self.domain.materials, name))).copy()
                                   for name in ('mu_dc_xx', 'mu_dc_yy', 'sigma_dc_xx')}
@@ -405,8 +466,13 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
         for region, (loss, energy, times, energies) in zip(regions, state['regions']):
             region.loss, region.energy, region.times, region.energies = loss, energy, list(times), list(energies)
-        for conductor, (current, multiplier) in zip(self.conductors, state['conductors']):
-            conductor.current, conductor.multiplier = current, multiplier
+        for conductor, values in zip(self.conductors, state['conductors']):
+            conductor.current, conductor.multiplier, conductor.voltage, conductor.circuit_current = values
+        circuit = state.get('circuit')
+        if (circuit is None) != (self.circuit is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their external circuit')
+        if circuit is not None:   # its committed state at this time (FieldCircuit enforces time continuity)
+            self.circuit.restore(circuit)
         if 'materials' in state:
             for name, values in state['materials'].items():
                 getattr(self.domain.materials, name)[...] = self.xp.asarray(values)
@@ -484,17 +550,24 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._built = False
         return region
 
-    def add_conductor(self, name, mask, current=0.0, waveform='sine', frequency=50.0, phase=0.0) -> TransportConductor:
+    def add_conductor(self, name, mask, current=0.0, waveform='sine', frequency=50.0, phase=0.0,
+                      drive='current') -> TransportConductor:
         """Net transport current current x waveform [A] along +z (axisymmetric +phi: the ring current through the
         (r, z) section) through the masked elements (superconducting or sigma_dc > 0, in parallel: one voltage), away
         from the window edge (the axis and even mirror planes allowed: a conductor reaching one joins its image, and
-        current is the joined conductor's) and from other conductors; 0: an isolated conductor (no net current)."""
+        current is the joined conductor's) and from other conductors; 0: an isolated conductor (no net current).
+        drive 'circuit': the current is that of the X element naming `name` in the external circuit (self.circuit,
+        set before finalize; current and the waveform unused)."""
         if self.n_steps:
             raise ValueError(f'{self._label()}: conductors are added before the first step')
+        if drive not in CONDUCTOR_DRIVES:
+            raise ValueError(f"{self._label()}: conductor '{name}' drive must be one of {CONDUCTOR_DRIVES}, got "
+                             f'{drive!r}')
         if not math.isfinite(float(current)):
             raise ValueError(f"{self._label()}: conductor '{name}' needs a finite current, got {current}")
-        conductor = TransportConductor(name, self._mask(mask, f"conductor '{name}'"), float(current),
-                                       as_waveform(waveform, frequency, phase))
+        conductor = TransportConductor(name, self._mask(mask, f"conductor '{name}'"),
+                                       0.0 if drive == 'circuit' else float(current),
+                                       as_waveform(waveform, frequency, phase), drive=drive)
         self.conductors.append(conductor)
         self._built = False
         return conductor
@@ -610,6 +683,10 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._region_faces = [self._touched(region.positions) for region in (*self.superconductors, *self.conductors)]
         self._built = True
         self._linear_key = None
+        self._response_cache = None
+        if self.circuit is not None:   # every cached port response belongs to the old operators and columns
+            self.circuit.operator_changed()
+            self._noticed_revision = None
 
     def _bind_saturable(self, mu_xx, mu_yy):
         """SaturableMass of the saturating window elements (J_s > 0 with mu_dc > 1, isotropic; bh_curve masks), None
@@ -701,10 +778,11 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
     def _bind_conductors(self, superconducting, sigma) -> None:
         """Per conductor: its positions, the constraint column C_c (support off the held edges and the other
         conductors; its edges on even mirror planes are held at 0 and leave it), the joined factor, centroid and
-        the held-edge profile of its current and mirror images per unit drawn current."""
+        the held-edge profile of its current and mirror images per unit drawn current; the external circuit's port
+        columns of the conductors with drive 'circuit' (circuit_ports)."""
         taken = np.zeros(self.elements.size, dtype=bool)
         support = np.zeros(self.dofs.n_dofs, dtype=bool)
-        driven = [conductor.name for conductor in self.conductors if conductor.amplitude != 0.0]
+        driven = [conductor.name for conductor in self.conductors if conductor.driven]
         mirrored = self._mirror_even | self._mirror_odd
         if driven and ((self._insulated | self._pmc) & ~mirrored)[self._outer_dofs].any():
             raise ValueError(f"{self._label()}: conductor '{driven[0]}' carries a transport current: every outer face "
@@ -758,7 +836,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                                                                                          float(centre[1]))
             conductor.joined = touch_factor(self.mirror_faces, even)
             profile = np.zeros(self._held.size)
-            if conductor.amplitude != 0.0:
+            if conductor.driven:
                 for reflect, sign in images:
                     profile += sign * self._loop_profile(reflect(centre))
                 profile = np.where(self._applied, profile, 0.0)
@@ -772,6 +850,20 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._columns = np.array(columns).reshape(len(columns), self.dofs.n_dofs)
         self._counts = np.einsum('cn,cn->c', self._columns, self._columns)
         self._conductor_profiles = np.array(profiles).reshape(len(profiles), self._held.size)
+        self._circuit_rows = np.array([k for k, conductor in enumerate(self.conductors)
+                                       if conductor.drive == 'circuit'], dtype=np.int64)
+        self._circuit_mask = np.zeros(len(self.conductors), dtype=bool)
+        self._circuit_mask[self._circuit_rows] = True
+        # port k: rhs column [0 (n_dofs); e_c / joined (conductor rows); p_c / joined (held edges)] of circuit_solve's
+        # layout, the device voltage -depth joined (column . x) = depth (-mu_c - p_c . nu) (circuit_ports)
+        n_dofs, n_conductors = self.dofs.n_dofs, len(self.conductors)
+        self._port_columns = {}
+        for k in self._circuit_rows:
+            conductor = self.conductors[k]
+            column = np.zeros(n_dofs + n_conductors + self._held.size)
+            column[n_dofs + k] = 1.0 / conductor.joined
+            column[n_dofs + n_conductors:] = self._conductor_profiles[k] / conductor.joined
+            self._port_columns[conductor.name] = column
 
     def _image_maps(self):
         """[(reflect(point) -> point, sign)] of the identity and the mirror images across the model mirror planes
@@ -829,17 +921,30 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
 
     # --- time stepping --------------------------------------------------------
     def _advance(self, t, t_end) -> None:
-        """Sub-steps from t to t_end (StepController: max_step = time_step; a Newton failure retakes shorter, adaptive
-        steps judged on bdf_local_error of h; the first step from rest is accepted unjudged and followed by a
-        restart)."""
+        """Sub-steps from t to t_end (StepController: max_step = time_step; a field or circuit Newton failure retakes
+        shorter, adaptive steps judged on bdf_local_error of h and, with an external circuit, its error_norm; the first
+        step from rest is accepted unjudged and followed by a restart). With an external circuit the steps land on its
+        breakpoints (restart after each), a switching event inside a step retakes it to end there, one at its start
+        flips the switches first (restart), switches flipped at a commit restart; the controller starts at the
+        circuit's committed time (bitwise: stage times land exactly)."""
+        circuit = self.circuit
         controller = self._controller
         if controller is None or abs(controller.t - t) > LAND_FRACTION * max(abs(t), controller.min_step):
+            start = t
+            if circuit is not None:
+                committed = circuit.system.time
+                if abs(committed - t) <= TIME_MATCH * max(abs(t), self.time_step):
+                    start = committed
+                elif circuit.history:   # (before its first step the circuit's reset state moves to the field's start)
+                    raise RuntimeError(f'{self._label()}: the step starts at t = {t:.12g} s but the external circuit '
+                                       f'is committed at t = {committed:.12g} s')
             controller = StepController(self.time_scheme, self.time_step, adaptive=self.adaptive_time_step,
                                         label=self._label())
-            controller.reset(t)
+            controller.reset(start)
             self._controller = controller
-            self._history = [(t, self.values.copy())]
-        attempts = 0
+            self._history = [(start, self.values.copy())]
+        attempts = retakes = 0
+        event_times = []
         last_failure = ''
         while t_end - controller.t > LAND_FRACTION * max(abs(controller.t), controller.min_step):
             attempts += 1
@@ -847,34 +952,78 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                 raise RuntimeError(f'{self._label()}: {MAX_STEP_ATTEMPTS} step attempts at t = {controller.t:.9g} s '
                                    f'({controller.counters()})')
             start = controller.t
+            upcoming = ()
+            if circuit is not None:
+                upcoming = circuit.breakpoints(start, t_end)
+                if event_times:
+                    upcoming = np.concatenate((upcoming, event_times))
             try:
-                controller.propose(t_end)
+                controller.propose(t_end, upcoming)
             except RuntimeError as exc:
                 hint = f'; last failure: {last_failure}' if last_failure else ''
                 raise RuntimeError(f'{self._label()}: the step to t = {t_end:.9g} s stopped at t = {start:.9g} s: '
                                    f'{exc}{hint}') from None
-            t_new = controller.pending_step[1]
+            dt = _landing_dt(start, controller.pending_step[1])
             previous = controller.previous_step
             first = self.n_steps == 0
+            coefficients = (None if circuit is None else
+                            circuit.stage_coefficients(self.time_scheme, dt, previous, 0, start=start))
             try:
-                attempt = self._attempt(t_new, t_new - start, previous)
-            except FieldNotConverged as exc:
+                attempt = self._attempt(start + dt if coefficients is None else coefficients.time, dt, previous,
+                                        coefficients)
+            except (FieldNotConverged, CircuitNotConverged) as exc:
                 last_failure = str(exc)
+                if circuit is not None:
+                    circuit.discard()
                 controller.newton_failed()
                 continue
+            if circuit is not None:
+                event = circuit.switch_event()
+                if event is not None and event.at != 'end':
+                    self._discard(attempt)
+                    controller.discard()
+                    retakes += 1
+                    if retakes > MAX_EVENT_RETAKES:
+                        raise RuntimeError(f'{self._label()}: {retakes} retakes for switching events at t = '
+                                           f'{start:.9g} s (switches {", ".join(event.switches)}): the switching '
+                                           'time does not settle; a control that hovers at the threshold needs '
+                                           'hysteresis (VH), one that crosses it right after a step start without a '
+                                           'source corner there (a field-driven jump) a rise time')
+                    if event.at == 'inside':
+                        event_times = [event.time]
+                    else:
+                        circuit.flip_switches(event.switches)
+                        event_times = []
+                        if not controller.restart:
+                            controller.mark_restart()
+                            self._history = self._history[:1]
+                    continue
             if self.adaptive_time_step and not first:
                 norm = self._step_error(attempt, controller.step_order)
+                if circuit is not None:
+                    norm = max(norm, circuit.error_norm(rtol=self.time_tolerance))
                 if not controller.judge(norm):
                     last_failure = f'local error norm {norm:.3g} (time_tolerance {self.time_tolerance:g})'
+                    self._discard(attempt)
                     continue
             else:
                 controller.accept(1.0 if self.adaptive_time_step else None)
-            self._accept(attempt)
-            if first and self.adaptive_time_step and not controller.restart:
+            flipped = self._accept(attempt)
+            if (flipped or (first and self.adaptive_time_step)) and not controller.restart:
                 controller.mark_restart()
             if controller.restart:
                 self._history = self._history[:1]
+            event_times = []
+            retakes = 0
             last_failure = ''
+
+    def _discard(self, attempt) -> None:
+        """Drop an _attempt (rejected or retaken): the circuit's pending step, the conductors' circuit currents back to
+        the committed ones."""
+        if self.circuit is not None:
+            self.circuit.discard()
+        for conductor, current in zip(self.conductors, attempt.saved):
+            conductor.circuit_current = current
 
     def _step_error(self, attempt, order) -> float:
         times = [attempt.time] + [time for time, _ in self._history]
@@ -884,13 +1033,20 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         return error_norm(error, attempt.values, values[1], rtol=self.time_tolerance,
                           atol=self.time_tolerance * max(peak, np.finfo(np.float64).tiny))
 
-    def _held_values(self, time) -> np.ndarray:
+    def _held_values(self, time, circuit=True) -> np.ndarray:
+        """Held edge values at `time`: the applied field and the conductors' line-field profiles (circuit False: without
+        the conductors of drive 'circuit', whose current is their latest circuit current)."""
         values = np.zeros(self._held.size)
         if self.external is not None:
             values += self.external.factor(time) * self._external_profile
         for conductor, profile in zip(self.conductors, self._conductor_profiles):
-            values += conductor.prescribed(time) * profile
+            if circuit or conductor.drive != 'circuit':
+                values += conductor.prescribed(time) * profile
         return values
+
+    def _drawn_currents(self, time) -> np.ndarray:
+        """Current of each conductor's drawn part [A] at `time` (drive 'circuit': its latest circuit current)."""
+        return np.array([conductor.prescribed(time) for conductor in self.conductors])
 
     def _critical(self) -> np.ndarray:
         """J_c per superconducting element at the latest accepted element-mean B (Kim: one step lag)."""
@@ -914,37 +1070,65 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
     def _current(self, values) -> np.ndarray:
         return np.einsum('mk,mk->m', values[self._element_dofs], self._curl_weights)
 
-    def _tangent(self, scale, slope, magnetic=None):
-        """The SPD tangent (c0 / dt) (M + the saturable elements' sum_q w_q W_i . dB/dH W_j) + sum w_K dE/dJ c c^T
-        with the held rows and columns replaced by the identity (x the mean free diagonal)."""
+    def _tangent(self, scale, slope, magnetic=None) -> tuple:
+        """(tangent, coupling): the SPD tangent (c0 / dt) (M + the saturable elements' sum_q w_q W_i . dB/dH W_j) + sum
+        w_K dE/dJ c c^T with the held rows and columns replaced by the identity (x the mean free diagonal); coupling =
+        its unmasked columns K[:, held] (CSC) when a conductor has drive 'circuit' (the held profile moves with the
+        circuit current: circuit_solve), else None."""
         blocks = scale * self._mass_blocks + slope[:, None, None] * self._curl_outer
         if magnetic is not None:
             blocks[self._saturable.positions] += scale * self._saturable.tangent(magnetic[1])
+        coupling = None
+        if self._circuit_rows.size and self._held.size:
+            coupling = blocks_csr(self.dofs, self._rows, blocks).tocsc()[:, self._held]
         blocks *= self._block_mask
         matrix = blocks_csr(self.dofs, self._rows, blocks).tocsr()
         diagonal = matrix.diagonal()
         if self._held.size:
             diagonal[self._held] = float(np.mean(diagonal[self._free])) if self._free.any() else 1.0
         matrix.setdiag(diagonal)
-        return matrix
+        return matrix, coupling
 
-    def _attempt(self, time, dt, dt_previous) -> _HStep:
-        """One step of the scheme to `time` (no committed state changes): Newton with the transport multipliers and
-        the exact convex line search; FieldNotConverged on failure."""
+    def _attempt(self, time, dt, dt_previous, coefficients=None) -> _HStep:
+        """One step of the scheme to `time` (no committed state changes; the conductors' circuit currents are back at
+        their committed values on an exception, else in the step's `saved` for _discard): Newton with the transport
+        multipliers and the exact convex line search; FieldNotConverged on failure. coefficients: the external
+        circuit's StageCoefficients of this step (their c must be the field's c0 / dt); with conductors of drive
+        'circuit' every Newton iteration first solves the linearised field with the circuit closed (FieldCircuit:
+        the Schur complement of the saddle system gives the conductors' impedance), converging when that step is
+        within the tolerance and the circuit currents settled (a linear field: one coupled solve), else lifts the
+        field onto the new circuit currents and takes the constrained Newton step with its line search;
+        CircuitNotConverged when the circuit's Newton fails."""
         c0, weight, weight_previous = bdf_coefficients(dt, dt_previous, self.time_scheme)
+        scale = c0 / dt
+        if coefficients is not None and abs(coefficients.c - scale) > 1e-12 * scale:
+            raise RuntimeError(f'{self._label()}: the circuit stage (c = {coefficients.c:.9g} 1/s) and the field step '
+                               f'(c0 / dt = {scale:.9g} 1/s) use different time schemes')
         history = weight * self.values
         if weight_previous:
             if len(self._history) < 2:
                 raise RuntimeError(f'{self._label()}: a BDF2 step without the previous step in the history')
             history = history + weight_previous * self._history[1][1]
-        scale = c0 / dt
+        saved = [conductor.circuit_current for conductor in self.conductors]
+        try:
+            return self._newton(time, dt, scale, history, weight, weight_previous, coefficients, saved)
+        except Exception:
+            for conductor, current in zip(self.conductors, saved):
+                conductor.circuit_current = current
+            raise
+
+    def _newton(self, time, dt, scale, history, weight, weight_previous, coefficients, saved) -> _HStep:
+        """The Newton loop of _attempt."""
         mass_history = (self._mass @ history) / dt
         flux_history = self._flux_history(weight, weight_previous, dt)
         critical = self._critical()
         values = self.values.copy()
         values[self._held] = self._held_values(time)
-        currents = np.array([conductor.prescribed(time) for conductor in self.conductors])
+        currents = self._drawn_currents(time)
         columns = self._columns
+        coupled = self.circuit is not None   # (also without circuit-driven conductors: the circuit steps along)
+        if coupled and coefficients is None:
+            raise RuntimeError(f'{self._label()}: a step with an external circuit needs its stage coefficients')
         lifted = not columns.shape[0]
         iterations = 0
         converged = False
@@ -955,9 +1139,28 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             magnetic = self._magnetic(values, scale, flux_history)
             residual = self._residual(values, scale, mass_history, electric, magnetic)
             matrix, revision = self._operator(scale, slope, magnetic)
-            if not lifted:   # onto the new transport currents along the inductive (K-orthogonal) correction
-                responses, schur = self._responses(matrix, revision)
-                values = values + responses.T @ np.linalg.solve(schur, currents - columns @ values)
+            if coupled:   # the linearised field with the circuit closed: the step and the new circuit currents
+                before = currents[self._circuit_rows].copy()
+                step = self._coupled_step(values, residual, currents, time, dt, coefficients, matrix, revision)
+                currents = self._drawn_currents(time)
+                after = currents[self._circuit_rows]
+                size = float(np.abs(step).max(initial=0.0))
+                if not math.isfinite(size):
+                    raise FieldNotConverged(f'{self._label()}: non-finite coupled Newton step at t = {time:.9g} s')
+                peak = max(float(np.abs(after).max(initial=0.0)), float(np.abs(before).max(initial=0.0)))
+                settled = (float(np.abs(after - before).max(initial=0.0))
+                           <= self.tolerance * peak + CIRCUIT_CURRENT_ATOL)
+                if not self._nonlinear or (settled and size <= self.tolerance * max(
+                        float(np.abs(values).max(initial=0.0)), np.finfo(np.float64).tiny)):
+                    values = values + step   # Phi quadratic (a linear field): the coupled step is exact
+                    converged = True
+                    break
+                lifted = False
+            if not lifted:   # onto the transport currents along the inductive (K-orthogonal) correction
+                self._step_operator = (matrix, revision)
+                target = self._held_values(time) - values[self._held]
+                lift, _ = self._saddle(np.zeros(values.size), currents - columns @ values, target)
+                values = values + lift
                 lifted = True
                 current = self._current(values)
                 electric, slope = self._law(current, critical)
@@ -977,9 +1180,11 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                 raise FieldNotConverged(f'{self._label()}: non-finite Newton update at t = {time:.9g} s')
             if size <= self.tolerance * max(float(np.abs(values).max(initial=0.0)), np.finfo(np.float64).tiny):
                 values = values + update
+                if coupled:   # converged only on a coupled step (the circuit's pending stage must match the field)
+                    continue
                 converged = True
                 break
-            if not self._nonlinear:   # Phi is quadratic: the full step is its minimum
+            if not self._nonlinear:   # Phi is quadratic: the full step is its minimum (coupled: never reached)
                 values = values + update
                 converged = True
                 break
@@ -996,14 +1201,80 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         residual = self._residual(values, scale, mass_history, electric, magnetic)
         free_residual = np.where(self._free, residual, 0.0)
         multipliers = (-(columns @ free_residual) / self._counts if columns.shape[0] else np.zeros(0))
-        held_power = float(values[self._held] @ residual[self._held])
+        reactions = residual[self._held]
+        voltages = self.depth * (self._conductor_profiles @ reactions - multipliers)
+        held_power = float(values[self._held] @ reactions)
         saturable = None
         if magnetic is not None:
             field, terms, forces = magnetic
             mass = self._saturable
             saturable = (mass.stored_energy(field, terms), dt * mass.work(field, forces), mass.mean_flux(terms))
-        return _HStep(time, dt, values, history, scale, current, electric, currents, multipliers, held_power,
-                      iterations, saturable)
+        return _HStep(time, dt, values, history, scale, current, electric, currents, multipliers, voltages,
+                      held_power, iterations, saturable, saved)
+
+    def _coupled_step(self, values, residual, currents, time, dt, coefficients, matrix, revision) -> np.ndarray:
+        """Newton step (n_dofs: the held edges' moves included) of the linearised field with the external circuit
+        closed (FieldCircuit.solve_transient over circuit_solve's saddle system; the conductors' circuit_current
+        updated): right-hand side [-r; I_c - C_c . h (circuit rows: -C_c . h, the current enters by the port); the
+        held targets without the circuit conductors - h_held]."""
+        self._step_operator = (matrix, revision)
+        if self._noticed_revision != revision:   # the circuit's cached port responses are keyed by the operator
+            self.circuit.operator_changed(('h', revision))
+            self._noticed_revision = revision
+        self._solve_reference = float(np.abs(values).max(initial=0.0))
+        rows = np.where(self._circuit_mask, 0.0, currents) - self._columns @ values
+        held = self._held_values(time, circuit=False) - values[self._held]
+        solution = self.circuit.solve_transient(self, None, np.concatenate((-residual, rows, held)), time, dt,
+                                                coefficients=coefficients)
+        return np.real(np.asarray(solution[:values.size], dtype=np.float64))
+
+    def _saddle(self, rows, constraint, held, reference=0.0) -> tuple:
+        """(dh (n_dofs), mu (k)) of the saddle system of the current tangent (_step_operator): K dh + C mu + B nu =
+        rows (free rows; B the held-edge selector), C^T dh = constraint, dh_held = held: dh_free = u - Z mu with u =
+        K_ff^-1 (rows - K_fh held), mu = S^-1 (C^T u - constraint) (Z = K^-1 C, S = C^T Z: _responses). A nonzero
+        `held` needs the unmasked coupling (_held_coupling)."""
+        matrix, revision = self._step_operator
+        free_rows = np.where(self._free, rows, 0.0)
+        if held.size and np.any(held):
+            if self._held_coupling is None:
+                raise RuntimeError(f'{self._label()}: a held-edge move without the tangent coupling (only conductors '
+                                   "of drive 'circuit' move the held profile within a step)")
+            free_rows = free_rows - np.where(self._free, self._held_coupling @ held, 0.0)
+        step = (self._factor.solve(matrix, free_rows, revision, reference=reference) if np.any(free_rows)
+                else np.zeros(free_rows.size))
+        multipliers = np.zeros(self._columns.shape[0])
+        if multipliers.size:
+            responses, schur = self._responses(matrix, revision)
+            multipliers = np.linalg.solve(schur, self._columns @ step - constraint)
+            step = step - responses.T @ multipliers
+        step[~self._free] = 0.0
+        step[self._held] = held
+        return step, multipliers
+
+    # --- external circuit port protocol (core.circuit) ----------------------------
+    def circuit_ports(self, host) -> list:
+        """[(conductor, column, voltage_scale, series, offset)] of the conductors with drive 'circuit' in the layout of
+        circuit_solve (column: e_c / joined on the conductor row, p_c / joined on the held edges: the circuit current
+        of the joined conductor sets the drawn part's constraint and its held line-field profile), voltage_scale =
+        -depth x joined: V = depth (-mu_c - p_c . nu) = depth (-lambda_c + p_c . R_held), the multiplier and the
+        profile's reaction (the device's terminal voltage, the window edge its return path; images in parallel share
+        it); no series term, no offset (the field's history is in the right-hand side)."""
+        return [(conductor, self._port_columns[conductor.name], -self.depth * conductor.joined, 0.0, 0.0)
+                for conductor in self.conductors if conductor.drive == 'circuit']
+
+    def circuit_solve(self, rhs) -> np.ndarray:
+        """Solution x = [dh (n_dofs); mu (conductors); nu (held edges)] of the saddle system of the current Newton
+        tangent for rhs = [a (n_dofs); b (conductors); d (held edges)]: K dh + C mu + B nu = a (B the held-edge
+        selector, K unmasked), C^T dh = b, dh_held = d (_saddle; nu = a_held - K[held, :] dh: minus the held rows'
+        residual, the held reaction). Linear in rhs; symmetric, so port responses are reciprocal."""
+        n_dofs, n_conductors = self.dofs.n_dofs, len(self.conductors)
+        rhs = np.real(np.asarray(to_host(rhs), dtype=np.complex128)).astype(np.float64)
+        rows, constraint, held = rhs[:n_dofs], rhs[n_dofs:n_dofs + n_conductors], rhs[n_dofs + n_conductors:]
+        reference = self._solve_reference if np.any(rows) else 0.0   # a port column: judged on its own norm
+        step, multipliers = self._saddle(rows, constraint, held, reference)
+        reaction = rows[self._held] - (self._held_coupling.T @ step if self._held_coupling is not None
+                                       else np.zeros(self._held.size))
+        return np.concatenate((step, multipliers, reaction))
 
     def _flux_history(self, weight, weight_previous, dt):
         """B_hist / dt (p, q, 2) at the saturable points: the BDF history combines B, not H (w_n B(H_n) + w_prev
@@ -1047,18 +1318,21 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         return residual
 
     def _operator(self, scale, slope, magnetic=None) -> tuple:
-        """(tangent, revision): a linear model keeps its operator while c0 / dt holds."""
+        """(tangent, revision), its held coupling in _held_coupling: a linear model keeps its operator while c0 / dt
+        holds."""
         if not np.all(np.isfinite(slope)):
             raise FieldNotConverged(f'{self._label()}: non-finite dE/dJ (the power law overflowed): a shorter step')
         if not self._nonlinear:
             if self._linear_key is not None and self._linear_key[0] == scale:
+                self._held_coupling = self._linear_key[3]
                 return self._linear_key[1], self._linear_key[2]
             self._revision += 1
-            matrix = self._tangent(scale, slope)
-            self._linear_key = (scale, matrix, self._revision)
+            matrix, self._held_coupling = self._tangent(scale, slope)
+            self._linear_key = (scale, matrix, self._revision, self._held_coupling)
             return matrix, self._revision
         self._revision += 1
-        return self._tangent(scale, slope, magnetic), self._revision
+        matrix, self._held_coupling = self._tangent(scale, slope, magnetic)
+        return matrix, self._revision
 
     def _responses(self, matrix, revision) -> tuple:
         """(Z = K^-1 C as rows (k, n), S = C^T Z (k, k)) of the operator of `revision` (cached per revision)."""
@@ -1123,8 +1397,10 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             raise FieldNotConverged(f'{self._label()}: the line search found no decrease at t = {time:.9g} s')
         return alpha
 
-    def _accept(self, step) -> None:
-        """Commit the step: h, history, energies, region records, element fields."""
+    def _accept(self, step) -> tuple:
+        """Commit the step: the external circuit (returns its switches flipped at the step end, () without one), h,
+        history, energies, region records, element fields."""
+        flipped = () if self.circuit is None else self.circuit.commit()
         mass_values = self._mass @ step.values
         energy_old = 0.5 * float(self.values @ (self._mass @ self.values)) + self._saturable_energy(self.values)
         energy_new = 0.5 * float(step.values @ mass_values)
@@ -1144,9 +1420,11 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         for region in self.superconductors:
             loss = float(self._weight[region.positions] @ density[region.positions])
             region.record(step.time, loss, step.dt * loss)
-        for conductor, current, multiplier in zip(self.conductors, step.currents, step.multipliers):
+        for conductor, current, multiplier, voltage in zip(self.conductors, step.currents, step.multipliers,
+                                                           step.voltages):
             loss = float(self._weight[conductor.positions] @ density[conductor.positions])
             conductor.current, conductor.multiplier = float(current), float(multiplier)
+            conductor.voltage = float(voltage)
             conductor.record(step.time, loss, step.dt * loss)
         self.values = step.values
         self.time = step.time
@@ -1155,6 +1433,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._history = [(step.time, step.values)] + self._history[:3]
         self._element_current = step.current
         self._set_fields(step, density)
+        return flipped
 
     def _set_fields(self, step, density) -> None:
         mean_field = np.einsum('mk,mkc->mc', step.values[self._element_dofs], self._mean_operator)
