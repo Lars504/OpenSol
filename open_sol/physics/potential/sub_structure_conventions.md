@@ -431,14 +431,16 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   the 4th entry (BDF2 history of P on the same points; BDF2 is allowed, as on the magnetic side), in `solution_state`
   and the restore.
 - With hysteresis every step is a Newton (`_ferro_solve`): the kept operator of c0 / dt lends only its MATRIX, the
-  tangent J = A + s K_chi is refactorised every iteration on one RecycledFactor (`_tangent_factor`, revision counter;
-  circuit response key per iteration), so `kept_factor_count(hysteresis=True)` books one factor. The magnetic
-  transient's factor reuse (GMRES on the previous factor) does not carry over as is: RecycledFactor(real=True)
-  refactorises on every change (its recycled GMRES is complex128). A Newton failure or
-  a model evaluation over MAX_SUBSTEPS raises `FieldNotConverged`, which `_sub_steps` turns into a shorter retake
-  (newton_failed) with or without a circuit. The port load of the line search is J x' - rhs of the solve (no circuit
-  internals). The first iteration's tangent is the upper slope at the committed state (an over-stiff tangent never
-  overshoots a reversal).
+  tangent J = A + s K_chi (SPD) gets a new revision every iteration on one RecycledFactor (`_tangent_factor`, revision
+  counter; circuit response key per iteration), so `kept_factor_count(hysteresis=True)` books one factor. That factor
+  takes the real kept-factor reuse (magnetic sub file bullet "Real kept-factor reuse": CG on the factor of an earlier
+  tangent, error <= newton_reuse_tolerance x |x|, refactorised when that fails or stalls; never on cuDSS), so the
+  converged phi differs from an exact-solve Newton by <= 1 % of nonlinear_tolerance; the estimators book about one
+  factorisation per step plus the CG work off cuDSS (`kept_factor_newton_work`, `kept_factor_krylov_item`). A Newton
+  failure or a model evaluation over MAX_SUBSTEPS raises `FieldNotConverged`, which `_sub_steps` turns into a shorter
+  retake (newton_failed) with or without a circuit. The port load of the line search is J x' - rhs of the solve (no
+  circuit internals). The first iteration's tangent is the upper slope at the committed state (an over-stiff tangent
+  never overshoots a reversal).
 - Totals: electric_energy stays the eps_inf field energy; `hysteresis_energy` (cumulative trapezoid int E . dP, in
   TRANSIENT_TOTALS for every run, 0 without) is taken out of numerical_dissipation (still >= 0 for backward Euler); the
   displacement reactions and J_disp include dP/dt; the heat window adds the per-step work density (q_joule does not).

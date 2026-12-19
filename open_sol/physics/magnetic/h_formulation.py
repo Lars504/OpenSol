@@ -22,8 +22,10 @@ convex Phi(h) = (c0 / 2 dt) h^T M h - h^T M hist / dt + sum_K w_K U(J_K) (U' = E
 transport constraints C_c^T h = I_c(t) (C_c: sigma x the element curl signs summed over conductor c, +-1 on its
 boundary edges: the circulation of H around it, axisymmetric the ring current through its (r, z) section). Newton with
 one Lagrange multiplier per conductor (Schur complement on the SPD tangent: Z = K^-1 C, S = C^T Z, lambda = S^-1 (C^T
-u - g), dh = u - Z lambda; one real LDL^T per iteration through the 'linear' sparse_direct role, held rows replaced by
-the identity), the dE/dJ tangent scalar per element. The first iteration of a step lifts the field onto the new
+u - g), dh = u - Z lambda; one real LDL^T through the 'linear' sparse_direct role, held rows replaced by the identity; a
+changed tangent is first re-solved by CG on the kept factor (circuit.RecycledFactor reuse_tolerance =
+newton_reuse_tolerance: estimated error <= 1 % of nonlinear_tolerance x max |h|), refactorised when that fails or
+stalls), the dE/dJ tangent scalar per element. The first iteration of a step lifts the field onto the new
 currents (h += Z S^-1 (I - C^T h)). Line search: the exact minimum of the convex Phi along dh (safeguarded 1D Newton
 on dPhi/dalpha, steps up to ALPHA_MAX: the slow side of a steep power law is accelerated). Converged when the full
 Newton step is <= nonlinear_tolerance x max |h|. A failure (iteration limit, no descent, a non-finite law) raises
@@ -72,7 +74,7 @@ from ...fem.dofs import lagrange_dofs, nedelec_dofs
 from ...fem.mesher import window_inset
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.sparse_direct import SparseDirectSolver
-from .circuit import RecycledFactor
+from .circuit import RecycledFactor, newton_reuse_tolerance
 from .materials import MAGNETIC_AC_SCHEMA
 from .mirror_fields import check_external_field
 from .renderer import MAGNETIC_H_FIELD_INFOS
@@ -194,7 +196,9 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self.mirror_faces = {}   # {face: sign of J} (set_mirror_faces)
         self._owns_host_solver = host_solver is None
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
-        self._factor = RecycledFactor(self.host_solver, real=True)
+        # SPD tangents: a changed one is re-solved by CG on the kept factor when that converges
+        self._factor = RecycledFactor(self.host_solver, real=True, positive_definite=True,
+                                      reuse_tolerance=newton_reuse_tolerance(self.tolerance))
         self._revision = 0
         self.prepare(domain)
 
@@ -898,7 +902,9 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                 electric, slope = self._law(current, critical)
                 residual = self._residual(values, scale, mass_history, electric)
             free_residual = np.where(self._free, residual, 0.0)
-            update = self._factor.solve(matrix, -free_residual, revision)
+            # a kept-factor re-solve is judged against the state (max |h|: the convergence test's scale)
+            update = self._factor.solve(matrix, -free_residual, revision,
+                                        reference=float(np.abs(values).max(initial=0.0)))
             if columns.shape[0]:
                 responses, schur = self._responses(matrix, revision)
                 multipliers = np.linalg.solve(schur, columns @ update - (currents - columns @ values))

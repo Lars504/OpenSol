@@ -17,12 +17,14 @@ Per step (backward Euler, or variable BDF2 dH/dt ~ (c0 h - hist) / dt, core.time
 Phi(h) = (c0 / 2 dt) h^T M h - h^T M hist / dt + sum_K |K| U(J_K) (U' = E: U convex, rho nondecreasing in |J|) over the
 free edges. Newton tangent (c0 / dt) M + sum_K |K| C_K D_K C_K^T, C_K (6, 3) the element curls, D_K = dE/dJ: rho I +
 (n - 1) rho J J^T / |J|^2 on superconductors (SPD for n >= 1), diag(1 / sigma_dc) or rho_air I elsewhere. One real
-LDL^T per iteration through the 'linear' sparse_direct role on the free-free block of one FixedPatternCsr (group 0: the
-window elements, their mass and linear curl data summed once per build, the constant part once per c0 / dt; group 1:
-the superconductors' tangent blocks per iteration). Line search: the exact minimum of the convex Phi along the update
-(safeguarded 1D Newton, as h_formulation). Converged when the full Newton step is <= nonlinear_tolerance x max |h|. A
-failure raises FieldNotConverged and the step is retaken shorter (StepController.newton_failed). A linear model (no
-superconductor) solves once per step and keeps its factor while c0 / dt holds (operator_cache.scale_key).
+LDL^T through the 'linear' sparse_direct role on the free-free block of one FixedPatternCsr (group 0: the window
+elements, their mass and linear curl data summed once per build, the constant part once per c0 / dt; group 1: the
+superconductors' tangent blocks per iteration); a changed tangent is first re-solved by CG on the kept factor (as
+h_formulation: circuit.RecycledFactor reuse_tolerance), refactorised when that fails or stalls. Line search: the exact
+minimum of the convex Phi along the update (safeguarded 1D Newton, as h_formulation). Converged when the full Newton
+step is <= nonlinear_tolerance x max |h|. A failure raises FieldNotConverged and the step is retaken shorter
+(StepController.newton_failed). A linear model (no superconductor) solves once per step and keeps its factor while
+c0 / dt holds (operator_cache.scale_key).
 adaptive_time_step: bdf_local_error of h (rtol time_tolerance, atol rtol x the peak |h|).
 
 Boundary (outer window faces; every boundary face of the window must lie on one): faces without a feature hold n x H =
@@ -85,7 +87,7 @@ from ...fem.mesh3d import interface_faces, window_faces
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
-from .circuit import RecycledFactor
+from .circuit import RecycledFactor, newton_reuse_tolerance
 from .coils_general3d import patch_labels
 from .h_formulation import (ALPHA_MAX, CLOSURE_TOLERANCE, DEFAULT_AIR_RESISTIVITY, DEFAULT_TIME_TOLERANCE,
                             ENERGY_NAMES, LINE_SEARCH_ITERATIONS, LINE_SEARCH_TOLERANCE, MAX_STEP_ATTEMPTS,
@@ -208,7 +210,9 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
         self.mirror_faces = {}   # {face: sign of J} (set_mirror_faces)
         self._owns_host_solver = host_solver is None
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
-        self._factor = RecycledFactor(self.host_solver, real=True)
+        # SPD tangents: a changed one is re-solved by CG on the kept factor when that converges
+        self._factor = RecycledFactor(self.host_solver, real=True, positive_definite=True,
+                                      reuse_tolerance=newton_reuse_tolerance(self.tolerance))
         self._revision = 0
         self.prepare(domain)
 
@@ -1001,7 +1005,9 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
             residual = self._residual(values, scale, mass_history, electric)
             matrix, revision = self._operator(scale, current, resistivity, spread)
             free_residual = residual[self._free_index]
-            solution = np.real(to_host(self._factor.solve(matrix, -free_residual, revision)))
+            # a kept-factor re-solve is judged against the state (max |h|: the convergence test's scale)
+            solution = np.real(to_host(self._factor.solve(matrix, -free_residual, revision,
+                                                          reference=float(np.abs(values).max(initial=0.0)))))
             update = np.zeros(self.values.size)
             update[self._free_index] = solution
             size = float(np.abs(solution).max(initial=0.0))
