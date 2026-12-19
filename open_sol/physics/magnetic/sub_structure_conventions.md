@@ -1502,6 +1502,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   symmetry z_lo; tolerance 5e-3, a 3D eddy field). `selftests_mirror_fields.py` (definition_magnetostatics): the
   mirror_fields rules on a CPU table, and the 1D permeable band in an applied B_y normal to symmetry y faces, exact
   on the tensor cells and on triangles (holding the mirror faces would bend the field).
+- `selftests_library_curves.py` (definition_magnetostatics, no run): every library entry with a 'B-H' table (found in
+  materials.REGISTRY, so a new entry is covered) through the model's bh_curve Param / `saturation.bh_curve` rules and
+  the solvers' curve functions: B(H) and H(B) increasing, slopes >= mu0, the tail <= 1.5 mu0, mu_dc and the stated
+  saturation polarisation (materials sub file), W at the rows against the trapezoid sum and W + w = H B to round-off
+  (`tabulated_coenergy_terms` / `curve_energy_density`; the trapezoid sum is the independent reference, the
+  identity then pins w).
 - `selftests_ac_nonlinear.py` (definition_ac, definition_ac3d): the curve functions against midpoint quadrature (no
   run); effective_curve in the current-driven 1D layout (H0 imposed by Ampere, so the iron's |B| must be B1(H0); the
   band is air so the iron alone saturates); small_signal about an all-iron uniform bias in a uniform applied b

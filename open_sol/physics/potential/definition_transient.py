@@ -949,11 +949,14 @@ ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(
 
 def _selftest_cases():
     """The electric_currents_transient SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_contact_layers import CONTACT_LAYER_TRANSIENT_SELFTEST_CASES
     from .selftests_ferroelectric import FERROELECTRIC_MODEL_SELFTEST_CASES
     from .selftests_open_boundaries import OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES
+    from .selftests_shells import CURRENT_SHELL_TRANSIENT_SELFTEST_CASES
     from .selftests_transient import CURRENTS_TRANSIENT_SELFTEST_CASES
     return (CURRENTS_TRANSIENT_SELFTEST_CASES + FERROELECTRIC_MODEL_SELFTEST_CASES
-            + OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES)
+            + OPEN_BOUNDARY_TRANSIENT_SELFTEST_CASES + CONTACT_LAYER_TRANSIENT_SELFTEST_CASES
+            + CURRENT_SHELL_TRANSIENT_SELFTEST_CASES)
 
 
 def register(registry):

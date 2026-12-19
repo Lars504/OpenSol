@@ -280,6 +280,12 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   and a transient stationary start need a conducting film (an insulating film leaves a floating island).
 - AC tetrahedra: the admittivity SplitCoefficient whose constant part is an (n, 3) diagonal is accepted by
   `assembly3d.tensor_coefficient_at` (complex included); the film coupling itself is a scalar per facet.
+- Self-tests (`selftests_contact_layers.py`): the series stack (V linear per layer, exact) in electric_currents (P1 / P2
+  triangles and P1 builtin Kuhn tetrahedra), electrostatics, electric_currents_ac and electric_currents_transient. The
+  transient case switches the stack on from rest with eps / sigma equal in every layer and the film (C = tau G), so
+  the first backward-Euler step lands on the DC state: a film missing from C or G would show at that step. The same
+  trick serves the transient shell case (`selftests_shells.py`); keep the material values float32-exact there
+  (MaterialGrid arrays), else C = tau G holds only to ~1e-7.
 
 ## Current shells (`shells.py` solver side, `definition_shells.py` feature)
 - current_shell (one layer d / sigma_shell / eps_shell, or a layers table) on boundary selections (outer faces and
@@ -297,6 +303,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   sigma d tangential, cross blocks K / 6): the exact energy of that profile, consistent to the thin-layer order, so
   not refused. Pinned only as a sum (`selftests_shells.py` stack cases: equal tangential fields on both traces); no
   exactly representable field separates the 1/3 : 1/6 split (V1'' = V2'' wherever the jump is polynomial).
+- Self-tests (`selftests_shells.py`): the shell beside the bulk in electric_currents (P1 / P2 triangles, P1 Kuhn
+  tetrahedra), electrostatics (layered), electric_currents_ac and electric_currents_transient (C = tau G start, as the
+  contact-layer case), the shell on a contact layer (DC, AC).
 
 ## electric_currents_ac (`definition_ac.py`, `solver_ac_fem.py`, `fields_ac.py`)
 - A separate complex solver (`PotentialACFEMPhysics`, triangles planar / axisymmetric and straight tetrahedra), not
@@ -478,7 +487,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   `selftests_ferroelectric.py` (vector = component along fixed axes, |P| constant in a rotating field, the numba
   twins); example `potential/maxwell_wagner_two_layer_transient`. Open
   boundaries: `selftests_open_boundaries.py` (a current-charged sphere in an infinite-element layer: phi_n = a_n
-  phi_DC exactly when C = tau G; the periodic column cell); heat: `coupling/selftests_acdc_heat.py`.
+  phi_DC exactly when C = tau G; the periodic column cell); contact layers and current shells: their own modules
+  (sections above); heat: `coupling/selftests_acdc_heat.py`.
 
 ## electrostatics_bem (`definition_bem.py`, `solver_bem.py`; kernels `fem/bem_laplace.py`)
 - Capacitance extraction of conductors in ONE unbounded homogeneous dielectric (eps_r setting): the conductor

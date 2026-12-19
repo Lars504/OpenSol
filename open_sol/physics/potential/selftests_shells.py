@@ -15,8 +15,12 @@ with no jump, so the film's doubled traces carry equal tangential fields and its
 2 G_s V0^2 / L (electric_currents, P2) and Y = t / L (y_b W / 2 + y_t W / 2 + 2 (G_s + j omega C_s))
 (electric_currents_ac, P1: the split full map and the ShellHost rebuild). The 1/3 : 1/6 split itself is the exact
 energy of a potential linear across the film; no exactly representable field tells it from another split of the same
-sum (V1'' = V2'' wherever the jump is polynomial), so only the sum is pinned. Specs built fresh, cpu backend;
-registered by definition (the DC cases) and definition_ac (the AC cases)."""
+sum (V1'' = V2'' wherever the jump is polynomial), so only the sum is pinned. electric_currents_transient: the body
+and a shell on y_lo with one eps / sigma (C = tau G, also C_s = tau G_s) switched on from rest with backward Euler, so
+the first step already lands on the DC state I = V0 t / L (sigma W + G_s): the conduction current of every step, the
+terminal current from the second step on, the shell loss G_s V0^2 t / L and energy C_s V0^2 t / (2 L) of every step.
+Specs built fresh, cpu backend; registered by definition (the DC cases), definition_ac (the AC cases) and
+definition_transient (the transient case)."""
 import math
 
 from ...core.constants import EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -25,6 +29,10 @@ from ...model.selftest_helpers import SubChecks, float32_value
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 from .selftests_ac import _EXACT, _admittivity, _derived, _spec, _terminal
+from .selftests_transient import _EXACT as _TRANSIENT_EXACT
+from .selftests_transient import _derived as _transient_derived
+from .selftests_transient import _spec as _transient_spec
+from .selftests_transient import _table as _transient_table
 
 _LENGTH, _WIDTH = 2e-3, 1e-3        # m: planar window L x W (the shell on y_lo, along x)
 _ELEMENT = 2.5e-4                   # m (V linear: exact on any size; two element rows under the conductor)
@@ -51,6 +59,13 @@ _STACK_SIGMA = {'bottom': 1e2, 'top': 1e1}                        # S/m (DC)
 _STACK_FILM = (1e3, 1e-5)                                         # sigma_f [S/m], d [m] (DC)
 _STACK_AC = {'bottom': (1e-2, 4.0), 'top': (1e-4, 40.0)}          # (sigma_dc, eps_dc) (AC)
 _STACK_AC_FILM = (0.1, 1000.0, 1e-4)                              # sigma_f, eps_f, d (AC)
+# electric_currents_transient: body (sigma_dc, eps_dc), shell (sigma_s, eps_s, d), each eps / sigma = _TRANSIENT_RATIO
+# (float32-exact body values: C = tau G holds to round-off, tau = eps0 _TRANSIENT_RATIO)
+_TRANSIENT_BODY = (2.0, 4.0)
+_TRANSIENT_SHELL = (1e3, 2e3, 1e-6)
+_TRANSIENT_RATIO = 2.0                                            # s S / F: eps_r / sigma of the body and the shell
+_TRANSIENT_STEPS = 3                                              # backward-Euler steps of length tau
+_TRANSIENT_THICKNESS = 1e-2                                       # m out of plane
 
 _DC_RUNS = {   # run -> (physics type, discretization)
     'currents_linear': ('electric_currents', 'linear'),
@@ -263,6 +278,66 @@ def _check_stack_ac(results_by_name):
     return checks.result(expected_admittance=[expected.real, expected.imag])
 
 
+# ---- electric_currents_transient ----
+def _transient_tau() -> float:
+    """tau = eps0 eps_r / sigma [s] of the body and of the shell (C = tau G)."""
+    return EPS0 * _TRANSIENT_RATIO
+
+
+def _transient_shell_spec():
+    """Terminal 'drive' on x_lo at _VOLTAGE (an ideal step at t = 0), ground on x_hi, the body filling the window and
+    the shell 'shell' (sigma_s, eps_s, d) on y_lo, linear elements, from rest, _TRANSIENT_STEPS backward-Euler steps of
+    tau."""
+    sigma, eps, thickness = _TRANSIENT_SHELL
+    tau = _transient_tau()
+    return _transient_spec(
+        'Transient currents: current shell along the bottom face switched on (planar triangles)', (_LENGTH, _WIDTH),
+        [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'voltage', 'voltage': _VOLTAGE}),
+         FeatureSpec('ground', 'ground', ['x_hi']),
+         FeatureSpec('shell', 'current_shell', ['y_lo'],
+                     {'specify': 'shell', 'thickness': thickness, 'sigma_shell': sigma, 'eps_shell': eps})],
+        _mesh(), [MaterialSpec('body_material', properties={'sigma_dc': _TRANSIENT_BODY[0],
+                                                            'eps_dc': _TRANSIENT_BODY[1]}, selection=['body'])],
+        [GeometrySpec('body', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _LENGTH, 'y1': _WIDTH})],
+        {'time_step': tau, 'time_scheme': 'backward_euler', 'discretization': 'linear',
+         'thickness': _TRANSIENT_THICKNESS},
+        _TRANSIENT_STEPS * tau)
+
+
+def _check_transient(results_by_name):
+    """DC current I = V0 t / L (sigma W + G_s): the conduction current of every step, the terminal current and -the
+    ground current from the second step on (the first step's displacement current charges C), no displacement current
+    then; the shell loss G_s V0^2 t / L and energy C_s V0^2 t / (2 L) of every step; joule_loss = V0 I at the end."""
+    results = results_by_name['shell']
+    sigma, eps, thickness = _TRANSIENT_SHELL
+    conductance, capacitance = sigma * thickness, EPS0 * eps * thickness
+    scale = _TRANSIENT_THICKNESS / _LENGTH
+    current = _VOLTAGE * scale * (_TRANSIENT_BODY[0] * _WIDTH + conductance)
+    loss, energy = conductance * _VOLTAGE ** 2 * scale, 0.5 * capacitance * _VOLTAGE ** 2 * scale
+    times, drive = _transient_table(results, 'drive')
+    _, ground = _transient_table(results, 'ground')
+    _, shell = _transient_table(results, 'shell')
+    checks = SubChecks()
+    checks.add('steps', len(times) >= 3, len(times))   # the initial state and at least two steps
+    if len(times) < 3:
+        return checks.result()
+    steps, later = range(1, len(times)), range(2, len(times))
+
+    def worst(column, expected, indices, sign=1.0):
+        return max(abs(sign * column[index] - expected) for index in indices) / abs(expected)
+
+    checks.add_error('conduction_current', worst(drive['conduction_current'], current, steps), _TRANSIENT_EXACT)
+    checks.add_error('terminal_current', worst(drive['current'], current, later), _TRANSIENT_EXACT)
+    checks.add_error('displacement_current', max(abs(drive['displacement_current'][index]) for index in later)
+                     / current, _TRANSIENT_EXACT)
+    checks.add_error('ground_current', worst(ground['current'], current, later, sign=-1.0), _TRANSIENT_EXACT)
+    checks.add_error('shell_loss', worst(shell['loss'], loss, steps), _TRANSIENT_EXACT)
+    checks.add_error('shell_energy', worst(shell['energy'], energy, steps), _TRANSIENT_EXACT)
+    checks.add_relative('power_identity', _transient_derived(results, 'joule_loss'), _VOLTAGE * current,
+                        _TRANSIENT_EXACT)
+    return checks.result(expected_current=current, times=times)
+
+
 _STACK_LAYOUT = (f"layers 'bottom' (y < W / 2) and 'top' in a {_LENGTH * 1e3:g} x {_WIDTH * 1e3:g} mm planar window, "
                  f'triangles of {_ELEMENT * 1e3:g} mm, one film as contact_layer and current_shell on the outline of '
                  "'bottom' (the y = W / 2 interface and, shell only, y_lo), driven across x")
@@ -316,4 +391,21 @@ CURRENT_SHELL_AC_SELFTEST_CASES = (
                      'energy against 2 G_s |V|^2 t / (2 L) / 2 C_s |V|^2 t / (4 L), the film current against 0 and '
                      f'the terminal power against joule_loss, exact to {_EXACT:g}.'),
         specs=lambda: {'stack': _stack_ac_spec()}, check=_check_stack_ac),
+)
+
+CURRENT_SHELL_TRANSIENT_SELFTEST_CASES = (
+    SelfTestCase(
+        name='currents_transient_current_shell_parallel',
+        label='Electric currents transient on triangles: current shell beside a conducting body switched on',
+        description=(f'{_LAYOUT}; body (sigma_dc, eps_dc) {_TRANSIENT_BODY}, shell sigma_s {_TRANSIENT_SHELL[0]:g} '
+                     f'S/m, eps_s {_TRANSIENT_SHELL[1]:g}, d {_TRANSIENT_SHELL[2]:g} m (eps_r / sigma '
+                     f'{_TRANSIENT_RATIO:g} in both, so C = tau G), thickness {_TRANSIENT_THICKNESS * 1e3:g} mm, '
+                     f'linear elements; a {_VOLTAGE:g} V terminal on x_lo switched on at t = 0 from rest, ground on '
+                     f'x_hi, {_TRANSIENT_STEPS} backward-Euler steps of tau = eps0 eps_r / sigma. With C = tau G the '
+                     'first step solves (1 + tau / dt) x the DC problem: the DC state, kept by the later steps. The '
+                     'conduction current of every step and the terminal and ground currents from the second step on '
+                     'against I = V t / L (sigma W + sigma_s d), the displacement current then 0, the shell loss / '
+                     'energy of every step against G_s V^2 t / L / C_s V^2 t / (2 L) and joule_loss against V I, '
+                     f'exact to {_TRANSIENT_EXACT:g}.'),
+        specs=lambda: {'shell': _transient_shell_spec()}, check=_check_transient),
 )

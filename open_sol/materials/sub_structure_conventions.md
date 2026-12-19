@@ -61,11 +61,16 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   such an opt-out. Merge sites that bypass `effective_material_data` (`Simulation.add_material` with a Material
   object, GUI placeholders) go through `library_properties`. Validation warns for an opt-out without that library
   table; the magnetic messages point at it through `definition_magnets.library_curve_note`.
-- A library entry with a B-H table keeps its mu_dc (initial permeability, in the `magnetic` dict: about the secant of
-  the first table row; the linear types and AC 'none' use it); magnetostatics warns about mu_dc beside a bh_curve only
-  when the user set it. B-H tables of library entries start at (0, 0), stay 10-25 rows, and end where the slope is
-  within ~1.5 mu0 (the solver extrapolates with mu0 beyond the last row); their reference says 'typical datasheet
-  values, representative' (no measured product curves). The GUI property forms (both) show a library table as
+- A library entry with a B-H table keeps its mu_dc (initial permeability, in the `magnetic` dict: within 2 % of the
+  secant of the first table row; the linear types and AC 'none' use it) and no saturation_polarization (validation
+  refuses both curves in one material); magnetostatics warns about mu_dc beside a bh_curve only when the user set it.
+  B-H tables of library entries start at (0, 0), stay 10-25 rows, rise with every segment slope >= mu0 (magnetisation
+  never decreasing) and end where the slope is <= 1.5 mu0 (the solver extrapolates with mu0 beyond the last row);
+  their reference says 'typical datasheet values, representative' (no measured product curves) and states the
+  saturation polarisation as 'saturation polarisation ~<J> T', within 2 % of B_n - mu0 H_n of the last row. The
+  self-test magnetic_library_bh_curves (`physics/magnetic/selftests_library_curves.py`, no run) checks every entry
+  with a 'B-H' table against these rules, the model's bh_curve rules and the solvers' curve / energy functions: a new
+  entry needs no registration. The GUI property forms (both) show a library table as
   'N-row table  (library)' before the columns (`app_state.material_form.table_placeholder`) and a bool directive as a
   check box showing its default when unset (`bool_property_value`).
 - `seebeck` (electrical dict, V/K) is read only with heat_currents_seebeck (its array is allocated by the coupling),
