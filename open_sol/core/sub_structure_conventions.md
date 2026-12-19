@@ -165,8 +165,8 @@ A new accepted sync joins this list.
   mirror image needs equal widths across the plane.
 
 ## Grid transfers (`grid_transfer`)
-- Built through `model.mesh_transfer.make_transfer` (a triangle mesh on either side: `TriangleTransfer`, fem sub
-  file); edges are the Domains' full-grid edges in one frame (window lower corner = 0) and only source WINDOW cells are
+- Built through `model.mesh_transfer.make_transfer` (a tetrahedron mesh on either side: `TetrahedronTransfer`, 3D
+  Cartesian tensor grids only; else a triangle mesh: `TriangleTransfer`, 2D Cartesian only; fem sub file); edges are the Domains' full-grid edges in one frame (window lower corner = 0) and only source WINDOW cells are
   read. 'conservative' keeps the window integral exactly in the float64 `host_matrices` (the applied float32 ones to
   ~1e-7 relative) and leaves target padding 0; 'interpolate' extends the edge values into padding and has no
   angle-wrap seam handling.

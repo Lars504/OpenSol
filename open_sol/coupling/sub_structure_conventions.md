@@ -73,7 +73,7 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   (heat_solid_thermal_strain in physics/mechanics/definition.py).
 - Heat in flows: `definitions_heat_fluid.py` (fluid_heat_fluid_velocity, laminar_flow / fluid_flow_3d ->
   heat_fluid, mesh_transfer 'field' + partner_materials: the fluid cells on the heat mesh come from the painted
-  viscosity; tetrahedra have no transfer) and `definitions_buoyancy.py` (heat_flow_buoyancy, heat / heat_fluid ->
+  viscosity; not across tetrahedra: no `tetrahedron_transfer`) and `definitions_buoyancy.py` (heat_flow_buoyancy, heat / heat_fluid ->
   the flow's overwriting body_force_* slots, one CouplingGroup of a term per axis). Together they are a stationary
   loop-back pair; selftests in `selftests_heat_fluid.py`.
 - Hook couplings (`definitions_ale.py`: the moving-mesh couplings): the transform calls a method of its target
@@ -155,7 +155,8 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   float32 (6, nx, ny) slot: u x B rows and B rows, so the force side needs no B) and currents_flow_lorentz_force
   (the currents' lorentz_force_x / _y -> the flow's body_force_* as 'sum' contributors: heat_flow_buoyancy overwrites
   the same slots, so the two cannot share a flow). 2D tensor meshes only, one mesh for flow / currents /
-  magnetostatics (no transfer: 3D currents run on tetrahedra). The EMF type's `target_scalar_outputs` (MHD_SCALARS)
+  magnetostatics (3D: currents run on tetrahedra, fluid_flow_3d on the tensor grid; the TetrahedronTransfer between
+  them exists, the MHD types do not opt in yet: no `tetrahedron_transfer`, 3D refused in `_validate_emf`). The EMF type's `target_scalar_outputs` (MHD_SCALARS)
   is how a coupling adds '<target>_<scalar>' names to `scalar_output_names`; the scalars only exist after
   enable_motional_emf (create). The stationary loop's Picard gain is ~(2 Ha / pi)^2: diverges above Ha ~ 1.5
   without anderson_depth (validation warning); the time-dependent explicit force raises on 2 every dt_lbm sigma B^2 /
@@ -171,6 +172,11 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   side) (`BuildContext.transfer_views`; dynamic material updates reading another mesh use the same views), so a
   field several couplings read is interpolated once per source revision into one buffer: a transform must never
   hand a view's array itself to a slot that keeps it by reference (another reader's refresh would rewrite it).
+- Tetrahedra across meshes are opt-in per type (`CouplingType.tetrahedron_transfer`; validate refuses the others):
+  set it only after the type's transforms ran on per-element arrays moved to / from a 3D tensor grid (shapes
+  (n_elements,) vs (nx, ny, nz); `TransferredPhysics` moves arrays of ndim >= the transfer's `source_ndim`: 3 for a
+  3D tensor source, 1 for tetrahedra, so a (d, n_elements) state array raises there). The memory estimate of these
+  matrices: `meshing._tetrahedron_transfer_entries` (overlap pairs of a conservative one: uncalibrated).
 
 ## Additive source slots (E13, `slot_sum.py`)
 - Contributor API (no builder or validate change): (1) the transform returns the slot's full-grid (nx, ny), 3D (nx,

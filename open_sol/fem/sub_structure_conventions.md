@@ -152,6 +152,14 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   under its box (`_cell_subdivisions`, ValueError beyond MAX_SUBDIVISIONS); triangles -> triangles corrects each
   source element to its exact integral (`_exact_total_entries`). Sampled, not clipped: a per-cell noise of
   ~1 / subdivisions remains; exact polygon clipping is the open full fix.
+- 3D transfers (`transfer3d.py`: tetrahedra <-> a 3D Cartesian tensor grid, tetrahedra -> tetrahedra; the model uses
+  them through `model.mesh_transfer.TetrahedronTransfer`) keep the 2D conventions (FEMTransfer, P0 targets, clamping,
+  0 for points no element holds) and are sampled too: n^3 Freudenthal sub-tetrahedra per element
+  (`quadrature3d.subdivided_tetrahedron_rule`). Its sub-tetrahedra are not all element edges / n: one diagonal is the
+  sum of two, so `SUBTETRAHEDRON_SPAN` 2 keeps them one narrowest cell across (cost ~70 samples per covered cell when
+  elements and cells are alike; a window cell may get none: tensor -> tetrahedra gives it whole to the element at its
+  centre, tetrahedra -> tensor leaves it 0, totals stay exact). Locators come from the caller (the domains' kept
+  `point_locator()`), never one per call in the build. Elements are affine (Lagrange evaluation on curved meshes).
 - 2D gmsh size view (`gmsh_io.write_size_view`): a grid of at most _VIEW_CELLS per side, cells quartered where the
   size ramps below the cell width (`_refined_view_cells`, RuntimeError above _VIEW_MAX_CELLS); a refinement smaller
   than a cell and invisible at its corners and centre is still missed.

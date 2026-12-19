@@ -240,8 +240,8 @@ def _validate_emf(vctx, coupling_spec, values):
     issues = []
     if vctx.spec.dimensions != 2:
         issues.append(Issue('error', path, 'the MHD couplings run in 2D models only (3D: electric_currents runs on '
-                                           'tetrahedra, fluid_flow_3d on the tensor grid, and no grid transfer joins '
-                                           'them)'))
+                                           'tetrahedra, fluid_flow_3d on the tensor grid, and these couplings do not '
+                                           'transfer between the two yet)'))
     if vctx.spec.domain.coordinates != 'cartesian':
         issues.append(Issue('error', path, f'the MHD couplings need Cartesian coordinates (the domain is '
                                            f'{vctx.spec.domain.coordinates})'))

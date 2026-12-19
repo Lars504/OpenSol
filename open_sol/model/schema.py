@@ -588,6 +588,10 @@ class CouplingType:
     # across meshes the transform reads the material arrays of the partner physics (the 'field' source / 'value'
     # target) through its view's domain: the builder paints that type's materials on the transform mesh too
     partner_materials: bool = False
+    # across meshes also when a tetrahedron mesh is involved (model.mesh_transfer.TetrahedronTransfer: tetrahedra <-> a
+    # 3D Cartesian tensor grid or another tetrahedron mesh); False: validate refuses such a pair until the type's
+    # transforms are checked on per-element arrays moved between 3D meshes. Needs mesh_transfer
+    tetrahedron_transfer: bool = False
     # the transform also reads the target's own state (fluid_heat_convection: heat T): a loop-back the stationary study
     # iterates, so the time estimate's fixed point counts it as a self-coupling of the target
     reads_target: bool = False
@@ -616,6 +620,8 @@ class CouplingType:
         if self.value_kind not in TRANSFER_KINDS:
             raise ValueError(f"{owner}: value_kind must be one of {', '.join(TRANSFER_KINDS)}, got "
                              f'{self.value_kind!r}')
+        if self.tetrahedron_transfer and self.mesh_transfer is None:
+            raise ValueError(f'{owner}: tetrahedron_transfer needs a mesh_transfer (it works within one mesh)')
         for role in COUPLING_ROLES:
             accepted = getattr(self, f'{role}_type')
             if not (accepted is None or isinstance(accepted, str)

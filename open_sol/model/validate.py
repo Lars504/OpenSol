@@ -1145,12 +1145,21 @@ class _Validator:
                              f"'{target_mesh}': a {coupling_type.label} coupling works within one mesh only; put both "
                              'physics on one mesh (physics mesh)')
             return
-        tetrahedra = [name for name in (source_mesh, target_mesh)
-                      if self.spec.mesh_by_name(name).kind == TETRAHEDRON_MESH]
-        if tetrahedra:   # model.mesh_transfer: tensor and triangle meshes only
-            self.error(path, f"mesh '{tetrahedra[0]}' is a tetrahedron mesh: couplings across meshes transfer between "
-                             'tensor and triangle meshes only; put both physics on one mesh (physics mesh)')
-            return
+        kinds = {name: self.spec.mesh_by_name(name).kind for name in (source_mesh, target_mesh)}
+        tetrahedra = [name for name, kind in kinds.items() if kind == TETRAHEDRON_MESH]
+        if tetrahedra:   # model.mesh_transfer.TetrahedronTransfer: opt-in per coupling type
+            if not coupling_type.tetrahedron_transfer:
+                self.error(path, f"mesh '{tetrahedra[0]}' is a tetrahedron mesh: a {coupling_type.label} coupling "
+                                 'transfers between tensor and triangle meshes only; put both physics on one mesh '
+                                 '(physics mesh)')
+                return
+            others = [name for name, kind in kinds.items() if kind == TRIANGLE_MESH]
+            if others or self.spec.domain.coordinates != 'cartesian':
+                where = f"mesh '{others[0]}' is a triangle mesh" if others else 'the domain is not Cartesian'
+                self.error(path, f"mesh '{tetrahedra[0]}' is a tetrahedron mesh and {where}: transfers with "
+                                 'tetrahedra join a 3D Cartesian tensor grid or another tetrahedron mesh only; put '
+                                 'both physics on one mesh (physics mesh)')
+                return
         how = ('the source field is interpolated onto the target mesh' if coupling_type.mesh_transfer == 'field'
                else 'its result moves conservatively (totals kept)' if coupling_type.value_kind == 'conservative'
                else 'its result is interpolated onto the target mesh')

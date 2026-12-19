@@ -43,7 +43,8 @@ class TransferredPhysics:
 
     def transferred(self, name):
         """State field `name` of the solver on this view's mesh (grid arrays interpolated, None / scalars as they are;
-        grid arrays = ndim >= the transfer's source_ndim: 2 on tensor grids, 1 on a triangle mesh)."""
+        grid arrays = ndim >= the transfer's source_ndim: 2 on tensor grids (3 on a 3D one next to tetrahedra), 1 on
+        an element mesh)."""
         if name not in self._fresh:
             value = self._solver.state()[name]
             if value is not None and getattr(value, 'ndim', 0) >= getattr(self._transfer, 'source_ndim', 2):
