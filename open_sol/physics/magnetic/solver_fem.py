@@ -32,11 +32,12 @@ ELEMENT_FIELDS = ('A', 'B_x', 'B_y', 'B_abs', 'H_x', 'H_y', 'w_mag', 'J_coupled'
 NODAL_FIELDS = ('B_x', 'B_y', 'H_x', 'H_y')
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(eq=False)
 class FEMCoilRegion:
     """Runtime object of a stranded coil on triangles: host bool window elements, turns, current [A] (> 0 along +z /
-    +phi), cross-section area [m^2] (the r-z area when axisymmetric) and mirror_factor (2 per model mirror plane it
-    reaches: its image joins it in series)."""
+    +phi; the live value: MagneticFEMPhysics.set_coil_current changes it, nothing else may), cross-section area [m^2]
+    (the r-z area when axisymmetric) and mirror_factor (2 per model mirror plane it reaches: its image joins it in
+    series)."""
     name: str
     elements: object
     turns: int
@@ -416,6 +417,28 @@ class MagneticFEMPhysics(TriangleMagneticBase):
         self._source_dirty = True
         self.coils.append(coil)
         return coil
+
+    def set_coil_current(self, coil: FEMCoilRegion, current: float) -> None:
+        """Change a coil's current [A] (a reused sweep build): J_applied by the difference, coil_results reports the
+        new one; the next step re-solves on the kept factor (linear) or from the last solution (Newton)."""
+        change = float(current) - coil.current
+        if change == 0.0:
+            return
+        density = np.where(coil.elements, coil.turns * change / coil.area, 0.0)
+        self.fields.J_applied += self.xp.asarray(density, dtype=DTYPE)
+        coil.current = float(current)
+        self._source_dirty = True
+
+    def reset_records(self) -> None:
+        """RerunSolver (reused sweep build): clear the probe series and take the nonlinear magnets back to their virgin
+        caps (a fresh build's state; their demagnetisation is history of the previous value, so the next step
+        re-solves); the next run re-solves when an input changed (the linear factor kept, Newton from the last
+        value's A)."""
+        for probe, _ in self.probes:
+            probe.clear()
+        if self._magnet is not None and (self._magnet.cap < 1.0).any():
+            self._magnet.reset()
+            self._source_dirty = True
 
     def add_bh_curve(self, mask, rows) -> bool:
         """Tabulated anhysteretic B-H curve (saturation.bh_curve rules) on the masked window elements, isotropic, mu_dc

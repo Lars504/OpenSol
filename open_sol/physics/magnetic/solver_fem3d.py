@@ -47,9 +47,10 @@ _AXES = 'xyz'
 _ELEMENT_FIELDS = ('B_x', 'B_y', 'B_z', 'B_abs', 'H_x', 'H_y', 'H_z', 'w_mag')
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(eq=False)
 class CoilRegionFEM3D:
-    """Stranded coil on tetrahedra: axis index, turns, current [A] (> 0 counter-clockwise seen from +axis), axial
+    """Stranded coil on tetrahedra: axis index, turns, current [A] (> 0 counter-clockwise seen from +axis; the live
+    value: MagneticFEMPhysics3D.set_coil_current changes it, nothing else may), axial
     length h [m], the host float64 Nedelec-1 dofs of T per ampere (n_edges,) [1], mirror_factor (2 per model mirror
     plane its winding reaches: its image joins it in series), the window sides its winding touches and terminal: a
     'window_face' computed path's (side, faces where n x T is free; coils_general3d.open_terminal), else None."""
@@ -455,6 +456,21 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._write_current_density()
         self._source_dirty = True
         return coil
+
+    def set_coil_current(self, coil: CoilRegionFEM3D, current: float) -> None:
+        """Change a coil's current [A] (a reused sweep build): J and the drive load follow (the T cache keys on the
+        currents); the next step re-solves on the kept factor (linear) or warm-starts the saturation loop."""
+        if float(current) == coil.current:
+            return
+        coil.current = float(current)
+        self._write_current_density()
+        self._source_dirty = True
+
+    def reset_records(self) -> None:
+        """RerunSolver (reused sweep build): clear the probe series; the next run re-solves when an input changed (the
+        factor kept while the operator holds, the saturation loop from the last value's ln mu state)."""
+        for probe, *_ in self.probes:
+            probe.clear()
 
     def add_thin_layer(self, name: str, faces, thickness: float, mu_r: float) -> None:
         """Thin magnetic sheet (thickness [m], mu_r) on interior mesh faces (object interfaces): its tangential flux

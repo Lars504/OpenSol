@@ -231,8 +231,13 @@ def _apply_ideal_iron(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_coil(ctx, solver, feature_spec, values, selection):
-    return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
+    """Stranded coil; its current follows a reused sweep build (set_coil_current: both mesh kinds are RerunSolvers)."""
+    coil = solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
                            values['current'], path=coil_path(values))
+    ctx.follow_parameters(feature_spec.params, values, ('current',),
+                          lambda current: solver.set_coil_current(coil, current), solver,
+                          f"feature '{feature_spec.name}'")
+    return coil
 
 
 def _validate_coil_path(vctx, physics_spec, feature_spec, values):
@@ -628,8 +633,9 @@ _FEATURES = (
                 params=(Param('axis', 'choice', 'z', label='Coil axis', choices=('x', 'y', 'z'),
                               help='Axis the winding circles.',
                               tip='Direction of the coil axis: the winding goes around it.'),
-                        Param('current', 'float', 1.0, label='Current', unit='A',
-                              help='Per turn, > 0 counter-clockwise seen from +axis (B along +axis inside).',
+                        Param('current', 'float', 1.0, label='Current', unit='A', follows_parameters=True,
+                              help='Per turn, > 0 counter-clockwise seen from +axis (B along +axis inside); a reused '
+                                   'sweep build (reuse_build) follows it.',
                               tip='Current in each turn of the coil; the sign sets the direction.'),
                         Param('turns', 'int', 1, label='Turns', unit='1', min=1,
                               help='Spread over the winding.',

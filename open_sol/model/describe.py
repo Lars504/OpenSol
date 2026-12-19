@@ -1237,7 +1237,9 @@ _RESULTS_NOTES = (
         'source_end [s]} of the harmonic FDTD pulse), files {summary, log, arrays (results.npz or null), meshes '
         '(meshes.npz or null), model (model.json or null), figures ["figures/<name>.png"], exports [file names written '
         'from feature results, e.g. the Touchstone <feature>.sNp of an sparameters feature or of an em_fdfd_3d '
-        'touchstone feature]}.',
+        'touchstone feature, the SPICE <feature>.sub of a matrix feature; <physics>.<feature>.<ext> when another '
+        'physics of the run has a feature of the same name, so no file overwrites another; the result\'s '
+        'export_file names the written file]}.',
         'status failed: see message (an out-of-GPU-memory failure says so and names the budget and the remedies), '
         'issues, errors and traceback; timeout: max_wall_time was reached and the results are partial; partial: '
         'a sweep finished but some values failed (message "k/n sweep values failed ...", sweep.failed; their derived '

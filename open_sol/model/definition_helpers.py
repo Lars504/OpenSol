@@ -1279,6 +1279,16 @@ def apply_matrix_marker(ctx, solver, feature_spec, values, selection):
 SUBCKT_EXTENSION = '.sub'   # export_file of a matrix feature's subcircuit: '<feature>.sub' in the run directory
 
 
+def run_export_file(physics, feature, export_file, built_features) -> str:
+    """Run-directory name of a feature result's export_file (Session.feature_result; io sub file "Exports"): the
+    feature's own '<feature><ext>' unless another physics of the run has a built feature of the same name, then
+    '<physics>.<feature><ext>' for every such claimant (physics and feature names are identifiers, so a dotted name
+    is unique and never meets a plain one); built_features: the session's (physics, feature) keys."""
+    if any(name == feature and owner != physics for owner, name in built_features):
+        return f'{physics}.{export_file}'
+    return export_file
+
+
 def subckt_export(feature_name, text_fn) -> dict:
     """Result keys of a matrix feature's SPICE subcircuit (io sub file "Exports"): export_file '<feature>.sub' +
     export_text = text_fn() (a core.circuit_export.lumped_subckt call), or export_note 'no subcircuit export: <reason>'
