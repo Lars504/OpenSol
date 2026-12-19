@@ -33,6 +33,7 @@ from .definition_magnetostatics import (USE_LIBRARY_CURVE, _BH_CURVE, MAGNETOSTA
                                          mirror_plane_issues, validate_whole_window)
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, superconductor_feature
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
+from .infinite_elements import INFINITE_ELEMENTS_H_2D, has_infinite_elements
 from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_SCHEMA, SATURATION_ARRAY
 from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, h_periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_H_FIELD_INFOS
@@ -285,7 +286,8 @@ def _validate_h(vctx, physics_spec, settings_values):
     """Face conflicts; the mirror planes (mirror_plane_issues: own symmetry faces take no other face feature, the
     axisymmetric x_lo / x_hi are no planes, a warning per plane of another physics no face feature sets); the
     axisymmetric axis rules; at most one external field; a transport current beside a face feature on a face that is
-    no mirror plane, or between two mirror planes on one axis (errors); the saturation material rules
+    no mirror plane (not beside infinite elements: no held line field there), or between two mirror planes on one
+    axis (errors); the saturation material rules
     (h_saturation_issues, once per model); scipy; a cusolver_qr node; the host direct size limits; the air-resistivity
     conditioning (warning)."""
     path = ('physics', physics_spec.name)
@@ -305,7 +307,9 @@ def _validate_h(vctx, physics_spec, settings_values):
                                            'most one per physics'))
     driven = _driven(vctx, physics_spec)
     if driven:
-        for feature, entities in enabled_feature_entities(vctx, physics_spec, _FACE_FEATURES - {'symmetry'}):
+        # beside infinite elements no face holds the conductors' line field (the layer carries it)
+        held_faces = () if has_infinite_elements(physics_spec) else _FACE_FEATURES - {'symmetry'}
+        for feature, entities in enabled_feature_entities(vctx, physics_spec, held_faces):
             faces = [face for face in _OUTER_FACES if face in entities and face not in mirrors]
             if faces:
                 issues.append(Issue('error', feature_path(physics_spec, feature),
@@ -478,6 +482,8 @@ _RESIDUAL_BYTES_PER_DOF = 64               # mass product, sums, masks
 _LAW_BYTES_PER_ELEMENT = 120               # one line-search evaluation: trial J, the power law, two dot products
 _ACCEPT_BYTES_PER_ELEMENT = 600            # _accept / _set_fields: energies, densities, mean H and B, the fields
 _ITERATION_NUMPY_CALLS = 60
+_LAYER_BYTES_PER_ELEMENT = 7 * 24 * 8      # infinite-element rule points: Whitney basis, Jacobians, mapped tensors
+_LIFT_VECTOR_PASSES = 4                    # the lift offset, its rate x (load - mass) and the energy terms
 _ACCEPT_NUMPY_CALLS = 80
 # per saturable element (6 points booked): one curve evaluation with the point field and forces (|H|, the curve
 # terms, B, the direction, the forces einsum over the functions) and the tangent blocks with their scatter
@@ -516,7 +522,8 @@ def _time_estimate(settings_values, mesh, context):
     circuit per tangent also the coupled solve (base + one response per circuit-driven conductor) and, nonlinear, the
     lift onto the circuit currents, the unmasked tangent beside each assembly, and the sub-steps of its breakpoints and
     adaptive steps (circuit_feature.circuit_substep_item). Adaptive steps, rejections, Newton retakes and the circuit's
-    own network solves are not counted (not_estimated). Unknowns without the periodic destination edges (_unknowns)."""
+    own network solves are not counted (not_estimated). Unknowns without the periodic destination edges (_unknowns).
+    An infinite-element layer: its mapped blocks once (bounded by all elements) and the lift terms per iteration."""
     unknowns = float(_unknowns(mesh, context.physics_spec))
     elements = float(mesh.n_elements)
     entries = float(_entries(mesh))
@@ -558,6 +565,13 @@ def _time_estimate(settings_values, mesh, context):
             # per step: the B history (2 with bdf2), the old and new stored energies
             te.TimeItem('saturable points: B history and stored energies', 'step', 4.0 if bdf2 else 3.0, 'exact',
                         (te.HostStream(_SATURABLE_LAW_BYTES * saturable), numpy_calls(12)), per_step=True)))
+    if has_infinite_elements(context.physics_spec):   # (its elements stay priced as FEM elements: an upper bound)
+        items.append(te.TimeItem('infinite-element layer: mapped mass and curl weights', 'setup', 1.0, 'exact',
+                                 (te.HostStream(_LAYER_BYTES_PER_ELEMENT * elements), numpy_calls(40)),
+                                 per_step=False))
+        items.append(te.TimeItem('infinite-element layer: applied-field lift terms', 'iteration', iterations, kind,
+                                 (te.HostStream(_LIFT_VECTOR_PASSES * FLOAT64_BYTES * unknowns), numpy_calls(8)),
+                                 per_step=True, counter=counter if nonlinear else ()))
     on_cudss = linear_solver_cudss(context.solvers)
     ports = _circuit_ports(context)
     circuit = bool(_enabled(context, EXTERNAL_CIRCUIT_FEATURE))
@@ -657,7 +671,10 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     '(magnetic insulation as the mirror of another physics); two odd planes on one axis with a field along them are '
     'refused (validation error; the build raises). Beside a periodic_condition the field must be its own image (sign '
     'x the rotated B0 = B0: any field with a periodic translation or an antiperiodic half turn, else 0); the cut faces '
-    'are tied, not held.')
+    'are tied, not held. Beside infinite_elements the field is applied at infinity: the layer carries the reduced '
+    'field (total minus B0 f / mu0, lifted onto its inner edges) and a load on its inner surface keeps B . n '
+    'continuous; magnetic_insulation and perfect_magnetic_conductor faces (mirror planes beside the layer) must then '
+    'suit B0 as above (the build raises).')
 _CONDUCTOR_DESCRIPTION = (
     'A conductor carrying a prescribed net current I(t) = current x the waveform along +z (axisymmetric along +phi: '
     'the ring current through the drawn (r, z) section) through the selected domains (in parallel: one voltage; '
@@ -670,7 +687,11 @@ _CONDUCTOR_DESCRIPTION = (
     'Reaching an even mirror plane (symmetry) it joins its image in parallel: current is that of the joined conductor '
     '(the drawn part carries half per plane), the voltage is shared; an odd plane raises; a driven conductor between '
     'two mirror planes on one axis is refused, so is a transport current (current not 0, or drive circuit) beside a '
-    'periodic_condition (its line field would need the row of periodic copies; current 0 is allowed). Drive circuit: '
+    'periodic_condition (its line field would need the row of periodic copies; current 0 is allowed). Beside '
+    'infinite_elements no face holds a line field (the layer carries the field of the currents to infinity); planar '
+    'the transport currents must then sum to zero in each step unless an odd mirror plane (magnetic insulation of '
+    'another physics) gives the image return (a net planar current has an unbounded inductance: the step raises); '
+    'axisymmetric ring currents are free. Drive circuit: '
     'the current is that of the X element naming this '
     'feature in the external_circuit (from n+ into the conductor = along +z; that of the joined conductor), solved '
     'with the field in each Newton iteration (the field gives the resistance and inductance of the conductor over the '
@@ -717,7 +738,8 @@ _PHYSICS_DESCRIPTION = (
     'air_resistivity in every other element; transport currents per conductor feature (axisymmetric ring currents) '
     'through a Lagrange multiplier on the circulation of H (giving its voltage), the current prescribed or set by an '
     'external circuit (SPICE-like netlist solved with the field); a uniform applied field held on the '
-    'outer faces. Model mirror planes: symmetry features (current even, H_t = 0 held), the planes of other physics '
+    'outer faces or, beside infinite elements (a mapped air layer to infinity), applied at infinity. Model mirror '
+    'planes: symmetry features (current even, H_t = 0 held), the planes of other physics '
     '(their parity: perfect magnetic conductor even, magnetic insulation odd, natural); totals count the images. '
     'Periodic / sector conditions tie the edge circulations of two faces (one cell of a row of tapes, one sector of a '
     'ring; totals count the copies; no transport current beside them). '
@@ -782,6 +804,7 @@ _FEATURES = (
                 validate=validate_points_inside, grids=_GRIDS),
     external_circuit_feature(('conductor',), _GRIDS, analyses=('transient',)),
     circuit_probe_feature(_GRIDS),
+    INFINITE_ELEMENTS_H_2D,
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_H_FIELD_INFOS.values())

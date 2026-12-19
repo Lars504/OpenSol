@@ -6,7 +6,9 @@ applied field over a saturating window (planar bh_curve table, axisymmetric J_s 
 stored energy (H0 B(H0) - W(H0)) V. External circuit: a wire driven by a voltage source through a resistor reaching
 its DC end state V / (R + R_wire), the field's input energy matching the circuit's V I. Periodic condition: a field
 step on a copper strip one cell of a periodic row (x_lo -> x_hi) against the slab flux-diffusion series of
-selftests_transient3d (the tied edge circulations and the cell count of the totals). Registered by definition_h
+selftests_transient3d (the tied edge circulations and the cell count of the totals). Infinite elements: the
+conducting permeable cylinder / sphere of selftests_infinite's transient case in a stepped field applied at infinity,
+at its DC limit against the closed forms, with the energy balance of the lifted field. Registered by definition_h
 (H_FORMULATION_SELFTEST_CASES)."""
 import math
 
@@ -15,6 +17,13 @@ from ...model.schema import GLOBAL_DERIVED_OPERATION, TIME_DEPENDENT_STUDY, Self
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
+from .selftests_infinite import _ELEMENT as _LAYER_ELEMENT
+from .selftests_infinite import _FIELD as _LAYER_FIELD
+from .selftests_infinite import _HALF as _LAYER_HALF
+from .selftests_infinite import _RADIUS as _LAYER_RADIUS
+from .selftests_infinite import (_IMPROVEMENT, _PERMEABILITY, _TRANSIENT_AXIAL_PROBES, _TRANSIENT_PROBES,
+                                 _TRANSIENT_SIGMA, _TRANSIENT_STEP, _TRANSIENT_STEPS, _TRANSIENT_TOLERANCE,
+                                 _axial_offset, _circle, _cylinder_field, _layer_feature, _points, _ring)
 from .selftests_transient3d import (_SLAB_CELL, _SLAB_FIELD, _SLAB_RANGE, _SLAB_RUNS, _SLAB_SIGMA, _SLAB_SIZE,
                                     _SLAB_SKIP, _SLAB_STEP, _SLAB_STEPS, _slab_centre_flux, _slab_eddy_loss)
 
@@ -423,6 +432,79 @@ def _check_periodic_slab(results_by_name):
     return checks.result(loss_power_expected_W=expected)
 
 
+# ---- magnetic_h_infinite_elements ----
+# selftests_infinite's transient layout (magnetic_transient_infinite_elements) in the H formulation: the steps are long
+# against mu0 mu sigma a^2, so the last step holds the open-space magnetostatic field of the object.
+_LAYER_BALANCE_TOLERANCE = 1e-6   # |energy_balance_error| / input_energy (one direct solve per step; uncalibrated)
+_LAYER_RUNS = ('cylindrical', 'truncated', 'half')
+
+
+def _layer_spec(run):
+    """'cylindrical' / 'truncated': the planar cylinder in B0 x with the ring layer, or the field held on the window
+    edge; 'half': the axisymmetric sphere in B0 z on z >= 0 (symmetry on y_lo, the spherical layer centred on it). B_x,
+    B_y probes inside the object, the energy balance and input as derived values."""
+    half = run == 'half'
+    probes = _TRANSIENT_AXIAL_PROBES if half else _TRANSIENT_PROBES
+    size = (_LAYER_HALF, _LAYER_HALF) if half else (2.0 * _LAYER_HALF, 2.0 * _LAYER_HALF)
+    centre = (0.0, 0.0) if half else (_LAYER_HALF, _LAYER_HALF)
+    field = {'B_x': 0.0, 'B_y': _LAYER_FIELD} if half else {'B_x': _LAYER_FIELD, 'B_y': 0.0}
+    geometry = [_circle('core', centre, _LAYER_RADIUS), *_points(probes, centre)]
+    features = [FeatureSpec('applied', 'external_field', ['all'], {**field, 'waveform': 'constant'}),
+                *(FeatureSpec(f'probe_{name}_{component}', 'probe', [f'p_{name}'], {'component': component})
+                  for name in probes for component in ('B_x', 'B_y'))]
+    if run != 'truncated':
+        geometry += _ring(centre)
+        features.append(_layer_feature('spherical' if half else 'cylindrical', centre))
+    if half:
+        features.append(FeatureSpec('mirror', 'symmetry', ['y_lo']))
+    settings = {'time_step': _TRANSIENT_STEP, 'time_scheme': 'backward_euler', 'thickness': 1.0}
+    if half:
+        settings['geometry'] = 'axisymmetric'
+    return ModelSpec(
+        title=f"Self-test: conducting permeable {'sphere' if half else 'cylinder'} in a stepped field, {run} window "
+              '(H formulation)',
+        domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=geometry,
+        materials=[MaterialSpec('air', properties={'mu_dc': 1.0}, selection=['all']),
+                   MaterialSpec('core', properties={'mu_dc': _PERMEABILITY, 'sigma_dc': _TRANSIENT_SIGMA},
+                                selection=['core'])],
+        physics=[PhysicsSpec(_PHYSICS, H_TYPE_NAME, settings=settings, features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_LAYER_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _TRANSIENT_STEPS * _TRANSIENT_STEP}),
+        derived_values=[_value('balance_error', 'energy_balance_error'), _value('E_in', 'input_energy')])
+
+
+def _layer_errors(results, probes, expected_of):
+    """{probe_component: |B - B_exact| / B0} of the last probe samples."""
+    errors = {}
+    for name, offset in probes.items():
+        for component, value in zip(('B_x', 'B_y'), expected_of(offset)):
+            samples = results.result(_PHYSICS, f'probe_{name}_{component}')['values']
+            errors[f'{name}_{component}'] = abs(float(samples[-1]) - value) / _LAYER_FIELD
+    return errors
+
+
+def _check_layer(results_by_name):
+    """The DC-limit fields of the layer runs against the closed forms, the improvement over the truncated window, the
+    energy balance of the layer runs (the lift work and the reduced field in the layer)."""
+    errors = {'cylindrical': _layer_errors(results_by_name['cylindrical'], _TRANSIENT_PROBES, _cylinder_field),
+              'half': _layer_errors(results_by_name['half'], _TRANSIENT_AXIAL_PROBES, _axial_offset)}
+    truncated = _layer_errors(results_by_name['truncated'], _TRANSIENT_PROBES, _cylinder_field)
+    checks = SubChecks()
+    for run, run_errors in errors.items():
+        for name, error in run_errors.items():
+            checks.add_error(f'{run}_{name}', error, _TRANSIENT_TOLERANCE)
+    worst_truncated = max(truncated.values())
+    checks.add_error('cylindrical_vs_truncated', max(errors['cylindrical'].values()) / worst_truncated
+                     if worst_truncated > 0.0 else math.inf, _IMPROVEMENT)
+    balances = {}
+    for run in ('cylindrical', 'half'):
+        derived = results_by_name[run].summary()['derived']
+        balances[run] = abs(float(derived['balance_error'])) / abs(float(derived['E_in']))
+        checks.add_error(f'{run}_energy_balance', balances[run], _LAYER_BALANCE_TOLERANCE)
+    return checks.result(truncated_errors=truncated, balances=balances)
+
+
 H_FORMULATION_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h_norris_round_wire',
@@ -508,4 +590,22 @@ H_FORMULATION_SELFTEST_CASES = (
                      f'case), |energy_balance_error| / loss_energy <= {_PERIODIC_SLAB_BALANCE:g} (P^T r = 0 on the '
                      'tied edges).'),
         specs=lambda: {'run': _periodic_slab_spec()}, check=_check_periodic_slab),
+    SelfTestCase(
+        name='magnetic_h_infinite_elements',
+        label='Magnetic fields, H formulation: infinite elements, conducting permeable objects in a stepped field',
+        description=(f'magnetic_fields_h_transient on uniform {_LAYER_ELEMENT / _LAYER_RADIUS:g} a triangles: the '
+                     'layout of magnetic_transient_infinite_elements (object radius a = '
+                     f'{_LAYER_RADIUS * 1e3:g} mm, mu_dc {_PERMEABILITY:g}, sigma_dc {_TRANSIENT_SIGMA:g} S/m, window '
+                     f'half-width {_LAYER_HALF / _LAYER_RADIUS:g} a, the layer 1.6 a to 2.2 a), the field a step '
+                     f"('constant' waveform from t = 0+) of {_LAYER_FIELD:g} T applied at infinity; "
+                     f'{_TRANSIENT_STEPS} backward-Euler steps of {_TRANSIENT_STEP * 1e3:g} ms reach the DC limit. '
+                     "Runs: planar cylinder in B0 x with the 'cylindrical' ring layer; axisymmetric half sphere in B0 "
+                     'z (z >= 0, symmetry on y_lo crossed normally by the field, the spherical layer centred on it). '
+                     'B_x, B_y probes inside the object against 2 mu / (mu + 1) B0 (cylinder) and 3 mu / (mu + 2) B0 '
+                     f'(sphere), |B - B_exact| / B0 <= {_TRANSIENT_TOLERANCE:g}; the cylinder in the window without '
+                     'the layer (the field held on its edge) must be clearly worse (worst error ratio <= '
+                     f'{_IMPROVEMENT:g}); |energy_balance_error| / input_energy <= {_LAYER_BALANCE_TOLERANCE:g} in '
+                     'the layer runs (the reduced field in the layer, the lift work and the interface load). '
+                     'Tolerances set before a first run (uncalibrated).'),
+        specs=lambda: {run: _layer_spec(run) for run in _LAYER_RUNS}, check=_check_layer),
 )
