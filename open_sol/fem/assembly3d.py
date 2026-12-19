@@ -1,9 +1,9 @@
 """Assembly on a TetrahedronMesh: the Nedelec curl-curl and vector mass matrices with diagonal or full symmetric
 tensor coefficients at quadrature points (PML stretch tensors, anisotropy, infinite-element layers); Lagrange P1 / P2
 stiffness (full 3 x 3 tensors), mass, volume / point / gradient loads, face (Robin / Neumann) masses and loads, face
-surface-gradient stiffness (tangential Laplacian of a wall), element integrals, field values at rule points; Dirichlet
-elimination (fem.assembly's, dimension-free). Affine elements; the Nedelec blocks also on curved (P2 isoparametric)
-elements. Host numpy, scipy inside functions."""
+surface-gradient stiffness (tangential Laplacian of a wall), element integrals, field values at rule points or shared
+reference points; Dirichlet elimination (fem.assembly's, dimension-free). Affine elements; the Nedelec blocks also on
+curved (P2 isoparametric) elements. Host numpy, scipy inside functions."""
 # Coefficients: a number, per-element values over the WHOLE mesh ((n_elements,) isotropic, (n_elements, 3) diagonal,
 # Lagrange stiffness and the Nedelec matrices also (n_elements, 3, 3) full), or a callable f(points (m, q, 3), mesh
 # elements (m,)) -> (m, q) / (m, q, 3) / (m, q, 3, 3) at the quadrature points. Nedelec full tensors must be symmetric
@@ -912,19 +912,33 @@ def rule_values_3d(dofs, coefficients, elements=None, degree=2) -> tuple:
     mesh = dofs.mesh
     elements = _element_list(mesh, elements)
     rule = tetrahedron_rule(_rule_degree(degree, None))
-    local = np.asarray(coefficients)[dofs.element_dofs[elements]]   # (m, n)
     geometry = tetrahedron_geometry(mesh, elements)
-    weights = _volume_weights(geometry, rule)
+    values, derivatives = _mapped_values(dofs, coefficients, elements, geometry, rule.points)
+    return values, derivatives, _volume_weights(geometry, rule)
+
+
+def point_values_3d(dofs, coefficients, elements, points) -> tuple:
+    """(values, derivatives) of a field at reference points (q, 3) shared by every element of `elements` (int64, kept
+    in their order; callers chunk large meshes), the affine map as rule_values_3d: Lagrange values (m, q) and
+    gradients (m, q, 3), Nedelec vectors and curls (m, q, 3)."""
+    elements = np.asarray(elements, dtype=np.int64)
+    geometry = tetrahedron_geometry(dofs.mesh, elements)
+    return _mapped_values(dofs, coefficients, elements, geometry, np.asarray(points, dtype=np.float64))
+
+
+def _mapped_values(dofs, coefficients, elements, geometry, points) -> tuple:
+    """rule_values_3d / point_values_3d: the reference sums mapped per point."""
+    local = np.asarray(coefficients)[dofs.element_dofs[elements]]   # (m, n)
     if dofs.family == 'lagrange':
-        basis, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
+        basis, reference_gradients = lagrange_basis_3d(dofs.order, points)
         values = np.einsum('mn,qn->mq', local, basis)
         gradients = _rows_mapped(_reference_sum(reference_gradients, local), geometry.inverse)
-        return values, gradients, weights
-    reference_vectors, reference_curls = nedelec_basis_3d(dofs.order, rule.points)
+        return values, gradients
+    reference_vectors, reference_curls = nedelec_basis_3d(dofs.order, points)
     vectors = _rows_mapped(_reference_sum(reference_vectors, local), geometry.inverse)
     curls = _rows_mapped(_reference_sum(reference_curls, local), geometry.jacobian.swapaxes(1, 2))
     curls /= geometry.determinant[:, None, None]
-    return vectors, curls, weights
+    return vectors, curls
 
 
 def _reference_sum(reference, local) -> np.ndarray:

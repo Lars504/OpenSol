@@ -44,6 +44,11 @@ _ROUNDS_PER_CROSSING = 8.0   # automatic step guess: rounds per smallest-element
 _RECORD_VALUES = 24
 _STATE_VALUES = {'boris': 30, 'adaptive': 70}
 _HIT_BYTES = 6 * FLOAT64_BYTES + BOOL_BYTES   # particle, wall, time, plane point (<= 3), energy, reflected
+# magnetostatics_3d source: its flux_sampler corner table, once per source solve (host bytes per element of the
+# geometry, the P2 / Nedelec-1 contractions at the four corners and the table; counted from the code) and its calls
+_CORNER_TABLE_BYTES = 1000.0
+_CORNER_TABLE_CALLS = 40      # per element chunk
+_CORNER_CHUNK = 20_000        # = magnetic solver_fem3d.POST_CHUNK (a literal: no import of a later package)
 
 
 def species_charge_mass(values) -> tuple:
@@ -71,9 +76,10 @@ _SETTINGS = (
     Param('magnetic_field_physics', 'ref', None, label='Magnetic field from physics', ref_kind='physics',
           optional=True,
           help='Name of the magnetostatics (2D triangles: B = curl A of the finite-element A) or magnetostatics_3d '
-               '(tetrahedra: B constant per element, the element means, first order in the element size where B '
-               'varies) physics whose static B bends the particles (same mesh, solved by the same stationary study). '
-               'None: no magnetic field.',
+               '(tetrahedra: the finite-element B = mu (mu0 T - grad u) + B_r at the particle, linear inside each '
+               'element with quadratic elements or a coil, constant with linear elements and no coil) physics whose '
+               'static B bends the particles (same mesh, solved by the same stationary study). None: no magnetic '
+               'field.',
           tip='The magnetic field physics that bends the particle paths; leave empty when there is none.'),
     geometry_param(
         'the field is uniform along z; particles move in 3D (z is free: E x B drift and gyration about an in-plane B '
@@ -364,7 +370,9 @@ def _dimensions(mesh) -> int:
 def _memory_estimate(settings_values, mesh, context):
     """Display fields per element on the run backend; on the host the per-element tables (free mask, walls, volumes,
     dwell sums), the particle records and decimated trajectories, the integrator state of the running particles, the
-    buffered dwell entries and one hit per particle (uncalibrated)."""
+    buffered dwell entries, one hit per particle and, with a magnetostatics_3d source, the B table that source keeps
+    for the particles (flux_sampler: B at the four corners of each element, counted whatever its order and coils);
+    uncalibrated."""
     if mesh.kind not in _GRIDS:
         return MemoryEstimate()
     dims = _dimensions(mesh)
@@ -373,6 +381,8 @@ def _memory_estimate(settings_values, mesh, context):
     faces = (dims + 1) * elements // 2   # mesh edges / faces: each interior one shared by two elements
     points = int(settings_values['trajectory_points']) + 2
     integrator = settings_values['integrator']
+    source_table = (('magnetic source B at the element corners (12 x float64 per element)',
+                     12 * FLOAT64_BYTES * elements),) if dims == 3 and settings_values['magnetic_field_physics'] else ()
     return MemoryEstimate.from_items(
         ((f'display fields ({len(STATE_NAMES)} x float32 per element)', len(STATE_NAMES) * FLOAT32_BYTES * elements),),
         host_items=(('element tables (free, wall, volume, dwell time / charge)',
@@ -381,7 +391,7 @@ def _memory_estimate(settings_values, mesh, context):
                     ('trajectories', count * (points * dims * FLOAT64_BYTES + 3 * INT64_BYTES)),
                     ('integrator state', count * _STATE_VALUES[integrator] * FLOAT64_BYTES),
                     ('dwell entries', min(DWELL_CHUNK, max(count, 1) * 64) * 3 * FLOAT64_BYTES),
-                    ('wall hits', count * (_HIT_BYTES + (dims - 1) * FLOAT64_BYTES))))
+                    ('wall hits', count * (_HIT_BYTES + (dims - 1) * FLOAT64_BYTES)), *source_table))
 
 
 def rounds_guess(settings_values, mesh) -> tuple:
@@ -396,7 +406,8 @@ def rounds_guess(settings_values, mesh) -> tuple:
 
 def _time_estimate(settings_values, mesh, context):
     """One trace: per integrator round the locate + field sample of every particle (six stage points adaptive), the
-    push and state passes, the round's numpy calls; all particles counted running (uncalibrated)."""
+    push and state passes, the round's numpy calls; all particles counted running; with a magnetostatics_3d source the
+    B corner table that source builds once for the trace (uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return te.TimeEstimate(not_estimated=('charged_particle_tracing on a rectangular-cell mesh',))
     count = particle_count(context.physics_spec, context.parameters)
@@ -405,10 +416,15 @@ def _time_estimate(settings_values, mesh, context):
     per_round = (count * (_LOCATES[integrator] * _POINT_BYTES[mesh.kind] + _PUSH_BYTES[integrator]))
     ops = (te.PythonCalls(_ROUND_CALLS[integrator]), te.HostStream(per_round))
     counters = ('solvers', context.name, 'counters')
-    return te.TimeEstimate((te.TimeItem('particle push rounds (locate, sample, push, walls)', 'round', rounds, kind,
-                                        ops, limit=float(settings_values['max_steps']),
-                                        counter=(*counters, 'iterations'),
-                                        seconds_counter=(*counters, 'trace_seconds')),))
+    items = [te.TimeItem('particle push rounds (locate, sample, push, walls)', 'round', rounds, kind, ops,
+                         limit=float(settings_values['max_steps']), counter=(*counters, 'iterations'),
+                         seconds_counter=(*counters, 'trace_seconds'))]
+    if mesh.kind == TETRAHEDRON_MESH and settings_values['magnetic_field_physics']:
+        chunks = max(1, math.ceil(mesh.n_elements / _CORNER_CHUNK))
+        items.append(te.TimeItem('magnetic source B corner table', 'table', 1, 'bounded',
+                                 (te.PythonCalls(_CORNER_TABLE_CALLS * chunks),
+                                  te.HostStream(_CORNER_TABLE_BYTES * float(mesh.n_elements)))))
+    return te.TimeEstimate(tuple(items))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):

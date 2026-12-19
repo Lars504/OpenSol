@@ -201,6 +201,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   derived values raise on tetrahedra. The mirror-plane totals (unfolded energy / linkage, mirror_factor) are checked
   by the 'reference_half' run of magnetic_ac_3d_coil_inductance (`selftests_ac_fem3d`); the slab self-tests check
   only fields beside a symmetry face. Not done: nodal B display.
+- Pointwise B (`flux_sampler`, read by charged_particle_tracing): the element means plus mu (X_k - mean X) at the
+  four corners, X = mu0 T - grad u (linear on affine elements; B_r stays in the means), built lazily from
+  `_flux_drive` = (assembled mu, total-T dofs) that `_update_fields` records with the means and solution_state keeps
+  by reference: coil currents are live values, so a restored snapshot must not read the current ones. A new B term
+  joins `_chunk_flux`, and `_build_flux_sampler` too unless it is constant per element. Linear order without a coil
+  returns the means (exact, no corner table).
 - Self-tests that read volumes: the sample lattice has 96 points along the longest side whatever the element count
   (`fem/domain3d.py`), so a slender box makes the reads cheap, a coarser mesh does not.
 - Lorentz force (both 3D layouts; totals and unfolding in `core.body_totals`, `lorentz3d` keeps rule_positions):

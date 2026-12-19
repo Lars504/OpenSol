@@ -18,7 +18,8 @@ from ...core.constants import C0, DTYPE, ELEMENTARY_CHARGE, TETRAHEDRON_MESH, TR
 from ...core.metric import ring_angle
 from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver
-from ...fem.field_samplers import ElementVectorSampler, LagrangeGradientSampler, MagneticFluxSampler, locate_points
+from ...fem.field_samplers import (ElementLinearVectorSampler, ElementVectorSampler, LagrangeGradientSampler,
+                                   MagneticFluxSampler, locate_points)
 from ...fem.sampling import Location
 from .tracer import (AXISYMMETRIC, FLYING, INTERACTIONS, INVALID_START, MAX_STEPS, METHODS, PLANAR, SPACE,
                      STATUS_NAMES, STEP_UNDERFLOW, STOPPED, around_axis, azimuth, kinetic_energy, momentum_per_mass,
@@ -89,9 +90,10 @@ class LocatedParticles:
 
 class MeshParticleFields:
     """tracer ParticleFields on a TriangleDomain (frame planar / axisymmetric) or a TetrahedronDomain (frame 3d): E and
-    V from a LagrangeGradientSampler, B from a MagneticFluxSampler (triangles) or an ElementVectorSampler
-    (tetrahedra); either may be None (absent: 0). free: host bool per element where particles fly; face_wall /
-    element_wall: wall index per mesh edge (2D) / face (3D) and per element (-1: unclaimed)."""
+    V from a LagrangeGradientSampler, B from a MagneticFluxSampler (triangles) or the magnetic source's flux_sampler()
+    (tetrahedra: ElementVectorSampler / ElementLinearVectorSampler); either may be None (absent: 0). free: host bool
+    per element where particles fly; face_wall / element_wall: wall index per mesh edge (2D) / face (3D) and per
+    element (-1: unclaimed)."""
 
     def __init__(self, domain, frame, free, electric, magnetic, face_wall, element_wall):
         mesh = domain.mesh
@@ -642,9 +644,10 @@ class ChargedParticlePhysics(PhysicsSolver):
             name = self.magnetic_physics
             magnetic = self._source(name)
             expected = MAGNETIC_SOURCE_LABELS[self.dimensions]
-            if getattr(magnetic, 'type_label', None) != expected:
+            if getattr(magnetic, 'type_label', None) != expected or (self.dimensions == 3
+                                                                      and not hasattr(magnetic, 'flux_sampler')):
                 raise TypeError(f"{self._label()}: magnetic source '{name}' ({type(magnetic).__name__}) is no "
-                                f'{expected} physics')
+                                f'{expected} physics on an element mesh')
             self._check_frame(name, magnetic)
         return electric, magnetic
 
@@ -654,7 +657,9 @@ class ChargedParticlePhysics(PhysicsSolver):
                              'axisymmetric): set the same')
 
     def _source_fields(self):
-        """(digest, (dofs, V) or None, B input or None) of the sources' latest solves, or None while one is unsolved."""
+        """(digest, (dofs, V) or None, B input or None) of the sources' latest solves, or None while one is unsolved;
+        B input: (dofs, A) on triangles, the source's flux_sampler() on tetrahedra (kept there per solve, digested
+        once)."""
         electric, magnetic = self._sources()
         if any(solver is not None and int(solver.n_solves) == 0 for solver in (electric, magnetic)):
             return None
@@ -670,12 +675,10 @@ class ChargedParticlePhysics(PhysicsSolver):
                 dofs, values = magnetic.fem_field('A')
                 values = np.ascontiguousarray(to_host(values), dtype=np.float64)
                 magnetic_input = (dofs, values)
+                digest.update(b'B' + values.tobytes())
             else:
-                values = np.ascontiguousarray(np.column_stack(
-                    [np.asarray(to_host(magnetic.lagrange_field(f'B_{axis}')[1]), dtype=np.float64)
-                     for axis in 'xyz']))
-                magnetic_input = values
-            digest.update(b'B' + values.tobytes())
+                magnetic_input = magnetic.flux_sampler()
+                digest.update(b'B' + magnetic_input.fingerprint())
         return digest.digest(), electric_input, magnetic_input
 
     def _ensure(self, required) -> bool:
@@ -709,7 +712,7 @@ class ChargedParticlePhysics(PhysicsSolver):
         elif self.dimensions == 2:
             magnetic = MagneticFluxSampler(self.domain, *magnetic_input, axisymmetric=self.frame == AXISYMMETRIC)
         else:
-            magnetic = ElementVectorSampler(self.domain, magnetic_input)
+            magnetic = magnetic_input
         fields = MeshParticleFields(self.domain, self.frame, self.free, electric, magnetic, self.face_wall,
                                     self.element_wall)
         top_momentum = self._top_momentum(electric_input)
@@ -747,7 +750,7 @@ class ChargedParticlePhysics(PhysicsSolver):
     def automatic_step(self, top_momentum, magnetic) -> float:
         """time_step 0: the least of max_time, TRANSIT_FRACTION x the SIZE_PERCENTILE element size / the top speed and
         1 / steps_per_gyration of the shortest gyration period 2 pi m / (|q| B_max) (B_max over the free element
-        centroids)."""
+        centroids; tetrahedra: over their values, corners where B is linear per element)."""
         candidates = [self.max_time]
         if top_momentum > 0.0:
             speed = top_momentum / math.sqrt(1.0 + (top_momentum / C0) ** 2)
@@ -760,12 +763,12 @@ class ChargedParticlePhysics(PhysicsSolver):
     def _largest_flux(self, magnetic) -> float:
         if magnetic is None:
             return 0.0
-        if isinstance(magnetic, ElementVectorSampler):
-            values = magnetic.values[self.free]
+        if isinstance(magnetic, (ElementVectorSampler, ElementLinearVectorSampler)):
+            values = magnetic.values[self.free]   # (k, 3) or (k, 4, 3): |B| of a linear B peaks at a corner
         else:
             values, valid = magnetic(self.domain.host_centroids(False)[self.free])
             values = values[valid]
-        return float(np.linalg.norm(values, axis=1).max()) if len(values) else 0.0
+        return float(np.linalg.norm(values, axis=-1).max()) if len(values) else 0.0
 
     # --- snapshot solutions (solver_hooks.SolutionStateSolver) ---------------
     def solution_state(self, materials=False) -> dict:
