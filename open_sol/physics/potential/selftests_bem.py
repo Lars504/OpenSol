@@ -6,13 +6,13 @@ plane, the refused single conductor) and on axisymmetric (r, z) ring panels (an 
 its field outside, two coaxial spheres, a sphere above a ground plane, a thin disc C = 8 eps0 a), the sphere pair,
 the sphere above the plane, the coax and the coaxial ring spheres also by method 'aca' (fem.bem_hmatrix, on the same
 panels; with its point sums at probe grids); the model path on planar triangles (two wires: matrix, charges, energy,
-probe), on axisymmetric triangles (a sphere against the axis) and on gmsh tetrahedra (sphere above the ground plane,
-charge drive; skipped without gmsh). Physics modules and scipy inside the checks; registered by
-definition_bem.register. BEM_EXTERIOR_SELFTEST_CASES (registered by the potential definition): the FEM-BEM exterior
-of fem.bem_coupling at kernel level (a cube surface: the flux of a point source, alone and with an insulating plane's
-image; a square: the energy of a dipole trace and the planar gauge; a ring-panel sphere: the Steklov eigenvalues
-(l + 1) / a of l = 0, 1) and on models (two wires in a small planar electrostatics window; a sphere on gmsh tetrahedra,
-skipped without gmsh)."""
+probe; its SPICE export read back by core.circuit_netlist), on axisymmetric triangles (a sphere against the axis,
+its export too) and on gmsh tetrahedra (sphere above the ground plane, charge drive; skipped without gmsh). Physics
+modules and scipy inside the checks; registered by definition_bem.register. BEM_EXTERIOR_SELFTEST_CASES (registered
+by the potential definition): the FEM-BEM exterior of fem.bem_coupling at kernel level (a cube surface: the flux of
+a point source, alone and with an insulating plane's image; a square: the energy of a dipole trace and the planar
+gauge; a ring-panel sphere: the Steklov eigenvalues (l + 1) / a of l = 0, 1) and on models (two wires in a small
+planar electrostatics window; a sphere on gmsh tetrahedra, skipped without gmsh)."""
 import math
 
 import numpy as np
@@ -359,6 +359,9 @@ _WIRE_SPACING = 4e-3               # m, centre distance d = 4 a
 _WIRE_ELEMENT = 2e-4               # m (curved P2 circle edges; panel_refinement 1: 2 chords per edge)
 _WIRE_EPS_R = 2.0
 _MODEL_TOLERANCE = 1e-2            # relative (C', charges, energy, E), absolute V (of 1 V)
+_SUBCKT_TOLERANCE = 1e-8           # SPICE export read back, of max |C| (12 digits written; branches within 1e-9 of
+                                   # the diagonal dropped as round-off)
+_MATRIX = 'cap'                    # the capacitance_matrix feature of the model cases (its export: cap.sub)
 
 
 def _wire_spec():
@@ -368,7 +371,7 @@ def _wire_spec():
                 GeometrySpec('middle', 'point', {'x': cx, 'y': cy})]
     features = [FeatureSpec('left', 'conductor', ['left_wire'], {'drive': 'voltage', 'voltage': 1.0}),
                 FeatureSpec('right', 'conductor', ['right_wire'], {'drive': 'voltage', 'voltage': 0.0}),
-                FeatureSpec('cap', 'capacitance_matrix', [], {'convention': 'maxwell'}),
+                FeatureSpec(_MATRIX, 'capacitance_matrix', [], {'convention': 'maxwell'}),
                 FeatureSpec('probe', 'potential_probe', ['middle'])]
     return ModelSpec(
         title='Self-test: electrostatics BEM, two parallel wires (planar)',
@@ -380,6 +383,52 @@ def _wire_spec():
         derived_values=[DerivedValueSpec('energy', f'{PHYSICS}_electric_energy', operation='expression')])
 
 
+def _check_subckt(checks, matrix):
+    """The SPICE export of a capacitance_matrix result read back by core.circuit_netlist.parse_netlist (the subcircuit
+    instanced with its pin ref grounded): capacitors only, whose values (to ground: the capacitance to the reference;
+    between two pins: the branch capacitance; a branch dropped as round-off: 0) give the mutual form of the result's
+    Maxwell matrix C (diagonal the row sums, off-diagonal -C_ij; planar 2D per metre, written for 1 m: the same
+    numbers) within _SUBCKT_TOLERANCE of max |C|."""
+    from ...core.circuit_netlist import parse_netlist
+    names = [str(name) for name in matrix['names']]
+    text = str(matrix.get('export_text', ''))
+    header = f".subckt {_MATRIX} {' '.join(names)} ref"
+    exported = matrix.get('export_file') == f'{_MATRIX}.sub' and header in text.split('\n')
+    checks.add('subckt file', exported, value=matrix.get('export_note'))
+    if not exported:
+        return
+    try:
+        netlist = parse_netlist(f"{text}\nXdut {' '.join(names)} 0 {_MATRIX}\n.end\n", 'capacitance_matrix export')
+    except ValueError as error:
+        checks.add('subckt parses', False, value=str(error))
+        return
+    kinds = sorted({element.kind for element in netlist.elements})
+    checks.add('subckt capacitors only', kinds == ['C'] and not netlist.couplings, value=kinds)
+    terminal = {index: names.index(node) for index, node in enumerate(netlist.nodes) if node in names}
+    maxwell = np.array(matrix['capacitance'], dtype=np.float64)
+    maxwell = 0.5 * (maxwell + maxwell.T)   # the export writes the symmetric part
+    expected = -maxwell
+    np.fill_diagonal(expected, maxwell.sum(axis=1))
+    measured = np.zeros_like(maxwell)
+    for element in netlist.elements:
+        if element.kind != 'C':
+            continue
+        ends = [None if node == -1 else terminal.get(node, -1) for node in element.nodes]
+        if -1 in ends or ends == [None, None]:   # an internal node or both ends grounded: no branch of the matrix
+            measured[...] = math.nan
+            continue
+        i, j = ends
+        if i is None or j is None:
+            k = j if i is None else i
+            measured[k, k] += element.value
+        else:
+            measured[i, j] += element.value
+            measured[j, i] += element.value
+    checks.add_error('subckt capacitors = mutual C',
+                     float(np.max(np.abs(measured - expected)) / np.max(np.abs(maxwell))), _SUBCKT_TOLERANCE,
+                     value=measured.tolist(), expected=expected.tolist())
+
+
 def _check_wires(results_by_name):
     """C' = pi eps / acosh(d / 2 a) per metre (Maxwell [[C', -C'], [-C', C']], mutual C'), charges +-C' (1 V / 0 V),
     W' = C' / 2, and at the midpoint V = 1/2 and E_x = 1 V / (acosh(d / 2 a) x0), x0 = sqrt((d / 2)^2 - a^2) (the
@@ -389,7 +438,7 @@ def _check_wires(results_by_name):
     permittivity = EPS0 * _WIRE_EPS_R
     beta = math.acosh(0.5 * _WIRE_SPACING / _A)
     capacitance = math.pi * permittivity / beta
-    matrix = results.result(PHYSICS, 'cap')
+    matrix = results.result(PHYSICS, _MATRIX)
     checks.add('matrix names', list(matrix['names']) == ['left', 'right'], value=list(matrix['names']))
     maxwell = np.array(matrix['capacitance'], dtype=np.float64)
     expected = capacitance * np.array([[1.0, -1.0], [-1.0, 1.0]])
@@ -397,6 +446,7 @@ def _check_wires(results_by_name):
                      value=maxwell.tolist(), expected=expected.tolist())
     checks.add_relative('mutual C', np.array(matrix['mutual_capacitance'], dtype=np.float64)[0, 1], capacitance,
                         _MODEL_TOLERANCE)
+    _check_subckt(checks, matrix)
     for name, sign in (('left', 1.0), ('right', -1.0)):
         checks.add_relative(f'charge {name}', results.result(PHYSICS, name)['charge'], sign * capacitance,
                             _MODEL_TOLERANCE)
@@ -422,7 +472,7 @@ def _axisymmetric_spec():
     geometry = [GeometrySpec('sphere', 'circle', {'cx': 0.0, 'cy': _AXI_CENTRE, 'r': _RADIUS}),
                 GeometrySpec('beside', 'point', {'x': _AXI_PROBE * _RADIUS, 'y': _AXI_CENTRE})]
     features = [FeatureSpec('ball', 'conductor', ['sphere'], {'drive': 'voltage', 'voltage': 1.0}),
-                FeatureSpec('cap', 'capacitance_matrix', [], {'convention': 'maxwell'}),
+                FeatureSpec(_MATRIX, 'capacitance_matrix', [], {'convention': 'maxwell'}),
                 FeatureSpec('probe', 'potential_probe', ['beside'])]
     settings = {GEOMETRY_SETTING: AXISYMMETRIC, 'panel_refinement': 1}
     return ModelSpec(
@@ -440,8 +490,9 @@ def _check_axisymmetric_sphere(results_by_name):
     checks = SubChecks()
     results = results_by_name['sphere']
     capacitance = 4.0 * math.pi * EPS0 * _RADIUS
-    checks.add_relative('C', np.array(results.result(PHYSICS, 'cap')['capacitance'], dtype=np.float64)[0, 0],
-                        capacitance, _AXI_TOLERANCE)
+    matrix = results.result(PHYSICS, _MATRIX)
+    checks.add_relative('C', np.array(matrix['capacitance'], dtype=np.float64)[0, 0], capacitance, _AXI_TOLERANCE)
+    _check_subckt(checks, matrix)
     checks.add_relative('charge', results.result(PHYSICS, 'ball')['charge'], capacitance, _AXI_TOLERANCE)
     checks.add_relative('energy', float(results.summary()['derived']['energy']), 0.5 * capacitance, _AXI_TOLERANCE)
     probe = results.result(PHYSICS, 'probe')
@@ -468,7 +519,7 @@ def _sphere_specs():
         return {}
     geometry = [GeometrySpec('sphere', 'sphere', {'cx': _CENTRE[0], 'cy': _CENTRE[1], 'cz': _CENTRE[2], 'r': _RADIUS})]
     features = [FeatureSpec('ball', 'conductor', ['sphere'], {'drive': 'charge', 'charge': _CHARGE}),
-                FeatureSpec('cap', 'capacitance_matrix', [], {'convention': 'maxwell'})]
+                FeatureSpec(_MATRIX, 'capacitance_matrix', [], {'convention': 'maxwell'})]
     settings = {'panel_refinement': 1, 'ground_plane': True, 'ground_position': _GROUND_Z, 'field_output': False}
     mesh = MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_SIZES[0], max_ratio=1.3,
                     mesher='gmsh', geometry_order=2, refinements=[RefinementSpec('sphere', _SIZES[1])])
@@ -488,7 +539,7 @@ def _check_sphere_model(results_by_name):
     results = results_by_name['sphere']
     capacitance = sphere_plane_capacitance(_RADIUS, _CENTRE[2] - _GROUND_Z, EPS0)
     checks = SubChecks()
-    checks.add_relative('C', np.array(results.result(PHYSICS, 'cap')['capacitance'], dtype=np.float64)[0, 0],
+    checks.add_relative('C', np.array(results.result(PHYSICS, _MATRIX)['capacitance'], dtype=np.float64)[0, 0],
                         capacitance, _SPHERE_MODEL_TOLERANCE)
     checks.add_relative('voltage', results.result(PHYSICS, 'ball')['voltage'], _CHARGE / capacitance,
                         _SPHERE_MODEL_TOLERANCE)
@@ -536,8 +587,11 @@ BEM_SELFTEST_CASES = (
                      f'circle edges, panel_refinement 1), eps_r {_WIRE_EPS_R:g}: wires a = 1 mm, d = 4 a, at 1 V and '
                      "0 V. Maxwell matrix C' [[1, -1], [-1, 1]], C' = pi eps / acosh(d / 2 a); mutual C'; charges "
                      "+-C'; energy C' / 2 (derived value); midpoint probe V = 1/2, E_x = 1 V / (acosh(d / 2 a) x0), x0 "
-                     f'= sqrt(d^2 / 4 - a^2), E_y = 0; each within {_MODEL_TOLERANCE:g}. error = number of failed '
-                     'sub-checks, tolerance 0.'),
+                     f'= sqrt(d^2 / 4 - a^2), E_y = 0; each within {_MODEL_TOLERANCE:g}. The SPICE export '
+                     f'{_MATRIX}.sub read back by core.circuit_netlist.parse_netlist: capacitors only, equal to the '
+                     'mutual form of the Maxwell matrix (the branch C\' between the wires; the round-off branches to '
+                     f'ref dropped) within {_SUBCKT_TOLERANCE:g} of max |C|. error = number of failed sub-checks, '
+                     'tolerance 0.'),
         specs=lambda: {'wires': _wire_spec()}, check=_check_wires,
         variants=(SelfTestVariant('gpu', tolerance=0.0, backend='gpu'),)),
     SelfTestCase(
@@ -549,7 +603,9 @@ BEM_SELFTEST_CASES = (
                      'drawn as a circle centred on the axis (its axis edges are no panels) at 1 V. C = 4 pi eps0 a '
                      '(Maxwell matrix and the charge), energy C / 2 (derived value), a probe at r = '
                      f'{_AXI_PROBE:g} a beside the centre: V = a / r, E_x = a / r^2 (1 V), E_y = 0; each within '
-                     f'{_AXI_TOLERANCE:g}. error = number of failed sub-checks, tolerance 0.'),
+                     f'{_AXI_TOLERANCE:g}; the SPICE export {_MATRIX}.sub read back by parse_netlist: one capacitor '
+                     f'to ref equal to C_11 within {_SUBCKT_TOLERANCE:g}. error = number of failed sub-checks, '
+                     'tolerance 0.'),
         specs=lambda: {'sphere': _axisymmetric_spec()}, check=_check_axisymmetric_sphere, backends=('cpu',)),
     SelfTestCase(
         name='electrostatics_bem_sphere_ground_plane',

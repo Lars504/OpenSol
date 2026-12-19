@@ -71,8 +71,8 @@ _APPLIED_PARAMS = tuple(
           follows_parameters=True,
           help='Potential of the applied field at the coordinate origin (x = y = z = 0): far away the potential tends '
                'to applied_potential - E0 . x. With the field 0 and this value set, 3D and axisymmetric: the potential '
-               'at infinity (planar 2D: no effect). A grounded plane outside the exterior needs the applied potential '
-               '0 V on it.',
+               'at infinity (planar 2D: no effect without a grounded plane, where the level is free; validation '
+               'warns). A grounded plane outside the exterior needs the applied potential 0 V on it.',
           tip='Potential of the imposed far field at the coordinate origin.'),)
 _APPLIED_NAMES = tuple(param.name for param in _APPLIED_PARAMS)
 
@@ -156,7 +156,8 @@ def _plane_problem(vctx, physics_type, feature) -> str | None:
 def _issues(kind):
     """validate hook: one per physics; no infinite elements or periodic conditions; no other feature on an exterior
     face; plane faces (the window faces it leaves out) one per axis, insulating (nothing, symmetry) or grounded (a 0 V
-    voltage); axisymmetric: not the axis x_lo, planes z = const only."""
+    voltage); axisymmetric: not the axis x_lo, planes z = const only; a warning for an applied_potential that cannot
+    act (planar 2D without a grounded plane)."""
     def issues_of(vctx, physics_spec, feature_spec, values):
         path = feature_path(physics_spec, feature_spec)
         issues = []
@@ -206,16 +207,36 @@ def _issues(kind):
                     issues.append(Issue('error', path, f"{feature.type} '{feature.name}' on {', '.join(on_plane)}: "
                                                        'a window face outside the exterior is an infinite plane; it '
                                                        f'takes no {problem}'))
+        grounded = _grounded_faces(vctx, physics_spec)
         issues.extend(Issue('error', path, text)
-                      for text in _applied_problems(vctx, physics_spec, planes, values, axisymmetric))
+                      for text in _applied_problems(vctx, planes, grounded, values, axisymmetric))
+        potential = float((values or {}).get('applied_potential') or 0.0)
+        if potential and not vctx.spec.is_3d and not axisymmetric and not grounded & set(planes):
+            issues.append(Issue('warning', path, f'applied_potential {potential:g} V has no effect in planar 2D '
+                                                 'without a grounded plane: the net flux into the exterior is held '
+                                                 'at 0 and the potential at infinity is free, so the voltage '
+                                                 'reference sets the level and only applied_field_x / _y act (the '
+                                                 'solution is that of applied_potential 0). It counts in 3D, '
+                                                 'axisymmetric, or beside a grounded plane (where it must vanish on '
+                                                 'the plane); set it to 0 here.'))
         return issues
     return issues_of
 
 
-def _applied_problems(vctx, physics_spec, planes, values, axisymmetric=False) -> list:
+def _grounded_faces(vctx, physics_spec) -> set:
+    """Entities of the enabled voltage features (on a plane face: a grounded plane; _plane_problem checks it is
+    0 V)."""
+    grounded = set()
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type == 'voltage':
+            grounded |= _entities(vctx.spec, feature.selection)
+    return grounded
+
+
+def _applied_problems(vctx, planes, grounded, values, axisymmetric=False) -> list:
     """The applied field against the planes (set_exterior_applied_field checks the potential level at the solve): no
     z component in 2D, no r (x) component axisymmetric, parallel to an insulating plane, normal to a grounded one (a
-    face of an enabled voltage feature)."""
+    plane face in `grounded`: _grounded_faces)."""
     field = {axis: float((values or {}).get(f'applied_field_{axis}') or 0.0) for axis in 'xyz'}
     problems = []
     if not vctx.spec.is_3d and field['z']:
@@ -223,10 +244,6 @@ def _applied_problems(vctx, physics_spec, planes, values, axisymmetric=False) ->
     if axisymmetric and field['x']:
         problems.append('an axisymmetric applied field lies along the axis: applied_field_x (radial) must be 0, '
                         'applied_field_y is the z component')
-    grounded = set()
-    for feature in physics_spec.features:
-        if feature.enabled and feature.type == 'voltage':
-            grounded |= _entities(vctx.spec, feature.selection)
     for face in planes:
         axis = face[0]
         if face in grounded:

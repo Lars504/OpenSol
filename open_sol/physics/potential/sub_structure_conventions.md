@@ -568,11 +568,13 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Applied field (`applied_field_*`, `applied_potential`; `set_exterior_applied_field`, followed by reused sweeps): the
   incident load (fem.bem_coupling header) joins `extra` in `_re_solve`, kept per (block object, field); a new field
   only marks the source dirty. The level on a grounded plane is checked at the solve (`incident_plane_problems`;
-  validation checks only the components). `exterior_flux` subtracts the load sum of the last solve (`_incident_total`,
-  in solution_state). Terminal-matrix solves leave it out (columns are differences). Analytic coverage: the examples
-  `dielectric_cylinder_open_exterior_bem`, `wire_above_ground_plane_bem` (grounded plane, no field),
-  `dielectric_sphere_open_exterior_bem_3d` (three image planes), `dielectric_sphere_open_exterior_bem_axisymmetric`
-  (ring panels: V, K, Maue's W; grounded plane z = 0, axial field, sweep over eps).
+  validation checks only the components and warns of a planar 2D applied_potential without a grounded plane: the
+  net flux held at 0 leaves the constant part of u_inc without load, so it would act on nothing). `exterior_flux`
+  subtracts the load sum of the last solve (`_incident_total`, in solution_state). Terminal-matrix solves leave it
+  out (columns are differences). Analytic coverage: the examples `dielectric_cylinder_open_exterior_bem`,
+  `wire_above_ground_plane_bem` (grounded plane, no field), `dielectric_sphere_open_exterior_bem_3d` (three image
+  planes), `dielectric_sphere_open_exterior_bem_axisymmetric` (ring panels: V, K, Maue's W; grounded plane z = 0,
+  axial field, sweep over eps).
 
 ## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`)
 - PotentialPhysics designs the kind's xx / yy coefficient arrays (sigma_dc or eps_dc; the coefficient carries
