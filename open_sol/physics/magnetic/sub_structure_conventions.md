@@ -894,7 +894,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Sliding interface (`sliding3d.py`, `definition_sliding3d.py`, `add_sliding_interface`): a rotor of any shape turns
   rigidly (prescribed speed, or motion 'dynamic' below); the mesh faces between rotor and stator (solved elements) are
   the sliding surface. Matching ties, not mortar: the surface must repeat under one pitch 2 pi / N (both sides meshed
-  with N equal segments, e.g. `fem.prism_layers.polar_prism_mesh`; checked at the build) and the rotor is step-locked
+  with N equal segments: `fem.prism_layers.polar_prism_mesh`, in a model `MeshSpec.polar_segments`; checked at the
+  build) and the rotor is step-locked
   (theta / pitch an integer at every step end: speed x time_step a multiple of 60 / N rpm s, initial_angle a multiple of
   the pitch, the study's steps whole time_steps; else ValueError at add / the step). Gotchas:
   - The first build splits the dofs once (every surface edge gets a rotor-side copy, numbered after the edges); the
@@ -933,9 +934,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     impedance boundaries (one dof split), a moving_conductor in the rotor, mirror planes not normal to the axis (a plane
     containing the axis would mirror the spin), a periodic sector about another axis or a
     translation across the axis, infinite elements touching the rotor, rotor and stator sharing nodes off the surface.
-  - Scripts only, no example: no model-file mesh yields the N-segment surface. Builtin Kuhn cubes are not
-    invariant under a quarter turn (their diagonals), swept meshes split prisms by node-index keys and gmsh gives no
-    equal segments; only `polar_prism_mesh` (passed in by the self-tests) does. A mesher option for it would unlock one.
+  - Model meshes: only swept tetrahedra with `MeshSpec.polar_segments` (model sub file "Swept prism layers") yield
+    the N-segment surface; builtin Kuhn cubes are not invariant under a quarter turn (their diagonals), the free swept
+    footprint splits prisms by node-index keys and gmsh gives no equal segments. Validate (`_mesh_issues`) refuses
+    every other mesh, an axis other than z, centre_x / _y off the window centre and segments not dividing N; whether
+    the rotor's boundary lies on a ring (a z cylinder centred on the window at a ring radius) stays the build's check.
+    The model polar mesh is closed (no sector): a periodic sector about the axis is scripts only (`polar_prism_mesh(
+    cells=)`). Example `pm_rotor_sliding_interface_3d` (torque vs angle, the torque self-test's closed form with an
+    iron yoke of mu_r 1e4 in place of the ideal iron cylinder).
 
 ## Machine outputs (`machine_outputs.py` + `definition_machine.py`; both transient types with a rotor)
 - Features `machine_outputs` (table + `<feature>_<quantity>` scalars, a ScalarFeature) and `machine_series`

@@ -1848,6 +1848,28 @@ MESH_PARAMS = (
                'rectangles; spheres, other x / y prisms and tapers are tagged per element (a warning). The x / y PML '
                'ring has pml_layers layers. Refused: size_points, x / y axes options, dx_x / dx_y unlike dx, face '
                'sizes on x / y faces, where edges / surface.'),
+    Param('polar_segments', 'int', 0, label='Polar segments', unit='1', min=0.0,
+          visible_if=(('sweep_axis', ('z',)),),
+          tip='Above 0: instead of free triangles the x-y plane gets a structured polar grid of this many equal '
+              'angular cells around the vertical line through the middle of the domain, with a ring at every '
+              'circle or z cylinder drawn around that line, and an outer ring out to the domain sides. Its '
+              'pattern repeats when turned by one cell, which a sliding interface (a turning rotor) needs.\n\n'
+              "Rings are spaced at most 'Cell size' apart (smaller inside refined objects); the layers along z "
+              'are made as usual. Other objects get a staircase of the polar cells. 0: free triangles.',
+          help="Swept tetrahedra (sweep_axis 'z') only; 0 = the free footprint of mesher. N >= 3: the footprint is a "
+               'structured polar grid of N equal angular cells (start at angle 0 along +x) about the z axis through '
+               'the window centre (size_x / 2, size_y / 2): rings at the radius of every circle / z cylinder '
+               'centred on that axis (within the plane tolerance) and smaller than 0.99 x the inscribed radius '
+               'min(size_x, size_y) / 2, each annulus between them cut into equal rings no wider than dx (the '
+               'smallest refinement dx of an object holding that annulus at any of the N angles), a last ring '
+               'one such width inside the inscribed circle, then one ring of cells out to the window sides (the '
+               'corners as extra nodes); each annulus cell split along its diagonal from angle k inside to k + 1 '
+               'outside and every prism by the arrow keys of fem.prism_layers.polar_footprint, so the mesh inside '
+               'the last ring is invariant under a turn by 360 / N deg: the sliding surface of a sliding_interface '
+               '(axis z through the window centre, segments dividing N) at a ring radius. Element counts exact '
+               '(about 3 x 2 N x rings x layers). Objects other than these circles and window-filling boxes are '
+               'tagged per element (a warning). Refused: absorbing (PML) or periodic x / y faces, boundary_layers; '
+               'mesher, h_min, curvature_factor and edge sizes are unused.'),
     Param('geometry_order', 'int', 1, label='Element geometry order', unit='1', min=1.0, max=2.0,
           visible_if=(('kind', (TETRAHEDRON_MESH,)),),
           tip='2 bends the edges of the tetrahedra on spheres and cylinders onto the true surface (curved elements); '

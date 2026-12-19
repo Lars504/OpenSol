@@ -1,6 +1,7 @@
 """Self-tests of swept prism layers (CPU, no gmsh, specs() empty, check({}) directly): the
-minimum-vertex split (conformity, counts, volume, a P2 patch test, periodic partners) and the model path (estimate vs
-built, layer planes, conforming walls, refusals)."""
+minimum-vertex split (conformity, counts, volume, a P2 patch test, periodic partners), the polar footprint's box ring
+(conformity, a segment-periodic ring) and the model path (estimate vs built, layer planes, conforming walls,
+refusals)."""
 import math
 
 import numpy as np
@@ -27,6 +28,12 @@ _BALL = {'cx': 1.5 * _UM, 'cy': 2.5 * _UM, 'cz': 0.3 * _UM, 'r': 0.25 * _UM}
 _ESTIMATE_RTOL = 0.3            # estimated vs built elements (the 2D TRIANGLE_FILL)
 _DISC_RTOL = 0.03               # disc membership volume vs pi r^2 h (faceted outline at curvature_factor 0.3)
 _BALL_RTOL = 0.35               # sphere tagged per element (staircase of 0.25 um prisms)
+# polar footprint with a box ring: 12 cells (every box corner off the rays: corner fans), rings, two layers [m]
+_POLAR_RADII = (0.0, 0.3, 0.6, 0.8)
+_POLAR_CELLS = 12
+_POLAR_BOX = (-1.3, -1.0, 1.5, 1.1)
+_POLAR_Z = (0.0, 0.2, 0.5)
+_POLAR_RING = 1                 # index into _POLAR_RADII[1:] of the ring checked as a sliding surface (0.6)
 
 
 def _square_triangles(periodic=False):
@@ -80,6 +87,38 @@ def _split_checks(add):
         add('repeated_key_refused', False)
     except ValueError as exc:
         add('repeated_key_refused', True, str(exc))
+
+
+def _polar_box_checks(add):
+    """polar_prism_mesh with a box ring whose corners fall between rays: volume = the box and boundary faces = its
+    surface, all on its sides (the corner fans and the arrow split conform); the faces on an inner ring turned by one
+    cell land on faces of that ring (segment periodicity of a sliding surface)."""
+    from scipy.spatial import cKDTree
+    from .assembly3d import face_areas_3d
+    from .prism_layers import polar_prism_mesh
+    mesh = polar_prism_mesh(_POLAR_RADII, _POLAR_CELLS, _POLAR_Z, box=_POLAR_BOX)
+    x0, y0, x1, y1 = _POLAR_BOX
+    sides = (x1 - x0, y1 - y0, _POLAR_Z[-1] - _POLAR_Z[0])
+    volume = float(mesh.volumes().sum())
+    add('polar_box_volume', abs(volume / math.prod(sides) - 1.0) <= _EXACT_RTOL, volume)
+    boundary = np.flatnonzero(mesh.face_elements[:, 1] < 0)
+    surface = 2.0 * (sides[0] * sides[1] + sides[1] * sides[2] + sides[2] * sides[0])
+    tagged = sum(len(faces) for faces in mesh.face_tags.values())
+    add('polar_box_conforming', abs(float(face_areas_3d(mesh, boundary).sum()) / surface - 1.0) <= _EXACT_RTOL
+        and tagged == len(boundary), {'boundary_faces': len(boundary), 'tagged': tagged})
+    radius = _POLAR_RADII[1:][_POLAR_RING]
+    on_ring = np.abs(np.hypot(mesh.points[:, 0], mesh.points[:, 1]) - radius) <= 1e-12
+    ring_faces = np.sort(mesh.faces[on_ring[mesh.faces].all(axis=1)].astype(np.int64), axis=1)
+    angle = 2.0 * math.pi / _POLAR_CELLS
+    nodes = mesh.points[ring_faces.ravel()]
+    turned = np.column_stack([math.cos(angle) * nodes[:, 0] - math.sin(angle) * nodes[:, 1],
+                              math.sin(angle) * nodes[:, 0] + math.cos(angle) * nodes[:, 1], nodes[:, 2]])
+    distance, image = cKDTree(mesh.points).query(turned)
+    images = np.sort(image.reshape(-1, 3), axis=1)
+    keys = {tuple(row) for row in ring_faces.tolist()}
+    landed = sum(tuple(row) in keys for row in images.tolist())
+    add('polar_ring_turns_onto_itself', len(ring_faces) == 2 * 2 * _POLAR_CELLS and float(distance.max()) <= 1e-12
+        and landed == len(ring_faces), {'faces': len(ring_faces), 'landed': landed})
 
 
 def _patch_checks(add):
@@ -203,6 +242,7 @@ def _check_split(results_by_name):
     add = checks.add
 
     _split_checks(add)
+    _polar_box_checks(add)
     _patch_checks(add)
     _periodic_checks(add)
     return checks_result(checks)
@@ -231,7 +271,10 @@ SWEPT_PRISMS_SELFTEST_CASES = (
             f'surface, all on its sides ({_EXACT_RTOL:g}: conforming); a random order key still conforms; a '
             'prism repeating a key is refused; P2 diffusion (k = 1) reproduces u = x^2 + 2 y^2 - 3 z^2 + x y + y z '
             f'from its boundary values within {_EXACT_RTOL:g}; with periodic_order_key on x and y the Lagrange P2 '
-            'periodic partners exist on x, y and z. error = failed sub-checks, tolerance 0.'),
+            'periodic partners exist on x, y and z. polar_prism_mesh (4 rings, 12 cells, 2 layers) with a box '
+            'ring whose four corners fall between rays: volume = the box and the boundary faces = its surface on its '
+            f'sides ({_EXACT_RTOL:g}: the corner fans and arrow split conform); the 48 faces on the 0.6 ring turned '
+            'by one cell land on faces of that ring (a sliding surface). error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_split,
         max_wall_time=120.0),

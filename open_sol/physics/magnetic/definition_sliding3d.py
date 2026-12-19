@@ -24,6 +24,7 @@ _REFUSED = {'external_circuit': 'its sub-steps land between the step-locked roto
             'thin_layer': 'one dof split per model (not combined)',
             'impedance_boundary': 'one dof split per model (not combined)'}
 _LOCK_TOLERANCE = 1e-6   # = sliding3d.STEP_LOCK_TOLERANCE
+_CENTRE_RTOL = 1e-6      # x the polar mesh centre coordinates: a sliding axis this far off it is refused
 _DYNAMIC = (('motion', ('dynamic',)),)
 
 
@@ -52,7 +53,10 @@ _DESCRIPTION = (
     'Rotor of any shape (the selected objects, with an air layer around them) turning rigidly about the axis through '
     'the centre at a prescribed speed, joined to the stator across the mesh faces between them (the sliding surface). '
     'Both sides of the surface must be meshed with `segments` equal angular segments (its face pattern repeats under '
-    'a turn by 360 / segments deg; e.g. a structured ring of prisms) and the rotor is step-locked: it turns a whole '
+    "a turn by 360 / segments deg): the physics' mesh is 'tetrahedra' with sweep_axis 'z' and polar_segments a "
+    'multiple of segments (validation refuses other meshes), the axis z through the window centre and the rotor a z '
+    'cylinder centred there whose radius is a ring of that mesh (the build checks the surface); the rotor is '
+    'step-locked: it turns a whole '
     'number of segments per time step (speed x time_step a multiple of 60 / segments rpm s, initial_angle a multiple '
     'of 360 / segments deg; every step a whole time_step). At each position the rotor-side surface edges are tied to '
     'the stator edges they lie on (a permutation of the edge dofs with orientation signs; a periodic / antiperiodic '
@@ -152,6 +156,7 @@ def _validate_sliding(vctx, physics_spec, feature_spec, values):
             issues.append(Issue('error', path, f'initial_angle must be a multiple of 360 / {int(segments)} = '
                                                f'{360.0 / segments:.6g} deg'))
     axis = values.get('axis', 'z')
+    issues.extend(_mesh_issues(vctx, path, values, segments, axis))
     tilted = sorted(face for face in mirror_faces(vctx.spec, physics_spec.name) if face[0] != axis)
     if tilted:
         issues.append(Issue('error', path, f"the mirror plane(s) {', '.join(tilted)} contain the rotation axis "
@@ -168,6 +173,37 @@ def _validate_sliding(vctx, physics_spec, feature_spec, values):
         if mine & selected or 'all' in selected or 'all' in mine:
             issues.append(Issue('error', path, f"moving_conductor '{feature.name}' shares objects with the rotor (it "
                                                'turns with the rotor already: drop the moving conductor there)'))
+    return issues
+
+
+def _mesh_issues(vctx, path, values, segments, axis) -> list:
+    """Errors when the physics' mesh cannot hold a segment-periodic sliding surface: only swept tetrahedra with
+    polar_segments N (model.swept_meshing) repeat under a turn (builtin Kuhn cubes flip their diagonals, gmsh and the
+    free swept footprint have no equal segments), and then the axis must be its z axis through the window centre and
+    the segments divide N. Whether the rotor's boundary lies on a ring stays the build's check (sliding3d)."""
+    sizing = getattr(vctx.mesh, 'sizing', None)
+    if sizing is None:   # no estimate (its own error) or no element mesh
+        return []
+    mesh_segments = int(getattr(sizing, 'polar_segments', 0) or 0)
+    if not mesh_segments:
+        return [Issue('error', path, "the sliding surface must repeat under a turn by one segment, which only a "
+                                     "'tetrahedra' mesh with sweep_axis 'z' and polar_segments builds (builtin cubes, "
+                                     'gmsh and free swept triangles do not): set polar_segments on this physics\' mesh '
+                                     '(a multiple of segments) and draw the rotor as a z cylinder centred on the '
+                                     'window')]
+    issues = []
+    if axis != 'z':
+        issues.append(Issue('error', path, f"axis '{axis}': the polar mesh turns about z (polar_segments); use axis "
+                                           "'z'"))
+    if segments and segments >= 3 and mesh_segments % int(round(segments)):
+        issues.append(Issue('error', path, f'segments {int(round(segments))} must divide the mesh\'s polar_segments '
+                                           f'{mesh_segments} (the surface repeats every 360 / {mesh_segments} deg)'))
+    centre = tuple(float(value) for value in sizing.polar_centre)
+    for index, name in enumerate(('centre_x', 'centre_y')):
+        value = _number(values.get(name))
+        if value is not None and abs(value - centre[index]) > _CENTRE_RTOL * max(centre):
+            issues.append(Issue('error', path, f'{name} = {value:.6g} m is off the polar mesh axis: the window '
+                                               f'centre ({centre[0]:.6g}, {centre[1]:.6g}) m'))
     return issues
 
 
@@ -207,7 +243,8 @@ SLIDING_FEATURE_TYPE = FeatureType(
               for axis in 'xyz'),
             Param('segments', 'int', 24, label='Segments', unit='1', min=3,
                   help='Equal angular segments per full turn the sliding surface is meshed with (its face pattern '
-                       'repeats under a turn by 360 / segments deg); the rotor stands on these positions only.',
+                       'repeats under a turn by 360 / segments deg); the rotor stands on these positions only. Must '
+                       "divide the mesh's polar_segments.",
                   tip='How many equal angular segments the air-gap mesh has around the full circle.'),
             Param('motion', 'choice', 'prescribed', label='Motion', choices=('prescribed', 'dynamic'),
                   choice_labels=(('prescribed', 'Prescribed speed'), ('dynamic', 'Equation of motion (inertia, load)')),

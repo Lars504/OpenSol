@@ -1298,6 +1298,10 @@ class _Validator:
         if mesh_spec.sweep_axis not in ('none', None) and mesh_spec.kind != TETRAHEDRON_MESH:
             self.error(path, f"sweep_axis applies to tetrahedron meshes only; set it to 'none' for kind "
                              f'{mesh_spec.kind}')
+        if not (mesh_spec.kind == TETRAHEDRON_MESH and mesh_spec.sweep_axis == 'z') and self._scalar(
+                mesh_spec.polar_segments)[0]:
+            self.warning(path, "polar_segments act only on kind 'tetrahedra' with sweep_axis 'z' and are ignored "
+                               'here; set them to 0 (or set sweep_axis z for the polar footprint)')
         if mesh_spec.geometry_order not in (1, None) and not (mesh_spec.kind == TETRAHEDRON_MESH
                                                               and mesh_spec.mesher == 'gmsh'
                                                               and mesh_spec.sweep_axis != 'z'):
@@ -1501,6 +1505,21 @@ class _Validator:
         problem = swept_mesh_problem(mesh_spec, self.spec.dimensions == 3)
         if problem:
             self.error(path, problem)
+            return
+        estimate = self.vctx.meshes.get(mesh_spec.name)
+        sizing = getattr(estimate, 'sizing', None)
+        if getattr(sizing, 'polar_segments', 0):   # its refusals are mesh estimate errors (swept_meshing.polar_sizing)
+            centre = ', '.join(f'{value:.4g}' for value in sizing.polar_centre)
+            self.info(path, f'polar_segments {sizing.polar_segments}: a structured polar grid about the z axis through '
+                            f'the window centre ({centre}) m, {len(sizing.polar_radii) - 1} rings (one at every '
+                            'circle / z cylinder centred there) and a ring out to the window sides, stacked in z '
+                            'layers; it repeats under a turn by one angular cell (a sliding interface at a ring radius)')
+            loose = [name for name in sizing.polar_unfollowed if not is_array_copy(name)]
+            if loose:
+                self.warning(path, f"polar_segments: {', '.join(repr(name) for name in loose)} are not circles / z "
+                                   'cylinders centred on the polar axis (inside 0.99 x the inscribed radius) nor boxes '
+                                   'filling the window, so they are tagged per element (a staircase of the polar '
+                                   'cells)')
             return
         self.info(path, f"sweep_axis 'z': {mesh_spec.mesher} triangles in the x-y plane stacked in z layers, each "
                         'prism split into 3 tetrahedra; layers from the z grading (refinement dx_z / dx, z axis '

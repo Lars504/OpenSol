@@ -1,11 +1,18 @@
 """Swept prism-layer tetrahedra of 'tetrahedra' MeshSpecs with sweep_axis 'z': the xy footprint
 meshed by the 2D triangle mesher, extruded through graded z layers and split into tetrahedra (fem.prism_layers); the
-sizing rules, the element-count estimate and the entity tags. Host numpy only."""
+sizing rules, the element-count estimate and the entity tags; with MeshSpec.polar_segments the footprint is a
+structured polar grid instead (segment-periodic: a sliding interface's surface). Host numpy only."""
 # In-plane sizes are the triangle rules (dx = h_max, refinement dx inside / along their objects' footprints over the
 # whole height, curvature_factor, h_min, the physics' edge sizes as outline sizes); the layers are the z part of
 # meshing.graded_window_edges (keep_uniform=False: object z faces always snapped) plus the PML shell cells of dx; the
 # x / y PML ring is the triangle ring of pml_layers. Vertical-walled primitives (boxes, z cylinders, untapered z prisms,
 # untapered x / y rectangles) conform; spheres, other x / y prisms and tapers are tagged per element (a staircase).
+# Polar footprint (polar_segments N): fem.prism_layers.polar_footprint about the z axis through the window centre, rings
+# at the centred circles (polar_circles) graded by dx / refinement dx (polar_ring_radii, stored in the sizing: the one
+# rule of mesher and estimate), a box ring to the window sides; prisms split by arrow keys (arrow_prism_mesh), never by
+# node order (a closed ring has no node order that is invariant under a turn). Only the centred circles and
+# window-filling boxes conform; everything else is tagged per element (polar_unfollowed).
+import hashlib
 import math
 import time
 from dataclasses import dataclass, replace
@@ -14,9 +21,10 @@ import numpy as np
 
 from ..core.constants import FACES, TETRAHEDRON_MESH
 from ..fem.mesh3d import PLANE_TOLERANCE
-from ..fem.prism_layers import periodic_order_key, swept_counts, swept_tetrahedron_mesh
+from ..fem.prism_layers import (arrow_prism_mesh, periodic_order_key, polar_footprint, swept_counts,
+                                swept_tetrahedron_mesh)
 from .geometry import (CAD_KIND, GEOMETRY_KINDS, PRISM_KINDS, ResolvedShape, _footprint, contains_points_3d,
-                       domain_size, domain_size_z, is_plain, primitive_names, rasterize_window, z_extent)
+                       domain_size, domain_size_z, is_plain, primitive_names, rasterize, rasterize_window, z_extent)
 
 SWEPT_FACES = ('z_lo', 'z_hi')   # the face_sizes a swept mesh takes (as z layer bands)
 
@@ -135,7 +143,10 @@ def swept_tetrahedra(spec, parameters, shapes, sizing, names, region_of, timings
     """fem TetrahedronMesh of a swept sizing: the footprint (triangle_meshing._plain_parts on the outlined primitives,
     footprint_size_field, periodic x / y sides matched), extruded through sizing.layer_edges and split (periodic order
     key on periodic x / y); entities by _swept_entities, regions = region_of at clamped centroids with the entity
-    majority; timings gets footprint_triangles / prism_split / region_tags seconds."""
+    majority; timings gets footprint_triangles / prism_split / region_tags seconds. A polar sizing (polar_segments):
+    _polar_tetrahedra."""
+    if sizing.polar_segments:
+        return _polar_tetrahedra(spec, parameters, shapes, sizing, names, region_of, timings)
     from .triangle_meshing import _periodic_axes, _plain_parts
     started = time.perf_counter()
     size_x, size_y = (float(length) for length in domain_size(spec, parameters))
@@ -228,12 +239,193 @@ def _pslg_faces(triangles, constraint_edges, pml_faces) -> np.ndarray:
     return np.asarray(labels, dtype=np.int64)
 
 
+# ---- structured polar footprint (MeshSpec.polar_segments; fem.prism_layers.polar_footprint) ----
+POLAR_GAP = 0.01   # x the inscribed radius: a centred circle closer to the window sides is no ring (tagged per element)
+
+
+def polar_problem(sizing) -> str:
+    """'' when a swept sizing fits the polar footprint, else the first problem (absorbing or periodic x / y faces,
+    boundary_layers)."""
+    ringed = [face for face in FACES if sizing.pml_widths.get(face)]
+    if ringed:
+        return (f"polar_segments: absorbing (PML) faces {', '.join(ringed)} do not fit the polar footprint (its outer "
+                'ring ends on the window sides); give them a non-absorbing condition (z faces may absorb)')
+    periodic = [axis for axis in sizing.periodic_axes if axis in ('x', 'y')]
+    if periodic:
+        return (f"polar_segments: periodic {' / '.join(periodic)} sides do not match on the polar footprint; use a "
+                'periodic_condition sector about the axis on a script mesh, or polar_segments 0')
+    if sizing.boundary_layers:
+        return 'polar_segments: boundary_layers do not apply to the structured polar footprint; remove them'
+    return ''
+
+
+def polar_sizing(spec, parameters, shapes, sizing, segments, label):
+    """The swept sizing with the structured polar footprint of MeshSpec.polar_segments (the TriangleSizing polar_*
+    fields): the z axis through the window centre, polar_ring_radii and the primitives it does not follow; ValueError
+    (label first) on a polar_problem or fewer than 3 segments."""
+    segments = int(segments)
+    if segments < 3:
+        raise ValueError(f'{label}: polar_segments must be 0 (off) or >= 3, got {segments}')
+    problem = polar_problem(sizing)
+    if problem:
+        raise ValueError(f'{label}: {problem}')
+    size_x, size_y = (float(length) for length in domain_size(spec, parameters))
+    centre = (0.5 * size_x, 0.5 * size_y)
+    radii, unfollowed = polar_ring_radii(footprint_shapes(shapes), sizing, centre, segments)
+    return replace(sizing, polar_segments=segments, polar_centre=centre, polar_radii=radii,
+                   polar_radii_digest=hashlib.sha1(radii.tobytes()).hexdigest(), polar_unfollowed=unfollowed)
+
+
+def _polar_slack(centre) -> float:
+    """Plane tolerance [m] of the polar window (centre = its middle)."""
+    return PLANE_TOLERANCE * 2.0 * max(centre)
+
+
+def polar_circles(footprint, centre) -> dict:
+    """{primitive name: radius [m]} of the footprint circles (circles / z cylinders) centred on the polar axis within
+    the plane tolerance and smaller than (1 - POLAR_GAP) x the inscribed radius: the conforming rings."""
+    slack, inner = _polar_slack(centre), min(centre)
+    circles = {}
+    for name, flat in footprint.outlined.items():
+        if flat.kind != 'circle':
+            continue
+        values = flat.values
+        radius = float(values['r'])
+        if (math.hypot(values['cx'] - centre[0], values['cy'] - centre[1]) <= slack
+                and slack < radius < (1.0 - POLAR_GAP) * inner):
+            circles[name] = radius
+    return circles
+
+
+def polar_ring_radii(footprint, sizing, centre, segments) -> tuple:
+    """(float64 ring radii [m] from 0, sorted tuple of the domain primitives the grid does not follow) of a polar
+    footprint: a ring at every polar_circles radius, each annulus between them cut into equal rings no wider than its
+    size (h_max, or the smallest object_sizes entry of an object whose footprint holds the annulus' mid radius at any
+    of the segment angles), the last ring that size inside the inscribed radius (none when within half a size of the
+    largest circle; half the inscribed radius in an empty window). Followed: those circles and rectangles covering the
+    window footprint; the others (and the unswept primitives) are tagged per element."""
+    slack, inner = _polar_slack(centre), min(centre)
+    circles = polar_circles(footprint, centre)
+    angles = (2.0 * math.pi / segments) * np.arange(segments)
+
+    def size_at(radius):
+        x, y = centre[0] + radius * np.cos(angles), centre[1] + radius * np.sin(angles)
+        size = float(sizing.h_max)
+        for name, object_size in sizing.object_sizes.items():
+            if object_size < size and name in footprint.sized and np.any(rasterize(name, footprint.sized, x, y, np)):
+                size = float(object_size)
+        return size
+
+    radii = [0.0]
+    for outer in sorted(circles.values()):
+        lower = radii[-1]
+        if outer - lower <= slack:   # equal radii (within the tolerance): one ring
+            continue
+        size = size_at(0.5 * (lower + outer))
+        cells = max(1, math.ceil((outer - lower) / size - 1e-9))
+        radii += np.linspace(lower, outer, cells + 1)[1:].tolist()
+    lower = radii[-1]
+    size = size_at(0.5 * (lower + inner))
+    last = inner - size
+    if last - lower > 0.5 * size:
+        cells = max(1, math.ceil((last - lower) / size - 1e-9))
+        radii += np.linspace(lower, last, cells + 1)[1:].tolist()
+    elif lower == 0.0:
+        radii.append(0.5 * inner)
+    size_x, size_y = 2.0 * centre[0], 2.0 * centre[1]
+
+    def covers_window(flat):   # corners in any order
+        if flat.kind != 'rectangle':
+            return False
+        values = flat.values
+        return (min(values['x0'], values['x1']) <= slack and min(values['y0'], values['y1']) <= slack
+                and max(values['x0'], values['x1']) >= size_x - slack
+                and max(values['y0'], values['y1']) >= size_y - slack)
+
+    unfollowed = set(footprint.unswept) | {name for name, flat in footprint.outlined.items()
+                                           if name not in circles and not covers_window(flat)}
+    return np.asarray(radii, dtype=np.float64), tuple(sorted(unfollowed))
+
+
+def polar_triangles(sizing, size_x, size_y) -> tuple:
+    """fem.prism_layers.polar_footprint (points, triangles in arrow order, annulus) of a polar sizing with its box ring
+    on the window sides (0, 0) - (size_x, size_y) [m]."""
+    return polar_footprint(sizing.polar_radii, sizing.polar_segments, sizing.polar_centre,
+                           box=(0.0, 0.0, float(size_x), float(size_y)))
+
+
+def _polar_tetrahedra(spec, parameters, shapes, sizing, names, region_of, timings):
+    """fem TetrahedronMesh of a polar sizing: polar_triangles extruded through sizing.layer_edges by
+    fem.prism_layers.arrow_prism_mesh; entities by _polar_entities, regions = region_of at clamped centroids with the
+    entity majority (as swept_tetrahedra)."""
+    started = time.perf_counter()
+    size_x, size_y = (float(length) for length in domain_size(spec, parameters))
+    size_z = float(domain_size_z(spec, parameters))
+    points_2d, triangles, annulus = polar_triangles(sizing, size_x, size_y)
+    meshed = time.perf_counter()
+    z_edges = np.asarray(sizing.layer_edges, dtype=np.float64)
+    raw = arrow_prism_mesh(points_2d, triangles, z_edges, window=(0.0, 0.0, 0.0, size_x, size_y, size_z))
+    split = time.perf_counter()
+    raw = replace(raw, entities=_polar_entities(raw, shapes, sizing, annulus, z_edges, size_z, names))
+    region = raw.by_entity_majority(region_of(raw.inset_centroids()))
+    timings.update(footprint_triangles=meshed - started, prism_split=split - meshed,
+                   region_tags=time.perf_counter() - split)
+    return replace(raw, region=np.asarray(region, dtype=np.int32), region_names=tuple(names))
+
+
+def _polar_entities(mesh, shapes, sizing, annulus, z_edges, size_z, names) -> np.ndarray:
+    """int64 mesher volume per element of a polar mesh: (band between the polar_circles rings, the box ring its own;
+    z band between conforming planes; membership of each region object holding an unfollowed or unswept primitive),
+    as _swept_entities."""
+    footprint = footprint_shapes(shapes)
+    radii = np.asarray(sizing.polar_radii, dtype=np.float64)
+    rings = np.unique(np.fromiter(polar_circles(footprint, sizing.polar_centre).values(), dtype=np.float64))
+    middles = np.append(0.5 * (radii[1:] + radii[:-1]), np.inf)   # per annulus index, the box ring last
+    band = np.searchsorted(rings, middles)[np.asarray(annulus, dtype=np.int64)]
+    layer, triangle = np.divmod(np.arange(mesh.n_elements, dtype=np.int64) // 3, len(band))
+    unswept, planes = unswept_primitives(shapes, footprint, z_edges, size_z)
+    z_band = np.searchsorted(planes, 0.5 * (z_edges[1:] + z_edges[:-1]))
+    columns = [band[triangle], z_band[layer]]
+    loose = unswept | set(sizing.polar_unfollowed)
+    held = [name for name in names if loose.intersection(primitive_names(name, shapes))]
+    if held:
+        inset = mesh.inset_centroids()
+        columns += [contains_points_3d(name, shapes, *inset.T).astype(np.int64) for name in held]
+    return _row_ids(columns)
+
+
+def polar_estimate(spec, parameters, sizing) -> tuple:
+    """swept_estimate's tuple of a polar sizing, exact: the footprint built (cheap: rings x segments), elements per
+    raster pixel by triangle centroid x 3 per layer, the smallest size the shortest footprint edge or layer."""
+    from .meshing import triangle_raster
+    size_x, size_y = (float(length) for length in domain_size(spec, parameters))
+    points, triangles, _ = polar_triangles(sizing, size_x, size_y)
+    n_triangles, n_points = len(triangles), len(points)
+    z_edges = np.asarray(sizing.layer_edges, dtype=np.float64)
+    n_layers = len(z_edges) - 1
+    counted = swept_counts(n_triangles, n_points, n_points + n_triangles - 1, n_layers)   # Euler of a disc
+    corners = points[triangles]   # (t, 3, 2)
+    shortest = float(np.linalg.norm(corners - np.roll(corners, 1, axis=1), axis=2).min())
+    centres, pixel_sides = triangle_raster(size_x, size_y)
+    counts = (len(centres[0]), len(centres[1]))
+    centroids = corners.mean(axis=1)
+    cells = [np.clip((centroids[:, axis] / pixel_sides[axis]).astype(np.int64), 0, counts[axis] - 1)
+             for axis in range(2)]
+    per_pixel = np.bincount(cells[0] * counts[1] + cells[1], minlength=counts[0] * counts[1]).reshape(counts)
+    elements = per_pixel.astype(np.float64)[:, :, None] * np.full(n_layers, 3.0)
+    raster = [centres[0], centres[1], 0.5 * (z_edges[1:] + z_edges[:-1])]
+    return (counted['elements'], counted['nodes'], counted['edges'], min(shortest, float(np.diff(z_edges).min())),
+            raster, elements)
+
+
 # ---- estimate (meshing._tetrahedron_estimate) ----
 def swept_estimate(spec, parameters, shapes, sizing) -> tuple:
     """(n_elements, n_nodes, n_edges, smallest size [m], raster centres [x, y, z], elements per raster cell) of a swept
     mesh: footprint triangles by meshing.triangle_counts (as meshing._triangle_estimate, with the edge sizes), times
     3 per layer of sizing.layer_edges (exact); nodes / edges by fem.prism_layers.swept_counts from the disc Euler
-    counts; elements spread over (pixel, layer)."""
+    counts; elements spread over (pixel, layer). A polar sizing: polar_estimate (exact)."""
+    if sizing.polar_segments:
+        return polar_estimate(spec, parameters, sizing)
     from .meshing import (_thin_source_density, _thin_sources, boundary_layer_triangles, triangle_counts,
                           triangle_raster, triangle_size_field)
     size_x, size_y = (float(length) for length in domain_size(spec, parameters))

@@ -273,6 +273,13 @@ templates, describe. Current state, no changelog.
 - Swept prism layers (MeshSpec.sweep_axis 'z'): `model/swept_meshing.py` (rules in its header, user rules in the
   sweep_axis help, refusals `swept_mesh_problem` / `swept_refinement_problem`), fem `prism_layers`. The footprint
   goes through `triangle_meshing._plain_parts(..., size_field=)`: a change to the 2D mesher path reaches swept meshes.
+  `polar_segments` N > 0 replaces the footprint by fem `polar_footprint` (swept_meshing "polar" section; module header
+  rules): the ring radii are resolved once into the sizing (`polar_sizing`: estimate and mesher read them, exact
+  counts, `has_estimated_counts` False), the axis is always z through the window centre (a sliding_interface
+  validates against `sizing.polar_centre` / `polar_segments`), only centred circles / z cylinders and window-filling
+  boxes conform (`polar_unfollowed`: a validate warning), x / y PML, periodic x / y and boundary_layers raise. Code
+  reading the swept footprint as triangle-mesher output (time estimate, GUI texts, em3d port rules) checks
+  `sizing.polar_segments` too; off swept tetrahedra the value is ignored (a validate warning).
 - Boundary layers (MeshSpec.boundary_layers, `meshing.boundary_layer_sizing` refusals, `TriangleSizing.boundary_layers`):
   `triangle_meshing._layered` turns them into fem LayerChainRequests (outer faces by segment tag, objects by an offset
   containment test at segment midpoints, mirror hi faces from the lo image); swept prisms get them through the

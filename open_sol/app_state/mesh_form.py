@@ -475,6 +475,7 @@ def mesh_estimate_text(document, mesh_name) -> tuple:
         builtin = sizing.mesher == 'builtin' and not swept
         counted = ('the built mesh' if estimate.counts_built else
                    'exact: grid boxes split into 6' if builtin else
+                   f'exact: polar cells x 3 x {len(sizing.layer_edges) - 1} z layers' if sizing.polar_segments else
                    f'estimate: triangles x 3 x {len(sizing.layer_edges) - 1} z layers' if swept
                    else 'estimate from the sizes')
         # builtin: its finest grid cell (h_min unused); swept: the thinnest layer or smallest triangle

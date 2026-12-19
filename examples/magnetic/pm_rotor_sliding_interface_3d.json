@@ -1,0 +1,79 @@
+{
+  "title": "PM rotor turning across a sliding interface: torque against angle (magnetic fields transient 3D, analytic)",
+  "description": "A permanent-magnet rotor turns inside a magnet ring held in an iron yoke. The rotor's elements turn with it and are tied to the stator's across a cylindrical air-gap surface (a sliding interface), so the rotor needs no remeshing; the magnetic torque on it is checked against the closed form at every step.\n\n### Model\n- `magnetic_fields_transient_3d` with linear edge elements and backward Euler; no conductor, so each step is the static field of the rotor's position.\n- Mesh: `tetrahedra` with `sweep_axis` z and `polar_segments` 32: a structured polar grid of 32 equal angular cells about the z axis through the window centre, with a ring at every circle centred there (magnet 10 mm, sliding surface 14 mm, stator ring 18 / 22 mm, iron bore 25 mm), rings at most `h_el` apart and one ring of cells out to the window sides, one 2 mm layer in z. It repeats under a turn by 360 / 32 deg, which the sliding surface needs.\n- `rotor` (a `sliding_interface`): the 14 mm cylinder (the magnet plus an air layer) turns about z from -90 deg at one segment (11.25 deg) per 1 ms step; the gap elements on both sides of the 14 mm surface are air.\n- `magnet`: 10 mm, remanence 1 T along x, mu_r 1. `ring`: 18 - 22 mm, remanence 0.8 T along x, mu_r 1. `yoke`: mu_r 1e4 from 25 mm out to the window sides (nearly ideal iron).\n- Insulation (n x A = 0) on every outer face: on z_lo / z_hi it makes A = A_z z, so the slab carries the 2D field of an endless machine.\n\n### Analytic\n- With ideal iron at R = 25 mm a uniformly magnetised ring [R1, R2] gives a uniform bore field B_s = B_rs (R2^2 - R1^2) / (2 R^2) along its magnetisation (here 0.1024 T).\n- A uniformly magnetised rotor (mu_r 1, radius a, length L) at angle theta in a uniform field feels T = -pi a^2 L (B_rr / mu0) B_s sin theta (its own iron image is along its magnetisation: no torque); T_amp = 0.0512 N m.\n- The finite yoke permeability changes B_s by ~2 / mu_r = 2e-4.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `T_end` | Maxwell-stress torque on the rotor at 90 deg [N m] | -T_amp, 0.1 |\n| `angle_end` | rotor angle after 16 steps [deg] | 90, exact |\n| `E_balance` | energy bookkeeping error [J] | about 0 (solve rounding) |\n\n### Probes tab\n`torque_vs_angle`: the `rotor` torque series against -T_amp sin(theta0 + omega t) over the 16 steps (-78.75 to 90 deg), within 0.05 of its range 2 T_amp (0.1 T_amp: the stress of constant-B elements on 32 segments; the self-test `magnetic_transient_3d_sliding_torque` holds the same tolerance).\n\n### Notes\nThe rotor stands only on mesh positions: speed x time step must be a whole number of segments (here 1.875 rpm x 1 ms = one segment), and `segments` must divide the mesh's `polar_segments`. Every linear position keeps its factorisation (`cache_factors`), so a full turn costs 32 factorisations and later turns none. Draw the rotor as a z cylinder centred on the window whose radius is one of the mesh rings; other objects are tagged per element (a staircase of the polar cells).",
+  "version": 1,
+  "parameters": [
+    {"name": "n_seg", "expression": 32, "description": "angular cells of the polar mesh = sliding segments"},
+    {"name": "dt_step", "expression": 1e-3, "description": "time step [s]"},
+    {"name": "speed_rpm", "expression": "60/(n_seg*dt_step)", "description": "rotor speed: one segment per step [rpm]"},
+    {"name": "omega_r", "expression": "2*pi/(n_seg*dt_step)", "description": "rotor angular speed [rad/s]"},
+    {"name": "theta0", "expression": -90.0, "description": "initial rotor angle (a multiple of 360 / n_seg) [deg]"},
+    {"name": "n_steps", "expression": 16, "description": "steps: 16 segments = 180 deg, from -90 to 90 deg"},
+    {"name": "a_mag", "expression": "10*mm", "description": "rotor magnet radius [m]"},
+    {"name": "r_slide", "expression": "14*mm", "description": "sliding surface radius [m]"},
+    {"name": "R1", "expression": "18*mm", "description": "stator magnet ring inner radius [m]"},
+    {"name": "R2", "expression": "22*mm", "description": "stator magnet ring outer radius [m]"},
+    {"name": "R_fe", "expression": "25*mm", "description": "iron bore radius [m]"},
+    {"name": "side", "expression": "54*mm", "description": "window side [m]"},
+    {"name": "L_z", "expression": "2*mm", "description": "slab height = one layer [m]"},
+    {"name": "h_el", "expression": "2*mm", "description": "largest radial ring spacing and layer thickness [m]"},
+    {"name": "B_rr", "expression": 1.0, "description": "rotor magnet remanence [T]"},
+    {"name": "B_rs", "expression": 0.8, "description": "stator ring remanence [T]"},
+    {"name": "mu_fe", "expression": 1e4, "description": "yoke relative permeability"},
+    {"name": "B_s", "expression": "B_rs*(R2**2 - R1**2)/(2*R_fe**2)", "description": "bore field of the ring with ideal iron at R_fe [T]"},
+    {"name": "T_amp", "expression": "pi*a_mag**2*L_z*B_rr/mu0_const*B_s", "description": "torque amplitude: T = -T_amp sin(theta) [N m]"}
+  ],
+  "domain": {"size_x": "side", "size_y": "side", "size_z": "L_z"},
+  "geometry": [
+    {"name": "window_iron", "kind": "box", "params": {"x0": 0.0, "y0": 0.0, "z0": 0.0, "x1": "side", "y1": "side", "z1": "L_z"}},
+    {"name": "bore", "kind": "cylinder_z", "params": {"cx": "side/2", "cy": "side/2", "r": "R_fe", "z0": 0.0, "z1": "L_z"}},
+    {"name": "yoke", "kind": "difference", "params": {"base": "window_iron", "subtract": ["bore"]}},
+    {"name": "ring_outer", "kind": "cylinder_z", "params": {"cx": "side/2", "cy": "side/2", "r": "R2", "z0": 0.0, "z1": "L_z"}},
+    {"name": "ring_inner", "kind": "cylinder_z", "params": {"cx": "side/2", "cy": "side/2", "r": "R1", "z0": 0.0, "z1": "L_z"}},
+    {"name": "ring", "kind": "difference", "params": {"base": "ring_outer", "subtract": ["ring_inner"]}},
+    {"name": "rotor", "kind": "cylinder_z", "params": {"cx": "side/2", "cy": "side/2", "r": "r_slide", "z0": 0.0, "z1": "L_z"}},
+    {"name": "magnet", "kind": "cylinder_z", "params": {"cx": "side/2", "cy": "side/2", "r": "a_mag", "z0": 0.0, "z1": "L_z"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "iron", "library": null, "properties": {"mu_dc": "mu_fe"}, "dispersion": null, "selection": ["yoke"]},
+    {"name": "stator_magnet", "library": null, "properties": {"mu_dc": 1.0, "remanence_x": "B_rs"}, "dispersion": null,
+     "selection": ["ring"]},
+    {"name": "rotor_magnet", "library": null, "properties": {"mu_dc": 1.0, "remanence_x": "B_rr"}, "dispersion": null,
+     "selection": ["magnet"]}
+  ],
+  "physics": [
+    {
+      "name": "magnetic",
+      "type": "magnetic_fields_transient_3d",
+      "settings": {"time_step": "dt_step", "time_scheme": "backward_euler", "discretization": "linear"},
+      "features": [
+        {"name": "outer", "type": "magnetic_insulation", "selection": ["x_lo", "x_hi", "y_lo", "y_hi", "z_lo", "z_hi"],
+         "params": {}, "enabled": true},
+        {"name": "rotor", "type": "sliding_interface", "selection": ["rotor"],
+         "params": {"axis": "z", "centre_x": "side/2", "centre_y": "side/2", "centre_z": 0.0, "segments": "n_seg",
+                    "motion": "prescribed", "speed": "speed_rpm", "initial_angle": "theta0", "cache_factors": true},
+         "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"kind": "tetrahedra", "mode": "uniform", "dx": "h_el", "sweep_axis": "z", "polar_segments": "n_seg"},
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "n_steps*dt_step"},
+            "stored_fields": ["magnetic.B_abs"], "sweep": null},
+  "derived_values": [
+    {"name": "T_end", "expression": "magnetic_rotor_torque", "selection": [], "operation": "mean",
+     "reference": "-T_amp", "tolerance": 0.1},
+    {"name": "angle_end", "expression": "magnetic_rotor_angle", "selection": [], "operation": "mean",
+     "reference": "theta0 + n_steps*360/n_seg", "tolerance": 1e-9},
+    {"name": "E_balance", "expression": "magnetic_energy_balance_error", "selection": [], "operation": "mean"}
+  ],
+  "analytic_curves": [
+    {"name": "torque_vs_angle", "target": "magnetic.rotor", "series": "torque",
+     "expression": "-T_amp*sin(theta0*pi/180 + omega_r*x)", "tolerance": 0.05}
+  ]
+}

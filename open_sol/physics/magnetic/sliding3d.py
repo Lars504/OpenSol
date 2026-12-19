@@ -287,7 +287,9 @@ class SlidingInterface3D:
                              f'surface-edge ends turned by {steps} x 360 / {self.segments} deg land up to '
                              f'{float(distance.max()):.3g} m from the nearest surface node (tolerance '
                              f'{self._tolerance:.3g} m). Mesh both sides of the surface with one face pattern per '
-                             'segment (e.g. fem.prism_layers.polar_prism_mesh), or check axis, centre and segments')
+                             "segment (a model mesh with sweep_axis 'z' and polar_segments, the rotor a z cylinder "
+                             'at one of its ring radii; scripts: fem.prism_layers.polar_prism_mesh), or check axis, '
+                             'centre and segments')
         ends = self._nodes[nearest].reshape(-1, 2)
         wanted = np.minimum(ends[:, 0], ends[:, 1]) * self._n_points + np.maximum(ends[:, 0], ends[:, 1])
         found = np.minimum(np.searchsorted(self._edge_keys, wanted), self.edges.size - 1)

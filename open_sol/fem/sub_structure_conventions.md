@@ -418,9 +418,14 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - `attached(destination, source, sign)` re-ties fresh dofs onto existing classes without a union-find pass (a
   sliding interface's per-position ties): destinations must be untied, distinct and no source; the result keeps no
   reduction (each position builds its own P and slot map).
-- `prism_layers.polar_prism_mesh` splits prisms by per-prism keys from edge arrows (inner -> outer, angle k -> k + 1),
-  not by global node order: the global min-key rule cannot be invariant under an angular shift on a closed ring (the
-  wrap). The result is invariant under one angular cell and its radial cut planes match under a half turn.
+- `prism_layers.polar_prism_mesh` (= `polar_footprint` + `arrow_prism_mesh`) splits prisms by per-prism keys from
+  edge arrows (inner -> outer, angle k -> k + 1, box node -> box corner), not by global node order: the global min-key
+  rule cannot be invariant under an angular shift on a closed ring (the wrap). The triangles carry their vertices in
+  arrow order; a new triangle kind of the footprint keeps one direction per 2D edge and an acyclic order per triangle,
+  else the prisms stop conforming silently (interior faces become untagged boundary faces). The result is invariant
+  under one angular cell inside its last ring and its radial cut planes match under a half turn; the optional box
+  ring (closed ring only: the model's polar meshes) is not invariant (corners snapped within 0.1 pitch of a ray, else
+  fanned from the cell's inner node; a folding triangle raises).
 
 ## Vector elasticity on tetrahedra (`elasticity3d.py`)
 - Numbering, Voigt rows, patterns, PML stretch: module header. Point evaluations (`element_strains_3d`,

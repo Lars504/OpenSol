@@ -181,6 +181,15 @@ class TriangleSizing:
     geometry_order: int = 1
     layer_edges: tuple | np.ndarray = field(default=(), repr=False)
     layer_edges_digest: str = ''
+    # swept tetrahedra with MeshSpec.polar_segments > 0 (model.swept_meshing.polar_sizing): the equal angular cells,
+    # the axis point (x, y) [m] (the window centre), the float64 ring radii [m] (0 first; the one rule of mesher and
+    # estimate; repr shows their sha1) and the domain primitives the polar grid does not follow (tagged per element);
+    # 0 / () elsewhere
+    polar_segments: int = 0
+    polar_centre: tuple = ()
+    polar_radii: tuple | np.ndarray = field(default=(), repr=False)
+    polar_radii_digest: str = ''
+    polar_unfollowed: tuple = ()
     # triangles and swept footprints: BoundaryLayerSizing per MeshSpec.boundary_layers entry (graded side layers)
     boundary_layers: tuple = ()
 
@@ -727,12 +736,14 @@ def with_built_counts(estimate, counts):
 
 
 def has_estimated_counts(estimate) -> bool:
-    """True for an element mesh estimate whose counts are still size-based; tensor estimates and the builtin
-    tetrahedra (grid boxes split into 6) are exact."""
+    """True for an element mesh estimate whose counts are still size-based; tensor estimates, the builtin
+    tetrahedra (grid boxes split into 6) and the polar swept footprint (polar_segments) are exact."""
     kind = getattr(estimate, 'kind', TENSOR_MESH)
     if kind not in FREE_MESH_KINDS or estimate.counts_built:
         return False
-    return not (kind == TETRAHEDRON_MESH and estimate.sizing.mesher == 'builtin' and not estimate.sizing.sweep_axis)
+    sizing = estimate.sizing
+    return not (kind == TETRAHEDRON_MESH and ((sizing.mesher == 'builtin' and not sizing.sweep_axis)
+                                              or sizing.polar_segments))
 
 
 def awaits_built_mesh(estimate) -> bool:
@@ -1694,8 +1705,12 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
                                               periodic_axes, mirror_axes))
     if swept:   # the z layers: graded_window_edges z (object faces snapped) + the PML shell
         edges = layer_edges(spec, mesh_spec, parameters, shapes, sizing)
-        return replace(sizing, sweep_axis='z', layer_edges=edges,
-                       layer_edges_digest=hashlib.sha1(edges.tobytes()).hexdigest())
+        sizing = replace(sizing, sweep_axis='z', layer_edges=edges,
+                         layer_edges_digest=hashlib.sha1(edges.tobytes()).hexdigest())
+        if mesh['polar_segments']:   # the structured polar footprint (a sliding interface's segment-periodic surface)
+            from .swept_meshing import polar_sizing
+            sizing = polar_sizing(spec, parameters, shapes, sizing, mesh['polar_segments'], label)
+        return sizing
     if not graded_builtin:
         return sizing
     axis_edges = tuple(builtin_axis_edges(spec, mesh_spec, parameters, shapes, sizing))

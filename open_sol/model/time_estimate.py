@@ -707,8 +707,8 @@ def mesh_build_items(spec, parameters, meshes, kept_keys, prefix='', shapes=None
     set-up (one generic build stage: the grid plan and 1D grading, no arrays); per 'triangles' estimate
     the mesher and element tagging (left out when kept_keys {mesh name: element_mesh_key} holds its key, as
     meshing.element_mesh reuses it; kept_keys updated in place) and the TriangleDomain set-up (every build); per swept
-    'tetrahedra' estimate (sweep_axis 'z') only the footprint triangle mesher (same key rule). shapes: the resolved
-    geometry (None = resolved here when needed)."""
+    'tetrahedra' estimate (sweep_axis 'z') only the footprint triangle mesher (polar_segments: the polar footprint, one
+    pass; same key rule). shapes: the resolved geometry (None = resolved here when needed)."""
     items = []
     for name, mesh in meshes.items():
         kind = mesh.kind
@@ -729,6 +729,11 @@ def mesh_build_items(spec, parameters, meshes, kept_keys, prefix='', shapes=None
                 meshed_nodes = float(mesh.n_nodes) / max(len(mesh.sizing.layer_edges), 1)
             else:       # mirrors mesh a half / quarter
                 meshed_nodes = float(mesh.n_nodes) / 2 ** len(mesh.sizing.mirror_axes)
+            if swept and mesh.sizing.polar_segments:   # structured: one vectorised pass, no refinement rounds
+                items.append(TimeItem(f'{label}polar footprint', 'mesh', 1.0, 'guess',
+                                      (HostStream(MESHER_HOST_BYTES_PER_NODE_ROUND * meshed_nodes),
+                                       PythonCalls(MESHER_CALLS_PER_ROUND))))
+                continue
             rounds = mesher_rounds(mesh.sizing, mesh.dx_min)
             mesher_ops = ((HostStream(GMSH_HOST_BYTES_PER_NODE * meshed_nodes),) if mesh.sizing.mesher == 'gmsh' else
                           (HostStream(MESHER_HOST_BYTES_PER_NODE_ROUND * rounds * meshed_nodes),

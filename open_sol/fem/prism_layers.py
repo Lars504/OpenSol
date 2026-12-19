@@ -1,7 +1,7 @@
 """Swept prism layers: a triangle mesh extruded through z layers, each prism split into 3
 tetrahedra by the minimum-vertex rule (conforming between prisms, periodic sides matched by an order key); a structured
-polar grid (polar_prism_mesh: rotation-invariant by one angular cell, a sliding cylinder at every ring). Host numpy;
-coordinates in m."""
+polar grid (polar_footprint + arrow_prism_mesh = polar_prism_mesh: rotation-invariant by one angular cell inside its
+last ring, a sliding cylinder at every ring; optionally a ring out to a rectangle). Host numpy; coordinates in m."""
 import math
 
 import numpy as np
@@ -103,58 +103,164 @@ def swept_counts(n_triangles, n_points, n_edges, n_layers) -> dict:
 
 
 _POLAR_PRISM_KEYS = np.array([0, 2, 4, 1, 3, 5], dtype=np.int64)   # triangle vertices in arrow order, bottom first
+_CORNER_SNAP = 0.1      # x the pitch: a box corner this close to a ray becomes that ray's box node (no sliver)
+_FOLD_RTOL = 1e-12      # 2 x area / (box diagonal)^2 at or below which a box-ring triangle counts as folded
 
 
-def polar_prism_mesh(radii, n_angles, z_edges, centre=(0.0, 0.0), cells=None, start=0.0, window=None):
-    """fem.mesh3d.TetrahedronMesh of a structured polar grid about the z axis through centre (x, y) [m], extruded
-    through increasing z_edges [m]: rings at increasing radii [m] (radii[0] == 0: a centre node with a fan of
-    triangles), n_angles equal angular cells per full turn; cells None = the closed ring, else an open sector of that
-    many cells from start [deg]. Each annulus cell is split by the diagonal from its inner corner at angle k to its
-    outer corner at k + 1, every prism by split_prisms with keys from the arrows inner -> outer and k -> k + 1
-    (acyclic in every triangle, so neighbouring prisms pick one diagonal per shared face): the tetrahedra conform and
-    the mesh is invariant under a turn by 360 / n_angles deg (a structured sliding cylinder at every ring radius,
-    physics/magnetic/sliding3d). Element 3 p + j belongs to prism p = layer x triangles + triangle (the fan first, then
-    the annuli inside out, two triangles per cell); window as build_tetrahedron_mesh."""
+def polar_footprint(radii, n_angles, centre=(0.0, 0.0), cells=None, start=0.0, box=None) -> tuple:
+    """(points (n, 2) [m], triangles (t, 3) with their vertices in arrow order, annulus (t,) int: triangle between
+    radii[a] and radii[a + 1], a = len(radii) - 1 for the box ring) of a structured polar grid about centre (x, y)
+    [m]: rings at increasing radii [m] (radii[0] == 0: a centre node with a fan of triangles), n_angles equal angular
+    cells per full turn; cells None = the closed ring, else an open sector of that many cells from start [deg]. Each
+    annulus cell is split by the diagonal from its inner corner at angle k to its outer corner at k + 1. Arrows: inner
+    -> outer, angle k -> k + 1, box node -> box corner (acyclic in every triangle and one direction per edge, so the
+    prisms of arrow_prism_mesh conform). box (x0, y0, x1, y1) [m] (closed ring only) adds a ring from the last radius
+    out to the rectangle: one node per ray where it leaves the box (a corner within _CORNER_SNAP pitches of a ray
+    becomes that node), the other corners as extra nodes of the cell they fall in (that cell a fan from its inner node
+    at angle k), so the box sides are element sides; ValueError when the box does not hold the last ring strictly or
+    a box-ring triangle would fold (an inner ring too close to the box for the pitch). Node order: the centre, the
+    rings inside out (angle k within a ring), the box nodes, the corners; triangles: the fan, the annuli inside out
+    (two per cell), the box ring by cell."""
     radii = np.asarray(radii, dtype=np.float64).ravel()
-    z_edges = np.asarray(z_edges, dtype=np.float64).ravel()
     n_angles = int(n_angles)
     if radii.size < 2 or radii[0] < 0.0 or not (np.diff(radii) > 0.0).all():
-        raise ValueError('polar_prism_mesh needs >= 2 increasing radii from 0 or above')
+        raise ValueError('polar_footprint needs >= 2 increasing radii from 0 or above')
     if n_angles < 3:
-        raise ValueError(f'polar_prism_mesh needs n_angles >= 3, got {n_angles}')
-    if len(z_edges) < 2 or not (np.diff(z_edges) > 0.0).all():
-        raise ValueError('polar_prism_mesh needs increasing z edges with >= 2 entries')
+        raise ValueError(f'polar_footprint needs n_angles >= 3, got {n_angles}')
     closed = cells is None
     count = n_angles if closed else int(cells)
     if not closed and not 1 <= count < n_angles:
-        raise ValueError(f'polar_prism_mesh: a sector needs 1 <= cells < n_angles = {n_angles}, got {cells}')
+        raise ValueError(f'polar_footprint: a sector needs 1 <= cells < n_angles = {n_angles}, got {cells}')
+    if box is not None and not closed:
+        raise ValueError('polar_footprint: a box ring needs the closed ring (cells None)')
     fan = radii[0] == 0.0
     rings = radii[1:] if fan else radii
     per_ring = count if closed else count + 1
-    angles = math.radians(float(start)) + (2.0 * math.pi / n_angles) * np.arange(per_ring)
+    pitch = 2.0 * math.pi / n_angles
+    angles = math.radians(float(start)) + pitch * np.arange(per_ring)
     offsets = np.stack([np.outer(rings, np.cos(angles)), np.outer(rings, np.sin(angles))], axis=-1).reshape(-1, 2)
     offsets[np.abs(offsets) <= 1e-15 * float(radii[-1])] = 0.0   # exact window planes through the centre
-    points_2d = np.asarray(centre, dtype=np.float64).reshape(1, 2) + offsets
+    centre = np.asarray(centre, dtype=np.float64).reshape(2)
+    points_2d = centre[None, :] + offsets
     first = 1 if fan else 0
     if fan:
-        points_2d = np.vstack([np.asarray(centre, dtype=np.float64).reshape(1, 2), points_2d])
+        points_2d = np.vstack([centre[None, :], points_2d])
     k = np.arange(count, dtype=np.int64)
 
     def node(ring, index):
         return first + ring * per_ring + (index % per_ring if closed else index)
 
-    triangles = []   # vertices in arrow order (the split keys)
+    triangles, annulus = [], []   # vertices in arrow order (the split keys)
     if fan:
         triangles.append(np.column_stack([np.zeros(count, dtype=np.int64), node(0, k), node(0, k + 1)]))
+        annulus.append(np.zeros(count, dtype=np.int64))
     for ring in range(rings.size - 1):
         inner, outer = node(ring, k), node(ring + 1, k)
         inner_next, outer_next = node(ring, k + 1), node(ring + 1, k + 1)
         triangles.append(np.stack([np.column_stack([inner, outer, outer_next]),
                                    np.column_stack([inner, inner_next, outer_next])], axis=1).reshape(-1, 3))
-    triangles = np.concatenate(triangles)
+        annulus.append(np.full(2 * count, first + ring, dtype=np.int64))
+    if box is not None:
+        added, ring_triangles = _box_ring(points_2d, centre, float(rings[-1]), angles, node(rings.size - 1, k), box,
+                                          start, pitch)
+        points_2d = np.vstack([points_2d, added])
+        triangles.append(ring_triangles)
+        annulus.append(np.full(len(ring_triangles), radii.size - 1, dtype=np.int64))
+    return points_2d, np.concatenate(triangles), np.concatenate(annulus)
+
+
+def _box_ring(points_2d, centre, radius, angles, last, box, start, pitch) -> tuple:
+    """(new points (b + c, 2): the box node of each ray, then the off-ray corners; triangles in arrow order) of
+    polar_footprint's box ring around the ring of nodes `last` (angle k, rows of points_2d) at radius [m]."""
+    n_points = len(points_2d)
+    x0, y0, x1, y1 = (float(value) for value in box)
+    cx, cy = (float(value) for value in centre)
+    if not (x0 < cx - radius and cx + radius < x1 and y0 < cy - radius and cy + radius < y1):
+        raise ValueError(f'polar_footprint: the box ({x0:g}, {y0:g}) - ({x1:g}, {y1:g}) m must hold the last ring '
+                         f'(radius {radius:g} m about ({cx:g}, {cy:g}) m) strictly')
+    count = len(angles)
+    cos_a, sin_a = np.cos(angles), np.sin(angles)
+    tiny = 1e-15
+    reach_x = np.full(count, np.inf)
+    reach_y = np.full(count, np.inf)
+    reach_x[cos_a > tiny] = (x1 - cx) / cos_a[cos_a > tiny]
+    reach_x[cos_a < -tiny] = (x0 - cx) / cos_a[cos_a < -tiny]
+    reach_y[sin_a > tiny] = (y1 - cy) / sin_a[sin_a > tiny]
+    reach_y[sin_a < -tiny] = (y0 - cy) / sin_a[sin_a < -tiny]
+    reach = np.minimum(reach_x, reach_y)
+    outer = np.column_stack([cx + reach * cos_a, cy + reach * sin_a])
+    on_x = reach_x <= reach_y   # exact box planes
+    outer[on_x, 0] = np.where(cos_a[on_x] > 0.0, x1, x0)
+    outer[~on_x, 1] = np.where(sin_a[~on_x] > 0.0, y1, y0)
+    corners, cell_corners, snapped = [], {}, set()
+    for corner in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+        position = (math.atan2(corner[1] - cy, corner[0] - cx) - math.radians(float(start))) / pitch
+        position %= count
+        nearest = int(round(position))
+        if abs(position - nearest) <= _CORNER_SNAP:
+            if nearest % count in snapped:
+                raise ValueError(f'polar_footprint: two box corners fall on one ray of {count} angular cells; use '
+                                 'more cells')
+            snapped.add(nearest % count)
+            outer[nearest % count] = corner
+            continue
+        cell_corners.setdefault(int(math.floor(position)) % count, []).append((position, n_points + count
+                                                                               + len(corners)))
+        corners.append(corner)
+    ids = n_points + np.arange(count, dtype=np.int64)
+    points = np.vstack([outer, np.asarray(corners, dtype=np.float64).reshape(-1, 2)])
+    every = np.vstack([points_2d, points])   # every node, for the fold check
+    triangles, ccw = [], []   # arrow order, geometric counter-clockwise order
+    for cell in range(count):
+        inner, inner_next = int(last[cell]), int(last[(cell + 1) % count])
+        out, out_next = int(ids[cell]), int(ids[(cell + 1) % count])
+        chain = [node for _, node in sorted(cell_corners.get(cell, ()))]
+        if not chain:
+            triangles.append((inner, out, out_next))
+            ccw.append((inner, out, out_next))
+        else:
+            boundary = [out, *chain, out_next]
+            triangles.append((inner, out, chain[0]))
+            triangles += [(inner, a, b) for a, b in zip(chain[:-1], chain[1:])]
+            triangles.append((inner, out_next, chain[-1]))
+            ccw += [(inner, a, b) for a, b in zip(boundary[:-1], boundary[1:])]
+        triangles.append((inner, inner_next, out_next))
+        ccw.append((inner, out_next, inner_next))
+    ccw = np.asarray(ccw, dtype=np.int64)
+    a, b, c = (every[ccw[:, column]] for column in range(3))
+    twice_area = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+    folded = twice_area <= _FOLD_RTOL * ((x1 - x0) ** 2 + (y1 - y0) ** 2)
+    if folded.any():
+        raise ValueError(f'polar_footprint: {int(folded.sum())} triangle(s) of the box ring fold (the last ring at '
+                         f'{radius:g} m is too close to the box for {count} angular cells); use more cells or a '
+                         'smaller last ring')
+    return points, np.asarray(triangles, dtype=np.int64)
+
+
+def arrow_prism_mesh(points_2d, triangles, z_edges, window=None):
+    """fem.mesh3d.TetrahedronMesh of a triangle mesh whose triangles list their vertices in arrow order (one direction
+    per 2D edge, acyclic in every triangle: polar_footprint) extruded through increasing z_edges [m]: every prism split
+    by split_prisms with keys from the arrows (bottom before top), so neighbouring prisms pick one diagonal per shared
+    face whatever the global node order (an order the closed polar ring cannot have). Node k n + i = (point i, z_k);
+    element 3 p + j belongs to prism p = layer x triangles + triangle; window as build_tetrahedron_mesh."""
+    points_2d = np.asarray(points_2d, dtype=np.float64).reshape(-1, 2)
+    triangles = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
+    z_edges = np.asarray(z_edges, dtype=np.float64).ravel()
+    if len(z_edges) < 2 or not (np.diff(z_edges) > 0.0).all():
+        raise ValueError('arrow_prism_mesh needs increasing z edges with >= 2 entries')
     n_points, n_layers = len(points_2d), len(z_edges) - 1
     points = np.column_stack([np.tile(points_2d, (n_layers + 1, 1)), np.repeat(z_edges, n_points)])
     lower = triangles[None, :, :] + (np.arange(n_layers, dtype=np.int64) * n_points)[:, None, None]
     prisms = np.concatenate([lower, lower + n_points], axis=2).reshape(-1, 6)
     tets = split_prisms(prisms, np.broadcast_to(_POLAR_PRISM_KEYS, prisms.shape))
     return build_tetrahedron_mesh(points, tets, window=window)
+
+
+def polar_prism_mesh(radii, n_angles, z_edges, centre=(0.0, 0.0), cells=None, start=0.0, window=None, box=None):
+    """fem.mesh3d.TetrahedronMesh of polar_footprint (radii [m], n_angles, centre (x, y) [m], cells, start [deg], box
+    (x0, y0, x1, y1) [m] or None) about the z axis through centre, extruded through increasing z_edges [m] by
+    arrow_prism_mesh: the tetrahedra conform and the mesh inside the last ring is invariant under a turn by 360 /
+    n_angles deg (a structured sliding cylinder at every ring radius, physics/magnetic/sliding3d); window as
+    build_tetrahedron_mesh."""
+    points_2d, triangles, _ = polar_footprint(radii, n_angles, centre, cells, start, box)
+    return arrow_prism_mesh(points_2d, triangles, z_edges, window=window)
