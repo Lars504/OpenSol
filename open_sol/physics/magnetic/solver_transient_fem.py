@@ -112,8 +112,8 @@ from .thin_layers import LAYER_BACKINGS, ThinGap, ThinLayer, interface_edges, wi
 from .transient_harmonics import HARMONIC_FIELDS, HarmonicRecorder
 from .transient_homogenization import (DEFAULT_LAMINATION_MODES, DEFAULT_LITZ_F_MAX, DEFAULT_LITZ_F_MIN,
                                        DEFAULT_PROXIMITY_POLES, MAX_LAMINATION_MODES, DispersiveRegion, LaminatedCore,
-                                       SkinLadder, lamination_components, lamination_series, proximity_series,
-                                       skin_series)
+                                       adopted_skin_ladder, lamination_components, lamination_series,
+                                       proximity_series)
 from .transient_surfaces import FittedImpedanceBoundary, TransientSurfaces, gap_term, impedance_term, sheet_terms
 from .waveforms import WAVEFORM_KINDS, as_waveform, common_period, waveform_value
 
@@ -1846,14 +1846,9 @@ class MagneticTransientFEMPhysics(MirrorTotals, PhysicsSolver):
             if self.periodic_study:
                 coil.skin = None
                 continue
-            skin = SkinLadder(skin_series(conductivity, radius, fill, coil.litz_band[1]),
-                              f"{label} litz coil '{coil.name}' skin ladder")
-            if coil.skin is not None and self.n_steps:   # a rebuild during a run keeps the ladder's states
-                if coil.skin.series.n_branches != skin.series.n_branches:
-                    raise ValueError(f'{label}: {what} changed its number of skin modes during a run (sigma_dc '
-                                     'changed): keep the strand conductivity fixed')
-                skin.restore(coil.skin.state())
-            coil.skin = skin
+            # a rebuild during a run keeps the ladder's states
+            coil.skin = adopted_skin_ladder(coil.skin, conductivity, radius, fill, coil.litz_band[1],
+                                            f"{label} litz coil '{coil.name}' skin ladder", bool(self.n_steps))
 
     def _dispersive_region(self, name, kind, positions, series, components, static, previous) -> DispersiveRegion:
         """A DispersiveRegion over the FEM elements at `positions` with its curl Gram blocks int Q_c^T Q_c dV; the

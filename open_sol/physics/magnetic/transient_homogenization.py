@@ -1,11 +1,12 @@
-"""Laminated cores and litz windings of magnetic_fields_transient in the time domain (host numpy, scipy.special inside
-functions): the frequency-domain homogenization of homogenization.py (lamination_permeabilities,
-litz_proximity_permeability, strand_internal_impedance / litz_strand_resistivity) turned into Foster series with
-auxiliary states (foster_series.py, the impedance boundary's machinery): per FEM element rule point and in-plane
-component a branch state per mode, eliminated per BDF step into a reluctivity that depends on c0 / dt alone (the keyed
-operator cache holds) and a history offset (a load like a remanence); the litz skin effect as an RL ladder in the
-coil's voltage (an external circuit port's series term and offset). What is exact and what is approximated: module
-comments below."""
+"""Laminated cores and litz windings of magnetic_fields_transient and magnetic_fields_transient_3d in the time domain
+(host numpy, scipy.special inside functions): the frequency-domain homogenization of homogenization.py
+(lamination_permeabilities, litz_proximity_permeability, strand_internal_impedance / litz_strand_resistivity) turned
+into Foster series with auxiliary states (foster_series.py, the impedance boundary's machinery): per FEM element rule
+point and in-plane component a branch state per mode, eliminated per BDF step into a reluctivity that depends on c0 / dt
+alone (the keyed operator cache holds) and a history offset (a load like a remanence); the litz skin effect as an RL
+ladder in the coil's voltage (an external circuit port's series term and offset). 2D: DispersiveRegion (diagonal
+in-plane components); 3D: TensorDispersiveRegion (per element an orthonormal frame, the series on its local axes). What
+is exact and what is approximated: module comments below."""
 # 1. Laminated core (sheet mu_s, sigma, thickness d, stacking factor F; homogenization.py header): the in-plane
 #    permeability mu_in(s) = (1 - F) + F mu_s tanh(x) / x, x^2 = s tau, tau = mu0 mu_s sigma d^2 / 4 (the 1D sheet in a
 #    tangential field), has the exact Mittag-Leffler series tanh(x) / x = sum_k 2 / (x^2 + q_k^2), q_k = (k - 1/2) pi:
@@ -41,6 +42,17 @@ comments below."""
 #    z_m^2), per step V = R_dc (gain(c) I - u): an external circuit's port series R_dc gain(c) and offset; a current
 #    drive only post-processes it (coil voltage, <coil>_ohmic_loss). Not in the field's energy balance (the coil's R_dc
 #    I^2 is not either).
+# 4. 3D (magnetic_fields_transient_3d, TensorDispersiveRegion): the reluctivity is nu = R^T diag(nu_1, nu_2, nu_3) R per
+#    element, R an orthonormal frame (rows = local axes), the series acting on the local components B_loc = R B (LEVEL:
+#    x = mu0 H_loc). Lamination: local axes the two in-plane window axes (the sheet series, branch states per axis and
+#    rule point) and the normal (static mu_n). Litz: frame (t1, t2, d), d = curl T / |curl T| the strand direction per
+#    element: the transverse pair follows the proximity series (exact for any transverse direction: isotropic), the
+#    axial component the exact parallel mix mu_a(s) = 1 + phi beta(s) (homogenization.litz_axial_permeability), whose
+#    Mittag-Leffler series -beta(s) = sum_m (4 / j_0m^2) s / (s + j_0m^2 / T) makes a LEVEL series like the
+#    lamination's: modes up to SKIN_POLE_REACH x 2 pi f_max exact, the rest one lumped branch with the exact dc share
+#    and first moment (sum 1 / j_0m^4 = 1 / 32), so the dc value 1 and the low-frequency axial loss phi (a / delta)^2 /
+#    4 are exact. Per step H = nu(c) B - offset per rule point (nu(c) element-constant: the operator depends on c
+#    alone); energy and loss as in 1-3 per local component, summed.
 import math
 from dataclasses import dataclass
 
@@ -48,7 +60,8 @@ import numpy as np
 
 from ...core.constants import MU0
 from .foster_series import LEVEL, RATE, FosterSeries, branch_history, check_band, fit_error, fit_foster
-from .homogenization import LAMINATION_NORMALS_2D, lamination_permeabilities, litz_proximity_permeability
+from .homogenization import (LAMINATION_NORMALS_2D, LAMINATION_NORMALS_3D, lamination_permeabilities,
+                             litz_proximity_permeability)
 
 DEFAULT_LAMINATION_MODES = 4    # exact modes of the laminated_core series (+ the lumped tail)
 MAX_LAMINATION_MODES = 50
@@ -62,6 +75,31 @@ _SMALL_ARGUMENT = 1e-3          # |k a| below it: beta by its series
 def lamination_time_constant(mu_sheet, sigma, thickness):
     """tau = mu0 mu_s sigma d^2 / 4 [s] of the sheet (mode k decays with tau / ((k - 1/2) pi)^2)."""
     return MU0 * np.asarray(mu_sheet, dtype=np.float64) * np.asarray(sigma, dtype=np.float64) * thickness ** 2 / 4.0
+
+
+def mode_series(constant, weight, shares, moments, total_moment, time_constant) -> FosterSeries:
+    """LEVEL FosterSeries constant + weight sum_k share_k p_k / (s + p_k) of an exact Mittag-Leffler mode series whose
+    shares sum to 1 and whose first moments sum to total_moment x time_constant: the given modes kept exactly (p_k =
+    share_k / (moment_k time_constant)), the rest ONE lumped branch with their exact dc share 1 - sum share_k and first
+    moment total_moment - sum moment_k (so the dc value and the low-frequency slope are exact for any count; module
+    header 1). weight / time_constant: floats or (e,) arrays (an (e,) series broadcasts as (e, 1, 1) against (e, q,
+    n) inputs: residues / poles (e, 1, 1, modes + 1)); constant a float or (e,)."""
+    shares, moments = np.asarray(shares, dtype=np.float64), np.asarray(moments, dtype=np.float64)
+    tail_share, tail_moment = 1.0 - float(shares.sum()), float(total_moment) - float(moments.sum())
+    if not (tail_share > 0.0 and tail_moment > 0.0):
+        raise ValueError(f'mode series: no positive tail left (dc share {tail_share:.3g}, moment {tail_moment:.3g}): '
+                         'keep fewer exact modes')
+    rates = np.concatenate([shares / moments, [tail_share / tail_moment]])   # p_k x time_constant
+    shares = np.concatenate([shares, [tail_share]])
+    if np.ndim(weight) == 0 and np.ndim(time_constant) == 0:
+        return FosterSeries(float(constant), 0.0, float(weight) * shares, rates / float(time_constant), kind=LEVEL)
+    weight = np.asarray(weight, dtype=np.float64).reshape(-1)
+    time_constant = np.broadcast_to(np.asarray(time_constant, dtype=np.float64).reshape(-1), weight.shape)
+    shape = (weight.size, 1, 1, shares.size)
+    return FosterSeries(np.broadcast_to(np.asarray(constant, dtype=np.float64).reshape(-1), weight.shape).reshape(
+                            weight.size, 1, 1).copy(), 0.0,
+                        (weight[:, None] * shares[None, :]).reshape(shape),
+                        (rates[None, :] / time_constant[:, None]).reshape(shape), kind=LEVEL)
 
 
 def lamination_series(mu_sheet, sigma, thickness, stacking, n_modes) -> FosterSeries:
@@ -78,16 +116,9 @@ def lamination_series(mu_sheet, sigma, thickness, stacking, n_modes) -> FosterSe
         raise ValueError('lamination: the sheets need sigma_dc > 0 and mu_dc > 0 (no sheet eddy current otherwise: give '
                          'the region an anisotropic mu_dc instead)')
     q = (np.arange(1, n_modes + 1) - 0.5) * math.pi
-    share = 2.0 / q ** 2                                   # dc share of mode k (sums to 1 over all k)
-    moment = 2.0 / q ** 4                                  # its first moment / tau (sums to 1/3)
-    tail_share = 1.0 - share.sum()
-    tail_moment = 1.0 / 3.0 - moment.sum()
-    weights = stacking * mu_sheet[:, None]
-    residues = np.concatenate([weights * share[None, :], weights * tail_share], axis=1)
-    poles = np.concatenate([q[None, :] ** 2 / tau[:, None], (tail_share / tail_moment) / tau[:, None]], axis=1)
-    shape = (mu_sheet.size, 1, 1, n_modes + 1)
-    return FosterSeries(np.full((mu_sheet.size, 1, 1), 1.0 - stacking), 0.0, residues.reshape(shape),
-                        poles.reshape(shape), kind=LEVEL)
+    # dc share 2 / q_k^2 of mode k (sums to 1), first moment 2 / q_k^4 tau (sums to tau / 3)
+    return mode_series(np.full(mu_sheet.size, 1.0 - stacking), stacking * mu_sheet, 2.0 / q ** 2, 2.0 / q ** 4,
+                       1.0 / 3.0, tau)
 
 
 def strand_constant(sigma, radius) -> float:
@@ -143,11 +174,42 @@ def skin_series(sigma, radius, fill, f_max) -> FosterSeries:
     return FosterSeries(1.0, slope, np.ones(int(kept.sum())), poles[kept])
 
 
+def litz_axial_series(sigma, radius, fill, f_max) -> FosterSeries:
+    """LEVEL FosterSeries of the axial permeability of straight round strands (3D litz, module header 4): mu_a(s) = 1 +
+    phi beta(s) = (1 - phi) + phi sum_m (4 / j_0m^2) p_m / (s + p_m), p_m = j_0m^2 / T, the modes with p_m <=
+    SKIN_POLE_REACH x 2 pi f_max kept exactly, the rest one lumped branch with their exact dc share and first moment
+    (sum 4 / j_0m^4 = 1 / 8): scalar constant / residues / poles."""
+    from scipy.special import jn_zeros
+    constant = strand_constant(sigma, radius)
+    zeros = jn_zeros(0, MAX_SKIN_TERMS)
+    kept = zeros ** 2 / constant <= SKIN_POLE_REACH * 2.0 * math.pi * float(f_max)
+    if kept.all():
+        raise ValueError(f'litz axial series: more than {MAX_SKIN_TERMS} strand modes below {SKIN_POLE_REACH:g} x '
+                         f'f_max = {f_max:g} Hz: the strands are far thicker than the skin depth there (a winding of '
+                         'solid conductors, not litz)')
+    zeros = zeros[kept]
+    return mode_series(1.0 - float(fill), float(fill), 4.0 / zeros ** 2, 4.0 / zeros ** 4, 1.0 / 8.0, constant)
+
+
+def adopted_skin_ladder(previous, sigma, radius, fill, f_max, label, running) -> 'SkinLadder':
+    """The SkinLadder of a litz coil (skin_series; label names it in errors); running (a rebuild during a run): the
+    previous build's ladder hands over its states (ValueError when its number of strand modes differs: sigma_dc
+    changed). Its resistance is set by the solver (R_dc of the drawn winding)."""
+    skin = SkinLadder(skin_series(sigma, radius, fill, f_max), label)
+    if previous is not None and running:
+        if previous.series.n_branches != skin.series.n_branches:
+            raise ValueError(f'{label}: the number of skin modes changed during a run (sigma_dc changed): keep the '
+                             'strand conductivity fixed')
+        skin.restore(previous.state())
+    return skin
+
+
 # ---- runtime objects of the solver ----
 @dataclass(eq=False)
 class LaminatedCore:
-    """A laminated_core feature of magnetic_fields_transient: host bool window mask, normal (LAMINATION_NORMALS_2D),
-    stacking factor, sheet thickness [m], exact modes N; the DispersiveRegion of the latest build."""
+    """A laminated_core feature of magnetic_fields_transient (normal of LAMINATION_NORMALS_2D) or
+    magnetic_fields_transient_3d (LAMINATION_NORMALS_3D): host bool window mask, normal, stacking factor, sheet
+    thickness [m], exact modes N; the DispersiveRegion / TensorDispersiveRegion of the latest build."""
     name: str
     mask: np.ndarray
     normal: str
@@ -383,3 +445,215 @@ class SkinLadder:
         states, previous, self.currents, self.loss = saved
         self.states = states.copy()
         self.previous = None if previous is None else previous.copy()
+
+
+# ---- 3D: tensor regions (magnetic_fields_transient_3d; module header 4) ----
+@dataclass(frozen=True, eq=False)
+class SeriesPart:
+    """One Foster series of a TensorDispersiveRegion acting on its local axes (indices into the frame rows)."""
+    series: FosterSeries
+    axes: tuple
+
+
+def lamination_frame(normal) -> np.ndarray:
+    """(3, 3) frame of a 3D lamination normal 'x' / 'y' / 'z' (LAMINATION_NORMALS_3D): rows the two in-plane window axes
+    (local axes 0, 1: the sheet series) then the normal (local axis 2: static mu_n)."""
+    if normal not in LAMINATION_NORMALS_3D:
+        raise ValueError(f'lamination normal must be one of {LAMINATION_NORMALS_3D}, got {normal!r}')
+    axis = LAMINATION_NORMALS_3D.index(normal)
+    return np.eye(3)[[*(other for other in range(3) if other != axis), axis]]
+
+
+def strand_frames(directions, fallback) -> np.ndarray:
+    """(k, 3, 3) right-handed orthonormal frames (t1, t2, d) of the strand directions (k, 3) (unit rows; a zero row, an
+    element without current, takes the unit vector `fallback`): local axes 0, 1 across the strands, 2 along them."""
+    directions = np.array(directions, dtype=np.float64).reshape(-1, 3)
+    norms = np.sqrt(np.einsum('kc,kc->k', directions, directions))
+    directions[norms <= 0.5] = np.asarray(fallback, dtype=np.float64).reshape(3)
+    directions /= np.sqrt(np.einsum('kc,kc->k', directions, directions))[:, None]
+    first = np.cross(directions, np.eye(3)[np.argmin(np.abs(directions), axis=1)])
+    first /= np.sqrt(np.einsum('kc,kc->k', first, first))[:, None]
+    return np.stack([first, np.cross(directions, first), directions], axis=1)
+
+
+def _copies(arrays):
+    return None if arrays is None else tuple(array.copy() for array in arrays)
+
+
+class TensorDispersiveRegion:
+    """One laminated core or litz winding of magnetic_fields_transient_3d (module header 4) over window elements
+    (sorted indices): frames (e, 3, 3) orthonormal rows = local axes (a broadcast view is fine: read only), parts
+    (SeriesPart: the series on its local axes, every axis at most once; LEVEL: x = mu0 H_loc, y = B_loc; RATE: x =
+    B_loc, y = H_loc / nu0), static (e, 3) local reluctivity of the axes no part covers (0 on the parts' axes), the
+    rule weights (e, q) (rule weight x |det J| at the solver's region rule); branch states per part (e, q, n_axes, b)
+    of the accepted step and the one before (BDF2); loss rate [W] of the latest step, cumulative loss [J] (drawn
+    window)."""
+
+    def __init__(self, name, elements, frames, parts, static, weights, label):
+        self.name, self.label = name, label
+        self.elements = np.asarray(elements, dtype=np.int64)
+        count = self.elements.size
+        self.frames = frames
+        self.parts = tuple(parts)
+        covered = [axis for part in self.parts for axis in part.axes]
+        if len(set(covered)) != len(covered) or not set(covered) <= {0, 1, 2}:
+            raise ValueError(f"{label}: '{name}' has series parts on overlapping or invalid local axes {covered}")
+        self.static = np.asarray(static, dtype=np.float64)
+        if frames.shape != (count, 3, 3) or self.static.shape != (count, 3) or (self.static[:, covered] != 0.0).any():
+            raise ValueError(f"{label}: '{name}' needs frames ({count}, 3, 3) and a static reluctivity ({count}, 3) "
+                             'that is 0 on the series axes')
+        self.weights = weights
+        self.factor = 1.0 / MU0   # energy scale, as DispersiveRegion
+        self.states = tuple(np.zeros((count, weights.shape[1], len(part.axes), part.series.n_branches))
+                            for part in self.parts)
+        self.previous = None
+        self.loss = 0.0
+        self.dissipated = 0.0
+        self._step = None
+        self._tensor = (None, None)
+        self.dc = self.reluctivity(0.0)
+
+    @property
+    def needs_history(self) -> bool:
+        """Whether begin_step needs the flux history (a RATE part)."""
+        return any(part.series.kind == RATE for part in self.parts)
+
+    def adopt(self, other) -> None:
+        """Keep the branch states and records of the previous build's region (same elements and layout), else
+        RuntimeError."""
+        if (other.elements.shape != self.elements.shape or (other.elements != self.elements).any()
+                or [states.shape for states in other.states] != [states.shape for states in self.states]):
+            raise RuntimeError(f"{self.label}: '{self.name}' changed its elements or modes during a run")
+        self.states, self.previous = other.states, other.previous
+        self.loss, self.dissipated = other.loss, other.dissipated
+
+    def _gain(self, series, c) -> np.ndarray:
+        gain = np.asarray(series.discrete(c), dtype=np.float64)
+        return np.broadcast_to(gain.reshape(-1) if gain.ndim else gain, (self.elements.size,))
+
+    def reluctivity(self, c) -> np.ndarray:
+        """(e, 3) local reluctivity of the step operator at c = c0 / dt (c = 0: the dc value)."""
+        out = self.static.copy()
+        for part in self.parts:
+            gain = self._gain(part.series, c)
+            value = 1.0 / (MU0 * gain) if part.series.kind == LEVEL else gain / MU0
+            for axis in part.axes:
+                out[:, axis] = value
+        return out
+
+    def tensor(self, c) -> np.ndarray:
+        """(e, 3, 3) window-frame reluctivity R^T diag(nu(c)) R (kept for the last c)."""
+        if self._tensor[0] == c:
+            return self._tensor[1]
+        tensor = np.einsum('eki,ek,ekj->eij', self.frames, self.reluctivity(c), self.frames)
+        self._tensor = (c, tensor)
+        return tensor
+
+    def pairs(self, c) -> np.ndarray:
+        """(e, 6) tensor(c) in the pair order (xx, yy, zz, xy, xz, yz) of fem.assembly3d."""
+        tensor = self.tensor(c)
+        return np.stack([tensor[:, 0, 0], tensor[:, 1, 1], tensor[:, 2, 2], tensor[:, 0, 1], tensor[:, 0, 2],
+                         tensor[:, 1, 2]], axis=1)
+
+    def _local(self, vectors) -> np.ndarray:
+        return np.einsum('eij,eqj->eqi', self.frames, vectors)
+
+    def _global(self, vectors) -> np.ndarray:
+        return np.einsum('eji,eqj->eqi', self.frames, vectors)
+
+    def begin_step(self, c, dt, weight, weight_previous, history_flux) -> None:
+        """The step context: c = c0 / dt, dt, per part the branch history h_z and (RATE) the local flux history h_B
+        (history_flux: (e, q, 3) window-frame B of the scheme history at the points; None without a RATE part), the
+        step tensor and the field offset (e, q, 3): H = nu(c) B - offset."""
+        local_history = None if history_flux is None else self._local(history_flux)
+        nu = self.reluctivity(c)
+        count, points = self.weights.shape
+        offset = np.zeros((count, points, 3))
+        histories = []
+        for index, part in enumerate(self.parts):
+            axes = list(part.axes)
+            previous = None if self.previous is None else self.previous[index]
+            h_z = branch_history(self.states[index], previous, weight, weight_previous, f"{self.label} '{self.name}'")
+            h_x = None
+            if part.series.kind == RATE:
+                if local_history is None:
+                    raise RuntimeError(f"{self.label}: '{self.name}' needs the flux history of the step")
+                h_x = local_history[..., axes]
+            u = part.series.offset(c, dt, h_x, h_z)
+            if part.series.kind == LEVEL:   # H = (B + u) / (mu0 gain)
+                offset[..., axes] = -nu[:, None, axes] * u
+            else:                           # H = nu0 (gain B - u)
+                offset[..., axes] = u / MU0
+            histories.append((h_x, h_z))
+        self._step = (float(c), float(dt), histories, self.tensor(c), self._global(offset))
+
+    def end_step(self) -> None:
+        self._step = None
+
+    @property
+    def field_offset(self) -> np.ndarray:
+        """(e, q, 3) window-frame offset of the step's affine law H = nu B - offset (begin_step first, else
+        RuntimeError)."""
+        if self._step is None:
+            raise RuntimeError(f"{self.label}: '{self.name}' has no step context")
+        return self._step[4]
+
+    def field(self, flux) -> np.ndarray:
+        """H (e, q, 3) at the points' B (e, q, 3), window frame: the step's affine law, outside a step the dc law."""
+        if self._step is None:
+            return np.einsum('eij,eqj->eqi', self.tensor(0.0), flux)
+        return np.einsum('eij,eqj->eqi', self._step[3], flux) - self._step[4]
+
+    def trial(self, flux, field) -> tuple:
+        """(branch states per part or None outside a step, stored energy int w dV (e,), loss rate int p dV (e,)) at the
+        trial window-frame B / H (e, q, 3) of the step."""
+        local_flux = self._local(flux)
+        density = np.zeros(flux.shape[:2])
+        loss = np.zeros(flux.shape[:2])
+        covered = [axis for part in self.parts for axis in part.axes]
+        for axis in range(3):
+            if axis not in covered:
+                density += 0.5 * self.static[:, None, axis] * local_flux[..., axis] ** 2
+        if self._step is None:
+            for axis in covered:
+                density += 0.5 * self.dc[:, None, axis] * local_flux[..., axis] ** 2
+            return None, np.einsum('eq,eq->e', self.weights, density), np.zeros(self.elements.size)
+        c, dt, histories, _, _ = self._step
+        local_field = self._local(field)
+        states = []
+        for part, (h_x, h_z) in zip(self.parts, histories):
+            series, axes = part.series, list(part.axes)
+            value = MU0 * local_field[..., axes] if series.kind == LEVEL else local_flux[..., axes]
+            branch = series.states(c, dt, value, h_x, h_z)
+            density += self.factor * series.stored(value, branch).sum(axis=-1)
+            if series.kind == RATE:
+                loss += self.factor * series.loss_rate(c * value - h_x / dt, branch, None).sum(axis=-1)
+            elif series.n_branches:
+                loss += self.factor * series.loss_rate(None, branch, c * branch - h_z / dt).sum(axis=-1)
+            states.append(branch)
+        return (tuple(states), np.einsum('eq,eq->e', self.weights, density),
+                np.einsum('eq,eq->e', self.weights, loss))
+
+    def accept(self, states, loss, dt) -> None:
+        """Commit the accepted step's branch states and its loss rate [W] (drawn window)."""
+        if states is None:
+            raise RuntimeError(f"{self.label}: '{self.name}' accepted a step without its branch states")
+        self.previous, self.states = self.states, states
+        self.loss = float(loss)
+        self.dissipated += float(dt) * self.loss
+
+    def reset(self) -> None:
+        self.states = tuple(np.zeros(states.shape) for states in self.states)
+        self.previous = None
+        self.loss = self.dissipated = 0.0
+        self._step = None
+
+    def state(self) -> tuple:
+        return _copies(self.states), _copies(self.previous), self.loss, self.dissipated
+
+    def restore(self, saved) -> None:
+        states, previous, self.loss, self.dissipated = saved
+        if [array.shape for array in states] != [array.shape for array in self.states]:
+            raise ValueError(f"{self.label}: the saved state of '{self.name}' has another layout")
+        self.states, self.previous = _copies(states), _copies(previous)
+        self._step = None
