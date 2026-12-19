@@ -847,7 +847,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   region's per-axis sigma_dc / mu_dc (linear and J_s elements) must be alpha I + beta a a^T. Not checked: the spatial
   distribution of sigma / mu inside the region. A test angle near a multiple of 2 pi / k lets a k-fold rotor pass:
   keep one angle off every such multiple for small k when changing them. check_invariance off is for a low-Rm
-  snapshot of a non-invariant body (the square-bar self-test and example: the drawn instant's answer). Build
+  snapshot of a non-invariant body (the square-bar self-test and examples: the drawn instant's answer; a square's
+  low-Rm drag depends only on its second moment of area across B, the same at every angle, so the spin-down example
+  holds for the whole run). Build
   refusals: overlap with a coil, solid conductor, JA element or another moving region; an element without sigma_dc;
   element Peclet mu sigma |v| h / 2 above max_peclet without stabilization; a mirror plane the motion does not map
   onto itself (translation needs v parallel to it, rotation an axis normal to it); a region not invariant (above).
@@ -859,7 +861,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     mu_r), xi = coth Pe - 1 / Pe: it damps curl A across v only, O(h) first order. Its data `_upwind_data` joins the
     constant operator, `_bind_external` and the bookkeeping (its work dA . K_a A_n+1 is numerical_dissipation): a new
     operator path must add it too. max_peclet then only warns (finalize_warnings; runtime_warnings once per region
-    when a dynamic region speeds past it).
+    when a dynamic region speeds past it). Its size is nu_a / nu ~ Pe^2 / 3 at low Pe: the spin-down example runs it
+    (Pe ~ 1e-4) only as a path check; its O(h) effect at Pe >~ 1 has no closed-form check (Rm ~ 12 Pe there).
   - dynamics 'dynamic' (rotation only; `_spin_step`, `moving_band.RigidRotor`): backward Euler on the step-end speed,
     secant on g(omega) = speed_after(T_em(omega)) - omega, each trial rescales the unit-speed C (`_motion_parts`),
     recomputes the streamline term and refactorises (also drops the per-position operator cache). The committed speed
