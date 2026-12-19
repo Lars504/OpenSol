@@ -515,6 +515,12 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   (positive definite); without a ground plane the total charge is held at 0 by the neutral projection C = C0 -
   (C0 1)(1^T C0) / (1^T C0 1), and the potential at infinity c = 1^T C0 v / 1^T C0 1 is a free level, so >= 2
   conductors and a voltage-driven one are required. A single isolated planar conductor is refused (no finite C).
+- geometry 'axisymmetric' (2D only, `geometry_param`): ring panels (fem.bem_laplace), 3D scaling and units (C, F),
+  no gauge / neutral projection (an isolated conductor has a finite C). Outer edges on the axis (both nodes at r ~ 0,
+  `_axis_edges`) are no panels: a body drawn against the axis is closed by it. Mirror planes stay refused like
+  planar / 3D; the ground plane is z = ground_position. Not in core.mirror.AXIS_UNFOLD_TYPES (no display unfold).
+  Estimators price an elliptic K / E evaluation as _ELLIPTIC_PER_BESSEL of a te.BesselFunctions argument and count
+  RING_RULE_POINTS evaluations per pair.
 - ground_plane: image panels with sign -1 in the plane z (2D: y) = ground_position; conductors strictly above it (a
   touching conductor is a short, refused); fields at or below the plane read 0. 3D without it: ground at infinity.
 - Compute is host numpy / scipy on every backend (the H-matrix too: nothing runs on the gpu); the fields (V, E,

@@ -1,8 +1,8 @@
-"""Laplace boundary elements on flat panels (triangles in 3D, straight segments in planar 2D): the single-layer
-Galerkin matrix of constant panel densities (the lower triangle for electrostatics_bem's dense conductors, full row
-blocks, or listed entries for fem.bem_hmatrix; analytic inner integrals of near pairs, optional image panels of a
-grounded plane), its Cholesky solve, the
-potential / field sums of panel charges at points, and for P1 traces (the FEM-BEM exterior of fem.bem_coupling) the
+"""Laplace boundary elements on flat panels (triangles in 3D, straight segments in planar 2D, straight meridional
+segments of axisymmetric (r, z) ring panels): the single-layer Galerkin matrix of constant panel densities (the lower
+triangle for electrostatics_bem's dense conductors, full row blocks, or listed entries for fem.bem_hmatrix; analytic
+inner integrals of near pairs, optional image panels of a grounded plane), its Cholesky solve, the potential / field
+sums of panel charges at points, and for P1 traces (the FEM-BEM exterior of fem.bem_coupling, flat panels only) the
 double layer of linear densities, the surface curls and the trace mass; host numpy (scipy inside functions)."""
 # Kernels K = 1 / r (3D) and K = ln r (2D), r = |x - y|, R = x - y. Per panel j the integrals I_j(x) = int_j K dS_y and
 # F_j(x) = int_j R / r^d dS_y (3D: F = -grad_x I, 2D: F = +grad_x I) are analytic for every x off the panel's edges:
@@ -25,6 +25,25 @@ double layer of linear densities, the surface curls and the trace mass; host num
 # (|x - P y| = |P x - y|) and positive definite; their pairs take the same tiers (never self). galerkin_entries gives
 # any listed (target, source) pairs by the same tiers (_tier_values, shared with the dense blocks), so an H-matrix's
 # near blocks equal the dense entries and its ACA rows / columns are the dense matrix's rows / columns.
+# Axisymmetric ring panels (LaplacePanels.axisymmetric; corners (n, 2, 2) in the meridional half-plane, (r, z) with
+# r >= 0, each segment standing for its surface of revolution about the z axis): measure = the ring area 2 pi r_c L,
+# diameter = L (tiers, admissibility: meridional distances). The kernel is the 3D 1 / r averaged over the source ring:
+#   f(x, y') = (1 / 2 pi) int_0^2pi dphi / |x - y(phi)| = 2 K(m) / (pi R+),  R+^2 = (r + r')^2 + (z - z')^2,
+#   R-^2 = (r - r')^2 + (z - z')^2, m = 4 r r' / R+^2, 1 - m = R-^2 / R+^2 (K, E complete elliptic integrals of
+#   parameter m, scipy.special.ellipkm1(1 - m) / ellipe(m));
+# a unit ring charge q at (r', z') has the potential q f / (4 pi eps) and a surface density sigma on a ring panel
+# carries q = sigma 2 pi r' ds', so I_j(x) = int_j 2 pi r' f ds' is the 3D panel integral of 1 / r over the ring
+# surface (the scale 1 / (4 pi eps) of 3D) and the Galerkin entry I_ij = int_i 2 pi r ds int_j 2 pi r' f ds' (test
+# measure 2 pi r ds). F = -grad_x f (components r, z; D = (E - (1 - m) K) / m, its series pi / 4 (1 + m / 8 + 3 m^2 /
+# 64) for m <= RING_SERIES_M; no 1 / r anywhere, so points and panels on the axis need no case: K(0) = E(0) = pi / 2):
+#   F_r = (2 / pi) [K (r + r') - 2 r' D (r'^2 - r^2 + dz^2) / R-^2] / R+^3,  F_z = (2 / pi) dz E / (R+ R-^2).
+# Far tiers as above with f in place of K (the product rule weighs each point by its 2 pi r); the analytic tiers by
+# singularity subtraction (ring_integrals): K(m) ~ ln(4 / sqrt(1 - m)) makes 2 pi r' f = -2 ln rho + (a remainder
+# continuous like rho ln rho), rho = R- the meridional distance, so I_j = int_j (2 pi r' f + 2 ln rho) by the 'ring'
+# Gauss rule - 2 x the 2D segment integral of ln rho (segment_integrals), F_j likewise with 2 x the 2D segment field;
+# the diagonal by the 'self' outer rule x ring_integrals (the 'ring' inner rule never meets the outer points). Image
+# panels mirror z only (an r mirror is no surface of revolution). The FEM-BEM exterior's P1 traces (galerkin_rows,
+# double_layer_rows) refuse ring panels.
 import math
 from dataclasses import dataclass
 from functools import lru_cache
@@ -39,6 +58,11 @@ LISTED_VALUES = 200_000     # quadrature points per batch of listed (near) pairs
 # points per listed pair of each tier (3D, 2D): the estimates' pair costs
 RULE_POINTS = {3: {'middle': 9, 'near': 6, 'touch': 96, 'self': 384}, 2: {'middle': 9, 'near': 8, 'touch': 32,
                                                                            'self': 0}}
+RING_INNER_POINTS = 35      # points of the 'ring' rule (7-point Gauss on 5 pieces): kernel values per inner integral
+# ring kernel evaluations (complete elliptic integrals) per listed ring pair of each tier: the estimates' pair costs
+RING_RULE_POINTS = {'middle': 9, 'near': 8 * RING_INNER_POINTS, 'touch': 32 * RING_INNER_POINTS,
+                    'self': 32 * RING_INNER_POINTS}
+RING_SERIES_M = 1e-3        # parameter m at or below which D = (E - (1 - m) K) / m takes its series (cancellation)
 _TINY = 1e-300
 FOUR_PI = 4.0 * math.pi
 
@@ -46,11 +70,14 @@ FOUR_PI = 4.0 * math.pi
 @dataclass(frozen=True, eq=False)
 class LaplacePanels:
     """Flat panels (host float64): corners (n, k, d) (3D: k = 3 triangle corners, d = 3; 2D: k = 2 segment ends,
-    d = 2), centroids (n, d), measures (n,) (areas / lengths) and diameters (n,) (longest edge / length)."""
+    d = 2), centroids (n, d), measures (n,) (areas / lengths) and diameters (n,) (longest edge / length).
+    axisymmetric: ring panels (module header): corners (n, 2, 2) the meridional (r, z) segments, measures the ring
+    areas 2 pi r_c L, diameters the lengths L; `dimensions` stays 2 (the meridional coordinates)."""
     corners: np.ndarray
     centroid: np.ndarray
     measure: np.ndarray
     diameter: np.ndarray
+    axisymmetric: bool = False
 
     @property
     def count(self) -> int:
@@ -61,19 +88,44 @@ class LaplacePanels:
         return int(self.corners.shape[2])
 
     def mirrored(self, axis, position) -> 'LaplacePanels':
-        """The image panels in the plane (line) coordinate[axis] = position."""
+        """The image panels in the plane (line) coordinate[axis] = position (ring panels: z = position only)."""
+        if self.axisymmetric and int(axis) != 1:
+            raise ValueError('axisymmetric ring panels mirror in a plane z = const only (axis 1)')
         corners = self.corners.copy()
         corners[:, :, axis] = 2.0 * float(position) - corners[:, :, axis]
         centroid = self.centroid.copy()
         centroid[:, axis] = 2.0 * float(position) - centroid[:, axis]
-        return LaplacePanels(corners, centroid, self.measure, self.diameter)
+        return LaplacePanels(corners, centroid, self.measure, self.diameter, self.axisymmetric)
 
 
-def laplace_panels(corners) -> LaplacePanels:
-    """LaplacePanels of corners (n, 3, 3) (triangles) or (n, 2, 2) (segments); ValueError on a zero-measure panel."""
+AXIS_TOLERANCE = 1e-12      # x the largest |corner coordinate|: ring panel corners this far below r = 0 sit on the axis
+
+
+def laplace_panels(corners, axisymmetric=False) -> LaplacePanels:
+    """LaplacePanels of corners (n, 3, 3) (triangles) or (n, 2, 2) (segments; axisymmetric: (r, z) ring panels, r >= 0,
+    corners within AXIS_TOLERANCE below r = 0 put on the axis); ValueError on a zero-measure panel (a ring panel: zero
+    length or lying on the axis) or a ring panel corner at r < 0."""
     corners = np.ascontiguousarray(corners, dtype=np.float64)
     if corners.ndim != 3 or corners.shape[1:] not in ((3, 3), (2, 2)):
         raise ValueError(f'panel corners must have shape (n, 3, 3) or (n, 2, 2), got {corners.shape}')
+    if axisymmetric:
+        if corners.shape[1:] != (2, 2):
+            raise ValueError(f'axisymmetric ring panels need (r, z) segment corners (n, 2, 2), got {corners.shape}')
+        radius = corners[:, :, 0]
+        scale = float(np.max(np.abs(corners))) if corners.size else 0.0
+        if np.any(radius < -AXIS_TOLERANCE * scale):
+            below = int(np.sum(np.any(radius < -AXIS_TOLERANCE * scale, axis=1)))
+            raise ValueError(f'{below:,} ring panels reach r < 0 (the axis is r = 0: draw the meridional half-plane '
+                             'x = r >= 0)')
+        if np.any(radius < 0.0):
+            corners = corners.copy()
+            corners[:, :, 0] = np.maximum(radius, 0.0)
+        length = np.linalg.norm(corners[:, 1] - corners[:, 0], axis=1)
+        measure = 2.0 * math.pi * corners[:, :, 0].mean(axis=1) * length
+        if not np.all(measure > 0.0):
+            raise ValueError(f'{int(np.sum(~(measure > 0.0))):,} ring panels have zero area (zero length, or lying on '
+                             'the axis r = 0)')
+        return LaplacePanels(corners, corners.mean(axis=1), measure, length, True)
     if corners.shape[1] == 3:
         measure = 0.5 * np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
         diameter = np.linalg.norm(corners[:, (1, 2, 0)] - corners, axis=2).max(axis=1)
@@ -124,11 +176,14 @@ def _segment_rule(points, pieces) -> tuple:
 
 _RULES = {3: {'middle': (_triangle_rule, (2, 0)), 'near': (_triangle_rule, (4, 0)), 'touch': (_triangle_rule, (4, 2)),
               'self': (_triangle_rule, (4, 3))},
-          2: {'middle': (_segment_rule, (3, 1)), 'near': (_segment_rule, (8, 1)), 'touch': (_segment_rule, (8, 4))}}
+          2: {'middle': (_segment_rule, (3, 1)), 'near': (_segment_rule, (8, 1)), 'touch': (_segment_rule, (8, 4)),
+              # ring panels only (planar 2D diagonals are closed forms): the diagonal's outer rule and the inner rule
+              # of ring_integrals (RING_INNER_POINTS; its points differ from every outer rule's)
+              'self': (_segment_rule, (8, 4)), 'ring': (_segment_rule, (7, 5))}}
 
 
 def rule(dimensions, tier) -> tuple:
-    """(barycentric (q, k), weights (q,)) of a quadrature tier ('middle', 'near', 'touch', 3D 'self')."""
+    """(barycentric (q, k), weights (q,)) of a quadrature tier ('middle', 'near', 'touch', 'self'; 2D 'ring')."""
     maker, arguments = _RULES[int(dimensions)][tier]
     return maker(*arguments)
 
@@ -207,14 +262,85 @@ def segment_integrals(x, ends, field=False) -> tuple:
     return single, -tangent * (0.5 * (log_b - log_a))[:, None] - normal * theta[:, None]
 
 
-def panel_integrals(x, corners, field=False) -> tuple:
-    """triangle_integrals or segment_integrals by the panels' dimension."""
+def ring_kernel(x_r, x_z, y_r, y_z, field=False) -> tuple:
+    """(f, F_r, F_z) of points (x_r, x_z) and rings of radius y_r at height y_z (arrays, broadcast): the mean inverse
+    distance f = 2 K(m) / (pi R+) and F = -grad_x f (module header; F_r, F_z None unless field). Coincident points give
+    inf / nan (callers list such pairs in their analytic tiers)."""
+    from scipy.special import ellipe, ellipkm1
+    dz = x_z - y_z
+    dz2 = dz * dz
+    plus2 = (x_r + y_r) ** 2 + dz2
+    minus2 = (x_r - y_r) ** 2 + dz2
+    complement = minus2 / plus2                          # 1 - m, cancellation-free near the ring
+    k = ellipkm1(complement)
+    plus = np.sqrt(plus2)
+    mean = (2.0 / math.pi) * k / plus
+    if not field:
+        return mean, None, None
+    m = np.clip(4.0 * x_r * y_r / plus2, 0.0, 1.0)
+    e = ellipe(m)
+    series = m <= RING_SERIES_M
+    ratio = np.where(series, 0.25 * math.pi * (1.0 + m * (0.125 + m * (3.0 / 64.0))),
+                     (e - complement * k) / np.where(series, 1.0, m))      # D = (E - (1 - m) K) / m
+    f_r = ((2.0 / math.pi) * (k * (x_r + y_r) - 2.0 * y_r * ratio * (y_r * y_r - x_r * x_r + dz2) / minus2)
+           / (plus2 * plus))
+    f_z = (2.0 / math.pi) * dz * e / (plus * minus2)
+    return mean, f_r, f_z
+
+
+def ring_integrals(x, ends, field=False) -> tuple:
+    """(I (p,), F (p, 2) or None) of ring panels ends (p, 2, 2) ((r, z) segments) at points x (p, 2) (r, z), paired:
+    I = int_j 2 pi r' f ds' (the integral of 1 / |x - y| over the ring surface), F = -grad_x I, by subtracting the
+    logarithm (module header): the remainder on the 'ring' rule, 2 x the 2D segment integrals of ln rho analytic."""
+    bary, weights = rule(2, 'ring')
+    y = _points(bary, ends)                                              # (p, q, 2)
+    side = ends[:, 1] - ends[:, 0]
+    length = np.sqrt(_dot(side, side))
+    log_single, log_field = segment_integrals(x, ends, field)
+    separation = x[:, None, :] - y
+    distance2 = np.sum(separation * separation, axis=-1)
+    mean, f_r, f_z = ring_kernel(x[:, 0, None], x[:, 1, None], y[..., 0], y[..., 1], field)
+    ring = (2.0 * math.pi) * y[..., 0]
+    single = ((ring * mean + np.log(distance2)) @ weights) * length - 2.0 * log_single   # ln rho^2 = 2 ln rho
+    if not field:
+        return single, None
+    inverse = 2.0 / distance2
+    remainder = np.stack([(ring * f_r - separation[..., 0] * inverse) @ weights,
+                          (ring * f_z - separation[..., 1] * inverse) @ weights], axis=-1)
+    return single, remainder * length[:, None] + 2.0 * log_field
+
+
+def panel_integrals(x, corners, field=False, ring=False) -> tuple:
+    """triangle_integrals or segment_integrals by the panels' dimension; ring: ring_integrals."""
+    if ring:
+        return ring_integrals(x, corners, field)
     return (triangle_integrals if corners.shape[2] == 3 else segment_integrals)(x, corners, field)
 
 
 def _kernel(r2, dimensions):
     """K of squared distances: 1 / r (3D), ln r (2D)."""
     return 1.0 / np.sqrt(r2) if dimensions == 3 else 0.5 * np.log(r2)
+
+
+def _pair_kernel(panels, r2, x, y):
+    """K of point pairs x, y (..., d) (broadcast) with squared distances r2: _kernel, ring panels the mean inverse
+    distance f of x to the ring through y (r2 unused)."""
+    if panels.axisymmetric:
+        return ring_kernel(x[..., 0], x[..., 1], y[..., 0], y[..., 1])[0]
+    return _kernel(r2, panels.dimensions)
+
+
+def _inner_points(panels) -> int:
+    """Kernel evaluations of one analytic inner integral: 1 (closed form), ring panels RING_INNER_POINTS."""
+    return RING_INNER_POINTS if panels.axisymmetric else 1
+
+
+def _radial_weights(panels, index, points, weights):
+    """weights (q,) of points (k, q, d) on panels `index`, ring panels times r / r_c (the measure 2 pi r ds over the
+    panel's 2 pi r_c L)."""
+    if not panels.axisymmetric:
+        return np.broadcast_to(weights, points.shape[:2])
+    return weights * points[..., 0] / panels.centroid[index, 0][:, None]
 
 
 def _batches(count, per_pair):
@@ -224,14 +350,20 @@ def _batches(count, per_pair):
 
 
 # ---- Galerkin pair integrals of listed (target, source) pairs ----
-def _product_pairs(target, source, rows, columns, dimensions):
-    """a_i a_j sum_ab w_a w_b K(x_a, y_b) on the 'middle' rule of both panels."""
+def _product_pairs(target, source, rows, columns):
+    """a_i a_j sum_ab w_a w_b K(x_a, y_b) on the 'middle' rule of both panels (ring panels: the weights x r / r_c)."""
+    dimensions = target.dimensions
     bary, weights = rule(dimensions, 'middle')
     pair_weights = np.outer(weights, weights)
     out = np.empty(rows.size)
     for part in _batches(rows.size, weights.size ** 2):
         x = _points(bary, target.corners[rows[part]])
         y = _points(bary, source.corners[columns[part]])
+        if target.axisymmetric:
+            values = _pair_kernel(target, None, x[:, :, None, :], y[:, None, :, :])
+            out[part] = np.einsum('kab,ka,kb->k', values, _radial_weights(target, rows[part], x, weights),
+                                  _radial_weights(source, columns[part], y, weights))
+            continue
         delta = x[:, :, None, :] - y[:, None, :, :]
         values = _kernel(np.sum(delta * delta, axis=-1), dimensions)
         out[part] = np.einsum('kab,ab->k', values, pair_weights)
@@ -239,21 +371,24 @@ def _product_pairs(target, source, rows, columns, dimensions):
 
 
 def _analytic_pairs(target, source, rows, columns, tier):
-    """a_i sum_a w_a I_j(x_a) on rule `tier` of panel i (the inner integral analytic)."""
+    """a_i sum_a w_a I_j(x_a) on rule `tier` of panel i (the inner integral analytic; ring panels: ring_integrals, the
+    weights x r / r_c)."""
     dimensions = target.dimensions
     bary, weights = rule(dimensions, tier)
     q = weights.size
     out = np.empty(rows.size)
-    for part in _batches(rows.size, q):
-        x = _points(bary, target.corners[rows[part]]).reshape(-1, dimensions)
-        inner, _ = panel_integrals(x, np.repeat(source.corners[columns[part]], q, axis=0))
-        out[part] = inner.reshape(-1, q) @ weights
+    for part in _batches(rows.size, q * _inner_points(source)):
+        points = _points(bary, target.corners[rows[part]])
+        inner, _ = panel_integrals(points.reshape(-1, dimensions), np.repeat(source.corners[columns[part]], q, axis=0),
+                                   ring=source.axisymmetric)
+        out[part] = np.einsum('kq,kq->k', inner.reshape(-1, q), _radial_weights(target, rows[part], points, weights))
     return out * target.measure[rows]
 
 
 def _self_integrals(panels, rows):
-    """int_i int_i K of panels `rows`: 3D the 'self' rule x analytic, 2D exactly L^2 (ln L - 3/2)."""
-    if panels.dimensions == 2:
+    """int_i int_i K of panels `rows`: 3D the 'self' rule x analytic, planar 2D exactly L^2 (ln L - 3/2), ring panels
+    the 'self' rule x ring_integrals."""
+    if panels.dimensions == 2 and not panels.axisymmetric:
         length = panels.measure[rows]
         return length * length * (np.log(length) - 1.5)
     return _analytic_pairs(panels, panels, rows, rows, 'self')
@@ -275,7 +410,7 @@ def _pair_block(target, source, low, high, own, out, scale, counts, lower=True):
     ratio2 = r2 / (size * size)
     del size
     with np.errstate(divide='ignore', invalid='ignore'):
-        values = _kernel(r2, dimensions)
+        values = _pair_kernel(target, r2, centroid_t[:, None, :], centroid_s[None, :, :])
     del r2
     values *= target.measure[low:high, None]
     values *= source.measure[None, :end]
@@ -307,7 +442,7 @@ def _tier_values(target, source, rows, columns, tier_ratio, diagonal, counts) ->
         if tier == 'self':
             out[mask] = _self_integrals(target, pick_rows)
         elif tier == 'middle':
-            out[mask] = _product_pairs(target, source, pick_rows, pick_columns, target.dimensions)
+            out[mask] = _product_pairs(target, source, pick_rows, pick_columns)
         else:
             out[mask] = _analytic_pairs(target, source, pick_rows, pick_columns, tier)
         counts[tier] = counts.get(tier, 0) + int(mask.sum())
@@ -325,7 +460,7 @@ def _listed_integrals(target, source, rows, columns, own, counts) -> np.ndarray:
     size = np.maximum(target.diameter[rows], source.diameter[columns])
     ratio2 = r2 / (size * size)
     with np.errstate(divide='ignore', invalid='ignore'):
-        values = _kernel(r2, dimensions)
+        values = _pair_kernel(target, r2, target.centroid[rows], source.centroid[columns])
     values *= target.measure[rows] * source.measure[columns]
     listed = np.flatnonzero(ratio2 < FAR_FACTOR * FAR_FACTOR)
     if listed.size:
@@ -340,7 +475,8 @@ def galerkin_lower(panels, *, scale, image=None, shift=0.0, counts=None) -> np.n
     """C-ordered float64 (n, n) whose lower triangle (i >= j) is A_ij = scale (I_ij - I'_ij) + shift a_i a_j (I' the
     image panels' integrals, none without `image`); the strict upper triangle holds unspecified values. counts (dict,
     updated): listed pairs per tier."""
-    if image is not None and (image.count != panels.count or image.dimensions != panels.dimensions):
+    if image is not None and (image.count != panels.count or image.dimensions != panels.dimensions
+                              or image.axisymmetric != panels.axisymmetric):
         raise ValueError('image panels must mirror the panels one to one')
     counts = {} if counts is None else counts
     n = panels.count
@@ -368,7 +504,8 @@ def galerkin_entries(panels, rows, columns, *, scale, image=None, shift=0.0, cou
     columns = np.asarray(columns, dtype=np.int64).reshape(-1)
     if rows.size != columns.size:
         raise ValueError(f'galerkin_entries: {rows.size} rows but {columns.size} columns')
-    if image is not None and (image.count != panels.count or image.dimensions != panels.dimensions):
+    if image is not None and (image.count != panels.count or image.dimensions != panels.dimensions
+                              or image.axisymmetric != panels.axisymmetric):
         raise ValueError('image panels must mirror the panels one to one')
     counts = {} if counts is None else counts
     out = np.empty(rows.size)
@@ -389,10 +526,18 @@ def galerkin_rows(target, source, low, high, *, own, counts=None) -> np.ndarray:
     """C-ordered float64 (high - low, source.count) of the unit-kernel Galerkin integrals I_ij = int_i int_j K (K = 1 / r
     in 3D, ln r in 2D) of target panels low..high against every source panel, all tiers listed (module header); own:
     the sources are the targets (their diagonal takes the 'self' tier). counts (dict, updated): listed pairs per
-    tier."""
+    tier. Flat panels only (the FEM-BEM exterior has no axisymmetric kernel)."""
+    _flat_only(target, 'galerkin_rows')
     out = np.zeros((high - low, source.count))
     _pair_block(target, source, low, high, own, out, 1.0, {} if counts is None else counts, lower=False)
     return out
+
+
+def _flat_only(panels, what) -> None:
+    """ValueError for ring panels: the P1-trace kernels of the FEM-BEM exterior (fem.bem_coupling) are planar / 3D."""
+    if panels.axisymmetric:
+        raise ValueError(f'{what}: axisymmetric ring panels are not supported (the FEM-BEM exterior has no '
+                         'axisymmetric kernel)')
 
 
 # ---- P1 traces on flat panels: double layer, surface curls, mass (fem.bem_coupling) ----
@@ -486,7 +631,9 @@ def double_layer_rows(target, source, source_dofs, n_dofs, low, high, *, own, co
     r^d dS_y dS_x summed into the trace dofs source_dofs[j, c] (P0 test, P1 trial, unit kernel: module comment above);
     far pairs (>= FAR_FACTOR) by the centroid rule (lambda = 1 / k), nearer ones by the 'touch' / 'near' rule on panel
     i x the analytic inner integral (linear_double_layer); own: the sources are the targets (their diagonal is 0, a
-    panel sees itself in its plane). counts (dict, updated): listed pairs per tier ('dl_touch', 'dl_near')."""
+    panel sees itself in its plane). counts (dict, updated): listed pairs per tier ('dl_touch', 'dl_near'). Flat panels
+    only."""
+    _flat_only(source, 'double_layer_rows')
     counts = {} if counts is None else counts
     dimensions, k = target.dimensions, source.corners.shape[1]
     source_dofs = np.asarray(source_dofs, dtype=np.int64)
@@ -557,28 +704,44 @@ def cholesky_columns(matrix, rhs) -> np.ndarray:
 
 
 # ---- sums at points ----
+def _point_kernel(panels, x, y, separation, distance2) -> tuple:
+    """(K, [F components]) per unit source measure of points x against source points y (..., d), broadcast
+    (separation = x - y, distance2 its square): K and R / r^d (3D 1 / r^3, 2D 1 / r^2), ring panels f and -grad_x f
+    (ring_kernel)."""
+    if panels.axisymmetric:
+        mean, f_r, f_z = ring_kernel(x[..., 0], x[..., 1], y[..., 0], y[..., 1], True)
+        return mean, [f_r, f_z]
+    dimensions = panels.dimensions
+    scale = 1.0 / (distance2 * np.sqrt(distance2) if dimensions == 3 else distance2)
+    return _kernel(distance2, dimensions), [separation[..., axis] * scale for axis in range(dimensions)]
+
+
 def _point_pair_integrals(panels, x, rows, columns, near) -> tuple:
     """(I (m,), F (m, d)) of listed (point x[rows[k]], panel columns[k]) pairs below FAR_FACTOR diameters: the
-    analytic integrals where `near` (below NEAR_FACTOR), else the 'middle' rule (x the panel measure): the tiers of
-    _point_block and point_entries."""
+    analytic integrals where `near` (below NEAR_FACTOR; ring panels ring_integrals), else the 'middle' rule (x the
+    panel measure; ring panels the weights x r / r_c): the tiers of _point_block and point_entries."""
     dimensions = panels.dimensions
     exact = np.empty(rows.size)
     exact_field = np.empty((rows.size, dimensions))
     pick = np.flatnonzero(near)
-    for part in _batches(pick.size, 1):
+    for part in _batches(pick.size, _inner_points(panels)):
         index = pick[part]
-        exact[index], exact_field[index] = panel_integrals(x[rows[index]], panels.corners[columns[index]], True)
+        exact[index], exact_field[index] = panel_integrals(x[rows[index]], panels.corners[columns[index]], True,
+                                                           ring=panels.axisymmetric)
     pick = np.flatnonzero(~near)
     bary, weights = rule(dimensions, 'middle')
     for part in _batches(pick.size, weights.size):
         index = pick[part]
         y = _points(bary, panels.corners[columns[index]])                  # (k, q, d)
-        separation = x[rows[index], None, :] - y
+        target = x[rows[index], None, :]
+        separation = target - y
         distance2 = np.sum(separation * separation, axis=-1)
         measure = panels.measure[columns[index]]
-        exact[index] = (_kernel(distance2, dimensions) @ weights) * measure
-        scale = weights[None, :] / (distance2 * np.sqrt(distance2) if dimensions == 3 else distance2)
-        exact_field[index] = np.einsum('kqd,kq->kd', separation, scale) * measure[:, None]
+        quadrature = _radial_weights(panels, columns[index], y, weights)    # (k, q)
+        kernel, parts = _point_kernel(panels, target, y, separation, distance2)
+        exact[index] = np.einsum('kq,kq->k', kernel, quadrature) * measure
+        exact_field[index] = (np.stack([np.einsum('kq,kq->k', component, quadrature) for component in parts], axis=-1)
+                              * measure[:, None])
     return exact, exact_field
 
 
@@ -589,15 +752,25 @@ def _point_block(panels, density, x, potential, field):
     delta = [x[:, axis, None] - panels.centroid[None, :, axis] for axis in range(dimensions)]
     r2 = sum(component * component for component in delta)
     with np.errstate(divide='ignore', invalid='ignore'):
-        values = _kernel(r2, dimensions) * panels.measure[None, :]
-        weight = panels.measure[None, :] / (r2 * np.sqrt(r2) if dimensions == 3 else r2)
+        if panels.axisymmetric:
+            del delta
+            values, f_r, f_z = ring_kernel(x[:, 0, None], x[:, 1, None], panels.centroid[None, :, 0],
+                                           panels.centroid[None, :, 1], True)
+            components = [f_r, f_z]
+            del f_r, f_z
+        else:
+            values = _kernel(r2, dimensions)
+            weight = 1.0 / (r2 * np.sqrt(r2) if dimensions == 3 else r2)
+            components = [component * weight for component in delta]
+            del delta, weight
+    values *= panels.measure[None, :]
+    for component in components:
+        component *= panels.measure[None, :]
     ratio2 = r2 / (panels.diameter * panels.diameter)[None, :]
     del r2
     rows, columns = np.nonzero(ratio2 < FAR_FACTOR * FAR_FACTOR)
     near = ratio2[rows, columns] < NEAR_FACTOR * NEAR_FACTOR
     del ratio2
-    components = [component * weight for component in delta]
-    del delta, weight
     if rows.size:
         exact, exact_field = _point_pair_integrals(panels, x, rows, columns, near)
         values[rows, columns] = exact
@@ -610,13 +783,13 @@ def _point_block(panels, density, x, potential, field):
 
 def _listed_point_values(panels, points, rows, columns) -> tuple:
     """(I (m,), F (m, d)) of listed (point rows[k], panel columns[k]) pairs by the tiers of _point_block."""
-    dimensions = panels.dimensions
     delta = points[rows] - panels.centroid[columns]
     r2 = np.sum(delta * delta, axis=1)
     measure = panels.measure[columns]
     with np.errstate(divide='ignore', invalid='ignore'):
-        values = _kernel(r2, dimensions) * measure
-        field = delta * (measure / (r2 * np.sqrt(r2) if dimensions == 3 else r2))[:, None]
+        kernel, parts = _point_kernel(panels, points[rows], panels.centroid[columns], delta, r2)
+    values = kernel * measure
+    field = np.stack(parts, axis=-1) * measure[:, None]
     ratio2 = r2 / (panels.diameter[columns] * panels.diameter[columns])
     listed = np.flatnonzero(ratio2 < FAR_FACTOR * FAR_FACTOR)
     if listed.size:
@@ -635,7 +808,8 @@ def point_entries(panels, points, rows, columns, *, image=None, shift=0.0) -> tu
     columns = np.asarray(columns, dtype=np.int64).reshape(-1)
     if rows.size != columns.size:
         raise ValueError(f'point_entries: {rows.size} rows but {columns.size} columns')
-    if image is not None and (image.count != panels.count or image.dimensions != panels.dimensions):
+    if image is not None and (image.count != panels.count or image.dimensions != panels.dimensions
+                              or image.axisymmetric != panels.axisymmetric):
         raise ValueError('image panels must mirror the panels one to one')
     potential = np.empty(rows.size)
     field = np.empty((rows.size, panels.dimensions))

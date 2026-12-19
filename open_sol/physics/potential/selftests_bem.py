@@ -1,11 +1,14 @@
 """Self-tests of electrostatics_bem against closed forms: the kernels (fem.bem_laplace + solver_bem.conductor_columns /
 conductor_solution) on a curved ball without gmsh (isolated sphere C = 4 pi eps0 a at two panel levels and its
 convergence, the potential and field at r = 2 a, two equal spheres and a sphere above a ground plane against the
-bispherical series, floating and charge drives) and on planar polygons (coax, two parallel wires, a wire above a ground
-plane, the refused single conductor), the sphere pair, the sphere above the plane and the coax also by method 'aca'
+bispherical series, floating and charge drives), on planar polygons (coax, two parallel wires, a wire above a ground
+plane, the refused single conductor) and on axisymmetric (r, z) ring panels (an isolated sphere with V = a / r and its
+field outside, two coaxial spheres, a sphere above a ground plane, a thin disc C = 8 eps0 a, the FEM-BEM exterior's
+refusal), the sphere pair, the sphere above the plane, the coax and the coaxial ring spheres also by method 'aca'
 (fem.bem_hmatrix, on the same panels; with its point sums at probe grids); the model path on planar triangles (two
-wires: matrix, charges, energy, probe) and on gmsh tetrahedra (sphere above the ground plane, charge drive; skipped without gmsh). Physics modules and scipy
-inside the checks; registered by definition_bem.register. BEM_EXTERIOR_SELFTEST_CASES (registered by the potential
+wires: matrix, charges, energy, probe), on axisymmetric triangles (a sphere against the axis) and on gmsh tetrahedra
+(sphere above the ground plane, charge drive; skipped without gmsh). Physics modules and scipy inside the checks;
+registered by definition_bem.register. BEM_EXTERIOR_SELFTEST_CASES (registered by the potential
 definition): the FEM-BEM exterior of fem.bem_coupling at kernel level (a cube surface: the flux of a point source,
 alone and with an insulating plane's image; a square: the energy of a dipole trace and the planar gauge) and on models
 (two wires in a small planar electrostatics window; a sphere on gmsh tetrahedra, skipped without gmsh)."""
@@ -13,7 +16,7 @@ import math
 
 import numpy as np
 
-from ...core.constants import EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.constants import AXISYMMETRIC, EPS0, GEOMETRY_SETTING, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import SubChecks, raises, relative_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
@@ -48,6 +51,16 @@ _ACA_FACTOR = 10.0                 # method 'aca' vs dense: max |C_aca - C_dense
 _GRID_POINTS = {3: 5, 2: 11}       # probe grid points per axis of the H-matrix point sums (<= 125 / 121: a point
                                    # tree of several leaves, else one leaf box covers the panels and nothing is far)
 _GRID_CLEARANCE = 0.1              # x the radius: grid points this close to a conductor surface (or inside) dropped
+
+# ---- kernels: axisymmetric (r, z) ring panels ----
+_RING_CHORDS = 96                  # chords of a sphere's meridian (half circle from axis to axis), ~0.033 a each
+_RING_TOLERANCE = 5e-3             # C (isolated, coaxial pair, above the plane: of C_11), V of a / r outside the sphere
+_RING_FIELD_TOLERANCE = 1e-2       # |E - a x / |x|^3| / |E| outside the sphere (1 V)
+# probe points (r, z) / a around the isolated sphere's centre: r = 2 a, on the axis and just outside the surface
+# (0.03 - 0.05 a away: the analytic ring tier)
+_RING_PROBES = ((2.0, 0.0), (0.0, 2.0), (1.2, -1.6), (0.0, -1.05), (1.05, 0.0), (0.6, 0.84))
+_DISC_CHORDS = 64                  # graded disc chords r_k = a sin(pi k / (2 N)): fine at the rim (edge singularity)
+_DISC_TOLERANCE = 1e-2             # C = 8 eps0 a of the thin disc (open screen: one density for both faces)
 
 
 def _two_sphere_series(radius, distance, permittivity):
@@ -148,11 +161,12 @@ def _check_point_sums(checks, name, panels, density, probes, image):
                far_blocks=statistics['far_blocks'], max_rank=statistics['max_rank'])
 
 
-def _check_aca(checks, name, panels, owner, conductors, dense, probes, far_blocks=False, **options):
+def _check_aca(checks, name, panels, owner, conductors, dense, probes, far_blocks=False, recompression=True,
+               **options):
     """Method 'aca' (solver_bem.ACA_TOLERANCE) on the same panels: its (recompressed) Maxwell matrix within
     _ACA_FACTOR x the tolerance of the dense one (of the largest entry); far_blocks: at least one far block compressed
-    (else only the exact near blocks would be checked) and the recompression stored fewer far values than the ACA
-    made; the H-matrix point sums at the probes of the aca charges of conductor 0 at 1 V, the others 0 V
+    (else only the exact near blocks would be checked) and (recompression) the recompression stored fewer far values
+    than the ACA made; the H-matrix point sums at the probes of the aca charges of conductor 0 at 1 V, the others 0 V
     (_check_point_sums). Returns the aca matrix."""
     from .solver_bem import ACA_TOLERANCE, conductor_columns, potential_at_infinity
     statistics = {}
@@ -164,6 +178,7 @@ def _check_aca(checks, name, panels, owner, conductors, dense, probes, far_block
     if far_blocks:
         checks.add(f'{name} aca far blocks', statistics['far_blocks'] > 0 and statistics['max_rank'] > 0,
                    far_blocks=statistics['far_blocks'], max_rank=statistics['max_rank'])
+    if far_blocks and recompression:
         checks.add(f'{name} aca recompression saves far memory',
                    statistics['far_values'] < statistics['aca_far_values'], far_values=statistics['far_values'],
                    aca_far_values=statistics['aca_far_values'], max_rank=statistics['max_rank'],
@@ -264,6 +279,69 @@ def _check_planar(checks):
                raises(lambda: conductor_columns(panels, owner, 1, EPS0, neutral=True)))
 
 
+def _meridian(centre_z, radius, count):
+    """Chords (count, 2, 2) of a sphere's meridian r = a sin t, z = centre_z - a cos t, t from 0 to pi (axis to
+    axis)."""
+    angle = math.pi * np.arange(count + 1) / count
+    points = np.column_stack([radius * np.sin(angle), centre_z - radius * np.cos(angle)])
+    points[[0, -1], 0] = 0.0   # on the axis exactly
+    return np.stack([points[:-1], points[1:]], axis=1)
+
+
+def _rings(parts):
+    """(axisymmetric LaplacePanels, conductor index per panel) of (r, z) chord arrays, part k = conductor k."""
+    from ...fem.bem_laplace import laplace_panels
+    owner = np.concatenate([np.full(len(corners), index, dtype=np.int64) for index, corners in enumerate(parts)])
+    return laplace_panels(np.concatenate(parts), axisymmetric=True), owner
+
+
+def _check_axisymmetric(checks, details):
+    """Ring panels (vacuum): an isolated sphere (C = 4 pi eps0 a; at 1 V V = a / |x|, E = a x / |x|^3 at the probes),
+    two coaxial spheres (Maxwell matrix vs the bispherical series, and method aca with its point sums), a sphere above
+    the ground plane z = 0 (images), a thin disc (C = 8 eps0 a) and fem.bem_coupling's P1 rows refused."""
+    from ...fem.bem_laplace import galerkin_rows, point_sums
+    from .solver_bem import conductor_columns
+    sphere = 4.0 * math.pi * EPS0 * _RADIUS
+    panels, owner = _rings([_meridian(0.0, _RADIUS, _RING_CHORDS)])
+    columns, _, capacitance = conductor_columns(panels, owner, 1, EPS0)
+    checks.add_relative('ring sphere C', capacitance[0, 0], sphere, _RING_TOLERANCE, panels=panels.count)
+    probes = _RADIUS * np.array(_RING_PROBES)
+    distance = np.linalg.norm(probes, axis=1)
+    potential, field = point_sums(panels, columns[:, 0], probes)
+    scale = 1.0 / (4.0 * math.pi * EPS0)
+    expected = _RADIUS / distance
+    checks.add_error('ring sphere V outside (a / r)', float(np.max(np.abs(potential * scale / expected - 1.0))),
+                     _RING_TOLERANCE, value=(potential * scale).tolist(), expected=expected.tolist())
+    field_expected = _RADIUS * probes / distance[:, None] ** 3
+    checks.add_error('ring sphere E outside', float(np.max(np.linalg.norm(field * scale - field_expected, axis=1)
+                                                           / np.linalg.norm(field_expected, axis=1))),
+                     _RING_FIELD_TOLERANCE, value=(field * scale).tolist(), expected=field_expected.tolist())
+    checks.add('ring panels refused by the FEM-BEM exterior rows',
+               raises(lambda: galerkin_rows(panels, panels, 0, 1, own=True)))
+    offset = 0.5 * _PAIR_SEPARATION * _RADIUS
+    panels, owner = _rings([_meridian(-offset, _RADIUS, _RING_CHORDS), _meridian(offset, _RADIUS, _RING_CHORDS)])
+    _, _, capacitance = conductor_columns(panels, owner, 2, EPS0)
+    own, mutual = _two_sphere_series(_RADIUS, _PAIR_SEPARATION * _RADIUS, EPS0)
+    expected = np.array([[own, mutual], [mutual, own]])
+    checks.add_error('ring coaxial spheres C', float(np.max(np.abs(capacitance - expected))) / own, _RING_TOLERANCE,
+                     value=capacitance.tolist(), expected=expected.tolist())
+    grid = _grid_probes([(0.0, -offset), (0.0, offset)], _RADIUS, (0.0, -offset - 1.5 * _RADIUS),
+                        (1.5 * _RADIUS, offset + 1.5 * _RADIUS))
+    _check_aca(checks, 'ring coaxial spheres', panels, owner, 2, capacitance, grid, far_blocks=True,
+               recompression=False)
+    panels, owner = _rings([_meridian(_GROUND_HEIGHT * _RADIUS, _RADIUS, _RING_CHORDS)])
+    capacitance = conductor_columns(panels, owner, 1, EPS0, image=panels.mirrored(1, 0.0))[2]
+    checks.add_relative('ring sphere above ground plane C', capacitance[0, 0],
+                        sphere_plane_capacitance(_RADIUS, _GROUND_HEIGHT * _RADIUS, EPS0), _RING_TOLERANCE)
+    rim = _RADIUS * np.sin(0.5 * math.pi * np.arange(_DISC_CHORDS + 1) / _DISC_CHORDS)
+    points = np.column_stack([rim, np.zeros(rim.size)])
+    panels, owner = _rings([np.stack([points[:-1], points[1:]], axis=1)])
+    capacitance = conductor_columns(panels, owner, 1, EPS0)[2]
+    checks.add_relative('ring disc C = 8 eps0 a', capacitance[0, 0], 8.0 * EPS0 * _RADIUS, _DISC_TOLERANCE,
+                        panels=panels.count)
+    details['ring_sphere_panels'] = _RING_CHORDS
+
+
 def _check_kernels(_):
     """Every kernel sub-check (module header)."""
     checks, details = SubChecks(), {}
@@ -272,6 +350,7 @@ def _check_kernels(_):
     _check_sphere_pair(checks, corners[1])
     _check_sphere_plane(checks, corners[1])
     _check_planar(checks)
+    _check_axisymmetric(checks, details)
     return checks.result(**details)
 
 
@@ -330,6 +409,48 @@ def _check_wires(results_by_name):
     checks.add_relative('probe E_x', probe['E_x'], field, _MODEL_TOLERANCE)
     checks.add_error('probe E_y', abs(float(probe['E_y'])) / field, _MODEL_TOLERANCE, value=float(probe['E_y']))
     return checks.result(capacitance_per_metre=capacitance)
+
+
+# ---- model: a sphere against the axis on axisymmetric (r, z) triangles ----
+_AXI_WINDOW = (0.3, 0.6)           # m, (r, z) window (display only)
+_AXI_CENTRE = 0.3                  # m, sphere centre on the axis
+_AXI_ELEMENT = 0.0125              # m (curved P2 circle edges; panel_refinement 1: 2 chords per edge)
+_AXI_PROBE = 1.5                   # x a: probe at r = 1.5 a beside the centre
+_AXI_TOLERANCE = 1e-2              # relative (C, charge, energy, V, E_x), E_y of |E|
+
+
+def _axisymmetric_spec():
+    geometry = [GeometrySpec('sphere', 'circle', {'cx': 0.0, 'cy': _AXI_CENTRE, 'r': _RADIUS}),
+                GeometrySpec('beside', 'point', {'x': _AXI_PROBE * _RADIUS, 'y': _AXI_CENTRE})]
+    features = [FeatureSpec('ball', 'conductor', ['sphere'], {'drive': 'voltage', 'voltage': 1.0}),
+                FeatureSpec('cap', 'capacitance_matrix', [], {'convention': 'maxwell'}),
+                FeatureSpec('probe', 'potential_probe', ['beside'])]
+    settings = {GEOMETRY_SETTING: AXISYMMETRIC, 'panel_refinement': 1}
+    return ModelSpec(
+        title='Self-test: electrostatics BEM, sphere on axisymmetric triangles',
+        domain=DomainSpec(size_x=_AXI_WINDOW[0], size_y=_AXI_WINDOW[1]), geometry=geometry,
+        physics=[PhysicsSpec(PHYSICS, TYPE_NAME, settings=settings, features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_AXI_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=[DerivedValueSpec('energy', f'{PHYSICS}_electric_energy', operation='expression')])
+
+
+def _check_axisymmetric_sphere(results_by_name):
+    """C = 4 pi eps0 a (Maxwell matrix, the charge at 1 V), energy C / 2, probe V = 1 / 1.5, E_x = 1 V / (1.5^2 a),
+    E_y = 0."""
+    checks = SubChecks()
+    results = results_by_name['sphere']
+    capacitance = 4.0 * math.pi * EPS0 * _RADIUS
+    checks.add_relative('C', np.array(results.result(PHYSICS, 'cap')['capacitance'], dtype=np.float64)[0, 0],
+                        capacitance, _AXI_TOLERANCE)
+    checks.add_relative('charge', results.result(PHYSICS, 'ball')['charge'], capacitance, _AXI_TOLERANCE)
+    checks.add_relative('energy', float(results.summary()['derived']['energy']), 0.5 * capacitance, _AXI_TOLERANCE)
+    probe = results.result(PHYSICS, 'probe')
+    field = 1.0 / (_AXI_PROBE ** 2 * _RADIUS)
+    checks.add_relative('probe V', probe['V'], 1.0 / _AXI_PROBE, _AXI_TOLERANCE)
+    checks.add_relative('probe E_x', probe['E_x'], field, _AXI_TOLERANCE)
+    checks.add_error('probe E_y', abs(float(probe['E_y'])) / field, _AXI_TOLERANCE, value=float(probe['E_y']))
+    return checks.result(capacitance=capacitance)
 
 
 # ---- model: sphere above the ground plane on gmsh tetrahedra ----
@@ -391,7 +512,8 @@ BEM_SELFTEST_CASES = (
                      'partner, two charge drives) and a sphere 2 a above a ground plane (image panels), within '
                      f'{_PAIR_TOLERANCE:g} of C_11. Method aca (H-matrix, default tolerance) on the same panels of the '
                      'sphere pair (against the series too, and with compressed far blocks), the sphere above the '
-                     f'plane and the coax: Maxwell matrix within {_ACA_FACTOR:g} x the ACA tolerance of the dense one '
+                     'plane, the coax and the coaxial ring spheres (with compressed far blocks, no recompression '
+                     'claim): Maxwell matrix within {_ACA_FACTOR:g} x the ACA tolerance of the dense one '
                      '(recompressed far blocks; the sphere pair: fewer far values stored than the ACA made), and the '
                      'H-matrix point sums (fem.bem_hmatrix.point_sums_hmatrix, with far blocks) of the conductor-0 '
                      'charges at a probe grid outside the conductors: V and E within the same factor of the direct '
@@ -399,7 +521,14 @@ BEM_SELFTEST_CASES = (
                      "b = 3 mm (outer conductor 3-4 mm; neutral gauge) mutual C' = 2 pi eps0 / ln(b / a), V at r = 2 "
                      "mm, no charge on the outer skin; two wires d = 4 a, C' = pi eps0 / acosh(2); a wire 2 a above "
                      f"the ground plane, C' = 2 pi eps0 / acosh(2); each within {_PLANAR_TOLERANCE:g}; the single "
-                     'planar conductor refused. error = number of failed sub-checks, tolerance 0.'),
+                     f'planar conductor refused. Axisymmetric ring panels ({_RING_CHORDS} meridian chords per sphere, '
+                     'dense): an isolated sphere C = 4 pi eps0 a and at 1 V the potential a / |x| at r = 2 a, on the '
+                     f'axis and 0.03 - 0.05 a outside the surface (within {_RING_TOLERANCE:g}) and its field a x / '
+                     f'|x|^3 (within {_RING_FIELD_TOLERANCE:g} of |E|); two coaxial spheres {_PAIR_SEPARATION:g} a '
+                     'apart (Maxwell matrix vs the bispherical series) and a sphere 2 a above the ground plane z = 0, '
+                     f'within {_RING_TOLERANCE:g} of C_11; a thin disc ({_DISC_CHORDS} chords graded toward the rim) '
+                     f'C = 8 eps0 a within {_DISC_TOLERANCE:g}; the FEM-BEM exterior rows refuse ring panels. error '
+                     '= number of failed sub-checks, tolerance 0.'),
         specs=lambda: {}, check=_check_kernels, backends=('cpu',)),
     SelfTestCase(
         name='electrostatics_bem_two_wires',
@@ -412,6 +541,17 @@ BEM_SELFTEST_CASES = (
                      'sub-checks, tolerance 0.'),
         specs=lambda: {'wires': _wire_spec()}, check=_check_wires,
         variants=(SelfTestVariant('gpu', tolerance=0.0, backend='gpu'),)),
+    SelfTestCase(
+        name='electrostatics_bem_axisymmetric_sphere',
+        label='Electrostatics BEM: sphere against the axis on axisymmetric (r, z) triangles',
+        description=(f"Stationary electrostatics_bem with geometry 'axisymmetric' on built-in triangles "
+                     f'({_AXI_ELEMENT * 1e3:g} mm, curved circle edges, panel_refinement 1) in a '
+                     f'{_AXI_WINDOW[0]:g} x {_AXI_WINDOW[1]:g} m (r, z) window, vacuum: a sphere a = {_RADIUS:g} m '
+                     'drawn as a circle centred on the axis (its axis edges are no panels) at 1 V. C = 4 pi eps0 a '
+                     '(Maxwell matrix and the charge), energy C / 2 (derived value), a probe at r = '
+                     f'{_AXI_PROBE:g} a beside the centre: V = a / r, E_x = a / r^2 (1 V), E_y = 0; each within '
+                     f'{_AXI_TOLERANCE:g}. error = number of failed sub-checks, tolerance 0.'),
+        specs=lambda: {'sphere': _axisymmetric_spec()}, check=_check_axisymmetric_sphere, backends=('cpu',)),
     SelfTestCase(
         name='electrostatics_bem_sphere_ground_plane',
         label='Electrostatics BEM: charged sphere above a ground plane on gmsh tetrahedra',

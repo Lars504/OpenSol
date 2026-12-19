@@ -1,7 +1,7 @@
-"""electrostatics_bem on a triangle (planar 2D) or tetrahedron (3D) mesh (ElectrostaticsBEMPhysics): conductors in an
-unbounded homogeneous dielectric by Laplace boundary elements on the conductor surfaces (fem.bem_laplace), a dense
-(Cholesky) or H-matrix (ACA + block-Jacobi CG, fem.bem_hmatrix) Galerkin single-layer solve of one column per
-conductor, the Maxwell capacitance matrix, conductor potentials and
+"""electrostatics_bem on a triangle (planar or axisymmetric (r, z) 2D) or tetrahedron (3D) mesh
+(ElectrostaticsBEMPhysics): conductors in an unbounded homogeneous dielectric by Laplace boundary elements on the
+conductor surfaces (fem.bem_laplace), a dense (Cholesky) or H-matrix (ACA + block-Jacobi CG, fem.bem_hmatrix)
+Galerkin single-layer solve of one column per conductor, the Maxwell capacitance matrix, conductor potentials and
 charges for voltage / floating / charge drives, the panel charge density, the stored energy, probes and the field at
 the dielectric element centroids (display). The mesh only carries the conductor surfaces and the display: its window
 is no boundary. Host numpy / scipy on every backend (the gpu backend too; state fields on the Domain's array
@@ -10,15 +10,21 @@ module)."""
 # and a non-conductor element, split 4^level (3D, on the curved P2 face) or 2^level (2D, along the P2 edge) times).
 # Galerkin: int_i (V sigma) dS = int_i phi dS on every panel i, V sigma(x) = int G(x, y) sigma(y) dS_y with
 #   3D G = 1 / (4 pi eps r) (ground at infinity), 2D G = -ln(r / R0) / (2 pi eps);
-#   ground plane (coordinate z in 3D, y in 2D = ground_position): G(x, y) - G(x, P y), P the mirror (sign -1 images;
-#   no R0 needed in 2D).
-# The right-hand sides are the conductor columns B (B_ik = a_i on the panels of conductor k): Y = A^-1 B, C0 = B^T Y.
-# 3D and 2D with a ground plane: C = C0 (potentials relative to infinity / the plane). Planar 2D without one (the
-# gauge): a net line charge has a ln r potential with no finite value at infinity, so the total charge is held at 0
-# and the potential at infinity c is a free constant: A sigma + c l = B v, l^T sigma = 0 gives sigma = Y (v - c 1),
-# c = 1^T C0 v / 1^T C0 1, Q = C v with the neutral projection C = C0 - (C0 1)(1^T C0) / (1^T C0 1) (independent of
-# R0, rows summing to 0: per-length capacitances between conductors, none to infinity). That needs >= 2 conductors and
-# a voltage-driven one (the potential level); a single isolated 2D conductor has no finite capacitance (refused).
+#   axisymmetric (r, z): every conductor edge (but those on the axis x = r = 0, where the conductor continues) is a
+#   ring panel (fem.bem_laplace ring panels): the 3D G on the surfaces of revolution, dS = 2 pi r ds (the ring kernel
+#   2 K(m) / (pi R+) / (4 pi eps) per unit ring charge), so everything below runs as in 3D (C in F, charges in C,
+#   ground at infinity or the plane z = ground_position; a model mirror plane z = const stays refused: no symmetry
+#   images);
+#   ground plane (coordinate z in 3D, y in 2D (axisymmetric: z) = ground_position): G(x, y) - G(x, P y), P the mirror
+#   (sign -1 images; no R0 needed in 2D).
+# The right-hand sides are the conductor columns B (B_ik = a_i on the panels of conductor k; ring panels: the ring
+# areas): Y = A^-1 B, C0 = B^T Y. 3D, axisymmetric and planar 2D with a ground plane: C = C0 (potentials relative to
+# infinity / the plane). Planar 2D without one (the gauge): a net line charge has a ln r potential with no finite
+# value at infinity, so the total charge is held at 0 and the potential at infinity c is a free constant:
+# A sigma + c l = B v, l^T sigma = 0 gives sigma = Y (v - c 1), c = 1^T C0 v / 1^T C0 1, Q = C v with the neutral
+# projection C = C0 - (C0 1)(1^T C0) / (1^T C0 1) (independent of R0, rows summing to 0: per-length capacitances
+# between conductors, none to infinity). That needs >= 2 conductors and a voltage-driven one (the potential level); a
+# single isolated planar 2D conductor has no finite capacitance (refused).
 # Floating / charge drives: Q = C v solved for their potentials (terminal_network.solve_units: the voltage-driven
 # conductors known, the others free). Energy W = v . Q / 2.
 # Methods (resolve_method): 'dense' assembles the lower triangle and factors it in place (8 n^2 bytes, n^3 / 3 flops);
@@ -110,9 +116,10 @@ def state_names(dimensions) -> tuple:
 
 
 def single_layer_scales(dimensions, permittivity, panels, image) -> tuple:
-    """(scale, shift) of fem.bem_laplace.galerkin_lower: 3D 1 / (4 pi eps); 2D -1 / (2 pi eps) and, without image
-    panels, the ln(R0) / (2 pi eps) shift of the kernel -ln(r / R0) / (2 pi eps) (module header)."""
-    if dimensions == 3:
+    """(scale, shift) of fem.bem_laplace.galerkin_lower: 3D and ring panels 1 / (4 pi eps); planar 2D -1 / (2 pi eps)
+    and, without image panels, the ln(R0) / (2 pi eps) shift of the kernel -ln(r / R0) / (2 pi eps) (module
+    header)."""
+    if dimensions == 3 or panels.axisymmetric:
         return 1.0 / (FOUR_PI * permittivity), 0.0
     scale = -1.0 / (2.0 * math.pi * permittivity)
     if image is not None:
@@ -124,13 +131,16 @@ def conductor_columns(panels, panel_conductor, n_conductors, permittivity, *, im
                       timings=None, method='dense', aca_tolerance=ACA_TOLERANCE, blocks=None, statistics=None,
                       record=None) -> tuple:
     """(Y = A^-1 B (n_panels, n_conductors), C0 = B^T Y, Maxwell matrix C) of fem.bem_laplace panels whose conductor
-    index is panel_conductor (module header; neutral: the planar 2D gauge without a ground plane). method 'dense' or
+    index is panel_conductor (module header; ring panels: axisymmetric; neutral: the planar 2D gauge without a ground
+    plane). method 'dense' or
     'aca' (resolve_method first); aca: aca_tolerance, blocks (a fem.bem_hmatrix.BlockTree of these panels; None: built
     here), record(iteration, residual) per CG iteration. counts / timings / statistics (dicts, updated): listed pairs
     per tier; 'assembly' and 'factor' (dense) or 'cg' (aca) seconds; aca: the H-matrix counts and 'cg_iterations'."""
     panel_conductor = np.asarray(panel_conductor, dtype=np.int64).reshape(-1)
     if panel_conductor.size != panels.count or np.any(panel_conductor < 0) or np.any(panel_conductor >= n_conductors):
         raise ValueError(f'every one of the {panels.count:,} panels needs a conductor index in [0, {n_conductors})')
+    if neutral and panels.axisymmetric:
+        raise ValueError('the planar 2D gauge (neutral) does not apply to axisymmetric ring panels')
     if neutral and n_conductors < 2:
         raise ValueError('a single isolated conductor in planar 2D has no finite capacitance (its potential grows like '
                          'ln r): add a second conductor or the ground plane')
@@ -220,7 +230,8 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
     """Laplace BEM of conductors (module header): conductors by add_conductor (element masks; the later call wins an
     element), probes by add_probe; the panels (and the H-matrix block tree) are made at finalize, the dense matrix /
     H-matrix at the first solve. method: METHODS ('auto' resolved at finalize by the panel count); max_panels 0: the
-    resolved method's MAX_PANELS."""
+    resolved method's MAX_PANELS. axisymmetric: triangles in the (r, z) half-plane (x = r >= 0, x = 0 the axis): ring
+    panels (module header)."""
 
     name = 'electrostatics_bem'
     type_label = 'electrostatics_bem'
@@ -228,7 +239,7 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
     coordinate_grids = ('cartesian',)
 
     def __init__(self, domain, *, eps_r=1.0, panel_refinement=0, ground_plane=False, ground_position=0.0,
-                 field_output=True, method='auto', aca_tolerance=ACA_TOLERANCE, max_panels=0):
+                 field_output=True, method='auto', aca_tolerance=ACA_TOLERANCE, max_panels=0, axisymmetric=False):
         if not (math.isfinite(eps_r) and eps_r > 0.0):
             raise ValueError(f'{self.type_label}: eps_r must be finite and > 0, got {eps_r!r}')
         if not 0 <= int(panel_refinement) <= MAX_REFINEMENT:
@@ -248,6 +259,7 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
         self.max_panels = int(max_panels)
         self.method = method
         self.aca_tolerance = float(aca_tolerance)
+        self.axisymmetric = bool(axisymmetric)   # Session ring-weights the derived values reading these fields
         self.finalize_notes = []
         self.prepare(domain)
 
@@ -262,6 +274,8 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
         self.domain = domain
         self.grid_kind = domain.grid_kind
         self.dimensions = 3 if domain.grid_kind == TETRAHEDRON_MESH else 2
+        if self.axisymmetric and self.dimensions != 2:
+            raise ValueError(f"{self._label()}: geometry 'axisymmetric' needs a 2D triangle mesh")
         self.xp = domain.xp
         self.mesh = domain.mesh
         if self.dimensions == 3:
@@ -302,15 +316,15 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
     @property
     def neutral(self) -> bool:
         """Planar 2D without a ground plane: total charge 0, the potential at infinity free (module header)."""
-        return self.dimensions == 2 and not self.ground_plane
+        return self.dimensions == 2 and not self.ground_plane and not self.axisymmetric
 
     @property
     def charge_unit(self) -> str:
-        return 'C' if self.dimensions == 3 else 'C/m'
+        return 'C' if self.dimensions == 3 or self.axisymmetric else 'C/m'
 
     @property
     def capacitance_unit(self) -> str:
-        return 'F' if self.dimensions == 3 else 'F/m'
+        return 'F' if self.dimensions == 3 or self.axisymmetric else 'F/m'
 
     @property
     def permittivity(self) -> float:
@@ -318,7 +332,8 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
 
     def finalize(self) -> None:
         """The conductor surface panels (module header); ValueError for a conductor without elements, a conductor face
-        on the mesh's outer boundary (an open surface), touching conductors, panels on or below the ground plane, or
+        on the mesh's outer boundary (an open surface; axisymmetric: but the axis x = 0), touching conductors, panels on
+        or below the ground plane, or
         more than the panel limit / more matrix memory than the host has (aca: the block tree is built here)."""
         if not self.conductors:
             raise ValueError(f'{self._label()}: no conductor: select the conductor domains with conductor features')
@@ -329,7 +344,7 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
                              '(empty selection, or every domain claimed by a later conductor)')
         try:
             corners, element = (self._surface_3d() if self.dimensions == 3 else self._surface_2d())
-            panels = laplace_panels(corners)
+            panels = laplace_panels(corners, axisymmetric=self.axisymmetric)
         except ValueError as exc:
             raise ValueError(f'{self._label()}: {exc}') from None
         method = resolve_method(self.method, panels.count)
@@ -357,7 +372,8 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
             extent = float(np.ptp(panels.corners.reshape(-1, self.dimensions), axis=0).max())
             lowest = float(panels.corners[:, :, axis].min())
             if not lowest > self.ground_position + 1e-9 * max(extent, abs(self.ground_position), 1e-300):
-                raise ValueError(f"{self._label()}: conductor surfaces reach {'zy'[3 - self.dimensions]} = "
+                height = 'z' if self.dimensions == 3 or self.axisymmetric else 'y'
+                raise ValueError(f"{self._label()}: conductor surfaces reach {height} = "
                                  f'{lowest:.6g} m, at or below the ground plane at {self.ground_position:.6g} m: '
                                  'every conductor must lie strictly above it (touching it is a short)')
             self.image = panels.mirrored(axis, self.ground_position)
@@ -377,7 +393,8 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
                       f'~{needed / 1e6:.4g} MB estimated (dense {8.0 * panels.count ** 2 / 1e6:.4g} MB)')
         self.finalize_notes = [f'{panels.count:,} panels ({per}), longest panel edge '
                                f'{float(panels.diameter.max()):.3g} m; {matrix}'
-                               + ('; ground plane images' if self.ground_plane else '')]
+                               + ('; ground plane images' if self.ground_plane else '')
+                               + ('; axisymmetric ring panels' if self.axisymmetric else '')]
 
     def _surface_3d(self) -> tuple:
         """(corners (n, 3, 3), conductor element per panel) of every face between a conductor element and a
@@ -389,22 +406,34 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
 
     def _surface_2d(self) -> tuple:
         """(corners (n, 2, 2), conductor element per panel) of every edge between a conductor element and a
-        non-conductor element, cut into 2^panel_refinement chords of the (curved, P2) edge."""
+        non-conductor element (axisymmetric: but the outer edges on the axis x = 0), cut into 2^panel_refinement chords
+        of the (curved, P2) edge."""
         from ...fem.elements import edge_geometry
-        edges, element = self._surface_entities(self.mesh.edge_elements, 'edges')
+        axis = self._axis_edges() if self.axisymmetric else None
+        edges, element = self._surface_entities(self.mesh.edge_elements, 'edges', axis)
         pieces = 2 ** self.panel_refinement
         points, _, _ = edge_geometry(self.mesh, edges, np.linspace(0.0, 1.0, pieces + 1), 2)   # (k, m + 1, 2)
         corners = np.stack([points[:, :-1], points[:, 1:]], axis=2).reshape(-1, 2, 2)
         return corners, np.repeat(element, pieces)
 
-    def _surface_entities(self, pairs, what) -> tuple:
-        """(entities with one conductor side, that conductor element) of the mesh's (n, 2) element pairs."""
+    def _axis_edges(self) -> np.ndarray:
+        """bool per mesh edge: outer edges with both nodes on the axis x = 0 (within 1e-9 of the window width)."""
+        ends = self.mesh.points[self.mesh.edges, 0]                       # (n_edges, 2) x of the nodes
+        x0, _, x1, _ = self.mesh.window
+        tolerance = 1e-9 * max(abs(x1 - x0), abs(x1), 1e-300)
+        return (self.mesh.edge_elements[:, 1] < 0) & np.all(np.abs(ends) <= tolerance, axis=1)
+
+    def _surface_entities(self, pairs, what, axis=None) -> tuple:
+        """(entities with one conductor side, that conductor element) of the mesh's (n, 2) element pairs; axis (bool
+        per entity, axisymmetric): outer entities on the rotation axis, where a conductor continues (its own element on
+        both sides: no surface, not open)."""
         pairs = np.asarray(pairs, dtype=np.int64)
         first, second = pairs[:, 0], pairs[:, 1]
         outer = second < 0
+        on_axis = np.zeros(outer.size, dtype=bool) if axis is None else np.asarray(axis, dtype=bool)
         owner_first = self.owner[first]
-        owner_second = np.where(outer, -1, self.owner[np.maximum(second, 0)])
-        open_entities = outer & (owner_first >= 0)
+        owner_second = np.where(outer, np.where(on_axis, owner_first, -1), self.owner[np.maximum(second, 0)])
+        open_entities = outer & ~on_axis & (owner_first >= 0)
         if open_entities.any():
             raise ValueError(f'{int(open_entities.sum()):,} conductor {what} lie on the outer boundary of the mesh: a '
                              'conductor must be closed inside the window (the dielectric around it is unbounded, the '
@@ -570,7 +599,7 @@ class ElectrostaticsBEMPhysics(PhysicsSolver):
                 self.field_counts = statistics
             else:
                 sums, gradients = point_sums(self.panels, self.density, targets, image=self.image)
-            if self.dimensions == 3:
+            if self.dimensions == 3 or self.axisymmetric:
                 potential[outside] = sums / (FOUR_PI * self.permittivity)
                 field_values[outside] = gradients / (FOUR_PI * self.permittivity)
             else:

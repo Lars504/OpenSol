@@ -38,6 +38,9 @@ host numpy only (no scipy)."""
 # applied to the density at once (no factors kept, no recompression). Planar 2D without images: the kernel is shifted
 # to ln(r / R0) (R0 of bem_laplace.log_capacity_radius: O(1) around the conductors, where ln r alone can be a large
 # constant that the relative ACA tolerance would measure against) and the shift's sum taken off again.
+# Axisymmetric ring panels (bem_laplace module header): everything above on the meridional (r, z) coordinates (the ring
+# kernel is smooth off coincident meridional points, the axis included), the entries from the same generators; no
+# shift (the kernel decays like 1 / r); aca_rank_model / near_leaf_count take dimensions 2 (curves in the half-plane).
 import math
 from dataclasses import dataclass
 
@@ -719,7 +722,8 @@ def point_sums_hmatrix(panels, density, points, *, tolerance, image=None, panel_
     density = np.asarray(density, dtype=np.float64).reshape(-1)
     if density.size != panels.count:
         raise ValueError(f'{density.size:,} densities for {panels.count:,} panels')
-    if image is not None and (image.count != panels.count or image.dimensions != dimensions):
+    if image is not None and (image.count != panels.count or image.dimensions != dimensions
+                              or image.axisymmetric != panels.axisymmetric):
         raise ValueError('image panels must mirror the panels one to one')
     statistics = {} if statistics is None else statistics
     count = points.shape[0]
@@ -734,7 +738,8 @@ def point_sums_hmatrix(panels, density, points, *, tolerance, image=None, panel_
     ordered_image = None if image is None else _reordered(image, source.order)
     ordered_points = points[target.order]
     ordered_density = density[source.order]
-    shift = -math.log(log_capacity_radius(panels)) if dimensions == 2 and image is None else 0.0
+    planar = dimensions == 2 and not panels.axisymmetric
+    shift = -math.log(log_capacity_radius(panels)) if planar and image is None else 0.0
     stacked = dimensions + 1   # rows per point: potential, field components
     out = np.zeros((count, stacked))
     near_pairs = _near_point_sums(ordered, ordered_image, ordered_points, ordered_density, target, source, near_rows,
@@ -795,4 +800,5 @@ def point_sums_hmatrix(panels, density, points, *, tolerance, image=None, panel_
 
 
 def _reordered(panels, order) -> LaplacePanels:
-    return LaplacePanels(panels.corners[order], panels.centroid[order], panels.measure[order], panels.diameter[order])
+    return LaplacePanels(panels.corners[order], panels.centroid[order], panels.measure[order], panels.diameter[order],
+                         panels.axisymmetric)
