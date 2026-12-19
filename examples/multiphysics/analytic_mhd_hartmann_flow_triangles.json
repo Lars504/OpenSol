@@ -1,0 +1,91 @@
+{
+  "title": "Hartmann flow between insulating walls, currents on triangles (2D inductionless MHD, analytic)",
+  "version": 2,
+  "description": "A liquid metal driven along x between two insulating walls y = 0 and y = 2a, across a uniform in-plane field B0 along y: the 2D MHD couplings between laminar_flow on its tensor grid and electric_currents on triangles, against the closed-form Hartmann flow (the case of the self-test mhd_hartmann_flow, where both run on one tensor mesh).\n\n### Model\n- `fluid`: laminar_flow (lattice Boltzmann, transient, relaxation time 2) on a uniform tensor grid of `dx_cell` squares, 2 x 32 cells; periodic along x, no-slip walls on y_lo / y_hi, body force `G_drive` along x.\n- `currents`: electric_currents on builtin linear triangles of size `h_mesh` = `dx_cell` / 2; `ground` holds 0 V on x_lo (the only in-plane potential: the in-plane EMF is 0 with an in-plane B), every other face insulated.\n- `emf` (flow_currents_motional_emf, B = (0, `B0`, 0), out_of_plane_circuit 'open'): the flow's velocity is interpolated at the element centroids, (u x B)_z = u B0 drives J_z = sigma (u B0 + E_z), E_z from zero net current (insulating end plates far along z).\n- `lorentz` (currents_flow_lorentz_force): f_x = -J_z B0 per element, moved conservatively back onto the flow grid.\n- Time-dependent study from rest, `n_steps` lattice steps of 0.5 s (the explicit force lags by one step; the steady state does not depend on it).\n\n### Analytic\nHartmann flow between insulating walls (mu u'' - sigma B0 (B0 u + E_z) + G = 0, zero net current, u(0) = u(2a) = 0), Ha = B0 a sqrt(sigma / mu) = 5, eta = (y - a) / a, C = G a^2 / (mu Ha sinh Ha):\n- u(y) = C (cosh Ha - cosh(Ha eta)), mean <u> = G a^2 (Ha coth Ha - 1) / (mu Ha^2)\n- J_z = sigma B0 (u - <u>); Joule loss per metre of depth sigma B0^2 integral (u - <u>)^2 dA = sigma B0^2 C^2 a (1 + sinh(2 Ha) / (2 Ha) - 2 (sinh(Ha) / Ha)^2) L_x\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `u_axis` | u_x at the cell beside the channel axis (probe) | 3e-2: halfway bounce-back walls and 3.2 cells per Hartmann layer, the velocity interpolated at the triangle centroids and the force averaged back per cell (second order) |\n| `u_mean` | mean u_x over the channel | 3e-2 |\n| `P_joule` | `currents_joule_loss` [W/m] | 6e-2 (a square of u - <u>) |\n| `Ha_run` | `currents_hartmann_number` (length_scale a) | 1e-4 (float32 B) |\n\n### Line profile tab\n`u_profile`: u_x across the channel (x at the first cell centres) against u(y).",
+  "parameters": [
+    {"name": "dx_cell", "expression": "1*mm", "description": "uniform square cell size of the flow grid [m]"},
+    {"name": "h_mesh", "expression": "dx_cell/2", "description": "triangle size of the currents' mesh [m]"},
+    {"name": "a_h", "expression": "16*dx_cell", "description": "half-width of the channel across B [m]"},
+    {"name": "L_x", "expression": "2*dx_cell", "description": "periodic length along x [m]"},
+    {"name": "mu_f", "expression": 1e-3, "description": "dynamic viscosity [Pa s]"},
+    {"name": "rho_f", "expression": 1000.0, "description": "density [kg/m^3]"},
+    {"name": "sigma_f", "expression": 1e6, "description": "electrical conductivity [S/m]"},
+    {"name": "Ha", "expression": 5.0, "description": "Hartmann number B0 a sqrt(sigma / mu)"},
+    {"name": "B0", "expression": "Ha/(a_h*sqrt(sigma_f/mu_f))", "description": "applied flux density along y [T] (~9.9 mT)"},
+    {"name": "u_c", "expression": 4e-5, "description": "analytic centre speed [m/s] (lattice speed 0.02)"},
+    {"name": "G_drive", "expression": "u_c*mu_f*Ha/(a_h**2*tanh(Ha/2))", "description": "body force density along x [N/m^3] (~7.9e-4); derived from the centre speed"},
+    {"name": "tau_r", "expression": 2.0, "description": "lattice relaxation time (dt_lbm = 1.5 dx^2 / (3 nu) = 0.5 s)"},
+    {"name": "n_steps", "expression": 1200, "description": "lattice steps of the run (the slowest mode decays by ~1e-2 per step)"},
+    {"name": "t_end", "expression": "n_steps*(tau_r - 0.5)*dx_cell**2*rho_f/(3*mu_f)", "description": "duration [s]"},
+    {"name": "C_h", "expression": "G_drive*a_h**2/(mu_f*Ha*sinh(Ha))", "description": "amplitude G a^2 / (mu Ha sinh Ha) of the profile [m/s]"},
+    {"name": "u_axis_ref", "expression": "C_h*(cosh(Ha) - cosh(Ha*(dx_cell/2)/a_h))", "description": "analytic u_x at the probe cell centre (half a cell off the axis) [m/s]"},
+    {"name": "u_mean_ref", "expression": "G_drive*a_h**2*(Ha/tanh(Ha) - 1)/(mu_f*Ha**2)", "description": "analytic mean speed [m/s]"},
+    {"name": "P_ref", "expression": "sigma_f*B0**2*C_h**2*a_h*(1 + sinh(2*Ha)/(2*Ha) - 2*(sinh(Ha)/Ha)**2)*L_x", "description": "analytic Joule loss per metre of depth [W/m]"}
+  ],
+  "domain": {"size_x": "L_x", "size_y": "2*a_h"},
+  "geometry": [
+    {"name": "axis_point", "kind": "point", "params": {"x": "dx_cell/2", "y": "a_h + dx_cell/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "liquid_metal", "library": null,
+     "properties": {"viscosity": "mu_f", "rho": "rho_f", "sigma_dc": "sigma_f"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "fluid",
+      "type": "laminar_flow",
+      "mesh": "grid",
+      "settings": {"time_mode": "transient", "relaxation_time": "tau_r"},
+      "features": [
+        {"name": "periodic_x", "type": "periodic", "selection": ["x_lo", "x_hi"], "params": {}, "enabled": true},
+        {"name": "walls", "type": "wall", "selection": ["y_lo", "y_hi"], "params": {"tangential_velocity": 0.0},
+         "enabled": true},
+        {"name": "drive", "type": "body_force", "selection": ["all"],
+         "params": {"f_x": "G_drive", "f_y": 0.0}, "enabled": true},
+        {"name": "probe", "type": "flow_probe", "selection": ["axis_point"], "params": {"component": "u_x"},
+         "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "currents",
+      "type": "electric_currents",
+      "mesh": "triangles",
+      "settings": {"discretization": "linear"},
+      "features": [
+        {"name": "ground", "type": "voltage", "selection": ["x_lo"], "params": {"voltage": 0.0}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [
+    {"name": "emf", "type": "flow_currents_motional_emf", "source": "fluid", "target": "currents", "every": null,
+     "params": {"B_x": 0.0, "B_y": "B0", "B_z": 0.0, "out_of_plane_circuit": "open", "length_scale": "a_h"},
+     "enabled": true},
+    {"name": "lorentz", "type": "currents_flow_lorentz_force", "source": "currents", "target": "fluid",
+     "every": null, "params": {}, "enabled": true}
+  ],
+  "meshes": [
+    {"name": "grid", "kind": "tensor", "mode": "uniform", "dx": "dx_cell"},
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_mesh", "mesher": "builtin"}
+  ],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_end"},
+            "stored_fields": ["fluid.u_x", "currents.J_z", "currents.lorentz_force_x"], "sweep": null},
+  "derived_values": [
+    {"name": "u_axis", "expression": "values", "operation": "last", "source": "fluid.probe",
+     "reference": "u_axis_ref", "tolerance": 3e-2},
+    {"name": "u_mean", "expression": "fluid_u_x", "selection": [], "operation": "mean", "reference": "u_mean_ref",
+     "tolerance": 3e-2},
+    {"name": "P_joule", "expression": "currents_joule_loss", "selection": [], "operation": "expression",
+     "reference": "P_ref", "tolerance": 6e-2},
+    {"name": "Ha_run", "expression": "currents_hartmann_number", "selection": [], "operation": "expression",
+     "reference": "Ha", "tolerance": 1e-4}
+  ],
+  "analytic_curves": [
+    {"name": "u_profile", "target": "line", "expression": "C_h*(cosh(Ha) - cosh(Ha*(y - a_h)/a_h))",
+     "tolerance": 3e-2, "line": ["dx_cell/2", 0.0, "dx_cell/2", "2*a_h"], "field": "fluid.u_x"}
+  ]
+}

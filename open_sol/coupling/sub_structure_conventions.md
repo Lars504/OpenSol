@@ -166,10 +166,15 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   `piezoresistive.strained_conductivity`: the pi arrays are allocated only on a type whose optional schema lists them).
 - Inductionless MHD (`definitions_mhd.py`, model and staggered scheme in its header; solver side
   `physics/potential/mhd.py`): flow_currents_motional_emf (laminar_flow / fluid_flow_3d -> electric_currents
-  'motional_drive', one float32 slot of u x B rows and B rows, (6, nx, ny) in 2D, (6, n_elements) on tetrahedra, so
-  the force side needs no B) and currents_flow_lorentz_force (the currents' lorentz_force_x / _y (/ _z) -> the flow's
-  body_force_* as 'sum' contributors: heat_flow_buoyancy overwrites the same slots, so the two cannot share a flow).
-  2D: one tensor mesh for flow / currents / magnetostatics (`_planar_tensor_issues`). 3D: fluid_flow_3d on its
+  'motional_drive', one float32 slot of u x B rows and B rows, (6, nx, ny) on 2D tensor meshes, (6, n_elements) on
+  triangles / tetrahedra, so the force side needs no B) and currents_flow_lorentz_force (the currents'
+  lorentz_force_x / _y (/ _z) -> the flow's body_force_* as 'sum' contributors: heat_flow_buoyancy overwrites the
+  same slots, so the two cannot share a flow).
+  2D: one tensor mesh for flow / currents / magnetostatics (`_planar_tensor_issues`), or the currents (and a planar
+  magnetostatics) on one triangle mesh beside the flow's tensor grid (`_triangle_issues`: no mirror planes; both z
+  circuits): the same 'field' / 'value' transfers as 3D, u_x / u_y moved, u x B built per element in
+  `MotionalDriveTriangles` (MotionalDrive3D with `planar`), lorentz_force_x / _y moved back conservatively.
+  Axisymmetric is refused on every path (laminar_flow has no (r, z) form). 3D: fluid_flow_3d on its
   tensor grid, electric_currents on tetrahedra, magnetostatics_3d (optional) on the currents' mesh; the EMF type is
   mesh_transfer 'field' + partner_materials (the painted viscosity > 0 masks u x B to the fluid, rho / viscosity feed
   the braking-rate check), u_x / u_y / u_z are moved separately (scalar views only) and the motional term is built
@@ -179,8 +184,9 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   `target_scalar_outputs` (MHD_SCALARS) is how a coupling adds '<target>_<scalar>' names to `scalar_output_names`;
   the scalars only exist after enable_motional_emf (create). The stationary loop's Picard gain is ~(2 Ha / pi)^2:
   diverges above Ha ~ 1.5 without anderson_depth (validation warning); the time-dependent explicit force raises on
-  2 every dt_lbm sigma B^2 / rho > 1 (3D: per element, fluid elements only). Selftest `selftests_mhd.py` (2D
-  Hartmann flow); 3D by `examples/multiphysics/analytic_mhd_hartmann_duct_3d.json`.
+  2 every dt_lbm sigma B^2 / rho > 1 (element meshes: per element, fluid elements only). Selftest `selftests_mhd.py`
+  (2D Hartmann flow, tensor); triangles by `examples/multiphysics/analytic_mhd_hartmann_flow_triangles.json`, 3D by
+  `examples/multiphysics/analytic_mhd_hartmann_duct_3d.json`.
 
 ## Couplings across meshes
 - `CouplingType.mesh_transfer` / `value_kind` / `partner_materials` (comments in model/schema.py): 'field' transforms

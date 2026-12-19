@@ -1,9 +1,11 @@
 """Electric currents / electrostatics on a triangle mesh: FEMPotentialPhysics, P1 / P2
 Lagrange V on the window (fem.diffusion), planar or axisymmetric (r, z); the PotentialPhysics field names, slots, held
 regions (floating / charge / current drives as tied electrodes: electrodes.py), scalar outputs and linear electrolytes
-where they apply (no nonlinear electrolytes, driven terminals or azimuthal orders). State arrays are per element (V at the element centroid, E / J / D element means, q_joule the
-element dissipation density, rho_ion from the element mean V); FEMPotentialMixin is the physics shared with
-FEMPotentialPhysics3D: a change to steps, sources, held reactions or publishing goes there, for both."""
+where they apply (no nonlinear electrolytes, driven terminals or azimuthal orders); the planar MHD motional drive
+(enable_motional_emf: mhd.MotionalCurrentsFEM2D). State arrays are per element (V at the element centroid, E / J / D
+element means, q_joule the element dissipation density, rho_ion from the element mean V); FEMPotentialMixin is the
+physics shared with FEMPotentialPhysics3D: a change to steps, sources, held reactions or publishing goes there, for
+both."""
 import math
 from dataclasses import dataclass
 
@@ -23,8 +25,9 @@ from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, c
                              film_quadratic, film_trace_terms, make_contact_layer)
 from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
 from .electrolyte import ION_CONCENTRATION_FIELDS, species_concentration
-from .mhd import MOTIONAL_DRIVE_SLOT
+from .mhd import CURRENT_Z_FIELD, FORCE_FIELDS, MOTIONAL_DRIVE_SLOT, MotionalCurrentsFEM2D
 from .piezoresistive import RESISTIVITY_CHANGE_SLOT, piezoresistive_tensor
+from .renderer import MHD_FIELD_INFOS, THREE_D_FIELD_INFOS
 from .shells import DCShellMixin
 from .solver import (DRIVE_VOLTAGE_PREFIX, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT,
                      RENDERERS, SEEBECK_ARRAY, SEEBECK_SLOT, IonicMedium, _face_held_by, electrolyte_scalars,
@@ -47,7 +50,7 @@ class FEMPotentialMixin(DCShellMixin):
     _axes = 'xy'   # E / flux components of the per-element fields
     _plane_tolerance = MERGE_TOLERANCE   # x the longest window side: a node this close to a window plane lies on it
     mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held fluxes join images
-    motional = None   # mhd.MotionalCurrentsFEM3D of enable_motional_emf (MHD couplings, tetrahedra only), None without
+    motional = None   # mhd.MotionalCurrentsFEM2D / _FEM3D of enable_motional_emf (MHD couplings), None without
 
     def _init_potential(self, kind) -> None:
         """kind 'currents' / 'electrostatics' and its schema (before _init_fem)."""
@@ -829,8 +832,8 @@ class FEMPotentialMixin(DCShellMixin):
         rendered coefficient arrays (_rendered_material_names)."""
         state = {'values': self.system.values.copy(), 'fields': host_copies(self.fields),
                  'incident_total': self._incident_total}
-        if self.motional is not None:   # the Lorentz force fields (renderer)
-            state['motional_force'] = np.array(to_host(self.motional.force))
+        if self.motional is not None:   # the Lorentz force fields (and J_z on triangles: renderer)
+            state['motional'] = host_copies(self.motional.solution_arrays())
         if materials:
             state['materials'] = host_copies(self._rendered_materials())
         return state
@@ -840,8 +843,8 @@ class FEMPotentialMixin(DCShellMixin):
         write_host_into(self.system.values, state['values'])
         write_host_copies(self.fields, state['fields'])
         self._incident_total = state['incident_total']
-        if 'motional_force' in state:
-            write_host_into(self.motional.force, state['motional_force'])
+        if 'motional' in state:
+            write_host_copies(self.motional.solution_arrays(), state['motional'])
         if 'materials' in state:
             write_host_copies(self._rendered_materials(), state['materials'])
 
@@ -858,8 +861,9 @@ class FEMPotentialMixin(DCShellMixin):
     def _publish_fields(self, integrals, gradient):
         """V at the centroids, E = -grad V and flux = c E (element means), q_joule = the element dissipation density
         (its integral = the stiffness energy, so V I balances exactly; + the current shells' loss in the elements beside
-        them: shells.DCShellMixin._shell_heat). With a motional drive (MHD, tetrahedra): J = sigma (E + u x B), q_joule
-        = |J|^2 / sigma, then the drive's force J x B and checks (mhd.MotionalCurrentsFEM3D.publish)."""
+        them: shells.DCShellMixin._shell_heat). With a motional drive (MHD): J = sigma (E + u x B), q_joule = |J|^2 /
+        sigma (triangles: + J_z^2 / sigma_zz), then the drive's force J x B and checks (mhd.MotionalCurrentsFEM3D /
+        _FEM2D.publish)."""
         xp = self.xp
         fields = self.fields
         electric = -gradient
@@ -879,8 +883,9 @@ class FEMPotentialMixin(DCShellMixin):
             density = np.where(measure > 0.0, integrals['dissipation'] / np.where(measure > 0.0, measure, 1.0), 0.0)
             if seebeck is not None:
                 density = density - np.where(measure > 0.0, np.einsum('mc,mc->m', seebeck, electric), 0.0)
-            if motional is not None:   # |J|^2 / sigma
-                density = density + np.where(measure > 0.0, self.motional.joule_terms(electric), 0.0)
+            terms = None if self.motional is None else self.motional.joule_terms(electric)
+            if terms is not None:   # |J|^2 / sigma (J_z on triangles even without an in-plane motional current)
+                density = density + np.where(measure > 0.0, terms, 0.0)
             shell_heat = self._shell_heat(measure)
             if shell_heat is not None:
                 density = density + shell_heat
@@ -964,13 +969,45 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
         for name in ('q_joule', 'rho_ion'):
             if name in fields:
                 state[name] = fields[name]
+        if self.motional is not None:   # J_z, lorentz_force_x / _y
+            state.update(self.motional.state())
         return state
 
     def renderer(self):
-        """FEMFieldRenderer listing c_ion_1 .. up to ion_species_count (made after the build, as PotentialPhysics')."""
+        """FEMFieldRenderer listing c_ion_1 .. up to ion_species_count (made after the build, as PotentialPhysics'),
+        and J_z with the Lorentz force fields of a motional drive."""
         infos = {name: info for name, info in RENDERERS[self.kind].field_infos.items()
                  if name not in ION_CONCENTRATION_FIELDS[self.ion_species_count:]}
+        if self.motional is not None:
+            infos.update({CURRENT_Z_FIELD: THREE_D_FIELD_INFOS['currents'][CURRENT_Z_FIELD], **MHD_FIELD_INFOS})
         return FEMFieldRenderer(self, RENDERERS[self.kind].name, infos, lambda: f'solve {self.n_solves}')
+
+    def enable_motional_emf(self, circuit: str = 'open', length_scale: float = 0.0,
+                            velocity=()) -> MotionalCurrentsFEM2D:
+        """Accept the 'motional_drive' slot ((6, n_elements): u x B, B per element; the MHD coupling
+        flow_currents_motional_emf, before the first solve): the in-plane EMF through the load int sigma (u x B) . grad
+        v, J = sigma_dc (E + u x B), J_z = sigma_dc_zz ((u x B)_z + E_z) with E_z of the z circuit ('open': zero net
+        J_z, 'shorted': 0), state / renderer fields J_z, lorentz_force_x / _y (J x B per element), q_joule = |J|^2 /
+        sigma, scalars joule_loss [W/m], hartmann_number (length_scale, 0 = half the smaller window side) and
+        magnetic_reynolds_number (velocity: the flow's (u_x, u_y) state arrays). Planar electric currents only (the
+        flow is planar: no axisymmetric (r, z) model), one drive per physics, no model mirror plane (the drive's
+        parity is not mapped)."""
+        label = f"{self.spec.label} '{self.name}'"
+        if self.kind != 'currents':
+            raise ValueError(f'{label}: a motional EMF needs electric currents')
+        if self.motional is not None:
+            raise ValueError(f'{label} already has a motional drive (one MHD coupling per physics)')
+        if self.axisymmetric:
+            raise ValueError(f'{label}: a motional EMF needs planar geometry (the MHD couplings are planar: '
+                             'laminar_flow has no axisymmetric (r, z) form)')
+        if self.mirror_faces:
+            raise ValueError(f"{label}: a motional EMF beside the model's mirror planes "
+                             f"({', '.join(sorted(self.mirror_faces))}) is not supported on triangles: model the whole "
+                             'section')
+        self.motional = MotionalCurrentsFEM2D(self, circuit, length_scale, velocity)
+        self.slot_names = (*self.slot_names, MOTIONAL_DRIVE_SLOT)
+        self._source_dirty = True
+        return self.motional
 
     # --- potential API (the definition callbacks on triangles) ---------------
     @property
@@ -1081,10 +1118,14 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
 
     def scalars(self) -> dict:
         """current_<feature> or charge_<feature> [flux_unit] of every kept region, ionic_strength_<feature> [mol/L] /
-        debye_length_<feature> [m] of every electrolyte; {} before a solve."""
+        debye_length_<feature> [m] of every electrolyte (+ the MHD scalars of a motional drive:
+        MotionalCurrentsFEM2D.scalars); {} before a solve."""
         if self.system.n_solves == 0:
             return {}
-        return {**self._held_scalars(), **electrolyte_scalars(self.electrolytes)}
+        scalars = {**self._held_scalars(), **electrolyte_scalars(self.electrolytes)}
+        if self.motional is not None:   # joule_loss [W/m], hartmann_number, magnetic_reynolds_number
+            scalars.update(self.motional.scalars())
+        return scalars
 
     def held_flux(self, region: FEMHeldRegion) -> float:
         """Flux [flux_unit] leaving the held faces / outline / elements of `region` into the domain (> 0 out): faces
@@ -1179,6 +1220,8 @@ class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):
             return self.element_field(getattr(self.domain.materials, component))
         if component in ION_CONCENTRATION_FIELDS[:self.ion_species_count]:
             return self.element_field(self.ion_concentration(ION_CONCENTRATION_FIELDS.index(component)))
+        if self.motional is not None and component in (CURRENT_Z_FIELD, *FORCE_FIELDS):
+            return self.element_field(self.motional.state()[component])
         raise KeyError(f"{spec.label} '{self.name}' has no field '{component}'")
 
     def error_indicator(self):

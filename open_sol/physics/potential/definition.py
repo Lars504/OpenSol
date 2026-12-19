@@ -51,7 +51,7 @@ from .piezoresistive import (GAUGE_FACTOR_ARRAY, OPTIONAL_PIEZORESISTIVE_SCHEMA,
                              PIEZORESISTIVE_COUPLING, RESISTIVITY_CHANGE_SLOT,
                              piezoresistive_coupled)
 from .solver_fem import FEMHeldRegion, FEMPotentialPhysics
-from .mhd import (EMF_COUPLING as MHD_EMF_COUPLING, FEM_HOST_ELEMENT_VALUES, MOTIONAL_DRIVE_ROWS, MOTIONAL_DRIVE_SLOT,
+from .mhd import (EMF_COUPLING as MHD_EMF_COUPLING, FEM_ELEMENT_VALUES, MOTIONAL_DRIVE_ROWS, MOTIONAL_DRIVE_SLOT,
                   motional_fem_memory_items, motional_memory_items)
 from .solver_fem3d import FEMHeldRegion3D, FEMPotentialPhysics3D
 from .forces import ELECTROSTATIC_FORCE_FEATURE
@@ -372,11 +372,12 @@ _PIEZORESISTIVE_SLOT_DOC = {RESISTIVITY_CHANGE_SLOT: (
     'replaces it.')}
 _MOTIONAL_SLOT_DOC = {MOTIONAL_DRIVE_SLOT: (
     'V/m, T', f'One ({MOTIONAL_DRIVE_ROWS}, nx, ny) float32 array on planar 2D tensor meshes, ({MOTIONAL_DRIVE_ROWS}, '
-    'n_elements) on tetrahedra: rows 0-2 the motional EMF u x B [V/m], rows 3-5 the flux density B [T]. 2D: the '
-    'in-plane EMF drives the potential (-div(sigma grad V) = -div(sigma u x B), J = sigma (E + u x B)); (u x B)_z '
-    'gives J_z; B gives the fields lorentz_force_x / _y = (J x B)_x / _y. Tetrahedra: the load int sigma (u x B) . '
-    'grad v, J = sigma (E + u x B), lorentz_force_x / _y / _z per element. Written by flow_currents_motional_emf (which '
-    'enables it); each transfer replaces it. Not on triangles.')}
+    'n_elements) on triangles / tetrahedra: rows 0-2 the motional EMF u x B [V/m], rows 3-5 the flux density B [T]. '
+    '2D: the in-plane EMF drives the potential (-div(sigma grad V) = -div(sigma u x B), J = sigma (E + u x B); '
+    'triangles: as the element load below); (u x B)_z gives J_z; B gives the fields lorentz_force_x / _y = (J x B)_x '
+    '/ _y. Tetrahedra: the load int sigma (u x B) . grad v, J = sigma (E + u x B), lorentz_force_x / _y / _z per '
+    'element. Written by flow_currents_motional_emf (which enables it); each transfer replaces it. Planar only (not '
+    'axisymmetric).')}
 _PROBE_DESCRIPTION = ('Potential (V) of the cell containing the point. time_dependent: one sample per re-solve plus '
                       'one at the end (V holds in between; electrostatics with a waveform: one per step at its end '
                       'time); stationary and the frequency-domain background stage: one per fixed-point iteration, '
@@ -1137,9 +1138,10 @@ _MOTIONAL_FEM_ITEM = 'motional load, current and Lorentz force per solve (motion
 
 
 def _motional_fem_memory(mesh, order):
-    """mhd.motional_fem_memory_items on tetrahedra: the drive and force arrays (build), the coupling's buffers (first
-    transfer), the host work of one solve plus the load temporaries (fem.diffusion.gradient_load_estimates)."""
-    build, run, host = motional_fem_memory_items(int(mesh.n_elements))
+    """mhd.motional_fem_memory_items on triangles / tetrahedra: the drive, force (and J_z) arrays (build), the
+    coupling's buffers (first transfer), the host work of one solve plus the load temporaries
+    (fem.diffusion.gradient_load_estimates)."""
+    build, run, host = motional_fem_memory_items(int(mesh.n_elements), 3 if mesh.kind == TETRAHEDRON_MESH else 2)
     load, _ = gradient_load_estimates(mesh, order, 'motional load temporaries (host float64, per solve)')
     return MemoryEstimate.from_items(build, run_items=run, host_items=host + load)
 
@@ -1189,7 +1191,7 @@ def _make_memory_estimate(kind):
                 parts.append(_seebeck_memory(mesh, order))
             if piezoresistive_coupled(context):
                 parts.append(piezoresistive_memory(mesh))
-            if kind == 'currents' and mesh.kind == TETRAHEDRON_MESH and _motional_coupled(context):
+            if kind == 'currents' and _motional_coupled(context):   # triangles / tetrahedra
                 parts.append(_motional_fem_memory(mesh, order))
             return _with_potential_method(combine(parts), kind, settings_values, context,
                                           follows_state, unknowns, _FEM_UNKNOWNS_TEXTS[order], entries,
@@ -1461,11 +1463,12 @@ def _make_time_estimate(kind):
                 linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
                     _SEEBECK_LOAD_ITEM, 'solve', rhs.count, rhs.count_kind, ops, limit=rhs.limit,
                     per_step=rhs.per_step, counter=rhs.counter),))))
-            if kind == 'currents' and mesh.kind == TETRAHEDRON_MESH and _motional_coupled(context):
-                # the MHD load, J x B and checks beside every solve (host float64; one read of the flow speed)
+            if kind == 'currents' and _motional_coupled(context):
+                # the MHD load, J_z (triangles), J x B and checks beside every solve (host float64; one read of the
+                # flow speed)
                 rhs = next(item for item in linear.items if item.label == te.DIFFUSION_RHS_ITEM)
                 _, ops = gradient_load_estimates(mesh, element_order(settings_values), '')
-                stream = te.HostStream(FLOAT64_BYTES * float(mesh.n_elements) * FEM_HOST_ELEMENT_VALUES)
+                stream = te.HostStream(FLOAT64_BYTES * float(mesh.n_elements) * FEM_ELEMENT_VALUES[dimensions][2])
                 linear = te.combine((linear, te.TimeEstimate((te.TimeItem(
                     _MOTIONAL_FEM_ITEM, 'solve', rhs.count, rhs.count_kind, (*ops, stream, te.PythonCalls(60)),
                     limit=rhs.limit, per_step=rhs.per_step, counter=rhs.counter),))))
@@ -1793,8 +1796,8 @@ def _potential_physics_type(kind):
         optional_material_schema=dict(OPTIONAL_POCKELS_SCHEMA) if kind == 'electrostatics' else {
             **OPTIONAL_SEEBECK_SCHEMA, **OPTIONAL_PIEZORESISTIVE_SCHEMA},
         state_fields=state_infos,
-        # E_z, z flux, zz: 3D only (J_z also 2D with a motional drive, as the Lorentz force fields: MHD couplings;
-        # lorentz_force_z on tetrahedra only)
+        # E_z, z flux, zz: 3D only (J_z also 2D with a motional drive, tensor or triangles, as the Lorentz force
+        # fields: MHD couplings; lorentz_force_z on tetrahedra only)
         output_fields=field_infos + tuple(THREE_D_FIELD_INFOS[kind].values()) + (
             tuple(MHD_FIELD_INFOS_3D.values()) if kind == 'currents' else ()),
         source_slots={spec.slot: _SLOT_DOCS[kind],

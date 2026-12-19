@@ -5,13 +5,17 @@ discovered and registered by definitions.register.
 
 Model (solver side, the 2D z circuit and the 3D element drive: physics/potential/mhd.py):
     J = sigma (-grad V + u x B),  div J = 0,  f = J x B into the flow;  B is not changed by J (Rm = mu0 sigma U L << 1).
-2D planar flows (u_z = 0), one tensor mesh for flow, currents and magnetostatics: an out-of-plane B_z gives an in-plane
-EMF B_z (u_y, -u_x) and in-plane currents (the potential solve), an in-plane B the EMF (u x B)_z and the out-of-plane
-current J_z = sigma ((u x B)_z + E_z), E_z one constant per window: 'open' (zero net J_z, insulating end plates: the
-classic Hartmann problem; Hartmann walls = the faces normal to B, their conductivity = the wall material's sigma_dc) or
-'shorted' (E_z = 0). Both at once (B_z with an in-plane B, or applied in-plane currents across an in-plane B) give an
-out-of-plane force the planar flow cannot take: a validation error, and the currents solver raises when the dropped
-force exceeds 1e-3 of the in-plane one.
+2D planar flows (u_z = 0), laminar_flow on a tensor mesh, electric_currents (and the magnetostatics) on the same tensor
+mesh or on one triangle mesh: an out-of-plane B_z gives an in-plane EMF B_z (u_y, -u_x) and in-plane currents (the
+potential solve), an in-plane B the EMF (u x B)_z and the out-of-plane current J_z = sigma ((u x B)_z + E_z), E_z one
+constant per window: 'open' (zero net J_z, insulating end plates: the classic Hartmann problem; Hartmann walls = the
+faces normal to B, their conductivity = the wall material's sigma_dc) or 'shorted' (E_z = 0). Both at once (B_z with an
+in-plane B, or applied in-plane currents across an in-plane B) give an out-of-plane force the planar flow cannot take:
+a validation error, and the currents solver raises when the dropped force exceeds 1e-3 of the in-plane one. Currents on
+triangles: the EMF coupling runs there ('field': u_x / u_y interpolated at the element centroids, the flow's viscosity
+painted by partner_materials) and writes the (6, n_elements) drive (u x B zeroed outside the fluid elements); the force
+coupling moves lorentz_force_x / _y conservatively onto the flow grid ('value'); no mirror planes. No axisymmetric
+(r, z) model: laminar_flow is planar (an (r, z) flow under an azimuthal B is not modelled).
 3D: fluid_flow_3d on its tensor grid, electric_currents (and a magnetostatics_3d giving B) on one tetrahedron mesh. The
 EMF coupling runs on the tetrahedra ('field': u_x / u_y / u_z interpolated at the element centroids, the flow's
 viscosity painted there by partner_materials) and writes the (6, n_elements) drive, u x B zeroed outside the fluid
@@ -29,7 +33,7 @@ every dt_lbm sigma B^2 / rho < 1 (MotionalDrive raises above, warns above 0.25: 
 lag). Non-finite currents / forces raise in the currents solver."""
 import math
 
-from ..core.constants import DTYPE, TENSOR_MESH, TETRAHEDRON_MESH
+from ..core.constants import DTYPE, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.mirror import mirror_faces
 from ..model.definition_helpers import is_axisymmetric, mesh_kind_of, plain_number
 from ..model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, Issue, Param
@@ -142,35 +146,45 @@ class MotionalDrive3D(MotionalDrive):
     painted on the elements), 0 outside the fluid elements (viscosity 0: the interpolation reaches walls next to the
     fluid); rows 3-5 B [T] = the uniform (B_x, B_y, B_z) plus, with `magnetic` (a magnetostatics_3d on the same
     tetrahedra), its element-mean B_x / B_y / B_z. The explicit-step check as MotionalDrive, over the fluid
-    elements."""
+    elements. MotionalDriveTriangles: the planar form on triangles."""
+
+    planar = False             # True: u_z = 0, B_x / B_y of a planar magnetostatics (MotionalDriveTriangles)
+    mesh_text = 'tetrahedra'
 
     def __call__(self, u_x, flow, currents):
         xp = currents.xp
         state = flow.state()
-        u_y, u_z = state['u_y'], state['u_z']
+        u_y = state['u_y']
+        u_z = None if self.planar else state['u_z']
         count = int(currents.domain.mesh.n_elements)
         if tuple(u_x.shape) != (count,):
             raise ValueError(f"coupling '{self.name}': the flow velocity of shape {tuple(u_x.shape)} is not per "
-                             f'element of the currents tetrahedra ({count})')
+                             f'element of the currents {self.mesh_text} ({count})')
         drive = self.buffer
         if drive is None or tuple(drive.shape) != (MOTIONAL_DRIVE_ROWS, count):
             drive = self.buffer = xp.zeros((MOTIONAL_DRIVE_ROWS, count), dtype=DTYPE)
             for row, value in zip((3, 4, 5), self.uniform):
                 drive[row].fill(value)
-        if self.magnetic is not None:   # B of the latest magnetostatics_3d solve (+ the uniform part)
+        if self.magnetic is not None:   # B of the latest magnetostatics(_3d) solve (+ the uniform part)
             magnetic_state = self.magnetic.state()
-            for row, component, value in zip((3, 4, 5), _FLUX_COMPONENTS, self.uniform):
+            components = _FLUX_COMPONENTS[:2] if self.planar else _FLUX_COMPONENTS
+            for row, component, value in zip((3, 4, 5), components, self.uniform):
                 field = magnetic_state[component]
                 if tuple(field.shape) != (count,):
                     raise ValueError(f"coupling '{self.name}': B of '{self.magnetic.name}' has shape "
-                                     f'{tuple(field.shape)}, not one value per element of the currents tetrahedra '
-                                     f'({count}): one tetrahedron mesh for both')
+                                     f'{tuple(field.shape)}, not one value per element of the currents '
+                                     f'{self.mesh_text} ({count}): one {self.mesh_text} mesh for both')
                 xp.add(field, value, out=drive[row])
         flux_x, flux_y, flux_z = drive[3], drive[4], drive[5]
-        xp.multiply(u_y, flux_z, out=drive[0])        # (u x B)_x = u_y B_z - u_z B_y
-        drive[0] -= u_z * flux_y
-        xp.multiply(u_z, flux_x, out=drive[1])        # (u x B)_y = u_z B_x - u_x B_z
-        drive[1] -= u_x * flux_z
+        if self.planar:   # u_z = 0
+            xp.multiply(u_y, flux_z, out=drive[0])    # (u x B)_x = u_y B_z
+            xp.multiply(u_x, flux_z, out=drive[1])    # (u x B)_y = -u_x B_z
+            xp.negative(drive[1], out=drive[1])
+        else:
+            xp.multiply(u_y, flux_z, out=drive[0])    # (u x B)_x = u_y B_z - u_z B_y
+            drive[0] -= u_z * flux_y
+            xp.multiply(u_z, flux_x, out=drive[1])    # (u x B)_y = u_z B_x - u_x B_z
+            drive[1] -= u_x * flux_z
         xp.multiply(u_x, flux_y, out=drive[2])        # (u x B)_z = u_x B_y - u_y B_x
         drive[2] -= u_y * flux_x
         drive[:3] *= currents.domain.materials.viscosity > 0   # fluid elements only
@@ -188,6 +202,16 @@ class MotionalDrive3D(MotionalDrive):
         return _largest_rate(xp, materials.rho, materials.viscosity, sigma, squared)
 
 
+class MotionalDriveTriangles(MotionalDrive3D):
+    """MotionalDrive3D on a triangle-mesh planar electric_currents: u = (u_x, u_y, 0) of the flow seen on the triangles
+    (interpolated at the element centroids, its viscosity painted there), u x B 0 outside the fluid elements; B = the
+    uniform (B_x, B_y, B_z) plus, with `magnetic` (a planar magnetostatics on the same triangles), its element-mean
+    B_x / B_y."""
+
+    planar = True
+    mesh_text = 'triangles'
+
+
 def _largest_rate(xp, rho, viscosity, sigma, squared) -> float:
     """max of sigma |B|^2 / rho over the cells / elements with viscosity > 0 and rho > 0 (0 without any)."""
     fluid = (viscosity > 0) & (rho > 0)
@@ -197,7 +221,8 @@ def _largest_rate(xp, rho, viscosity, sigma, squared) -> float:
 def _create_emf(ctx, coupling_spec, values, every):
     """Enable the currents' motional drive (z circuit, Hartmann length, the flow's velocity arrays for Rm), then one
     overwriting term of motional_drive right after the flow steps (also reading u_y (3D: u_z) and the magnetostatics
-    B). 3D: the create runs on the currents' tetrahedra, the flow there a TransferredPhysics (builder)."""
+    B). Currents on triangles / tetrahedra: the create runs on the currents' mesh (ctx), the transform sees the flow
+    there as a TransferredPhysics (builder)."""
     flow = ctx.sim.physics[coupling_spec.source]
     currents = ctx.sim.physics[coupling_spec.target]
     magnetic_name = values.get(MAGNETIC_PARAM) or ''
@@ -211,7 +236,13 @@ def _create_emf(ctx, coupling_spec, values, every):
     reads = (tuple((coupling_spec.source, name) for name in components[1:])
              + (tuple((magnetic_name, name) for name in fluxes) if magnetic else ()))
     uniform = tuple(float(values[name]) for name in _FLUX_COMPONENTS)
-    transform = (MotionalDrive3D if three_d else MotionalDrive)(coupling_spec.name, uniform, magnetic, every)
+    if three_d:
+        transform_class = MotionalDrive3D
+    elif ctx.domain.grid_kind == TRIANGLE_MESH:   # the create runs on the currents' mesh ('field')
+        transform_class = MotionalDriveTriangles
+    else:
+        transform_class = MotionalDrive
+    transform = transform_class(coupling_spec.name, uniform, magnetic, every)
     return CouplingTerm(coupling_spec.source, 'u_x', coupling_spec.target, MOTIONAL_DRIVE_SLOT, transform,
                         every=every, name=coupling_spec.name,
                         after_source_step=after_source_step(ctx, coupling_spec, every), also_reads=reads)
@@ -219,7 +250,8 @@ def _create_emf(ctx, coupling_spec, values, every):
 
 def _create_force(ctx, coupling_spec, values, every):
     """One 'sum' term per flow force slot (2D: x, y; 3D: x, y, z), copying the currents' lorentz_force_* right after
-    they solve (3D: moved conservatively from the tetrahedra onto the flow grid by the builder's value transfer)."""
+    they solve (currents on triangles / tetrahedra: moved conservatively onto the flow grid by the builder's value
+    transfer)."""
     follow = after_source_step(ctx, coupling_spec, every)
     fields, slots = (FORCE_FIELDS_3D, FLOW_FORCE_SLOTS_3D) if ctx.spec.is_3d else (FORCE_FIELDS, FLOW_FORCE_SLOTS)
     terms = [CouplingTerm(coupling_spec.source, field, coupling_spec.target, slot, None, every=every,
@@ -244,22 +276,62 @@ def _settings(vctx, physics_spec, physics_type):
     return vctx.values(physics_type.settings, physics_spec.settings if isinstance(physics_spec.settings, dict) else {})
 
 
+def _axisymmetric_issues(vctx, path, physics_spec, physics_type):
+    """Error: an axisymmetric (r, z) partner (the MHD couplings are planar: laminar_flow has no (r, z) form)."""
+    if not any(param.name == _GEOMETRY_SETTING for param in physics_type.settings):
+        return []
+    settings = _settings(vctx, physics_spec, physics_type)
+    if settings is None or not is_axisymmetric(settings):
+        return []
+    return [Issue('error', path, f"'{physics_spec.name}' is axisymmetric: the 2D MHD couplings are planar only "
+                                 '(laminar_flow has no axisymmetric (r, z) form, so a swirl-free (r, z) flow under an '
+                                 'azimuthal B is not modelled); set its geometry to planar')]
+
+
 def _planar_tensor_issues(vctx, path, physics_spec, physics_type, mesh_name):
-    """Errors: not on a tensor mesh, not on the flow's mesh, axisymmetric."""
+    """Errors (currents on the flow's tensor mesh): not on a tensor mesh, not on the flow's mesh, axisymmetric."""
     issues = []
     if mesh_kind_of(vctx, physics_spec) not in (None, TENSOR_MESH):
         issues.append(Issue('error', path, f"'{physics_spec.name}' runs on a {mesh_kind_of(vctx, physics_spec)} mesh: "
-                                           'the MHD couplings need the flow\'s tensor mesh for every partner'))
+                                           'with the currents on the flow\'s tensor mesh the MHD couplings need every '
+                                           'partner there (or put the currents and the magnetostatics on one triangle '
+                                           'mesh)'))
     mesh = vctx.spec.find_mesh(physics_spec)
     if mesh is not None and mesh_name is not None and mesh.name != mesh_name:
         issues.append(Issue('error', path, f"'{physics_spec.name}' runs on mesh '{mesh.name}', the flow on "
-                                           f"'{mesh_name}': the MHD couplings need one mesh for the flow, the currents "
-                                           'and the magnetostatics (no grid transfer)'))
-    if any(param.name == _GEOMETRY_SETTING for param in physics_type.settings):
-        settings = _settings(vctx, physics_spec, physics_type)
-        if settings is not None and is_axisymmetric(settings):
-            issues.append(Issue('error', path, f"'{physics_spec.name}' is axisymmetric, but the flow is planar: set "
-                                               'its geometry to planar'))
+                                           f"'{mesh_name}': on tensor meshes the MHD couplings need one mesh for the "
+                                           'flow, the currents and the magnetostatics (no grid transfer between tensor '
+                                           'meshes; electric_currents on a triangle mesh takes the flow by '
+                                           'interpolation)'))
+    issues.extend(_axisymmetric_issues(vctx, path, physics_spec, physics_type))
+    return issues
+
+
+def _currents_mesh_issues(vctx, path, magnetic_spec, currents_spec, magnetic_type, mesh_text):
+    """Error: the magnetostatics not on the currents' element mesh (B is read per element)."""
+    mesh, currents_mesh = vctx.spec.find_mesh(magnetic_spec), vctx.spec.find_mesh(currents_spec)
+    if mesh is None or currents_mesh is None or mesh.name == currents_mesh.name:
+        return []
+    return [Issue('error', path, f"'{magnetic_spec.name}' runs on mesh '{mesh.name}', the currents on "
+                                 f"'{currents_mesh.name}': B is read per element, so the {magnetic_type} needs the "
+                                 f"currents' {mesh_text} mesh")]
+
+
+def _triangle_issues(vctx, path, currents_spec, currents_type, magnetic_name):
+    """2D errors with electric_currents on triangles (the flow on its tensor mesh): axisymmetric currents, mirror planes
+    in the model, a magnetic_physics not a planar magnetostatics on the currents' triangles."""
+    issues = _axisymmetric_issues(vctx, path, currents_spec, currents_type)
+    faces = mirror_faces(vctx.spec)
+    if faces:
+        issues.append(Issue('error', path, f"the model has mirror planes ({', '.join(sorted(faces))}): with the "
+                                           'currents on triangles the MHD couplings do not map the motional EMF '
+                                           'through them; model the whole section'))
+    if magnetic_name:
+        issues.extend(_magnetic_issues(
+            vctx, path, magnetic_name, MAGNETOSTATICS_TYPE_NAME,
+            lambda magnetic_spec, magnetic_type: (
+                _currents_mesh_issues(vctx, path, magnetic_spec, currents_spec, MAGNETOSTATICS_TYPE_NAME, 'triangle')
+                + _axisymmetric_issues(vctx, path, magnetic_spec, magnetic_type))))
     return issues
 
 
@@ -352,23 +424,17 @@ def _three_d_issues(vctx, path, flow_spec, flow_type, currents_spec, values, mag
                                            'couplings do not map the motional EMF through them; model the whole '
                                            'volume'))
     if magnetic_name:
-        currents_mesh = vctx.spec.find_mesh(currents_spec)
-
-        def same_mesh(magnetic_spec, _):
-            mesh = vctx.spec.find_mesh(magnetic_spec)
-            if mesh is None or currents_mesh is None or mesh.name == currents_mesh.name:
-                return []
-            return [Issue('error', path, f"'{magnetic_spec.name}' runs on mesh '{mesh.name}', the currents on "
-                                         f"'{currents_mesh.name}': B is read per element, so the magnetostatics_3d "
-                                         'needs the currents\' tetrahedra mesh')]
-        issues.extend(_magnetic_issues(vctx, path, magnetic_name, MAGNETOSTATICS_3D_TYPE_NAME, same_mesh))
+        issues.extend(_magnetic_issues(
+            vctx, path, magnetic_name, MAGNETOSTATICS_3D_TYPE_NAME,
+            lambda magnetic_spec, _: _currents_mesh_issues(vctx, path, magnetic_spec, currents_spec,
+                                                           MAGNETOSTATICS_3D_TYPE_NAME, 'tetrahedra')))
     return issues
 
 
 def _validate_emf(vctx, coupling_spec, values):
-    """Errors: a 1D or non-Cartesian model; 2D: a partner off the flow's tensor mesh or axisymmetric, a magnetic_physics
-    not a magnetostatics there, B_z together with an in-plane B; 3D: _three_d_issues; warning without any B;
-    _hartmann_issues."""
+    """Errors: a 1D or non-Cartesian model; 2D: currents on triangles: _triangle_issues, else a partner off the flow's
+    tensor mesh or axisymmetric, a magnetic_physics not a magnetostatics there; B_z together with an in-plane B; 3D:
+    _three_d_issues; warning without any B; _hartmann_issues."""
     path = ('coupling', coupling_spec.name)
     issues = []
     three_d = vctx.spec.dimensions == 3
@@ -386,6 +452,8 @@ def _validate_emf(vctx, coupling_spec, values):
     flux = _flux_numbers(values)
     if three_d:
         issues.extend(_three_d_issues(vctx, path, flow_spec, flow_type, currents_spec, values, magnetic_name))
+    elif mesh_kind_of(vctx, currents_spec) == TRIANGLE_MESH:   # the flow's velocity interpolated onto the triangles
+        issues.extend(_triangle_issues(vctx, path, currents_spec, currents_type, magnetic_name))
     else:
         flow_mesh = vctx.spec.find_mesh(flow_spec)
         mesh_name = None if flow_mesh is None else flow_mesh.name
@@ -395,6 +463,7 @@ def _validate_emf(vctx, coupling_spec, values):
                 vctx, path, magnetic_name, MAGNETOSTATICS_TYPE_NAME,
                 lambda magnetic_spec, magnetic_type: _planar_tensor_issues(vctx, path, magnetic_spec, magnetic_type,
                                                                            mesh_name)))
+    if not three_d:
         in_plane = bool(flux[0] or flux[1] or magnetic_name)
         if flux[2] and in_plane:
             issues.append(Issue('error', path, 'B_z together with an in-plane B: the in-plane current B_z drives '
@@ -432,15 +501,17 @@ MHD_EMF_PARAMS = (
     _flux_param('x'), _flux_param('y'), _flux_param('z'),
     Param(MAGNETIC_PARAM, 'ref', None, label='Field from magnetostatics', ref_kind='physics', optional=True,
           help='The magnetostatics whose solved B is the applied field (plus the uniform B_x, B_y, B_z): 2D a planar '
-               'magnetostatics on the flow\'s tensor mesh (its B_x / B_y), 3D a magnetostatics_3d on the currents\' '
-               'tetrahedra (its element-mean B_x / B_y / B_z); empty: the uniform B only. B is never changed by the '
-               'induced currents (inductionless: Rm << 1).',
+               'magnetostatics on the currents\' mesh (the flow\'s tensor mesh, or the currents\' triangles: its '
+               'element-mean B_x / B_y), 3D a magnetostatics_3d on the currents\' tetrahedra (its element-mean B_x / '
+               'B_y / B_z); empty: the uniform B only. B is never changed by the induced currents (inductionless: Rm '
+               '<< 1).',
           tip='Magnetostatics physics whose field the flow moves through; empty uses the uniform field.'),
     Param('out_of_plane_circuit', 'choice', 'open', label='Out-of-plane circuit', choices=OUT_OF_PLANE_CIRCUITS,
           choice_labels=(('open', 'Open: no net current (insulating ends)'),
                          ('shorted', 'Shorted: no axial field (conducting ends)')),
-          help='2D only: how the out-of-plane current J_z = sigma ((u x B)_z + E_z) of an in-plane B closes along z '
-               "(E_z one constant: z invariance): 'open' = zero net current over the conducting window cells "
+          help='2D only (tensor mesh or triangles): how the out-of-plane current J_z = sigma ((u x B)_z + E_z) of an '
+               "in-plane B closes along z (E_z one constant: z invariance): 'open' = zero net current over the "
+               "conducting window cells / elements "
                "(insulating end plates far along z: the Hartmann channel, its walls' conductivity the wall material's "
                "sigma_dc), 'shorted' = E_z 0 (ideally conducting end plates). Unused with B_z only. 3D: 'open' only "
                "(the current closes inside the modelled volume: draw end plates as voltage features; 'shorted' is a "
@@ -455,8 +526,10 @@ MHD_EMF_PARAMS = (
 
 _COMMON_TEXT = (
     ' Inductionless MHD (B never changed by J: Rm = mu0 sigma U L << 1, a runtime warning above 0.1 at the largest '
-    'flow speed and the window size), Cartesian. 2D: planar laminar_flow and electric_currents (and the '
-    'magnetostatics) on one tensor mesh. 3D: fluid_flow_3d on its tensor grid, electric_currents (and a '
+    'flow speed and the window size), Cartesian. 2D: planar laminar_flow on a tensor mesh, electric_currents (and the '
+    'magnetostatics) on the same tensor mesh or on one triangle mesh (then the velocity is interpolated at the element '
+    'centroids and the force moved conservatively onto the flow grid; no mirror planes, no axisymmetric (r, z) '
+    'model). 3D: fluid_flow_3d on its tensor grid, electric_currents (and a '
     'magnetostatics_3d) on one tetrahedra mesh; the velocity is interpolated at the element centroids, the force '
     'moved conservatively onto the flow grid (totals kept); no mirror planes. Stationary study: Gauss-Seidel fixed '
     'point of the steady flow and the potential with the force a loop-back; its gain ~ (2 Ha / pi)^2 needs '
@@ -488,7 +561,10 @@ def _emf_type(flows):
                     'length_scale) and magnetic_reynolds_number (mu0 sigma max|u| L, L = the larger window side): '
                     'derived values <currents>_hartmann_number, ... B_z together with an in-plane B is refused (an '
                     'out-of-plane force); with an in-plane B the only current must be J_z (one held potential, no '
-                    'electrode drive: the solver raises otherwise). 3D (fluid_flow_3d -> electric_currents on '
+                    'electrode drive: the solver raises otherwise). Currents on triangles: the drive is (6, '
+                    'n_elements), u x B per element of the interpolated velocity (0 outside the fluid elements), the '
+                    'in-plane EMF the load int sigma (u x B) . grad v, J_z and the circuit as on the tensor mesh, the '
+                    'fields and scalars per element. 3D (fluid_flow_3d -> electric_currents on '
                     'tetrahedra): the drive is (6, n_elements), u x B per element of the interpolated velocity (0 '
                     'outside the fluid elements), the currents add the load int sigma (u x B) . grad v and publish J '
                     '= sigma (E + u x B), q_joule = |J|^2 / sigma, lorentz_force_x / _y / _z per element and the same '
@@ -497,8 +573,9 @@ def _emf_type(flows):
         create=_create_emf,
         validate=_validate_emf,
         writes=_writes_emf,
-        # 3D only (2D: one mesh, _planar_tensor_issues): the flow's u interpolated onto the currents' tetrahedra, its
-        # viscosity painted there (the fluid elements of the drive and the checks)
+        # currents on triangles / tetrahedra (2D tensor currents: one mesh, _planar_tensor_issues): the flow's u
+        # interpolated onto the currents' elements, its viscosity painted there (the fluid elements of the drive and
+        # the checks)
         mesh_transfer='field', partner_materials=True, tetrahedron_transfer=True,
         target_scalar_outputs=MHD_SCALARS)
 
@@ -512,12 +589,13 @@ def _force_type(flows):
         description='The Lorentz force density J x B [N/m^3] of the currents (their lorentz_force_x / _y fields, 3D '
                     f'also _z; B from {EMF_COUPLING}) into the flow\'s body_force_x / _y (3D also _z) as a \'sum\' '
                     'contribution (other body-force contributors add; an overwriting one, heat_flow_buoyancy, cannot '
-                    'share the slots), right after each currents solve; 3D: moved conservatively from the tetrahedra '
-                    f'onto the flow grid. Needs {EMF_COUPLING} on the same pair (validation error).' + _COMMON_TEXT,
+                    'share the slots), right after each currents solve; currents on triangles / tetrahedra: moved '
+                    f'conservatively onto the flow grid. Needs {EMF_COUPLING} on the same pair (validation error).'
+                    + _COMMON_TEXT,
         create=_create_force,
         validate=_validate_force,
         writes=_writes_force,
-        mesh_transfer='value', value_kind='conservative', tetrahedron_transfer=True)   # 3D only, as the EMF type
+        mesh_transfer='value', value_kind='conservative', tetrahedron_transfer=True)   # element currents, as the EMF
 
 
 def register(registry, physics):

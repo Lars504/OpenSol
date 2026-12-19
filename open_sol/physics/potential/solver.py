@@ -62,8 +62,8 @@ SEEBECK_SLOT = 'temperature_gradient'
 SEEBECK_COUPLING = 'heat_currents_seebeck'   # the coupling filling the slot (coupling.definitions_thermoelectric)
 OPTIONAL_SEEBECK_SCHEMA = {SEEBECK_ARRAY: (0.0, ())}
 
-# The schemas also hold the zz component (sigma_dc_zz / eps_dc_zz, read only by the tetrahedron solver
-# FEMPotentialPhysics3D; 2D ignores it, as heat's k_zz).
+# The schemas also hold the zz component (sigma_dc_zz / eps_dc_zz, read by the tetrahedron solver
+# FEMPotentialPhysics3D; the 2D operator ignores it, as heat's k_zz; the 2D MHD motional drive's J_z reads sigma_dc_zz).
 KINDS = {
     'currents': KindSpec('electric currents', 1.0, ('sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_xy'),
                          {'sigma_dc_xx': 0.0, 'sigma_dc_yy': 0.0, 'sigma_dc_xy': 0.0, 'sigma_dc_zz': 0.0},
@@ -509,7 +509,7 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         coordinates = getattr(self.domain, 'coordinates', None)
         if self.axisymmetric or self.azimuthal_order or (coordinates is not None and coordinates.polar):
             raise ValueError(f"electric currents '{self.name}': a motional EMF needs planar Cartesian geometry (the "
-                             'flow is planar)')
+                             'MHD couplings are planar: laminar_flow has no axisymmetric (r, z) or polar form)')
         if len(velocity) != 2:
             raise ValueError('enable_motional_emf: velocity must be the (u_x, u_y) arrays of the flow')
         self.motional = MotionalCurrents(self, circuit, length_scale, velocity)
