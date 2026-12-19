@@ -86,7 +86,9 @@ enable_seebeck_flux_window() makes every accepted sub-step add dt x the element 
 displacement current carries no heat) to a window that take_seebeck_heat_flux(out) hands out as its mean and restarts,
 like the loss window. Cadence (the Joule coupling's): each physics' step reads the other's of the previous transfer,
 explicit staggering (the currents' steps keep the grad T of heat's last step, heat's step the S J mean of the
-currents' last window).
+currents' last window). heat_currents_seebeck also transfers once before the run's first step (runner initial
+transfer: heat's initial condition or its steady solve at t0), so _start (a 'stationary' initial state too) and the
+first sub-step already carry the Seebeck load.
 
 Factors: one real symmetric host LDL^T per operator scale c0 / dt (magnetic.circuit RecycledFactor(real=True)) in an
 LRU of factor_cache entries in which the time_step operators (backward Euler and BDF2 at ratio 1) are evicted last;

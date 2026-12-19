@@ -19,7 +19,11 @@ heat_currents_seebeck (heat -> electric_currents): the element-mean grad T of he
 heat): S J into heat's 'thermoelectric_flux' slot; needs heat_currents_seebeck on the same pair. A stationary study
 iterates heat and currents to their joint fixed point (relaxation / Anderson mixing of the loop-back slots; a non-finite
 slot raises here, a growing change stops the loop with a warning); in a time-dependent study the Peltier load lags one
-heat solve (explicit).
+heat solve (explicit). heat_currents_seebeck is an initial transfer (CouplingTerm initial_transfer, coupling sub file
+"Runner and couplings"): before the run's first step heat's start state goes over (its initial condition, or with
+time_mode stationary its steady solve at t0), so the currents' initial state ('stationary' too) and first step carry the
+Seebeck load (no zero EMF for one step). One-way at t0: heat's start state sees no Joule / Peltier load (the currents
+have not stepped), those transfer after the first step as usual.
 
 electric_currents_transient (time-dependent only; solver side in the physics/potential/solver_transient_fem header):
 the Seebeck load of each transfer stays on every currents sub-step until the next one; the Peltier source is the
@@ -101,10 +105,11 @@ class SeebeckHeatFlux(_SlotTransform):
 
 
 def _create_seebeck(ctx, coupling_spec, values, every):
-    """Overwriting term of electric_currents' temperature_gradient slot, right after heat solves / steps."""
+    """Overwriting term of electric_currents' temperature_gradient slot, right after heat solves / steps, and once
+    before the first step of a time-dependent run (initial_transfer: heat's start state)."""
     return CouplingTerm(coupling_spec.source, 'T', coupling_spec.target, SEEBECK_SLOT,
                         TemperatureGradient(coupling_spec.name), every=every, name=coupling_spec.name,
-                        after_source_step=after_source_step(ctx, coupling_spec, every))
+                        after_source_step=after_source_step(ctx, coupling_spec, every), initial_transfer=True)
 
 
 def _create_peltier(ctx, coupling_spec, values, every):
@@ -226,7 +231,10 @@ SEEBECK_TYPE = CouplingType(
                 'S(T)), so J, q_joule and the held currents / voltages include it: an open circuit (a floating '
                 'drive) shows the thermocouple EMF (S_a - S_b)(T_h - T_c). Pair it with currents_heat_peltier and '
                 'currents_heat_joule (transient: currents_transient_heat_joule) for the heat side (Kelvin: Pi = S '
-                'T).' + _COMMON_TEXT,
+                'T). Time-dependent: the first transfer happens before the first step (heat\'s initial condition, or '
+                'its steady solve at the start with time_mode stationary, without Joule / Peltier heat: one-way at the '
+                'start), so the currents\' initial state and first step already carry the Seebeck load.'
+                + _COMMON_TEXT,
     create=_create_seebeck,
     validate=_validate_seebeck,
     writes=_writes_seebeck,

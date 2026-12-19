@@ -445,7 +445,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 - Thermoelectric and piezoresistive couplings (heat_currents_seebeck, currents_heat_peltier,
   solid_currents_piezoresistive): the Peltier window is enabled like the loss window (`enable_seebeck_flux_window`,
   one reader, part of `solution_state`) and shares its grad phi pass (`_accumulate_windows`); a transfer of Delta
-  rebuilds the host and drops the cached operators (each scale refactorised at its next use).
+  rebuilds the host and drops the cached operators (each scale refactorised at its next use). The Seebeck slot is
+  filled before `_start` (runner initial transfer), so a new initial-state path must read `_seebeck_drive` too.
   Examples `multiphysics/analytic_peltier_cooler_transient`, `analytic_piezoresistive_silicon_bar_transient`
   (and the AC path in `analytic_piezoresistive_silicon_bar`).
 - Self-tests (`selftests_transient.py`): Maxwell-Wagner two layers against the lumped network stepped on the run's
