@@ -145,18 +145,21 @@ class _BandMotion:
 
 
 class _SlidingMotion:
-    """sliding3d.SlidingInterface3D (3D): its drawn-window torque and work x the window factor."""
+    """sliding3d.SlidingInterface3D (3D): its drawn-window torque and work x the window factor; the angle is the field's
+    mesh position (a dynamic rotor's integrated angle differs by up to half a pitch: the flux linkages follow the
+    field's), the speed that of the latest step."""
 
     def __init__(self, sliding):
         self.sliding = sliding
         self.name = sliding.name
 
     def nominal_speed(self):
-        return 2.0 * math.pi * float(self.sliding.speed) / 60.0
+        """Prescribed speed [rad/s]; None for a dynamic rotor (no period of its own)."""
+        return None if self.sliding.dynamic else 2.0 * math.pi * float(self.sliding.speed) / 60.0
 
     def sample(self, solver) -> tuple:
         sliding, factor = self.sliding, solver.window_mirror_factor
-        return (math.radians(sliding.angle(solver.time)), self.nominal_speed(), factor * float(sliding.torque),
+        return (float(sliding.field_angle), float(sliding.omega), factor * float(sliding.torque),
                 factor * float(sliding.work))
 
 

@@ -40,7 +40,8 @@ from .definition_ac3d import (_FEATURES as _AC_3D_FEATURES, _SHEET_TRACE_DOFS, M
                               conductor_memory_3d, conductor_potential_step, free_unknowns, mirror_feature_types,
                               nedelec_mirror_issues, sheet_copy_dofs, sheet_faces_guess, validate_external_field_3d,
                               validate_solid_conductor)
-from .definition_transient import _ja_increments, _sets_ja, jiles_atherton_ops, vector_jiles_atherton_ops
+from .definition_transient import (_ja_increments, _sets_ja, jiles_atherton_ops, load_torque_issues,
+                                   vector_jiles_atherton_ops)
 from .definition_transient_homogenization import (LITZ_COIL_DESCRIPTION_3D,
                                                   LITZ_COIL_PARAMS, homogenization_issues,
                                                   homogenization_memory_items, homogenization_scalar_names,
@@ -54,8 +55,9 @@ from .hysteresis import JA_PARAMETERS
 from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_3D, has_infinite_elements
 from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
                                  machine_time_items)
-from .definition_sliding3d import (SLIDING_FEATURE, SLIDING_FEATURE_TYPE, SLIDING_SCALAR_SUFFIXES,
-                                  sliding_positions)
+from .definition_sliding3d import (MOTION_ITERATIONS_GUESS, ROTOR_ENERGY_SUFFIXES, SLIDING_FEATURE,
+                                  SLIDING_FEATURE_TYPE, rotor_motion_params, rotor_motion_values, sliding_positions,
+                                  sliding_scalar_suffixes)
 from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_magnets import (JA_INITIAL_3D_PARAMS, MAGNET_PARAMS, ja_initial_issues, library_curve_note,
                                  magnet_material_issues)
@@ -342,11 +344,27 @@ def _validate_harmonic_analysis(vctx, physics_spec, feature_spec, values):
 
 
 def _apply_moving_conductor(ctx, solver, feature_spec, values, selection):
+    dynamics = {'dynamics': values['dynamics']}
+    if values['dynamics'] == 'dynamic':
+        dynamics.update(rotor_motion_values(ctx, values), angle_tolerance=values['angle_tolerance'])
     return solver.add_moving_conductor(feature_spec.name, ctx.domain_mask(selection.entities), values['motion'],
                                        tuple(values[f'velocity_{axis}'] for axis in 'xyz'),
                                        tuple(values[f'axis_{axis}'] for axis in 'xyz'),
                                        tuple(values[f'centre_{axis}'] for axis in 'xyz'), values['speed'],
-                                       values['max_peclet'], bool(values['check_invariance']))
+                                       values['max_peclet'], bool(values['check_invariance']),
+                                       stabilization=values['stabilization'], **dynamics)
+
+
+def _dynamic_moving(feature) -> bool:
+    """An enabled moving_conductor feature spun by its equation of motion."""
+    params = feature.params if isinstance(feature.params, dict) else {}
+    return params.get('dynamics', 'prescribed') == 'dynamic'
+
+
+def _dynamic_sliding(feature) -> bool:
+    """A sliding_interface feature (None: none) turned by its equation of motion."""
+    params = feature.params if feature is not None and isinstance(feature.params, dict) else {}
+    return params.get('motion', 'prescribed') == 'dynamic'
 
 
 MOVING_RESULT_COLUMNS = ('power', *FORCE_SUFFIXES, 'axis_torque', 'peclet')
@@ -364,14 +382,33 @@ def _moving_result(session, solver, region, feature_spec, options):
 
 
 def _validate_moving(vctx, physics_spec, feature_spec, values):
-    """A zero rotation axis (literal values; error)."""
+    """A zero rotation axis (literal values); dynamics 'dynamic': a translation, a load_torque expression error, a
+    periodic condition, an external circuit / external field or another dynamic rotor beside it (errors)."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = []
+    if values.get('dynamics') == 'dynamic':
+        if values.get('motion') != 'rotation':
+            issues.append(Issue('error', path, "dynamics 'dynamic' needs motion 'rotation' (a translating conductor's "
+                                               'equation of motion is not built)'))
+        issues.extend(load_torque_issues(vctx, path, values))
+        refused = [feature.name for feature in physics_spec.features if feature.enabled and feature.type in (
+            PERIODIC_FEATURE, EXTERNAL_CIRCUIT_FEATURE, 'external_field')]
+        if refused:
+            issues.append(Issue('error', path, f"dynamics 'dynamic' beside {', '.join(refused)}: not built (a periodic "
+                                               'sector, an external circuit or external fields with a speed that '
+                                               'changes the operator every step)'))
+        rotors = [feature.name for feature in physics_spec.features if feature.enabled and feature is not feature_spec
+                  and ((feature.type == SLIDING_FEATURE and _dynamic_sliding(feature))
+                       or (feature.type == 'moving_conductor' and _dynamic_moving(feature)))]
+        if rotors:
+            issues.append(Issue('error', path, f"dynamics 'dynamic' beside the dynamic rotor(s) {', '.join(rotors)}: "
+                                               'one equation of motion per physics'))
     if values.get('motion') != 'rotation':
-        return []
+        return issues
     axis = [values.get(f'axis_{axis}') for axis in 'xyz']
     if all(isinstance(value, (int, float)) for value in axis) and not any(axis):
-        return [Issue('error', feature_path(physics_spec, feature_spec), 'the rotation axis (axis_x, axis_y, axis_z) '
-                                                                         'is zero: give its direction')]
-    return []
+        issues.append(Issue('error', path, 'the rotation axis (axis_x, axis_y, axis_z) is zero: give its direction'))
+    return issues
 
 
 def _probe_result(session, solver, probe, feature_spec, options):
@@ -488,7 +525,8 @@ def _validate_transient_3d(vctx, physics_spec, settings_values):
     """Mirror planes (definition_ac3d.nedelec_mirror_issues), face conflicts, scipy, a cusolver_qr node, the host
     direct size limits, the drive rules (_drive_issues), the saturation material rules (errors); once per model an info
     without conductors; the thin-layer / impedance-boundary warnings (definition_transient_surfaces.surface_warnings);
-    the laminated-core / litz-coil rules (definition_transient_homogenization.homogenization_issues)."""
+    the laminated-core / litz-coil rules (definition_transient_homogenization.homogenization_issues; a litz coil
+    beside a periodic_condition: error)."""
     path = ('physics', physics_spec.name)
     issues = nedelec_mirror_issues(vctx, physics_spec, MAGNETIC_TRANSIENT_3D_TYPE_NAME)
     issues.extend(curie_issues(vctx, physics_spec))
@@ -497,6 +535,12 @@ def _validate_transient_3d(vctx, physics_spec, settings_values):
     issues.extend(_material_issues(vctx, physics_spec))
     issues.extend(surface_warnings(vctx, physics_spec, settings_values))   # thin layers, impedance boundaries
     issues.extend(homogenization_issues(vctx, physics_spec, settings_values, False))
+    if _enabled(physics_spec, PERIODIC_FEATURE):   # (the build refuses it too: _bind_dispersive)
+        for feature in _enabled(physics_spec, 'coil'):
+            if feature.params.get('winding', 'uniform') == 'litz':
+                issues.append(Issue('error', feature_path(physics_spec, feature),
+                                    "a litz winding beside a periodic_condition: its strand directions need not repeat "
+                                    "under the periodic map; use winding 'uniform' or model the full geometry"))
     if not scipy_available():
         issues.append(Issue('error', path, f'{MAGNETIC_TRANSIENT_3D_TYPE_NAME} assembles on the host with scipy: pip '
                                            'install scipy'))
@@ -989,6 +1033,13 @@ def _memory_estimate(settings_values, mesh, context):
     if moving:   # the motion term's pattern data and full copy
         built_items += (('motion term data and its full matrix (host float64)',
                          2 * FLOAT64_BYTES * entries + FLOAT64_CSR_ENTRY_BYTES * entries),)
+        if any(isinstance(feature.params, dict) and feature.params.get('stabilization') == 'streamline'
+               for feature in _enabled(context.physics_spec, 'moving_conductor')):   # the same for the streamline term
+            built_items += (('streamline term data and its full matrix (host float64)',
+                             2 * FLOAT64_BYTES * entries + FLOAT64_CSR_ENTRY_BYTES * entries),)
+        if any(_dynamic_moving(feature) for feature in _enabled(context.physics_spec, 'moving_conductor')):
+            built_items += (('per-region motion term at unit speed (host float64 pattern data)',
+                             FLOAT64_BYTES * entries),)
     nonlinear_items = ()
     if _saturates(context):   # all elements counted (an upper figure)
         nonlinear_items += (('rule-point tangents of the saturating elements (host float64)',
@@ -1043,21 +1094,27 @@ def _time_estimate(settings_values, mesh, context):
     saturating = _saturates(context)
     moving = bool(_enabled(context.physics_spec, 'moving_conductor'))
     ports = sum(_port_counts(context.physics_spec))
-    iterations = float(NEWTON_ITERATIONS_GUESS) if saturating else 1.0
+    sliding, positions, cache_positions = sliding_positions(context.physics_spec)
+    turning = _dynamic_sliding(sliding)
+    spinning = any(_dynamic_moving(feature) for feature in _enabled(context.physics_spec, 'moving_conductor'))
+    # field solves per step: a dynamic rotor's motion loop tries MOTION_ITERATIONS_GUESS positions / speeds, each one
+    # attempt (a Newton loop when saturating); a dynamic moving conductor's operator changes with every trial speed
+    trials = float(MOTION_ITERATIONS_GUESS) if (turning or spinning) else 1.0
+    iterations = trials * (float(NEWTON_ITERATIONS_GUESS) if saturating else 1.0)
+    guessed = saturating or turning or spinning
     bdf2 = settings_values.get('time_scheme') == 'bdf2'
     on_cudss = linear_solver_cudss(context.solvers)
     host = {} if on_cudss else {'backend': 'cpu'}
-    sliding, positions, cache_positions = sliding_positions(context.physics_spec)
-    factorizations = iterations if saturating else (2.0 if bdf2 else 1.0)
-    per_step = saturating
+    factorizations = iterations if (saturating or spinning) else (2.0 if bdf2 else 1.0)
+    per_step = saturating or spinning
     if sliding is not None and not saturating:   # one factor per rotor position: kept (a run's first pass) or per step
         kept = cache_positions and not on_cudss
-        factorizations, per_step = (float(positions + 1), False) if kept else (1.0, True)
+        factorizations, per_step = (float(positions + 1), False) if kept else (trials, True)
     linear = context.solver_work('linear', unknowns=unknowns, nnz=_ROW_ENTRIES[order] * unknowns, value_bytes=8,
-                                 dimensions=3, solves=iterations * (1.0 + ports) if saturating else 1.0,
-                                 solves_kind='guess' if saturating else 'exact', per_step=True,
+                                 dimensions=3, solves=iterations * (1.0 + ports) if saturating else trials,
+                                 solves_kind='guess' if guessed else 'exact', per_step=True,
                                  factorizations=factorizations,
-                                 factorizations_kind='guess' if saturating else 'exact',
+                                 factorizations_kind='guess' if guessed else 'exact',
                                  factorizations_per_step=per_step, **host)
     time_step = float(settings_values['time_step'])
     matrix_bytes = FLOAT64_CSR_ENTRY_BYTES * _ROW_ENTRIES[order] * unknowns
@@ -1109,7 +1166,11 @@ def _time_estimate(settings_values, mesh, context):
                           'model) and the P^T / P vector maps per solve',)
     if sliding is not None:
         not_estimated += ('sliding interface: the tie pattern per new rotor position (a KD-tree match of the surface '
-                          'edges and P^T K P), the surface split and the coil drive-field gradients at the build',)
+                          'edges and P^T K P), the surface split and the coil drive-field gradients at the build'
+                          + ('; the Maxwell torque per trial position of the dynamic rotor' if turning else ''),)
+    if spinning:
+        not_estimated += ('dynamic moving conductors: the motion term (and its streamline term) reassembled and its '
+                          'Lorentz torque per trial speed',)
     if _enabled(context.physics_spec, 'solid_conductor'):
         not_estimated += ('solid-conductor terminal potentials (one more factorisation each, at the first step)',)
     if has_infinite_elements(context.physics_spec):
@@ -1137,9 +1198,10 @@ def _scalar_outputs(settings_values, physics_spec):
     """energy, eddy_loss, eddy_energy, hysteresis_energy, mechanical_power / _energy and the bookkeeping input_energy,
     numerical_dissipation, energy_balance_error, the window's Lorentz totals lorentz_force_x .. lorentz_torque_z, then
     <coil>_current / _voltage / _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled
-    solid_conductor and <region>_power (+ _axis_torque for a rotation) per enabled moving_conductor, each with its
-    Lorentz totals <feature>_force_x .. _torque_z (core.body_totals.FORCE_SUFFIXES); per enabled harmonic_analysis
-    <feature>_steady, _steady_time, _change; per enabled sliding_interface <feature>_angle, _speed, _torque, _power;
+    solid_conductor and <region>_power (+ _axis_torque for a rotation; dynamic: _speed, _angle and the rotor energies
+    ROTOR_ENERGY_SUFFIXES) per enabled moving_conductor, each with its Lorentz totals <feature>_force_x .. _torque_z
+    (core.body_totals.FORCE_SUFFIXES); per enabled harmonic_analysis <feature>_steady, _steady_time, _change; per
+    enabled sliding_interface <feature>_angle, _speed, _torque, _power (dynamic: + ROTOR_ENERGY_SUFFIXES);
     per enabled thin_layer / impedance_boundary <feature>_loss, then surface_loss_energy; the laminated-core / litz
     losses and homogenized_loss_energy (homogenization_scalar_names); then the outputs of each enabled machine_outputs
     (definition_machine.machine_scalar_names)."""
@@ -1155,11 +1217,13 @@ def _scalar_outputs(settings_values, physics_spec):
             names.append(f'{feature.name}_power')
             if isinstance(feature.params, dict) and feature.params.get('motion') == 'rotation':
                 names.append(f'{feature.name}_axis_torque')
+            if _dynamic_moving(feature):
+                names.extend(f'{feature.name}_{key}' for key in ('speed', 'angle', *ROTOR_ENERGY_SUFFIXES))
         elif feature.enabled and feature.type == 'harmonic_analysis':
             names.extend(f'{feature.name}_{key}' for key in ('steady', 'steady_time', 'change'))
             continue
         elif feature.enabled and feature.type == SLIDING_FEATURE:
-            names.extend(f'{feature.name}_{key}' for key in SLIDING_SCALAR_SUFFIXES)
+            names.extend(f'{feature.name}_{key}' for key in sliding_scalar_suffixes(feature))
             continue
         else:
             continue
@@ -1222,9 +1286,15 @@ _MOVING_DESCRIPTION = (
     'region reaches (it runs on beyond it); a rotating region\'s per-axis sigma_dc and mu_dc must be isotropic across '
     'the axis. A misfit below about one element, and the spatial distribution of sigma / mu inside the region, are '
     'not checked. Turn the check off only for a snapshot of a non-invariant body at low magnetic Reynolds number. '
-    'No upwinding: the element Peclet number mu sigma '
+    'The element Peclet number mu sigma '
     '|v| h / 2 (h the longest edge, mu the initial permeability) must stay <= max_peclet (default 1; Galerkin '
-    'oscillates beyond), else the build refuses. Not on a coil, solid conductor, Jiles-Atherton material or another '
+    "oscillates beyond), else the build refuses; with stabilization 'streamline' an artificial reluctivity across v "
+    '(the streamline diffusion of A, first order) damps the oscillation and max_peclet only warns. dynamics '
+    "'dynamic' (rotation): the speed from J d omega/dt = T_em - T_load(t, omega, theta) - b omega (moving_band "
+    'conventions), each step a secant on the speed with one factorisation per trial; scalars <feature>_speed [rpm], '
+    '_angle [deg], _kinetic_energy, _friction_energy, _load_energy, _motion_dissipation [J] (the field\'s work on '
+    'the conductor less kinetic change, friction and load work); not beside a periodic condition, an external circuit '
+    'or external fields. Not on a coil, solid conductor, Jiles-Atherton material or another '
     'moving conductor; every element needs sigma_dc > 0. The operator becomes nonsymmetric (an LU factor, a residual '
     "line search in Newton). Result 'table': [feature, power, force_x .. torque_z, axis_torque, peclet] at the latest "
     'step; scalars <feature>_power [W] = int v . (J x B) dV (the field\'s work rate on the conductor: negative for a '
@@ -1431,9 +1501,38 @@ _FEATURES = (
                               tip='Rotation speed in revolutions per minute.'),
                         Param('max_peclet', 'float', 1.0, label='Largest Peclet number', unit='1', min=0.0,
                               min_exclusive=True,
-                              help='The build refuses an element with mu sigma |v| h / 2 above it (no upwinding: '
-                                   'Galerkin oscillates beyond 1). Raise it only knowingly.',
+                              help="stabilization 'none': the build refuses an element with mu sigma |v| h / 2 above "
+                                   "it (Galerkin oscillates beyond 1); 'streamline': above it the build warns (the "
+                                   'artificial term grows like Pe: an O(h) change of the answer there).',
                               tip='Mesh-fineness limit for the motion term; refine the mesh rather than raising it.'),
+                        Param('stabilization', 'choice', 'none', label='Stabilization',
+                              choices=('none', 'streamline'),
+                              choice_labels=(('none', 'None (refuse coarse elements)'),
+                                             ('streamline', 'Streamline (artificial reluctivity)')),
+                              help="'streamline': a first-order upwind-type artificial reluctivity nu_a = xi(Pe) "
+                                   'sigma |v|_max h / 2 (xi = coth Pe - 1 / Pe) on the B components across v, the '
+                                   'tensor nu_a (|v|^2 I - v v^T) / |v|_max^2 per rule point: in a 2D-like field it is '
+                                   'exactly the streamline diffusion of A along v. Inconsistent (first order where Pe '
+                                   '> 1), its work joins numerical_dissipation; no SUPG for edge elements.',
+                              tip='Lets the moving conductor run on meshes too coarse for its speed, at some loss of '
+                                  'accuracy there.'),
+                        Param('dynamics', 'choice', 'prescribed', label='Speed from',
+                              choices=('prescribed', 'dynamic'),
+                              choice_labels=(('prescribed', 'Prescribed speed'),
+                                             ('dynamic', 'Equation of motion (inertia, load)')),
+                              help="'dynamic' (rotation only): J d omega/dt = T_em - T_load(t, omega, theta) - b "
+                                   'omega from speed (backward Euler, the moving_band conventions; T_em the Lorentz '
+                                   'torque about the axis, unfolded over the mirror planes it reaches): a secant on '
+                                   'the speed, each trial one factorisation and field solve.',
+                              tip='Whether the conductor spins at a set speed or is driven by the magnetic torque '
+                                  'against its inertia and load.'),
+                        *rotor_motion_params((('dynamics', ('dynamic',)),),
+                                             'Trial speeds per step (each one factorisation and field solve) before '
+                                             'the run stops (error).'),
+                        Param('angle_tolerance', 'float', 1e-10, label='Angle tolerance', unit='rad', min=0.0,
+                              min_exclusive=True, visible_if=(('dynamics', ('dynamic',)),),
+                              help='dt x the change of the trial speed ending the per-step speed loop.',
+                              tip='Accuracy of the rotor angle in each step; keep the default.'),
                         Param('check_invariance', 'bool', True, label='Check invariance',
                               help='The build refuses a region visibly not invariant under its motion (its boundary '
                                    'moved by test rotations / shifts must stay within about one element of it, a '

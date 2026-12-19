@@ -27,7 +27,9 @@ recomputed per angle: pattern, blocks and the field basis at the fixed points ar
 2 N (+ 1 mean) Fourier amplitudes of each circle, so a linear model solves every angle on one factor and a small dense
 system (CondensedBand). The periodic steady state (periodic_band.PeriodicBand) uses the angle-mean block (mean_matrix),
 the per-order coupling coefficients (coupling) and the amplitude-level energy / flux (energy_of_amplitudes,
-flux_of_amplitudes). Numpy only (scipy inside block_matrix and CondensedBand.turn)."""
+flux_of_amplitudes). The backward-Euler speed equation (implicit_speed) and the rigid-rotor state RigidRotor are
+shared with the 3D rotors (sliding3d, motion3d dynamic motion). Numpy only (scipy inside block_matrix and
+CondensedBand.turn)."""
 import math
 
 import numpy as np
@@ -95,6 +97,92 @@ def trace_projection(angles, orders, arc=None) -> tuple:
     mean = np.empty(phi.size)
     mean[order] = scale * (left + right) / (4.0 * math.pi)
     return projection, mean
+
+
+def implicit_speed(inertia, damping, load, speed, angle, time, dt, torque, label) -> float:
+    """Backward-Euler speed [rad/s] at the step end `time` [s] of a rigid rotor at (speed [rad/s], angle [rad]) for the
+    electromagnetic torque [N m]: the root of J (omega - omega_n) / dt + b omega + T_load(t, omega, theta_n + dt omega)
+    = torque (inertia J [kg m^2] > 0, damping b [N m s] >= 0, load(t, omega, theta) [N m]; secant, exact in one step
+    for a load affine in omega and theta); RuntimeError naming `label` when it does not converge. Shared by the planar
+    moving band and the 3D rotors (sliding3d, motion3d)."""
+    scale = inertia / dt
+
+    def residual(omega):
+        return scale * (omega - speed) + damping * omega + load(time, omega, angle + dt * omega) - torque
+    omega_a = speed
+    value_a = residual(omega_a)
+    omega_b = omega_a - value_a / (scale + damping)
+    for _ in range(_SPEED_ITERATIONS):
+        value_b = residual(omega_b)
+        size = max(abs(torque), scale * max(abs(omega_b), abs(speed)), damping * abs(omega_b), 1e-300)
+        if abs(value_b) <= _SPEED_TOLERANCE * size:
+            return omega_b
+        if value_b == value_a:
+            break
+        omega_a, value_a, omega_b = omega_b, value_b, omega_b - value_b * (omega_b - omega_a) / (value_b - value_a)
+    raise RuntimeError(f'{label}: the speed equation at t = {time:.6g} s did not converge (a load torque not smooth '
+                       'in omega?): use a smaller time_step')
+
+
+class RigidRotor:
+    """Equation of motion of a rigid rotor of the 3D transient magnetics (sliding3d dynamic motion, motion3d dynamic
+    moving conductors), the planar band's conventions: J d omega/dt = T_em - T_load(t, omega, theta) - b omega,
+    d theta/dt = omega, backward Euler (implicit_speed); inertia J [kg m^2] > 0, damping b [N m s] >= 0, load(t,
+    omega, theta) -> T_load [N m] (> 0 opposes positive rotation), all of the whole machine. State: theta [rad],
+    omega [rad/s] of the last accepted step; the cumulative friction b omega^2 dt and load T_load omega dt [J]
+    (right-point, as the step) and the initial kinetic energy (the mechanical side of the energy balance)."""
+
+    def __init__(self, label, inertia, damping=0.0, load=None, theta0=0.0, omega0=0.0):
+        if inertia is None or not (math.isfinite(float(inertia)) and float(inertia) > 0.0):
+            raise ValueError(f'{label}: dynamic motion needs a finite inertia > 0 kg m^2, got {inertia}')
+        if not (math.isfinite(float(damping)) and float(damping) >= 0.0):
+            raise ValueError(f'{label}: damping must be finite and >= 0, got {damping}')
+        self.label = label
+        self.inertia, self.damping = float(inertia), float(damping)
+        self._load = load if load is not None else (lambda time, omega, theta: 0.0)
+        self.theta0, self.omega0 = float(theta0), float(omega0)
+        self.clear()
+
+    def clear(self) -> None:
+        """Back to rest at t = 0: the initial angle and speed, zero friction / load work."""
+        self.theta, self.omega = self.theta0, self.omega0
+        self.friction_energy = self.load_energy = 0.0
+
+    def load_torque(self, time, omega, theta) -> float:
+        """T_load [N m]; a non-finite value raises."""
+        value = float(self._load(float(time), float(omega), float(theta)))
+        if not math.isfinite(value):
+            raise ValueError(f'{self.label}: the load torque is {value} at t = {time:.6g} s, omega = {omega:.6g} rad/s')
+        return value
+
+    def speed_after(self, time, dt, torque) -> float:
+        """Backward-Euler omega [rad/s] at the step end for the whole-machine electromagnetic torque [N m]."""
+        return implicit_speed(self.inertia, self.damping, self.load_torque, self.omega, self.theta, time, dt, torque,
+                              self.label)
+
+    def commit(self, time, dt, theta, omega) -> None:
+        """Accept a step ending at `time`: the state and the right-point friction / load work."""
+        self.friction_energy += self.damping * omega * omega * dt
+        self.load_energy += self.load_torque(time, omega, theta) * omega * dt
+        self.theta, self.omega = float(theta), float(omega)
+
+    @property
+    def kinetic_energy(self) -> float:
+        """(1/2) J omega^2 [J]."""
+        return 0.5 * self.inertia * self.omega ** 2
+
+    def rest(self, work) -> float:
+        """Mechanical rest [J] of the cumulative field work on the rotor `work` [J, whole machine]: work - (kinetic -
+        initial kinetic) - friction - load (backward Euler's damping of the swing, plus each rotor's own mismatch
+        between the torque its motion used and the work the field balance books)."""
+        return (float(work) - (self.kinetic_energy - 0.5 * self.inertia * self.omega0 ** 2) - self.friction_energy
+                - self.load_energy)
+
+    def state(self) -> tuple:
+        return self.theta, self.omega, self.friction_energy, self.load_energy
+
+    def restore(self, state) -> None:
+        self.theta, self.omega, self.friction_energy, self.load_energy = (float(value) for value in state)
 
 
 class MovingBand:
@@ -194,26 +282,9 @@ class MovingBand:
 
     def speed_after(self, time, dt, torque) -> float:
         """Backward-Euler speed [rad/s] at the step end `time` from the accepted state for the electromagnetic torque
-        [N m]: the root of J (omega - omega_n) / dt + b omega + T_load(t, omega, theta_n + dt omega) = torque (secant;
-        exact in one step for a load affine in omega and theta); RuntimeError when it does not converge."""
-        scale = self.inertia / dt
-
-        def residual(omega):
-            return (scale * (omega - self.speed) + self.damping * omega
-                    + self.load_torque(time, omega, self.theta + dt * omega) - torque)
-        omega_a = self.speed
-        value_a = residual(omega_a)
-        omega_b = omega_a - value_a / (scale + self.damping)
-        for _ in range(_SPEED_ITERATIONS):
-            value_b = residual(omega_b)
-            size = max(abs(torque), scale * max(abs(omega_b), abs(self.speed)), self.damping * abs(omega_b), 1e-300)
-            if abs(value_b) <= _SPEED_TOLERANCE * size:
-                return omega_b
-            if value_b == value_a:
-                break
-            omega_a, value_a, omega_b = omega_b, value_b, omega_b - value_b * (omega_b - omega_a) / (value_b - value_a)
-        raise RuntimeError(f"moving band '{self.name}': the speed equation at t = {time:.6g} s did not converge (a "
-                           'load torque not smooth in omega?): use a smaller time_step')
+        [N m]: implicit_speed with this band's inertia, damping, load, speed and angle."""
+        return implicit_speed(self.inertia, self.damping, self.load_torque, self.speed, self.theta, time, dt, torque,
+                              f"moving band '{self.name}'")
 
     def commit(self, time, dt, theta, speed, torque) -> None:
         """Accept a step ending at `time`: state, mechanical bookkeeping (dynamic: friction b omega^2 dt and load

@@ -19,30 +19,47 @@ rotor per step is the tie reaction W = -(A_n+1 - A_n) . R over the surface dofs 
 balance as mechanical energy. Torque: the Maxwell stress of the elements on both sides of the surface faces, averaged
 (about the axis it is frame-invariant). Coils: a stator coil's drive field T that reaches the rotor (a coil hole
 around it) is moved off it by a discrete gradient (drive_off_side: T - G psi, the same current and load), likewise a
-rotor coil's off the stator. Host numpy, scipy inside functions."""
+rotor coil's off the stator.
+
+Motion 'dynamic' (moving_band.RigidRotor: J d omega/dt = T_em - T_load(t, omega, theta) - b omega, backward Euler, the
+planar band's conventions, whole machine): the mechanical angle theta and speed omega are integrated continuously, the
+field's rotor stands on the mesh position m (an integer number of pitches) nearest theta, so the field sees the angle
+quantised to 2 pi / N (|theta - m pitch| <= pitch / 2; the torque is that of the field at m, piecewise constant in the
+angle) and the remainder is carried in theta. The solver searches m per step (MagneticTransientFEMPhysics3D.
+_turning_step: one field solve per trial position, bracketing the root of r(m) = theta(T_em(m)) / pitch - m); where no
+position is consistent (|r| > 1/2 on both neighbours of the root: a stiff torque) the torque is interpolated linearly
+between them. Not chosen: an adapted dt = pitch / omega (each step exactly one segment) cannot land on the runner's
+step ends (fields belong to t + dt) and is unbounded at standstill. Host numpy, scipy inside functions."""
 import math
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from ...core.constants import MU0
+from ...fem.assembly3d import rule_values_3d
 from ...fem.dofs3d import _face_edges
 from ...fem.interface_layers import InterfaceSplit
 from ...fem.periodic_constraints import SymmetryMap
+from .moving_band import RigidRotor
 
 STEP_LOCK_TOLERANCE = 1e-6     # |theta / pitch - integer| below which a step end is a mesh position
 CURL_FREE_TOLERANCE = 1e-6     # relative residual of G psi = T on a side's edges (drive_off_side)
 AIR_TOLERANCE = 1e-6           # |mu_r - 1| of the air elements at the sliding surface
 WRAP_FRACTION = 1e-6           # x pitch: an image node this far beyond a sector cut wraps to its start
+MOTIONS = ('prescribed', 'dynamic')
 
 
 @dataclass(eq=False)
 class SlidingInterface3D:
     """A rotor: host bool window mask, axis index (0 / 1 / 2), centre (3,) a point on the axis [m], segments N (equal
-    angular segments per full turn of the sliding surface), speed [rpm] (right-handed about +axis), initial_angle
-    [deg] (a multiple of the pitch), cache_factors (a linear model keeps one factor per distinct position). bind() fixes
-    the surface, the dof split and the position pattern; torque [N m], power [W] (the field's work rate on the rotor)
-    and work [J] (cumulative) are of the drawn window at the latest step."""
+    angular segments per full turn of the sliding surface), speed [rpm] (right-handed about +axis; dynamic: the initial
+    speed), initial_angle [deg] (a multiple of the pitch), cache_factors (a linear model keeps one factor per distinct
+    position), motion 'prescribed' / 'dynamic' (mechanics: the moving_band.RigidRotor of the equation of motion, whole
+    machine; max_iterations: trial positions per step). bind() fixes the surface, the dof split and the position
+    pattern, bind_torque() the stress elements. State of the latest accepted step: whole (the field's mesh position,
+    pitches from the drawn one), theta [rad] (mechanical angle; prescribed: whole x pitch), omega [rad/s]; torque [N m],
+    power [W] (the field's work rate on the rotor) and work [J] (cumulative) of the drawn window; the step series
+    times / angles [deg] / speeds [rpm] / torques [N m, drawn window]."""
     name: str
     mask: np.ndarray
     axis_index: int
@@ -51,6 +68,9 @@ class SlidingInterface3D:
     speed: float
     initial_angle: float = 0.0
     cache_factors: bool = True
+    motion: str = 'prescribed'
+    mechanics: RigidRotor = None    # the equation of motion (dynamic), None for a prescribed speed
+    max_iterations: int = 20
     period: int = 0                 # positions before the tie pattern repeats (bind)
     copies: np.ndarray = None       # int64 rotor-side copy dofs, copy j of surface edge edges[j]
     edges: np.ndarray = None        # int64 sorted surface edges (stator-side dofs)
@@ -59,7 +79,23 @@ class SlidingInterface3D:
     torque: float = 0.0
     power: float = 0.0
     work: float = 0.0
+    whole: int = 0
+    theta: float = 0.0
+    omega: float = 0.0
     _pairs: dict = field(default_factory=dict)   # slot -> (destination, source, sign)
+
+    def __post_init__(self):
+        if self.motion not in MOTIONS:
+            raise ValueError(f"sliding interface '{self.name}': motion must be one of {MOTIONS}, got {self.motion!r}")
+        if self.dynamic and (self.mechanics is None or int(self.max_iterations) < 1):
+            raise ValueError(f"sliding interface '{self.name}': dynamic motion needs its RigidRotor and "
+                             'max_iterations >= 1')
+        self.times, self.angles, self.speeds, self.torques = [], [], [], []
+        self.reset()
+
+    @property
+    def dynamic(self) -> bool:
+        return self.motion == 'dynamic'
 
     @property
     def pitch(self) -> float:
@@ -67,15 +103,26 @@ class SlidingInterface3D:
         return 2.0 * math.pi / self.segments
 
     def position(self, time) -> float:
-        """Rotor angle / pitch at `time` [s]."""
+        """Prescribed rotor angle / pitch at `time` [s]."""
         return (self.initial_angle / 360.0 + self.speed * float(time) / 60.0) * self.segments
 
     def angle(self, time) -> float:
-        """Rotor angle [deg] at `time` (unwrapped)."""
+        """Prescribed rotor angle [deg] at `time` (unwrapped)."""
         return self.initial_angle + 6.0 * self.speed * float(time)
 
+    @property
+    def speed_rpm(self) -> float:
+        """Speed [rpm] of the latest step (prescribed: the speed)."""
+        return self.omega * 60.0 / (2.0 * math.pi)
+
+    @property
+    def field_angle(self) -> float:
+        """Angle [rad] the field's rotor stands at (the mesh position: whole x pitch; = theta when prescribed)."""
+        return self.whole * self.pitch
+
     def locked(self, time, label) -> int:
-        """The whole segments turned at `time`; ValueError when the rotor is between mesh positions."""
+        """The whole segments turned at `time` (prescribed speed); ValueError when the rotor is between mesh
+        positions."""
         position = self.position(time)
         whole = round(position)
         if abs(position - whole) > STEP_LOCK_TOLERANCE:
@@ -86,22 +133,22 @@ class SlidingInterface3D:
                              'be whole time steps')
         return int(whole)
 
-    def slot_at(self, time, label) -> int:
-        """The tie pattern's position index (whole segments modulo period) at `time`."""
-        return self.locked(time, label) % self.period
+    def slot_of(self, whole) -> int:
+        """The tie pattern's position index of mesh position `whole` (whole segments modulo period)."""
+        return int(whole) % self.period
 
-    def rotation(self, time, label) -> np.ndarray:
-        """(3, 3) rotor-to-lab rotation at the step-locked `time`."""
-        steps = self.locked(time, label) % self.segments
+    def rotation(self) -> np.ndarray:
+        """(3, 3) rotor-to-lab rotation at the committed mesh position."""
+        steps = self.whole % self.segments
         if steps == 0:
             return np.eye(3)
         return SymmetryMap('rotation', angle=steps * self.pitch, centre=tuple(self.centre),
                            axis=self.axis_index).matrix()
 
-    def to_lab(self, force, moment, time, label) -> tuple:
+    def to_lab(self, force, moment) -> tuple:
         """(force, moment about the origin) of a rotor-frame total (force (3,), moment (3,) about the origin of the
-        drawn rotor) in the lab at `time`: F = R F_r, M = c x F + R (M_r - c x F_r)."""
-        rotation = self.rotation(time, label)
+        drawn rotor) in the lab at the committed position: F = R F_r, M = c x F + R (M_r - c x F_r)."""
+        rotation = self.rotation()
         lab_force = rotation @ np.asarray(force, dtype=np.float64)
         return lab_force, np.cross(self.centre, lab_force) + rotation @ (moment - np.cross(self.centre, force))
 
@@ -253,30 +300,68 @@ class SlidingInterface3D:
         return kept
 
     # --- results ---------------------------------------------------------------------
-    def torque_of(self, flux) -> float:
-        """Torque [N m] about +axis on the drawn rotor from element mean B (n_elements, 3) [T]: the vacuum Maxwell
+    def bind_torque(self, dofs) -> None:
+        """The stress elements (both sides of the surface faces) on the split Nedelec-1 dof map: torque_at reads B
+        there."""
+        self._dofs = dofs
+        self._stress_elements, inverse = np.unique(np.concatenate([self._rotor_side, self._stator_side]),
+                                                   return_inverse=True)
+        self._rotor_rows, self._stator_rows = np.split(inverse, 2)
+
+    def torque_at(self, values) -> float:
+        """Torque [N m] about +axis on the drawn rotor of the dof values (n_dofs,) on the bound map: the vacuum Maxwell
         stress (B (B . S) - |B|^2 S / 2) / mu0 on the surface faces (S out of the rotor), the mean of the rotor-side
-        (rotor frame) and stator-side elements' stress."""
+        (rotor frame) and stator-side elements' constant B."""
+        _, curls, _ = rule_values_3d(self._dofs, values, self._stress_elements, 1)
+        flux = curls[:, 0, :]
         traction = np.zeros_like(self._area)
-        for elements in (self._rotor_side, self._stator_side):
-            flux_side = flux[elements]
+        for rows in (self._rotor_rows, self._stator_rows):
+            flux_side = flux[rows]
             traction += (flux_side * np.einsum('kc,kc->k', flux_side, self._area)[:, None]
                          - 0.5 * np.einsum('kc,kc->k', flux_side, flux_side)[:, None] * self._area)
         return float(np.cross(self._lever, traction)[:, self.axis_index].sum()) / (2.0 * MU0)
 
-    def record(self, work, dt, torque) -> None:
+    def commit(self, time, dt, whole, theta, omega) -> None:
+        """Accept the step ending at `time`: the field's mesh position, the mechanical angle [rad] and speed [rad/s]
+        (dynamic: the equation of motion's friction / load work)."""
+        if self.dynamic:
+            self.mechanics.commit(time, dt, theta, omega)
+        self.whole, self.theta, self.omega = int(whole), float(theta), float(omega)
+
+    def record(self, time, work, dt, torque) -> None:
+        """The step's field work on the rotor [J] and Maxwell torque [N m] (drawn window) and the series row (rows
+        at or after `time` dropped first: a run continued from a restored state)."""
         self.work += float(work)
         self.power = float(work) / float(dt)
         self.torque = float(torque)
+        while self.times and self.times[-1] >= float(time) - 1e-12 * abs(float(time)):
+            for series in (self.times, self.angles, self.speeds, self.torques):
+                series.pop()
+        self.times.append(float(time))
+        self.angles.append(math.degrees(self.theta))
+        self.speeds.append(self.speed_rpm)
+        self.torques.append(self.torque)
 
     def reset(self) -> None:
+        """Back to rest at t = 0: the initial position, angle and speed, zero torque / work, no series."""
         self.torque = self.power = self.work = 0.0
+        self.whole = int(round(self.position(0.0)))
+        self.theta = math.radians(self.initial_angle)
+        self.omega = self.speed * 2.0 * math.pi / 60.0
+        if self.mechanics is not None:
+            self.mechanics.clear()
+        for series in (self.times, self.angles, self.speeds, self.torques):
+            series.clear()
 
     def state(self) -> tuple:
-        return self.torque, self.power, self.work
+        return (self.torque, self.power, self.work, self.whole, self.theta, self.omega,
+                None if self.mechanics is None else self.mechanics.state())
 
     def restore(self, state) -> None:
-        self.torque, self.power, self.work = (float(value) for value in state)
+        self.torque, self.power, self.work, whole, self.theta, self.omega = (float(value) for value in state[:6])
+        self.whole = int(round(whole))
+        if self.mechanics is not None:
+            self.mechanics.restore(state[6])
 
 
 def sector_of(conditions, axis_index, centre, tolerance, label) -> tuple | None:

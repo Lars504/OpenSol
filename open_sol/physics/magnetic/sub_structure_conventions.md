@@ -836,18 +836,30 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   keep one angle off every such multiple for small k when changing them. check_invariance off is for a low-Rm
   snapshot of a non-invariant body (the square-bar self-test and example: the drawn instant's answer). Build
   refusals: overlap with a coil, solid conductor, JA element or another moving region; an element without sigma_dc;
-  element Peclet mu sigma |v| h / 2 above max_peclet (no upwinding); a mirror plane the motion does not map onto
-  itself (translation needs v parallel to it, rotation an axis normal to it); a region not invariant (above). Outputs
-  `<region>_power` = int v . (J x B) dV, `<region>_axis_torque`, mechanical_power / mechanical_energy (in the
-  balance). Not done: a speed from the equation of motion (C scales with omega: one refactorisation per step;
-  moving_band.MovingBand's mechanics would carry over), upwinding (no SUPG for edge elements here), JA or solid
-  conductors in moving material. Non-invariant moving parts: the sliding interface below.
+  element Peclet mu sigma |v| h / 2 above max_peclet without stabilization; a mirror plane the motion does not map
+  onto itself (translation needs v parallel to it, rotation an axis normal to it); a region not invariant (above).
+  Outputs `<region>_power` = int v . (J x B) dV, `<region>_axis_torque`, mechanical_power / mechanical_energy (in the
+  balance). Not done: JA or solid conductors in moving material. Non-invariant moving parts: the sliding interface
+  below.
+  - stabilization 'streamline' (`motion3d.streamline_blocks`): not SUPG (the edge-element residual has no strong
+    form on one element), an artificial reluctivity N = nu_a (|v|^2 I - v v^T) / |v|_max^2, nu_a = xi(Pe) Pe / (mu0
+    mu_r), xi = coth Pe - 1 / Pe: it damps curl A across v only, O(h) first order. Its data `_upwind_data` joins the
+    constant operator, `_bind_external` and the bookkeeping (its work dA . K_a A_n+1 is numerical_dissipation): a new
+    operator path must add it too. max_peclet then only warns (finalize_warnings; runtime_warnings once per region
+    when a dynamic region speeds past it).
+  - dynamics 'dynamic' (rotation only; `_spin_step`, `moving_band.RigidRotor`): backward Euler on the step-end speed,
+    secant on g(omega) = speed_after(T_em(omega)) - omega, each trial rescales the unit-speed C (`_motion_parts`),
+    recomputes the streamline term and refactorises (also drops the per-position operator cache). The committed speed
+    is the field's last trial (its power is the booked work), within angle_tolerance / dt of the motion's.
+    T_em = `lorentz_axis_torque` x 2 per reached mirror plane. Refused: translation, a circuit, a periodic condition,
+    external fields, a second dynamic rotor (moving or sliding). A rebuild resets `region.speed` from the mechanics:
+    `_spin_step` builds before its first trial.
 - Sliding interface (`sliding3d.py`, `definition_sliding3d.py`, `add_sliding_interface`): a rotor of any shape turns
-  rigidly at a prescribed speed; the mesh faces between rotor and stator (solved elements) are the sliding surface.
-  Matching ties, not mortar: the surface must repeat under one pitch 2 pi / N (both sides meshed with N equal
-  segments, e.g. `fem.prism_layers.polar_prism_mesh`; checked at the build) and the rotor is step-locked (theta /
-  pitch an integer at every step end: speed x time_step a multiple of 60 / N rpm s, initial_angle a multiple of the
-  pitch, the study's steps whole time_steps; else ValueError at add / the step). Gotchas:
+  rigidly (prescribed speed, or motion 'dynamic' below); the mesh faces between rotor and stator (solved elements) are
+  the sliding surface. Matching ties, not mortar: the surface must repeat under one pitch 2 pi / N (both sides meshed
+  with N equal segments, e.g. `fem.prism_layers.polar_prism_mesh`; checked at the build) and the rotor is step-locked
+  (theta / pitch an integer at every step end: speed x time_step a multiple of 60 / N rpm s, initial_angle a multiple of
+  the pitch, the study's steps whole time_steps; else ValueError at add / the step). Gotchas:
   - The first build splits the dofs once (every surface edge gets a rotor-side copy, numbered after the edges); the
     base periodic classes are rebuilt on the split map and each position's ties come from
     `PeriodicConstraints.attached` (copy -> the stator edge under its turned image, orientation sign, the sector's
@@ -869,6 +881,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     psi, psi 0 on nodes of natural outer faces): same current and load; refused when T is not curl-free there, psi is
     not one value on the natural faces (e.g. a z-axis coil around the rotor with natural z faces: use insulation),
     or the moved T reaches other mirror / periodic faces. Rotor coils and rotor solid conductors are supported.
+  - Committed rotor state: `whole` (mesh position), `theta`, `omega`, set only by `commit` from `_slide_pending`
+    (prescribed: `_attempt` fills it from the schedule; dynamic: `_turning_step`); `rotation()`, `to_lab`, `slot_of`
+    and `field_angle` read the committed position, never a time. `torque_at(values)` needs `bind_torque` (after the
+    split). The feature result is 'xy' (times, torque, angle, speed series).
+  - motion 'dynamic' (`_turning_step`): theta / omega integrate continuously (backward Euler), the field's rotor sits
+    on the mesh position nearest theta (at most half a pitch off: the angle is quantised, torque accurate to O(pitch)
+    of its angle derivative). Integer search on r(m) = theta(T_em(m)) / pitch - m (|r| <= 1/2 accepts; secant in a
+    bracket; neighbours bracketing with no accepted m interpolate the torque). Each trial is a full `_attempt`;
+    `motion_iterations` counts them. Not adaptive dt (cannot land on step ends, unbounded at standstill). The cache
+    holds `period + 1` positions. Kinetic energy is outside the field balance: `<name>_motion_dissipation` =
+    `RigidRotor.rest(tie work)`.
   - Refused: quadratic elements, a circuit (sub-steps land between positions), external fields, thin layers /
     impedance boundaries (one dof split), a moving_conductor in the rotor, mirror planes not normal to the axis (a plane
     containing the axis would mirror the spin), a periodic sector about another axis or a
@@ -891,13 +914,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   -dlambda/dt; phase k axis at 2 pi k / m electrical, amplitude-invariant space vector, x_d + j x_q = x_s
   exp(-j (p theta_m + offset)); torque_dq = (m / 2) p (psi_d i_q - psi_q i_d); alignment 'flux' puts d on the
   window-mean flux space vector (the magnet axis only at open circuit). dq / line outputs need m >= 3.
-- Window: period 0 = one electrical period 2 pi / (p |omega_m|) of the prescribed speed (refused for a dynamic rotor
-  or standstill: set period); the latest window ending at the last record, resampled by linear interpolation onto N
-  uniform points (N = records inside it; `resampled` says whether they were already uniform). Cumulative quantities
-  (band / tie work, energies) are differenced at the window ends, with the solver's rest (0 at t = 0) before the first
-  record. P_mech = that work / T, not torque x speed (2D: frozen-flux band work). Efficiency: motoring (P_mech > 0)
-  (P_mech - core_loss) / P_in, generating P_in / (P_mech_in + core_loss) with signs flipped; NaN otherwise.
-  core_loss (the core_loss features) is post-processing, so it is not in power_balance_error.
+- Window: period 0 = one electrical period 2 pi / (p |omega_m|) of the prescribed speed (refused for a dynamic rotor or
+  standstill: set period; the 3D angle sampled is the field's mesh position `field_angle`, not the integrated one); the
+  latest window ending at the last record, resampled by linear interpolation onto N uniform points (N = records inside
+  it; `resampled` says whether they were already uniform). Cumulative quantities (band / tie work, energies) are
+  differenced at the window ends, with the solver's rest (0 at t = 0) before the first record. P_mech = that work / T,
+  not torque x speed (2D: frozen-flux band work). Efficiency: motoring (P_mech > 0) (P_mech - core_loss) / P_in,
+  generating P_in / (P_mech_in + core_loss) with signs flipped; NaN otherwise. core_loss (the core_loss features) is
+  post-processing, so it is not in power_balance_error.
 
 ## Magneto-elastic law (`magnetoelastic_law.py`, `magnetoelastic_writers.py`)
 - One energy for everything magneto-elastic that needs consistency (static two-way coupling, small-signal
@@ -1168,9 +1192,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   to the points): a function of s = c0 / dt alone, so the scale-keyed OperatorCache holds (any new dispersive term must
   depend on s only or join the key). The offset load joins the step load in `_attempt` (both linear and Newton rhs).
   Region elements must not touch the external-field lift rows (`_lift_stiffness` / the lift coupling know only the
-  linear curl data) nor the sliding surface (its air check); litz refuses any periodic condition, a lamination a sector
-  rotation about another axis than its normal. Skin ladder: `_voltage_system` impedance R gain, `_voltage_drive` + R
-  u, `circuit_ports` series / offset, `_finish_step` voltage and accept. `adopted_skin_ladder` is shared with 2D.
+  linear curl data) nor the sliding surface (its air check); litz refuses any periodic condition (build and 3D
+  validation), a lamination a sector rotation about another axis than its normal. Skin ladder: `_voltage_system`
+  impedance R gain, `_voltage_drive` + R u, `circuit_ports` series / offset, `_finish_step` voltage and accept.
+  `adopted_skin_ladder` is shared with 2D.
 - Homogenization in the periodic steady state (`periodic_fem._bind_dispersive`): NOT the Foster series / ladder but
   the exact homogenization.py laws per order (`transient_homogenization.exact_reluctivity`, `DispersiveRegion.exact`
   set by `_bind_dispersive` of the solver; dc = `region.dc`). The AFT force already holds the dc law D_0 A_k (the
