@@ -710,6 +710,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   parity (`refuse_mirror_misfit`). Axisymmetric force: F_z only.
 - Estimators (`definition_motion2d`): extra block memory and assembly per rebuild, LU fill via `lu_factor_scale`
   (CUDSS_LU_OVER_LDLT on non-SuperLU host back ends); a cuDSS LU is listed as not estimated.
+- Self-tests (`selftests_motion2d.py`, registered by definition_transient): a belt filling a 1D slice against the
+  steady 1D magnetic-Reynolds closed form, and at function level (no run) the motion / streamline blocks on one
+  triangle and the invariance and mirror refusals (every solved case and example passes them trivially or switches
+  them off). A moving region on both mirror planes of one axis is refused (`body_totals.reached_planes`), so a 1D
+  moving slice needs non-mirror natural y faces: perfect_magnetic_conductor (transient); magnetic_fields_ac has none
+  (its AC motion path is checked by the spinning-rod AC example only).
 
 ## Periodic steady state of magnetic_fields_transient (harmonic balance: periodic_fem.py, harmonic_balance.py)
 - Method: harmonic balance, chosen over time-periodic FEM and shooting: spectral accuracy in time (10-20 odd orders
