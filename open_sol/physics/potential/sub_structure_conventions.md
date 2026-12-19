@@ -158,7 +158,7 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 
 ## Motional EMF / inductionless MHD (`mhd.py`; couplings in `coupling/definitions_mhd.py`)
 - Tensor-grid planar electric_currents (`enable_motional_emf`, called by the EMF coupling's create, refuses the
-  rest: triangles, axisymmetric, polar, electrostatics, sigma_dc_xy != 0, drive_regions). The in-plane u x B is a
+  rest: axisymmetric, polar, electrostatics, sigma_dc_xy != 0, drive_regions). The in-plane u x B is a
   face drive (core.fv_diffusion_3d face_drive_terms_3d, 2D windows): the rhs divergence and the published J use the
   same face terms (recomputed in add_centre_flux, so nothing window-sized lives through the solve); changing one
   without the other breaks div J = 0 at the walls.
@@ -176,7 +176,13 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   EMF. Motional and Seebeck on one physics raise (one extra load); the infinite-element layer raises. q_joule there
   is the exact element mean of |J|^2 / sigma (dissipation density + 2 (sigma e) . E + e . sigma e), lorentz_force_x
   / _y / _z = J x B per element, zeroed in the infinite layer. Fluid elements (stats, Rm) are those with the painted
-  partner viscosity > 0. solution_state carries the force (host copy).
+  partner viscosity > 0. solution_state carries `solution_arrays()` (host copies: the force; triangles also J_z).
+- Triangles (`MotionalCurrentsFEM2D`, a subclass of the tetrahedra one: FEMPotentialPhysics.enable_motional_emf,
+  planar electric_currents only, no mirror_faces; both circuits): rows 0-1 are the gradient load as on tetrahedra (the
+  shared FEMPotentialMixin path), row 2 gives J_z = sigma_zz ((u x B)_z + E_z) in `load` (it does not depend on V), so
+  J_z and its Joule term exist even when the in-plane load is None: `_publish_fields` adds `joule_terms` whenever it
+  is not None, never only with an in-plane flux. 'open' weights sigma_zz x element area over the window elements
+  outside an infinite layer (areas taken at the first load after allocate). The dropped f_z check is the tensor one.
 
 ## Breakdown integral (`breakdown.py`, over core.field_lines)
 - electrostatics only (every mesh kind, Cartesian 2D / tetrahedra); a ScalarFeature evaluated on read, kept per digest
