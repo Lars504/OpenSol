@@ -1,41 +1,58 @@
-"""magnetic_fields_h_transient (MagneticHTransientFEMPhysics): the 2D planar H formulation of time-domain magnetics on a
-triangle mesh, for superconductors (E-J power law) and conductors carrying prescribed transport currents.
+"""magnetic_fields_h_transient (MagneticHTransientFEMPhysics): the 2D H formulation of time-domain magnetics on a
+triangle mesh, planar or axisymmetric (r, z), for superconductors (E-J power law) and conductors carrying prescribed
+transport currents.
 
-Unknowns: the in-plane H = (H_x, H_y) on lowest-order Nedelec (Whitney) edges of the window triangles, one circulation
-h_e per edge (fem.dofs.nedelec_dofs degree 1, along the lower -> higher node); J_z = curl_z H is constant per element,
-J_K = (1 / |K|) sum_k s_k h_k (s_k the mesh edge_signs, ccw). Equation: mu dH/dt + curl(E_z(J_z)) = 0 with E = rho(J) J
-per element: superconductors E = E_c (|J| / J_c)^n sign(J) (Kim J_c(B) = J_c0 / (1 + |B| / B_0) at the element-mean B
-of the step start: one step lag), normal conductors E = J / sigma_dc (the sigma_dc_xx array is the out-of-plane
-conductivity), every other element (air, iron, insulators) E = rho_air J with the air_resistivity setting (default
-1 Ohm m: the usual floor; its eddy time mu0 L^2 / rho_air is far below any step, and it keeps the curl-curl term
-definite, so the factor is SPD). mu = mu0 mu_dc_xx / mu_dc_yy (linear, diagonal) in the Whitney mass.
+Unknowns: the in-plane H = (H_x, H_y) (axisymmetric (H_r, H_z), x = r, y = z) on lowest-order Nedelec (Whitney) edges of
+the window triangles, one circulation h_e per edge (fem.dofs.nedelec_dofs degree 1, along the lower -> higher node);
+the out-of-plane current is constant per element, J_K = sum_k c_k h_k with c_k = sigma s_k / |K| (s_k the mesh
+edge_signs, ccw; sigma = +1 planar: J_z = curl_z H, sigma = -1 axisymmetric: J_phi = dH_r/dz - dH_z/dr, since e_phi =
+-(e_r x e_z) with x = r, y = z). Equation: mu dH/dt + curl(E(J)) = 0 with E = rho(J) J per element: superconductors
+E = E_c (|J| / J_c)^n sign(J) (Kim J_c(B) = J_c0 / (1 + |B| / B_0) at the element-mean B of the step start: one step
+lag), normal conductors E = J / sigma_dc (the sigma_dc_xx array is the out-of-plane conductivity), every other
+element (air, iron, insulators) E = rho_air J with the air_resistivity setting (default 1 Ohm m: the usual floor; its
+eddy time mu0 L^2 / rho_air is far below any step, and it keeps the curl-curl term definite, so the factor is SPD).
+mu = mu0 mu_dc_xx / mu_dc_yy (linear, diagonal) in the Whitney mass. Element weights w_K: planar |K| (per depth: x
+thickness in the scalars), axisymmetric int r dA = r_c |K| per radian (x 2 pi): the r-weighted Whitney mass (exact
+cubic moments of the barycentrics), the curl term w_K E c and tangent w_K dE/dJ c c^T, so the r weights live in the
+element blocks and a step costs the same as planar. The axis x_lo (r = 0) is natural: its edges (H_z) stay free, the
+boundary term vanishes with r, and H_r on the axis needs no condition (its r-weighted energy vanishes there).
 
 Per step (backward Euler, or variable BDF2 dH/dt ~ (c0 h - hist) / dt, core.time_stepping) the field minimises the
-convex Phi(h) = (c0 / 2 dt) h^T M h - h^T M hist / dt + sum_K |K| U(J_K) (U' = E) over the free edges subject to the
-transport constraints C_c^T h = I_c(t) (C_c: the element curl signs summed over conductor c, +-1 on its boundary
-edges: the circulation of H around it). Newton with one Lagrange multiplier per conductor (Schur complement on the
-SPD tangent: Z = K^-1 C, S = C^T Z, lambda = S^-1 (C^T u - g), dh = u - Z lambda; one real LDL^T per iteration
-through the 'linear' sparse_direct role, held rows replaced by the identity), the dE/dJ tangent scalar per element. The
-first iteration of a step lifts the field onto the new currents (h += Z S^-1 (I - C^T h)). Line search: the exact
-minimum of the convex Phi along dh (safeguarded 1D Newton on dPhi/dalpha, steps up to ALPHA_MAX: the slow side of a
-steep power law is accelerated). Converged when the full Newton step is <= nonlinear_tolerance x max |h|. A failure
-(iteration limit, no descent, a non-finite law) raises FieldNotConverged and the step is retaken shorter
-(StepController.newton_failed). A linear model (no superconductor) solves once per step and keeps its factor while
-c0 / dt holds. adaptive_time_step: bdf_local_error of h (rtol time_tolerance, atol rtol x the peak |h|).
+convex Phi(h) = (c0 / 2 dt) h^T M h - h^T M hist / dt + sum_K w_K U(J_K) (U' = E) over the free edges subject to the
+transport constraints C_c^T h = I_c(t) (C_c: sigma x the element curl signs summed over conductor c, +-1 on its
+boundary edges: the circulation of H around it, axisymmetric the ring current through its (r, z) section). Newton with
+one Lagrange multiplier per conductor (Schur complement on the SPD tangent: Z = K^-1 C, S = C^T Z, lambda = S^-1 (C^T
+u - g), dh = u - Z lambda; one real LDL^T per iteration through the 'linear' sparse_direct role, held rows replaced by
+the identity), the dE/dJ tangent scalar per element. The first iteration of a step lifts the field onto the new
+currents (h += Z S^-1 (I - C^T h)). Line search: the exact minimum of the convex Phi along dh (safeguarded 1D Newton
+on dPhi/dalpha, steps up to ALPHA_MAX: the slow side of a steep power law is accelerated). Converged when the full
+Newton step is <= nonlinear_tolerance x max |h|. A failure (iteration limit, no descent, a non-finite law) raises
+FieldNotConverged and the step is retaken shorter (StepController.newton_failed). A linear model (no superconductor)
+solves once per step and keeps its factor while c0 / dt holds. adaptive_time_step: bdf_local_error of h (rtol
+time_tolerance, atol rtol x the peak |h|).
 
 Boundary (outer window edges): faces without a feature hold H_t = the applied field: B0 / mu0 f(t) of an
-external_field (exact edge circulation (B0 / mu0) . (p_hi - p_lo)) plus per transport conductor the field of a line
-current I_c(t) at its area centroid (exact circulation I_c d_theta / 2 pi): every held outer loop then circles exactly
-sum I_c, the air carries no net current. perfect_magnetic_conductor faces hold H_t = 0, magnetic_insulation faces are
-natural (E_z = 0: B_n stays 0). A nonzero transport current needs every outer face at the default (ValueError at the
-build); with every face held the applied profile must close (its circulation 0). Mirror planes, axisymmetric models
-and model mirror faces are refused.
+external_field (exact edge circulation (B0 / mu0) . (p_hi - p_lo); axisymmetric axial only) plus per transport
+conductor the field of its current I_c(t) and its mirror images (planar: a line current at its area centroid, exact
+circulation I_c d_theta / 2 pi, so with every face held every outer loop circles exactly sum I_c and the air carries
+no net current; axisymmetric: a coaxial current loop through the centroid, circulations by Gauss quadrature of the
+elliptic-integral loop field). perfect_magnetic_conductor faces hold H_t = 0, magnetic_insulation faces are natural
+(E = 0: B_n stays 0). A nonzero transport current needs every outer face that is no model mirror plane (and not the
+axis) at the default (ValueError at the build); with every face held the applied profile must close (its circulation
+0).
 
-Energy per accepted step (per depth, x thickness in the scalars): input = dt (-sum lambda_c I_c + h_held^T R_held),
-loss = dt sum |K| E J, magnetic W = (1/2) h^T M h, numerical dissipation h^T M (c0 h - hist) - dW (backward Euler:
-(1/2) dh^T M dh); energy_balance_error = input - W - loss - dissipation (the Newton residual outside span C). The
-transport voltage V_c = -lambda_c x thickness (lambda_c the least-squares multiplier of the converged residual), its
-power V I."""
+Model mirror planes (set_mirror_faces {face: sign of J}): +1 (J even: symmetry, or a perfect magnetic conductor on
+another physics' plane) holds H_t = 0 on the plane, -1 (J odd: magnetic insulation) is natural. Totals count the
+images: the window energies and losses x 2 per plane, a region's loss x 2 per plane it reaches (touch_factor), its
+magnetisation that of the joined region. A conductor reaching an even plane joins its image in parallel (the feature
+current is that of the joined conductor, the drawn part carries current / 2 per plane, one voltage); one reaching an
+odd plane raises; a driven conductor between two planes on one axis (an infinite row of images) raises.
+
+Energy per accepted step (per depth, x depth and the window mirror factor in the scalars): input = dt (-sum lambda_c
+I_c + h_held^T R_held), loss = dt sum w_K E J, magnetic W = (1/2) h^T M h, numerical dissipation h^T M (c0 h - hist) -
+dW (backward Euler: (1/2) dh^T M dh); energy_balance_error = input - W - loss - dissipation (the Newton residual
+outside span C). The transport voltage V_c = -lambda_c x depth (lambda_c the least-squares multiplier of the converged
+residual), its power V I."""
 import math
 from collections import namedtuple
 from dataclasses import dataclass, field
@@ -44,6 +61,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import DTYPE, MU0, TRIANGLE_MESH
+from ...core.mirror import touch_factor
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
 from ...core.time_stepping import (BDF_SCHEMES, LAND_FRACTION, StepController, bdf_coefficients, bdf_local_error,
@@ -51,10 +69,12 @@ from ...core.time_stepping import (BDF_SCHEMES, LAND_FRACTION, StepController, b
 from ...fem.assembly import blocks_csr, scatter_local
 from ...fem.diffusion import window_face_edges
 from ...fem.dofs import lagrange_dofs, nedelec_dofs
+from ...fem.mesher import window_inset
 from ...fem.renderer import FEMFieldRenderer
 from ...solvers.sparse_direct import SparseDirectSolver
 from .circuit import RecycledFactor
 from .materials import MAGNETIC_AC_SCHEMA
+from .mirror_fields import check_external_field
 from .renderer import MAGNETIC_H_FIELD_INFOS
 from .superconductor import SuperconductorRegion, cycle_energy
 from .waveforms import as_waveform, common_period, waveform_value
@@ -70,6 +90,7 @@ LINE_SEARCH_ITERATIONS = 60
 MAX_STEP_ATTEMPTS = 100_000                  # step attempts per step() call
 CLOSURE_TOLERANCE = 1e-9                     # circulation of a closed held profile / its sum of |values|
 FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
+RING_GAUSS_POINTS = 6                        # Gauss-Legendre points per held edge of the axisymmetric loop field
 ENERGY_NAMES = ('input_energy', 'magnetic_energy', 'loss_energy', 'loss_power', 'numerical_dissipation')
 # local Whitney edge k runs from node A[k] to node B[k] (fem.mesh: local edge k = nodes (k + 1, k + 2))
 _A, _B = np.array([1, 2, 0]), np.array([2, 0, 1])
@@ -97,7 +118,9 @@ class HExternalField:
 @dataclass(eq=False)
 class TransportConductor:
     """One 'conductor' feature: a net current amplitude x waveform through its (parallel) domains, held by a Lagrange
-    multiplier on the circulation of H around them; its records (per depth: x thickness at the scalars)."""
+    multiplier on the circulation of H around them; its records (per depth: x depth at the scalars). amplitude is
+    the current of the joined conductor when it reaches even mirror planes (the drawn part carries amplitude /
+    joined)."""
     name: str
     mask: np.ndarray                 # host bool (n_elements,)
     amplitude: float                 # A (0: isolated, no net current)
@@ -105,7 +128,8 @@ class TransportConductor:
     positions: np.ndarray = None     # positions among the window elements (build)
     column: np.ndarray = None        # C_c (n_dofs,)
     centre: tuple = None             # area centroid [m]
-    current: float = 0.0             # I of the latest step [A]
+    joined: float = 1.0              # 2 per even mirror plane it reaches (build): its images in parallel
+    current: float = 0.0             # I of the drawn part at the latest step [A]
     multiplier: float = 0.0          # lambda [V/m] of the latest step
     loss: float = 0.0                # int E . J dA of the latest step [W/m]
     energy: float = 0.0
@@ -113,7 +137,8 @@ class TransportConductor:
     energies: list = field(default_factory=list)
 
     def prescribed(self, time) -> float:
-        return waveform_value(self.waveform, self.amplitude, 0.0, 0.0, time)
+        """Current of the drawn part [A] at `time` (the joined conductor's / joined)."""
+        return waveform_value(self.waveform, self.amplitude, 0.0, 0.0, time) / self.joined
 
     def clear(self) -> None:
         self.current = self.multiplier = self.loss = self.energy = 0.0
@@ -131,8 +156,9 @@ class TransportConductor:
 
 
 class MagneticHTransientFEMPhysics(PhysicsSolver):
-    """Transient planar H formulation on a fem.domain.TriangleDomain (Whitney edges of the window elements; held outer
-    edges: the applied field, perfect magnetic conductor faces 0; magnetic insulation faces natural)."""
+    """Transient H formulation, planar or axisymmetric (r, z), on a fem.domain.TriangleDomain (Whitney edges of the
+    window elements; held outer edges: the applied field, perfect magnetic conductor faces and even mirror planes 0;
+    magnetic insulation faces, odd mirror planes and the axisymmetric axis natural)."""
 
     name = 'magnetic'
     type_label = 'magnetic_fields_h_transient'
@@ -141,7 +167,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
     def __init__(self, domain, time_step: float, thickness: float = 1.0,
                  air_resistivity: float = DEFAULT_AIR_RESISTIVITY, nonlinear_tolerance: float = 1e-6,
                  nonlinear_max_iterations: int = 50, host_solver=None, time_scheme='backward_euler',
-                 adaptive_time_step=False, time_tolerance=DEFAULT_TIME_TOLERANCE):
+                 adaptive_time_step=False, time_tolerance=DEFAULT_TIME_TOLERANCE, axisymmetric=False):
         if not (math.isfinite(time_step) and time_step > 0.0):
             raise ValueError(f'{self.type_label} needs a finite time_step > 0 s, got {time_step}')
         if not (math.isfinite(thickness) and thickness > 0.0):
@@ -162,6 +188,10 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self.time_scheme = time_scheme
         self.adaptive_time_step = bool(adaptive_time_step)
         self.time_tolerance = float(time_tolerance)
+        self.axisymmetric = bool(axisymmetric)   # Session ring-weights the derived values reading its fields
+        self.depth = 2.0 * math.pi if self.axisymmetric else self.thickness   # totals per depth unit x depth
+        self._curl_sign = -1.0 if self.axisymmetric else 1.0   # J_phi = -curl_z H in (x, y) = (r, z)
+        self.mirror_faces = {}   # {face: sign of J} (set_mirror_faces)
         self._owns_host_solver = host_solver is None
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
         self._factor = RecycledFactor(self.host_solver, real=True)
@@ -183,6 +213,9 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self.elements = np.flatnonzero(self.window)
         self.dofs = nedelec_dofs(mesh, 1, elements=self.window)
         self.element_map = lagrange_dofs(mesh, 0)
+        if self.axisymmetric and abs(float(mesh.window[0])) > window_inset(mesh.window):
+            raise ValueError(f'{self._label()}: axisymmetric x_lo is the axis r = x = 0, but the window starts at x = '
+                             f'{float(mesh.window[0]):.6g} m')
         self._geometry()
         self._outer_dofs = self.dofs.edge_dofs(self.dofs.boundary_edges())
         self._face_dofs = {face: self.dofs.edge_dofs(window_face_edges(mesh, face)) for face in FACES}
@@ -191,8 +224,14 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         if stray.size:
             raise ValueError(f'{self._label()}: {stray.size} outer window edges lie on no outer face (a hole in the '
                              'window): the H formulation needs one outer boundary')
-        self._insulated = np.zeros(self.dofs.n_dofs, dtype=bool)   # natural outer edges (magnetic insulation)
-        self._pmc = np.zeros(self.dofs.n_dofs, dtype=bool)         # held at 0 (perfect magnetic conductor)
+        n_dofs = self.dofs.n_dofs
+        self._insulated = np.zeros(n_dofs, dtype=bool)   # natural outer edges (magnetic insulation)
+        self._pmc = np.zeros(n_dofs, dtype=bool)         # held at 0 (perfect magnetic conductor)
+        self._symmetry = np.zeros(n_dofs, dtype=bool)    # symmetry feature edges (held at 0; on even mirror faces)
+        self._axis = np.zeros(n_dofs, dtype=bool)        # axisymmetric x_lo: natural (the r weight vanishes)
+        if self.axisymmetric:
+            self._axis[self._face_dofs['x_lo']] = True
+        self._bind_mirror_masks()
         self.superconductors, self.conductors, self.probes = [], [], []
         self.external = None
         self._built = False
@@ -268,27 +307,38 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
     def n_solves(self) -> int:
         return self.n_steps
 
+    @property
+    def window_mirror_factor(self) -> float:
+        """2 per model mirror plane: the window reaches every plane, so its energies and losses count each image."""
+        return touch_factor(self.mirror_faces, self.mirror_faces)
+
     def scalars(self) -> dict:
         """Energies [J] (input_energy, magnetic_energy, loss_energy, numerical_dissipation, energy_balance_error),
         loss_power [W] of the latest step; per superconductor / conductor <name>_loss [W], _energy [J], _cycle_loss [J]
-        (the last whole common drive period), _magnetization_x / _y [A/m] (the area mean of (y - y_c) J, -(x - x_c) J
-        about its centroid); per conductor _current [A] and _voltage [V] (-lambda x thickness). All for the thickness;
-        {} before a step."""
+        (the last whole common drive period), _magnetization_x / _y [A/m] (planar the area mean of (y - y_c) J,
+        -(x - x_c) J about its centroid; axisymmetric 0 and the axial moment pi int r^2 J dA over the ring volume);
+        per conductor _current [A] (of the joined conductor) and _voltage [V] (-lambda x depth). All for the depth
+        (planar the thickness, axisymmetric the whole ring) with the mirror images (window totals x 2 per plane,
+        region totals x 2 per plane the region reaches); {} before a step."""
         if self.n_steps == 0:
             return {}
-        depth = self.thickness
-        values = {name: depth * value for name, value in self._energies.items()}
+        if not self._built:   # a restored solution: the region faces and factors of the current features
+            self._build()
+        depth = self.depth
+        window = depth * self.window_mirror_factor
+        values = {name: window * value for name, value in self._energies.items()}
         values['energy_balance_error'] = (values['input_energy'] - values['magnetic_energy'] - values['loss_energy']
                                           - values['numerical_dissipation'])
         period = common_period(self._drive_waveforms())
-        for region in (*self.superconductors, *self.conductors):
-            magnetisation = self._magnetisation(region.positions)
-            values.update({f'{region.name}_loss': depth * region.loss, f'{region.name}_energy': depth * region.energy,
-                           f'{region.name}_cycle_loss': depth * region.cycle_loss(period),
+        for region, touched in zip((*self.superconductors, *self.conductors), self._region_faces):
+            scale = depth * touch_factor(self.mirror_faces, touched)
+            magnetisation = self._magnetisation(region.positions, touched)
+            values.update({f'{region.name}_loss': scale * region.loss, f'{region.name}_energy': scale * region.energy,
+                           f'{region.name}_cycle_loss': scale * region.cycle_loss(period),
                            f'{region.name}_magnetization_x': magnetisation[0],
                            f'{region.name}_magnetization_y': magnetisation[1]})
         for conductor in self.conductors:
-            values[f'{conductor.name}_current'] = conductor.current
+            values[f'{conductor.name}_current'] = conductor.current * conductor.joined
             values[f'{conductor.name}_voltage'] = -conductor.multiplier * depth
         return values
 
@@ -348,8 +398,30 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             self._state[name][...] = self.xp.asarray(self._element_values[name], dtype=DTYPE)
 
     # --- features -----------------------------------------------------------
+    def set_mirror_faces(self, faces) -> None:
+        """Model mirror planes on the window edge, {face: sign of J} (core.mirror.mirror_faces(spec, physics)): +1
+        (J even, B normal to the plane) holds H_t = 0 there, -1 (J odd, B along it) is natural; totals count the
+        images. Axisymmetric: never x_lo (the axis) nor x_hi (the r_max cylinder)."""
+        faces = {str(face): int(sign) for face, sign in dict(faces).items()}
+        bad = [face for face, sign in faces.items() if face not in FACES or sign not in (1, -1)]
+        if bad:
+            raise ValueError(f'{self._label()}: mirror faces need a face of {FACES} and a sign +1 / -1, got '
+                             f"{', '.join(f'{face}: {faces[face]}' for face in bad)}")
+        if self.axisymmetric and ('x_lo' in faces or 'x_hi' in faces):
+            raise ValueError(f'{self._label()}: x_lo (the rotation axis) and x_hi (the r_max cylinder) of an '
+                             f"axisymmetric model are no mirror planes, got mirror faces {', '.join(sorted(faces))}")
+        self.mirror_faces = faces
+        self._bind_mirror_masks()
+        self._built = False
+
+    def set_symmetry(self, edges) -> None:
+        """Symmetry (H_t = 0 held: B crosses at right angles, J even) on outer edges: they must lie on the +1 faces
+        given to set_mirror_faces (checked at the build; the model path passes the plane there)."""
+        self._symmetry[self._outer(edges, 'a symmetry plane')] = True
+        self._built = False
+
     def set_insulation(self, edges) -> None:
-        """Magnetic insulation (natural: E_z = 0, B_n stays 0) on outer edges."""
+        """Magnetic insulation (natural: E = 0, B_n stays 0) on outer edges."""
         self._insulated[self._outer(edges, 'magnetic insulation')] = True
         self._built = False
 
@@ -382,9 +454,10 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         return region
 
     def add_conductor(self, name, mask, current=0.0, waveform='sine', frequency=50.0, phase=0.0) -> TransportConductor:
-        """Net transport current current x waveform [A] along +z through the masked elements (superconducting or
-        sigma_dc > 0, in parallel: one voltage), away from the window edge and from other conductors; 0: an isolated
-        conductor (no net current)."""
+        """Net transport current current x waveform [A] along +z (axisymmetric +phi: the ring current through the
+        (r, z) section) through the masked elements (superconducting or sigma_dc > 0, in parallel: one voltage), away
+        from the window edge (the axis and even mirror planes allowed: a conductor reaching one joins its image, and
+        current is the joined conductor's) and from other conductors; 0: an isolated conductor (no net current)."""
         if self.n_steps:
             raise ValueError(f'{self._label()}: conductors are added before the first step')
         if not math.isfinite(float(current)):
@@ -410,8 +483,10 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
 
     # --- build ----------------------------------------------------------------
     def _geometry(self) -> None:
-        """Per window element: area, barycentric gradients, edge signs, the unit-mu Whitney masses along x and y
-        (global orientation), the curl weights s / |K| and the element-mean operator of H."""
+        """Per window element: area, barycentric gradients, edge signs, the weight w_K (planar |K|, axisymmetric
+        int r dA per radian), the unit-mu Whitney masses along x and y (global orientation; axisymmetric x r: the
+        exact cubic moments int r lambda_a lambda_b dA), the curl weights c = sigma s / |K| and the w-weighted
+        curl outer products, the (r-weighted) element-mean operator of H; axisymmetric also int r^2 dA."""
         mesh = self.domain.mesh
         corners = mesh.points[mesh.triangles[self.elements]].astype(np.float64)   # (m, 3, 2), ccw
         edge_a, edge_b = corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
@@ -424,7 +499,22 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         grads[..., 0] = (following[..., 1] - last[..., 1]) / (2.0 * area[:, None])
         grads[..., 1] = (last[..., 0] - following[..., 0]) / (2.0 * area[:, None])
         signs = mesh.edge_signs[self.elements].astype(np.float64)
-        moments = area[:, None, None] * (1.0 + np.eye(3))[None] / 12.0    # int lambda_a lambda_b dA
+        identity = np.eye(3)
+        if self.axisymmetric:
+            # r = sum_n r_n lambda_n; int lambda_a lambda_b lambda_n dA = |K| (1 + d_ab + d_an + d_bn + 2 d_ab d_an) / 60
+            radius = np.maximum(corners[..., 0], 0.0)                     # window x >= 0 (the axis at 0)
+            total = radius.sum(axis=1)                                    # sum_n r_n = 3 r_c > 0
+            moments = (area[:, None, None] / 60.0
+                       * (total[:, None, None] * (1.0 + identity)[None] + radius[:, :, None] + radius[:, None, :]
+                          + 2.0 * identity[None] * radius[:, :, None]))   # int r lambda_a lambda_b dA
+            weight = area * total / 3.0                                   # int r dA
+            mean_lambda = (total[:, None] + radius) / (4.0 * total[:, None])   # int r lambda_a dA / int r dA
+            self._r2_integral = area * (total ** 2 + np.einsum('mn,mn->m', radius, radius)) / 12.0   # int r^2 dA
+        else:
+            moments = area[:, None, None] * (1.0 + identity)[None] / 12.0      # int lambda_a lambda_b dA
+            weight = area
+            mean_lambda = np.full(area.shape + (3,), 1.0 / 3.0)
+            self._r2_integral = None
         outer = signs[:, :, None] * signs[:, None, :]
         A, B = _A, _B
 
@@ -437,11 +527,14 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                             + pair[:, A[:, None], A[None, :]] * moments[:, B[:, None], B[None, :]])
 
         self._area = area
+        self._weight = weight                                               # w_K (per depth unit)
         self._signs = signs
         self._mass_x, self._mass_y = whitney_mass(0), whitney_mass(1)
-        self._curl_outer = outer / area[:, None, None]                      # (s s^T) / |K|
-        self._curl_weights = signs / area[:, None]                          # J_K = sum_k (s_k / |K|) h_k
-        self._mean_operator = signs[:, :, None] * (grads[:, B] - grads[:, A]) / 3.0   # (m, 3, 2): mean H per h_k
+        self._curl_weights = self._curl_sign * signs / area[:, None]        # J_K = sum_k c_k h_k
+        self._curl_outer = (weight / area ** 2)[:, None, None] * outer      # w_K c c^T
+        # (m, 3, 2): the (r-weighted) element mean of H per h_k, s_k (<l_A> grad l_B - <l_B> grad l_A)
+        self._mean_operator = signs[:, :, None] * (mean_lambda[:, A, None] * grads[:, B]
+                                                   - mean_lambda[:, B, None] * grads[:, A])
         self._centroids = corners.mean(axis=1)
         self._rows = np.arange(self.elements.size)
         self._element_dofs = self.dofs.element_dofs
@@ -478,48 +571,90 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                                          zip(positions, self.superconductors)]) if positions else np.zeros(0)
         self._bind_held()
         self._bind_conductors(superconducting, sigma)
+        self._region_faces = [self._touched(region.positions) for region in (*self.superconductors, *self.conductors)]
         self._built = True
         self._linear_key = None
 
+    def _bind_mirror_masks(self) -> None:
+        """Dof masks of the even (+1: H_t = 0 held) and odd (-1: natural) model mirror planes."""
+        self._mirror_even = np.zeros(self.dofs.n_dofs, dtype=bool)
+        self._mirror_odd = np.zeros(self.dofs.n_dofs, dtype=bool)
+        for face, sign in self.mirror_faces.items():
+            (self._mirror_even if sign > 0 else self._mirror_odd)[self._face_dofs[face]] = True
+
+    def _touched(self, positions) -> set:
+        """Model mirror faces with an edge of the window elements at `positions`."""
+        if not self.mirror_faces:
+            return set()
+        reached = np.zeros(self.dofs.n_dofs, dtype=bool)
+        reached[self._element_dofs[positions].ravel()] = True
+        return {face for face in self.mirror_faces if reached[self._face_dofs[face]].any()}
+
     def _bind_held(self) -> None:
-        """Held dofs (outer edges not insulated), the identity-row mask of the tangent, the applied profile of the
-        external field per unit waveform (0 on perfect-magnetic-conductor edges)."""
+        """Held dofs (outer edges that are not natural: magnetic insulation, odd mirror planes, the axisymmetric axis),
+        the identity-row mask of the tangent, the applied profile of the external field per unit waveform (0 on
+        perfect-magnetic-conductor, symmetry and even mirror edges); ValueError on contradicting face conditions."""
+        stray = self._symmetry & ~self._mirror_even
+        if stray.any():
+            raise ValueError(f'{self._label()}: {int(stray.sum())} symmetry edges lie on no even mirror face (scripts: '
+                             'set_mirror_faces({face: 1}) for each symmetry face)')
+        for clash, text in ((self._mirror_even & self._insulated, 'magnetic insulation on an even mirror plane'),
+                            (self._mirror_odd & self._pmc, 'a perfect magnetic conductor on an odd mirror plane'),
+                            (self._axis & (self._insulated | self._pmc | self._symmetry),
+                             'a face condition on the axisymmetric axis x_lo (natural by the r weight)')):
+            if clash.any():
+                raise ValueError(f'{self._label()}: {text} ({int(clash.sum())} edges)')
+        natural = self._insulated | self._mirror_odd | self._axis
+        zero = self._pmc | self._mirror_even
         held = np.zeros(self.dofs.n_dofs, dtype=bool)
         held[self._outer_dofs] = True
-        held &= ~self._insulated
+        held &= ~natural
         self._held = np.flatnonzero(held)
         self._free = ~held
+        self._closed = not natural[self._outer_dofs].any()   # every outer edge held: held loops must close
         local_free = self._free[self._element_dofs].astype(np.float64)
         self._block_mask = local_free[:, :, None] * local_free[:, None, :]
         mesh = self.domain.mesh
         edges = mesh.edges[self.dofs.global_ids[self._held]].astype(np.int64)
         self._held_low = mesh.points[edges[:, 0]].astype(np.float64)
         self._held_high = mesh.points[edges[:, 1]].astype(np.float64)
-        self._applied = ~self._pmc[self._held]   # held at the applied field (else 0)
+        self._applied = ~zero[self._held]   # held at the applied field (else 0)
         self._external_profile = np.zeros(self._held.size)
         if self.external is not None:
             field_strength = np.array(self.external.flux) / MU0
+            if self.axisymmetric and field_strength[0] != 0.0:
+                raise ValueError(f"{self._label()}: an axisymmetric external field is axial only (B_x = B_r must be 0, "
+                                 f"external_field '{self.external.name}' has {self.external.flux[0]:g} T)")
+            # J and E_z parity as the 2D A_z (even: B normal to the plane, odd: along it)
+            check_external_field(self.mirror_faces, self.external.flux, 'vector_2d', self._label())
             self._external_profile = np.where(self._applied, (self._held_high - self._held_low) @ field_strength, 0.0)
         # ccw orientation of each outer edge (its one window element's sign): circulations of held profiles
         self._orientation = scatter_local(self.dofs.n_dofs, self._element_dofs, self._signs)[self._held]
-        if not self._insulated[self._outer_dofs].any():
+        if self._closed and self.external is not None:
             closure = float(self._orientation @ self._external_profile)
             if abs(closure) > CLOSURE_TOLERANCE * max(float(np.abs(self._external_profile).sum()), 1e-300):
                 raise ValueError(f"{self._label()}: external_field '{self.external.name}' with the perfect magnetic "
-                                 f'conductor faces leaves a circulation of {closure * MU0:.6g} T m around the window '
-                                 '(a net current through it): use magnetic_insulation on a face, or a field the '
-                                 'held faces close')
+                                 'conductor / symmetry faces leaves a circulation of '
+                                 f'{closure * MU0:.6g} T m around the window (a net current through it): use '
+                                 'magnetic_insulation on a face, or a field the held faces close')
 
     def _bind_conductors(self, superconducting, sigma) -> None:
         """Per conductor: its positions, the constraint column C_c (support off the held edges and the other
-        conductors), centroid and line-current profile on the held edges."""
+        conductors; its edges on even mirror planes are held at 0 and leave it), the joined factor, centroid and
+        the held-edge profile of its current and mirror images per unit drawn current."""
         taken = np.zeros(self.elements.size, dtype=bool)
         support = np.zeros(self.dofs.n_dofs, dtype=bool)
         driven = [conductor.name for conductor in self.conductors if conductor.amplitude != 0.0]
-        if driven and (self._insulated[self._outer_dofs].any() or self._pmc[self._outer_dofs].any()):
+        mirrored = self._mirror_even | self._mirror_odd
+        if driven and ((self._insulated | self._pmc) & ~mirrored)[self._outer_dofs].any():
             raise ValueError(f"{self._label()}: conductor '{driven[0]}' carries a transport current: every outer face "
-                             'must hold the applied field (no magnetic_insulation or perfect_magnetic_conductor), '
-                             'so the window edge circles the net current')
+                             'that is no mirror plane must hold the applied field (no magnetic_insulation or '
+                             'perfect_magnetic_conductor), so the window edge circles the net current')
+        images = self._image_maps()
+        if driven and images is None:
+            raise ValueError(f"{self._label()}: conductor '{driven[0]}' carries a transport current between two mirror "
+                             f"planes on one axis ({', '.join(sorted(self.mirror_faces))}): its images would form an "
+                             'infinite row; model the window up to one plane per axis')
         columns, profiles = [], []
         for conductor in self.conductors:
             positions = np.flatnonzero(conductor.mask[self.elements])
@@ -531,14 +666,28 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
                                  'that are neither superconducting nor of sigma_dc > 0 (the current would flow through '
                                  'the air resistivity)')
             taken[positions] = True
-            column = scatter_local(self.dofs.n_dofs, self._element_dofs[positions], self._signs[positions])
+            column = self._curl_sign * scatter_local(self.dofs.n_dofs, self._element_dofs[positions],
+                                                     self._signs[positions])
             column[np.abs(column) < 0.5] = 0.0   # interior edges cancel exactly (+-1 sums)
             edges = np.flatnonzero(column)
+            odd = [face for face, sign in self.mirror_faces.items()
+                   if sign < 0 and np.isin(self._face_dofs[face], edges).any()]
+            if odd:
+                raise ValueError(f"{self._label()}: conductor '{conductor.name}' reaches the mirror plane(s) "
+                                 f"{', '.join(sorted(odd))}, where the current is odd (magnetic insulation): its image "
+                                 'would carry the opposite current, which one conductor cannot. Keep it off the plane '
+                                 '(its image is then a separate conductor), or use a symmetry face there')
+            even = [face for face, sign in self.mirror_faces.items()
+                    if sign > 0 and np.isin(self._face_dofs[face], edges).any()]
+            on_plane = self._mirror_even[edges]
+            column[edges[on_plane]] = 0.0     # held at 0: the plane closes the drawn half's circulation
+            edges = edges[~on_plane]
             if edges.size == 0:
                 raise ValueError(f"{self._label()}: conductor '{conductor.name}' has no boundary inside the window")
-            if (~self._free[edges]).any() or np.isin(edges, self._outer_dofs).any():
+            outside = ~self._free[edges] | (np.isin(edges, self._outer_dofs) & ~self._axis[edges])
+            if outside.any():
                 raise ValueError(f"{self._label()}: conductor '{conductor.name}' touches the window edge: keep it "
-                                 'inside, with air around it')
+                                 'inside, with air around it (only the axis and even mirror planes may bound it)')
             if support[edges].any():
                 raise ValueError(f"{self._label()}: conductor '{conductor.name}' shares an edge with another conductor "
                                  '(join them in one feature: its domains are in parallel)')
@@ -547,19 +696,76 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             centre = (area @ self._centroids[positions]) / area.sum()
             conductor.positions, conductor.column, conductor.centre = positions, column, (float(centre[0]),
                                                                                          float(centre[1]))
-            start, end = self._held_low - centre, self._held_high - centre
-            angle = np.arctan2(start[:, 0] * end[:, 1] - start[:, 1] * end[:, 0], np.einsum('ec,ec->e', start, end))
-            profile = np.where(self._applied, angle / (2.0 * math.pi), 0.0)
-            if not self._insulated[self._outer_dofs].any() and not self._pmc[self._outer_dofs].any():
-                circles = float(self._orientation @ profile)
-                if abs(circles - 1.0) > 1e-6:
-                    raise ValueError(f"{self._label()}: the window edge circles conductor '{conductor.name}' "
-                                     f'{circles:.6g} times (expected once): its centroid lies outside the window?')
+            conductor.joined = touch_factor(self.mirror_faces, even)
+            profile = np.zeros(self._held.size)
+            if conductor.amplitude != 0.0:
+                for reflect, sign in images:
+                    profile += sign * self._loop_profile(reflect(centre))
+                profile = np.where(self._applied, profile, 0.0)
+                if self._closed and not self.axisymmetric:
+                    circles = float(self._orientation @ profile)
+                    if abs(circles - 1.0) > 1e-6:
+                        raise ValueError(f"{self._label()}: the window edge circles conductor '{conductor.name}' "
+                                         f'{circles:.6g} times (expected once): its centroid lies outside the window?')
             columns.append(column)
             profiles.append(profile)
         self._columns = np.array(columns).reshape(len(columns), self.dofs.n_dofs)
         self._counts = np.einsum('cn,cn->c', self._columns, self._columns)
         self._conductor_profiles = np.array(profiles).reshape(len(profiles), self._held.size)
+
+    def _image_maps(self):
+        """[(reflect(point) -> point, sign)] of the identity and the mirror images across the model mirror planes
+        (sign: the product of the plane signs); None with two planes on one axis (an infinite row of images)."""
+        x0, y0, x1, y1 = (float(value) for value in self.domain.mesh.window)
+        lines = {'x_lo': (0, x0), 'x_hi': (0, x1), 'y_lo': (1, y0), 'y_hi': (1, y1)}
+        planes = {}
+        for face, sign in self.mirror_faces.items():
+            axis, coordinate = lines[face]
+            if axis in planes:
+                return None
+            planes[axis] = (coordinate, sign)
+        maps = [((), 1)]
+        for axis, (coordinate, sign) in planes.items():
+            maps += [(reflections + ((axis, coordinate),), image_sign * sign) for reflections, image_sign in maps]
+
+        def reflector(reflections):
+            def reflect(point):
+                point = np.array(point, dtype=np.float64)
+                for axis, coordinate in reflections:
+                    point[axis] = 2.0 * coordinate - point[axis]
+                return point
+            return reflect
+        return [(reflector(reflections), sign) for reflections, sign in maps]
+
+    def _loop_profile(self, centre) -> np.ndarray:
+        """Circulation along each held edge of the field of a unit current at `centre`: planar a line current along +z
+        (exact, d_theta / 2 pi), axisymmetric a coaxial loop of radius r_c at z_c along +phi (Gauss-Legendre over the
+        edge of the elliptic-integral field H = (1 / 2 pi alpha^2 beta) ([z (a^2 + rho^2 + z^2) E - alpha^2 K] / rho,
+        (a^2 - rho^2 - z^2) E + alpha^2 K), z from the loop plane)."""
+        if not self.axisymmetric:
+            start, end = self._held_low - centre, self._held_high - centre
+            angle = np.arctan2(start[:, 0] * end[:, 1] - start[:, 1] * end[:, 0], np.einsum('ec,ec->e', start, end))
+            return angle / (2.0 * math.pi)
+        from scipy.special import ellipe, ellipk
+        radius = float(centre[0])
+        nodes, weights = np.polynomial.legendre.leggauss(RING_GAUSS_POINTS)
+        fractions = 0.5 * (nodes + 1.0)
+        span = self._held_high - self._held_low                                  # (e, 2)
+        points = self._held_low[:, None, :] + fractions[None, :, None] * span[:, None, :]
+        rho, height = points[..., 0], points[..., 1] - float(centre[1])
+        squares = radius ** 2 + rho ** 2 + height ** 2
+        alpha2 = squares - 2.0 * radius * rho
+        beta2 = squares + 2.0 * radius * rho
+        if not (alpha2 > 0.0).all():
+            raise ValueError(f'{self._label()}: a held edge passes through the ring of a transport conductor')
+        parameter = 1.0 - alpha2 / beta2
+        first, second = ellipk(parameter), ellipe(parameter)
+        scale = 1.0 / (2.0 * math.pi * alpha2 * np.sqrt(beta2))
+        axial = scale * ((radius ** 2 - rho ** 2 - height ** 2) * second + alpha2 * first)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            radial = np.where(rho > 0.0, scale * height * (squares * second - alpha2 * first) / rho, 0.0)
+        along = radial * span[:, None, 0] + axial * span[:, None, 1]            # H . (p_hi - p_lo) per point
+        return along @ (0.5 * weights)
 
     # --- time stepping --------------------------------------------------------
     def _advance(self, t, t_end) -> None:
@@ -649,7 +855,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         return np.einsum('mk,mk->m', values[self._element_dofs], self._curl_weights)
 
     def _tangent(self, scale, slope):
-        """The SPD tangent (c0 / dt) M + sum dE/dJ s s^T / |K| with the held rows and columns replaced by the
+        """The SPD tangent (c0 / dt) M + sum w_K dE/dJ c c^T with the held rows and columns replaced by the
         identity (x the mean free diagonal)."""
         blocks = (scale * self._mass_blocks + slope[:, None, None] * self._curl_outer) * self._block_mask
         matrix = blocks_csr(self.dofs, self._rows, blocks).tocsr()
@@ -726,7 +932,8 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
 
     def _residual(self, values, scale, mass_history, electric) -> np.ndarray:
         residual = scale * (self._mass @ values) - mass_history
-        residual += scatter_local(self.dofs.n_dofs, self._element_dofs, electric[:, None] * self._signs)
+        residual += scatter_local(self.dofs.n_dofs, self._element_dofs,
+                                  (self._weight * electric)[:, None] * self._curl_weights)
         if not np.all(np.isfinite(residual)):
             raise FieldNotConverged(f'{self._label()}: non-finite residual (the power law overflowed: |J| >> J_c; '
                                     'a shorter step)')
@@ -760,14 +967,14 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
 
     def _line_search(self, values, update, current, electric, free_residual, scale, critical, time) -> float:
         """Exact minimum of the convex Phi along the update: safeguarded 1D Newton on dPhi/dalpha = slope0 + alpha
-        dh^T (c0/dt) M dh + sum |K| dJ (E(J + alpha dJ) - E(J)), bracket grown to ALPHA_MAX."""
+        dh^T (c0/dt) M dh + sum w_K dJ (E(J + alpha dJ) - E(J)), bracket grown to ALPHA_MAX."""
         slope0 = float(update @ free_residual)
         if not slope0 < 0.0:
             raise FieldNotConverged(f'{self._label()}: the Newton update is no descent direction at t = {time:.9g} s '
                                     f'(dPhi = {slope0:.3g})')
         curvature = scale * float(update @ (self._mass @ update))
         change = self._current(update)
-        weighted = self._area * change
+        weighted = self._weight * change
 
         def derivatives(alpha):
             self._line_search_evaluations += 1
@@ -808,7 +1015,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         energy_new = 0.5 * float(step.values @ mass_values)
         work = float(step.values @ (step.scale * mass_values - (self._mass @ step.history) / step.dt)) * step.dt
         density = step.field * step.current                     # W/m^3 per window element
-        power = float(self._area @ density)
+        power = float(self._weight @ density)
         transport = float(-(step.multipliers @ step.currents)) if step.multipliers.size else 0.0
         energies = self._energies
         energies['input_energy'] += step.dt * (transport + step.held_power)
@@ -817,10 +1024,10 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         energies['numerical_dissipation'] += work - (energy_new - energy_old)
         energies['magnetic_energy'] = energy_new
         for region in self.superconductors:
-            loss = float(self._area[region.positions] @ density[region.positions])
+            loss = float(self._weight[region.positions] @ density[region.positions])
             region.record(step.time, loss, step.dt * loss)
         for conductor, current, multiplier in zip(self.conductors, step.currents, step.multipliers):
-            loss = float(self._area[conductor.positions] @ density[conductor.positions])
+            loss = float(self._weight[conductor.positions] @ density[conductor.positions])
             conductor.current, conductor.multiplier = float(current), float(multiplier)
             conductor.record(step.time, loss, step.dt * loss)
         self.values = step.values
@@ -846,14 +1053,33 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             full[self.elements] = values
             self._state[name][...] = self.xp.asarray(full, dtype=DTYPE)
 
-    def _magnetisation(self, positions) -> tuple:
-        """Area-mean magnetisation (int (y - y_c) J dA, -int (x - x_c) J dA) / area [A/m] about the area centroid."""
+    def _magnetisation(self, positions, touched) -> tuple:
+        """Magnetisation [A/m] of the region at `positions` joined with its images across the mirror planes it reaches
+        (`touched`). Planar: the area mean (int (y - y_c) J dA, -int (x - x_c) J dA) / area about the centroid (on each
+        reached plane), an image across a plane normal to x of sign s adding (1 + s) to the first and (1 - s) to the
+        second part (normal to y the reverse). Axisymmetric: (0, pi int r^2 J dA / (2 pi int r dA)), the axial moment
+        over the ring volume, x (1 + s) / 2 per reached z plane."""
+        if self.axisymmetric:
+            factor = 1.0
+            for face in touched:
+                factor *= 0.5 * (1.0 + self.mirror_faces[face])
+            moment = float(self._r2_integral[positions] @ self._element_current[positions])
+            return 0.0, factor * moment / (2.0 * float(self._weight[positions].sum()))
         area = self._area[positions]
         total = float(area.sum())
         centre = (area @ self._centroids[positions]) / total
+        x0, y0, x1, y1 = (float(value) for value in self.domain.mesh.window)
+        lines = {'x_lo': (0, x0), 'x_hi': (0, x1), 'y_lo': (1, y0), 'y_hi': (1, y1)}
+        factors = [1.0, 1.0]   # of the parts with the lever arm along y (m_x) and along x (m_y)
+        for face in touched:
+            axis, coordinate = lines[face]
+            sign = self.mirror_faces[face]
+            centre[axis] = coordinate
+            factors[0] *= 0.5 * (1.0 + sign) if axis == 0 else 0.5 * (1.0 - sign)
+            factors[1] *= 0.5 * (1.0 - sign) if axis == 0 else 0.5 * (1.0 + sign)
         moment = area * self._element_current[positions]
         offset = self._centroids[positions] - centre
-        return float(moment @ offset[:, 1]) / total, -float(moment @ offset[:, 0]) / total
+        return factors[0] * float(moment @ offset[:, 1]) / total, -factors[1] * float(moment @ offset[:, 0]) / total
 
     def _drive_waveforms(self) -> list:
         waveforms = [conductor.waveform for conductor in self.conductors if conductor.amplitude != 0.0]

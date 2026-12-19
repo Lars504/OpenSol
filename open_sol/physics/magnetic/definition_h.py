@@ -1,18 +1,20 @@
-"""Model-layer definition of the 'magnetic_fields_h_transient' physics type (2D planar H formulation of time-domain
-magnetics on triangles: E-J power-law superconductors, normal conductors, transport currents per conductor, an applied
-uniform field; settings, materials, features, validation, estimates, scalars) and its selftest loader; registered
-through definition.py. The create builds MagneticHTransientFEMPhysics (h_formulation.py). Imports no cupy at module
-level."""
+"""Model-layer definition of the 'magnetic_fields_h_transient' physics type (2D H formulation of time-domain magnetics
+on triangles, planar or axisymmetric (r, z), with model mirror planes: E-J power-law superconductors, normal
+conductors, transport currents per conductor, an applied uniform field; settings, materials, features, validation,
+estimates, scalars) and its selftest loader; registered through definition.py. The create builds
+MagneticHTransientFEMPhysics (h_formulation.py). Imports no cupy at module level."""
 import math
 
 from ...core import time_estimate as te
-from ...core.constants import MU0, TRIANGLE_MESH
+from ...core.constants import AXISYMMETRIC, GEOMETRY_SETTING, MU0, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
                                      INT64_BYTES, MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR
-from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, enabled_feature_entities, face_conflicts,
-                                         linear_solver_cudss, numpy_calls, plain_number, validate_points_inside)
+from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS,
+                                         axisymmetric_issues, enabled_feature_entities, face_conflicts, geometry_param,
+                                         is_axisymmetric, linear_solver_cudss, mirror_feature_issues, numpy_calls,
+                                         plain_number, validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
@@ -20,7 +22,8 @@ from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import ADAPTIVE_TIME_STEP_SETTING, DEFAULT_TIME_TOLERANCE, TIME_TOLERANCE_SETTING
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
-from .definition_magnetostatics import MAGNETOSTATICS_MATERIAL_PROPERTIES, validate_whole_window
+from .definition_magnetostatics import (MAGNETOSTATICS_MATERIAL_PROPERTIES, external_field_mirror_issues,
+                                         mirror_plane_issues, validate_whole_window)
 from .definition_magnets import superconductor_feature
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
 from .materials import MAGNETIC_AC_SCHEMA
@@ -30,7 +33,8 @@ from .superconductor import SUPERCONDUCTOR_FEATURE
 MAGNETIC_H_TYPE_NAME = 'magnetic_fields_h_transient'   # = h_formulation.MagneticHTransientFEMPhysics.type_label
 _GRIDS = (TRIANGLE_MESH,)
 _OUTER_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
-_FACE_FEATURES = frozenset({'magnetic_insulation', 'perfect_magnetic_conductor'})
+_FACE_FEATURES = frozenset({'magnetic_insulation', 'perfect_magnetic_conductor', 'symmetry'})
+_PLANAR = ((GEOMETRY_SETTING, ('planar',)),)
 _TIME_SCHEMES = ('backward_euler', 'bdf2')           # = h_formulation.H_TIME_SCHEMES (that module imports cupy)
 _AIR_RESISTIVITY = 1.0                               # Ohm m, = h_formulation.DEFAULT_AIR_RESISTIVITY
 _CONDITIONING_LIMIT = 1e12   # rho_air dt / (mu0 min |K|): curl over mass scale of the tangent above which we warn
@@ -45,7 +49,17 @@ LINE_SEARCH_EVALUATIONS_GUESS = 4   # law evaluations per line search (uncalibra
 
 
 # ---- settings ----
+_GEOMETRY_PARAM = geometry_param(
+    'the in-plane H on edge elements, currents J_z along z; losses, energies and transport voltages for the thickness',
+    'H = (H_r, H_z) on edge elements with every integral weighted by r (ring volumes 2 pi r dA), currents J_phi circle '
+    'the axis (field J_z reports J_phi, E_z reports E_phi, B_x / H_x the r parts), transport currents are ring '
+    'currents through the (r, z) section, totals are whole rings (thickness unused); the external field is axial only',
+    'currents flow out of the drawing and results are for the thickness.',
+    'Currents circle the axis; results are for the whole ring.',
+    axis_text='natural: H_z there is solved for, the r weight removes any condition on H_r; a face feature on x_lo is '
+              'a validation error')
 _SETTINGS = (
+    _GEOMETRY_PARAM,
     Param('time_step', 'float', 1e-3, label='Time step', unit='s', min=0.0, min_exclusive=True,
           help='Largest step (dt_limit): every step is time_step (landing on the study times; a Newton failure '
                'retakes it at a quarter and grows back by 2 per step), with adaptive_time_step the local-error '
@@ -66,8 +80,9 @@ _SETTINGS = (
           min_exclusive=True, max=0.1, visible_if=((ADAPTIVE_TIME_STEP_SETTING, (True,)),),
           help='Relative local error per step of the adaptive steps (absolute part: this x the peak |h|).',
           tip='Accuracy of each adaptive step.'),
-    Param('thickness', 'float', 1.0, label='Thickness', unit='m', min=0.0, min_exclusive=True,
-          help='Out-of-plane length: losses, energies and transport voltages are for this length (1 m: per metre).',
+    Param('thickness', 'float', 1.0, label='Thickness', unit='m', min=0.0, min_exclusive=True, visible_if=_PLANAR,
+          help='Out-of-plane length of the planar model: losses, energies and transport voltages are for this length '
+               '(1 m: per metre). Unused axisymmetric (whole rings).',
           tip='Depth of the device out of the drawing plane.'),
     Param('air_resistivity', 'float', _AIR_RESISTIVITY, label='Air resistivity', unit='Ohm m', min=0.0,
           min_exclusive=True,
@@ -100,6 +115,11 @@ _MATERIAL_PROPERTIES = (
 
 
 # ---- feature callbacks ----
+def _apply_symmetry(ctx, solver, feature_spec, values, selection):
+    solver.set_symmetry(ctx.boundary_edges(selection.entities))
+    return None
+
+
 def _apply_insulation(ctx, solver, feature_spec, values, selection):
     solver.set_insulation(ctx.boundary_edges(selection.entities))
     return None
@@ -148,8 +168,21 @@ def _validate_waveform(vctx, physics_spec, feature_spec, values):
 
 
 def _validate_external_field(vctx, physics_spec, feature_spec, values):
-    return (validate_whole_window(vctx, physics_spec, feature_spec, values)
-            + waveform_issues(vctx, physics_spec, feature_spec, values))
+    """Selection 'all' only; axisymmetric B_x = 0; the mirror-plane parity (external_field_mirror_issues: J and E_z
+    are even / odd as the 2D A_z); the waveform."""
+    path = feature_path(physics_spec, feature_spec)
+    issues = validate_whole_window(vctx, physics_spec, feature_spec, values)
+    if is_axisymmetric(vctx.values(_SETTINGS, physics_spec.settings)) and values.get('B_x', 0.0) != 0.0:
+        issues.append(Issue('error', path, 'an axisymmetric external field is axial only: set B_x (= B_r) to 0 and '
+                                           'the axial field in B_y'))
+    issues.extend(external_field_mirror_issues(vctx, physics_spec, feature_spec, values, 'vector_2d'))
+    return issues + waveform_issues(vctx, physics_spec, feature_spec, values)
+
+
+def _validate_symmetry(vctx, physics_spec, feature_spec, values):
+    """The shared mirror-feature rules (definition_helpers.mirror_feature_issues; the axisymmetric x_lo is refused by
+    the type's own axis rule)."""
+    return mirror_feature_issues(vctx, physics_spec, feature_spec, _SETTINGS, axis_rule=False)
 
 
 def _driven(vctx, physics_spec) -> list:
@@ -159,30 +192,45 @@ def _driven(vctx, physics_spec) -> list:
             and plain_number(feature.params.get('current', 0.0), vctx.parameters) != 0.0]
 
 
+_CHOOSE_PARITY = ('Set a magnetic_insulation (odd image), or a symmetry or perfect_magnetic_conductor (even image) '
+                  'feature there to choose the image parity explicitly')
+
+
 def _validate_h(vctx, physics_spec, settings_values):
-    """Face conflicts; model mirror planes (refused); at most one external field; a transport current beside a face
-    feature (error: every outer face must hold the applied field); scipy; a cusolver_qr node; the host direct size
-    limits; the air-resistivity conditioning (warning)."""
+    """Face conflicts; the mirror planes (mirror_plane_issues: own symmetry faces take no other face feature, the
+    axisymmetric x_lo / x_hi are no planes, a warning per plane of another physics no face feature sets); the
+    axisymmetric axis rules; at most one external field; a transport current beside a face feature on a face that is
+    no mirror plane, or between two mirror planes on one axis (errors); scipy; a cusolver_qr node; the host direct
+    size limits; the air-resistivity conditioning (warning)."""
     path = ('physics', physics_spec.name)
+    axisymmetric = is_axisymmetric(settings_values)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     issues = face_conflicts(vctx, physics_spec, _FACE_FEATURES, path)
+    issues.extend(mirror_plane_issues(vctx, physics_spec, _FACE_FEATURES, axisymmetric, choose_text=_CHOOSE_PARITY))
     mirrors = mirror_faces(vctx.spec, physics_spec.name)
-    if mirrors:
-        issues.append(Issue('error', path, f"{MAGNETIC_H_TYPE_NAME} has no mirror planes (model mirror faces "
-                                           f"{', '.join(sorted(mirrors))}): model the whole cross-section"))
+    if axisymmetric:
+        issues.extend(axisymmetric_issues(vctx, physics_spec, path, MAGNETIC_H_TYPE_NAME, axis_severity='error',
+                                          axis_consequence='its edges stay natural (the r weight removes the boundary '
+                                                           'term); remove x_lo from the selection'))
     externals = [feature.name for feature in enabled if feature.type == 'external_field']
     if len(externals) > 1:
         issues.append(Issue('error', path, f"{len(externals)} external_field features ({', '.join(externals)}): at "
                                            'most one per physics'))
     driven = _driven(vctx, physics_spec)
     if driven:
-        for feature, entities in enabled_feature_entities(vctx, physics_spec, _FACE_FEATURES):
-            faces = [face for face in _OUTER_FACES if face in entities]
+        for feature, entities in enabled_feature_entities(vctx, physics_spec, _FACE_FEATURES - {'symmetry'}):
+            faces = [face for face in _OUTER_FACES if face in entities and face not in mirrors]
             if faces:
                 issues.append(Issue('error', feature_path(physics_spec, feature),
-                                    f"conductor '{driven[0]}' carries a transport current: every outer face must hold "
-                                    f"the applied field, but this {feature.type} sets {', '.join(faces)} (remove it; "
-                                    'keep the outer faces well away from the conductors)'))
+                                    f"conductor '{driven[0]}' carries a transport current: every outer face that is no "
+                                    f"mirror plane must hold the applied field, but this {feature.type} sets "
+                                    f"{', '.join(faces)} (remove it; keep the outer faces well away from the "
+                                    'conductors)'))
+        for pair in (('x_lo', 'x_hi'), ('y_lo', 'y_hi')):
+            if all(face in mirrors for face in pair):
+                issues.append(Issue('error', path, f"conductor '{driven[0]}' carries a transport current between the "
+                                                   f'mirror planes {pair[0]} and {pair[1]}: its images would form an '
+                                                   'infinite row; keep at most one mirror plane per axis'))
     if not scipy_available():
         issues.append(Issue('error', path, f'{MAGNETIC_H_TYPE_NAME} assembles on the host with scipy: pip install '
                                            'scipy'))
@@ -215,20 +263,20 @@ def _validate_h(vctx, physics_spec, settings_values):
 
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
-    """MagneticHTransientFEMPhysics with the build's 'linear' runtime; model mirror faces raise."""
-    mirrors = mirror_faces(ctx.spec, physics_spec.name)
-    if mirrors:
-        raise ValueError(f"{MAGNETIC_H_TYPE_NAME} '{physics_spec.name}' has no mirror planes (model mirror faces "
-                         f"{', '.join(sorted(mirrors))})")
+    """MagneticHTransientFEMPhysics with the build's 'linear' runtime, its geometry and the model mirror faces
+    (core.mirror.mirror_faces, this physics' signs: +1 H_t = 0 held, -1 natural)."""
     from .h_formulation import MagneticHTransientFEMPhysics   # lazy: the solver imports cupy
-    return MagneticHTransientFEMPhysics(ctx.domain, values['time_step'], thickness=values['thickness'],
-                                        air_resistivity=values['air_resistivity'],
-                                        nonlinear_tolerance=values['nonlinear_tolerance'],
-                                        nonlinear_max_iterations=values['nonlinear_max_iterations'],
-                                        host_solver=ctx.solvers(physics_spec.name)['linear'],
-                                        time_scheme=values['time_scheme'],
-                                        adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING],
-                                        time_tolerance=values[TIME_TOLERANCE_SETTING])
+    solver = MagneticHTransientFEMPhysics(ctx.domain, values['time_step'], thickness=values['thickness'],
+                                          air_resistivity=values['air_resistivity'],
+                                          nonlinear_tolerance=values['nonlinear_tolerance'],
+                                          nonlinear_max_iterations=values['nonlinear_max_iterations'],
+                                          host_solver=ctx.solvers(physics_spec.name)['linear'],
+                                          time_scheme=values['time_scheme'],
+                                          adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING],
+                                          time_tolerance=values[TIME_TOLERANCE_SETTING],
+                                          axisymmetric=is_axisymmetric(values))
+    solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
+    return solver
 
 
 def _unknowns(mesh) -> int:
@@ -247,11 +295,12 @@ def _enabled(context, feature_type) -> list:
 
 _N_FIELDS = 9            # h_formulation.H_FIELD_NAMES
 _CSR_COPIES = 4          # host CSR copies: mass, the tangent, its blocks_csr summation and tocsr copy
-# float64 values per window element kept: Whitney masses x / y, the mu mass blocks, s s^T / |K|, the held mask (5 x 9),
-# curl weights, signs, mean operator (3 + 3 + 6), area, centroid, mu, rho, mean B, J (1 + 2 + 2 + 1 + 2 + 1), the
-# tangent blocks and their product temporaries (2 x 9), the law's E, dE/dJ and the line-search trial (6)
-_ELEMENT_VALUES = 92
-_DOF_VECTORS = 14        # float64 per dof: h, history (4 kept), held / free masks, update, residuals, products
+# float64 values per window element kept: Whitney masses x / y, the mu mass blocks, w c c^T, the held mask (5 x 9),
+# curl weights, signs, mean operator (3 + 3 + 6), area, weight w, int r^2 dA (axisymmetric; booked always), centroid,
+# mu, rho, mean B, J (1 + 1 + 1 + 2 + 2 + 1 + 2 + 1), the tangent blocks and their product temporaries (2 x 9), the
+# law's E, dE/dJ and the line-search trial (6)
+_ELEMENT_VALUES = 94
+_DOF_VECTORS = 14        # float64 per dof: h, history (4 kept), held / free / face masks, update, residuals, products
 _ELEMENT_RESULTS = _N_FIELDS + 3   # host float64 per mesh element: the fields and the material reads
 
 
@@ -357,30 +406,53 @@ def _scalar_outputs(settings_values, physics_spec):
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     scheme = ('second-order backward differences' if (settings_values or {}).get('time_scheme') == 'bdf2'
               else 'backward Euler')
-    return (f'Lowest-order edge (Whitney) elements on triangles for the in-plane magnetic field, {scheme} in time '
-            'with a Newton loop per step on the superconductors and one multiplier per transport-current conductor.',
-            [])
+    ring = (' weighted by the distance from the axis' if is_axisymmetric(settings_values) else '')
+    return (f'Lowest-order edge (Whitney) elements on triangles for the in-plane magnetic field{ring}, {scheme} in '
+            'time with a Newton loop per step on the superconductors and one multiplier per transport-current '
+            'conductor.', [])
 
 
 # ---- texts ----
-_INSULATION_DESCRIPTION = ('Natural condition E_z = 0 on the selected outer faces: no flux crosses them (B . n stays '
-                           '0). Not beside a conductor with a transport current (validation error).')
+_INSULATION_DESCRIPTION = ('Natural condition E_z = 0 (axisymmetric E_phi) on the selected outer faces: no flux '
+                           'crosses them (B . n stays 0). Not beside a conductor with a transport current unless the '
+                           'face is a model mirror plane of another physics (validation error); on such a plane it '
+                           'makes the current odd (the image carries the opposite current; a conductor reaching the '
+                           'plane raises).')
 _PMC_DESCRIPTION = ('H_t = 0 held on the selected outer faces (ideal iron: field lines cross at right angles); wins '
-                    'over the applied field there. Not beside a conductor with a transport current (validation '
-                    'error); beside an external_field the held faces must close its circulation (else the build '
+                    'over the applied field there. Not beside a conductor with a transport current unless the face is '
+                    'a model mirror plane of another physics (validation error; there it makes the current even, as '
+                    'symmetry); beside an external_field the held faces must close its circulation (else the build '
                     'raises).')
+_SYMMETRY_DESCRIPTION = (
+    'H_t = 0 held on the selected outer faces, which become model mirror planes where the current is even: field '
+    'lines cross the face at right angles, the mirror of an even current distribution (J equal on both sides, e.g. '
+    'the midplane of a wire or of a coil pair). Fields unfold across the face (J, E even; B normal to it even, B along '
+    'it odd); totals count the image: energies and losses x 2 per plane, a superconductor or conductor reaching the '
+    "plane x 2 (its magnetisation that of the joined region). A conductor reaching it joins its image in parallel: "
+    'its current is that of the joined conductor (the drawn part carries half), one voltage. An external_field beside '
+    'the plane must be normal to it. Errors: another magnetic face feature on the face, non-Cartesian domains, '
+    'parity sectors (no odd mirror feature), a driven conductor between two mirror planes on one axis; '
+    'axisymmetric: refused on x_lo (the axis) and x_hi.')
 _EXTERNAL_FIELD_DESCRIPTION = (
     "Uniform applied flux density B0 f(t) = (B_x, B_y) x the waveform, selection 'all' only, one per physics: every "
     'outer face without a face feature holds H_t = B0 f(t) / mu0 (the exact edge circulation). Keep objects several '
-    'object sizes from the faces (they hold the undisturbed field).')
+    'object sizes from the faces (they hold the undisturbed field). Axisymmetric: axial only (B_x = B_r = 0, B_y the '
+    'axial field). Beside model mirror planes it must fit each: normal to an even plane (symmetry), along an odd one '
+    '(magnetic insulation as the mirror of another physics); two odd planes on one axis with a field along them are '
+    'refused (validation error; the build raises).')
 _CONDUCTOR_DESCRIPTION = (
-    'A conductor carrying a prescribed net current I(t) = current x the waveform along +z through the selected domains '
-    '(in parallel: one voltage; superconducting or sigma_dc > 0 elements only, away from the window edge and other '
-    'conductors), held by a Lagrange multiplier on the circulation of H around them; current 0: an isolated '
-    'conductor whose eddy currents sum to zero. The outer faces hold, besides any external field, the field of a line '
-    'current I(t) at its area centroid (exact for a round conductor, else up to the multipole fields: keep the faces '
-    'well away), so every outer face must keep the default (validation error otherwise). Reports <feature>_current '
-    '[A], _voltage [V] (the transport voltage along the thickness, -lambda x thickness; its power V I includes the '
+    'A conductor carrying a prescribed net current I(t) = current x the waveform along +z (axisymmetric along +phi: '
+    'the ring current through the drawn (r, z) section) through the selected domains (in parallel: one voltage; '
+    'superconducting or sigma_dc > 0 elements only, away from the window edge and other conductors; it may touch the '
+    'axisymmetric axis and even mirror planes), held by a Lagrange multiplier on the circulation of H around them; '
+    'current 0: an isolated conductor whose eddy currents sum to zero. The outer faces hold, besides any external '
+    'field, the field of the current at its area centroid and of its mirror images (planar a line current: exact for '
+    'a round conductor, else up to the multipole fields; axisymmetric a coaxial current loop: keep the faces well '
+    'away), so every outer face that is no model mirror plane must keep the default (validation error otherwise). '
+    'Reaching an even mirror plane (symmetry) it joins its image in parallel: current is that of the joined conductor '
+    '(the drawn part carries half per plane), the voltage is shared; an odd plane raises; a driven conductor between '
+    'two mirror planes on one axis is refused. Reports <feature>_current [A], _voltage [V] (the transport voltage '
+    'along the depth, -lambda x depth: the thickness, axisymmetric one turn 2 pi; its power V I includes the '
     'stored-energy change), _loss [W], _energy [J], _cycle_loss [J] (AC loss of the last whole drive period), '
     '_magnetization_x / _y [A/m], and a table row per step.')
 _SC_DESCRIPTION = (
@@ -390,28 +462,36 @@ _SC_DESCRIPTION = (
     'sigma_dc = 0 (a stabiliser is its own domain; join both in one conductor feature to share the transport '
     'current); not over another superconductor. A transport current comes from a conductor feature over it, otherwise '
     'it carries magnetisation (screening) currents only. Scalars <feature>_loss [W] (latest step), _energy [J], '
-    '_cycle_loss [J] (the last whole common drive period, 0 before one), _magnetization_x / _y [A/m]; field J_ratio = '
-    '|J| / J_c. Large n: small steps where the front moves (a failed Newton step is retaken shorter).')
+    '_cycle_loss [J] (the last whole common drive period, 0 before one; x 2 per mirror plane it reaches), '
+    '_magnetization_x / _y [A/m] (axisymmetric: 0 and the axial M_z); field J_ratio = |J| / J_c. Large n: small steps '
+    'where the front moves (a failed Newton step is retaken shorter).')
 _PROBE_DESCRIPTION = 'An element value (B, H, J_z, E_z, q_loss or J_ratio) at the point after every step.'
 _SCALARS_HELP = (
-    'Energy bookkeeping (cumulative, J, for the thickness): input_energy = sum dt (V I of the conductors + the work of '
-    'the held boundary field h_held . R_held); magnetic_energy = (1/2) int mu H^2 dA; loss_energy = int int E . J dA dt '
-    '(superconductors, normal conductors and the air resistivity); loss_power [W] at the latest step; '
-    'numerical_dissipation = the algorithmic loss of the time scheme ((1/2) dH . mu dH per backward-Euler step); '
-    'energy_balance_error = input_energy - magnetic_energy - loss_energy - numerical_dissipation (the Newton residual). '
-    'Per enabled superconductor and conductor <feature>_loss [W], _energy [J], _cycle_loss [J] (the loss over the last '
-    'whole common period of the drive waveforms, 0 before one), _magnetization_x / _y [A/m] (area mean of '
-    '(y - y_c) J and -(x - x_c) J about its centroid); per conductor <feature>_current [A] and _voltage [V].')
+    'Energy bookkeeping (cumulative, J, for the thickness; axisymmetric whole rings; with model mirror planes x 2 per '
+    'plane: the images count): input_energy = sum dt (V I of the conductors + the work of the held boundary field '
+    'h_held . R_held); magnetic_energy = (1/2) int mu H^2 dV; loss_energy = int int E . J dV dt (superconductors, '
+    'normal conductors and the air resistivity); loss_power [W] at the latest step; numerical_dissipation = the '
+    'algorithmic loss of the time scheme ((1/2) dH . mu dH per backward-Euler step); energy_balance_error = '
+    'input_energy - magnetic_energy - loss_energy - numerical_dissipation (the Newton residual). Per enabled '
+    'superconductor and conductor <feature>_loss [W], _energy [J], _cycle_loss [J] (the loss over the last whole common '
+    'period of the drive waveforms, 0 before one; x 2 per mirror plane the region reaches), _magnetization_x / _y [A/m] '
+    '(planar: area mean of (y - y_c) J and -(x - x_c) J about its centroid; axisymmetric: 0 and the axial moment pi '
+    'int r^2 J_phi dA over the ring volume 2 pi int r dA; of the region joined with its images across the mirror '
+    'planes it reaches); per conductor <feature>_current [A] (of the joined conductor) and _voltage [V].')
 _PHYSICS_DESCRIPTION = (
-    'Time-domain magnetic fields in 2D (planar only) by the H formulation: the in-plane magnetic field on lowest-order '
-    'edge elements of triangles, the current J_z = curl H constant per element, mu dH/dt + curl(rho(J) J) = 0. E-J '
-    'power-law superconductors (with the Kim field dependence), normal conductors (sigma_dc, the out-of-plane '
-    'conductivity), and air_resistivity in every other element; transport currents per conductor feature through a '
-    'Lagrange multiplier on the circulation of H (giving its voltage); a uniform applied field held on the outer '
-    'faces. Backward Euler or BDF2, optional adaptive steps; Newton with an exact line search per step, a failed step '
-    'retaken shorter. Outputs: B, H, J_z, E_z, the loss density and J / J_c per element; AC loss per cycle, '
-    'instantaneous loss and magnetisation per superconductor and conductor, transport voltages, the energy balance. '
-    'Refused: tensor meshes and tetrahedra, axisymmetric models, mirror planes. Linear permeability only.')
+    'Time-domain magnetic fields in 2D, planar or axisymmetric (r, z), by the H formulation: the in-plane magnetic '
+    'field on lowest-order edge elements of triangles, the out-of-plane current (planar J_z, axisymmetric J_phi: the '
+    'fields J_z / E_z report the azimuthal parts) = curl H constant per element, mu dH/dt + curl(rho(J) J) = 0; '
+    'axisymmetric every integral is weighted by r (ring volumes) and the axis x_lo is natural. E-J power-law '
+    'superconductors (with the Kim field dependence), normal conductors (sigma_dc, the out-of-plane conductivity), and '
+    'air_resistivity in every other element; transport currents per conductor feature (axisymmetric ring currents) '
+    'through a Lagrange multiplier on the circulation of H (giving its voltage); a uniform applied field held on the '
+    'outer faces. Model mirror planes: symmetry features (current even, H_t = 0 held), the planes of other physics '
+    '(their parity: perfect magnetic conductor even, magnetic insulation odd, natural); totals count the images. '
+    'Backward Euler or BDF2, optional adaptive steps; Newton with an exact line search per step, a failed step retaken '
+    'shorter. Outputs: B, H, J_z, E_z, the loss density and J / J_c per element; AC loss per cycle, instantaneous loss '
+    'and magnetisation per superconductor and conductor, transport voltages, the energy balance. Refused: tensor '
+    'meshes and tetrahedra. Linear permeability only.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 2D by the H formulation, for superconductors (E-J power law) and '
                     'conductors with transport currents: AC losses, magnetisation and voltages.')
 
@@ -423,6 +503,11 @@ _FEATURES = (
                 allow_interior=False,
                 summary='Makes the magnetic field cross the selected outer faces at right angles.',
                 description=_PMC_DESCRIPTION, apply=_apply_pmc, grids=_GRIDS),
+    FeatureType('symmetry', 'Symmetry (field normal)', 'boundary_condition', 'boundary', allow_interior=False,
+                summary='Mirror plane: the model continues as its mirror image beyond the selected domain faces, '
+                        'where the magnetic field crosses at right angles, as on the midplane of a wire or of two '
+                        'equal currents. Only the part on one side needs to be drawn; totals count both sides.',
+                description=_SYMMETRY_DESCRIPTION, apply=_apply_symmetry, validate=_validate_symmetry, grids=_GRIDS),
     FeatureType('external_field', 'External magnetic field', 'domain_condition', 'domain', max_entities=1,
                 params=(Param('B_x', 'float', 0.0, label='Applied flux density x', unit='T',
                               help='Amplitude times the waveform.', tip='Strength of the applied field along x.'),
@@ -464,7 +549,8 @@ MAGNETIC_FIELDS_H_TRANSIENT = PhysicsType(
     family='',
     group='electrical',
     dimensions=(2,),
-    spaces_2d=('planar',),
+    spaces_2d=('planar', AXISYMMETRIC),
+    space_settings=AXISYMMETRIC_SPACE_SETTINGS,
     description=_PHYSICS_DESCRIPTION,
     summary=_PHYSICS_SUMMARY,
     settings=_SETTINGS,

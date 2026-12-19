@@ -1,6 +1,8 @@
-"""Self-test of magnetic_fields_h_transient (h_formulation.py): the transport AC loss of a round superconducting wire
+"""Self-tests of magnetic_fields_h_transient (h_formulation.py): the transport AC loss of a round superconducting wire
 (E-J power law) against an independent 1D power-law solution of the same wire, Norris's critical-state value and the
-energy balance. Registered by definition_h (H_FORMULATION_SELFTEST_CASES)."""
+energy balance; the magnetisation AC loss of a long superconducting cylinder in an axial field (axisymmetric, a half
+model on a symmetry plane) against an independent 1D power-law solution in r (Bean's closed form reported). Registered
+by definition_h (H_FORMULATION_SELFTEST_CASES)."""
 import math
 
 from ...core.constants import MU0, TRIANGLE_MESH
@@ -111,6 +113,105 @@ def _check_wire(results_by_name):
     return checks.result(critical_current_A=_CRITICAL_CURRENT)
 
 
+# ---- magnetic_h_bean_cylinder_axial ----
+_ROD_RADIUS = 1e-3                               # m: cylinder radius = the window width (x = r from the axis)
+_ROD_CELL = 20e-6                                # m: triangle size; the window is two rows high
+_ROD_HEIGHT = 2 * _ROD_CELL                      # m: drawn height above the y_lo symmetry plane (unfolded: twice)
+_ROD_FIELD_FRACTION = 0.5                        # H_m / H_p, H_p = J_c R (full penetration field)
+_ROD_FIELD = _ROD_FIELD_FRACTION * _CRITICAL * _ROD_RADIUS   # H_m [A/m]
+# 1 Hz puts the surface E at the field's zero crossing near E_c (mu0 omega H_m^2 / 2 J_c)
+_ROD_FREQUENCY, _ROD_STEPS, _ROD_PERIODS = 1.0, 200, 2   # Hz, backward-Euler steps per period, periods (last measured)
+# Reference: the same power law solved in 1D for H_z(r). Bean's value is only reported: below E_c the current creeps
+# under J_c, so the flux goes deeper and the loss lies above it (as for the A-formulation slab)
+_ROD_TOLERANCE = 0.05      # 20 um triangles and backward-Euler steps against the fine 1D solution
+
+
+def _rod_spec():
+    """The cylinder r <= R filling the axisymmetric window (two triangle rows high) with a symmetry plane on y_lo, a
+    superconductor over it and an axial external field B = mu0 H_m sin(2 pi f t) held on x_hi (y_hi holds H_r = 0):
+    the infinite cylinder, 1D in r."""
+    features = [FeatureSpec('rod_sc', 'superconductor', ['rod'], {'critical_current_density': _CRITICAL,
+                                                                  'power_index': _INDEX,
+                                                                  'critical_field': _CRITICAL_FIELD}),
+                FeatureSpec('applied', 'external_field', ['all'], {'B_x': 0.0, 'B_y': MU0 * _ROD_FIELD,
+                                                                   'waveform': 'sine', 'frequency': _ROD_FREQUENCY}),
+                FeatureSpec('midplane', 'symmetry', ['y_lo'], {})]
+    step = 1.0 / (_ROD_FREQUENCY * _ROD_STEPS)
+    return ModelSpec(
+        title='Superconducting cylinder in an axial AC field (H formulation, axisymmetric half model)',
+        domain=DomainSpec(size_x=_ROD_RADIUS, size_y=_ROD_HEIGHT),
+        geometry=[GeometrySpec('rod', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _ROD_RADIUS, 'y1': _ROD_HEIGHT})],
+        materials=[],
+        physics=[PhysicsSpec(_PHYSICS, H_TYPE_NAME, settings={'geometry': 'axisymmetric', 'time_step': step,
+                                                              'nonlinear_tolerance': 1e-8,
+                                                              'nonlinear_max_iterations': 100},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ROD_CELL)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _ROD_PERIODS / _ROD_FREQUENCY}),
+        derived_values=[_value('Q_cycle', 'rod_sc_cycle_loss'), _value('E_loss', 'loss_energy'),
+                        _value('balance_error', 'energy_balance_error')])
+
+
+def _bean_cylinder_loss() -> float:
+    """Bean's magnetisation loss per cycle [J] of a cylinder of radius R and length 2 h (the unfolded model) in an
+    axial field of amplitude H_m < H_p = J_c R: (4 pi / 3) mu0 H_m^3 (R - H_m / (2 J_c)) / J_c per length (the slab
+    loss 2 mu0 H_m^3 / 3 J_c per surface area, with the ring weights of the penetrated shell)."""
+    per_length = (4.0 * math.pi / 3.0 * MU0 * _ROD_FIELD ** 3 * (_ROD_RADIUS - _ROD_FIELD / (2.0 * _CRITICAL))
+                  / _CRITICAL)
+    return per_length * 2.0 * _ROD_HEIGHT
+
+
+def _power_law_rod_loss() -> float:
+    """Loss of the last period [J] of the unfolded cylinder (x its height 2 h) by an independent 1D solution of the same
+    power law: H_z at the nodes r_i = i dr (r_0 = 0 the axis, r_N = R held at H_a(t)), J_phi = -dH_z/dr per cell, the
+    flux balance mu0 V_i dH_i/dt = -(c_i E_i - c_(i-1) E_(i-1)) over the dual rings (V_i = int r dr between the cell
+    centres c, V_0 = dr^2 / 8), the loss 2 pi sum c_j dr E_j J_j; adaptive LSODA."""
+    import numpy as np
+    from scipy.integrate import solve_ivp
+    width = _ROD_RADIUS / _REFERENCE_CELLS
+    nodes = np.arange(_REFERENCE_CELLS) * width             # the free nodes r_0 .. r_(N-1)
+    centres = nodes + 0.5 * width                           # cell j between nodes j and j + 1
+    volumes = np.concatenate(([0.5 * centres[0] ** 2], nodes[1:] * width))
+    omega = 2.0 * math.pi * _ROD_FREQUENCY
+
+    def current_and_field(time, inner):   # inner: H / H_m at the free nodes
+        levels = np.append(inner, math.sin(omega * time)) * _ROD_FIELD
+        current = -np.diff(levels) / width
+        ratio = current / _CRITICAL
+        return current, _CRITICAL_FIELD * np.abs(ratio) ** (_INDEX - 1.0) * ratio
+
+    def rate(time, inner):
+        flux = centres * current_and_field(time, inner)[1]   # c_j E_j
+        return -(flux - np.concatenate(([0.0], flux[:-1]))) / (MU0 * volumes * _ROD_FIELD)
+
+    period = 1.0 / _ROD_FREQUENCY
+    end = _ROD_PERIODS * period
+    times = np.linspace(end - period, end, _REFERENCE_SAMPLES + 1)
+    solution = solve_ivp(rate, (0.0, end), np.zeros(_REFERENCE_CELLS), method='LSODA', t_eval=times, lband=1,
+                         uband=1, rtol=1e-7, atol=1e-9, max_step=period / _ROD_STEPS)
+    if not solution.success:
+        raise RuntimeError(f'the 1D power-law cylinder reference failed: {solution.message}')
+    ring_areas = 2.0 * math.pi * centres * width
+    power = np.empty(times.size)
+    for index, time in enumerate(times):
+        current, electric = current_and_field(time, solution.y[:, index])
+        power[index] = float((current * electric) @ ring_areas)
+    return float(np.sum(0.5 * (power[1:] + power[:-1]) * np.diff(times))) * 2.0 * _ROD_HEIGHT
+
+
+def _check_rod(results_by_name):
+    """The last period's rod_sc_cycle_loss (the unfolded cylinder: x 2 for the symmetry plane) against the 1D
+    power-law solution (Bean's value reported); the energy balance."""
+    derived = results_by_name['run'].summary()['derived']
+    loss = float(derived['Q_cycle'])
+    checks = SubChecks()
+    checks.add_relative('cycle_loss_power_law', loss, _power_law_rod_loss(), _ROD_TOLERANCE)
+    checks.add_error('energy_balance', abs(float(derived['balance_error'])) / abs(float(derived['E_loss'])),
+                     _BALANCE_TOLERANCE)
+    return checks.result(penetration_field_A_per_m=_CRITICAL * _ROD_RADIUS, bean_cycle_loss_J=_bean_cylinder_loss())
+
+
 H_FORMULATION_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h_norris_round_wire',
@@ -127,4 +228,21 @@ H_FORMULATION_SELFTEST_CASES = (
                      'above J_c), |energy_balance_error| / loss_energy <= '
                      f'{_BALANCE_TOLERANCE:g}.'),
         specs=lambda: {'run': _wire_spec()}, check=_check_wire, heavy=True),
+    SelfTestCase(
+        name='magnetic_h_bean_cylinder_axial',
+        label='Magnetic fields, H formulation: magnetisation AC loss of a superconducting cylinder in an axial field '
+              '(axisymmetric, Bean)',
+        description=(f'magnetic_fields_h_transient, geometry axisymmetric: a cylinder of radius {_ROD_RADIUS * 1e3:g} '
+                     f'mm filling the window (x = r from the axis, {_ROD_CELL * 1e6:g} um triangles, two rows high '
+                     'above a symmetry plane on y_lo, so the unfolded model is twice as high), superconductor '
+                     f'(J_c {_CRITICAL:g} A/m^2, n {_INDEX:g}, E_c {_CRITICAL_FIELD:g} V/m: H_p = J_c R = '
+                     f'{_CRITICAL * _ROD_RADIUS:g} A/m), an axial external_field mu0 H_m sin(2 pi '
+                     f'{_ROD_FREQUENCY:g} t) with H_m = {_ROD_FIELD_FRACTION:g} H_p held on x_hi (y_hi holds H_r = 0: '
+                     f'the infinite cylinder), {_ROD_PERIODS} periods of {_ROD_STEPS} backward-Euler steps. The second '
+                     "period's rod_sc_cycle_loss [J] (counting the image) against an independent 1D power-law solution "
+                     f'in r ({_REFERENCE_CELLS} radial cells, adaptive steps, x the unfolded height; tolerance '
+                     f"{_ROD_TOLERANCE:g}: the triangles and the steps); Bean's (4 pi / 3) mu0 H_m^3 (R - H_m / 2 J_c) "
+                     '/ J_c per length is only reported (below E_c the current creeps under J_c and the loss lies '
+                     f'above it); |energy_balance_error| / loss_energy <= {_BALANCE_TOLERANCE:g}.'),
+        specs=lambda: {'run': _rod_spec()}, check=_check_rod),
 )

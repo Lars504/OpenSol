@@ -10,7 +10,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   then magnetostatics_3d (own per-axis mu_dc Params, the 2D saturation / bh_curve / nonlinear settings objects), then
   magnetic_fields_ac_3d (tetrahedra only), then magnetic_fields_transient (triangles only, `definition_transient.py`).
   magnetic_fields_transient_3d (tetrahedra only, `definition_transient3d.py`), then magnetic_fields_h_transient
-  (`definition_h.py`, planar triangles; it reuses the mu_dc / sigma_dc Params and the superconductor FeatureType of
+  (`definition_h.py`, planar or axisymmetric triangles; it reuses the mu_dc / sigma_dc Params and the superconductor FeatureType of
   `definition_magnets.superconductor_feature(grids, description=)`), then magnetostrictive_vibration
   (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params). Both transient
   types also register `definition_machine`'s machine_outputs / machine_series (rotating-machine post-processing).
@@ -1260,19 +1260,39 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   no coil / solid conductor / band; the all-natural pin of `_bind_held` is skipped with superconductors (they fix
   the constant). 3D superconductors are not implemented; transport currents in 2D: magnetic_fields_h_transient.
 
-## magnetic_fields_h_transient (MagneticHTransientFEMPhysics, `h_formulation.py`; planar triangles only)
-- Unknowns are Whitney edge circulations (`nedelec_dofs(mesh, 1)`, lower -> higher node); J_K = sum_k s_k h_k / |K|
-  needs ccw triangles (checked: a non-positive area raises). The P0 fields B / H are element means of the Whitney
-  field, J / E / q constant per element. It shares no code path with the A-formulation solvers (no MirrorTotals, no
-  circuit, no coils): mirror planes are refused in validate and create, axisymmetric is not offered (spaces_2d).
+## magnetic_fields_h_transient (MagneticHTransientFEMPhysics, `h_formulation.py`; planar or axisymmetric triangles)
+- Unknowns are Whitney edge circulations (`nedelec_dofs(mesh, 1)`, lower -> higher node); J_K = sum_k c_k h_k with
+  c = sigma s / |K| needs ccw triangles (checked: a non-positive area raises); sigma = -1 axisymmetric (J_phi =
+  -curl_z H: e_phi = -(e_r x e_z) with x = r, y = z), so conductor columns, J_z / E_z and the transport sign all
+  follow `_curl_sign`, never a separate flip. The P0 fields B / H are (r-weighted) element means of the Whitney field,
+  J / E / q constant per element. It shares no code path with the A-formulation solvers (no MirrorTotals mixin, no
+  circuit, no coils).
+- Axisymmetric: every element integral carries the weight w_K (planar |K|, axisymmetric int r dA per radian, x depth
+  2 pi in the scalars, as the A types): the r-weighted Whitney mass uses the exact cubic barycentric moments, the
+  curl term w E c and tangent w dE/dJ c c^T are the same element arrays as planar (no per-step cost). Any new element
+  pass multiplies by `_weight`, never by `_area`. The axis x_lo is natural, not held: its edges carry H_z, the r
+  weight removes the boundary term and any condition on H_r; the window must start at x = 0 (raises), a face feature
+  on x_lo is a validation error and a build raise. The held profile of a transport conductor is a coaxial loop field
+  (elliptic integrals, Gauss points per held edge; `_loop_profile`), never closed by itself (the axis is free), so
+  axisymmetric models skip the circulation checks.
+- Mirror planes (`set_mirror_faces`, signs of J as the 2D A_z: core.mirror FACE_FEATURE_SIGNS / MIRROR_FEATURES): +1
+  (own symmetry feature, or a perfect magnetic conductor on another physics' plane) holds H_t = 0, -1 (magnetic
+  insulation, or an unset face on another physics' plane) is natural. A symmetry edge off the +1 faces raises (scripts
+  call set_mirror_faces themselves). Window totals x `window_mirror_factor`, region totals x touch_factor of the faces
+  the region reaches (`_region_faces`), magnetisation of the joined region (`_magnetisation`: per reached plane the
+  lever-arm parts take (1 +- s) / 2). A conductor reaching an even plane drops its plane edges from C_c (held 0) and
+  joins its image (`joined`): the feature current is the joined one, the drawn part carries current / joined
+  (`prescribed`), `_current` reports x joined; an odd plane raises; the held profile adds the images (`_image_maps`,
+  sign = the product of the plane signs), refused for a driven conductor between two planes on one axis.
 - Every non-superconducting element with sigma_dc_xx = 0 gets `air_resistivity` (iron included); sigma_dc_xx is read
   as the out-of-plane conductivity. A superconductor over sigma_dc > 0 material raises (stabiliser = own domain).
 - Transport currents: one Lagrange multiplier per `conductor` feature on C_c (the curl signs summed over its elements:
   only its boundary edges stay, +-1), solved by the Schur complement on the SPD tangent (held rows = identity x the
-  mean free diagonal), K^-1 C cached per operator revision. A conductor may not touch the window edge, share an edge
-  with another conductor, or hold air elements (raises at the build). With a nonzero current every outer face must
+  mean free diagonal), K^-1 C cached per operator revision. A conductor may not touch the window edge (but the axis and even
+  mirror planes), share an edge with another conductor, or hold air elements (raises at the build). With a nonzero current every outer face must
   stay at the default: the held profile adds I_c d_theta / 2 pi per edge about the conductor centroid, so the window
-  edge circles sum I_c exactly (a face feature there is a validation error, the build raises too). Superconducting
+  edge circles sum I_c exactly (a face feature on a face that is no mirror plane is a validation error, the build
+  raises too; the circle check runs only when every outer edge is held). Superconducting
   or conducting regions outside any conductor feature carry no constrained net current: their return path is the air.
 - Newton: the line search is the exact minimum of the convex step functional along the direction (1D safeguarded
   Newton, bracket grown to ALPHA_MAX), not a residual-norm halving: E ~ J^n is far too steep for Armijo halving from
@@ -1280,8 +1300,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (also without adaptive steps: a quarter step, growing back); the run stops only below min_step.
 - A linear model (no superconductor) keeps its factor while c0 / dt holds (`_linear_key`); invalidate it on any
   material or face change (`_built` False rebuilds; the Kim J_c lag uses `_mean_flux` of the last accepted step).
-- Energies per depth inside, x thickness in `scalars`; the balance error is dt (-lambda . I - h_free . r_free): it
-  measures the Newton residual outside span C, so keep the multiplier the least-squares one of the converged residual.
+- Energies per depth inside, x depth (thickness / 2 pi) x the window mirror factor in `scalars`; the balance error is
+  dt (-lambda . I - h_free . r_free): it measures the Newton residual outside span C, so keep the multiplier the
+  least-squares one of the converged residual.
 
 ## Curie law (`curie.py`, coupling heat_magnetic_curie in coupling/definitions_curie)
 - Scaling law only (no temperature axis on MaterialTable): M_s(T) / M_s(T_ref) = s =
@@ -1382,7 +1403,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   the same power law: never Bean's closed form, flux creep at n = 30 puts the loss well above it.
 - `selftests_h_formulation.py` (definition_h): a round superconducting wire with an AC transport current (heavy)
   against a 1D power-law solution in the enclosed current u(r) and against Norris (looser: at E ~ E_c the power law
-  carries J slightly above J_c, so its loss lies below Bean's). Tolerances set before a first run (uncalibrated).
+  carries J slightly above J_c, so its loss lies below Bean's); an axisymmetric cylinder in an axial field filling a
+  two-row window above a y_lo symmetry plane (the axis, the r weights, the even mirror hold and the image factor in one
+  run) against a 1D power-law solution in r (Bean only reported, as for the A slab). Tolerances set before a first
+  run (uncalibrated).
 - `selftests_curie.py` (coupling/definitions_curie): the law, the scaled tables against tables rebuilt with B - mu0 H
   x s and the AC effective reluctivity of the rebuilt table (no run); a 1D core between two current sheets (P2,
   linear A: exact) from iron to air above T_c, and a magnet with all faces PMC (B = B_r(T)) in
