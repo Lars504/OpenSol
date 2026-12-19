@@ -60,7 +60,12 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 
 ## Dofs and assembly
 - Coefficient forms: `assembly` / `assembly3d` headers. A constant tensor goes per element
-  (`np.broadcast_to(K, (n_elements, 2, 2))`): a bare (2, 2) array reads as per-element values.
+  (`np.broadcast_to(K, (n_elements, 2, 2))`): a bare (2, 2) array reads as per-element values. `SplitCoefficient` is
+  one class (assembly; assembly3d re-exports it): its `degree` (rule of the varying elements) is honoured by the 2D
+  `assemble_stiffness` and the 3D `nedelec_blocks_3d` (so every Nedelec assembler built on it), the 3D Lagrange
+  assemblers refuse it (one `degree=` per call). Nedelec coefficients may be full symmetric (n_elements, 3, 3) /
+  callables' (m, q, 3, 3): checked symmetric (an asymmetric one raises: the folded pair products assume C = C^T);
+  `coefficient_at` without `full=` (fem.envelope3d) refuses full tensors and SplitCoefficients.
 - Element blocks are batched matmuls (`_tensor_blocks`, elasticity `_material_blocks` / `_basis_product_blocks`):
   coefficient tensors and shared rules broadcast, never materialised per (element, point); basis values alone via
   `elements.lagrange_values`. Element-constant coefficients on straight elements take the affine reference form.
@@ -134,6 +139,11 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   point sets read-only and reuse them (TriangleAccess keeps them per raster shape), and a renderer keeps its DofMap (a
   new map per read rebuilds the sampler). Session code never keeps basis arrays at module level (root "Selftest
   reuse"); `raster_sampler` / `locator` module caches are for scripts and self-tests.
+- Ever-new point sets (field-line stages, particle steps: `field_samplers`) locate through
+  `TriangleDomain.point_locator(order)` / `TetrahedronDomain.point_locator()`, the same locators without the point-set
+  store: `located()` / `locate()` would hash every set and evict the Session's kept rasters. Several fields read at one
+  point set share one location: `field_samplers.locate_points` once per geometry order, then each sampler's
+  `located(points, element, location)` (its `__call__` locates on its own: for single-field callers).
 - PointLocator: locate with the dof map's geometry order. On strongly graded meshes one bucket can hold ~40 % of the
   elements (seconds for ~10^4 points in the refined zone): locate few points there or read values from the dofs.
 - Transfers (`transfer.py` header and docstrings): the build uses them through `model.mesh_transfer.TriangleTransfer`
@@ -142,6 +152,14 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   under its box (`_cell_subdivisions`, ValueError beyond MAX_SUBDIVISIONS); triangles -> triangles corrects each
   source element to its exact integral (`_exact_total_entries`). Sampled, not clipped: a per-cell noise of
   ~1 / subdivisions remains; exact polygon clipping is the open full fix.
+- 3D transfers (`transfer3d.py`: tetrahedra <-> a 3D Cartesian tensor grid, tetrahedra -> tetrahedra; the model uses
+  them through `model.mesh_transfer.TetrahedronTransfer`) keep the 2D conventions (FEMTransfer, P0 targets, clamping,
+  0 for points no element holds) and are sampled too: n^3 Freudenthal sub-tetrahedra per element
+  (`quadrature3d.subdivided_tetrahedron_rule`). Its sub-tetrahedra are not all element edges / n: one diagonal is the
+  sum of two, so `SUBTETRAHEDRON_SPAN` 2 keeps them one narrowest cell across (cost ~70 samples per covered cell when
+  elements and cells are alike; a window cell may get none: tensor -> tetrahedra gives it whole to the element at its
+  centre, tetrahedra -> tensor leaves it 0, totals stay exact). Locators come from the caller (the domains' kept
+  `point_locator()`), never one per call in the build. Elements are affine (Lagrange evaluation on curved meshes).
 - 2D gmsh size view (`gmsh_io.write_size_view`): a grid of at most _VIEW_CELLS per side, cells quartered where the
   size ramps below the cell width (`_refined_view_cells`, RuntimeError above _VIEW_MAX_CELLS); a refinement smaller
   than a cell and invisible at its corners and centre is still missed.
@@ -155,9 +173,16 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Lumped capacity (heat phase change, both dims): `assemble(capacity_over_dt, lumped=element mask, nodal_capacity=)`
   keeps the consistent mass off the lumped elements and adds a FULL-numbering diagonal (explicit zeros: stable
   pattern; `row_sum_masses` = assemble_load of the masked density, order 1 only: P2 row sums are <= 0).
-  `solve(extra_load=)` is full numbering too. Nonlinear loops use `reduced_residual(values)` and `set_free_values`
+  `solve(extra_load=)` is full numbering too. Extra solves on the kept factor that must leave no trace (difference
+  columns: potential terminal_matrix) bracket them with `solve_state` / `restore_solve_state` (a new attribute a
+  solve or a constants refresh reassigns or writes joins it). Nonlinear loops use `reduced_residual(values)` and
+  `set_free_values`
   (also extends the ring / shell padding). On a moving mesh `row_sum_masses` integrates on the current view (2D: an
   all-element map on the view, scattered to `full`; 3D: `full` already is on the view).
+- `gradient_load(vector, density=None)` (2D and 3D): full-numbering int grad phi_i . g (+ int phi_i f) with P0 g / f
+  over the elements of the LAST assembly (raises before one); 2D reads the cached element_gradient_integrals (no
+  geometry per call). The weak divergence of a per-element flux (the thermoelectric loads); it takes no infinite-element
+  stretch, so callers refuse fluxes in the layer.
 - `FEMDiffusionSystemCommon.extra_operator` (None by default): a callable (element ids, their dofs, n_dofs, tensor)
   -> host CSR summed into every assembly (2D and 3D); heat_fluid's convection. It must have zero row sums (it anchors
   nothing) and, when nonsymmetric, the owner must clear symmetric_known / positive_definite and use a general LU.
@@ -358,15 +383,22 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - FEMDiffusionSystem3D / FEMDiffusionPhysicsBase3D mirror the 2D classes through `diffusion.FEMDiffusionSystemCommon`
   / `FEMDiffusionPhysicsCommon`: a change to conditions, sequences, anchors, factor reuse or held / loss terms goes
   there, for both. 3D-only: full-mesh numbering throughout, outer faces on `window_faces`, a Neumann value on a
-  two-sided interface face is a sheet source feeding both sides, `add_fixed_dofs` / `set_fixed_dofs` (a set takes a
-  new sequence and wins shared dofs), exact point deltas (dropped in inactive elements). `extra_terms` (name ->
-  constant full-numbering CSR) are added to every assembled operator after the kept terms (owner surface terms such
-  as magnetic thin sheets: no anchor checks, no slot map; changing one needs `operator_dirty`).
-  new sequence and wins shared dofs), exact point deltas (dropped in inactive elements).
-- `add_periodic_pairs` (3D; 2D through the owner's system): the fixed values propagate through the periodic classes
-  (`_fixed_values`), the assembly reduces the free block (P^T K P) and anchors reduced rows with `any_rows`;
-  `_check_anchors` skips the region test while a reduction exists (ties may anchor a region): the owner anchors
-  explicitly unless the classes fix the constant (antiperiodic).
+  two-sided interface face is a sheet source feeding both sides, exact point deltas (dropped in inactive elements).
+  `extra_terms` (name -> constant full-numbering CSR) are added to every assembled operator after the kept terms
+  (owner surface terms such as magnetic thin sheets: no anchor checks, no slot map; changing one needs
+  `operator_dirty`).
+- Both dims: `add_fixed_dofs` / `set_fixed_dofs` take FULL-mesh ids (2D maps them onto the active dof map per
+  assembly, inactive ones skipped; a set takes a new sequence and wins shared dofs).
+- `add_periodic_pairs` (both dims; full-mesh ids; electrodes: `periodic_constraints.electrode_pairs`): the fixed
+  values propagate through the classes (`_fixed_values`: a fixed member fixes its class, disagreeing members raise),
+  the assembly reduces the free block (P^T K P) and anchors reduced rows with `any_rows`; `_check_anchors` labels the
+  regions of P^T K P itself (not the ReducedSplit cache: ties may join regions). 2D restricts the full classes to each
+  active map (`PeriodicConstraints.restricted`, kept per map: a member of no active element drops out, the class
+  stays tied through it); 3D works on the full numbering, where a class whose ROOT is inactive raises in `reduction`.
+  `reduced_index(full ids)` gives the factorised row of a free dof (its class root's): where an electrode's charge
+  load and potential sit. `free_ids` / `fixed_ids` / `reduced_residual` / `set_free_values` stay in the unreduced
+  free numbering (`reduced_residual` does not fit a reduction); `class_reaction(column)` is the signed residual of one
+  tie class (row gathers only: a tied electrode's flux = its load + s_m x that).
 
 ## Periodic constraints (`periodic_constraints.py`)
 - Master-slave elimination with one +-1 per row of P: `reduce` = P^T K P by a bincount scatter whose slot map is kept
@@ -374,10 +406,21 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   and (j, i) sum in different orders: symmetric to round-off, not bitwise.
 - Order: `propagate` the fixed values through the classes BEFORE `reduction(free)` (a free dof whose root is fixed, or
   a free dof of a zero class, raises); fixed members of one class must agree to FIXED_AGREEMENT.
+- `restricted(ids)` (a subset numbering: 2D active maps) re-ties each class to its lowest member in the subset and
+  keeps a zero class zero by a self pair x = -x; `MasterSlaveReduction.column_of(dofs)` is the reduced unknown of a
+  class (refuses non-free dofs). `electrode_pairs` ties each electrode's dofs to its lowest dof and refuses a dof of
+  two electrodes (a shared node would short them silently, as AC `_claim`) and an empty electrode. A floating
+  electrode on an antiperiodic cut is a zero class (held at 0): callers refuse that combination.
 - Matching never guesses: an image farther than MATCH_TOLERANCE x the longest window side, two images on one point, or
   a destination point that is no image raises. Nedelec-1 pairs also need the two faces triangulated as images (Kuhn
   boxes: a quarter turn about z with equal x / y cells or a translation pair; a half turn of a face onto itself does
   not, its diagonals flip). Degree-2 Nedelec face dofs are not mapped (callers refuse).
+- `attached(destination, source, sign)` re-ties fresh dofs onto existing classes without a union-find pass (a
+  sliding interface's per-position ties): destinations must be untied, distinct and no source; the result keeps no
+  reduction (each position builds its own P and slot map).
+- `prism_layers.polar_prism_mesh` splits prisms by per-prism keys from edge arrows (inner -> outer, angle k -> k + 1),
+  not by global node order: the global min-key rule cannot be invariant under an angular shift on a closed ring (the
+  wrap). The result is invariant under one angular cell and its radial cut planes match under a half turn.
 
 ## Vector elasticity on tetrahedra (`elasticity3d.py`)
 - Numbering, Voigt rows, patterns, PML stretch: module header. Point evaluations (`element_strains_3d`,
@@ -500,8 +543,146 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Radial kinds need the inner surface to be a circle / sphere about the centre (checked to 1e-6 relative on the inner
   nodes): a faceted mesh is fine as long as its vertices lie on the surface (curved / gmsh outlines). A 3D layer
   element may then have all four corners on the inner sphere (a notch between facets): the map is the identity in it.
-- Consumers: `magnetostatics.curl_quadrature` (2D curl blocks: Piola B' = F B / det F), `diffusion3d` stiffness via
-  `SplitCoefficient` (det F F^-1 C F^-T). Stiffness only: loss / capacity on a stretched layer raise.
+- Consumers: `magnetostatics.curl_quadrature` (2D curl blocks: Piola B' = F B / det F), the scalar stiffness via
+  `assembly.SplitCoefficient(tensor, map.stiffness_coefficient(tensor, axisymmetric), map.layer[, degree=])`
+  (det F F^-1 C F^-T, x r' / r on (r, z): the assembly's weights hold r, the mapped measure r'): 3D
+  `assemble_lagrange_stiffness_3d` (one `degree=` per call), 2D `assemble_stiffness` (the layer at
+  `SplitCoefficient.degree` = `map.quadrature_degree(stiffness_degree(dofs, axisymmetric))`, the rest at the default
+  rule / reference matrices); 3D Nedelec through `assembly3d.nedelec_blocks_3d` with
+  `SplitCoefficient(nu, map.curl_coefficient(nu), map.layer, degree=map.quadrature_degree(2 * order))` (F^T nu F /
+  det F) and the same for the mass term with `map.vector_mass_coefficient(sigma)` (det F F^-1 sigma F^-T, i.e.
+  tensor_factor): the unknown in the layer is the covariant pullback F^T A' (header), so its B = det F F^-1 B'. The tensor keeps its dtype (complex AC admittivities). Stiffness only: loss / capacity on
+  a stretched layer raise (a mass-type term would need det F x r' / r; `assemble_mass` refuses a SplitCoefficient).
+- Beside periodic / sector ties the stretch must commute with the symmetry, else tied dofs see different exteriors:
+  `InfiniteElementMap.check_symmetry(source, destination, symmetry, extent, label)` compares the mapped points of tied
+  pairs (pairs on / beyond the outer surface skipped). Used by magnetic transient 3D; potential's open boundaries
+  carry their own copy (`check_stretch_periodic`).
+- Diffusion systems (both dims): `FEMDiffusionSystemCommon.set_infinite_elements(map)` sets `stretch` (the assembly's
+  SplitCoefficient hook), holds `outside` (add_held) and the outer surface (add_fixed_dofs) at u = 0: the layer's
+  boundary edges / faces away from the inner region whose corners all pass `map.on_outer_surface`, minus the window
+  edges / faces of the sides the layer does not stretch (`map.layer_faces`; a frame-corner face on a mirror plane
+  has every corner on some outer face; the same rule as magnetic nedelec_common3d), so mirror planes crossing the
+  layer stay free; a radial layer ending on the mesh boundary inside the window is held too (that surface rule is
+  `layer_outer_surface(mesh, map, unstretched_sides)`, shared with the complex AC potential solver). 2D refuses
+  (NotImplementedError) loss / capacity ON the layer (3D: any loss / capacity, a volume source or point source in
+  it), a nodal capacity or extra_operator, a P0 or point source in the layer and a moved layer node; outlines, held bodies and
+  Neumann / Robin terms inside the layer are the caller's to refuse. Physics side:
+  `FEMDiffusionPhysicsCommon.set_infinite_elements(mask, kind, centre, axis, pole_distance)` builds the map (3D
+  magnetostatics overrides it with its own background-field layer), `infinite` / `infinite_faces` (the reached window
+  faces), and a reached face takes only Neumann 0 or Dirichlet reference_value (set_face_bc raises otherwise).
+  `infinity_reaction()` sums the reaction over the dofs those two conditions own (`_dof_owner` sequences, so a later
+  condition's shared dof counts there): the flux from infinity; keep the handle pair (`_infinite_conditions`) if the
+  holds change.
+- A planar 2D layer holds no net line charge with the outer surface at infinity: ln r' diverges there (and the natural
+  condition would force zero total flux). Fix u = 0 there only for charge-neutral fields (dipoles); a monopole needs a
+  finite pole (pole_distance > thickness) with a held value, or a held electrode taking the charge.
+
+## Interface layers (`interface_layers.py`; thin films, contact resistances)
+- Rules (sides, ends, junctions, copy numbering, the jump block): module header. Users: the diffusion systems'
+  `add_interface_layer` (below; heat contact_layer, whose layer fluxes / mean jumps read `facet_trace_weights` on the
+  same map as the coupling), magnetic thin_layers `split_sheet_dofs` (junctions refused), magnetic_fields_ac_3d
+  interior sheets (`split_nedelec_interface` + `split_dof_map_3d` of the Nedelec map, junctions refused), and the
+  place a complex system (electric_currents_ac) would take it: split_interface + split_dof_map(_3d) of its full map +
+  interface_coupling_matrix (complex h) in its operator.
+- Nedelec splits (`InterfaceSplit.family` 'nedelec') count DOFS, not entities: `n_entities` = the unsplit n_dofs
+  (`DofMap3D.entity_count`), `origin` = original dofs, slots = element-local dof slots; a degree-2 edge copy is two
+  dofs, each sheet face's own two dofs always split. Only element-based reads see the sides: `face_dofs` returns every
+  side, `dof_points` puts copies at their entity, and `nedelec_faces3d.face_local_dofs` reads the FaceSet owner's
+  own side on a split map (entity numbering only without copies), so a two-sided face term builds one FaceSet per
+  side (owners `face_elements[:, 0] / [:, 1]`). Single-valued data on such a map (a continuous applied A0, T) needs
+  its copies filled from the originals (magnetic `_to_solve_map`); interface_coupling_matrix stays Lagrange-only.
+- Copies are numbered after every mesh entity (`DofMap` / `DofMap3D.copy_origin`): entity lookups (`edge_dofs`,
+  `node_dofs`, `face_dofs`) return every side of a split entity, element lookups (`element_dofs`, 3D
+  `face_local_dofs(faces, elements)`) the element's own side; `dof_points` / `entity_ids` put a copy at its entity;
+  `sampling.node_values` (display nodes) shows the first side. Code that reads a split map by entity must decide
+  which it wants (held regions: `held_side_dofs`).
+- The split groups on a fixed element set chosen at setup (`interface_elements`, default the window), not the active
+  set of each assembly: an end the active set alone separates (a film ending on an element that stops conducting
+  later) stays shared there (conforming, local error). A physics passes the elements carrying its unknown.
+- Diffusion systems (both dims): `add_interface_layer(facets, h, elements)` before the first assembly (RuntimeError
+  after: the full numbering grows; `full` and `values` are replaced, so nothing may keep them across it), the union
+  of every layer split once; `set_interface_coefficient` any time (re-assembly). The term is one kept term per layer
+  (inputs: map / active set, facets, h, a version that set_interface_coefficient bumps: a callable h is otherwise
+  reused while the same object). Refused: complex h; a facet with one solved side (a contact on an unsolved
+  electrode's outline is a Robin condition); Robin or nonzero Neumann conditions on layer facets; periodic /
+  electrode ties on split entities; a layer in an infinite-element layer; a point source on a split node (2D).
+  Dirichlet edges / faces hold every side; held regions (2D) their own side (`_held_dofs`, also `region_dofs`
+  reactions), every side when their elements are unsolved; full ids taken before the split name the first side.
+
+## Shells (`surface_stiffness.py`; thin conducting shells, tangential conduction along facets)
+- Trace rule (module header): per facet the solved elements' trace; none solved -> a carrier (first allowed element
+  beside it); two solved sides on doubled dofs (an interface layer on the same facet) -> the linear-profile film
+  blocks [[K/3, K/6], [K/6, K/3]] (not a refusal). 3D face blocks are `assembly3d.face_stiffness_blocks_3d` (the same
+  kernel as `assemble_face_stiffness_3d`).
+- Diffusion systems (`add_shell(facets, h)`, any time, re-assembled; one kept term per shell keyed on map, solved set,
+  facets, h and a version): 2D compresses the map to the active elements, so carriers (elements a shell reads with
+  no conduction of their own) join the map; their dofs no solved element or shell uses (`_orphans`) are held at their
+  current values with sequence 0 (every condition wins; a periodically tied one stays free), and they read value /
+  gradient 0 in `element_integrals` (measure kept). Edge conditions on a carrier's edges now act (they would be
+  skipped without the shell). 3D adds the shells' trace dofs to the active dofs and `_dirichlet_dofs` makes a
+  Dirichlet face hold the shell dofs on its faces that have no active element beside them (reactions too).
+  `shell_parts(handle)` reads the last assembly's map (the one of `values` after a solve), not checked for dirtiness.
+- Not in an infinite-element layer (NotImplementedError at assembly); complex h refused on the real systems.
+- Naming: diffusion3d's `_shell` / `_extend_into_shell` are the PML shell (dofs outside the window), unrelated.
+
+## Laplace boundary elements (`bem_laplace.py`, `bem_hmatrix.py`; runtime: physics/potential electrostatics_bem)
+- Host numpy only (scipy inside `cholesky_columns`), flat P0 panels (triangles 3D, segments 2D), Galerkin single
+  layer. `galerkin_lower` fills only the LOWER triangle (incl. the diagonal) and `cholesky_columns` factors it in
+  place: never symmetrise or copy the matrix in between (one n x n float64 is the memory budget the estimators use).
+- Pair tiers by centroid distance / the larger diameter: < TOUCH_FACTOR composite outer rule x analytic inner integral
+  (Wilton / segment closed forms), < NEAR_FACTOR outer rule x analytic, < FAR_FACTOR product rule, beyond the
+  centroid rule; the diagonal: 3D the 'self' composite rule x analytic, 2D the closed form L^2 (ln L - 3/2).
+  Changing a factor or RULE_POINTS changes the estimators in physics/potential/definition_bem.py (they import them).
+- Images (`LaplacePanels.mirrored`) enter with sign -1 (grounded plane); the 2D kernel's R0 shift is only valid
+  without images (the image pair cancels it).
+- The tier dispatch is one function (`_tier_values`) shared by the dense blocks (`_pair_block`: galerkin_lower,
+  galerkin_rows of fem.bem_coupling) and the listed pairs (`galerkin_entries`: the H-matrix's near blocks and ACA rows /
+  columns): a tier change reaches all of them; never give the H-matrix a quadrature of its own, or its near field
+  stops equalling the dense matrix (the selftest compares the two).
+
+- H-matrix (`bem_hmatrix.py`; electrostatics_bem method 'aca' only, the FEM-BEM exterior stays dense): everything
+  inside is in cluster order (`ClusterTree.order`), products and `solve` take / return panel order. Blocks are stored
+  once with the LATER cluster as rows (the lower convention of galerkin_lower: the target is the later panel) and
+  used with their transpose, so the operator is exactly symmetric; a new block kind keeps that (CG and the
+  block-Jacobi Cholesky assume it). ACA runs in lockstep over batches of blocks (ragged segments): per-block or
+  per-entry Python loops there cost more than the arithmetic at 1e5 panels. Admissibility tests the boxes of the panel
+  corners, not the centroids. Changing LEAF_SIZE, ETA, ACA_BATCH_VALUES or the rank / near-leaf models changes the
+  estimators in physics/potential/definition_bem.py and solver_bem.hmatrix_bytes (they import them).
+  Each batch is recompressed right after its ACA (`_recompressed`, batched per ACA rank and size class): the stored
+  ranks (statistics max_rank / far_values) are below the ACA ones (aca_max_rank / aca_far_values); aca_rank_model
+  stays the uncalibrated ACA-rank model (no principled recompression factor), so the far-memory estimates are upper
+  ones (expected stored saving 30-50 %). `_aca_lockstep` zero-fills its factors: columns past a block's rank add
+  nothing, which `point_sums_hmatrix` relies on (it applies the flat factors without slicing per block).
+- Point sums (`point_sums_hmatrix`; electrostatics_bem's field for method aca, solver_bem.fast_field): a point cluster
+  tree against the panels' (`cross_blocks`: far needs a positive box distance, else a single point would be
+  admissible inside a panel box). The point tiers are one function (`_point_pair_integrals`, full integrals: analytic
+  as is, the 'middle' rule x the measure) shared by `point_sums` and `point_entries`, so the near pairs equal the direct
+  sum; a tier change reaches both. Far pairs: ONE ACA of the stacked (potential, field) rows per point, field rows
+  weighted by the block's centre distance and unweighted after; the first pivot is a potential row (a field row may
+  vanish identically). Planar 2D without images shifts the kernel by -ln R0 inside and takes the shift's sum off.
+- P1 traces (`galerkin_rows`, `double_layer_rows`, `surface_curls`, `trace_mass`; fem.bem_coupling): normals follow
+  the corner order (3D counter-clockwise, 2D the LEFT normal of c0 -> c1); the double layer is set to 0 in a panel's
+  own plane (coplanar pairs, the principal value), so own-face and seam-image pairs need no special case.
+- `surface_triangles.py` (moved from acoustics/surface3d, which re-exports it): flat sub-triangles of curved faces for
+  every BEM; `surface_mesh.py` is unrelated.
+
+## FEM-BEM exterior (`bem_coupling.py`; runtime: physics/potential bem_exterior)
+- Symmetric Costabel coupling: D = W + B^T V^-1 B per unit exterior coefficient, B = M / 2 - K (P0 test, P1 trial on
+  the window-face trace; P2 faces split at their chord midpoints, so the hats sit on the P2 dofs: a variational
+  crime). The block is SPD (3D) / PSD with D 1 = 0 projected (planar 2D zero net flux gauge, V shifted by ln R0 of
+  every image set: the gauge's V~^-1 is shift invariant). Keep any change symmetric: the direct and PCG solvers
+  assume it (DiffusionDirectSolver symmetric_known).
+- Window faces outside Gamma are image planes; an image set reverses its corner order for an odd count of
+  reflections so its computed normal stays outward (curls, double layer); signs multiply. Two planes on one axis
+  are refused (infinite images).
+- FEMDiffusionSystemCommon.set_exterior_block: the block enters every assembly as the KeptTerms term 'exterior'
+  (key: the assembly map / full map and the block object; a new coefficient is a new block), dense n^2 in the
+  pattern sum, reduced split and factor; anchored_dofs only when block.anchors. Refused beside infinite elements,
+  on interface-split trace dofs and on inactive trace dofs. Guards (max_boundary_dofs, host memory) run before any
+  dense allocation; the estimators (exterior_bytes / flops) must follow steklov_unit's arrays.
+- Incident potential (`exterior_incident_load`): coefficient x (D u_inc of the interpolated trace + the system's OWN
+  face load of du_inc/dn per exterior face, `_outer_face_load`), never the BEM trace mass: P2 traces on split P1 hats
+  would break the patch test (a homogeneous model must return u_inc exactly). u_inc must obey the image planes.
 
 ## Self-tests
 - Most fem cases are CPU `check({})` cases with first-estimate tolerances; error = number of failed sub-checks; gmsh

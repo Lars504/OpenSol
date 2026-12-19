@@ -1,0 +1,449 @@
+"""Self-tests of the rotating sliding interface of magnetic_fields_transient_3d (sliding3d, add_sliding_interface):
+a structured polar slab (fem.prism_layers.polar_prism_mesh, one z layer, insulation on z_lo / z_hi so A = A_z z: a
+2D field) inside an ideal-iron cylinder (the bare outer faces: n x H = 0), the rotor the elements inside the sliding
+radius, linear elements with backward Euler (no conductor: every step is the static field of its rotor position).
+- A uniformly magnetised PM rotor (remanence along x, mu_r 1): A_z = (B_r a^2 / 2)(r / R^2 + 1 / r) sin(phi - theta)
+  outside the magnet; the stator field at step m is the first step's turned by (m - 1) pitches (the mesh is invariant:
+  round-off), the rotor's (rotor axes) is unchanged, the stator field matches the closed form, the energy stays, the
+  trapezoid tie work vanishes and the balance closes.
+- The half model (180 deg antiperiodic about the axis) reproduces the full model's stator field and energy (the wrap and
+  its signs).
+- Rotor magnet plus a stator magnet ring [R1, R2] along x: the uniform B_s = B_rs (R2^2 - R1^2) / (2 R^2) in the bore
+  turns the rotor by T = -pi a^2 L (B_rr / mu0) B_s sin theta: the Maxwell-stress torque and the tie work against it.
+- The same rotor and ring with motion 'dynamic' (a pendulum J theta'' = -A sin theta from 45 deg at rest): the field's
+  mesh position within half a pitch of the integrated angle, each step's speed change against the closed-form torque
+  near the integrated angle, the swing towards 0 and the field balance.
+- Machine outputs (machine_outputs.MachineOutputs as a step recorder): the PM rotor at prescribed speed in a 5-layer
+  slab with three racetrack coils (path 'computed', cut terminals) 120 deg apart on the stator over one electrical
+  period: k_e against the flux linkage of the closed-form field int T . B dV, psi_d against k_e, and with q-axis
+  currents (phased from that closed form) torque_dq against (3/2) k_e I and the Maxwell-stress mean torque (less the
+  open-circuit mean) against torque_dq.
+- drive_off_side alone (a drive field moved off the rotor: zero there, every face circulation kept; refused when not
+  curl-free there) and the refusals (not step-locked, a surface not meshed with the given segments, a conductor at the
+  surface).
+Scripted CPU cases (specs() empty); registered by definition_transient3d."""
+import math
+
+import numpy as np
+
+from ...core.constants import MU0
+from ...model.schema import SelfTestCase
+from ...model.selftest_helpers import SubChecks
+
+_MM = 1e-3
+_RADII = tuple(value * _MM for value in (0.0, 5.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 25.0))
+_MAGNET, _SLIDING, _OUTER = 10.0 * _MM, 14.0 * _MM, 25.0 * _MM   # rotor magnet, sliding surface, iron cylinder
+_RING = (18.0 * _MM, 22.0 * _MM)        # stator magnet ring (case C)
+_HEIGHT = 10.0 * _MM
+_SEGMENTS = 32                          # angular cells = sliding segments (pitch 11.25 deg)
+_STEP = 1e-3                            # s
+_SPEED = 60.0 / (_SEGMENTS * _STEP)     # rpm: one segment per step
+_REMANENCE, _RING_REMANENCE = 1.0, 0.8  # T
+_STEPS = 4
+_ROUND_OFF = 1e-8                       # invariance / half vs full: one discrete problem, direct solves
+_FIELD_AMPLITUDE = 0.05                 # projection of the stator B on the closed form (linear elements, 32 cells)
+_FIELD_RESIDUAL = 0.25                  # relative L2 misfit of the stator B (B constant per element)
+_TORQUE_TOLERANCE = 0.1                 # x the torque amplitude: the face stress of constant-B elements
+_WORK_TOLERANCE = 0.1                   # tie work against the closed-form integral of the torque
+_BALANCE_TOLERANCE = 1e-7               # |energy_balance_error| / energy
+_STATIC_WORK = 1e-6                     # |mechanical_energy| / energy of the lone rotor (gauge energy share)
+_INERTIA = 3e-6                         # kg m^2: the pendulum swings ~3 pitches in _STEPS steps from 45 deg
+# machine outputs: 24 cells (three coils 8 cells = 120 deg apart, sides 6 cells = 90 deg apart), two segments per step
+_MACHINE_SEGMENTS = 24
+_MACHINE_Z = tuple(value * _MM for value in (0.0, 3.0, 6.0, 14.0, 17.0, 20.0))   # air, end arcs, sides, end arcs, air
+_MACHINE_STEPS = 12                     # one electrical period (p = 1)
+_MACHINE_SPEED = 60.0 * 2 / (_MACHINE_SEGMENTS * _STEP)   # rpm
+_COIL_RING = (16.0 * _MM, 18.0 * _MM)   # winding annulus (element centroids)
+_COIL_STARTS = (0, 8, 16)               # first angular cell of each coil (phases a, b, c)
+_COIL_SPAN = 6                          # cells from the +z side to the -z side
+_TURNS, _CURRENT = 100, 10.0            # turns, phase current amplitude [A] of the loaded run
+_KE_TOLERANCE = 0.1                     # k_e against the closed-form flux linkage (24 cells, constant-B elements)
+_DQ_TOLERANCE = 0.02                    # psi_d against k_e, torque_dq against (3/2) k_e I: one balanced winding
+_MACHINE_TORQUE_TOLERANCE = 0.15        # the window-mean Maxwell torque against torque_dq
+
+
+def _mesh(half=False):
+    from ...fem.prism_layers import polar_prism_mesh
+    return polar_prism_mesh(_RADII, _SEGMENTS, (0.0, _HEIGHT), cells=_SEGMENTS // 2 if half else None)
+
+
+def _polar(points):
+    return np.hypot(points[:, 0], points[:, 1]), np.arctan2(points[:, 1], points[:, 0])
+
+
+def _properties(mesh, ring):
+    radius, _ = _polar(mesh.centroids())
+    magnet = radius < _MAGNET
+    count = mesh.n_elements
+    properties = {name: np.ones(count, dtype=np.float32) for name in ('mu_dc_xx', 'mu_dc_yy', 'mu_dc_zz')}
+    remanence_x = np.where(magnet, _REMANENCE, 0.0)
+    if ring:
+        remanence_x = np.where((radius > _RING[0]) & (radius < _RING[1]), _RING_REMANENCE, remanence_x)
+    properties['remanence_x'] = remanence_x.astype(np.float32)
+    return properties
+
+
+def _assign(domain, properties):
+    materials = domain.materials
+    materials.add_properties(dict.fromkeys(properties, 0.0))
+    for name, values in properties.items():
+        materials.assign(name, None, values)
+
+
+def _physics(mesh, properties, half=False, segments=_SEGMENTS, speed=_SPEED, initial_angle=0.0):
+    """An unfinalised MagneticTransientFEMPhysics3D with the rotor (centroids inside the sliding radius)."""
+    from ...fem.domain3d import TetrahedronDomain
+    from .periodic import periodic_condition
+    from .solver_transient_fem3d import MagneticTransientFEMPhysics3D
+    domain = TetrahedronDomain(mesh, backend='cpu')
+    physics = MagneticTransientFEMPhysics3D(domain, _STEP, discretization='linear', time_scheme='backward_euler')
+    _assign(domain, properties)
+    if half:
+        physics.add_periodic_condition(periodic_condition(
+            'half', ['y_lo'], {'source_face': 'y_lo', 'periodicity': 'antiperiodic', 'transform': 'rotation',
+                               'sector_angle': 180.0, 'axis': 'z', 'centre_x': 0.0, 'centre_y': 0.0, 'centre_z': 0.0},
+            mesh.window))
+    rotor = _polar(mesh.centroids())[0] < _SLIDING
+    physics.add_sliding_interface('rotor', rotor, 'z', (0.0, 0.0, 0.0), segments, speed, initial_angle)
+    return physics
+
+
+def _run(physics, steps=_STEPS):
+    """[(element B (n, 3), scalars)] after each step."""
+    physics.finalize()
+    records = []
+    for index in range(steps):
+        physics.step(index * _STEP, _STEP)
+        flux = np.stack([physics._element_values[f'B_{axis}'] for axis in 'xyz'], axis=1)
+        records.append((flux.copy(), physics.scalars()))
+    return records
+
+
+def _turned(vectors, angle):
+    cosine, sine = math.cos(angle), math.sin(angle)
+    return np.column_stack([cosine * vectors[:, 0] - sine * vectors[:, 1], sine * vectors[:, 0]
+                            + cosine * vectors[:, 1], vectors[:, 2]])
+
+
+def _match(source, target):
+    """Index into target of each source point (nearest)."""
+    from scipy.spatial import cKDTree
+    distance, nearest = cKDTree(target).query(source)
+    if distance.max() > 1e-9:
+        raise RuntimeError(f'sliding self-test: an element centroid has no image ({distance.max():.3g} m)')
+    return nearest
+
+
+def _pm_field(points, theta):
+    """Closed-form B (n, 3) of the rotor magnet at angle theta outside it (ideal iron at the outer radius)."""
+    radius, phi = _polar(points)
+    scale = 0.5 * _REMANENCE * _MAGNET ** 2
+    radial = scale * (1.0 / _OUTER ** 2 + 1.0 / radius ** 2) * np.cos(phi - theta)
+    tangential = scale * (1.0 / radius ** 2 - 1.0 / _OUTER ** 2) * np.sin(phi - theta)
+    return np.column_stack([radial * np.cos(phi) - tangential * np.sin(phi),
+                            radial * np.sin(phi) + tangential * np.cos(phi), np.zeros(radius.size)])
+
+
+def _check_rotor(_):
+    """Case A (full) and B (half model)."""
+    pitch = 2.0 * math.pi / _SEGMENTS
+    mesh = _mesh()
+    centroids = mesh.centroids()
+    radius = _polar(centroids)[0]
+    stator, rotor = np.flatnonzero(radius > _SLIDING), np.flatnonzero(radius < _SLIDING)
+    records = _run(_physics(mesh, _properties(mesh, ring=False)))
+    checks = SubChecks()
+    first = records[0][0]
+    invariance, frame = 0.0, 0.0
+    scale = float(np.abs(first).max())
+    for step, (flux, _) in enumerate(records[1:], start=1):
+        image = _match(_turned(centroids[stator], step * pitch), centroids)
+        invariance = max(invariance, float(np.abs(flux[image] - _turned(first[stator], step * pitch)).max()) / scale)
+        frame = max(frame, float(np.abs(flux[rotor] - first[rotor]).max()) / scale)
+    checks.add_error('stator_field_turns', invariance, _ROUND_OFF)
+    checks.add_error('rotor_frame_field_stays', frame, _ROUND_OFF)
+    flux, scalars = records[-1]
+    theta = _STEPS * pitch
+    exact = _pm_field(centroids[stator], theta)
+    weights = mesh.volumes(stator)[:, None]
+    amplitude = float(np.sum(weights * flux[stator] * exact) / np.sum(weights * exact * exact))
+    residual = math.sqrt(float(np.sum(weights * (flux[stator] - exact) ** 2) / np.sum(weights * exact ** 2)))
+    checks.add_error('stator_field_amplitude', abs(amplitude - 1.0), _FIELD_AMPLITUDE, amplitude=amplitude)
+    checks.add_error('stator_field_residual', residual, _FIELD_RESIDUAL)
+    energy = scalars['energy']
+    checks.add_relative('energy_stays', energy, records[0][1]['energy'], _ROUND_OFF)
+    checks.add_error('static_tie_work', abs(scalars['mechanical_energy']) / energy, _STATIC_WORK)
+    checks.add_error('balance', abs(scalars['energy_balance_error']) / energy, _BALANCE_TOLERANCE)
+    checks.add_relative('angle', scalars['rotor_angle'], math.degrees(theta), 1e-12)
+    # B: the half model (180 deg antiperiodic) against the full one
+    half_mesh = _mesh(half=True)
+    half_records = _run(_physics(half_mesh, _properties(half_mesh, ring=False), half=True))
+    half_centroids = half_mesh.centroids()
+    half_stator = np.flatnonzero(_polar(half_centroids)[0] > _SLIDING)
+    image = _match(half_centroids[half_stator], centroids)
+    worst = max(float(np.abs(half_flux[half_stator] - full_flux[image]).max())
+                for (half_flux, _), (full_flux, _) in zip(half_records, records)) / scale
+    checks.add_error('half_model_field', worst, _ROUND_OFF)
+    checks.add_relative('half_model_energy', half_records[-1][1]['energy'], energy, _ROUND_OFF)
+    checks.add_error('half_model_balance', abs(half_records[-1][1]['energy_balance_error']) / energy,
+                     _BALANCE_TOLERANCE)
+    return checks.result(energy=energy, elements=[mesh.n_elements, half_mesh.n_elements])
+
+
+def _check_torque(_):
+    """Case C: rotor magnet in the uniform bore field of a stator magnet ring."""
+    pitch = 2.0 * math.pi / _SEGMENTS
+    start = 4 * pitch   # 45 deg: sin theta large over the run
+    mesh = _mesh()
+    records = _run(_physics(mesh, _properties(mesh, ring=True), initial_angle=math.degrees(start)), steps=3)
+    bore = _RING_REMANENCE * (_RING[1] ** 2 - _RING[0] ** 2) / (2.0 * _OUTER ** 2)
+    amplitude = math.pi * _MAGNET ** 2 * _HEIGHT * _REMANENCE / MU0 * bore   # T = -amplitude sin theta
+    checks = SubChecks()
+    worst = 0.0
+    for step, (_, scalars) in enumerate(records, start=1):
+        theta = start + step * pitch
+        worst = max(worst, abs(scalars['rotor_torque'] + amplitude * math.sin(theta)) / amplitude)
+    checks.add_error('maxwell_torque', worst, _TORQUE_TOLERANCE)
+    angles = [start + step * pitch for step in (1, len(records))]
+    work = records[-1][1]['mechanical_energy'] - records[0][1]['mechanical_energy']
+    expected = amplitude * (math.cos(angles[1]) - math.cos(angles[0]))   # int T dtheta
+    checks.add_error('tie_work', abs(work - expected) / abs(expected), _WORK_TOLERANCE, work=work, expected=expected)
+    energy = records[-1][1]['energy']
+    checks.add_error('balance', abs(records[-1][1]['energy_balance_error']) / abs(energy), _BALANCE_TOLERANCE)
+    return checks.result(torque_amplitude=amplitude, torques=[scalars['rotor_torque'] for _, scalars in records])
+
+
+def _check_drive_and_refusals(_):
+    """drive_off_side on the polar mesh and the refusals of add_sliding_interface / the build."""
+    from .sliding3d import drive_off_side
+    mesh = _mesh()
+    rotor = _polar(mesh.centroids())[0] < _SLIDING
+    edges = mesh.edges.astype(np.int64)
+    random = np.random.default_rng(7)
+    potential = random.standard_normal(mesh.n_points)
+    rotor_nodes = np.zeros(mesh.n_points, dtype=bool)
+    rotor_nodes[mesh.tets[rotor]] = True
+    values = potential[edges[:, 1]] - potential[edges[:, 0]]   # curl-free everywhere
+    off_rotor = ~(rotor_nodes[edges[:, 0]] | rotor_nodes[edges[:, 1]])
+    values[off_rotor] += random.standard_normal(int(off_rotor.sum()))   # a current outside the rotor
+    radius = _polar(mesh.points)[0]
+    natural = np.abs(radius - _OUTER) < 1e-9   # the bare iron cylinder (z faces: insulation)
+    moved = drive_off_side(mesh, values, rotor, natural, 'sliding self-test')
+    n_points = np.int64(mesh.n_points)
+    keys = edges[:, 0] * n_points + edges[:, 1]
+    faces = np.sort(mesh.faces.astype(np.int64), axis=1)
+
+    def circulation(edge_values):
+        def edge(a, b):
+            return edge_values[np.searchsorted(keys, faces[:, a] * n_points + faces[:, b])]
+        return edge(0, 1) + edge(1, 2) - edge(0, 2)
+
+    rotor_edges = np.unique(mesh.element_edges[rotor])
+    checks = SubChecks()
+    checks.add('zero_on_rotor', not np.any(moved[rotor_edges]), float(np.abs(moved[rotor_edges]).max()))
+    checks.add_error('circulations_kept', float(np.abs(circulation(moved) - circulation(values)).max()), 1e-10)
+    checks.add_error('natural_nodes_untouched', float(np.abs(moved - values)[
+        natural[edges[:, 0]] & natural[edges[:, 1]]].max(initial=0.0)), 1e-12)
+    looped = values.copy()
+    looped[rotor_edges[0]] += 1.0   # a circulation inside the rotor: not curl-free
+    checks.add_raises('refuses_rotor_current', lambda: drive_off_side(mesh, looped, rotor, natural, 'self-test'))
+    properties = _properties(mesh, ring=False)
+    checks.add_raises('refuses_not_step_locked', lambda: _physics(mesh, properties, speed=0.5 * _SPEED))
+    checks.add_raises('refuses_other_segments',
+                      lambda: _physics(mesh, properties, segments=12, speed=60.0 / (12 * _STEP)).finalize())
+    radius = _polar(mesh.centroids())[0]
+    conducting = dict(properties, sigma_dc_xx=np.where((radius > 14.0 * _MM) & (radius < 16.0 * _MM), 1e6,
+                                                         0.0).astype(np.float32))
+    checks.add_raises('refuses_conductor_at_surface', lambda: _physics(mesh, conducting).finalize())
+    return checks.result(edges=int(mesh.n_edges))
+
+
+def _check_dynamic(_):
+    """Case D: the rotor magnet in the bore field of the stator ring, motion 'dynamic' from 45 deg at rest."""
+    from .solver_transient_fem3d import MagneticTransientFEMPhysics3D
+    from ...fem.domain3d import TetrahedronDomain
+    pitch = 2.0 * math.pi / _SEGMENTS
+    start = 4 * pitch
+    mesh = _mesh()
+    domain = TetrahedronDomain(mesh, backend='cpu')
+    physics = MagneticTransientFEMPhysics3D(domain, _STEP, discretization='linear', time_scheme='backward_euler')
+    _assign(domain, _properties(mesh, ring=True))
+    physics.add_sliding_interface('rotor', _polar(mesh.centroids())[0] < _SLIDING, 'z', (0.0, 0.0, 0.0), _SEGMENTS,
+                                  0.0, math.degrees(start), motion='dynamic', inertia=_INERTIA)
+    physics.finalize()
+    sliding = physics._sliding
+    bore = _RING_REMANENCE * (_RING[1] ** 2 - _RING[0] ** 2) / (2.0 * _OUTER ** 2)
+    amplitude = math.pi * _MAGNET ** 2 * _HEIGHT * _REMANENCE / MU0 * bore   # T = -amplitude sin theta
+    kick = amplitude * _STEP / _INERTIA   # speed change per step of the full torque amplitude [rad/s]
+    checks = SubChecks()
+    offset, speed_error = 0.0, 0.0
+    omega = 0.0
+    for index in range(_STEPS):
+        physics.step(index * _STEP, _STEP)
+        offset = max(offset, abs(sliding.field_angle - sliding.theta) / pitch)
+        # the motion's torque is the field's at a position within half a pitch of the integrated angle (or interpolated
+        # between two neighbours there): the closed form at the integrated angle, within the Maxwell tolerance + pitch
+        # / 2
+        expected = omega - kick * math.sin(sliding.theta)
+        speed_error = max(speed_error, abs(sliding.omega - expected) / kick)
+        omega = sliding.omega
+    scalars = physics.scalars()
+    checks.add_bound('field_within_half_pitch', offset, 0.5 + 1e-9)
+    checks.add_error('speed_steps', speed_error, _TORQUE_TOLERANCE + 0.5 * pitch)
+    checks.add('swings_back', sliding.omega < 0.0 and sliding.theta < start, math.degrees(sliding.theta))
+    checks.add_relative('angle_scalar', scalars['rotor_angle'], math.degrees(sliding.theta), 1e-12)
+    energy = abs(scalars['energy'])
+    checks.add_error('balance', abs(scalars['energy_balance_error']) / energy, _BALANCE_TOLERANCE)
+    checks.add_bound('motion_iterations', physics.work_counters().get('motion_iterations', 0), _STEPS, at_least=True)
+    return checks.result(angles=list(sliding.angles), speeds=list(sliding.speeds), torque_amplitude=amplitude)
+
+
+def _machine_mesh():
+    from ...fem.prism_layers import polar_prism_mesh
+    return polar_prism_mesh(_RADII, _MACHINE_SEGMENTS, _MACHINE_Z)
+
+
+def _winding(mesh, first):
+    """Racetrack winding from angular cell `first`: the end arcs (cells first .. first + span) in layers 1 and 3, the
+    sides (cells first, first + span) in layer 2."""
+    centroids = mesh.centroids()
+    radius, angle = _polar(centroids)
+    cell = (np.floor(np.mod(angle, 2.0 * math.pi) / (2.0 * math.pi / _MACHINE_SEGMENTS)).astype(np.int64)
+            - first) % _MACHINE_SEGMENTS
+    layer = np.searchsorted(np.asarray(_MACHINE_Z), centroids[:, 2]) - 1
+    ring = (radius > _COIL_RING[0]) & (radius < _COIL_RING[1])
+    arcs = ((layer == 1) | (layer == 3)) & (cell <= _COIL_SPAN)
+    sides = (layer == 2) & ((cell == 0) | (cell == _COIL_SPAN))
+    return ring & (arcs | sides)
+
+
+def _cut(first):
+    """CoilPath cutting the winding where its first side leaves layer 1 (the current crosses there towards +z): the
+    side further along the axis on which the two sides differ most."""
+    from .coils_general3d import CoilPath
+    pitch = 2.0 * math.pi / _MACHINE_SEGMENTS
+    plus, minus = (first + 0.5) * pitch, (first + _COIL_SPAN + 0.5) * pitch
+    difference = (math.cos(plus) - math.cos(minus), math.sin(plus) - math.sin(minus))
+    axis = 0 if abs(difference[0]) >= abs(difference[1]) else 1
+    return CoilPath(terminal='cut', cut_axis='z', cut_position=_MACHINE_Z[2],
+                    cut_side=('+' if difference[axis] > 0.0 else '-') + 'xy'[axis])
+
+
+def _machine_run(phases=None):
+    """(physics, coils, MachineOutputs.evaluate) after one electrical period; phases: (k) current phases [deg] of
+    the loaded run (amplitude _CURRENT), None: open circuit."""
+    from .machine_outputs import MachineOutputs
+    mesh = _machine_mesh()
+    physics = _physics(mesh, _properties(mesh, ring=False), segments=_MACHINE_SEGMENTS, speed=_MACHINE_SPEED)
+    frequency = 1.0 / (_MACHINE_STEPS * _STEP)
+    coils = [physics.add_coil(f'coil_{index}', _winding(mesh, first), 'z', _TURNS,
+                              0.0 if phases is None else _CURRENT, 'sine', frequency,
+                              0.0 if phases is None else phases[index], path=_cut(first))
+             for index, first in enumerate(_COIL_STARTS)]
+    machine = physics.add_step_recorder(MachineOutputs('machine', 'a: coil_0; b: coil_1; c: coil_2', 1))
+    physics.finalize()
+    for index in range(_MACHINE_STEPS):
+        physics.step(index * _STEP, _STEP)
+    return physics, coils, machine.evaluate(physics)
+
+
+def _closed_form_linkage(mesh, coil):
+    """(lambda at theta 0, at 90 deg) [Wb] of the coil in the closed-form rotor field: int T . B dV (the solver's
+    load . A) over the stator elements its T (moved off the rotor at the build) reaches; lambda(theta) = cos theta
+    lambda_0 + sin theta lambda_90."""
+    from ...fem.assembly3d import rule_values_3d
+    from ...fem.dofs3d import nedelec_dofs_3d
+    from ...fem.quadrature3d import tetrahedron_rule
+    from .lorentz3d import rule_positions
+    touched = np.zeros(mesh.n_edges, dtype=bool)
+    touched[np.flatnonzero(coil.per_ampere)] = True
+    stator = _polar(mesh.centroids())[0] > _SLIDING
+    elements = np.flatnonzero(stator & touched[mesh.element_edges].any(axis=1))
+    field, _, weights = rule_values_3d(nedelec_dofs_3d(mesh, 1), coil.per_ampere, elements, 2)
+    points = rule_positions(mesh, elements, tetrahedron_rule(2).points)
+    return tuple(float(np.einsum('mqc,mqc,mq->', field, _pm_field(points.reshape(-1, 3), theta).reshape(points.shape),
+                                 weights)) for theta in (0.0, 0.5 * math.pi))
+
+
+def _check_machine(_):
+    """Case E: machine outputs of the PM rotor with three stator coils."""
+    physics, coils, opened = _machine_run()
+    first, quarter = _closed_form_linkage(physics.domain.mesh, coils[0])
+    expected = math.hypot(first, quarter)
+    values = opened['values']
+    checks = SubChecks()
+    checks.add_relative('k_e_closed_form', values['k_e'], expected, _KE_TOLERANCE)
+    checks.add_relative('psi_d_open_circuit', values['psi_d'], values['k_e'], _DQ_TOLERANCE)
+    # q-axis currents: i_k = I d lambda_k / d theta / Lambda, lambda_a = cos theta lambda_0 + sin theta lambda_90 and
+    # phase k the phase a coil turned by 2 pi k / 3: i_k = I sin(omega t + beta - alpha_k), T = (3/2) Lambda I
+    beta = math.atan2(quarter, -first)
+    phases = [math.degrees(beta - 2.0 * math.pi * index / 3.0) for index in range(3)]
+    _, _, loaded = _machine_run(phases)
+    loaded_values = loaded['values']
+    torque_dq = loaded_values['torque_dq']
+    checks.add_relative('torque_dq', torque_dq, 1.5 * values['k_e'] * _CURRENT, _DQ_TOLERANCE)
+    maxwell = loaded_values['torque_mean'] - values['torque_mean']   # less the open-circuit (cogging) mean
+    checks.add_relative('maxwell_torque_vs_dq', maxwell, torque_dq, _MACHINE_TORQUE_TOLERANCE)
+    return checks.result(k_e=values['k_e'], closed_form=expected, torque_dq=torque_dq, maxwell=maxwell,
+                         warnings=opened['warnings'] + loaded['warnings'])
+
+
+_NOTE = ('Polar slab of polar_prism_mesh (radii ' + ', '.join(f'{value / _MM:g}' for value in _RADII) + f' mm, '
+         f'{_SEGMENTS} angular cells, one {_HEIGHT / _MM:g} mm layer, insulation on z, the bare outer cylinder an '
+         f'ideal iron boundary), rotor inside {_SLIDING / _MM:g} mm, linear elements, backward Euler, one segment per '
+         f'step of {_STEP:g} s. error = number of failed sub-checks, tolerance 0.')
+
+TRANSIENT_3D_SLIDING_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_pm_rotor',
+        label='Magnetic fields transient 3D: PM rotor turning across a sliding interface (full and half model)',
+        description=(
+            f'CPU, scripted: a {_MAGNET / _MM:g} mm PM rotor ({_REMANENCE:g} T along x) turning {_STEPS} segments. '
+            f'Stator B at step m = the first step\'s turned by m - 1 pitches and the rotor-frame B unchanged '
+            f'({_ROUND_OFF:g}), the stator B against the closed form (projection {_FIELD_AMPLITUDE:g}, L2 '
+            f'{_FIELD_RESIDUAL:g}), energy constant, the trapezoid tie work ~0 ({_STATIC_WORK:g} of the energy), '
+            f'the balance ({_BALANCE_TOLERANCE:g}), the angle; a 180 deg antiperiodic half model gives the same '
+            f'stator B and energy ({_ROUND_OFF:g}). {_NOTE}'),
+        specs=lambda: {}, check=_check_rotor, max_wall_time=120.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_torque',
+        label='Magnetic fields transient 3D: sliding-interface torque on a PM rotor in a stator magnet field',
+        description=(
+            f'CPU, scripted: the PM rotor from 45 deg plus a stator ring {_RING[0] / _MM:g}-{_RING[1] / _MM:g} mm '
+            f'({_RING_REMANENCE:g} T along x): T = -pi a^2 L (B_r / mu0) B_s sin theta with the bore field B_s = '
+            f'B_rs (R2^2 - R1^2) / (2 R^2); the Maxwell-stress torque per step ({_TORQUE_TOLERANCE:g} of its '
+            f'amplitude), the tie work of steps 2-3 against int T dtheta ({_WORK_TOLERANCE:g}), the balance. {_NOTE}'),
+        specs=lambda: {}, check=_check_torque, max_wall_time=120.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_dynamic',
+        label='Magnetic fields transient 3D: dynamic sliding rotor swinging in a stator magnet field',
+        description=(
+            f'CPU, scripted: the PM rotor of the torque case with motion dynamic (inertia {_INERTIA:g} kg m^2) from 45 '
+            f'deg at rest, {_STEPS} steps: the field within half a pitch of the integrated angle, each step\'s speed '
+            f'change against dt / J x the closed-form torque at the integrated angle ({_TORQUE_TOLERANCE:g} + '
+            f'pitch / 2 of the full torque\'s change), the swing back towards 0, the field balance. {_NOTE}'),
+        specs=lambda: {}, check=_check_dynamic, max_wall_time=120.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_machine_outputs',
+        label='Magnetic fields transient 3D: machine outputs of a PM rotor with three stator coils',
+        description=(
+            f'CPU, scripted: the PM rotor at {_MACHINE_SPEED:g} rpm in a {_MACHINE_SEGMENTS}-cell slab of five layers '
+            f'(z edges ' + ', '.join(f'{value / _MM:g}' for value in _MACHINE_Z) + ' mm) with three '
+            f'{_TURNS}-turn racetrack coils (path computed, cut terminals; sides at {_COIL_RING[0] / _MM:g}-'
+            f'{_COIL_RING[1] / _MM:g} mm, 90 deg apart) 120 deg apart, one electrical period of {_MACHINE_STEPS} '
+            f'steps recorded by MachineOutputs: k_e against the closed-form flux linkage ({_KE_TOLERANCE:g}), psi_d '
+            f'against k_e ({_DQ_TOLERANCE:g}); with {_CURRENT:g} A q-axis currents torque_dq against (3/2) k_e I '
+            f'({_DQ_TOLERANCE:g}) and the Maxwell-stress mean torque (less the open-circuit mean) against torque_dq '
+            f'({_MACHINE_TORQUE_TOLERANCE:g}). Linear elements, backward Euler, insulation on z, the outer cylinder an '
+            'ideal iron boundary.'),
+        specs=lambda: {}, check=_check_machine, max_wall_time=180.0),
+    SelfTestCase(
+        name='magnetic_transient_3d_sliding_rules',
+        label='Magnetic fields transient 3D: sliding-interface coil drive field and refusals',
+        description=(
+            'CPU, scripted: drive_off_side moves a drive field T (curl-free on the rotor) off the rotor: zero on '
+            'every rotor edge, every face circulation (the current) kept to 1e-10, unchanged on the natural outer '
+            'faces; refused with a circulation inside the rotor. Refusals: a rotor not step-locked, a surface not '
+            f'meshed with the given segments, a conductor touching the surface. {_NOTE}'),
+        specs=lambda: {}, check=_check_drive_and_refusals, max_wall_time=60.0),
+)

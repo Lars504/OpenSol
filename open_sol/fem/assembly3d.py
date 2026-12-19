@@ -1,16 +1,18 @@
-"""Assembly on a TetrahedronMesh: the Nedelec curl-curl and vector mass matrices with
-diagonal-tensor coefficients at quadrature points (PML stretch tensors, diagonal anisotropy); Lagrange P1 / P2
+"""Assembly on a TetrahedronMesh: the Nedelec curl-curl and vector mass matrices with diagonal or full symmetric
+tensor coefficients at quadrature points (PML stretch tensors, anisotropy, infinite-element layers); Lagrange P1 / P2
 stiffness (full 3 x 3 tensors), mass, volume / point / gradient loads, face (Robin / Neumann) masses and loads, face
-surface-gradient stiffness (tangential Laplacian of a wall), element
-integrals, field values at rule points; Dirichlet elimination (fem.assembly's, dimension-free). Affine elements; the
-Nedelec blocks also on curved (P2 isoparametric) elements. Host numpy, scipy inside functions."""
+surface-gradient stiffness (tangential Laplacian of a wall), element integrals, field values at rule points or shared
+reference points; Dirichlet elimination (fem.assembly's, dimension-free). Affine elements; the Nedelec blocks also on
+curved (P2 isoparametric) elements. Host numpy, scipy inside functions."""
 # Coefficients: a number, per-element values over the WHOLE mesh ((n_elements,) isotropic, (n_elements, 3) diagonal,
-# Lagrange stiffness also (n_elements, 3, 3) full), or a callable f(points (m, q, 3), mesh elements (m,)) -> (m, q) /
-# (m, q, 3) / (m, q, 3, 3) at the quadrature points. Face coefficients: a number, per mesh face (n_faces,), or f(points
-# (k, q, 3), faces (k,)) -> (k, q). The default rule degree 2 x degree is exact for affine elements with
-# element-constant coefficients; a varying coefficient (PML, x / y / z expressions) wants 2 more. Unconjugated
-# products: complex coefficients give complex symmetric matrices. `elements` = None (all), indices or a bool mask; the
-# matrices keep the full dof numbering (rows of dofs no listed element touches stay empty).
+# Lagrange stiffness and the Nedelec matrices also (n_elements, 3, 3) full), or a callable f(points (m, q, 3), mesh
+# elements (m,)) -> (m, q) / (m, q, 3) / (m, q, 3, 3) at the quadrature points. Nedelec full tensors must be symmetric
+# (complex symmetric for complex ones; checked to _SYMMETRY_RTOL): T = P^T C P folds to the 6 pairs of _NEDELEC_PAIRS.
+# Face coefficients: a number, per mesh face (n_faces,), or f(points (k, q, 3), faces (k,)) -> (k, q). The default
+# rule degree 2 x degree is exact for affine elements with element-constant coefficients; a varying coefficient (PML,
+# x / y / z expressions) wants 2 more. Unconjugated products: complex coefficients give complex symmetric matrices.
+# `elements` = None (all), indices or a bool mask; the matrices keep the full dof numbering (rows of dofs no listed
+# element touches stay empty).
 # Lagrange stiffness / mass (S4): an element-constant coefficient (number / per-element values) takes the affine
 # reference form (one (m, 9) @ (9, n n) product, or c |det J| x the reference mass), only callables (and the varying
 # elements of a SplitCoefficient: the PML shell) are integrated point by point. A dof map's element set assembled
@@ -26,6 +28,11 @@ Nedelec blocks also on curved (P2 isoparametric) elements. Host numpy, scipy ins
 # bincount.
 # The free restriction is fixed_pattern.free_restriction (kept per pattern arrays: K, M, W and later calls share it).
 # nedelec_blocks_3d stays public (raw stacks for callers that edit blocks; the curved split per call / chunk).
+# Nedelec SplitCoefficient (an infinite-element layer: the constant part on ordinary elements, the callable on the
+# `varying` ones at SplitCoefficient.degree, None = the call's): nedelec_blocks_3d groups the element list once per
+# call by the (curl, mass) parts and runs each group through the plain path (one group: no copy), so ordinary elements
+# keep the affine reference form; curl and mass may be split by different masks / degrees. Diagonal coefficients stay
+# on the cheaper (m, 3 c, 6) pair maps; full ones go through the (m, 6, 6) pair-pair maps (_pair_pair_maps).
 # Curved elements (TetrahedronMesh.curved_elements, fem.curved3d): nedelec_blocks_3d splits the element list once per
 # call into straight elements (the affine path, unchanged) and curved ones, integrated point by point with the P2 map
 # (per-point P = J / det J, J^-T; weights |det J| w; callables see the curved points) at the rule degree +
@@ -35,13 +42,13 @@ import functools
 import hashlib
 import math
 import weakref
-from dataclasses import dataclass
 
 import numpy as np
 
 from .assembly import (PATTERN_MAX_SLOT_BYTES, PATTERN_REUSE_CALLS, DirichletSystem,   # noqa: F401
-                       _tensor_blocks, _to_csr, append_blocks, blocks_csr, eliminate_dirichlet,
-                       restrict)   # DirichletSystem, eliminate_dirichlet, restrict, PATTERN_REUSE_CALLS re-exported
+                       SplitCoefficient, _tensor_blocks, _to_csr, append_blocks, blocks_csr, eliminate_dirichlet,
+                       restrict)   # DirichletSystem, eliminate_dirichlet, restrict, PATTERN_REUSE_CALLS,
+#                                    SplitCoefficient (one class for 2D and 3D) re-exported
 from .elements3d import (lagrange_basis_3d, nedelec_basis_3d, piola_vectors_3d,
                          tetrahedron_geometry)
 from .fixed_pattern import scatter_add
@@ -75,22 +82,37 @@ def _element_list(mesh, elements) -> np.ndarray:
     return np.unique(elements.astype(np.int64))
 
 
-def coefficient_at(coefficient, points, elements, n_elements, n_points) -> np.ndarray:
+def coefficient_at(coefficient, points, elements, n_elements, n_points, full=False) -> np.ndarray:
     """(m, q, 3) diagonal-tensor values of a coefficient (module header forms) on elements (m,) at q points
-    (points (m, q, 3), only read by callables)."""
+    (points (m, q, 3), only read by callables); with full, a full symmetric tensor ((n_elements, 3, 3), a callable's
+    (m, q, 3, 3)) comes back folded (m, q, 6) in _NEDELEC_PAIRS order (callers branch on the last axis: 3 or 6);
+    without, a full tensor raises (diagonal-only consumers, e.g. fem.envelope3d)."""
+    if isinstance(coefficient, SplitCoefficient):
+        raise ValueError('coefficient_at: a SplitCoefficient is resolved per element part by nedelec_blocks_3d, not at '
+                         'points (this consumer takes no SplitCoefficient)')
     if callable(coefficient):
         values = np.asarray(coefficient(points, elements))
+        tensor = values.ndim == 4
     else:
         values = np.asarray(coefficient)
+        tensor = values.ndim == 3
         if values.ndim == 0:
             values = np.broadcast_to(values, (len(elements), n_points))
-        elif values.shape[0] == n_elements and values.ndim in (1, 2):
+        elif values.shape[0] == n_elements and (values.ndim in (1, 2) or values.shape[1:] == (3, 3)):
             values = values[elements]
-            values = np.broadcast_to(values[:, None] if values.ndim == 1 else values[:, None, :],
+            values = np.broadcast_to(values.reshape((len(elements), 1) + values.shape[1:]),
                                      (len(elements), n_points) + values.shape[1:])
         else:
             raise ValueError(f'coefficient of shape {values.shape}: expected a number, ({n_elements},), '
-                             f'({n_elements}, 3) or a callable')
+                             f'({n_elements}, 3), ({n_elements}, 3, 3) or a callable')
+    if tensor:
+        if not full:
+            raise ValueError(f'coefficient of shape {values.shape}: a full 3 x 3 tensor where this consumer takes '
+                             'diagonal coefficients only')
+        if values.shape != (len(elements), n_points, 3, 3):
+            raise ValueError(f'tensor coefficient values have shape {values.shape}, expected ({len(elements)}, '
+                             f'{n_points}, 3, 3)')
+        return _folded_symmetric(values)
     if values.ndim == 2:
         values = np.repeat(values[..., None], 3, axis=2)
     if values.shape != (len(elements), n_points, 3):
@@ -100,8 +122,8 @@ def coefficient_at(coefficient, points, elements, n_elements, n_points) -> np.nd
 
 def assemble_nedelec_3d(dofs, curl_coefficient=None, mass_coefficient=None, elements=None, degree=None) -> tuple:
     """(K, M) scipy CSR (n_dofs, n_dofs): K = int curl W_i . nu curl W_j, M = int W_i . eps W_j over `elements` (None =
-    all, indices or a bool mask) with diagonal-tensor coefficients nu = curl_coefficient, eps = mass_coefficient (None
-    skips that matrix: None returned); rule degree default 2 x the Nedelec degree (nedelec_blocks_3d); blocks streamed
+    all, indices or a bool mask) with coefficients nu = curl_coefficient, eps = mass_coefficient (module header forms,
+    diagonal or full symmetric, or a SplitCoefficient; None skips that matrix: None returned); rule degree default 2 x the Nedelec degree (nedelec_blocks_3d); blocks streamed
     into one kept pattern (assemble_nedelec_parts_3d)."""
     def blocks(chunk):
         return nedelec_blocks_3d(dofs, curl_coefficient, mass_coefficient, chunk, degree)[1:]
@@ -239,12 +261,18 @@ def _kept_nedelec_slots(dofs, base, listed, lengths, stream_elements, groups):
 def nedelec_blocks_3d(dofs, curl_coefficient=None, mass_coefficient=None, elements=None, degree=None) -> tuple:
     """(elements (m,) int64 ascending, K blocks (m, n, n) or None, M blocks or None) of assemble_nedelec_3d before the
     sparse sum. Every block is T_ab against reference products (module constant _NEDELEC_PAIRS): T = P^T nu P |det J|
-    per element (affine form) or per rule point (callables), P = J / det J for curls, J^-T for vectors."""
+    per element (affine form) or per rule point (callables), P = J / det J for curls, J^-T for vectors; nu / eps
+    diagonal or full symmetric (module header forms), or a SplitCoefficient (its varying elements by quadrature at its
+    degree, None = this call's; module header)."""
     if dofs.family != 'nedelec':
         raise ValueError('assemble_nedelec_3d needs a Nedelec dof map')
     mesh = dofs.mesh
     elements = _element_list(mesh, elements)
     rule_degree = 2 * dofs.order if degree is None else int(degree)
+    if isinstance(curl_coefficient, SplitCoefficient) or isinstance(mass_coefficient, SplitCoefficient):
+        curl_blocks, mass_blocks = _split_nedelec_blocks(dofs, curl_coefficient, mass_coefficient, elements,
+                                                         rule_degree)
+        return elements, curl_blocks, mass_blocks
     curved = mesh.curved_elements()[elements] if mesh.edge_midpoints is not None else None
     if curved is not None and curved.any():   # module header: straight and curved parts, back in element order
         straight_part = _affine_nedelec_blocks(dofs, curl_coefficient, mass_coefficient, elements[~curved],
@@ -263,6 +291,67 @@ def nedelec_blocks_3d(dofs, curl_coefficient=None, mass_coefficient=None, elemen
         return elements, merged[0], merged[1]
     curl_blocks, mass_blocks = _affine_nedelec_blocks(dofs, curl_coefficient, mass_coefficient, elements, rule_degree)
     return elements, curl_blocks, mass_blocks
+
+
+def _split_parts(coefficient, elements, n_elements, rule_degree) -> tuple:
+    """(bool (m,) varying flags over elements or None, ((coefficient, rule degree) of the constant part[, of the
+    varying part])) of a Nedelec coefficient: a SplitCoefficient gives two parts, anything else (None too) one."""
+    if not isinstance(coefficient, SplitCoefficient):
+        return None, ((coefficient, rule_degree),)
+    constant = coefficient.constant
+    if constant is None or callable(constant) or isinstance(constant, SplitCoefficient):
+        raise ValueError('SplitCoefficient.constant must be a number or per-element values (nedelec_blocks_3d)')
+    if not callable(coefficient.function):
+        raise ValueError('SplitCoefficient.function must be a callable f(points, elements) (nedelec_blocks_3d)')
+    varying = np.asarray(coefficient.varying)
+    if varying.dtype != bool or varying.shape != (n_elements,):
+        raise ValueError(f'SplitCoefficient.varying must be bool ({n_elements},), got {varying.dtype} {varying.shape}')
+    degree = rule_degree if coefficient.degree is None else int(coefficient.degree)
+    return varying[elements], ((constant, rule_degree), (coefficient.function, degree))
+
+
+def _split_nedelec_blocks(dofs, curl_coefficient, mass_coefficient, elements, rule_degree) -> tuple:
+    """(K blocks, M blocks) (m, n, n) or None of nedelec_blocks_3d with a SplitCoefficient: the elements grouped by
+    their (curl part, mass part), each group through the plain nedelec_blocks_3d (curl and mass in one call when
+    their degrees agree), the blocks back in element order (a single group: its blocks, no copy)."""
+    n_elements = dofs.mesh.n_elements
+    curl_flags, curl_parts = _split_parts(curl_coefficient, elements, n_elements, rule_degree)
+    mass_flags, mass_parts = _split_parts(mass_coefficient, elements, n_elements, rule_degree)
+    stacks = [None, None]
+    for curl_label, (curl_part, curl_degree) in enumerate(curl_parts):
+        for mass_label, (mass_part, mass_degree) in enumerate(mass_parts):
+            selected = np.ones(len(elements), dtype=bool)
+            if curl_flags is not None:
+                selected &= curl_flags == bool(curl_label)
+            if mass_flags is not None:
+                selected &= mass_flags == bool(mass_label)
+            positions = np.flatnonzero(selected)
+            if not positions.size:
+                continue
+            subset = elements[positions]
+            if curl_part is None or mass_part is None or curl_degree == mass_degree:
+                part_degree = mass_degree if curl_part is None else curl_degree
+                _, curl_blocks, mass_blocks = nedelec_blocks_3d(dofs, curl_part, mass_part, subset, part_degree)
+            else:
+                curl_blocks = nedelec_blocks_3d(dofs, curl_part, None, subset, curl_degree)[1]
+                mass_blocks = nedelec_blocks_3d(dofs, None, mass_part, subset, mass_degree)[2]
+            for index, blocks in enumerate((curl_blocks, mass_blocks)):
+                if blocks is not None:
+                    stacks[index] = _placed(stacks[index], blocks, positions, len(elements))
+    return (_stacked(stacks[0], curl_coefficient, dofs.n_local), _stacked(stacks[1], mass_coefficient, dofs.n_local))
+
+
+def _placed(stack, blocks, positions, count) -> np.ndarray:
+    """The (count, n, n) stack with a group's blocks written at positions (ascending): the blocks themselves when the
+    group is every element, else allocated on the first group, widened to complex when a later group is complex."""
+    if stack is None and len(positions) == count:
+        return blocks
+    if stack is None:
+        stack = np.empty((count,) + blocks.shape[1:], dtype=blocks.dtype)
+    elif np.iscomplexobj(blocks) and not np.iscomplexobj(stack):
+        stack = stack.astype(np.complex128)
+    stack[positions] = blocks
+    return stack
 
 
 def _affine_nedelec_blocks(dofs, curl_coefficient, mass_coefficient, elements, rule_degree) -> tuple:
@@ -299,7 +388,7 @@ def _stacked(blocks, coefficient, n_local):
 def curved_nedelec_blocks(dofs, curl_coefficient, mass_coefficient, elements, rule_degree) -> tuple:
     """(K blocks, M blocks) (m, n, n) or None of mesh elements (int (m,)) through their P2 map (fem.curved3d; on an
     element with straight midpoints exactly the affine blocks): per rule point P = J / det J (curls), J^-T (vectors),
-    weights |det J| w, the coefficient at the curved points (module header forms)."""
+    weights |det J| w, the coefficient (diagonal or full symmetric) at the curved points (module header forms)."""
     from .curved3d import p2_geometry
     mesh = dofs.mesh
     elements = np.asarray(elements, dtype=np.int64)
@@ -314,9 +403,13 @@ def curved_nedelec_blocks(dofs, curl_coefficient, mass_coefficient, elements, ru
             if coefficient is None:
                 continue
             maps = jacobian / determinant[..., None, None] if kind == 'curl' else inverse.swapaxes(-1, -2)
-            pair_maps = maps[..., :, _PAIR_FIRST] * maps[..., :, _PAIR_SECOND]   # (m, q, 3 c, 6)
-            values = coefficient_at(coefficient, points, chunk, mesh.n_elements, n_points) * weights[..., None]
-            tensor = np.einsum('mqc,mqck->mqk', values, pair_maps).reshape(len(chunk), -1)
+            values = coefficient_at(coefficient, points, chunk, mesh.n_elements, n_points, full=True)
+            values = values * weights[..., None]
+            if values.shape[-1] == 6:   # full symmetric: (m, q, 6 l, 6 k) pair-pair maps per point
+                tensor = np.einsum('mql,mqlk->mqk', values, _pair_pair_maps(maps)).reshape(len(chunk), -1)
+            else:
+                pair_maps = maps[..., :, _PAIR_FIRST] * maps[..., :, _PAIR_SECOND]   # (m, q, 3 c, 6)
+                tensor = np.einsum('mqc,mqck->mqk', values, pair_maps).reshape(len(chunk), -1)
             blocks = _real_products(tensor, _nedelec_point_products(dofs.order, rule_degree, kind))
             blocks = blocks.reshape(len(chunk), dofs.n_local, dofs.n_local)
             if kind == 'curl':
@@ -352,25 +445,52 @@ def _stored(stack, blocks, start, count) -> np.ndarray:
 _NEDELEC_PAIRS = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
 _PAIR_FIRST = np.array([pair[0] for pair in _NEDELEC_PAIRS])
 _PAIR_SECOND = np.array([pair[1] for pair in _NEDELEC_PAIRS])
+_OFF_DIAGONAL = _PAIR_FIRST != _PAIR_SECOND
+_SYMMETRY_RTOL = 1e-10   # largest |C_cd - C_dc| / max |C| of a full Nedelec tensor (round-off of mapped tensors)
+
+
+def _folded_symmetric(values) -> np.ndarray:
+    """(..., 6) pairs (_NEDELEC_PAIRS order) of symmetric tensors (..., 3, 3), off-diagonal pairs the mean of both
+    triangles; ValueError for an asymmetric tensor (the folded products assume C_cd = C_dc, unconjugated)."""
+    upper = values[..., _PAIR_FIRST, _PAIR_SECOND]
+    lower = values[..., _PAIR_SECOND, _PAIR_FIRST]
+    if upper.size:
+        scale = float(np.abs(upper).max())
+        asymmetry = float(np.abs(upper[..., _OFF_DIAGONAL] - lower[..., _OFF_DIAGONAL]).max())
+        if asymmetry > _SYMMETRY_RTOL * scale:
+            raise ValueError(f'Nedelec tensor coefficient is not symmetric: |C_cd - C_dc| = {asymmetry:.3g} against '
+                             f'max |C| = {scale:.3g} (the folded pair products need C = C^T, unconjugated)')
+    folded = np.array(upper, dtype=np.result_type(upper.dtype, np.float64))
+    folded[..., _OFF_DIAGONAL] = 0.5 * (upper[..., _OFF_DIAGONAL] + lower[..., _OFF_DIAGONAL])
+    return folded
+
+
+def _pair_pair_maps(maps) -> np.ndarray:
+    """(..., 6 l, 6 k) Q of maps P (..., 3 c, 3 a) with T_k = sum_l C_l Q_lk, i.e. T_ab = sum_cd P_ca C_cd P_db folded
+    (k = (a, b), the symmetric C folded l = (c, d), both _NEDELEC_PAIRS order): Q_lk = P_ca P_db + [c != d] P_da P_cb.
+    Rows l < 3 are the diagonal pair maps P_ca P_cb."""
+    c, d = _PAIR_FIRST[:, None], _PAIR_SECOND[:, None]
+    a, b = _PAIR_FIRST[None, :], _PAIR_SECOND[None, :]
+    return maps[..., c, a] * maps[..., d, b] + _OFF_DIAGONAL[:, None] * (maps[..., d, a] * maps[..., c, b])
 
 
 def _mapped_blocks(coefficient, maps, kind, chunk, n_elements, points, weights, absolute, order, degree) -> np.ndarray:
-    """(m, n, n) blocks of one chunk: T (m, [q,] 6) of the maps P (m, 3, 3) and the diagonal coefficient, then one
-    (m, [q] 6) @ ([q] 6, n n) product against the reference products (the point products for a callable)."""
-    pair_maps = maps[:, :, _PAIR_FIRST] * maps[:, :, _PAIR_SECOND]   # (m, 3 c, 6): P_ca P_cb
+    """(m, n, n) blocks of one chunk: T (m, [q,] 6) of the maps P (m, 3, 3) and the diagonal (pair maps) or full
+    symmetric (pair-pair maps) coefficient, then one (m, [q] 6) @ ([q] 6, n n) product against the reference products
+    (the point products for a callable; a complex T as two real GEMMs)."""
     if callable(coefficient):
-        values = coefficient_at(coefficient, points, chunk, n_elements, weights.shape[1]) * weights[..., None]
+        values = coefficient_at(coefficient, points, chunk, n_elements, weights.shape[1], full=True)
+        values = values * weights[..., None]
         products = _nedelec_point_products(order, degree, kind)            # (q 6, n n)
     else:
-        values = coefficient_at(coefficient, None, chunk, n_elements, 1) * absolute[:, None, None]   # (m, 1, 3)
+        values = coefficient_at(coefficient, None, chunk, n_elements, 1, full=True) * absolute[:, None, None]
         products = _nedelec_pair_products(order, degree, kind)             # (6, n n)
-    tensor = np.einsum('mqc,mck->mqk', values, pair_maps).reshape(len(maps), -1)
-    if np.iscomplexobj(tensor):   # two real GEMMs (a complex one would upcast the real products per call)
-        blocks = np.empty((len(maps), products.shape[1]), dtype=np.complex128)
-        blocks.real = np.ascontiguousarray(tensor.real) @ products
-        blocks.imag = np.ascontiguousarray(tensor.imag) @ products
-    else:
-        blocks = tensor @ products
+    if values.shape[-1] == 6:   # full symmetric (m, q, 6 l)
+        tensor = np.einsum('mql,mlk->mqk', values, _pair_pair_maps(maps))
+    else:                       # diagonal (m, q, 3 c)
+        pair_maps = maps[:, :, _PAIR_FIRST] * maps[:, :, _PAIR_SECOND]   # (m, 3 c, 6): P_ca P_cb
+        tensor = np.einsum('mqc,mck->mqk', values, pair_maps)
+    blocks = _real_products(tensor.reshape(len(maps), -1), products)
     n_local = math.isqrt(products.shape[1])
     return blocks.reshape(len(maps), n_local, n_local)
 
@@ -551,17 +671,6 @@ def _rule_degree(default, degree) -> int:
     return min(max(int(default if degree is None else degree), 1), TETRAHEDRON_MAX_DEGREE)
 
 
-@dataclass(frozen=True, eq=False)
-class SplitCoefficient:
-    """Coefficient equal to `constant` (a number / per-element form of the module header, never a callable) except on
-    the `varying` elements (bool (n_elements,)), where the callable `function` gives it at the rule points (a PML
-    shell): the Lagrange stiffness / mass integrate the constant part by affine reference matrices and only the varying
-    elements by quadrature."""
-    constant: object
-    function: object
-    varying: np.ndarray
-
-
 @functools.lru_cache(maxsize=None)
 def _reference_products(order, degree, kind) -> np.ndarray:
     """Read-only reference integrals at tetrahedron_rule(degree): 'mass' (n n,) sum_q w phi_i phi_j; 'stiffness' (9,
@@ -615,6 +724,9 @@ def _coefficient_parts(coefficient, elements, affine, quadrature) -> list:
     if isinstance(coefficient, SplitCoefficient):
         if callable(coefficient.constant):
             raise ValueError('SplitCoefficient.constant must be a number or per-element values, not a callable')
+        if coefficient.degree is not None:
+            raise ValueError('SplitCoefficient.degree is 2D only: the 3D Lagrange assemblers take one rule degree per '
+                             'call (pass degree=)')
         varying = np.asarray(coefficient.varying, dtype=bool)[elements]
         return [(~varying, affine(coefficient.constant)), (varying, quadrature(coefficient.function))]
     if callable(coefficient):
@@ -800,19 +912,33 @@ def rule_values_3d(dofs, coefficients, elements=None, degree=2) -> tuple:
     mesh = dofs.mesh
     elements = _element_list(mesh, elements)
     rule = tetrahedron_rule(_rule_degree(degree, None))
-    local = np.asarray(coefficients)[dofs.element_dofs[elements]]   # (m, n)
     geometry = tetrahedron_geometry(mesh, elements)
-    weights = _volume_weights(geometry, rule)
+    values, derivatives = _mapped_values(dofs, coefficients, elements, geometry, rule.points)
+    return values, derivatives, _volume_weights(geometry, rule)
+
+
+def point_values_3d(dofs, coefficients, elements, points) -> tuple:
+    """(values, derivatives) of a field at reference points (q, 3) shared by every element of `elements` (int64, kept
+    in their order; callers chunk large meshes), the affine map as rule_values_3d: Lagrange values (m, q) and
+    gradients (m, q, 3), Nedelec vectors and curls (m, q, 3)."""
+    elements = np.asarray(elements, dtype=np.int64)
+    geometry = tetrahedron_geometry(dofs.mesh, elements)
+    return _mapped_values(dofs, coefficients, elements, geometry, np.asarray(points, dtype=np.float64))
+
+
+def _mapped_values(dofs, coefficients, elements, geometry, points) -> tuple:
+    """rule_values_3d / point_values_3d: the reference sums mapped per point."""
+    local = np.asarray(coefficients)[dofs.element_dofs[elements]]   # (m, n)
     if dofs.family == 'lagrange':
-        basis, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
+        basis, reference_gradients = lagrange_basis_3d(dofs.order, points)
         values = np.einsum('mn,qn->mq', local, basis)
         gradients = _rows_mapped(_reference_sum(reference_gradients, local), geometry.inverse)
-        return values, gradients, weights
-    reference_vectors, reference_curls = nedelec_basis_3d(dofs.order, rule.points)
+        return values, gradients
+    reference_vectors, reference_curls = nedelec_basis_3d(dofs.order, points)
     vectors = _rows_mapped(_reference_sum(reference_vectors, local), geometry.inverse)
     curls = _rows_mapped(_reference_sum(reference_curls, local), geometry.jacobian.swapaxes(1, 2))
     curls /= geometry.determinant[:, None, None]
-    return vectors, curls, weights
+    return vectors, curls
 
 
 def _reference_sum(reference, local) -> np.ndarray:
@@ -915,12 +1041,13 @@ def _face_basis_derivatives(order, bary) -> np.ndarray:
     return np.stack([by_bary[..., 1] - by_bary[..., 0], by_bary[..., 2] - by_bary[..., 0]], axis=-1)
 
 
-def assemble_face_stiffness_3d(dofs, faces, coefficient=1.0, degree=None):
-    """CSR (n_dofs, n_dofs) of int_faces h grad_t phi_i . grad_t phi_j dA, grad_t the surface gradient of the trace on
-    each (affine) face (a wall's tangential Laplacian: the thermoviscous boundary layer); face coefficient forms of the
-    module header; rule degree default 2 (order - 1) (exact for a face-constant h). The metric per face: with e1, e2
-    the edges from the first face node, grad_t u . grad_t v = [u_s, u_t] G^-1 [v_s, v_t]^T, G = [[e1.e1, e1.e2],
-    [e1.e2, e2.e2]]."""
+def face_stiffness_blocks_3d(dofs, faces, coefficient=1.0, degree=None) -> tuple:
+    """(face-local dofs (k, n) of the first element of each face (DofMap3D.face_local_dofs), blocks (k, n, n) of int_face
+    h grad_t phi_i . grad_t phi_j dA in the face-local order) of mesh faces, grad_t the surface gradient of the trace on
+    each (affine) face; face coefficient forms of the module header (complex allowed); rule degree default 2 (order -
+    1) (exact for a face-constant h). The metric per face: with e1, e2 the edges from the first face node, grad_t u .
+    grad_t v = [u_s, u_t] G^-1 [v_s, v_t]^T, G = [[e1.e1, e1.e2], [e1.e2, e2.e2]]. ValueError for a degenerate
+    face."""
     mesh = dofs.mesh
     faces = np.ascontiguousarray(faces, dtype=np.int64).reshape(-1)
     rule_degree = max(2 * (dofs.order - 1), 1) if degree is None else degree
@@ -934,10 +1061,16 @@ def assemble_face_stiffness_3d(dofs, faces, coefficient=1.0, degree=None):
     g22 = np.einsum('kc,kc->k', second, second)
     determinant = g11 * g22 - g12 * g12
     if not (determinant > 0.0).all():
-        raise ValueError(f'assemble_face_stiffness_3d: {int(np.sum(~(determinant > 0.0)))} degenerate faces')
+        raise ValueError(f'face surface-gradient stiffness: {int(np.sum(~(determinant > 0.0)))} degenerate faces')
     inverse = np.stack([np.stack([g22, -g12], axis=-1), np.stack([-g12, g11], axis=-1)], axis=-2)
     inverse = inverse / determinant[:, None, None]                         # (k, 2, 2)
-    blocks = np.einsum('kq,qia,kab,qjb->kij', weights, derivatives, inverse, derivatives)
+    return local, np.einsum('kq,qia,kab,qjb->kij', weights, derivatives, inverse, derivatives)
+
+
+def assemble_face_stiffness_3d(dofs, faces, coefficient=1.0, degree=None):
+    """CSR (n_dofs, n_dofs) of int_faces h grad_t phi_i . grad_t phi_j dA (a wall's tangential Laplacian: the
+    thermoviscous boundary layer): face_stiffness_blocks_3d scattered on the faces' first-element traces."""
+    local, blocks = face_stiffness_blocks_3d(dofs, faces, coefficient, degree)
     rows, columns, stored = [], [], []
     append_blocks(rows, columns, stored, local, blocks)
     return _to_csr(rows, columns, stored, (dofs.n_dofs, dofs.n_dofs))

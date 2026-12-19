@@ -1578,3 +1578,109 @@ def time_estimate(values, work):
                              work.factorizations_kind, setup, per_step=work.factor_per_step,
                              counter=work.counter(count_name), seconds_counter=work.counter(seconds_name)))
     return te.TimeEstimate(tuple(items))
+
+
+# --- kept-factor Krylov (magnetic.circuit.RecycledFactor's real reuse) -------------------------------------------
+# Host float64 CG / GMRES preconditioned by a direct factor of an earlier, nearby matrix (a Newton tangent one iteration
+# back): a few back-substitutions instead of a factorisation. Here and not in sparse_direct, whose source the run-time
+# profile hashes. CG judges a stall from this many iterations on: its mean contraction so far must reach the target
+# within the iteration cap, else the caller refactorises at once instead of spending the cap.
+KEPT_FACTOR_STALL_ITERATIONS = 4
+
+
+def kept_factor_krylov(precondition, matrix, rhs, error_target, max_iterations, initial=None, reference=0.0,
+                       positive_definite=True) -> tuple:
+    """(x or None, iterations) of matrix x = rhs (host scipy sparse, real float64 (n,) rhs) by Krylov preconditioned
+    with a factor of an earlier, nearby matrix (precondition(v) = M^-1 v, numpy float64 in / out): CG when
+    positive_definite (matrix and M symmetric positive definite), else one GMRES cycle of max_iterations (scipy).
+    Accepted when the error estimate ||M^-1 (rhs - matrix x)||_2 (the error x* - x to first order in M - matrix) is
+    <= error_target x max(reference, ||x||_2), judged on the true residual; None when max_iterations pass without it,
+    when CG's mean contraction so far cannot reach it within them (a stall, judged from KEPT_FACTOR_STALL_ITERATIONS
+    on), on a CG breakdown (p^T A p <= 0 or non-finite: not SPD) or a non-finite estimate. initial: a start (e.g. the
+    previous solution), scaled by its Galerkin (CG) / least-squares (GMRES) coefficient first, so never worse than 0."""
+    rhs = np.asarray(rhs, dtype=np.float64)
+    n_unknowns = rhs.size
+    if not (error_target > 0.0 and int(max_iterations) >= 1):
+        raise ValueError(f'kept_factor_krylov needs error_target > 0 and max_iterations >= 1, got {error_target}, '
+                         f'{max_iterations}')
+    if not np.any(rhs):
+        return np.zeros(n_unknowns), 0
+    reference = float(reference)
+    solution = np.zeros(n_unknowns)
+    residual = rhs.copy()
+    if initial is not None and initial.shape == rhs.shape and np.any(initial):
+        product = matrix @ initial
+        numerator, denominator = ((float(initial @ rhs), float(initial @ product)) if positive_definite
+                                  else (float(product @ rhs), float(product @ product)))
+        coefficient = numerator / denominator if denominator > 0.0 else 0.0
+        if math.isfinite(coefficient) and coefficient != 0.0:
+            solution = coefficient * initial
+            residual = rhs - coefficient * product
+
+    def goal():
+        return error_target * max(reference, float(np.linalg.norm(solution)))
+
+    if not positive_definite:
+        return _kept_factor_gmres(precondition, matrix, rhs, solution, error_target, int(max_iterations), reference)
+    correction = precondition(residual)
+    estimate = float(np.linalg.norm(correction))
+    if not math.isfinite(estimate):
+        return None, 0
+    if estimate <= goal():   # the start already meets it (residual is the true one)
+        return solution, 0
+    first = estimate
+    direction = correction.copy()
+    product_rz = float(residual @ correction)
+    iterations = 0
+    while True:
+        if iterations >= max_iterations:
+            return None, iterations
+        product = matrix @ direction
+        curvature = float(direction @ product)
+        if not (curvature > 0.0 and math.isfinite(curvature)):
+            return None, iterations
+        step = product_rz / curvature
+        solution += step * direction
+        residual -= step * product
+        correction = precondition(residual)
+        iterations += 1
+        estimate = float(np.linalg.norm(correction))
+        if not math.isfinite(estimate):
+            return None, iterations
+        target = goal()
+        if estimate <= target:
+            break
+        if iterations >= KEPT_FACTOR_STALL_ITERATIONS and (
+                estimate * (estimate / first) ** ((max_iterations - iterations) / iterations) > target):
+            return None, iterations
+        next_rz = float(residual @ correction)
+        direction *= next_rz / product_rz
+        direction += correction
+        product_rz = next_rz
+    # the recurrence residual drifts from the true one: judge the true residual
+    estimate = float(np.linalg.norm(precondition(rhs - matrix @ solution)))
+    return (solution, iterations) if estimate <= goal() else (None, iterations)
+
+
+def _kept_factor_gmres(precondition, matrix, rhs, start, error_target, max_iterations, reference) -> tuple:
+    """kept_factor_krylov's general branch: one scipy GMRES cycle of max_iterations from `start` (relative tolerance
+    0.1 x error_target: scipy may test a preconditioned residual, the true-residual estimate decides)."""
+    import inspect
+    import scipy.sparse.linalg
+    preconditioner = scipy.sparse.linalg.LinearOperator(
+        matrix.shape, matvec=lambda vector: precondition(np.asarray(vector, dtype=np.float64).reshape(-1)),
+        dtype=np.float64)
+    count = [0]
+
+    def counted(_residual_norm):
+        count[0] += 1
+
+    # scipy >= 1.12 names the relative tolerance rtol (tol removed in 1.14)
+    tolerance_name = 'rtol' if 'rtol' in inspect.signature(scipy.sparse.linalg.gmres).parameters else 'tol'
+    solution, _info = scipy.sparse.linalg.gmres(
+        matrix, rhs, x0=start, restart=max_iterations, maxiter=1, M=preconditioner, callback=counted,
+        callback_type='pr_norm', atol=0.0, **{tolerance_name: 0.1 * error_target})
+    solution = np.asarray(solution, dtype=np.float64)
+    estimate = float(np.linalg.norm(precondition(rhs - matrix @ solution)))
+    target = error_target * max(reference, float(np.linalg.norm(solution)))
+    return (solution, count[0]) if estimate <= target else (None, count[0])   # NaN refused

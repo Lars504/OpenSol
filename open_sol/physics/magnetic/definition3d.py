@@ -7,7 +7,8 @@ import math
 from dataclasses import replace
 
 from .definition_homogenization import inductance_matrix_feature
-from ...core.constants import MU0, TENSOR_MESH, TETRAHEDRON_MESH
+from ...core.body_totals import FORCE_SUFFIXES
+from ...core.constants import FACES_3D, MU0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
                                      diffusion_system_estimate, solver_item)
@@ -16,16 +17,24 @@ from ...fem.diffusion import DiffusionWords, cudss_back_end, cudss_diffusion_est
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATION_PARAM, cg_solver_issues,
-                                         element_order, evaluates_to, face_conflicts, held_object_conflicts,
-                                         linear_solver_direct, linear_solver_mixed, linear_solver_multigrid,
-                                         linear_solver_precision, mirror_feature_issues, point_cells,
+                                         element_order, enabled_feature_entities, evaluates_to, face_conflicts,
+                                         held_object_conflicts, linear_solver_direct, linear_solver_mixed,
+                                         linear_solver_multigrid, linear_solver_precision, mirror_feature_issues,
+                                         point_cells,
                                          reports_model_checks, single_precision_contrast_issues,
                                          validate_points_inside)
+from ...model.definition_force import force_scalars_help, with_force_scalars
+from ...model.definition_infinite import has_infinite_elements
+from ...model.definition_periodic import periodic_faces, spec_window
+from ...model.geometry import bounding_box, expand_entities, z_extent
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
 from ...solvers.roles import resolved_precision
 from .coils_general3d import coil_path, coil_path_params
-from .definition_magnetostatics import (_ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURVE_PROPOSAL_ARRAYS, _MU_DC_TIP,
+from .definition_curie import CURIE_PARAMS, curie_issues
+from .definition_magnets import IGNORED_MAGNET_LAW_LINEAR_RECOIL
+from .definition_magnetostatics import (CURVE_ENERGY_ARRAYS, USE_LIBRARY_CURVE, _ANDERSON_STATE_ARRAYS, _BH_CURVE,
+                                        _CURVE_PROPOSAL_ARRAYS, _MU_DC_TIP,
                                         _NONLINEAR_SETTINGS, _bh_curve_material_count, _bh_curve_rows, _coil_result,
                                         _curve_material_issues, _face_setter,
                                         _material_property as _material_property_2d, _method_misfit,
@@ -35,9 +44,9 @@ from .definition_magnetostatics import (_ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURV
                                         magnetostatics_solve_method, mirror_plane_issues, saturation_iterations,
                                         with_solve_method)
 from .fields import MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PROBE_COMPONENTS
-from .lorentz3d import FORCE_SUFFIXES
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_3D_PROPERTY_ARRAYS, MAGNETIC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
+from .body_force import MAGNETOSTATICS_3D_FORCE_FEATURE
 from .infinite_elements import INFINITE_ELEMENTS_3D
 from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_3D_FIELD_INFOS
@@ -102,6 +111,8 @@ _MATERIAL_PROPERTIES = (
                        'linear material.\n\nTypical: iron 2.1, electrical steel 2.0, Metglas 0.6 to 1.6, ferrite 0.4.',
                        positive=True),
     _BH_CURVE,   # the 2D Param (rows [H, B]); isotropic, mu_dc ignored in its cells
+    USE_LIBRARY_CURVE,
+    *CURIE_PARAMS,   # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 MAGNETOSTATICS_3D_MATERIAL_PROPERTIES = _MATERIAL_PROPERTIES   # public name: magnetic_fields_ac_3d reuses the Params
 
@@ -180,8 +191,8 @@ _PHYSICS_DESCRIPTION = (
     'coil fields), B = mu0 mu_dc H + B_r, div B = 0, solved for u = mu0 phi_m with per-axis mu_dc (no cross terms) '
     'and face drive w = mu0 T + B_r / mu_dc, so the face flux is B (accurate also in high-mu cores); B averaged from '
     'the face fluxes to the cell centres, H = (B - B_r) / (mu0 mu_dc) per axis, w_mag = sum of B^2 / (2 mu0 mu_dc) '
-    'per axis (not B . H / 2 in magnets), J = curl T. Outer faces default to magnetic insulation. Saturating materials '
-    '(isotropic) run a fixed point on ln of the secant permeability, one assembly and warm-started solve per iteration '
+    'per axis (not B . H / 2 in magnets; saturating cells / elements: the curve energy int_0^B H dB), J = curl T. '
+    'Outer faces default to magnetic insulation. Saturating materials (isotropic) run a fixed point on ln of the secant permeability, one assembly and warm-started solve per iteration '
     "(settings nonlinear_*; no 'newton'); field mu_eff shows the assembled permeability. Lorentz force on the coils: "
     'scalars <coil>_force_* / _torque_*, density J x B into solid_mechanics_3d (magnetic_solid_lorentz_force_3d). No '
     'eddy currents. Linear solver pcg (Automatic: multigrid). A time-dependent study re-solves only when mu_dc, a '
@@ -197,7 +208,7 @@ _PHYSICS_SUMMARY = ('Static magnetic fields of coils, permanent magnets, magneti
 
 def _scalar_outputs_3d(settings_values, physics_spec):
     """energy, then per enabled coil <coil>_flux_linkage / _inductance and the Lorentz totals <coil>_force_x / _y /
-    _z, _torque_x / _y / _z (lorentz3d.FORCE_SUFFIXES)."""
+    _z, _torque_x / _y / _z (core.body_totals.FORCE_SUFFIXES)."""
     names = list(_scalar_outputs(settings_values, physics_spec))
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'coil':
@@ -225,17 +236,96 @@ def _apply_ideal_iron(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_coil(ctx, solver, feature_spec, values, selection):
-    return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
+    """Stranded coil; its current follows a reused sweep build (set_coil_current: both mesh kinds are RerunSolvers)."""
+    coil = solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), values['axis'], values['turns'],
                            values['current'], path=coil_path(values))
+    ctx.follow_parameters(feature_spec.params, values, ('current',),
+                          lambda current: solver.set_coil_current(coil, current), solver,
+                          f"feature '{feature_spec.name}'")
+    return coil
 
 
 def _validate_coil_path(vctx, physics_spec, feature_spec, values):
-    """A computed current path needs tetrahedra (error on the tensor grid)."""
+    """A computed current path needs tetrahedra (error on the tensor grid); a 'window_face' one the terminal rules
+    (computed_coil_terminal_issues: an insulation side) and a side the external field leaves free (without infinite
+    elements it holds phi_m on every window side that is no model mirror plane: solver_fem3d._check_coil_terminals)."""
+    path = feature_path(physics_spec, feature_spec)
     if values.get('path') == 'computed' and vctx.mesh is not None and vctx.mesh.kind == TENSOR_MESH:
-        return [Issue('error', feature_path(physics_spec, feature_spec),
+        return [Issue('error', path,
                       "path 'computed' (a winding of any shape) needs a tetrahedron mesh; the tensor grid winds "
                       "around the coil axis only (path 'axis')")]
-    return []
+    issues = computed_coil_terminal_issues(
+        vctx, physics_spec, feature_spec, values, frozenset({'magnetic_insulation', 'symmetry'}),
+        frozenset({'magnetic_insulation'}), 'magnetic insulation (a symmetry face would force the tangential H, the '
+                                            "coil field's part included, to 0)")
+    side = values.get('terminal_face')
+    if (values.get('path') == 'computed' and values.get('terminal') == 'window_face' and not issues
+            and any(feature.enabled and feature.type == 'external_field' for feature in physics_spec.features)
+            and not has_infinite_elements(physics_spec) and side not in mirror_faces(vctx.spec, physics_spec.name)):
+        issues.append(Issue('error', path, f"terminal 'window_face' on {side}, where the external_field holds the "
+                                           'magnetic potential (on every window side that is no model mirror plane), '
+                                           'but the coil field crosses that side: drop the external field or add an '
+                                           'infinite_elements layer'))
+    return issues
+
+
+def computed_coil_terminal_issues(vctx, physics_spec, feature_spec, values, face_features, terminal_kinds,
+                                  terminal_text) -> list:
+    """The spec-level form of the build's coil terminal checks (nedelec_common3d / solver_fem3d
+    `_check_coil_terminals`, kept as the backstop) for a 'window_face' computed coil path of a 3D type: errors when
+    terminal_face is set by a whole-side face feature (of face_features, the last one wins; unset =
+    magnetic_insulation) outside terminal_kinds (the coil field T is free and nonzero on the side, so it must be
+    insulation: terminal_text says which), is a periodic / sector cut of the physics (T stays off a cut), or lies
+    beyond the bounding box of every selected winding object (no winding end can lie on it). Partial face selections
+    and what the mesh decides stay with the build. [] for other paths."""
+    if values.get('path') != 'computed' or values.get('terminal') != 'window_face':
+        return []
+    side = values.get('terminal_face')
+    if side not in FACES_3D:
+        return []   # the choice check reports it
+    path = feature_path(physics_spec, feature_spec)
+    issues = []
+    kind = 'magnetic_insulation'
+    for feature, entities in enabled_feature_entities(vctx, physics_spec, face_features):
+        if side in entities:
+            kind = feature.type
+    if kind not in terminal_kinds:
+        issues.append(Issue('error', path, f"terminal 'window_face' on {side}, which the {kind} feature sets: the coil "
+                                           f'field crosses that side, so it must be {terminal_text}'))
+    if side in periodic_faces(vctx, physics_spec):
+        issues.append(Issue('error', path, f"terminal 'window_face' on {side}, a periodic / sector cut of the physics: "
+                                           'the coil field must stay off a cut; put the terminals on another side'))
+    if not _winding_may_reach(vctx, feature_spec, side):
+        issues.append(Issue('error', path, f"terminal 'window_face' on {side}, but no selected winding object reaches "
+                                           'that window side (bounding boxes): both winding ends must lie on it'))
+    return issues
+
+
+def _winding_may_reach(vctx, feature_spec, side) -> bool:
+    """False only when the bounding box of every selected object stays clear of the window side (True when it cannot
+    be judged: 'all', an unresolved selection, domain size or object)."""
+    window = spec_window(vctx)
+    try:
+        names = expand_entities(vctx.spec, feature_spec.selection)
+    except (ValueError, KeyError, TypeError):   # reported by the selection checks
+        return True
+    if window is None or len(window) != 6 or not names or 'all' in names:
+        return True
+    axis = 'xyz'.index(side[0])
+    lo, hi = window[axis], window[axis + 3]
+    tolerance = 1e-9 * max(window[3:])
+    for name in names:
+        try:
+            x0, y0, x1, y1 = bounding_box(name, vctx.shapes)
+            z0, z1 = z_extent(name, vctx.shapes)
+        except (KeyError, ValueError, TypeError):   # unresolved object: the geometry checks report it
+            return True
+        low, high = ((x0, x1), (y0, y1), (z0, z1))[axis]
+        if math.isnan(low) or math.isnan(high):
+            return True
+        if (high >= hi - tolerance) if side.endswith('_hi') else (low <= lo + tolerance):
+            return True
+    return False
 
 
 _LATTICE_POINT_BYTES = 80   # coil lattice per point: points, element, reference, flags, ramp (uncalibrated)
@@ -365,7 +455,7 @@ def _validate_magnetostatics_3d(vctx, physics_spec, settings_values):
     """At most one external field; CG limit / direct size, face, mirror-plane (mirror_plane_issues) and held-object
     conflicts, the coil precision warning (else the single-precision mu contrast warning), the saturation rules."""
     path = ('physics', physics_spec.name)
-    issues = []
+    issues = curie_issues(vctx, physics_spec)
     n_external = sum(1 for feature in physics_spec.features if feature.enabled and feature.type == 'external_field')
     if n_external > 1:
         issues.append(Issue('error', path, f'{n_external} external_field features: at most one per physics (each '
@@ -463,7 +553,10 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                                        precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
     loop_arrays = int(saturation) * (_SATURATION_ARRAYS + (
         _ANDERSON_STATE_ARRAYS if settings_values.get('nonlinear_method') in ('auto', 'anderson') else 0))
-    post_item = ('post-processing block (rule-point temporaries)', _FEM_BLOCK_BYTES * min(elements, POST_CHUNK))
+    # (saturating: the curve energy at the 4 rule points per block element and the int64 row lookup per element)
+    post_item = ('post-processing block (rule-point temporaries)',
+                 (_FEM_BLOCK_BYTES + int(saturation) * CURVE_ENERGY_ARRAYS * 4 * FLOAT64_BYTES)
+                 * min(elements, POST_CHUNK) + int(saturation) * 8 * elements)
     loop_items = (('saturation state, proposal and Anderson history (host, per element)',
                    loop_arrays * FLOAT64_BYTES * elements),
                   # total T at 4 rule points x 3 components per element, kept across the saturation iterations up to
@@ -508,10 +601,10 @@ _WORDS_3D = DiffusionWords(
     fields_equation=(r'\mathbf{H} = \mathbf{T} - \nabla \Omega, \quad w = \sum_{c = x, y, z} \frac{B_{c}^{2}}{2 '
                      r'\mu_{0} \mu_{r, c}}, \quad \mathbf{F} = \int \mathbf{J} \times \mathbf{B} \, dV'),
     fields_symbols=((r'\mathbf{H}', 'magnetic field'),
-                    ('w', 'magnetic energy density, per axis with that axis\' permeability (a saturating cell: its '
-                          'present value); summed over the cells it gives the field energy. Exact for linear '
-                          'materials, only an approximation with a magnet (the energy of B alone, not the magnet '
-                          'co-energy) or saturation (the secant value, not the area under the B-H curve)'),
+                    ('w', 'magnetic energy density, per axis with that axis\' permeability; summed over the cells '
+                          'it gives the field energy. Exact for linear materials, only an approximation with a magnet '
+                          '(the energy of B alone, not the magnet co-energy); a saturating cell shows the area under '
+                          'its B-H curve up to B instead (the field energy total stays the secant value there)'),
                     (r'\mathbf{F}', 'Lorentz force on a coil current (with its moment about the origin; the density J '
                                     'x B is what a coupled solid_mechanics_3d receives)')))
 
@@ -559,6 +652,8 @@ def _memory_estimate(settings_values, mesh, context):
         run_items=(drive_item, loop_item, (KEPT_PRECONDITIONER_ITEM, kept_bytes)),
         transient_items=(('field update', 'field update temporaries (window, axis by axis)',
                           _POST_PROCESSING_ARRAYS * value_bytes * window_cells),
+                         ('field update', 'curve energy of the saturating cells (float64, compact: window bound)',
+                          CURVE_ENERGY_ARRAYS * FLOAT64_BYTES * window_cells * int(saturation)),
                          ('energy and flux linkage', 'energy and flux linkage temporaries (window, axis by axis)',
                           _SCALAR_ARRAYS * FLOAT64_BYTES * window_cells),
                          ('saturation loop setup', solver_item('linear', 'multigrid setup of a saturation-loop '
@@ -617,8 +712,9 @@ _FEATURES = (
                 params=(Param('axis', 'choice', 'z', label='Coil axis', choices=('x', 'y', 'z'),
                               help='Axis the winding circles.',
                               tip='Direction of the coil axis: the winding goes around it.'),
-                        Param('current', 'float', 1.0, label='Current', unit='A',
-                              help='Per turn, > 0 counter-clockwise seen from +axis (B along +axis inside).',
+                        Param('current', 'float', 1.0, label='Current', unit='A', follows_parameters=True,
+                              help='Per turn, > 0 counter-clockwise seen from +axis (B along +axis inside); a reused '
+                                   'sweep build (reuse_build) follows it.',
                               tip='Current in each turn of the coil; the sign sets the direction.'),
                         Param('turns', 'int', 1, label='Turns', unit='1', min=1,
                               help='Spread over the winding.',
@@ -654,6 +750,7 @@ _FEATURES = (
     INFINITE_ELEMENTS_3D,
     inductance_matrix_feature((TETRAHEDRON_MESH,)),   # MagneticFEMPhysics3D.inductance_matrix
     periodic_feature_type(three_d=True),
+    MAGNETOSTATICS_3D_FORCE_FEATURE,
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_3D_FIELD_INFOS.values())
@@ -672,6 +769,7 @@ MAGNETOSTATICS_3D = PhysicsType(
     features=_FEATURES,
     grids=_GRIDS,   # tetrahedra: MagneticFEMPhysics3D (solver_fem3d.py)
     material_properties=_MATERIAL_PROPERTIES,
+    ignored_material_properties=dict(IGNORED_MAGNET_LAW_LINEAR_RECOIL),
     material_schema=dict(MAGNETIC_3D_SCHEMA),
     optional_material_schema=dict(OPTIONAL_MAGNETIC_3D_SCHEMA),
     state_fields=_FIELD_INFOS,
@@ -684,8 +782,8 @@ MAGNETOSTATICS_3D = PhysicsType(
     validate=_validate_magnetostatics_3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    scalar_outputs=_scalar_outputs_3d,
-    scalar_outputs_help=_SCALARS_HELP,
+    scalar_outputs=with_force_scalars(_scalar_outputs_3d, 3),
+    scalar_outputs_help=_SCALARS_HELP + force_scalars_help(3),
     backends=('gpu', 'cpu'),   # MagneticPhysics3D on the Domain's xp; DiffusionSystem 3D runs on both (FEM: host)
     mesh_periodic_axes=periodic_mesh_axes,
 )

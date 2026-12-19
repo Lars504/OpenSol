@@ -10,7 +10,7 @@ import numpy as np
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import pool_used_bytes
 from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, is_curve_source, result_value, split_key
-from .definition_helpers import holds_azimuthal_order, ring_angle_conflict
+from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export
 from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar, referenced_names
 from .field_access import DISPLAY_MAX_PIXELS
 from .field_access_tensor import LineAccess, MappedAccess, TensorAccess
@@ -20,6 +20,7 @@ from .field_data import (PLANE_AXES, FieldData, LineProfile, VolumeData,  # noqa
                          analysis_data, blank_field, display_data)  # noqa: F401 (re-exported)
 from .geometry import domain_map
 from .schema import FIELD_DERIVED_OPERATIONS, GLOBAL_DERIVED_OPERATION, output_field_names, scalar_output_names
+from .solver_hooks import ScalarFeature
 
 VOLUME_MAX_BYTES = 2 ** 30   # Session.volume default size guard of the host float32 values
 CANVAS_NATIVE_CELLS = 4_000_000   # canvas_field(): graded Cartesian planes up to this many cells come native
@@ -603,7 +604,9 @@ class Session:
 
     def feature_result(self, physics, feature, **options) -> dict:
         """FeatureType.result of an enabled, built feature (options passed through as a dict); the callback gets the
-        mesh view of the physics (session.domain = its mesh's)."""
+        mesh view of the physics (session.domain = its mesh's). An 'export_file' is made unique across the run's
+        physics here (definition_helpers.run_export: a SPICE .sub's subckt name follows the file), so live, saved and
+        loaded results name the written file."""
         self._require_open()
         key = (physics, feature)
         if key not in self.features:
@@ -613,8 +616,11 @@ class Session:
         if feature_type.result is None:
             raise ValueError(f"feature '{physics}.{feature}' ({feature_type.name}) produces no result")
         feature_spec = self.spec.physics_by_name(physics).feature(feature)
-        return feature_type.result(self._physics_view(physics), self.physics[physics], self.features[key], feature_spec,
-                                   dict(options))
+        result = feature_type.result(self._physics_view(physics), self.physics[physics], self.features[key],
+                                     feature_spec, dict(options))
+        if isinstance(result, dict) and result.get('export_file'):
+            result = run_export(physics, feature, result, self.features)
+        return result
 
     # ---- derived values ----
     def evaluate(self, expression, selection=(), operation='mean', point='', earlier=None) -> float:
@@ -722,6 +728,16 @@ class Session:
         except KeyError:
             raise KeyError(f"no physics '{physics}'; built: {', '.join(self.physics)}") from None
 
+    def _physics_scalars(self, physics) -> dict:
+        """solver.scalars() of the physics plus the feature_scalars of its solver_hooks.ScalarFeature runtime objects
+        (feature totals computed on read from the live solution)."""
+        solver = self._solver(physics)
+        values = dict(solver.scalars())
+        for (owner, _), runtime in self.features.items():
+            if owner == physics and isinstance(runtime, ScalarFeature):
+                values.update(runtime.feature_scalars(solver))
+        return values
+
     def _physics_type(self, physics):
         return self.registry.physics_type(self.spec.physics_by_name(physics).type)
 
@@ -785,7 +801,7 @@ class Session:
                 continue
             physics, scalar = self._scalar_names[name]
             if physics not in solver_scalars:
-                solver_scalars[physics] = self._solver(physics).scalars()
+                solver_scalars[physics] = self._physics_scalars(physics)
             if scalar not in solver_scalars[physics]:
                 reported = ', '.join(sorted(solver_scalars[physics])) or 'none'
                 raise ValueError(f"scalar output '{name}' has no value after this run (physics '{physics}' reports: "

@@ -1,8 +1,9 @@
 """Self-tests of the periodic_steady_state study of magnetic_fields_transient (harmonic balance, periodic_fem.py): a
 1D cut (symmetry on the y faces) of a conducting iron slab driven by a stranded coil strip, linear against
 magnetic_fields_ac on the same mesh (round-off), saturating (planar and axisymmetric) and two-tone against long BDF2
-runs of the time-dependent study (harmonic tables of the coil voltage, the loss per period). Specs built fresh;
-registered by definition_transient."""
+runs of the time-dependent study (harmonic tables of the coil voltage, the loss per period); a linear coil in an
+external circuit on a periodic cell, a thin conducting sheet and a laminated core with a litz coil against
+magnetic_fields_ac per harmonic. Specs built fresh; registered by definition_transient."""
 import cmath
 import math
 
@@ -57,6 +58,14 @@ _BALANCE_TOLERANCE = 1e-3      # harmonic balance: |input - eddy| per period / e
                                # energy's rate in the sampled mean, the Newton residual)
 _EDDY_VALUE, _BALANCE_VALUE, _EDDY_ENERGY_VALUE = 'P_eddy', 'E_balance', 'E_eddy'
 _VOLTAGE_RE, _VOLTAGE_IM = 'V_re', 'V_im'
+_CURRENT_RE, _CURRENT_IM, _SHEET_VALUE = 'I_re', 'I_im', 'P_sheet'
+# circuit / sheet case (linear iron; orders 1 and 3 of _FREQUENCY): a series R L C loop with two SIN sources (peak V,
+# phase deg) closing the coil, on a cell periodic in y; a copper sheet on x_hi (A = 0 behind it), coil sum_of_sines
+_CIRCUIT_TONES = ((1, 0.05, 30.0), (3, 0.02, -45.0))   # (order, amplitude [V], SIN phase [deg])
+_CIRCUIT_RLC = (1.0, 1e-3, 1e-3)                        # R [Ohm], L [H], C [F]
+_SHEET_TERMS = ((1, _LINEAR_CURRENT, 0.0), (3, 0.02, 30.0))   # coil sum_of_sines (order, amplitude [A], phase [deg])
+_SHEET = (50e-6, 5.8e7)                                 # copper sheet thickness [m], sigma [S/m]
+_PROBE_TOLERANCE = 1e-9   # circuit_probe samples against the synthesis of the coil current harmonics (round-off)
 
 
 def _scalar_value(name, scalar):
@@ -218,6 +227,200 @@ def _check_two_tone(results_by_name):
     return checks.result()
 
 
+# ---- magnetic_periodic_circuit_sheet ----
+def _circuit_netlist(order=None):
+    """Series loop V1 - V3 - R1 - L1 - C1 - coil: SIN sources for the harmonic balance (order None), else the AC
+    phasors of one order (SIN phase - 90 deg, the other source 0) for magnetic_fields_ac."""
+    sources = []
+    for number, (tone, amplitude, phase) in enumerate(_CIRCUIT_TONES):
+        nodes = ('in m', 'm 0')[number]
+        if order is None:
+            sources.append(f'V{tone} {nodes} SIN(0 {amplitude:g} {tone * _FREQUENCY:g} 0 0 {phase:g})')
+        elif tone == order:
+            sources.append(f'V{tone} {nodes} AC {amplitude:g} {phase - 90.0:g}')
+        else:
+            sources.append(f'V{tone} {nodes} 0')
+    resistance, inductance, capacitance = _CIRCUIT_RLC
+    return '\n'.join(sources + [f'R1 in a {resistance:g}', f'L1 a b {inductance:g}', f'C1 b c {capacitance:g}',
+                                 f'X1 c 0 {_COIL}'])
+
+
+def _cell_faces(case):
+    """circuit: periodic y cell (translation y_lo -> y_hi, one cell), x_hi a symmetry plane; sheet: symmetry on the y
+    faces, the copper sheet on x_hi; x_lo insulation."""
+    features = [FeatureSpec('mid_plane', 'magnetic_insulation', ['x_lo'])]
+    if case == 'circuit':
+        features += [FeatureSpec('cell', 'periodic_condition', ['y_hi'],
+                                 {'source_face': 'y_lo', 'periodicity': 'periodic', 'transform': 'translation',
+                                  'cells': 1}),
+                     FeatureSpec('outside', 'symmetry', ['x_hi'])]
+    else:
+        features += [FeatureSpec('cut', 'symmetry', ['y_lo', 'y_hi']),
+                     FeatureSpec('sheet', 'thin_layer', ['x_hi'], {'thickness': _SHEET[0], 'conductivity': _SHEET[1],
+                                                                   'relative_permeability': 1.0,
+                                                                   'backing': 'insulation'})]
+    return features
+
+
+def _cell_model(case, order=None):
+    """case 'circuit' / 'sheet': the harmonic balance (order None; magnetic_fields_transient) or magnetic_fields_ac at
+    order x _FREQUENCY ('linear' P1) of the linear slab, the coil in the circuit or driven by _SHEET_TERMS."""
+    coil = {'turns': _TURNS, 'direction': '+z'}
+    if case == 'circuit':
+        coil['drive'] = 'circuit'
+    elif order is None:
+        coil.update({'drive': 'current', 'current': 1.0, 'waveform': 'sum_of_sines', 'frequency': _FREQUENCY,
+                     'harmonics': '; '.join(f'{tone} {value:g} {phase:g}' for tone, value, phase in _SHEET_TERMS)})
+    else:
+        _, value, phase = next(term for term in _SHEET_TERMS if term[0] == order)
+        coil.update({'drive': 'current', 'current': value, 'phase': phase - 90.0})
+    features = [FeatureSpec(_COIL, 'coil', ['winding'], coil), *_cell_faces(case)]
+    if case == 'circuit':
+        features.append(FeatureSpec('loop', 'external_circuit', [], {'netlist': _circuit_netlist(order)}))
+    derived = [_scalar_value(_EDDY_VALUE, 'eddy_loss')]
+    if case == 'sheet':
+        derived.append(_scalar_value(_SHEET_VALUE, 'sheet_loss'))
+    if order is None:
+        features.append(FeatureSpec('harmonics', 'harmonic_analysis', [],
+                                    {'period': 1.0 / _FREQUENCY, 'n_harmonics': 3, 'field': 'B_y'}))
+        if case == 'circuit':
+            features.append(FeatureSpec('loop_current', 'circuit_probe', [], {'quantity': 'I(R1)'}))
+        settings = {'time_step': 1.0 / (_FREQUENCY * _STEPS_PER_PERIOD), 'time_scheme': 'bdf2', 'thickness': 1.0}
+        physics = PhysicsSpec(_PHYSICS, TRANSIENT_TYPE_NAME, settings=settings, features=features)
+        study = StudySpec(type=PERIODIC_STEADY_STATE_STUDY, settings={
+            'period': 0.0, 'highest_order': 3, 'harmonics': 'auto', 'n_samples': 4, 'newton_tolerance': _NEWTON,
+            'newton_max_iterations': 5})
+    else:
+        features[0].params['conductor'] = 'stranded'
+        derived += [_scalar_value(name, f'{_COIL}_{key}')
+                    for name, key in ((_VOLTAGE_RE, 'voltage_re'), (_VOLTAGE_IM, 'voltage_im'),
+                                      (_CURRENT_RE, 'current_re'), (_CURRENT_IM, 'current_im'))]
+        physics = PhysicsSpec(_PHYSICS, AC_TYPE_NAME,
+                              settings={'frequency': order * _FREQUENCY, 'discretization': 'linear'},
+                              features=features)
+        study = StudySpec(type=STATIONARY_STUDY)
+    what = 'harmonic balance' if order is None else f'magnetic_fields_ac at order {order}'
+    return ModelSpec(
+        title=f'Periodic steady state: iron slab, coil in {"a circuit" if case == "circuit" else "front of a sheet"} '
+              f'({what})',
+        domain=DomainSpec(size_x=_WINDOW[0], size_y=_WINDOW[1]), geometry=_geometry(), materials=[_iron(False)],
+        physics=[physics], meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=study, derived_values=derived)
+
+
+def _check_circuit_sheet(results_by_name):
+    """Per order 1, 3: the coil current and voltage harmonics of the harmonic balance against magnetic_fields_ac;
+    the circuit_probe period against the synthesis of the current harmonics; the period-mean eddy and sheet loss
+    against the sum of the AC losses of the orders."""
+    checks = SubChecks()
+    for case in ('circuit', 'sheet'):
+        periodic = results_by_name[f'{case}_periodic']
+        signals = {kind: _phasors(periodic, f'{_COIL}_{kind}') for kind in ('current', 'voltage')}
+        losses = {_EDDY_VALUE: 0.0, _SHEET_VALUE: 0.0}
+        for order in (1, 3):
+            ac = results_by_name[f'{case}_ac_{order}']
+            for kind, (real, imaginary) in (('current', (_CURRENT_RE, _CURRENT_IM)),
+                                            ('voltage', (_VOLTAGE_RE, _VOLTAGE_IM))):
+                expected = complex(_derived(ac, real), _derived(ac, imaginary))
+                measured = signals[kind][order]
+                checks.add_error(f'{case}_{kind}_order_{order}', abs(measured - expected) / abs(expected),
+                                 _AC_TOLERANCE, measured=abs(measured), expected=abs(expected))
+            losses[_EDDY_VALUE] += _derived(ac, _EDDY_VALUE)
+            if case == 'sheet':
+                losses[_SHEET_VALUE] += _derived(ac, _SHEET_VALUE)
+        checks.add_relative(f'{case}_eddy_loss', _derived(periodic, _EDDY_VALUE), losses[_EDDY_VALUE],
+                            _AC_TOLERANCE)
+        if case == 'sheet':
+            checks.add_relative('sheet_loss', _derived(periodic, _SHEET_VALUE), losses[_SHEET_VALUE],
+                                _AC_TOLERANCE)
+    probe = results_by_name['circuit_periodic'].result(_PHYSICS, 'loop_current')
+    currents = _phasors(results_by_name['circuit_periodic'], f'{_COIL}_current')
+    omega = 2.0 * math.pi * _FREQUENCY
+    scale = max(abs(value) for value in currents[1:])
+    worst = max((abs(float(value) - sum((currents[order] * cmath.exp(1j * order * omega * float(time))).real
+                                        for order in (1, 3)))
+                 for time, value in zip(probe['t'], probe['values'])), default=math.inf)
+    checks.add_error('circuit_probe_period', worst / scale, _PROBE_TOLERANCE, samples=len(probe['t']))
+    return checks.result()
+
+
+# ---- magnetic_periodic_homogenized_ac ----
+# The slab of _LAYOUT_TEXT as a laminated_core stack (normal x: B_y along the sheets) and the coil strip a litz winding
+# of copper strands, orders 1 and 3 of _HOMOGENIZED_FREQUENCY (the sheets well inside their skin regime, the strands
+# not: both laws exact per harmonic, so the same system per order as magnetic_fields_ac)
+_HOMOGENIZED_FREQUENCY = 1e4                      # Hz
+_STACK = (0.35e-3, 0.95)                          # sheet thickness [m], stacking factor
+_LITZ = (2, 40e-6, 5.8e7)                         # strands per turn, strand diameter [m], copper sigma [S/m]:
+                                                  # fill 10 x 2 x pi (20 um)^2 / (0.2 mm)^2 = 0.63
+_HOMOGENIZED_VALUES = (('P_stack', 'stack_loss'), ('P_proximity', f'{_COIL}_proximity_loss'),
+                       ('P_ohmic', f'{_COIL}_ohmic_loss'), (_BALANCE_VALUE, 'energy_balance_error'),
+                       ('E_homogenized', 'homogenized_loss_energy'))
+_AC_HOMOGENIZED_VALUES = (('P_magnetic', 'magnetic_loss'), ('P_coil', f'{_COIL}_power'),
+                          (_VOLTAGE_RE, f'{_COIL}_voltage_re'), (_VOLTAGE_IM, f'{_COIL}_voltage_im'))
+
+
+def _homogenized_model(order=None):
+    """The harmonic balance (order None; magnetic_fields_transient, coil sum_of_sines _SHEET_TERMS of
+    _HOMOGENIZED_FREQUENCY) or magnetic_fields_ac at that order ('linear' P1) of the laminated slab and litz coil."""
+    strands, diameter, copper = _LITZ
+    coil = {'turns': _TURNS, 'winding': 'litz', 'strands': strands, 'strand_diameter': diameter}
+    stack = {'normal': 'x', 'thickness': _STACK[0], 'stacking_factor': _STACK[1]}
+    if order is None:
+        coil.update({'drive': 'current', 'direction': '+z', 'current': 1.0, 'waveform': 'sum_of_sines',
+                     'frequency': _HOMOGENIZED_FREQUENCY,
+                     'harmonics': '; '.join(f'{tone} {value:g} {phase:g}' for tone, value, phase in _SHEET_TERMS)})
+    else:
+        _, value, phase = next(term for term in _SHEET_TERMS if term[0] == order)
+        coil.update({'conductor': 'stranded', 'drive': 'current', 'current': value, 'phase': phase - 90.0})
+    features = [FeatureSpec(_COIL, 'coil', ['winding'], coil), FeatureSpec('stack', 'laminated_core', ['iron'], stack),
+                *_faces(False, True)]
+    if order is None:
+        features.append(FeatureSpec('harmonics', 'harmonic_analysis', [],
+                                    {'period': 1.0 / _HOMOGENIZED_FREQUENCY, 'n_harmonics': 3, 'field': 'B_y'}))
+        settings = {'time_step': 1.0 / (_HOMOGENIZED_FREQUENCY * _STEPS_PER_PERIOD), 'time_scheme': 'bdf2',
+                    'thickness': 1.0}
+        physics = PhysicsSpec(_PHYSICS, TRANSIENT_TYPE_NAME, settings=settings, features=features)
+        study = StudySpec(type=PERIODIC_STEADY_STATE_STUDY, settings={
+            'period': 0.0, 'highest_order': 3, 'harmonics': 'auto', 'n_samples': 4, 'newton_tolerance': _NEWTON,
+            'newton_max_iterations': 5})
+        derived = [_scalar_value(name, scalar) for name, scalar in _HOMOGENIZED_VALUES]
+    else:
+        physics = PhysicsSpec(_PHYSICS, AC_TYPE_NAME, features=features,
+                              settings={'frequency': order * _HOMOGENIZED_FREQUENCY, 'discretization': 'linear'})
+        study = StudySpec(type=STATIONARY_STUDY)
+        derived = [_scalar_value(name, scalar) for name, scalar in _AC_HOMOGENIZED_VALUES]
+    what = 'harmonic balance' if order is None else f'magnetic_fields_ac at order {order}'
+    return ModelSpec(
+        title=f'Periodic steady state: laminated slab and litz coil ({what})',
+        domain=DomainSpec(size_x=_WINDOW[0], size_y=_WINDOW[1]), geometry=_geometry(),
+        materials=[_iron(False), MaterialSpec('copper', properties={'sigma_dc': copper}, selection=['winding'])],
+        physics=[physics], meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=study, derived_values=derived)
+
+
+def _check_homogenized(results_by_name):
+    """Per order 1, 3: the coil voltage harmonic against magnetic_fields_ac (litz skin impedance included); the
+    period-mean stack + proximity loss against the sum of the AC magnetic_loss, the ohmic loss against the sum of the
+    AC coil power minus magnetic_loss (no eddy current anywhere); the energy balance against the homogenized loss."""
+    checks = SubChecks()
+    periodic = results_by_name['periodic']
+    voltages = _phasors(periodic, f'{_COIL}_voltage')
+    magnetic = ohmic = 0.0
+    for order in (1, 3):
+        ac = results_by_name[f'ac_{order}']
+        expected = complex(_derived(ac, _VOLTAGE_RE), _derived(ac, _VOLTAGE_IM))
+        checks.add_error(f'voltage_order_{order}', abs(voltages[order] - expected) / abs(expected), _AC_TOLERANCE,
+                         measured=abs(voltages[order]), expected=abs(expected))
+        magnetic += _derived(ac, 'P_magnetic')
+        ohmic += _derived(ac, 'P_coil') - _derived(ac, 'P_magnetic')
+    stack, proximity = _derived(periodic, 'P_stack'), _derived(periodic, 'P_proximity')
+    checks.add_relative('stack_and_proximity_loss', stack + proximity, magnetic, _AC_TOLERANCE)
+    checks.add_relative('ohmic_loss', _derived(periodic, 'P_ohmic'), ohmic, _AC_TOLERANCE)
+    checks.add_error('energy_balance', abs(_derived(periodic, _BALANCE_VALUE)) / _derived(periodic, 'E_homogenized'),
+                     _BALANCE_TOLERANCE)
+    return checks.result(stack_loss=stack, proximity_loss=proximity, ohmic_loss=ohmic)
+
+
 _LAYOUT_TEXT = (f'a 1D cut ({_WINDOW[0] * 1e3:g} x {_WINDOW[1] * 1e3:g} mm, {_ELEMENT * 1e3:g} mm triangles, symmetry '
                 f'on the y faces, x_hi natural: a symmetry plane beside magnetic_fields_ac, else a perfect magnetic '
                 f'conductor) of an iron slab 0 < x < {_IRON * 1e3:g} mm (mu_dc {_MU:g}, sigma_dc '
@@ -265,4 +468,40 @@ PERIODIC_SELFTEST_CASES = (
                      f'balance below {_BALANCE_TOLERANCE:g}; the difference tone (order 1) present.'),
         specs=lambda: {study: _transient_model('two_tone', study) for study in ('periodic', 'transient')},
         check=_check_two_tone, heavy=True),
+    SelfTestCase(
+        name='magnetic_periodic_circuit_sheet',
+        label='Periodic steady state: coil in an external circuit on a periodic cell, and a thin sheet, against '
+              'magnetic_fields_ac',
+        description=('periodic_steady_state (harmonic balance, orders 1 and 3 of '
+                     f'{_FREQUENCY:g} Hz) of magnetic_fields_transient on the linear slab of {_LAYOUT_TEXT}, '
+                     'against magnetic_fields_ac (\'linear\' P1, the same mesh and features) at each order: (a) on a '
+                     'cell periodic in y (periodic_condition, translation; x_hi a symmetry plane) the coil closes a '
+                     f'series R L C loop ({_CIRCUIT_RLC[0]:g} Ohm, {_CIRCUIT_RLC[1]:g} H, {_CIRCUIT_RLC[2]:g} F) with '
+                     'two SIN sources at orders 1 and 3 (the AC references: each tone\'s AC phasor, the other 0): the '
+                     'coil current and voltage harmonics and eddy_loss (the sum of the AC losses) within '
+                     f'{_AC_TOLERANCE:g}, the circuit_probe I(R1) period against the synthesis of the current '
+                     f'harmonics within {_PROBE_TOLERANCE:g}; (b) a copper sheet ({_SHEET[0] * 1e6:g} um, '
+                     f'{_SHEET[1]:g} S/m) on x_hi backed by insulation, the coil driven by sum_of_sines orders 1 and '
+                     f'3: coil harmonics, eddy_loss and sheet_loss (exact two-port per order) within '
+                     f'{_AC_TOLERANCE:g}.'),
+        specs=lambda: {**{f'{case}_periodic': _cell_model(case) for case in ('circuit', 'sheet')},
+                       **{f'{case}_ac_{order}': _cell_model(case, order) for case in ('circuit', 'sheet')
+                          for order in (1, 3)}},
+        check=_check_circuit_sheet),
+    SelfTestCase(
+        name='magnetic_periodic_homogenized_ac',
+        label='Periodic steady state: laminated core and litz coil against magnetic_fields_ac per harmonic',
+        description=('periodic_steady_state (harmonic balance, orders 1 and 3 of '
+                     f'{_HOMOGENIZED_FREQUENCY:g} Hz) of magnetic_fields_transient on {_LAYOUT_TEXT}, the slab a '
+                     f'laminated_core (normal x, sheets {_STACK[0] * 1e3:g} mm, stacking factor {_STACK[1]:g}) and the '
+                     f'coil a litz winding ({_LITZ[0]} strands of {_LITZ[1] * 1e6:g} um per turn, copper '
+                     f'{_LITZ[2]:g} S/m), coil sum_of_sines orders 1 and 3, against magnetic_fields_ac (\'linear\' P1, '
+                     'the same mesh and features) at each order: the coil voltage harmonics (the litz skin '
+                     'impedance R_dc z(j k omega) included), stack_loss + coil_proximity_loss against the sum of the '
+                     'AC magnetic_loss and coil_ohmic_loss against the sum of the AC coil power minus magnetic_loss '
+                     f'within {_AC_TOLERANCE:g} (each harmonic takes the exact homogenized laws); '
+                     f'energy_balance_error below {_BALANCE_TOLERANCE:g} of homogenized_loss_energy.'),
+        specs=lambda: {'periodic': _homogenized_model(), **{f'ac_{order}': _homogenized_model(order)
+                                                            for order in (1, 3)}},
+        check=_check_homogenized),
 )

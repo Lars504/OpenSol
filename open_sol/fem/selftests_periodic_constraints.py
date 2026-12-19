@@ -70,6 +70,30 @@ def _check_classes(checks):
     _raises(checks, 'bad_sign_refused', lambda: PeriodicConstraints(3, [1], [0], [0.5]), '+1')
 
 
+def _check_subsets_and_electrodes(checks):
+    """The chain / zero loop of _check_classes restricted to {0, 2, 3, 5} (the middle dof 1 dropped: x2 = -x0 stays
+    tied, 3 alone stays zero); electrode_pairs of two electrodes and a shared dof refused; column_of the class root."""
+    from .periodic_constraints import PeriodicConstraints, electrode_pairs
+    constraints = PeriodicConstraints(6, [1, 2, 4, 3], [0, 1, 3, 4], [1.0, -1.0, -1.0, 1.0])
+    subset = constraints.restricted([0, 2, 3, 5])   # subset dofs 0 1 2 3 = full 0 2 3 5
+    held = np.full(4, np.nan)
+    held[1] = 4.0
+    value = subset.propagate(held)
+    checks.add('restricted_classes', value[0] == -4.0 and value[2] == 0.0 and np.isnan(value[3]), value.tolist())
+    free = np.flatnonzero(np.isnan(subset.propagate(np.full(4, np.nan))))   # 0, 1, 3 (2: zero class)
+    reduction = subset.reduction(free)
+    columns = reduction.column_of([0, 1, 3])
+    checks.add('column_of_roots', reduction.n_reduced == 2 and columns[0] == columns[1] != columns[2],
+               columns.tolist())
+    _raises(checks, 'column_of_fixed_refused', lambda: reduction.column_of([2]), 'free dofs')
+    destination, source, sign = electrode_pairs([[7, 3, 5], [9], [11, 10]], names=('a', 'b', 'c'))
+    checks.add('electrode_pairs', destination.tolist() == [5, 7, 11] and source.tolist() == [3, 3, 10]
+               and sign.tolist() == [1.0] * 3, {'destination': destination.tolist(), 'source': source.tolist()})
+    _raises(checks, 'shared_electrode_dof_refused', lambda: electrode_pairs([[1, 2], [2, 3]], names=('a', 'b')),
+            "'a' and 'b' share 1")
+    _raises(checks, 'empty_electrode_refused', lambda: electrode_pairs([[1], []]), 'selects no dof')
+
+
 def _check_reduction(checks):
     """Random symmetric sparse K (real and complex) with random +-1 pairs and two held dofs: reduce / restrict /
     prolong / reduce_rows against P^T K P, P^T r, P y, P^T C; a second matrix on the same pattern reuses the slots."""
@@ -181,6 +205,7 @@ def _check_edge_pairs(checks):
 def _check_periodic_constraints(_):
     checks = SubChecks()
     _check_classes(checks)
+    _check_subsets_and_electrodes(checks)
     _check_reduction(checks)
     _check_symmetry_map(checks)
     _check_edge_pairs(checks)
@@ -194,7 +219,10 @@ PERIODIC_CONSTRAINTS_SELFTEST_CASES = (
         description=(
             'CPU checks of fem.periodic_constraints: a chain x1 = x0, x2 = -x1 and a loop forcing x4 = -x3 = -x4 '
             '(zero class), propagated fixed values, prolongation satisfying every pair; refused: disagreeing fixed '
-            'values, a held zero class, a free set splitting a class, a sign other than +-1. Random symmetric sparse '
+            'values, a held zero class, a free set splitting a class, a sign other than +-1. The classes restricted '
+            'to a subset without the chain\'s middle dof (still tied, the zero class still zero), column_of the '
+            'class root (a fixed dof refused); electrode_pairs ties each electrode to its lowest dof, a dof of two '
+            'electrodes and an empty electrode refused. Random symmetric sparse '
             f'K (real and complex, {_N_DOFS} dofs) with random +-1 pairs: P^T K P by scatter, its reuse on the same '
             f'pattern, P^T r, P y and P^T C against explicit sparse products ({_ALGEBRA_TOLERANCE:g} x the largest '
             'entry), the reduced matrix exactly symmetric. Quarter turns snapped exactly. Nedelec-1 edge pairs of a '

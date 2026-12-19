@@ -362,6 +362,21 @@ def _require_iteration_limit(value):
         raise ValueError(f"need max_iter >= 1, got {value}")
 
 
+# last-solve record of a linear solver (PCGSolver, the exact solvers' ExactSolveRecord): what extra solves on a kept
+# operator overwrite and solve_record / restore_solve_record put back; cumulative work counters are not part of it
+SOLVE_RECORD = ('last_iters', 'last_converged', 'last_residual', 'last_warning')
+
+
+def solve_record(linear_solver) -> tuple:
+    """The SOLVE_RECORD attributes of a linear solver (restore_solve_record writes them back)."""
+    return tuple(getattr(linear_solver, name) for name in SOLVE_RECORD)
+
+
+def restore_solve_record(linear_solver, record) -> None:
+    for name, value in zip(SOLVE_RECORD, record):
+        setattr(linear_solver, name, value)
+
+
 class DiffusionSystem:
     """Window system of one FV diffusion unknown: buffers, fixed-cell elimination, anchor check, the Jacobi-PCG solve
     (`linear_solver`, a solvers.pcg.PCGSolver holding the convergence record) and the flux / dissipation
@@ -1450,6 +1465,45 @@ class DiffusionSystem:
                 self.face_terms[face] = (cells, conductance, self.xp.array(rhs))   # a new array: never aliased
         (self._operator_dirty, self._diagonal_only_change, self._held_values_only_change,
          self._coefficients_only_change, self.cross_term_dirty) = state['marks']
+
+    def value_state(self) -> dict:
+        """Device copies of what value-only refreshes (update_face_value, set_fixed + refresh_held_values), build_rhs
+        and solve change on the live assembly, its counters (operator_revision, n_held_refreshes, n_solves: the owner's
+        state revision) and the linear solver's last-solve record: restore_value_state puts them back exactly (no
+        arithmetic undo, no drift), for a caller solving other held / face values on the same operator in between
+        (potential terminal_matrix). ~7 window arrays of the solve dtype. 2D (update_face_value's own limit);
+        RuntimeError unless the operator is current and a rhs was built."""
+        if self.operator_dirty or self.face_terms is None or self.rhs_full is None or self.dimensions == 3:
+            raise RuntimeError(f'{self.label()}: value_state needs a current, solved 2D assembly')
+        marks = (self._operator_dirty, self._diagonal_only_change, self._held_values_only_change,
+                 self._coefficients_only_change, self.cross_term_dirty)
+        return {'unknown': self.unknown.copy(), 'face_terms': dict(self.face_terms),
+                'rhs_drive': self.rhs_drive.copy(), 'rhs_offset': self.rhs_offset.copy(),
+                'fixed_values': self.fixed_values.copy(), 'fixed_user_values': self.fixed_user_values.copy(),
+                'rhs': self.rhs.copy(), 'rhs_full': self._rhs_full_buffer.copy(), 'marks': marks,
+                'assemblies': self.n_assemblies,
+                'counters': (self.operator_revision, self.n_held_refreshes, self.n_solves),
+                'record': solve_record(self.linear_solver)}
+
+    def restore_value_state(self, state) -> None:
+        """Write a value_state back (once): the arrays written in place are copied into, the reassigned ones
+        (face_terms, rhs_offset, fixed_values) replaced by the state's own copies; marks, counters and record restored.
+        RuntimeError (nothing written) when an assembly ran since: the state belongs to an older operator."""
+        if self.n_assemblies != state['assemblies'] or not self.assembled:
+            raise RuntimeError(f'{self.label()}: the operator was re-assembled since value_state; the live values '
+                               'cannot be restored on it')
+        xp = self.xp
+        for name in ('unknown', 'rhs_drive', 'fixed_user_values', 'rhs'):
+            xp.copyto(getattr(self, name), state[name])
+        xp.copyto(self._rhs_full_buffer, state['rhs_full'])
+        self.rhs_full = self._rhs_full_buffer
+        self.face_terms = dict(state['face_terms'])
+        self.rhs_offset = state['rhs_offset']
+        self.fixed_values = state['fixed_values']
+        (self._operator_dirty, self._diagonal_only_change, self._held_values_only_change,
+         self._coefficients_only_change, self.cross_term_dirty) = state['marks']
+        self.operator_revision, self.n_held_refreshes, self.linear_solver.n_solves = state['counters']
+        restore_solve_record(self.linear_solver, state['record'])
 
     def solve(self) -> None:
         """Jacobi-PCG (linear_solver) on the assembled system from the current unknown; stop reference ||b|| in a

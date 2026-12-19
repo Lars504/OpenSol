@@ -1,9 +1,9 @@
 """Electric currents / electrostatics on a tetrahedron mesh (the 3D analogue of solver_fem.py):
 FEMPotentialPhysics3D, P1 / P2 Lagrange V on the window elements (fem.diffusion3d), diagonal sigma_dc / eps_dc tensors;
-the PotentialPhysics field names, slot, held regions and scalar outputs where they apply (no electrolytes, driven
-terminals or Stern layers; held totals of the unfolded structure under mirror planes). State arrays are per element
-(D12: V at the centroid, E / J / D element means, q_joule the element dissipation density); the renderer samples V at
-points (fem.renderer3d)."""
+the PotentialPhysics field names, slot, held regions (floating / charge / current drives as tied electrodes:
+electrodes.py) and scalar outputs where they apply (no electrolytes, driven terminals or Stern layers; held totals of
+the unfolded structure under mirror planes). State arrays are per element (D12: V at the centroid, E / J / D element
+means, q_joule the element dissipation density); the renderer samples V at points (fem.renderer3d)."""
 from dataclasses import dataclass
 
 import numpy as np
@@ -13,8 +13,10 @@ from ...fem.diffusion import element_means
 from ...fem.diffusion3d import FEMDiffusionPhysicsBase3D, coefficient_tensor_3d
 from ...fem.mesh3d import PLANE_TOLERANCE, sliver_warnings
 from ...fem.renderer3d import LagrangeSampleRenderer
+from .contact_layers import contact_layer_notes, contact_layer_warnings
 from .electrolyte import ION_CONCENTRATION_FIELDS
-from .renderer import THREE_D_FIELD_INFOS
+from .mhd import FORCE_FIELDS_3D, MOTIONAL_DRIVE_SLOT, MotionalCurrentsFEM3D
+from .renderer import MHD_FIELD_INFOS_3D, THREE_D_FIELD_INFOS
 from .solver import REMEDY_TEXT, RENDERERS
 from .solver_fem import FEMPotentialMixin
 
@@ -37,6 +39,8 @@ class FEMHeldRegion3D:
     stern_capacitance: float = 0.0   # always 0 on tetrahedra (read by solver._face_held_by)
     outline: object = None        # add_surface_potential handle of the interface condition, or None
     hold: object = None           # add_fixed_potential index of the held elements, or None
+    drive: str = 'voltage'        # solver.HELD_DRIVES entry (non-voltage: add_drive_region, a tied electrode)
+    target: float = 0.0           # charge / current drive: unfolded flux target [flux_unit]
 
 
 class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
@@ -51,14 +55,18 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         self.diagonal_arrays = self._operator_arrays = self._rendered_material_names = DIAGONAL_ARRAYS[kind]
         self.flux_names = (*self.spec.flux_names, _FLUX_Z_NAMES[kind])
         self.finalize_warnings = []
+        self.runtime_warnings = []   # append-only (the MHD checks); the studies log new ones
         self._init_fem(domain, order, linear_solver, lambda: f"{self.spec.label} '{self.name}'", 'potential',
                        self.spec.anchor_text, REMEDY_TEXT)
         self.prepare(domain)
 
     def finalize(self) -> None:
-        """Assemble (fails early on unanchored regions); a warning on sliver elements."""
+        """Assemble (fails early on unanchored regions); warnings on sliver elements and on contact layers that lost
+        selected interior facets, notes on their outer-surface facets."""
         self.rebuild_operator()
-        self.finalize_warnings = sliver_warnings(self.domain.mesh)
+        label = f"{self.spec.label} '{self.name}'"
+        self.finalize_warnings = sliver_warnings(self.domain.mesh) + contact_layer_warnings(self.contact_layers, label)
+        self.finalize_notes = contact_layer_notes(self.contact_layers, label)
 
     def state(self) -> dict:
         """The 2D state names (V, E_x / E_y, the x / y fluxes, sources, coefficients, q_joule / rho_ion) plus E_z, the z
@@ -74,14 +82,45 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         for name in ('q_joule', 'rho_ion'):
             if name in fields:
                 state[name] = fields[name]
+        if self.motional is not None:   # lorentz_force_x / _y / _z
+            state.update(self.motional.state())
         return state
 
     def renderer(self):
-        """LagrangeSampleRenderer of the 2D field vocabulary (no ion concentrations) plus the z components."""
+        """LagrangeSampleRenderer of the 2D field vocabulary (no ion concentrations) plus the z components (and the
+        Lorentz force fields with a motional drive)."""
         infos = {name: info for name, info in RENDERERS[self.kind].field_infos.items()
                  if name not in ION_CONCENTRATION_FIELDS}
         infos.update(THREE_D_FIELD_INFOS[self.kind])
+        if self.motional is not None:
+            infos.update(MHD_FIELD_INFOS_3D)
         return LagrangeSampleRenderer(self, RENDERERS[self.kind].name, infos, lambda: f'solve {self.n_solves}')
+
+    def enable_motional_emf(self, circuit: str = 'open', length_scale: float = 0.0,
+                            velocity=()) -> MotionalCurrentsFEM3D:
+        """Accept the 'motional_drive' slot ((6, n_elements): u x B, B per element; the MHD coupling
+        flow_currents_motional_emf, before the first solve): J = sigma_dc (E + u x B) through the load int sigma (u x B)
+        . grad v, state / renderer fields lorentz_force_x / _y / _z (J x B per element), q_joule = |J|^2 / sigma,
+        scalars joule_loss [W], hartmann_number (length_scale, 0 = half the smallest window side) and
+        magnetic_reynolds_number (velocity: the flow's (u_x, u_y, u_z) state arrays). circuit: only 'open' (the 2D z
+        circuit; in 3D the current closes in the modelled volume). Electric currents only, one drive per physics,
+        no model mirror plane (the drive's parity is not mapped)."""
+        label = f"{self.spec.label} '{self.name}'"
+        if self.kind != 'currents':
+            raise ValueError(f'{label}: a motional EMF needs electric currents')
+        if self.motional is not None:
+            raise ValueError(f'{label} already has a motional drive (one MHD coupling per physics)')
+        if circuit != 'open':
+            raise ValueError(f"{label}: out_of_plane_circuit {circuit!r} is the 2D z circuit; on tetrahedra the "
+                             "current closes in the modelled volume (only 'open'; draw end plates as voltage "
+                             'features or conducting materials)')
+        if self.mirror_faces:
+            raise ValueError(f"{label}: a motional EMF beside the model's mirror planes "
+                             f"({', '.join(sorted(self.mirror_faces))}) is not supported: model the whole volume")
+        self.motional = MotionalCurrentsFEM3D(self, length_scale, velocity)
+        self.slot_names = (*self.slot_names, MOTIONAL_DRIVE_SLOT)
+        self._source_dirty = True
+        return self.motional
 
     # --- potential API (the definition callbacks on tetrahedra) --------------
     @property
@@ -109,14 +148,41 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
         self.set_surface_condition(handle, BCSide('neumann', value=value))
 
     def scalars(self) -> dict:
-        """current_<feature> [A] or charge_<feature> [C] of every kept region; {} before a solve."""
-        return self._held_scalars() if self.system.n_solves else {}
+        """current_<feature> [A] or charge_<feature> [C] of every kept region (+ the MHD scalars of a motional drive:
+        MotionalCurrentsFEM3D.scalars); {} before a solve."""
+        if not self.system.n_solves:
+            return {}
+        scalars = self._held_scalars()
+        if self.motional is not None:
+            scalars.update(self.motional.scalars())
+        return scalars
 
     def held_flux(self, region: FEMHeldRegion3D) -> float:
         """Flux [A | C] leaving the held faces / interface faces / elements of `region` into the domain (> 0 out): outer
         faces still holding its voltage (their Dirichlet reaction), plus the reactions of its interface and element
-        dofs; x mirror_factor(region) (its images under the model's mirror planes)."""
-        return self._held_reaction(region) * self.mirror_factor(region)
+        dofs; a charge / current drive its target (to the solve tolerance: the class residual), floating ~0; x
+        mirror_factor(region) (its images under the model's mirror planes)."""
+        return self._drawn_flux(region) * self.mirror_factor(region)
+
+    def _face_dofs(self, face) -> np.ndarray:
+        """Full-mesh dofs on the window faces of an outer face (periodic pairs)."""
+        return self.system.full.face_dofs(self.system.face_faces(face))
+
+    def _film_map(self) -> tuple:
+        """(the full map, V - reference on it): the contact layers' traces."""
+        return self.system.full, self.system.values
+
+    def _element_nodes(self) -> np.ndarray:
+        return self.domain.mesh.tets
+
+    def _entity_nodes(self, entities) -> np.ndarray:
+        """Corner nodes of mesh faces (interfaces)."""
+        return self.domain.mesh.faces[np.asarray(entities, dtype=np.int64)]
+
+    @staticmethod
+    def _region_outline(region):
+        """Interface mesh faces of a held region (None: none)."""
+        return region.surfaces
 
     def _held_points(self, region: FEMHeldRegion3D):
         """(n, 3) node coordinates of the held interface faces and elements of `region` (mirror_factor)."""
@@ -137,12 +203,31 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
             dofs.append(full.element_dofs_of(region.elements))
         return dofs
 
+    def _electrode_dofs(self, region) -> tuple:
+        """(full-mesh dofs of a tied region: its outer faces' window faces, interface faces and elements; its surface
+        dofs: faces and interfaces, else the element set's boundary with the other window elements; a surface root
+        keeps the class root active, which the full-numbering 3D reduction needs)."""
+        system, full = self.system, self.system.full
+        surface = [full.face_dofs(system.face_faces(face)) for face in region.faces]
+        if region.surfaces is not None:
+            surface.append(full.face_dofs(region.surfaces))
+        parts = list(surface)
+        if region.elements is not None:
+            inside = full.element_dofs_of(region.elements)
+            parts.append(inside)
+            if not surface:   # the dofs the set shares with the other window elements
+                surface.append(np.intersect1d(inside, full.element_dofs_of(~region.elements & system.window_elements)))
+        empty = np.zeros(0, dtype=np.int64)
+        return (np.unique(np.concatenate(parts)) if parts else empty,
+                np.unique(np.concatenate(surface)) if surface else empty)
+
     def rebuild_operator(self) -> None:
-        """Assemble the diagonal coefficient tensor (sigma_dc or eps0 eps_dc), eliminate the held dofs, factorise."""
+        """Assemble the diagonal coefficient tensor (sigma_dc or eps0 eps_dc; a full one with a piezoresistive change),
+        eliminate the held dofs, reduce the tied electrodes, factorise."""
         materials = self.domain.materials
-        self._tensor = self.spec.coefficient_scale * coefficient_tensor_3d(
-            *(getattr(materials, name) for name in self.diagonal_arrays))
-        self.system.assemble(self._tensor)
+        self._tensor = self._coupled_tensor(self.spec.coefficient_scale * coefficient_tensor_3d(
+            *(getattr(materials, name) for name in self.diagonal_arrays)))
+        self._assemble(self._tensor)
         self._source_dirty = True
 
     def lagrange_field(self, component) -> tuple:
@@ -158,6 +243,8 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
             return self.element_field(self.fields[attribute])
         if component in self.diagonal_arrays:
             return self.element_field(getattr(self.domain.materials, component))
+        if self.motional is not None and component in FORCE_FIELDS_3D:
+            return self.element_field(self.motional.force[FORCE_FIELDS_3D.index(component)])
         raise KeyError(f"{spec.label} '{self.name}' has no field '{component}'")
 
     # --- internals ------------------------------------------------------------

@@ -1,0 +1,206 @@
+{
+  "title": "Contact resistance between two slabs (analytic)",
+  "version": 1,
+  "description": "Steady 1D heat conduction through two slabs pressed together with a thermal contact resistance between them, on triangles, checked against the series thermal-resistance formula.\n\n### Model\n- `slab_a` 0 < x < `L1` (`k1`), `slab_b` `L1` < x < `L1` + `L2` (`k2`), height `H_strip`; top and bottom are insulated, so the solution is 1D.\n- `hot_end`: temperature `T_hot` on x_lo; `cold_end`: `T_cold` on x_hi.\n- `contact`: a contact_layer on the boundary of `slab_a` with contact resistance `R_c`; only its piece shared with `slab_b` carries the layer (the pieces on the domain edge carry none). Switch it to a thin film (thickness d, conductivity k_film) for R_c = d / k_film.\n- Linear triangles of `dx_mesh`; the temperature is doubled along the contact, so it can jump there.\n- Sweep over `R_c` (R_c / 10, 10 R_c, the base value last).\n\n### Analytic\n- q = (T_hot - T_cold) / (L1/k1 + R_c + L2/k2), the heat flux through the strip\n- heat flow through the contact per metre of depth: q `H_strip`; temperature jump across it: q R_c\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `flow` | `heat_contact_heat_flow`, the heat crossing the contact out of `slab_a` [W/m] | exact up to round-off (< 1e-6) |\n| `jump` | `heat_contact_temperature_jump`, the mean T of `slab_a` minus that of `slab_b` at the contact [K] | < 1e-6 |\n\n### Sweep tab\n`flow` versus `R_c` with the dashed analytic curve `flow_vs_R_c`.\n\n### Notes\n- The layer is not drawn or meshed: it stores no heat and its thickness does not enter the geometry. Linear elements reproduce the piecewise-linear profile exactly; quadratic ones too.",
+  "parameters": [
+    {
+      "name": "T_hot",
+      "expression": 350.0,
+      "description": "temperature of the left end [K]"
+    },
+    {
+      "name": "T_cold",
+      "expression": 300.0,
+      "description": "temperature of the right end [K]; also T0"
+    },
+    {
+      "name": "L1",
+      "expression": "2*mm",
+      "description": "length of slab_a [m]"
+    },
+    {
+      "name": "L2",
+      "expression": "3*mm",
+      "description": "length of slab_b [m]"
+    },
+    {
+      "name": "H_strip",
+      "expression": "1*mm",
+      "description": "height of the strip [m]; top and bottom insulated"
+    },
+    {
+      "name": "k1",
+      "expression": 2.0,
+      "description": "thermal conductivity of slab_a [W/(m K)]"
+    },
+    {
+      "name": "k2",
+      "expression": 0.5,
+      "description": "thermal conductivity of slab_b [W/(m K)]"
+    },
+    {
+      "name": "R_c",
+      "expression": 0.001,
+      "description": "contact resistance between the slabs [m^2 K/W]; swept"
+    },
+    {
+      "name": "dx_mesh",
+      "expression": "0.25*mm",
+      "description": "triangle size [m]"
+    },
+    {
+      "name": "q_flux",
+      "expression": "(T_hot - T_cold)/(L1/k1 + R_c + L2/k2)",
+      "description": "analytic heat flux through the strip [W/m^2]; 6250 at the base values"
+    }
+  ],
+  "domain": {
+    "size_x": "L1 + L2",
+    "size_y": "H_strip"
+  },
+  "geometry": [
+    {
+      "name": "slab_a",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": 0.0,
+        "x1": "L1",
+        "y1": "H_strip"
+      }
+    },
+    {
+      "name": "slab_b",
+      "kind": "rectangle",
+      "params": {
+        "x0": "L1",
+        "y0": 0.0,
+        "x1": "L1 + L2",
+        "y1": "H_strip"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "material_a",
+      "library": null,
+      "properties": {
+        "k": "k1"
+      },
+      "dispersion": null,
+      "selection": [
+        "slab_a"
+      ]
+    },
+    {
+      "name": "material_b",
+      "library": null,
+      "properties": {
+        "k": "k2"
+      },
+      "dispersion": null,
+      "selection": [
+        "slab_b"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {
+        "T0": "T_cold",
+        "discretization": "linear"
+      },
+      "features": [
+        {
+          "name": "hot_end",
+          "type": "temperature",
+          "selection": [
+            "x_lo"
+          ],
+          "params": {
+            "temperature": "T_hot"
+          },
+          "enabled": true
+        },
+        {
+          "name": "cold_end",
+          "type": "temperature",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "temperature": "T_cold"
+          },
+          "enabled": true
+        },
+        {
+          "name": "contact",
+          "type": "contact_layer",
+          "selection": [
+            "slab_a"
+          ],
+          "params": {
+            "specify": "contact_resistance",
+            "R_c": "R_c"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "dx_mesh"
+    }
+  ],
+  "study": {
+    "type": "stationary",
+    "settings": {},
+    "stored_fields": [
+      "heat.T"
+    ],
+    "sweep": {
+      "parameter": "R_c",
+      "values": [
+        "R_c/10",
+        "10*R_c",
+        "R_c"
+      ]
+    }
+  },
+  "derived_values": [
+    {
+      "name": "flow",
+      "expression": "heat_contact_heat_flow",
+      "selection": [],
+      "operation": "expression",
+      "reference": "q_flux*H_strip",
+      "tolerance": 1e-06
+    },
+    {
+      "name": "jump",
+      "expression": "heat_contact_temperature_jump",
+      "selection": [],
+      "operation": "expression",
+      "reference": "q_flux*R_c",
+      "tolerance": 1e-06
+    }
+  ],
+  "analytic_curves": [
+    {
+      "name": "flow_vs_R_c",
+      "target": "sweep",
+      "expression": "q_flux*H_strip",
+      "tolerance": 1e-06,
+      "series": "flow"
+    }
+  ]
+}

@@ -1,17 +1,20 @@
-"""Self-tests of the magnetic couplings (induction heating of the skin-depth slab; Lorentz force on a current sheet) and
-the 'induction_billet' template; registered by coupling/definitions_magnetic. Expectations are exact finite-volume
-identities on the run's cells (host float64)."""
+"""Self-tests of the magnetic couplings (induction heating of the skin-depth slab and of a thin sheet plus an impedance
+boundary on triangles; Lorentz force on a current sheet) and the 'induction_billet' template; registered by
+coupling/definitions_magnetic. Expectations are exact finite-volume identities on the run's cells (host float64) or
+balances of the transferred heat against the loss scalars."""
 import numpy as np
 
 from ...core.constants import MU0
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase, SelfTestVariant
-from ...model.selftest_helpers import EXACT_CG_TOLERANCE, max_relative_error, relative_error, with_exact_cg
+from ...model.selftest_helpers import EXACT_CG_TOLERANCE, SubChecks, max_relative_error, relative_error, with_exact_cg
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, StudySpec)
 from .selftests import (_BAND, _CELL, _CURRENT_DENSITY, _LENGTH, _MAGNETIC, _RUN, _TOLERANCE, _WIDTH,
-                        MAGNETOSTATICS_TYPE_NAME, _band_rectangle, _derived_value, _in_range, _report, _window_field)
+                        MAGNETOSTATICS_TYPE_NAME, _band_rectangle, _derived_value, _in_range, _report, _scalar_value,
+                        _window_field)
 from .selftests_ac import (_COPPER, _DRIVE_POTENTIAL, _SKIN_FREQUENCY, MAGNETIC_AC_TYPE_NAME, _skin_solution,
                            _skin_specs)
+from .selftests_thin_layers import _DRIVE_STRIP, _FIELD_ELEMENT, _ac_model, _band
 
 INDUCTION_COUPLING_NAME = 'magnetic_heat_induction'        # = the coupling type names (definitions_magnetic)
 LORENTZ_COUPLING_NAME = 'magnetic_solid_lorentz_force'
@@ -63,6 +66,40 @@ def _induction_specs():
     return {_RUN: with_exact_cg(spec)}
 
 
+# sheet on x = 0.3 mm (outline of [x_s, L]), impedance conductor [0.6 mm, L]: copper, mu_r 1, d = 50 um
+_SURFACE_SHEET_X = 0.3e-3
+_SURFACE_CONDUCTOR_X = 0.6e-3
+_SURFACE_SHEET_THICKNESS = 5e-5
+_SURFACE_TOLERANCE = 1e-5     # float32 heat source per element
+
+
+def _surface_loss_specs():
+    """'run': the 1D thin-layer layout of selftests_thin_layers (P2 triangles, A0 on the drive strip, symmetry y): a
+    thin_layer 'sheet' on x_s and an impedance_boundary 'wall' on the conductor [x_c, L]; heat (k = 1, T0 walls on
+    x_lo / x_hi) on the same mesh with magnetic_heat_induction."""
+    spec = _ac_model(
+        'Self-test: thin-sheet and impedance-boundary loss heating (magnetic_fields_ac -> heat)',
+        [FeatureSpec('drive', 'fixed_potential', ['drive_strip'], {'potential': _DRIVE_POTENTIAL}),
+         FeatureSpec('sheet', 'thin_layer', ['beyond'], {'thickness': _SURFACE_SHEET_THICKNESS,
+                                                        'conductivity': _COPPER, 'relative_permeability': 1.0}),
+         FeatureSpec('wall', 'impedance_boundary', ['conductor'], {'conductivity': _COPPER,
+                                                                   'relative_permeability': 1.0}),
+         FeatureSpec('mirror', 'symmetry', ['y_lo', 'y_hi'])],
+        [MaterialSpec('medium', properties={'k': _SLAB_CONDUCTIVITY}, selection=['all'])],
+        [_band('drive_strip', 0.0, _DRIVE_STRIP), _band('beyond', _SURFACE_SHEET_X, _LENGTH),
+         _band('conductor', _SURFACE_CONDUCTOR_X, _LENGTH)],
+        _SKIN_FREQUENCY,
+        [_scalar_value('P_sheet', f'{_MAGNETIC}_sheet_loss'), _scalar_value('P_wall', f'{_MAGNETIC}_wall_loss'),
+         _scalar_value('P', f'{_MAGNETIC}_eddy_loss'),
+         DerivedValueSpec('Q_total', f'{_HEAT}_Q', ['all'], 'integral'),
+         DerivedValueSpec('Q_conductor', f'{_HEAT}_Q', ['conductor'], 'integral')],
+        _FIELD_ELEMENT)
+    spec.physics.append(PhysicsSpec(_HEAT, HEAT_TYPE_NAME, settings={'T0': _T0}, features=[
+        FeatureSpec('walls', 'temperature', ['x_lo', 'x_hi'], {'temperature': _T0})]))
+    spec.couplings = [CouplingSpec('induction', INDUCTION_COUPLING_NAME, _MAGNETIC, _HEAT)]
+    return {_RUN: spec}
+
+
 def _lorentz_specs():
     """'run': J = 1e6 A/m^2 in the band, insulation x_lo, symmetry x_hi and y faces; a solid fixed on both x faces and
     magnetic_solid_lorentz_force."""
@@ -112,6 +149,21 @@ def _check_induction(results_by_name):
     return _report(float(np.max(rise)), rise_peak, errors, eddy_loss_W_per_m=eddy_loss,
                    Q_integral_W_per_m=total_source, T_rise_max_K=float(np.max(rise)),
                    drive_potential_T_m=_DRIVE_POTENTIAL, frequency_Hz=_SKIN_FREQUENCY, n_cells=list(rise.shape))
+
+
+def _check_surface_losses(results_by_name):
+    """Both surface losses positive, eddy_loss 0 (no volume conductor), the heat source integral = sheet_loss +
+    wall_loss, and its integral over the conductor = wall_loss (the impedance loss sits in the conductor's skin
+    elements, the sheet loss beside the sheet)."""
+    results = results_by_name[_RUN]
+    values = {name: _derived_value(results, name) for name in ('P_sheet', 'P_wall', 'P', 'Q_total', 'Q_conductor')}
+    checks = SubChecks()
+    checks.add('losses_positive', values['P_sheet'] > 0.0 and values['P_wall'] > 0.0,
+               [values['P_sheet'], values['P_wall']])
+    checks.add_error('eddy_loss_zero', abs(values['P']) / values['P_wall'], _SURFACE_TOLERANCE)
+    checks.add_relative('heat_total', values['Q_total'], values['P_sheet'] + values['P_wall'], _SURFACE_TOLERANCE)
+    checks.add_relative('heat_in_conductor', values['Q_conductor'], values['P_wall'], _SURFACE_TOLERANCE)
+    return checks.result(**values)
 
 
 def _check_lorentz(results_by_name):
@@ -213,6 +265,20 @@ INDUCTION_CASES = (
                      "transfer, its 'sum' slot and the units of the loss density. Variant cpu: the same run on the "
                      'cpu backend, same tolerance.'),
         specs=_induction_specs, check=_check_induction, variants=_CPU_VARIANTS),
+    SelfTestCase(
+        name='magnet_induction_heating_surface_losses',
+        label='Magnetic AC -> heat: thin-sheet and impedance-boundary losses as heat',
+        description=(f'The 1D layout of magnet_ac_fem_thin_sheet (P2 triangles of {_FIELD_ELEMENT * 1e6:g} um, A0 = '
+                     f'{_DRIVE_POTENTIAL:g} T m held on the drive strip, symmetry y faces, f = {_SKIN_FREQUENCY:g} '
+                     f'Hz): a copper thin_layer of d = {_SURFACE_SHEET_THICKNESS * 1e6:g} um on x = '
+                     f'{_SURFACE_SHEET_X * 1e3:g} mm and a copper impedance_boundary on the conductor [x = '
+                     f'{_SURFACE_CONDUCTOR_X * 1e3:g} mm, L]; steady heat on the same mesh (T0 on both x faces) with '
+                     f'{INDUCTION_COUPLING_NAME}. The integral of the heat source Q equals sheet_loss + wall_loss, its '
+                     'integral over the conductor equals wall_loss (the impedance loss heats the conductor skin), '
+                     'eddy_loss is 0 (the closed-form loss magnitudes are checked by the thin-layer self-tests). '
+                     f'Relative tolerance {_SURFACE_TOLERANCE:g} (float32 heat source). Pins the transfer of the '
+                     'surface losses and its conservation.'),
+        specs=_surface_loss_specs, check=_check_surface_losses),
 )
 
 LORENTZ_CASES = (

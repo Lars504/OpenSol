@@ -1,10 +1,11 @@
-"""Material library: REGISTRY of the library Materials, get, effective_material_data (library merge, 'crystal' entry,
-'nk_fit' pole expansion), fitted_library_poles and INDEX_FORMULAS (the formulas behind library optical values)."""
+"""Material library: REGISTRY of the library Materials, get, effective_material_data (library merge incl. tables and
+their opt-outs, 'crystal' entry, 'nk_fit' pole expansion), library_properties, fitted_library_poles and
+INDEX_FORMULAS (the formulas behind library optical values)."""
 import functools
 
 import numpy as np
 
-from ._base import Material, NkTable
+from ._base import BH_TABLE, TABLE_KINDS, Material, MaterialTable, NkTable
 from .gold import GOLD
 from .silver import SILVER
 from .aluminum import ALUMINUM
@@ -16,6 +17,7 @@ from .air import AIR
 from .water import WATER
 from .heavy_water import HEAVY_WATER
 from .water_532nm import WATER_532NM
+from .water_microwave import WATER_MICROWAVE
 from .gst import GST_225_AMORPHOUS, GST_225_CRYSTALLINE
 from .ce_yig import CE_YIG
 from .n_bk7 import N_BK7, N_BK7_INDEX
@@ -34,17 +36,48 @@ from .indium_phosphide import INDIUM_PHOSPHIDE, INDIUM_PHOSPHIDE_INDEX
 from .germanium import GERMANIUM_4UM, GERMANIUM_INDEX, GERMANIUM_WAVELENGTH
 from .pmma import PMMA, PMMA_INDEX
 from .indium_tin_oxide import INDIUM_TIN_OXIDE
+from .electrical_steel_m270_35a import ELECTRICAL_STEEL_M270_35A
+from .electrical_steel_m400_50a import ELECTRICAL_STEEL_M400_50A
+from .electrical_steel_m111_30p_rd import ELECTRICAL_STEEL_M111_30P_RD
+from .pure_iron import PURE_IRON
+from .steel_1010 import STEEL_1010
+from .mnzn_ferrite import MNZN_FERRITE
+from .nizn_ferrite import NIZN_FERRITE
+from .cobalt_iron_49 import COBALT_IRON_49
+from .soft_magnetic_composite import SOFT_MAGNETIC_COMPOSITE
+from .ndfeb_n42 import NDFEB_N42
+from .smco_2_17 import SMCO_2_17
+from .copper import COPPER
+from .bismuth_telluride import BISMUTH_TELLURIDE_N, BISMUTH_TELLURIDE_P
+from .constantan import CONSTANTAN
+from .silicon_doped import SILICON_N_DOPED, SILICON_P_DOPED
+from .pzt_ferroelectric import PZT_FERROELECTRIC
+from .aluminum_1350 import ALUMINUM_1350
+from .brass import BRASS
+from .stainless_steel_304 import STAINLESS_STEEL_304
 from .silica import SILICA_INDEX
 from .index_formulas import REFERENCE_WAVELENGTH, IndexFormula
 
 
 REGISTRY = {
     m.name: m for m in (GOLD, SILVER, ALUMINUM, SILICON, SILICA, SILICON_NITRIDE, LITHIUM_NIOBATE_Z_CUT,
-                        LITHIUM_NIOBATE_X_CUT, AIR, WATER, HEAVY_WATER, WATER_532NM, GST_225_AMORPHOUS,
-                        GST_225_CRYSTALLINE, CE_YIG, N_BK7, CALCIUM_FLUORIDE, BARIUM_FLUORIDE,
+                        LITHIUM_NIOBATE_X_CUT, AIR, WATER, HEAVY_WATER, WATER_532NM, WATER_MICROWAVE,
+                        GST_225_AMORPHOUS, GST_225_CRYSTALLINE, CE_YIG, N_BK7, CALCIUM_FLUORIDE, BARIUM_FLUORIDE,
                         MAGNESIUM_FLUORIDE_Z_CUT, SAPPHIRE_Z_CUT, RUTILE_Z_CUT, ALUMINUM_NITRIDE_Z_CUT,
                         GALLIUM_NITRIDE, GALLIUM_ARSENIDE, AL30_GA70_AS, INDIUM_PHOSPHIDE, GERMANIUM_4UM, PMMA,
-                        INDIUM_TIN_OXIDE)
+                        INDIUM_TIN_OXIDE,
+                        # soft magnetic materials (B-H tables) and conductors
+                        ELECTRICAL_STEEL_M270_35A, ELECTRICAL_STEEL_M400_50A, ELECTRICAL_STEEL_M111_30P_RD, PURE_IRON,
+                        STEEL_1010, MNZN_FERRITE, NIZN_FERRITE, COBALT_IRON_49, SOFT_MAGNETIC_COMPOSITE, COPPER,
+                        ALUMINUM_1350, BRASS, STAINLESS_STEEL_304,
+                        # permanent magnets (no remanence: its direction is the model's)
+                        NDFEB_N42, SMCO_2_17,
+                        # thermoelectric materials (seebeck)
+                        BISMUTH_TELLURIDE_N, BISMUTH_TELLURIDE_P, CONSTANTAN,
+                        # piezoresistive materials (pi_11 / pi_12 / pi_44)
+                        SILICON_P_DOPED, SILICON_N_DOPED,
+                        # ferroelectric hysteresis (ferro_*: electric_currents_transient)
+                        PZT_FERROELECTRIC)
 }
 
 # library material -> (wavelength [m] of its optical dict, {optical property: IndexFormula it was evaluated from});
@@ -77,21 +110,48 @@ def get(name: str) -> Material:
     return REGISTRY[name]
 
 
+# Table opt-outs: merge directives among the material properties (bool, None = True), {name: model property of the
+# library table that False drops}; never in a merged dict (consumers see only the table's absence).
+TABLE_OPT_OUTS = {spec.opt_out_property: spec.model_property for spec in TABLE_KINDS.values()}
+
+
+def dropped_library_tables(properties) -> frozenset:
+    """Model properties of the library tables `properties` opts out of (a TABLE_OPT_OUTS name set to False);
+    ValueError for an opt-out value that is not a bool or None."""
+    dropped = set()
+    for name, model_property in TABLE_OPT_OUTS.items():
+        flag = properties.get(name)
+        if flag is not None and not isinstance(flag, bool):
+            raise ValueError(f'material property {name} must be true or false, got {flag!r}')
+        if flag is False:
+            dropped.add(model_property)
+    return frozenset(dropped)
+
+
+def library_properties(material, properties) -> dict:
+    """material.model_properties() without the tables `properties` opts out of (dropped_library_tables)."""
+    dropped = dropped_library_tables(properties)
+    return {name: value for name, value in material.model_properties().items() if name not in dropped}
+
+
 def effective_material_data(library, properties, dispersion):
-    """Merged (properties, dispersion): library model_properties(), then the properties of a 'crystal' entry
-    (crystal_tensors.crystal_properties: sagittal or full by its plane; removed from the poles), then the non-None
-    `properties`; dispersion None -> library poles;
+    """Merged (properties, dispersion): library model_properties() (its tables as 'table' properties, e.g. a 'B-H'
+    table as bh_curve rows, minus the tables an opt-out of TABLE_OPT_OUTS set to False drops), then the properties
+    of a 'crystal' entry (crystal_tensors.crystal_properties: sagittal or full by its plane; removed from the poles),
+    then the non-None `properties` but the opt-outs; dispersion None -> library poles;
     library None / '' = none; an 'nk_fit' entry is expanded (_expand_nk_fit). ValueError: unknown library, wrong
-    property/dispersion types, a malformed crystal entry, a failed nk_fit."""
+    property/dispersion types, a non-bool opt-out, a malformed crystal entry, a failed nk_fit."""
     if not isinstance(properties, dict):
         raise ValueError(f'properties must be a dict, got {type(properties).__name__}')
     if dispersion is not None and not isinstance(dispersion, (list, tuple)):
         raise ValueError(f'dispersion must be a list of pole dicts or None, got {type(dispersion).__name__}')
+    dropped = dropped_library_tables(properties)
     merged_properties, poles = {}, []
     if library not in (None, ''):
         if not isinstance(library, str) or library not in REGISTRY:
             raise ValueError(f'unknown library material {library!r}; known: {sorted(REGISTRY)}')
-        merged_properties.update(REGISTRY[library].model_properties())
+        merged_properties.update((name, value) for name, value in REGISTRY[library].model_properties().items()
+                                 if name not in dropped)
         poles = REGISTRY[library].dispersion_models()
     if dispersion is not None:
         poles = list(dispersion)
@@ -103,9 +163,10 @@ def effective_material_data(library, properties, dispersion):
         from .crystal_tensors import crystal_properties   # lazy: only crystal models load the tensor data
         poles = [pole for pole in poles if not _is_crystal_entry(pole)]
         overrides.update(crystal_properties(entries[0]))
-    overrides.update({name: value for name, value in properties.items() if value is not None})
+    overrides.update({name: value for name, value in properties.items()
+                      if value is not None and name not in TABLE_OPT_OUTS})
     if any(_is_nk_fit(pole) for pole in poles):
-        return _expand_nk_fit(library, overrides, poles)
+        return _expand_nk_fit(library, overrides, poles, dropped)
     merged_properties.update(overrides)
     return merged_properties, poles
 
@@ -133,10 +194,10 @@ def _is_nk_fit(pole):
     return isinstance(pole, dict) and pole.get('model') == NK_FIT_MODEL
 
 
-def _expand_nk_fit(library, properties, poles):
+def _expand_nk_fit(library, properties, poles, dropped):
     """effective_material_data with the one nk_fit entry replaced by its fitted poles (placed first): the library
-    optical dict is dropped (the table replaces it) and eps_inf becomes eps_r when the fit keeps no Drude pole;
-    `properties` (non-None overrides) win last."""
+    optical dict is dropped (the table replaces it), so are the library tables in `dropped`, and eps_inf becomes eps_r
+    when the fit keeps no Drude pole; `properties` (non-None overrides) win last."""
     from ..physics.em.material_fit import nk_fit_settings
     fit_entries = [pole for pole in poles if _is_nk_fit(pole)]
     if len(fit_entries) > 1:
@@ -148,7 +209,7 @@ def _expand_nk_fit(library, properties, poles):
                          f'{library!r}')
     fit = fitted_library_poles(material.name, *nk_fit_settings(fit_entries[0]))
     merged_properties = {name: value for name, value in material.model_properties().items()
-                         if name not in (material.optical or {})}
+                         if name not in (material.optical or {}) and name not in dropped}
     if fit.drude is None:
         merged_properties['eps_r'] = fit.eps_inf
     merged_properties.update({name: value for name, value in properties.items() if value is not None})
@@ -168,11 +229,15 @@ def fitted_library_poles(name, n_lorentz, wavelength_start, wavelength_stop):
 
 
 __all__ = [
-    'Material', 'NkTable', 'fitted_library_poles',
+    'Material', 'NkTable', 'MaterialTable', 'TABLE_KINDS', 'BH_TABLE', 'fitted_library_poles',
     'GOLD', 'SILVER', 'ALUMINUM', 'SILICON', 'SILICA', 'SILICON_NITRIDE', 'LITHIUM_NIOBATE_Z_CUT',
     'LITHIUM_NIOBATE_X_CUT', 'AIR', 'WATER', 'HEAVY_WATER', 'WATER_532NM', 'GST_225_AMORPHOUS', 'GST_225_CRYSTALLINE',
     'CE_YIG', 'N_BK7', 'CALCIUM_FLUORIDE', 'BARIUM_FLUORIDE', 'MAGNESIUM_FLUORIDE_Z_CUT', 'SAPPHIRE_Z_CUT',
     'RUTILE_Z_CUT', 'ALUMINUM_NITRIDE_Z_CUT', 'GALLIUM_NITRIDE', 'GALLIUM_ARSENIDE', 'AL30_GA70_AS',
     'INDIUM_PHOSPHIDE', 'GERMANIUM_4UM', 'PMMA', 'INDIUM_TIN_OXIDE', 'IndexFormula', 'INDEX_FORMULAS',
-    'REGISTRY', 'get', 'effective_material_data', 'crystal_entry', 'crystal_entries',
+    'ELECTRICAL_STEEL_M270_35A', 'ELECTRICAL_STEEL_M400_50A', 'ELECTRICAL_STEEL_M111_30P_RD', 'PURE_IRON',
+    'STEEL_1010', 'MNZN_FERRITE', 'NIZN_FERRITE', 'COBALT_IRON_49', 'SOFT_MAGNETIC_COMPOSITE', 'COPPER',
+    'ALUMINUM_1350', 'BRASS', 'STAINLESS_STEEL_304', 'SILICON_P_DOPED', 'SILICON_N_DOPED', 'NDFEB_N42', 'SMCO_2_17',
+    'REGISTRY', 'get', 'effective_material_data', 'crystal_entry', 'crystal_entries', 'TABLE_OPT_OUTS',
+    'dropped_library_tables', 'library_properties',
 ]

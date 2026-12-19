@@ -1,0 +1,2028 @@
+"""Electric currents in the time domain (conduction plus displacement) on triangle (planar / axisymmetric) or
+tetrahedron meshes (PotentialTransientFEMPhysics): -div(sigma grad phi) - div(eps0 eps d/dt grad phi) = q by real
+Lagrange P1 / P2 on the window elements, sigma = sigma_dc and eps = eps_dc per axis (diagonal; electric_currents_ac's
+material arrays; sigma becomes the full tensor sigma_dc (I + Delta)^-1 where the resistivity_change slot of
+solid_currents_piezoresistive sets Delta: piezoresistive.strained_conductivity, re-assembled and refactorised per
+transfer). In time: backward Euler or variable-step BDF2 (core.time_stepping.bdf_coefficients), each step
+(G + c0 / dt C) phi_n+1 = C (w_n phi_n + w_previous phi_n-1) / dt + loads with G the conduction and C the
+capacitance (eps0 eps) stiffness; held values at the step end.
+
+Terminals and grounds are electric_currents_ac's (solver_ac_fem module functions: claim_boundary, terminal_ties,
+terminal_partition, propagated_held): ground V = 0, a voltage terminal held at its level(t), a current / floating /
+circuit terminal ties its dofs to one floating unknown (fem.periodic_constraints class, shared with periodic pairs)
+whose row carries the injected current. Levels: value, or value x a core.circuit_sources.SourceSpec waveform (DC, SIN,
+PWL, PULSE, PWM; SPICE source text accepted), left-continuous at ideal edges. Volume current sources q [A/m^3]
+(add_current_source) likewise. Terminal currents are the reactions of the full operator: conduction G phi plus
+displacement C dphi/dt (the scheme's rate (c0 phi_n+1 - history) / dt), minus a volume source's share on the terminal's
+dofs, x scale (2D planar: thickness, axisymmetric: 2 pi, 3D: 1), so terminals + grounds + sources sum to zero
+(conservation_records).
+
+Steps (_sub_steps): every step(t, dt) runs sub-steps with core.time_stepping.StepController (max_step = time_step;
+adaptive_time_step on the local error of phi at the free dofs, the pole states and P, and with an external circuit also
+FieldCircuit.step_error with the ports' terminal voltages as their 'flux linkages'), landing on the drive waveforms'
+and the circuit's breakpoints and switching events. Each sub-step is an _attempt (no committed state changes), then
+_accept-ed or _discard-ed (a circuit Newton failure retakes it shorter, a switching event retakes it to its time).
+Restarts: the initial state and every landing / switch flip is a restart point (an ideal edge makes phi jump right after
+it): the two steps after it are backward Euler (BDF2 history only from points after the restart), the first of them is
+not error-judged (from the jump no smooth stencil exists). Fields (element means) are published once per step() call,
+terminal values, totals and series per accepted sub-step.
+
+Initial state (initial): 'rest' phi = 0 at t0 (the drives switch on with the first step: an ideal step from 0);
+'stationary' the DC conduction solution G phi = q at the drives' t0 values (sigma_dc > 0 needed in every window
+element: an insulator leaves its potential undetermined; refused beside an external circuit, whose transient starts
+from its own IC state).
+
+Contact layers (add_contact_layer, contact_layers.ContactLayerHost): a film's conductance G per area joins the
+conduction operator and its capacitance C per area the capacitance operator on dofs doubled along it (at create), so
+reactions, totals and energies include them; per film its current G dphi + C d(dphi)/dt, loss and stored energy are
+series and scalars. Current shells (add_current_shell, shells.ShellHost): a shell's sheet conductance G_s joins the
+conduction and its C_s the capacitance operator as tangential terms; per shell its loss and stored energy are series
+and scalars, its loss also in q_joule and the heat port's loss window (the elements beside it).
+
+Open boundaries (solver_ac_fem.OpenBoundaryHost, shared with electric_currents_ac): periodic conditions tie dofs in
+the same classes as the tied terminals (add_periodic_condition: both operators see the ties through the one
+reduction); an infinite-element layer (set_infinite_elements) stretches sigma and eps0 eps alike (two real stretched
+stiffnesses: G and C of the layer), holds its outer surface and the elements beyond at 0 (ground at infinity), so the
+totals (phi.G phi, phi.C phi / 2) include the exterior, the element fields read 0 there, and the current to infinity
+(conduction + displacement reactions on the held outer surface) joins the current balance.
+
+Dielectric dispersion (dispersion_transient.py; the materials' arrays and pole tables of electric_currents_ac through
+solver_ac_fem.DispersionHost): eps_dc is the static permittivity, C is assembled from eps_inf = eps_dc - the strengths,
+and every Debye relaxation / pole, Lorentz pole and Drude conductor (drude_tau: its conduction leaves G) is a pole term
+whose auxiliary state steps with the field's scheme and history points and is eliminated per step: the operator per
+scale c0 / dt is the stiffness of sigma + scale eps0 eps_inf + the poles' coefficient(scale) (one more assembly per new
+operator), their history a load. Their currents join the terminal reactions (polarisation: displacement, Drude:
+conduction), the totals add dielectric_loss, the polarisation energy (in electric_energy) and the carriers'
+kinetic_energy, the element fields their current, loss and energy densities. eps_dc_loss and Cole-Cole /
+Havriliak-Negami relaxations are refused (no finite pole form); poles inside the infinite-element layer are refused;
+a host rebuild during the run that changes the pole grouping raises (the committed states would not map).
+
+Ferroelectric hysteresis (ferroelectric.py: electric Jiles-Atherton, component-wise, or with ferroelectric_model
+'vector' the isotropic vector model of ferroelectric_vector.py (full symmetric dP/dE), on the elements with ferro_ps >
+0; eps_dc there is the background permittivity): the charge vector becomes C phi - b(P(phi)), so a step is nonlinear and
+solved by Newton (_ferro_solve) on the reduced residual with the tangent G + s C (+ poles: refused beside them) + s
+K_chi (the differential permittivity dP/dE of the last sub-increment; the first iteration the upper slope at the
+committed state), on one kept RecycledFactor (the operator LRU keeps only G + s C, whose matrix is reused): each new
+tangent is first re-solved by CG on the factor of an earlier one (reuse_tolerance = magnetic.circuit
+newton_reuse_tolerance: estimated error <= 1 % of nonlinear_tolerance x |phi|), refactorised when that fails or stalls;
+a residual-norm line search (RESIDUAL_DECREASE, MIN_STEP, FIELD_ROUNDING: the magnetic transient's
+rules), converged on the relative change of phi (nonlinear_tolerance) with the circuit port currents settled. A failed
+Newton (or a model evaluation needing too many sub-increments) raises FieldNotConverged, which retakes the sub-step
+shorter (StepController.newton_failed), with or without a circuit. The polarisation state rides in _past beside phi
+(BDF2 history of P on the same points), in solution_state and the restore; P's rate joins the displacement reactions
+and J_disp; the trapezoid work int E . dP is the total hysteresis_energy (taken out of numerical_dissipation) and joins
+the heat loss window. Refused: hysteretic elements in the infinite-element layer or with dispersion poles, and a
+material change of the ferro arrays (or of the hysteretic element set) during the run.
+
+Heat port (currents_transient_heat_joule): enable_loss_window() makes every accepted sub-step add dt x the element means
+of the loss density (J_cond . E = sigma |grad phi|^2 (minus the Seebeck part, below) plus the poles' dielectric and Drude
+losses; 0 in the infinite-element layer; contact-layer film losses are surface terms and not included);
+take_loss_power(out) writes the mean since the previous call and restarts the window.
+
+Thermoelectric ports (coupling.definitions_thermoelectric; weak forms there): the 'temperature_gradient' slot
+(heat_currents_seebeck: heat's element-mean grad T, kept on the host) times the seebeck array gives the Seebeck load
+-int sigma S grad T . grad v, added to every sub-step's right-hand side until the next transfer (computed once per
+transfer, S change or host rebuild: _seebeck_drive); J_cond = sigma (E - S grad T) in the reactions (conduction = G
+phi - the load), joule_loss (phi . (G phi - load) = int J_cond . E), J_cond / q_joule and the loss window. Refused in
+Drude elements (their conduction is the carriers' pole term) and in the infinite-element layer. currents_heat_peltier:
+enable_seebeck_flux_window() makes every accepted sub-step add dt x the element mean S J_cond (conduction only: the
+displacement current carries no heat) to a window that take_seebeck_heat_flux(out) hands out as its mean and restarts,
+like the loss window. Cadence (the Joule coupling's): each physics' step reads the other's of the previous transfer,
+explicit staggering (the currents' steps keep the grad T of heat's last step, heat's step the S J mean of the
+currents' last window). heat_currents_seebeck also transfers once before the run's first step (runner initial
+transfer: heat's initial condition or its steady solve at t0), so _start (a 'stationary' initial state too) and the
+first sub-step already carry the Seebeck load.
+
+Factors: one real symmetric host LDL^T per operator scale c0 / dt (magnetic.circuit RecycledFactor(real=True)) in an
+LRU of factor_cache entries in which the time_step operators (backward Euler and BDF2 at ratio 1) are evicted last;
+scales within SCALE_MATCH of a kept one reuse it (t + dt rounding). External circuits: the port protocol
+circuit_ports / circuit_solve (voltage_scale = scale: the port voltage is the terminal potential, independent of the
+scheme); the circuit's response cache is keyed per (operator revision, scale)."""
+import math
+from collections import OrderedDict, namedtuple
+from dataclasses import dataclass
+
+import numpy as np
+
+from ...core.backend import to_host
+from ...core.circuit import RESPONSE_CACHE_SIZE, TIME_MATCH, CircuitNotConverged, response_cache_bytes
+from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
+from ...core.circuit_mna import ERROR_VOLTAGE_ATOL
+from ...core.circuit_sources import SourceSpec, parse_source
+from ...core.constants import DTYPE, EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.damped_iteration import DampingSettings
+from ...core.fv_diffusion import host_copies, write_host_copies
+from ...core.iteration_log import IterationStream, active_log
+from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES
+from ...core.monitors import FieldProbe
+from ...core.solver_base import PhysicsSolver
+from ...core.time_stepping import (BDF_SCHEMES, LAND_FRACTION, StepController, bdf_coefficients, bdf_local_error,
+                                   error_norm)
+from ...fem.assembly import assemble_load, element_gradient_integrals, pattern_sum, scatter_local
+from ...fem.assembly3d import assemble_lagrange_gradient_load_3d, assemble_lagrange_load_3d
+from ...fem.diffusion import ReducedSplit
+from ...fem.dofs import lagrange_dofs
+from ...fem.dofs3d import lagrange_dofs_3d
+from ...fem.indicators import lagrange_at
+from ...fem.mesh3d import sliver_warnings
+from ...fem.renderer import FEMFieldRenderer
+from ...fem.renderer3d import LagrangeSampleRenderer
+from ...fem.sampling3d import evaluate_lagrange_3d
+from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
+from ..magnetic.circuit import RecycledFactor, newton_reuse_tolerance
+from .contact_layers import (TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, contact_layer_notes,
+                             contact_layer_warnings, film_flux, film_jump, film_quadratic)
+from .shells import ShellHost
+from .dispersion_transient import PoleState, pole_memory_items, transient_poles
+from .ferroelectric import (QUADRATIC_ROWS, FerroelectricTerm, FerroSubstepError, ferro_memory_items,
+                            ferro_term_params)
+from .piezoresistive import RESISTIVITY_CHANGE_SLOT, strained_conductivity
+from .solver import SEEBECK_ARRAY, SEEBECK_SLOT
+from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS,
+                        PERMITTIVITY_ARRAYS)
+from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, FERRO_MODELS,
+                               FERRO_PARAMETERS,
+                               EXTERIOR_CURRENT_SCALAR, INITIAL_STATES, TRANSIENT_NODAL_FIELDS,
+                               TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
+                               TRANSIENT_TOTALS, transient_field_names)
+from .solver_ac_fem import (ORDERS, POST_CHUNK, DispersionHost, OpenBoundaryHost, claim_boundary,
+                            element_rule_values, locate_window_point, propagated_held, terminal_partition,
+                            terminal_ties)
+
+TIME_SCHEMES = BDF_SCHEMES       # ('backward_euler', 'bdf2')
+RENDERER_NAME = 'currents_transient'
+DEFAULT_TIME_TOLERANCE = 1e-3    # = physics.circuit_feature.DEFAULT_TIME_TOLERANCE (adaptive steps)
+FACTOR_CACHE_SIZE = 3            # kept operator factors (time_step BE + BDF2 + one landing / stationary operator)
+SCALE_MATCH = 1e-9               # relative: operator scales c0 / dt this close share one factor (t + dt rounding)
+# sub-steps (_sub_steps): step attempts per step() call, consecutive switching-event retakes at one time
+MAX_STEP_ATTEMPTS = 100_000
+MAX_EVENT_RETAKES = 64
+SERIES_VALUE_BYTES = 32          # one Python float in a series list (object + list slot), for the memory estimate
+FERRO_ERROR_FRACTION = 1e-6      # x ferro_ps: absolute tolerance of P in the adaptive local-error norm
+# ferroelectric Newton (_ferro_solve): the magnetic transient's line-search rules
+DEFAULT_NONLINEAR_TOLERANCE = 1e-6   # relative change of phi of a full Newton step that ends a step
+DEFAULT_NONLINEAR_MAX_ITERATIONS = 50
+RESIDUAL_DECREASE = 1e-4        # sufficient decrease of the residual-norm line search
+MIN_STEP = DampingSettings.min_relaxation   # smallest line-search step before the step fails
+FIELD_ROUNDING = 1e-12          # round-off level of the residual norm relative to its terms (line-search slack)
+NEWTON_ITERATIONS_GUESS = 4     # Newton iterations per step of the estimates (each one factorisation and solve)
+_NAN = math.nan
+
+# A solved, not yet accepted step (_attempt -> _accept / _discard): end time, dt, operator scale c0 / dt, the scheme
+# history (w_n phi_n + w_previous phi_n-1), the solved phi (n_dofs), the volume-source load at the end time (None
+# without sources), the terminals' committed circuit currents (restored by _discard), the poles' state at the end
+# time (dispersion_transient.PoleState, None without dispersion) and the ferroelectric trial state with its rate s P -
+# H_P / dt (rows x d) ((FerroState, rate), None without hysteresis) and the thermoelectric terms of the step
+# (_Seebeck, None without a seebeck array)
+_Step = namedtuple('_Step', 'time dt scale history values load currents poles ferro seebeck')
+# The thermoelectric terms of one transfer (_seebeck_drive): S (n_elements,) host float64 (0 off the window), the
+# Seebeck current density sigma S grad T (n_elements, d) and its full-numbering load -int sigma S grad T . grad v
+# (both None without a temperature gradient or where S grad T is 0 everywhere)
+_Seebeck = namedtuple('_Seebeck', 'seebeck flux load')
+
+
+class FieldNotConverged(RuntimeError):
+    """The ferroelectric Newton loop of a sub-step did not converge (or its model needed too many sub-increments): the
+    sub-step is retaken shorter. (The magnetic transient has its own class: potential imports only magnetic.circuit.)"""
+
+
+def _landing_dt(start, t_new) -> float:
+    """dt with start + dt == t_new in floating point when one exists (a step landing on an ideal edge must evaluate
+    the drive exactly there, its old level). The same few lines as physics/magnetic/solver_transient_fem._landing_dt
+    (not imported: potential keeps to magnetic.circuit)."""
+    dt = t_new - start
+    reached = start + dt
+    if reached != t_new:
+        dt += t_new - reached
+    return dt
+
+
+def as_source(waveform, label) -> SourceSpec | None:
+    """None, a core.circuit_sources.SourceSpec, or SPICE source text ('PULSE(0 1 0 1u 1u 1m 2m)', 'SIN(0 1 50)', a
+    bare number = DC) parsed by parse_source."""
+    if waveform is None or isinstance(waveform, SourceSpec):
+        return waveform
+    if isinstance(waveform, str):
+        return parse_source(waveform.split(), label)
+    raise TypeError(f'{label}: a waveform is a SourceSpec or SPICE source text, got {type(waveform).__name__}')
+
+
+@dataclass(eq=False)
+class TransientTerminal:
+    """A terminal on boundary dofs (sorted int64, full numbering), drive one of TRANSIENT_TERMINAL_DRIVES: 'voltage'
+    (held at level(t) [V]), 'current' (level(t) [A] injected into the domain, a floating equipotential), 'floating' (an
+    equipotential with net current 0) or 'circuit' (an external circuit sets circuit_current). level(t) = value x
+    waveform.at(t) (value alone without a waveform). The last accepted sub-step's potential [V] and currents into the
+    domain [A] (whole device) are kept: current = conduction + displacement (minus a volume source's share)."""
+    name: str
+    dofs: np.ndarray
+    drive: str
+    value: float
+    waveform: SourceSpec | None = None
+    circuit_current: complex = 0j
+    voltage: float = _NAN
+    current: float = _NAN
+    conduction_current: float = _NAN
+    displacement_current: float = _NAN
+
+    def level(self, time) -> float:
+        if self.waveform is None:
+            return self.value
+        return self.value * self.waveform.at(time)
+
+    def breakpoints(self, t0, t1) -> np.ndarray:
+        if self.waveform is None or self.drive not in ('voltage', 'current'):
+            return np.zeros(0)
+        return self.waveform.breakpoints(t0, t1)
+
+
+@dataclass(eq=False)
+class TransientGround:
+    """V = 0 on boundary dofs; the last accepted sub-step's currents into the domain there [A]."""
+    name: str
+    dofs: np.ndarray
+    current: float = _NAN
+    conduction_current: float = _NAN
+    displacement_current: float = _NAN
+
+
+@dataclass(eq=False)
+class VolumeSource:
+    """A volume current source q(t) = value x waveform.at(t) [A/m^3] on window elements (mask (n_elements,) bool):
+    load = int phi_i dV per unit density (n_dofs; x r axisymmetric, per radian), total = its whole-device current per
+    unit density [A m^3 / A]."""
+    name: str
+    load: np.ndarray
+    value: float
+    waveform: SourceSpec | None
+    total: float
+    elements: np.ndarray
+
+    def level(self, time) -> float:
+        if self.waveform is None:
+            return self.value
+        return self.value * self.waveform.at(time)
+
+
+@dataclass(frozen=True, eq=False)
+class _TransientHost:
+    """Host arrays of one assembly: the full conduction (G, sigma) and capacitance (C, eps0 eps_inf) stiffness over the
+    window elements (reactions, rhs), the tie classes and the MasterSlaveReduction of the free dofs, the reduced
+    P^T G_ff P and P^T C_ff P, the sorted free / fixed dofs, the held mask, seed (terminal_partition), the tied
+    terminals with their reduced columns, the per-element sigma of G (0 on Drude elements), eps0 eps_inf and the static
+    sigma_dc (n_elements, d), the assembly revision, the pole terms (dispersion_transient.TransientPoles, None
+    without dispersion), the ferroelectric term, the full conductivity tensor of G (n_elements, d, d) with a
+    piezoresistive change (None: G is the diagonal sigma) and the Drude elements ((n_elements,) bool, None without)."""
+    conduction: object
+    capacitance: object
+    constraints: object
+    reduction: object
+    conduction_reduced: object
+    capacitance_reduced: object
+    free: np.ndarray
+    fixed: np.ndarray
+    held: np.ndarray
+    seed: object
+    tied: tuple
+    columns: np.ndarray
+    sigma: np.ndarray
+    permittivity: np.ndarray
+    dc_sigma: np.ndarray
+    revision: int
+    poles: object = None
+    ferro: object = None   # ferroelectric.FerroelectricTerm, None without hysteresis
+    tensor: object = None  # strained conductivity (n_elements, d, d) host float64, None: the diagonal sigma
+    drude: object = None   # Drude conductors (n_elements,) bool, None without
+
+    def conduction_current(self, elements, field) -> np.ndarray:
+        """sigma E (m, d) of G's conductivity on `elements` for element-mean fields `field` (m, d)."""
+        if self.tensor is None:
+            return self.sigma[elements] * field
+        return np.einsum('mcd,md->mc', self.tensor[elements], field)
+
+    def conduction_density(self, elements, gradient, weights) -> np.ndarray:
+        """int grad phi . sigma grad phi (m,) at the rule points (gradient (m, q, d), weights (m, q)) of `elements`."""
+        if self.tensor is None:
+            return np.einsum('mqc,mc,mq->m', gradient * gradient, self.sigma[elements], weights)
+        return np.einsum('mqc,mcd,mqd,mq->m', gradient, self.tensor[elements], gradient, weights)
+
+    @property
+    def n_unknowns(self) -> int:
+        return self.reduction.n_reduced
+
+
+@dataclass(eq=False)
+class _Operator:
+    """One kept operator G + scale C (reduced) of a host revision and its factor."""
+    scale: float
+    matrix: object
+    factor: object
+    revision: int
+
+
+class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, DispersionHost, PhysicsSolver):
+    """Time-domain electric currents (conduction + displacement) on a fem.domain.TriangleDomain (planar per
+    `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (straight tetrahedra): module header."""
+
+    name = 'currents_transient'
+    type_label = 'electric_currents_transient'
+    material_schema = dict(CURRENTS_AC_SCHEMA)
+
+    def __init__(self, domain, time_step: float, discretization: str = 'quadratic', axisymmetric: bool = False,
+                 thickness: float = 1.0, time_scheme: str = 'backward_euler', adaptive_time_step: bool = False,
+                 time_tolerance: float = DEFAULT_TIME_TOLERANCE, initial: str = 'rest', host_solver=None,
+                 factor_cache: int = FACTOR_CACHE_SIZE, nonlinear_tolerance: float = DEFAULT_NONLINEAR_TOLERANCE,
+                 nonlinear_max_iterations: int = DEFAULT_NONLINEAR_MAX_ITERATIONS,
+                 ferroelectric_model: str = FERRO_MODELS[0]):
+        if not (math.isfinite(time_step) and time_step > 0.0):
+            raise ValueError(f'{self.type_label} needs a finite time_step > 0 s, got {time_step}')
+        if discretization not in ORDERS:
+            raise ValueError(f"discretization must be one of {', '.join(ORDERS)}, got {discretization!r}")
+        if not (math.isfinite(thickness) and thickness > 0.0):
+            raise ValueError(f'{self.type_label}: thickness must be finite and > 0 m, got {thickness}')
+        if time_scheme not in TIME_SCHEMES:
+            raise ValueError(f'{self.type_label}: time_scheme must be one of {TIME_SCHEMES}, got {time_scheme!r}')
+        if not 0.0 < time_tolerance <= 0.1:
+            raise ValueError(f'{self.type_label}: time_tolerance must be in (0, 0.1], got {time_tolerance}')
+        if initial not in INITIAL_STATES:
+            raise ValueError(f'{self.type_label}: initial must be one of {INITIAL_STATES}, got {initial!r}')
+        if int(factor_cache) < 1:
+            raise ValueError(f'{self.type_label}: factor_cache must be >= 1, got {factor_cache}')
+        if not 0.0 < nonlinear_tolerance <= 1e-2:
+            raise ValueError(f'{self.type_label}: nonlinear_tolerance must be in (0, 0.01], got {nonlinear_tolerance}')
+        if int(nonlinear_max_iterations) < 1:
+            raise ValueError(f'{self.type_label}: nonlinear_max_iterations must be >= 1, got '
+                             f'{nonlinear_max_iterations}')
+        if ferroelectric_model not in FERRO_MODELS:
+            raise ValueError(f"{self.type_label}: ferroelectric_model must be one of {', '.join(FERRO_MODELS)}, got "
+                             f'{ferroelectric_model!r}')
+        self.time_step = float(time_step)
+        self.order = ORDERS[discretization]
+        self.axisymmetric = bool(axisymmetric)
+        self.thickness = float(thickness)
+        self.time_scheme = time_scheme
+        self.adaptive_time_step = bool(adaptive_time_step)
+        self.time_tolerance = float(time_tolerance)
+        self.initial = initial
+        self.factor_cache = int(factor_cache)
+        self.tolerance = float(nonlinear_tolerance)   # ferroelectric Newton (_ferro_solve)
+        self.max_iterations = int(nonlinear_max_iterations)
+        self.ferroelectric_model = ferroelectric_model   # FerroelectricTerm's model kind (FERRO_MODELS)
+        self._owns_host_solver = host_solver is None
+        self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
+        # the time_step operators (evicted last): backward Euler and BDF2 at step ratio 1
+        self._pinned = tuple(bdf_coefficients(self.time_step, previous, self.time_scheme)[0] / self.time_step
+                             for previous in (None, self.time_step))
+        self.circuit = None          # external circuit coupling (core.circuit FieldCircuit), None without one
+        self.finalize_warnings = []
+        self._loss_enabled = False   # heat port (enable_loss_window): the loss window is accumulated
+        self._peltier_enabled = False   # Peltier port (enable_seebeck_flux_window): the S J window is accumulated
+        self.prepare(domain)
+
+    # --- PhysicsSolver contract ---------------------------------------------
+    def prepare(self, domain) -> None:
+        """Register the conductivity / permittivity arrays, build the dof maps (clears grounds, terminals, sources and
+        probes; the state is at rest); assembly is deferred."""
+        self.domain = domain
+        self.xp = domain.xp
+        domain.materials.add_properties(self.material_schema)
+        mesh = domain.mesh
+        if domain.grid_kind == TETRAHEDRON_MESH:
+            if self.axisymmetric:
+                raise ValueError(f"{self.type_label}: geometry 'axisymmetric' needs a 2D triangle mesh")
+            if mesh.edge_midpoints is not None and mesh.curved_elements().any():
+                raise NotImplementedError(f'{self.type_label}: curved (second-order geometry) tetrahedra are not '
+                                          'supported (post-processing uses the affine map): mesh with straight '
+                                          'elements')
+            self.dimensions = 3
+            self.window = np.asarray(mesh.window_elements(), dtype=bool)
+            self.dofs = lagrange_dofs_3d(mesh, self.order)
+            self.element_map = lagrange_dofs_3d(mesh, 0)
+            self.scale = 1.0
+        elif domain.grid_kind == TRIANGLE_MESH:
+            self.dimensions = 2
+            self.window = np.asarray(mesh.pml_faces == 0, dtype=bool)
+            self.dofs = lagrange_dofs(mesh, self.order)
+            self.element_map = lagrange_dofs(mesh, 0)
+            self.scale = 2.0 * math.pi if self.axisymmetric else self.thickness
+        else:
+            raise ValueError(f'{self.type_label} runs on triangle or tetrahedron meshes, got {domain.grid_kind!r}')
+        self.elements = np.flatnonzero(self.window)
+        if self.elements.size == 0:
+            raise ValueError(f'{self.type_label}: the mesh has no window element')
+        self._post_degree = 2 * self.order + int(self.axisymmetric)
+        self._field_names = transient_field_names(self.dimensions)
+        self._material_names = (*CONDUCTIVITY_ARRAYS[:self.dimensions], *PERMITTIVITY_ARRAYS[:self.dimensions])
+        self._owner = np.full(self.dofs.n_dofs, -1, dtype=np.int64)   # index into _boundaries per held / tied dof
+        self._boundaries = []        # grounds and terminals in add order
+        self.terminals = []
+        self.grounds = []
+        self._init_contact_layers()  # films split self.dofs at create (contact_layers.ContactLayerHost)
+        self._init_shells()          # current shells (shells.ShellHost): tangential terms, no renumbering
+        self.sources = []            # VolumeSource
+        self.probes = []             # (FieldProbe, element, reference)
+        self._periodic_pairs = []    # (destination, source, sign) full-numbering ties (add_periodic_pairs)
+        self._constraints = None     # PeriodicConstraints of the electrode ties + periodic pairs, None: rebuild
+        self._init_open_boundaries()   # periodic conditions, the infinite-element layer (OpenBoundaryHost)
+        self._init_dispersion()      # pole tables of the material regions (DispersionHost)
+        self._split_conduction = ReducedSplit()   # free x free slot maps kept across re-assemblies
+        self._split_capacitance = ReducedSplit()
+        self._split_poles = ReducedSplit()   # the poles' operator part (one per new operator scale)
+        self._split_ferro = ReducedSplit()   # the ferroelectric tangent (one per Newton iteration)
+        # the Newton tangent's (SPD): re-solved by CG on the kept factor of an earlier tangent when that converges
+        self._tangent_factor = RecycledFactor(self.host_solver, real=True, positive_definite=True,
+                                              reuse_tolerance=newton_reuse_tolerance(self.tolerance))
+        self._tangent_revision = 0   # Newton operators factorised so far (the tangent factor's revision)
+        self._newton_iterations = 0
+        self._line_search_steps = 0
+        self._host = None
+        self._host_dirty = True
+        self._revision = 0
+        self._operators = OrderedDict()   # scale -> _Operator (LRU, at most factor_cache)
+        self._active = None          # the _Operator of the step being solved (circuit_solve)
+        self._n_solves = 0
+        self._n_operator_builds = 0
+        self._controller = None      # StepController of the sub-steps (None: a new one at the next step)
+        n_elements = mesh.n_elements
+        self._element_values = {name: np.zeros(n_elements) for name in self._field_names}
+        self._state = {name: self.xp.zeros(n_elements, dtype=DTYPE) for name in self._field_names}
+        # heat port: loss energy density [J/m^3] per element since the last take_loss_power (None: not enabled) and
+        # the conducting modelled elements it (and the Peltier window) sums over (None: from the next host)
+        self._loss_energy = np.zeros(n_elements) if self._loss_enabled else None
+        self._loss_elements = None
+        # thermoelectric ports: the transferred grad T (host float64 (n_elements, d), None before a
+        # heat_currents_seebeck transfer), the _Seebeck terms derived from it (_seebeck_drive; recomputed when stale)
+        # and those of the last accepted sub-step (published J_cond / q_joule); the Peltier window: time integral of S
+        # J_cond [W s/(m^2 K)] per element (n_elements, d) since the last take_seebeck_heat_flux (None: not enabled)
+        self._temperature_gradient = None
+        self._seebeck = None
+        self._seebeck_stale = True
+        self._seebeck_state = None
+        self._peltier_flux = np.zeros((n_elements, self.dimensions)) if self._peltier_enabled else None
+        # piezoresistivity: Delta rho / rho0 of the resistivity_change slot (float32 (6, n_elements) on the run
+        # backend), None before a solid_currents_piezoresistive transfer; folded into G at each host build
+        self._resistivity_change = None
+        self._rest()
+
+    def _rest(self) -> None:
+        """Before the first step (prepare, reset_records): no state yet (_start sets the initial state at the first
+        step's t), series and energies cleared, terminal values unknown."""
+        self._started = False
+        self.time = 0.0
+        self.n_steps = 0
+        self.values = np.zeros(self.dofs.n_dofs)
+        self._rate = np.zeros(self.dofs.n_dofs)   # dphi/dt of the last accepted step (J_disp), 0 at the start
+        self._pole_state = None      # PoleState of the last accepted step (None: no dispersion or not started)
+        self._ferro_state = None     # FerroState of the last accepted step (None: no hysteresis or not started)
+        self._ferro_rate = None      # dP/dt of the last accepted step (rows x d; J_disp), None without hysteresis
+        # committed (time, phi, PoleState or None, FerroState or None) newest first: phi_n, phi_n-1, ... back to a
+        # restart point
+        self._past = []
+        self._since_restart = 0      # accepted steps since the restart point (_past[-1] when it is still kept)
+        self._fields_dirty = False
+        self._totals = {}
+        self._initial_energy = 0.0
+        self._source_current = 0.0
+        self._infinity_current = 0.0   # into the domain through the infinite-element layer's outer surface [A]
+        self._series = {}
+        self._loss_time = 0.0
+        if self._loss_energy is not None:
+            self._loss_energy[...] = 0.0
+        self._peltier_time = 0.0
+        if self._peltier_flux is not None:
+            self._peltier_flux[...] = 0.0
+        self._seebeck_state = None
+        for element_values in self._element_values.values():
+            element_values[...] = 0.0
+        for state in self._state.values():
+            state[...] = 0.0
+        for terminal in self.terminals:
+            terminal.voltage = terminal.current = terminal.conduction_current = _NAN
+            terminal.displacement_current = _NAN
+            terminal.circuit_current = 0j
+        for ground in self.grounds:
+            ground.current = ground.conduction_current = ground.displacement_current = _NAN
+        self._controller = None
+
+    def finalize(self) -> None:
+        """Build the host system early (bad materials, oversized systems fail before the first step). Errors: no
+        ground, voltage terminal, infinite-element layer or antiperiodic condition (no reference potential), a circuit
+        terminal no external circuit names, initial 'stationary' beside an external circuit."""
+        unbound = [terminal.name for terminal in self.terminals
+                   if terminal.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(terminal))]
+        if unbound:
+            raise ValueError(f"{self._label()}: terminal(s) {', '.join(unbound)} have drive 'circuit' but no "
+                             'external_circuit feature names them')
+        if (not self.grounds and not any(terminal.drive == 'voltage' for terminal in self.terminals)
+                and not self._open_reference()):
+            raise ValueError(f'{self._label()} needs a ground, a voltage-driven terminal, infinite elements or an '
+                             'antiperiodic condition: without one the potential has no reference')
+        self._check_initial()
+        self._build_host()
+        self.finalize_warnings = ((sliver_warnings(self.domain.mesh) if self.dimensions == 3 else [])
+                                  + contact_layer_warnings(self.contact_layers, self._label()))
+        self.finalize_notes = contact_layer_notes(self.contact_layers, self._label())
+
+    def materials_changed(self, names) -> None:
+        # sigma_dc / eps_dc, the dispersion arrays and the ferroelectric ones (a change during the run raises at the
+        # rebuild: _ferro_term); S(T): new thermoelectric terms (the Seebeck load from the next sub-step)
+        if set(names) & (AC_OPERATOR_ARRAYS | set(FERRO_PARAMETERS)):
+            self._host_dirty = True
+        if SEEBECK_ARRAY in names:
+            self._seebeck_stale = True
+
+    def reset_records(self) -> None:
+        """RerunSolver (reused sweep build): back to the initial state at the next step (phi, history, energies,
+        series, circuit) and clear the probe series."""
+        for probe, _element, _reference in self.probes:
+            probe.clear()
+        self._rest()
+        if self.circuit is not None:
+            self.circuit.reset()
+
+    def step(self, t: float = 0.0, dt: float = math.inf) -> None:
+        """Sub-steps over [t, t + dt] (_sub_steps; fields, probes and terminal values belong to t + dt); dt None / inf:
+        only a probe sample at t (end-of-run flush; the initial state when no step ran)."""
+        t = 0.0 if t is None else float(t)
+        if dt is None or not math.isfinite(dt):
+            if not self._started:
+                self._start(t)
+            self._publish()
+            self._record_probes(t)
+            return
+        if not dt > 0.0:
+            raise ValueError(f'{self._label()}: a step needs dt > 0, got {dt}')
+        self._sub_steps(t, t + float(dt))
+        self._publish()
+        self._record_probes(t + dt)
+
+    def dt_limit(self) -> float:
+        return self.time_step
+
+    def state(self) -> dict:
+        """The per-element fields plus the conductivity / permittivity arrays of the run's axes."""
+        state = dict(self._state)
+        for array_name in self._material_names:
+            state[array_name] = getattr(self.domain.materials, array_name)
+        return state
+
+    def inject_source(self, name: str, array) -> None:
+        """SEEBECK_SLOT: element-mean grad T [K/m], (d, n_elements) on this mesh (heat_currents_seebeck), kept as a host
+        float64 copy, the Seebeck load from the next sub-step on; RESISTIVITY_CHANGE_SLOT: Delta rho / rho0 per
+        element, (6, n_elements) Voigt xx, yy, zz, yz, xz, xy (solid_currents_piezoresistive), copied into a float32
+        buffer, the operators rebuilt and refactorised at the next sub-step."""
+        if name == SEEBECK_SLOT:
+            shape = (self.dimensions, self.domain.mesh.n_elements)
+            if tuple(array.shape) != shape:
+                raise ValueError(f"{self._label()}: source '{SEEBECK_SLOT}' of shape {tuple(array.shape)}, expected "
+                                 f'{shape} (grad T per axis and element, same mesh)')
+            gradient = np.asarray(to_host(array), dtype=np.float64).T
+            if self._temperature_gradient is None:
+                self._temperature_gradient = np.empty(gradient.shape)
+            self._temperature_gradient[...] = gradient
+            self._seebeck_stale = True
+            return
+        if name == RESISTIVITY_CHANGE_SLOT:
+            xp = self.xp
+            shape = (6, self.domain.mesh.n_elements)
+            if tuple(array.shape) != shape:
+                raise ValueError(f"{self._label()}: source '{RESISTIVITY_CHANGE_SLOT}' of shape {tuple(array.shape)}, "
+                                 f'expected {shape} (Voigt Delta per element, same mesh)')
+            if self._resistivity_change is None:
+                self._resistivity_change = xp.zeros(shape, dtype=DTYPE)
+            xp.copyto(self._resistivity_change, xp.asarray(array, dtype=DTYPE), casting='same_kind')
+            self._host_dirty = True
+            return
+        raise ValueError(f"{self._label()} accepts the sources '{SEEBECK_SLOT}', '{RESISTIVITY_CHANGE_SLOT}'; got "
+                         f"'{name}'")
+
+    def renderer(self):
+        def label():
+            return f't = {self.time:.4g} s, step {self.n_steps}'
+        if self.dimensions == 3:
+            return LagrangeSampleRenderer(self, RENDERER_NAME, CURRENTS_TRANSIENT_3D_FIELD_INFOS, label)
+        return FEMFieldRenderer(self, RENDERER_NAME, CURRENTS_TRANSIENT_FIELD_INFOS, label)
+
+    # --- properties and records ------------------------------------------------
+    @property
+    def n_solves(self) -> int:
+        return self._n_solves
+
+    @property
+    def host_factor_bytes(self):
+        """Host factor bytes of the kept factors (Simulation.memory_report), None before one."""
+        factors = [entry.factor for entry in self._operators.values()] + [self._tangent_factor]
+        sizes = [factor.factor_bytes for factor in factors
+                 if factor.factorization is not None and factor.factor_bytes is not None]
+        return sum(sizes) if sizes else None
+
+    def scalars(self) -> dict:
+        """TRANSIENT_TOTALS (joule_loss, dielectric_loss [W], electric_energy, kinetic_energy [J] at the latest
+        accepted time; dissipated_energy, input_energy, numerical_dissipation, hysteresis_energy [J] since the start),
+        per terminal
+        <terminal>_<TRANSIENT_TERMINAL_KEYS>,
+        per ground <ground>_current, with infinite elements exterior_current [A] (the current to infinity, > 0 out);
+        whole device (2D planar x thickness, axisymmetric whole ring); {} before the initial state."""
+        if not self._started:
+            return {}
+        values = dict(self._totals)
+        for terminal in self.terminals:
+            values.update({f'{terminal.name}_{key}': getattr(terminal, key) for key in TRANSIENT_TERMINAL_KEYS})
+        for ground in self.grounds:
+            values[f'{ground.name}_current'] = ground.current
+        for layer in self.contact_layers:
+            values.update({f'{layer.name}_{key}': value for key, value in
+                           zip(TRANSIENT_FILM_SCALAR_KEYS, self.contact_layer_values(layer, self.values, self._rate))})
+        values.update(self._shell_scalars(self.values))   # <shell>_loss [W], _energy [J]
+        if self._infinite is not None:   # the current to infinity, > 0 out (_infinity_current flows in)
+            values[EXTERIOR_CURRENT_SCALAR] = -self._infinity_current
+        return values
+
+    def contact_layer_values(self, layer, values, rate) -> tuple:
+        """(current [A] through the film from its inner to its outer side, int G dphi + C d(dphi)/dt dS; loss [W], int
+        G dphi^2 dS; stored energy [J], int C dphi^2 / 2 dS) of a film at the potential `values` and its rate `rate`
+        (dphi = phi_in - phi_out); whole device (2D planar x thickness, axisymmetric the whole ring). Part of the
+        totals (the film terms are in G and C)."""
+        first, second, (conductance, capacitance) = self._film_terms(layer)
+        jump = film_jump(values, first, second)
+        current = film_flux(jump, conductance) + film_flux(film_jump(rate, first, second), capacitance)
+        scale = self.scale
+        return (scale * float(current), scale * film_quadratic(jump, conductance),
+                0.5 * scale * film_quadratic(jump, capacitance))
+
+    def terminal_series(self) -> dict:
+        """Series of every accepted sub-step (and the initial state): 'times' [s], per terminal
+        <terminal>_<TRANSIENT_TERMINAL_KEYS>, per ground <ground>_current, per contact layer
+        <layer>_<TRANSIENT_FILM_SCALAR_KEYS>, per current shell <shell>_<shells.SHELL_SCALAR_KEYS>, 'joule_loss' [W],
+        'electric_energy' [J] (lists of floats, whole device)."""
+        return {name: list(values) for name, values in self._series.items()}
+
+    def enable_loss_window(self) -> None:
+        """Heat port (currents_transient_heat_joule, at its create): from now on every accepted sub-step adds dt x its
+        element loss density (Joule, dielectric, Drude) to the window that take_loss_power reads (one post-processing
+        pass of grad phi per sub-step over the conducting modelled elements, one per pole term over its elements)."""
+        if not self._loss_enabled:
+            self._loss_enabled = True
+            self._loss_energy = np.zeros(self.domain.mesh.n_elements)
+            self._loss_time = 0.0
+
+    def take_loss_power(self, out) -> bool:
+        """Heat port: write the mean loss density [W/m^3] per element since the last call (J_cond . E = grad phi . sigma
+        grad phi, with a Seebeck current + sigma S grad T . grad phi, plus the poles' dielectric and Drude loss densities and the ferroelectric polarisation work per step, element means,
+        dt-weighted over the accepted sub-steps; 0 off the
+        window, in lossless insulators and in the infinite-element layer; film losses of contact layers are not
+        included, those of current shells are, in the elements beside them) into out ((n_elements,) on the
+        backend), then restart the window; False (out untouched) when no sub-step was accepted since. Each call
+        restarts the window: one reader per physics. RuntimeError before enable_loss_window."""
+        if self._loss_energy is None:
+            raise RuntimeError(f'{self._label()}: take_loss_power before enable_loss_window (the heat coupling enables '
+                               'the loss window at its create)')
+        if not self._loss_time > 0.0:
+            return False
+        out[...] = self.xp.asarray(self._loss_energy / self._loss_time, dtype=DTYPE)
+        self._loss_energy[...] = 0.0
+        self._loss_time = 0.0
+        return True
+
+    def enable_seebeck_flux_window(self) -> None:
+        """Peltier port (currents_heat_peltier, at its create): from now on every accepted sub-step adds dt x the
+        element mean S J_cond to the window that take_seebeck_heat_flux reads (one grad phi pass per sub-step over the
+        conducting modelled elements, shared with the loss window)."""
+        if not self._peltier_enabled:
+            self._peltier_enabled = True
+            self._peltier_flux = np.zeros((self.domain.mesh.n_elements, self.dimensions))
+            self._peltier_time = 0.0
+
+    def take_seebeck_heat_flux(self, out) -> bool:
+        """Peltier port: write the mean S J_cond [W/(m^2 K)] per element since the last call (J_cond = sigma (E - S
+        grad T), the conduction current: the displacement and polarisation currents carry no heat; element means,
+        dt-weighted over the accepted sub-steps; 0 where S = 0, off the window and in the infinite-element layer) into
+        out ((d, n_elements) on the backend), then restart the window; False (out untouched) when no sub-step was
+        accepted since. One reader per physics. RuntimeError before enable_seebeck_flux_window."""
+        if self._peltier_flux is None:
+            raise RuntimeError(f'{self._label()}: take_seebeck_heat_flux before enable_seebeck_flux_window (the '
+                               'Peltier coupling enables the window at its create)')
+        if not self._peltier_time > 0.0:
+            return False
+        out[...] = self.xp.asarray((self._peltier_flux / self._peltier_time).T, dtype=DTYPE)
+        self._peltier_flux[...] = 0.0
+        self._peltier_time = 0.0
+        return True
+
+    def work_counters(self) -> dict:
+        """Field solves, operator builds (reduced G + scale C), the ferroelectric Newton iterations and line-search
+        halvings, sub-step counters since the controller started (a restore restarts it); factorisations are the 'linear' role's record, or added here for a private solver."""
+        counters = {'solves': self._n_solves, 'steps': self.n_steps, 'operator_builds': self._n_operator_builds}
+        if self._newton_iterations:   # ferroelectric hysteresis: one factorisation per Newton iteration
+            counters.update(newton_iterations=self._newton_iterations, line_search_steps=self._line_search_steps)
+        if self._controller is not None:
+            counters.update({f'sub_step_{name}': value for name, value in self._controller.counters().items()})
+        if self._owns_host_solver:
+            counters.update(self.host_solver.work_counters())
+        return counters
+
+    def solve_summary(self):
+        """One log line: back end, unknowns, circuit rows, steps, solves, operators and factorisations."""
+        if self._host is None:
+            return None
+        solver = self.host_solver
+        rows = 0 if self.circuit is None else self.circuit.n_rows
+        mesh = 'tetrahedra' if self.dimensions == 3 else 'triangles'
+        return (f'{solver.back_end} P{self.order} {mesh} ({self.time_scheme}), {self._host.n_unknowns:,} unknowns + '
+                f'{rows} circuit rows, {self.n_steps} steps, {self._n_solves} solves, {self._n_operator_builds} '
+                f'operators, {solver.n_factorizations} factorisations'
+                + (f', {self._newton_iterations} ferroelectric Newton iterations' if self._newton_iterations else ''))
+
+    def conservation_records(self):
+        """ConservationSolver: terminal_current_sum of the last accepted step, |sum of the terminal, ground, volume
+        source currents and the current to infinity (infinite-element layer)| / their gross (every other boundary is
+        insulating: the solve's residual); [] before a step."""
+        if not self._started or self.n_steps == 0:
+            return []
+        currents = ([terminal.current for terminal in self.terminals] + [ground.current for ground in self.grounds]
+                    + ([self._source_current] if self.sources else [])
+                    + ([self._infinity_current] if self._infinite is not None else []))
+        check = 'terminal_current_sum'
+        if len(currents) < 2:
+            return [{'check': check, 'skipped': 'fewer than two terminals / grounds / sources'}]
+        gross = float(sum(abs(current) for current in currents))
+        if not gross > 0.0:
+            return [{'check': check, 'skipped': 'no current flows in the last step'}]
+        total = float(sum(currents))
+        return [{'check': check, 'residual': abs(total) / gross, 'label': f't = {self.time:.6g} s',
+                 'terms': {'sum': total, 'gross': gross},
+                 'note': 'currents into the domain (conduction + displacement) [A] (whole device) at the latest '
+                         'accepted step; residual = |sum| / sum |I|'}]
+
+    # --- potential API (the definition callbacks) ---------------------------------
+    def boundary_dofs(self, entities) -> np.ndarray:
+        """Sorted int64 dofs on mesh boundary entities: triangle mesh edges or tetrahedron mesh faces."""
+        entities = np.asarray(entities, dtype=np.int64)
+        if self.dimensions == 3:
+            return self.dofs.face_dofs(entities)
+        return self.dofs.edge_dofs(entities)
+
+    def add_ground(self, name: str, entities) -> TransientGround:
+        """V = 0 on boundary entities (triangle edges / tetrahedron faces); none on a contact layer."""
+        self._refuse_film_entities(name, entities)
+        ground = TransientGround(name, claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities),
+                                                      name, self._label()))
+        self.grounds.append(ground)
+        self._host_dirty = True
+        return ground
+
+    def add_terminal(self, name: str, entities, drive: str = 'voltage', value: float = 1.0,
+                     waveform=None) -> TransientTerminal:
+        """Terminal on boundary entities: drive 'voltage' (V(t) = value x waveform), 'current' (I(t) = value x waveform
+        into the domain, whole device; a floating equipotential), 'floating' (net current 0, its potential solved;
+        value / waveform ignored) or 'circuit' (set by an external circuit). waveform: None (constant value), a
+        core.circuit_sources.SourceSpec or SPICE source text ('PULSE(0 1 0 1u 1u 1m 2m)'): its transient value
+        (DC without a waveform) scales value; the steps land on its breakpoints."""
+        if drive not in TRANSIENT_TERMINAL_DRIVES:
+            raise ValueError(f"terminal '{name}': drive must be one of {TRANSIENT_TERMINAL_DRIVES}, got {drive!r}")
+        if not math.isfinite(value):
+            raise ValueError(f"terminal '{name}': value must be finite, got {value}")
+        source = as_source(waveform, f"{self._label()} terminal '{name}'") if drive in ('voltage', 'current') else None
+        self._refuse_film_entities(name, entities)
+        terminal = TransientTerminal(name, claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities),
+                                                          name, self._label()),
+                                     drive, float(value) if drive in ('voltage', 'current') else 0.0, source)
+        self.terminals.append(terminal)
+        if drive != 'voltage':
+            self._constraints = None   # a new electrode class
+        self._host_dirty = True
+        return terminal
+
+    def add_periodic_pairs(self, destination, source, sign) -> None:
+        """Tie full-numbering dofs V_destination = sign V_source (+1 periodic, -1 antiperiodic) in the same classes as
+        the tied terminals (electric_currents_ac's rule); none on dofs a contact layer doubles."""
+        destination = np.asarray(destination, dtype=np.int64).reshape(-1)
+        self._refuse_film_ties(destination, source)
+        self._periodic_pairs.append((destination, np.asarray(source, dtype=np.int64).reshape(-1),
+                                     np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
+        self._constraints = None
+        self._host_dirty = True
+
+    def set_terminal_value(self, terminal: TransientTerminal, value: float) -> None:
+        """New value (voltage [V] / current [A], or the waveform's scale) of a voltage / current terminal (swept
+        feature values; takes effect at the next step)."""
+        if terminal.drive not in ('voltage', 'current'):
+            raise ValueError(f"terminal '{terminal.name}' has drive {terminal.drive!r}: it has no value to set")
+        if not math.isfinite(value):
+            raise ValueError(f"terminal '{terminal.name}': value must be finite, got {value}")
+        terminal.value = float(value)
+
+    def add_current_source(self, name: str, mask, value: float, waveform=None) -> VolumeSource:
+        """Volume current source q(t) = value x waveform [A/m^3] (the divergence of J: -div J = q) on the window
+        elements where mask ((n_elements,) bool) is set; waveform as add_terminal."""
+        mask = np.asarray(to_host(mask), dtype=bool).reshape(-1) & self.window
+        if not mask.any():
+            raise ValueError(f"{self._label()}: current source '{name}' covers no window element")
+        if not math.isfinite(value):
+            raise ValueError(f"{self._label()}: current source '{name}': value must be finite, got {value}")
+        density = mask.astype(np.float64)
+        if self.dimensions == 3:
+            load = assemble_lagrange_load_3d(self.dofs, density, elements=np.flatnonzero(mask))
+        else:
+            load = assemble_load(self.dofs, density, axisymmetric=self.axisymmetric, elements=mask)
+        source = VolumeSource(name, np.asarray(load, dtype=np.float64), float(value),
+                              as_source(waveform, f"{self._label()} current source '{name}'"),
+                              self.scale * float(np.sum(load)), mask)
+        self.sources.append(source)
+        return source
+
+    def add_probe_at(self, point, component: str = 'V') -> FieldProbe:
+        """Record V [V] (point value), |E|, E_x, E_y (E_z in 3D) [V/m], |J|, |J_cond| or |J_disp| [A/m^2], |P|, P_x,
+        P_y (P_z in 3D) [C/m^2] (element means; P the ferroelectric polarisation, 0 elsewhere) at a point [m] ((x, y) or
+        (x, y, z)) at the end of every step() call."""
+        if component not in TRANSIENT_PROBE_COMPONENTS:
+            raise ValueError(f'{self.type_label} probe component must be one of {TRANSIENT_PROBE_COMPONENTS}, got '
+                             f'{component!r}')
+        if component != 'V' and component not in self._field_names:
+            raise ValueError(f'{self._label()}: probe component {component!r} needs a 3D run (the 2D fields are x and '
+                             'y; axisymmetric: r and z)')
+        element, reference = locate_window_point(self.domain, self.window, self.dimensions, point, self._label())
+        probe = FieldProbe(element, 0, component)
+        self.probes.append((probe, element, reference))
+        return probe
+
+    def fem_field(self, component) -> tuple:
+        """(DofMap, host values) of a renderer component: V nodal, the rest per element (P0 map)."""
+        if component in TRANSIENT_NODAL_FIELDS:
+            return self.dofs, self.values
+        if component in self._element_values:
+            return self.element_map, self._element_values[component]
+        if component in self.material_schema:
+            return self.element_map, np.asarray(to_host(getattr(self.domain.materials, component)),
+                                                dtype=np.float64).reshape(-1)
+        raise KeyError(f"{self._label()} has no field '{component}'")
+
+    lagrange_field = fem_field   # the tetrahedron renderer's name of the same read
+
+    def solution_state(self, materials=False) -> dict:
+        """Host copies of the committed state: phi, its rate, the poles' state, the ferroelectric state, its rate and
+        model kind, time, steps, element fields, totals,
+        terminal / ground / source / infinity currents, the loss and Peltier windows, the series length and the circuit
+        snapshot;
+        materials: the conductivity / permittivity (and allocated dispersion) arrays. A restore restarts the steps
+        (backward Euler from the restored phi and pole state)."""
+        self._publish()
+        poles = self._pole_state
+        ferro = self._ferro_state
+        state = {'started': self._started, 'values': self.values.copy(), 'rate': self._rate.copy(),
+                 'poles': None if poles is None else (poles.q.copy(), poles.current.copy()),
+                 'ferro': None if ferro is None else (ferro.copy(), self._ferro_rate.copy()),
+                 'ferro_model': self.ferroelectric_model,
+                 'time': self.time, 'n_steps': self.n_steps,
+                 'element_values': {name: values.copy() for name, values in self._element_values.items()},
+                 'totals': dict(self._totals), 'initial_energy': self._initial_energy,
+                 'source_current': self._source_current, 'infinity_current': self._infinity_current,
+                 'loss_window': (None if self._loss_energy is None else self._loss_energy.copy(), self._loss_time),
+                 'peltier_window': (None if self._peltier_flux is None else self._peltier_flux.copy(),
+                                    self._peltier_time),
+                 'terminals': [(terminal.voltage, terminal.current, terminal.conduction_current,
+                                terminal.displacement_current, terminal.circuit_current) for terminal in self.terminals],
+                 'grounds': [(ground.current, ground.conduction_current, ground.displacement_current)
+                             for ground in self.grounds],
+                 'series_length': len(self._series.get('times', ())),
+                 'circuit': None if self.circuit is None else self.circuit.snapshot()}
+        if materials:
+            state['materials'] = host_copies(self._material_arrays())
+        return state
+
+    def restore_solution(self, state) -> None:
+        self._started = state['started']
+        self.values = state['values'].copy()
+        self._rate = state['rate'].copy()
+        poles = state['poles']
+        host_poles = None if self._host is None else self._host.poles
+        if poles is not None and host_poles is not None and poles[0].size != host_poles.size:
+            raise ValueError(f'{self._label()}: the saved pole state has {poles[0].size} values, this run '
+                             f'{host_poles.size} (another dispersion layout)')
+        self._pole_state = None if poles is None else PoleState(poles[0].copy(), poles[1].copy())
+        ferro = state.get('ferro')
+        host_ferro = None if self._host is None else self._host.ferro
+        if ferro is not None and host_ferro is not None and ferro[0].P.shape != (host_ferro.n_rows, self.dimensions):
+            raise ValueError(f'{self._label()}: the saved ferroelectric state has {ferro[0].P.shape[0]} material points, '
+                             f'this run {host_ferro.n_rows} (other hysteretic elements)')
+        if ferro is not None and state.get('ferro_model', FERRO_MODELS[0]) != self.ferroelectric_model:
+            raise ValueError(f"{self._label()}: the saved ferroelectric state is of ferroelectric_model "
+                             f"{state.get('ferro_model', FERRO_MODELS[0])!r}, this run {self.ferroelectric_model!r} "
+                             '(their last directions differ in meaning)')
+        self._ferro_state, self._ferro_rate = (None, None) if ferro is None else (ferro[0].copy(), ferro[1].copy())
+        self.time, self.n_steps = state['time'], state['n_steps']
+        self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
+        self._totals = dict(state['totals'])
+        self._initial_energy = state['initial_energy']
+        self._source_current = state['source_current']
+        self._infinity_current = state['infinity_current']
+        loss_energy, loss_time = state['loss_window']
+        if (loss_energy is None) != (self._loss_energy is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their heat coupling (loss '
+                             'window)')
+        if loss_energy is not None:
+            self._loss_energy[...] = loss_energy
+            self._loss_time = loss_time
+        peltier_flux, peltier_time = state['peltier_window']
+        if (peltier_flux is None) != (self._peltier_flux is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their Peltier coupling (S J '
+                             'window)')
+        if peltier_flux is not None:
+            self._peltier_flux[...] = peltier_flux
+            self._peltier_time = peltier_time
+        self._seebeck_stale = True   # the restored materials / host
+        for terminal, values in zip(self.terminals, state['terminals']):
+            (terminal.voltage, terminal.current, terminal.conduction_current, terminal.displacement_current,
+             terminal.circuit_current) = values
+        for ground, values in zip(self.grounds, state['grounds']):
+            ground.current, ground.conduction_current, ground.displacement_current = values
+        length = state['series_length']
+        for values in self._series.values():
+            del values[length:]
+        self._past = [(self.time, self.values, self._pole_state, self._ferro_state)] if self._started else []
+        self._since_restart = 0
+        self._fields_dirty = False
+        circuit = state.get('circuit')
+        if (circuit is None) != (self.circuit is None):
+            raise ValueError(f'{self._label()}: the saved state and this run differ in their external circuit')
+        if circuit is not None:   # its committed state at this time (FieldCircuit enforces time continuity)
+            self.circuit.restore(circuit)
+        self._controller = None   # the sub-steps restart (backward Euler) from the restored state
+        xp = self.xp
+        for name in self._field_names:
+            self._state[name][...] = xp.asarray(self._element_values[name], dtype=DTYPE)
+        if 'materials' in state:
+            write_host_copies(self._material_arrays(), state['materials'])
+
+    # --- external circuit port protocol (core.circuit) ----------------------------
+    def circuit_ports(self, host) -> list:
+        """[(terminal, column (n_unknowns,), voltage_scale, series, offset)] of the circuit terminals: the field rhs
+        gains column x I (I / scale on the terminal's class row), the port voltage is scale (column . x) = the
+        terminal potential (no scheme factor: voltage_scale = scale, series 0, offset 0)."""
+        ports = []
+        for terminal, index in zip(host.tied, host.columns.tolist()):
+            if terminal.drive == 'circuit':
+                column = np.zeros(host.n_unknowns)
+                column[index] = 1.0 / self.scale
+                ports.append((terminal, column, self.scale, 0.0, 0.0))
+        return ports
+
+    def circuit_solve(self, rhs) -> np.ndarray:
+        """Solution of the reduced system of the step being solved (its operator G + scale C) for a host rhs."""
+        active = self._active
+        if active is None:
+            raise RuntimeError(f'{self._label()}: circuit_solve outside a step (no operator selected)')
+        return active.factor.solve(active.matrix, np.asarray(rhs, dtype=np.float64), active.revision)
+
+    # --- internals: assembly and operators -----------------------------------------
+    def _label(self) -> str:
+        return f"{self.type_label} '{self.name}'"
+
+    def _dofs_resized(self) -> None:
+        """ContactLayerHost: the dofs were split (back at rest on the new numbering)."""
+        self._rest()
+
+    def _material_arrays(self) -> dict:
+        """The conductivity / permittivity arrays of the run's axes and the allocated dispersion and ferroelectric
+        arrays."""
+        materials = self.domain.materials
+        allocated = set(materials.property_names())
+        names = (*self._material_names, *(name for name in (*DISPERSION_ARRAYS, *FERRO_PARAMETERS)
+                                          if name in allocated))
+        return {name: getattr(materials, name) for name in names}
+
+    def _host_material(self, name):
+        return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)
+
+    def _coefficients(self) -> tuple:
+        """(sigma of G, eps0 eps_inf, static sigma_dc) (n_elements, d) per axis, checked on the window (0 off it), the
+        pole terms (dispersion_transient.transient_poles, None without dispersion), the strained conductivity tensor
+        of G (piezoresistive.strained_conductivity of the resistivity_change slot; None without a change) and the
+        Drude elements (None without): eps_inf = eps_dc - the relaxation / pole strengths (> 0), the Drude elements'
+        conduction moved into their pole term (sigma of G 0; a piezoresistive change there raises)."""
+        d = self.dimensions
+        sigma = np.stack([self._host_material(name) for name in CONDUCTIVITY_ARRAYS[:d]], axis=1)
+        eps = np.stack([self._host_material(name) for name in PERMITTIVITY_ARRAYS[:d]], axis=1)
+        window = self.window
+        if not (np.isfinite(sigma[window]).all() and (sigma[window] >= 0.0).all()):
+            raise ValueError(f'{self._label()}: sigma_dc must be finite and >= 0 in every window element')
+        if not (np.isfinite(eps[window]).all() and (eps[window] > 0.0).all()):
+            raise ValueError(f'{self._label()}: eps_dc must be finite and > 0 in every window element')
+        sigma = np.where(window[:, None], sigma, 0.0)
+        conduction, poles, drude = sigma, None, None
+        dispersion = self._dispersion()
+        if dispersion is not None:
+            eps = eps - dispersion.strength()[:, None]
+            if not (eps[window] > 0.0).all():
+                raise ValueError(f'{self._label()}: eps_dc is the static (low-frequency) permittivity eps_s = eps_inf '
+                                 '+ the relaxation / pole strengths delta_eps, but eps_inf = eps_dc - sum delta_eps is '
+                                 f'{float(eps[window].min()):g} <= 0 in some window element: set eps_dc to the static '
+                                 'value (not eps_inf) or lower the strengths')
+            poles, drude = transient_poles(dispersion, sigma, self.dofs, self.dimensions, self.axisymmetric,
+                                           self._label())
+            if drude.any():
+                conduction = np.where(drude[:, None], 0.0, sigma)
+            else:
+                drude = None
+        tensor = strained_conductivity(conduction, None if self._resistivity_change is None
+                                       else to_host(self._resistivity_change), self._label(), frozen=drude)
+        return conduction, np.where(window[:, None], EPS0 * eps, 0.0), sigma, poles, tensor, drude
+
+    def _check_initial(self) -> None:
+        if self.initial == 'stationary' and self.circuit is not None:
+            raise ValueError(f"{self._label()}: initial 'stationary' beside an external circuit (the circuit's "
+                             "transient starts from its own IC state, not a coupled operating point): use 'rest'")
+
+    def _check_layer_boundaries(self) -> None:
+        """OpenBoundaryHost's ground / terminal check plus volume sources with elements in the infinite-element layer
+        or beyond it (open space is source-free)."""
+        super()._check_layer_boundaries()
+        off = self._layer_elements()
+        for source in self.sources:
+            if (source.elements & off).any():
+                raise ValueError(f"{self._label()}: current source '{source.name}' has elements in the "
+                                 'infinite-element layer (source-free open space): keep sources inside the modelled '
+                                 'region')
+
+    def _tie_constraints(self):
+        if self._constraints is None:
+            self._constraints = terminal_ties(self.dofs.n_dofs, [terminal for terminal in self.terminals
+                                                                 if terminal.drive != 'voltage'],
+                                              self._periodic_pairs, self._label)
+        return self._constraints
+
+    def _build_host(self) -> None:
+        """G (diagonal sigma, or the strained tensor) and C (eps_inf) over the window (stretched alike in an
+        infinite-element layer, whose outer surface is held at 0; plus the contact layers' jump terms) and the pole
+        terms (_coefficients; refused in the layer, and a
+        changed pole layout after the start raises), the held / free partition (terminal_partition), their reduced free
+        blocks
+        (ReducedSplit slot maps kept while the pattern and the partition repeat); the kept operators are dropped (a new
+        revision), the circuit's port responses forgotten."""
+        sigma, permittivity, dc_sigma, poles, tensor, drude = self._coefficients()
+        if self._infinite is not None:
+            self._check_layer_boundaries()
+            if poles is not None and (poles.elements_mask & self._layer_elements()).any():
+                raise ValueError(f'{self._label()}: dielectric dispersion (relaxation / poles / Drude carriers) in the '
+                                 'infinite-element layer (its exterior is a stretched, dispersion-free medium): keep '
+                                 'dispersive materials inside the modelled region')
+        if self._started and self._host is not None:
+            old = self._host.poles
+            if (old is None) != (poles is None) or (poles is not None and not poles.same_layout(old)):
+                raise RuntimeError(f'{self._label()}: a material change during the run changed the dielectric '
+                                   'dispersion pole structure (a pole appeared / vanished, or relaxation_tau / '
+                                   'drude_tau regrouped the elements): the committed polarisation states do not carry '
+                                   'over; keep the time constants constant during the run')
+        ferro = self._ferro_term(poles)
+        # stretched alike in an infinite-element layer (OpenBoundaryHost._stiffness): C = tau G stays exact there
+        conduction = self._stiffness(sigma if tensor is None else tensor, self.window).tocsr()
+        capacitance = self._stiffness(permittivity, self.window).tocsr()
+        films = self._film_matrices()
+        if films is not None:   # contact layers: G in the conduction, C in the capacitance operator
+            conduction = pattern_sum([conduction, films[0]])
+            capacitance = pattern_sum([capacitance, films[1]])
+        shells = self._shell_matrices()
+        if shells is not None:   # current shells: G_s in the conduction, C_s in the capacitance operator
+            conduction = pattern_sum([conduction, shells[0]])
+            capacitance = pattern_sum([capacitance, shells[1]])
+        constraints = self._tie_constraints()
+        tied = tuple(terminal for terminal in self.terminals if terminal.drive != 'voltage')
+        held_dofs = [ground.dofs for ground in self.grounds] + [terminal.dofs for terminal in self.terminals
+                                                               if terminal.drive == 'voltage']
+        if self._infinite is not None:
+            held_dofs.append(self._infinite_dofs)   # ground at infinity
+        held, seed, free, fixed, roots = terminal_partition(self.dofs.element_dofs, self.elements, constraints,
+                                                            held_dofs, tied, self._label())
+        reduction = constraints.reduction(free)
+        n_unknowns = reduction.n_reduced
+        rows = 0 if self.circuit is None else self.circuit.n_rows
+        self.host_solver.hint_unknowns(n_unknowns + rows)
+        limit = SPLU_3D_LIMIT_UNKNOWNS if self.dimensions == 3 else SPLU_LIMIT_UNKNOWNS
+        if self.host_solver.back_end not in CUDSS_BACK_ENDS and n_unknowns + rows > limit:
+            raise ValueError(f'{self._label()}: {n_unknowns + rows:,} unknowns exceed the {limit:,} limit of the host '
+                             'direct solver: coarsen the mesh, use linear elements or run on the gpu with cuDSS')
+        conduction_free, _ = self._split_conduction.split(conduction, free, fixed)
+        capacitance_free, _ = self._split_capacitance.split(capacitance, free, fixed)
+        self._revision += 1
+        self._host = _TransientHost(conduction, capacitance, constraints, reduction, reduction.reduce(conduction_free),
+                                    reduction.reduce(capacitance_free), free, fixed, held, seed, tied,
+                                    reduction.column_of(roots), sigma, permittivity, dc_sigma, self._revision, poles,
+                                    ferro, tensor, drude)
+        self._drop_operators()
+        self._host_dirty = False
+        self._loss_elements = None
+        self._seebeck_stale = True   # sigma S grad T follows the new conductivity
+        if self.circuit is not None:
+            self.circuit.operator_changed()
+
+    def _ferro_term(self, poles):
+        """FerroelectricTerm of the window elements with ferro_ps != 0 (None when the ferro arrays are not allocated or
+        no element is hysteretic); refused in an element with dispersion poles and in the infinite-element layer; once
+        started, a change of its elements or parameters raises (the committed polarisation would not map)."""
+        materials = self.domain.materials
+        term = None
+        if FERRO_PARAMETERS[0] in set(materials.property_names()):
+            ps = self._host_material(FERRO_PARAMETERS[0])
+            window = self.window
+            if not (np.isfinite(ps[window]).all() and (ps[window] >= 0.0).all()):
+                raise ValueError(f'{self._label()}: ferro_ps must be finite and >= 0 in every window element')
+            mask = window & (ps > 0.0)
+            if mask.any():
+                if poles is not None and (poles.elements_mask & mask).any():
+                    raise ValueError(f'{self._label()}: ferroelectric hysteresis (ferro_ps > 0) and dielectric '
+                                     'dispersion (relaxation / poles / Drude carriers) in the same element: one '
+                                     'polarisation model per material')
+                off = self._layer_elements() if self._infinite is not None else None
+                if off is not None and (off & mask).any():
+                    raise ValueError(f'{self._label()}: ferroelectric hysteresis in the infinite-element layer (its '
+                                     'exterior is a stretched linear medium): keep ferroelectrics inside the modelled '
+                                     'region')
+                elements = np.flatnonzero(mask)
+                term = FerroelectricTerm(self.dofs, self.dimensions, self.axisymmetric, elements,
+                                         ferro_term_params(materials, elements), f'{self._label()} ferroelectric',
+                                         model=self.ferroelectric_model)
+        if self._started and self._host is not None:
+            old = self._host.ferro
+            if (old is None) != (term is None) or (term is not None and not term.same_layout(old)):
+                raise RuntimeError(f'{self._label()}: a material change during the run changed the ferroelectric '
+                                   'hysteresis (its elements or ferro_* parameters): the committed polarisation does '
+                                   'not carry over; keep them constant during the run')
+        return term
+
+    def _ensure_host(self) -> _TransientHost:
+        if self._host_dirty or self._host is None:
+            self._build_host()
+        return self._host
+
+    def _drop_operators(self) -> None:
+        for entry in self._operators.values():
+            entry.factor.drop()
+        self._operators.clear()
+        self._tangent_factor.drop()
+        self._active = None
+
+    def _select_operator(self, scale) -> _Operator:
+        """The kept operator G + scale C of the current host (a kept scale within SCALE_MATCH reused), else a new one
+        (its factor at its first solve); the LRU evicts non-time_step operators first. Sets the circuit's response
+        key."""
+        host = self._host
+        entry = None
+        for key, kept in self._operators.items():
+            if abs(key - scale) <= SCALE_MATCH * scale:
+                entry = kept
+                self._operators.move_to_end(key)
+                break
+        if entry is None:
+            entry = _Operator(scale, self._operator_matrix(host, scale), RecycledFactor(self.host_solver, real=True),
+                              host.revision)
+            self._operators[scale] = entry
+            self._n_operator_builds += 1
+            while len(self._operators) > self.factor_cache:
+                victims = [key for key in self._operators if key != scale and not self._is_pinned(key)]
+                victim = victims[0] if victims else next(key for key in self._operators if key != scale)
+                self._operators.pop(victim).factor.drop()
+        self._active = entry
+        if self.circuit is not None:
+            self.circuit.operator_changed((host.revision, entry.scale))
+        return entry
+
+    def _operator_matrix(self, host, scale):
+        """Reduced G + scale C, plus with dispersion the poles' part: the stiffness of TransientPoles.coefficient(scale)
+        assembled over the window (G's element set), split and reduced (one assembly per new operator)."""
+        parts = [host.conduction_reduced]
+        if scale != 0.0:
+            parts.append(host.capacitance_reduced * scale)
+        if host.poles is not None:
+            full = self._stiffness(host.poles.coefficient(scale), self.window).tocsr()
+            reduced, _ = self._split_poles.split(full, host.free, host.fixed)
+            parts.append(host.reduction.reduce(reduced))
+        return parts[0] if len(parts) == 1 else pattern_sum(parts)
+
+    def _is_pinned(self, scale) -> bool:
+        return any(abs(scale - pinned) <= SCALE_MATCH * pinned for pinned in self._pinned)
+
+    def _held_values(self, host, time) -> np.ndarray:
+        """(n_dofs,) the voltage terminals' levels at `time` on their dofs (propagated through the tie classes when a
+        tied dof is held), 0 elsewhere."""
+        values = np.zeros(self.dofs.n_dofs)
+        for terminal in self.terminals:
+            if terminal.drive == 'voltage':
+                values[terminal.dofs] = terminal.level(time)
+        return propagated_held(values, host.constraints, host.seed, host.held)
+
+    def _source_load(self, time):
+        """(n_dofs,) volume-source load at `time` (int q phi_i dV per depth / radian), None without sources."""
+        if not self.sources:
+            return None
+        load = np.zeros(self.dofs.n_dofs)
+        for source in self.sources:
+            level = source.level(time)
+            if level:
+                load += level * source.load
+        return load
+
+    def _reduced_rhs(self, host, full, time) -> np.ndarray:
+        """P^T full[free] plus the current terminals' injected level(time) / scale on their class rows."""
+        rhs = host.reduction.restrict(full[host.free])
+        for terminal, column in zip(host.tied, host.columns.tolist()):
+            if terminal.drive == 'current':
+                rhs[column] += terminal.level(time) / self.scale
+        return rhs
+
+    def _breakpoints(self, t0, t1) -> np.ndarray:
+        """Times in (t0, t1] the sub-steps land on: the drive waveforms' corners and the circuit's breakpoints."""
+        parts = [terminal.breakpoints(t0, t1) for terminal in self.terminals]
+        parts += [source.waveform.breakpoints(t0, t1) for source in self.sources if source.waveform is not None]
+        if self.circuit is not None:
+            parts.append(self.circuit.breakpoints(t0, t1))
+        return np.concatenate(parts) if parts else np.zeros(0)
+
+    # --- internals: time stepping ------------------------------------------------------
+    def _start(self, t0) -> None:
+        """The initial state at t0 (module header: rest or stationary; the poles at rest or in equilibrium with the DC
+        potential), its terminal values, totals and series point; a restart point."""
+        host = self._ensure_host()
+        self._check_initial()
+        values = np.zeros(self.dofs.n_dofs)
+        load = None
+        poles = host.poles
+        seebeck = self._seebeck_drive(host)
+        if self.initial == 'stationary':
+            if not (host.dc_sigma[self.window] > 0.0).all():
+                raise ValueError(f"{self._label()}: initial 'stationary' (DC conduction) needs sigma_dc > 0 in every "
+                                 'window element on every axis (an insulator leaves its potential undetermined): '
+                                 "start from 'rest' or give the insulators a small conductivity")
+            self._refuse_insulating_films("initial 'stationary' (DC conduction):")
+            held = self._held_values(host, t0)
+            load = self._source_load(t0)
+            full = -(host.conduction @ held)
+            if poles is not None:   # the Drude conduction (beta 1 at DC)
+                beta, _ = poles.step_terms(0.0)
+                full -= poles.load(beta * held[poles.gather])
+            if load is not None:
+                full += load
+            if seebeck is not None and seebeck.load is not None:
+                full += seebeck.load
+            self._select_operator(0.0)
+            solution = self.circuit_solve(self._reduced_rhs(host, full, t0))
+            self._n_solves += 1
+            values = held
+            values[host.free] = host.reduction.prolong(np.asarray(solution)[:host.n_unknowns])
+        if poles is not None:
+            self._pole_state = (poles.stationary_state(values) if self.initial == 'stationary'
+                                else poles.zero_state())
+        ferro = host.ferro
+        if ferro is not None:   # unpoled; a stationary start polarises along the DC field from there
+            self._ferro_state = ferro.model.virgin()
+            if self.initial == 'stationary':
+                try:
+                    _, _, self._ferro_state = ferro.model.evaluate(self._ferro_state, ferro.field(values))
+                except FerroSubstepError as exc:
+                    raise RuntimeError(f"{self._label()}: initial 'stationary': {exc} (the DC field polarises the "
+                                       "ferroelectric in one evaluation: start from 'rest' and ramp the drives)") \
+                        from None
+            self._ferro_rate = np.zeros_like(self._ferro_state.P)
+        self._started = True
+        self.time = float(t0)
+        self.values = values
+        self._rate = np.zeros(self.dofs.n_dofs)
+        self._past = [(self.time, values, self._pole_state, self._ferro_state)]
+        self._since_restart = 0
+        self._totals = {name: 0.0 for name in TRANSIENT_TOTALS}
+        self._series = {}
+        self._seebeck_state = seebeck
+        self._finish(self.time, values, self._rate, load, None, self._pole_state, seebeck=seebeck)
+        self._initial_energy = self._totals['electric_energy'] + self._totals['kinetic_energy']
+        self._totals['numerical_dissipation'] = 0.0
+
+    def _step_controller(self, t) -> StepController:
+        """The sub-step controller at time t: the running one when it is there, else a new one (restart) from the
+        committed time (the circuit's when there is one, bitwise, so stage times land exactly); the circuit gets the
+        port projections of the start state before its first step."""
+        if not self._started:
+            self._start(t)
+        controller = self._controller
+        if controller is not None and abs(controller.t - t) <= LAND_FRACTION * max(abs(t), controller.min_step):
+            return controller
+        if abs(self.time - t) > TIME_MATCH * max(abs(t), self.time_step):
+            raise RuntimeError(f'{self._label()}: the step starts at t = {t:.12g} s but the field is at t = '
+                               f'{self.time:.12g} s')
+        start = self.time
+        circuit = self.circuit
+        if circuit is not None:
+            committed = circuit.system.time
+            if abs(committed - t) <= TIME_MATCH * max(abs(t), self.time_step):
+                start = committed
+            elif circuit.history:   # (before its first step the circuit's reset state moves to the field's start)
+                raise RuntimeError(f'{self._label()}: the step starts at t = {t:.12g} s but the external circuit is '
+                                   f'committed at t = {committed:.12g} s')
+        controller = StepController(self.time_scheme, self.time_step, adaptive=self.adaptive_time_step,
+                                    label=self._label())
+        controller.reset(start)
+        if circuit is not None and not circuit.history and not circuit.system.pending:
+            terminals = {terminal.name: terminal for terminal in self.terminals if terminal.drive == 'circuit'}
+            circuit.set_port_start([float(self.values[terminals[name].dofs[0]]) / self.scale
+                                    for name in circuit.system.port_names])
+        self._controller = controller
+        return controller
+
+    def _sub_steps(self, t, t_end) -> None:
+        """Sub-steps from t to t_end (module header): StepController(time_scheme, max_step = time_step,
+        adaptive_time_step) landing on _breakpoints (restart after each); a circuit Newton failure retakes shorter
+        (newton_failed), a switching event inside the step retakes to its time, one at the start flips the switches
+        first (restart); adaptive steps are judged on _step_error (rtol = time_tolerance) except the first after a
+        restart point; flips at commit restart."""
+        circuit = self.circuit
+        controller = self._step_controller(t)
+        scheme, adaptive = self.time_scheme, self.adaptive_time_step
+        event_times = []
+        attempts = retakes = 0
+        last_failure = ''
+        while t_end - controller.t > LAND_FRACTION * max(abs(controller.t), controller.min_step):
+            start = controller.t
+            attempts += 1
+            if attempts > MAX_STEP_ATTEMPTS:
+                raise RuntimeError(f'{self._label()}: {MAX_STEP_ATTEMPTS} sub-step attempts at t = {start:.9g} s of '
+                                   f'the step to {t_end:.9g} s ({controller.counters()})')
+            upcoming = self._breakpoints(start, t_end)
+            if event_times:
+                upcoming = np.concatenate((upcoming, event_times))
+            try:
+                controller.propose(t_end, upcoming)
+            except RuntimeError as exc:
+                hint = f'; last failure: {last_failure}' if last_failure else ''
+                raise RuntimeError(f'{self._label()}: the step to t = {t_end:.9g} s stopped at t = {start:.9g} s: '
+                                   f'{exc}{hint}') from None
+            t_new = controller.pending_step[1]
+            dt = _landing_dt(start, t_new)
+            # BDF2 only from two points after the restart point (an ideal edge jumps phi right after it)
+            previous = controller.previous_step if self._since_restart >= 2 else None
+            coefficients = None
+            if circuit is not None:
+                coefficients = circuit.stage_coefficients(scheme, dt, previous, 0, start=start)
+                t_new = coefficients.time
+            first = self._since_restart == 0
+            try:
+                attempt = self._attempt(t_new, dt, previous, coefficients)
+            except (CircuitNotConverged, FieldNotConverged) as exc:
+                last_failure = str(exc)
+                if circuit is not None:
+                    circuit.discard()
+                controller.newton_failed()
+                continue
+            if circuit is not None:
+                event = circuit.switch_event()
+                if event is not None and event.at != 'end':
+                    self._discard(attempt)
+                    controller.discard()
+                    retakes += 1
+                    if retakes > MAX_EVENT_RETAKES:
+                        raise RuntimeError(f'{self._label()}: {retakes} retakes for switching events at t = '
+                                           f'{start:.9g} s (switches {", ".join(event.switches)}): the switching time '
+                                           'does not settle; a control that hovers at the threshold needs hysteresis '
+                                           '(VH), one that crosses it right after a step start without a source '
+                                           'corner there (a field-driven jump) a rise time')
+                    if event.at == 'inside':
+                        event_times = [event.time]
+                    else:
+                        circuit.flip_switches(event.switches)
+                        event_times = []
+                        if not controller.restart:
+                            controller.mark_restart()
+                        self._mark_restart()
+                    continue
+            if adaptive and not first:
+                norm = self._step_error(attempt, previous)
+                if not controller.judge(norm):
+                    last_failure = f'local error norm {norm:.3g} (time_tolerance {self.time_tolerance:g})'
+                    self._discard(attempt)
+                    continue
+            else:
+                controller.accept(1.0 if adaptive else None)
+            flipped = self._accept(attempt)
+            if flipped and not controller.restart:
+                controller.mark_restart()
+            self._push_point(attempt.time, attempt.values, attempt.poles,
+                             None if attempt.ferro is None else attempt.ferro[0], controller.restart)
+            event_times = []
+            retakes = 0
+            last_failure = ''
+
+    def _mark_restart(self) -> None:
+        """The committed point becomes a restart point (switches flipped at the start of a step)."""
+        self._past = self._past[:1]
+        self._since_restart = 0
+
+    def _push_point(self, time, values, poles, ferro, restart) -> None:
+        """Commit (time, phi, pole state, ferroelectric state) to the history: a restart point (landing, switch flip)
+        keeps only itself; else the points the scheme and its error estimate need (BDF2: phi_n-1; adaptive one more)."""
+        if restart:
+            self._past = [(time, values, poles, ferro)]
+            self._since_restart = 0
+            return
+        keep = (2 if self.time_scheme == 'bdf2' else 1) + int(self.adaptive_time_step)
+        self._past = [(time, values, poles, ferro)] + self._past[:keep - 1]
+        self._since_restart += 1
+
+    def _attempt(self, time, dt, previous, coefficients=None) -> _Step:
+        """One step to `time` over dt, solved but not accepted (no committed state changes): the scheme's coefficients
+        (previous None: backward Euler), held values and loads at `time`, the poles' history on the same points
+        (their load S^T K (beta held + alpha)), the Seebeck load of the last transfer (_seebeck_drive), one solve on the
+        kept operator of c0 / dt (through the external circuit
+        when there is one: coefficients = its StageCoefficients, c must be c0 / dt), the poles' state at `time`; with
+        ferroelectric hysteresis the Newton of _ferro_solve instead of the one solve. On an exception the circuit
+        terminals' currents are back at their committed values."""
+        host = self._ensure_host()
+        c0, weight, weight_previous = bdf_coefficients(dt, previous, self.time_scheme)
+        scale = c0 / dt
+        if coefficients is not None and abs(coefficients.c - scale) > 1e-12 * scale:
+            raise RuntimeError(f'{self._label()}: the circuit stage (c = {coefficients.c:.9g} 1/s) and the field step '
+                               f'(c0 / dt = {scale:.9g} 1/s) use different time schemes')
+        history = weight * self._past[0][1]
+        if weight_previous:
+            if self._since_restart < 2 or len(self._past) < 2:
+                raise RuntimeError(f'{self._label()}: a BDF2 step without two points after the restart point')
+            spacing = self._past[0][0] - self._past[1][0]
+            if abs(spacing - previous) > 1e-9 * previous:
+                raise RuntimeError(f'{self._label()}: a BDF2 step after a previous step of {previous:.9g} s, but the '
+                                   f'history points are {spacing:.9g} s apart')
+            history = history + weight_previous * self._past[1][1]
+        held = self._held_values(host, time)
+        load = self._source_load(time)
+        full = host.capacitance @ (history / dt - scale * held) - host.conduction @ held
+        poles = host.poles
+        if poles is not None:
+            committed = self._past[0][2]
+            if committed is None or committed.q.size != poles.size:
+                raise RuntimeError(f'{self._label()}: the committed state has no pole state of this dispersion layout '
+                                   '(restored from a run without / with other dielectric dispersion)')
+            pole_history = poles.history(weight, self._past[0][2], weight_previous,
+                                         self._past[1][2] if weight_previous else None)
+            beta, alpha = poles.step_terms(scale, dt, pole_history)
+            full -= poles.load(beta * held[poles.gather] + alpha)
+        if load is not None:
+            full += load
+        seebeck = self._seebeck_drive(host)
+        if seebeck is not None and seebeck.load is not None:
+            full += seebeck.load
+        rhs = self._reduced_rhs(host, full, time)
+        operator = self._select_operator(scale)
+        currents = [terminal.circuit_current for terminal in self.terminals]
+        ferro = None
+        try:
+            if host.ferro is not None:
+                values, ferro = self._ferro_solve(host, operator, rhs, held, time, dt, scale, weight, weight_previous,
+                                                  coefficients)
+            else:
+                values = held
+                values[host.free] = host.reduction.prolong(self._coupled_solve(host, rhs, time, dt, coefficients))
+        except Exception:
+            self._release_step(currents)
+            raise
+        state = None if poles is None else poles.advance(values, scale, dt, beta, alpha, pole_history)
+        return _Step(time, dt, scale, history, values, load, currents, state, ferro, seebeck)
+
+    def _coupled_solve(self, host, rhs, time, dt, coefficients) -> np.ndarray:
+        """Real reduced solution (n_unknowns,) of the active operator for `rhs`, through the external circuit when there
+        is one (its port currents set on the terminals)."""
+        if self.circuit is None:
+            solution = self.circuit_solve(rhs)
+        else:
+            solution = self.circuit.solve_transient(self, host, rhs, time, dt, coefficients=coefficients)
+        self._n_solves += 1
+        return np.real(np.asarray(solution)[:host.n_unknowns])
+
+    def _circuit_currents(self) -> np.ndarray:
+        """Real port currents of the circuit-driven terminals (empty without)."""
+        return np.array([float(np.real(terminal.circuit_current)) for terminal in self.terminals
+                         if terminal.drive == 'circuit'])
+
+    def _currents_settled(self, before, after) -> bool:
+        """The circuit port currents changed by <= the Newton tolerance relative to their size (+ the circuit's current
+        tolerance) over one coupled solve."""
+        if not after.size:
+            return True
+        size = max(float(np.abs(after).max()), float(np.abs(before).max()))
+        return float(np.abs(after - before).max()) <= self.tolerance * size + CIRCUIT_CURRENT_ATOL
+
+    def _ferro_evaluate(self, ferro, committed, values) -> tuple:
+        """(P, dP / dE, trial FerroState) of the rows at a potential from the committed state; FieldNotConverged when
+        the model needs too many sub-increments (the step is retaken shorter)."""
+        try:
+            return ferro.model.evaluate(committed, ferro.field(values))
+        except FerroSubstepError as exc:
+            raise FieldNotConverged(str(exc)) from None
+
+    def _ferro_solve(self, host, operator, rhs, held, time, dt, scale, weight, weight_previous, coefficients) -> tuple:
+        """(phi, (trial FerroState, P rate s P - H_P / dt)) of a step with ferroelectric hysteresis (module header):
+        Newton on the reduced residual r(x) = A x - rhs - P^T (s b(P(phi)) - b(H_P) / dt)_free - the circuit ports'
+        load, A = G + s C (the selected operator's matrix), from the committed phi (held values at `time`). Each
+        iteration solves J x' = rhs + P^T (s b(P_k) - b(H_P) / dt)_free + s P^T K_chi P x_k (+ ports, through the
+        circuit), J = A + s P^T K_chi P (K_chi of the rows' slopes: the committed state's upper slope first, then the
+        last sub-increment's), on the kept tangent factor (CG on an earlier tangent's factor, else a new
+        factorisation); converged when phi changes by <= tolerance relative
+        to |phi| with the port currents settled, or when the iterate's residual is at its rounding floor; else a full
+        step when it lowers the residual norm enough, halved down to MIN_STEP (the port load J x' - right-hand side of
+        the solve frozen). FieldNotConverged when the line search or the loop fails."""
+        ferro = host.ferro
+        committed = self._past[0][3]
+        if committed is None or committed.P.shape != (ferro.n_rows, self.dimensions):
+            raise RuntimeError(f'{self._label()}: the committed state has no ferroelectric state of this layout '
+                               '(restored from a run without / with other hysteretic elements)')
+        history_P = weight * committed.P
+        if weight_previous:
+            history_P = history_P + weight_previous * self._past[1][3].P
+        history_load = ferro.load(history_P) / dt
+        free, reduction, matrix = host.free, host.reduction, operator.matrix
+
+        def nonlinear(P):   # P^T (s b(P) - b(H_P) / dt)_free: the hysteretic charge moved to the right-hand side
+            return reduction.restrict((scale * ferro.load(P) - history_load)[free])
+
+        def residual(x, terms, port_load):   # (|r|, its rounding floor) at an iterate
+            product = matrix @ x
+            remainder = product - rhs - terms
+            size = float(np.linalg.norm(product)) + float(np.linalg.norm(rhs)) + float(np.linalg.norm(terms))
+            if port_load is not None:
+                remainder -= port_load
+                size += float(np.linalg.norm(port_load))
+            return float(np.linalg.norm(remainder)), FIELD_ROUNDING * size
+
+        def potential(x):
+            full = held.copy()
+            full[free] = reduction.prolong(x)
+            return full
+
+        x = reduction.masters(self.values[free])
+        values = potential(x)
+        P, _, _ = self._ferro_evaluate(ferro, committed, values)
+        slope = ferro.model.upper_slope(committed)
+        terms = nonlinear(P)
+        log = active_log()
+        stream = IterationStream(f'{self.name}/newton', self.name, 'solving one time step of the ferroelectric '
+                                 'hysteresis', 'Newton with a residual line search',
+                                 'relative change of the potential |d phi| / |phi|', tolerance=self.tolerance,
+                                 solve_label='time step')
+        change = math.inf
+        for iteration in range(self.max_iterations):
+            self._newton_iterations += 1
+            tangent_free, _ = self._split_ferro.split(ferro.tangent(self.dofs, slope), free, host.fixed)
+            tangent = reduction.reduce(tangent_free) * scale
+            jacobian = pattern_sum([matrix, tangent])
+            right = rhs + terms + tangent @ x
+            self._tangent_revision += 1
+            revision = ('ferro', host.revision, self._tangent_revision)
+            self._active = _Operator(scale, jacobian, self._tangent_factor, revision)
+            if self.circuit is not None:
+                self.circuit.operator_changed(revision)
+            before = self._circuit_currents()
+            solution = self._coupled_solve(host, right, time, dt, coefficients)
+            settled = self._currents_settled(before, self._circuit_currents())
+            port_load = None if self.circuit is None else jacobian @ solution - right
+            proposal = potential(solution)
+            change = float(np.linalg.norm(proposal - values)) / max(float(np.linalg.norm(proposal)),
+                                                                    float(np.linalg.norm(values)), 1e-300)
+            if log is not None:
+                log.add(stream, iteration + 1, change)
+            candidate = self._ferro_evaluate(ferro, committed, proposal)
+            if change <= self.tolerance and settled:
+                return proposal, (candidate[2], scale * candidate[0] - history_P / dt)
+            current_norm, floor = residual(x, terms, port_load)
+            if current_norm <= floor and settled:   # solved to round-off (|phi| ~ 0 at a drive zero)
+                return proposal, (candidate[2], scale * candidate[0] - history_P / dt)
+            step = 1.0
+            trial_x, trial_values = solution, proposal
+            while True:
+                trial_terms = nonlinear(candidate[0])
+                trial_norm, _ = residual(trial_x, trial_terms, port_load)
+                if trial_norm <= (1.0 - RESIDUAL_DECREASE * step) * current_norm + floor or step <= MIN_STEP:
+                    break
+                step *= 0.5
+                self._line_search_steps += 1
+                trial_x = x + step * (solution - x)
+                trial_values = potential(trial_x)
+                candidate = self._ferro_evaluate(ferro, committed, trial_values)
+            if trial_norm > current_norm + floor:
+                raise FieldNotConverged(f'{self._label()}: the residual line search of the step to t = {time:.6g} s '
+                                        f'found no decrease down to step {MIN_STEP:g} (residual norm '
+                                        f'{current_norm:.3g} -> {trial_norm:.3g})')
+            x, values, terms = trial_x, trial_values, trial_terms
+            slope = candidate[1]
+        raise FieldNotConverged(f'{self._label()}: the ferroelectric Newton loop of the step to t = {time:.6g} s did '
+                                f'not converge in {self.max_iterations} iterations (last relative change '
+                                f'{change:.3g})')
+
+    def _step_error(self, step, previous) -> float:
+        """Local-error norm of an attempt (1 = on tolerance): the largest of phi at the free dofs, the dielectric
+        dispersion's pole states (TransientPoles.error_states: potential-like, same weights) and the ferroelectric P
+        (weights time_tolerance |P| + FERRO_ERROR_FRACTION ferro_ps per material point), each from the points after
+        the restart point (bdf_local_error of the step's order; phi weights time_tolerance |phi| +
+        ERROR_VOLTAGE_ATOL), with an external circuit also FieldCircuit.step_error (rtol = time_tolerance; the ports'
+        'flux linkages' are the terminal potentials: flux_scales = scale, flux_atol = ERROR_VOLTAGE_ATOL)."""
+        host = self._host
+        free = host.free
+        kept = self._past[:self._since_restart]
+        times = [step.time] + [point[0] for point in kept]
+        order = 1 if previous is None else 2
+        values = [step.values[free]] + [point[1][free] for point in kept]
+        error = bdf_local_error(order, times, values)
+        norm = error_norm(error, values[0], values[1], rtol=self.time_tolerance, atol=ERROR_VOLTAGE_ATOL)
+        if host.poles is not None:
+            states = [step.poles] + [point[2] for point in kept]
+            if any(state is None for state in states):
+                raise RuntimeError(f'{self._label()}: a history point without pole states (dispersion added mid-run)')
+            states = [host.poles.error_states(state) for state in states]
+            error = bdf_local_error(order, times, states)
+            norm = max(norm, error_norm(error, states[0], states[1], rtol=self.time_tolerance,
+                                        atol=ERROR_VOLTAGE_ATOL))
+        if host.ferro is not None:
+            states = [None if step.ferro is None else step.ferro[0]] + [point[3] for point in kept]
+            if any(state is None for state in states):
+                raise RuntimeError(f'{self._label()}: a history point without ferroelectric state')
+            polarisations = [state.P for state in states]
+            error = bdf_local_error(order, times, polarisations)
+            norm = max(norm, error_norm(error, polarisations[0], polarisations[1], rtol=self.time_tolerance,
+                                        atol=FERRO_ERROR_FRACTION * host.ferro.model.ps))
+        if self.circuit is not None:
+            ports = len(self.circuit.system.port_names)
+            norm = max(norm, self.circuit.step_error(rtol=self.time_tolerance, flux_scales=np.full(ports, self.scale),
+                                                     flux_atol=ERROR_VOLTAGE_ATOL))
+        return norm
+
+    def _accept(self, step) -> tuple:
+        """Accept an _attempt: commit the circuit (returns its switches flipped at the step end, () without a
+        circuit), then terminal values, totals, energies and series at the step end (_finish)."""
+        flipped = () if self.circuit is None else self.circuit.commit()
+        rate = step.scale * step.values - step.history / step.dt
+        self.time = step.time
+        self.n_steps += 1
+        self.values = step.values
+        self._rate = rate
+        self._pole_state = step.poles
+        work = None
+        if step.ferro is not None:   # the trapezoid polarisation work of the step, from the committed state
+            trial, self._ferro_rate = step.ferro
+            work = self._host.ferro.work(self._ferro_state, trial)
+            self._ferro_state = trial
+            self._totals['hysteresis_energy'] += self.scale * work[0]
+        self._seebeck_state = step.seebeck
+        self._finish(step.time, step.values, rate, step.load, step.dt, step.poles, self._ferro_rate, step.seebeck)
+        if self._loss_energy is not None or self._peltier_flux is not None:
+            self._accumulate_windows(step.values, step.dt, step.poles, step.seebeck)
+        if self._loss_energy is not None and work is not None:
+            self._loss_energy[self._host.ferro.elements] += work[1]
+        return flipped
+
+    def _discard(self, step) -> None:
+        """Drop an _attempt (rejected or retaken): the circuit's pending step, the terminals' circuit currents."""
+        if self.circuit is not None:
+            self.circuit.discard()
+        self._release_step(step.currents)
+
+    def _release_step(self, currents) -> None:
+        for terminal, current in zip(self.terminals, currents):
+            terminal.circuit_current = current
+
+    def _finish(self, time, values, rate, load, dt, poles=None, ferro_rate=None, seebeck=None) -> None:
+        """Terminal / ground potentials and currents (reactions G phi - the Seebeck load + C rate + the poles' currents
+        (polarisation: displacement, Drude: conduction) - b(dP/dt) of the ferroelectric minus the source share, x
+        scale), the totals (joule_loss = scale (phi.(G phi - the Seebeck load) = int J_cond . E, + the Drude
+        dissipation), dielectric_loss, electric_energy = scale (phi.C phi / 2 + the polarisation energy of the poles),
+        kinetic_energy of the Drude carriers; hysteresis_energy is added by _accept) and the energies (dt None: the
+        initial state, no step), one series point; fields marked for _publish. poles: the PoleState at `time` (None
+        without dispersion); ferro_rate: the rows' dP/dt (None without hysteresis); seebeck: the step's _Seebeck (None
+        without)."""
+        host = self._host
+        scale = self.scale
+        static = host.conduction @ values
+        if seebeck is not None and seebeck.load is not None:   # J_cond = sigma (E - S grad T)
+            static = static - seebeck.load
+        conduction = static
+        displacement = host.capacitance @ rate
+        if ferro_rate is not None:
+            displacement = displacement - host.ferro.load(ferro_rate)
+        pole_totals = (0.0, 0.0, 0.0, 0.0)
+        if poles is not None:
+            pole_displacement, pole_conduction, pole_totals = host.poles.reactions(poles)
+            conduction = static + pole_conduction
+            displacement = displacement + pole_displacement
+        input_power = 0.0
+        for boundary in (*self.terminals, *self.grounds):
+            dofs = boundary.dofs
+            boundary.conduction_current = scale * float(conduction[dofs].sum())
+            boundary.displacement_current = scale * float(displacement[dofs].sum())
+            share = 0.0 if load is None else scale * float(load[dofs].sum())
+            boundary.current = boundary.conduction_current + boundary.displacement_current - share
+        for terminal in self.terminals:
+            terminal.voltage = float(values[terminal.dofs[0]])
+            input_power += terminal.voltage * terminal.current
+        self._source_current = 0.0 if load is None else scale * float(load.sum())
+        if self._infinite is not None:   # through the layer's held outer surface
+            infinity = self._infinite_dofs
+            share = 0.0 if load is None else float(load[infinity].sum())
+            self._infinity_current = scale * float(conduction[infinity].sum() + displacement[infinity].sum() - share)
+        if load is not None:
+            input_power += scale * float(values @ load)
+        totals = self._totals
+        pole_joule, dielectric, polarisation, kinetic = pole_totals
+        totals['joule_loss'] = scale * (float(values @ static) + pole_joule)
+        totals['dielectric_loss'] = scale * dielectric
+        totals['electric_energy'] = scale * (0.5 * float(values @ (host.capacitance @ values)) + polarisation)
+        totals['kinetic_energy'] = scale * kinetic
+        if dt is not None:
+            totals['dissipated_energy'] += dt * (totals['joule_loss'] + totals['dielectric_loss'])
+            totals['input_energy'] += dt * input_power
+            totals['numerical_dissipation'] = (totals['input_energy'] - totals['dissipated_energy']
+                                               - totals['hysteresis_energy']
+                                               - (totals['electric_energy'] + totals['kinetic_energy']
+                                                  - self._initial_energy))
+        series = self._series
+        point = {'times': time, 'joule_loss': totals['joule_loss'], 'electric_energy': totals['electric_energy']}
+        if host.poles is not None:
+            point['dielectric_loss'] = totals['dielectric_loss']
+            point['kinetic_energy'] = totals['kinetic_energy']
+        if host.ferro is not None:
+            point['hysteresis_energy'] = totals['hysteresis_energy']
+        for terminal in self.terminals:
+            point.update({f'{terminal.name}_{key}': getattr(terminal, key) for key in TRANSIENT_TERMINAL_KEYS})
+        for ground in self.grounds:
+            point[f'{ground.name}_current'] = ground.current
+        for layer in self.contact_layers:
+            point.update({f'{layer.name}_{key}': value for key, value in
+                          zip(TRANSIENT_FILM_SCALAR_KEYS, self.contact_layer_values(layer, values, rate))})
+        point.update(self._shell_scalars(values))
+        for name, value in point.items():
+            series.setdefault(name, []).append(float(value))
+        self._fields_dirty = True
+
+    # --- internals: post-processing ------------------------------------------------------
+    def _publish(self) -> None:
+        """Element means of V, E, J_cond = sigma E (- the Seebeck current sigma S grad T, + the Drude current -sigma
+        grad u; sigma the strained tensor with a piezoresistive change), J_disp = eps0 eps_inf dE/dt (the step's rate;
+        + the polarisation current dP/dt of the poles and of the ferroelectric), J, P (ferroelectric) and the densities
+        q_joule = E . sigma E (+ the poles' dielectric and Drude losses; with a Seebeck current J_cond . E: - sigma S
+        grad T . E), w_e = eps0 eps_inf |E|^2 / 2 (+ the polarisation energy) at the latest accepted state (all but V 0
+        in an infinite-element layer and beyond it); float32 state copies. Only when a sub-step was accepted since the
+        last call."""
+        if not self._fields_dirty:
+            return
+        host = self._host
+        off = self._layer_elements()
+        n_elements, d = self.window.size, self.dimensions
+        seebeck = self._seebeck_state
+        seebeck_flux = None if seebeck is None else seebeck.flux
+        values = {name: np.zeros(n_elements) for name in ('V', 'q_joule', 'w_e')}
+        means = {name: np.zeros((n_elements, d)) for name in ('E', 'J_cond', 'J_disp', 'P')}
+        for start in range(0, self.elements.size, POST_CHUNK):
+            chunk = self.elements[start:start + POST_CHUNK]
+            ((potential, gradient), (_, rate_gradient)), weights = element_rule_values(
+                self.dofs, (self.values, self._rate), chunk, self._post_degree, self.dimensions, self.axisymmetric)
+            volume = weights.sum(axis=1)
+            permittivity = host.permittivity[chunk]
+            if off is not None:   # stretched coordinates: no physical field there (the totals G, C include it)
+                outside = off[chunk][:, None, None]
+                gradient = np.where(outside, 0.0, gradient)
+                rate_gradient = np.where(outside, 0.0, rate_gradient)
+            field = -np.einsum('mqc,mq->mc', gradient, weights) / volume[:, None]
+            means['E'][chunk] = field
+            current = host.conduction_current(chunk, field)
+            joule = host.conduction_density(chunk, gradient, weights) / volume
+            if seebeck_flux is not None:   # J_cond = sigma (E - S grad T); J_cond . E (0 in the layer: refused there)
+                flux = seebeck_flux[chunk]
+                current = current - flux
+                joule = joule - np.einsum('mc,mc->m', flux, field)
+            means['J_cond'][chunk] = current
+            means['J_disp'][chunk] = -permittivity * np.einsum('mqc,mq->mc', rate_gradient, weights) / volume[:, None]
+            values['V'][chunk] = np.einsum('mq,mq->m', potential, weights) / volume
+            values['q_joule'][chunk] = joule
+            values['w_e'][chunk] = 0.5 * np.einsum('mqc,mc,mq->m', gradient * gradient, permittivity, weights) / volume
+        if host.poles is not None and self._pole_state is not None:   # (never in the infinite-element layer)
+            for kind, chunk, current, loss, stored in host.poles.element_terms(self._pole_state, self._post_degree):
+                means['J_cond' if kind == 'drude' else 'J_disp'][chunk] += current
+                values['q_joule'][chunk] += loss
+                if stored is not None:
+                    values['w_e'][chunk] += stored
+        if host.ferro is not None and self._ferro_state is not None:   # P and its current dP/dt (element means)
+            ferro = host.ferro
+            means['P'][ferro.elements] = ferro.element_means(self._ferro_state.P)
+            means['J_disp'][ferro.elements] += ferro.element_means(self._ferro_rate)
+        shell_heat = self._shell_heat(self.values)   # current shells: their loss in the elements beside them
+        if shell_heat is not None:
+            values['q_joule'] += shell_heat
+        means['J'] = means['J_cond'] + means['J_disp']
+        for name, mean in means.items():
+            for axis, label in enumerate('xyz'[:d]):
+                values[f'{name}_{label}'] = np.ascontiguousarray(mean[:, axis])
+            values[f'{name}_abs'] = np.sqrt(np.sum(mean * mean, axis=1))
+        self._element_values = values
+        xp = self.xp
+        for name in self._field_names:
+            self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)
+        self._fields_dirty = False
+
+    def _accumulate_windows(self, values, dt, poles=None, seebeck=None) -> None:
+        """The heat ports' windows at an accepted potential over dt, one grad phi pass (the post-processing rule: exact
+        for affine elements) over the window elements with sigma > 0 outside the infinite-element layer (kept per host
+        revision): the loss window (when enabled) adds dt x the element means of J_cond . E = grad phi . sigma grad phi
+        (+ sigma S grad T . grad phi with a Seebeck current), the poles' dielectric and Drude loss densities of the
+        accepted state `poles` and the current shells' loss beside them (shells.ShellHost._shell_heat); the Peltier
+        window (when enabled) adds dt x S J_cond of the element-mean gradient, J_cond = -sigma grad phi - sigma S grad
+        T (seebeck: the step's _Seebeck; S 0 without one)."""
+        host = self._host
+        if self._loss_elements is None:
+            keep = self.window & (host.sigma > 0.0).any(axis=1)
+            off = self._layer_elements()
+            if off is not None:
+                keep &= ~off
+            self._loss_elements = np.flatnonzero(keep)
+        elements = self._loss_elements
+        energy = self._loss_energy
+        peltier = self._peltier_flux if seebeck is not None else None   # S 0 everywhere: nothing to add
+        flux = None if seebeck is None else seebeck.flux
+        for start in range(0, elements.size, POST_CHUNK):
+            chunk = elements[start:start + POST_CHUNK]
+            ((_, gradient),), weights = element_rule_values(self.dofs, (values,), chunk, self._post_degree,
+                                                            self.dimensions, self.axisymmetric)
+            volume = weights.sum(axis=1)
+            mean_gradient = None
+            if flux is not None or peltier is not None:
+                mean_gradient = np.einsum('mqc,mq->mc', gradient, weights) / volume[:, None]
+            if energy is not None:
+                density = host.conduction_density(chunk, gradient, weights) / volume
+                if flux is not None:
+                    density += np.einsum('mc,mc->m', flux[chunk], mean_gradient)
+                energy[chunk] += dt * density
+            if peltier is not None:
+                current = -host.conduction_current(chunk, mean_gradient)
+                if flux is not None:
+                    current -= flux[chunk]
+                peltier[chunk] += dt * seebeck.seebeck[chunk, None] * current
+        if energy is not None:
+            if poles is not None:
+                for _, chunk, _, loss, _ in host.poles.element_terms(poles, self._post_degree, fields=False):
+                    energy[chunk] += dt * loss
+            shell_heat = self._shell_heat(values)
+            if shell_heat is not None:
+                energy += dt * shell_heat
+            self._loss_time += dt
+        if self._peltier_flux is not None:
+            self._peltier_time += dt
+
+    def _seebeck_drive(self, host):
+        """The _Seebeck terms of the transferred grad T and the seebeck array on this host (kept until a transfer, an S
+        change or a host rebuild marks them stale); None without a seebeck array or where S is 0 everywhere. Raises
+        on non-finite values, on S != 0 in a Drude conductor (its conduction is the carriers' pole term) and on a
+        Seebeck current inside the infinite-element layer (not mapped)."""
+        if not self._seebeck_stale:
+            return self._seebeck
+        self._seebeck = None
+        self._seebeck_stale = False
+        materials = self.domain.materials
+        if SEEBECK_ARRAY not in materials.property_names():
+            return None
+        seebeck = self._host_material(SEEBECK_ARRAY)
+        window = self.window
+        if not np.isfinite(seebeck[window]).all():
+            raise ValueError(f'{self._label()}: the seebeck coefficient is not finite in some window element')
+        seebeck = np.where(window, seebeck, 0.0)
+        if not seebeck.any():
+            return None
+        if host.drude is not None and (host.drude & (seebeck != 0.0)).any():
+            raise ValueError(f"{self._label()}: seebeck is set in a Drude conductor (drude_tau): its conduction is the "
+                             "carriers' relaxation term, which has no Seebeck form; drop drude_tau or seebeck there")
+        flux = load = None
+        gradient = self._temperature_gradient
+        if gradient is not None:
+            drive = seebeck[:, None] * gradient
+            if not np.isfinite(drive).all():
+                raise ValueError(f'{self._label()}: the Seebeck drive S grad T is not finite (a non-finite '
+                                 'temperature gradient or seebeck)')
+            flux = host.conduction_current(slice(None), drive)
+            elements = np.flatnonzero(flux.any(axis=1))
+            if elements.size:
+                off = self._layer_elements()
+                if off is not None and off[elements].any():
+                    raise NotImplementedError(f'{self._label()}: a Seebeck current inside the infinite-element layer '
+                                              'is not mapped (keep thermoelectric materials in the modelled region)')
+                if self.dimensions == 3:
+                    load = -assemble_lagrange_gradient_load_3d(self.dofs, flux, elements=elements)
+                else:   # int grad phi_i . g (x r axisymmetric, per radian): the cached P0 rule of the map
+                    integrals = element_gradient_integrals(self.dofs, self._post_degree, self.axisymmetric)
+                    load = -scatter_local(self.dofs.n_dofs, self.dofs.element_dofs[elements],
+                                          np.einsum('mnc,mc->mn', integrals[elements], flux[elements]))
+            else:
+                flux = None
+        self._seebeck = _Seebeck(seebeck, flux, load)
+        return self._seebeck
+
+    def _point_potential(self, element, reference) -> float:
+        if self.dimensions == 3:
+            potential, _ = evaluate_lagrange_3d(self.dofs, self.values, np.array([element]), reference[None, :])
+            return float(potential[0])
+        potential, _ = lagrange_at(self.dofs, self.values, np.array([element]), reference[None, None, :])
+        return float(potential[0, 0])
+
+    def _record_probes(self, time) -> None:
+        for probe, element, reference in self.probes:
+            component = probe.field_component
+            value = (self._point_potential(element, reference) if component == 'V'
+                     else self._element_values[component][element])
+            probe.record_value(np.float32(value), time, True)
+
+
+# --- estimates for the definition (counted from the allocations above) ------------------------------------------------
+def kept_factor_count(time_scheme='backward_euler', adaptive=False, breakpoints=False, initial='rest',
+                      factor_cache=FACTOR_CACHE_SIZE, hysteresis=False) -> int:
+    """Host LDL^T factors (real float64) alive at once: the time_step operators (1 backward Euler, 2 BDF2: the restart
+    steps are backward Euler) plus, with drive / circuit breakpoints or adaptive steps, the landing / adapted ones
+    (up to the cache) and the stationary start's; at most factor_cache. With ferroelectric hysteresis only the Newton
+    tangent's factor (the kept operators lend their matrices, never factorised) and the stationary start's."""
+    if hysteresis:
+        return 1 + int(initial == 'stationary')
+    needed = (1 if time_scheme == 'backward_euler' else 2) + int(initial == 'stationary')
+    if breakpoints or adaptive:
+        needed = factor_cache
+    return max(1, min(int(factor_cache), needed))
+
+
+def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, time_scheme='backward_euler',
+                           adaptive=False, factors=1, circuit_ports=0, n_records=0, n_terminals=0,
+                           n_grounds=0, n_films=0, n_shells=0, periodic=False, loss_window=False, pole_dofs=0,
+                           pole_entries=0, pole_term_rows=0, ferro_elements=0, ferro_vector=False, seebeck=False,
+                           peltier_window=False, strained=False) -> dict:
+    """{'host_items': ((label, bytes), ...), 'device_items': (...)} of PotentialTransientFEMPhysics besides its factors
+    (the definition books `factors` = kept_factor_count host LDL^T factors of the n_dofs-ish reduced system, value
+    bytes 8): G and C (full, free blocks, reduced) and one summed operator per factor (float64 CSR, `entries` stored
+    entries of the full stiffness), the assembly's element blocks (local x local per element), dof maps and the dof
+    vectors (phi history points, held values, rhs, rate, reactions, loads), element results and materials, one
+    post-processing chunk, the circuit's port responses (RESPONSE_CACHE_SIZE operators x ports, float64), the series
+    (n_records accepted sub-steps x (times, 2 totals (4 with dispersion), 4 per terminal, 1 per ground, 3 per contact
+    layer, 2 per current shell) Python floats), the periodic ties (PeriodicConstraints pair ids and root maps, int64;
+    the tied terminals' share is small), the heat coupling's loss window (float64 per element and the conducting
+    element ids), the dielectric dispersion's pole dofs (pole_dofs; pole_entries stored entries of their block-diagonal
+    stiffness, pole_term_rows = sum over the terms of element rows x local: dispersion_transient.pole_memory_items),
+    the ferroelectric term over ferro_elements hysteretic elements (one material point per linear element,
+    QUADRATIC_ROWS per quadratic one: ferroelectric.ferro_memory_items, ferro_vector for ferroelectric_model 'vector';
+    its tangent factor is one of `factors`), the
+    Seebeck terms of a heat_currents_seebeck target (seebeck: the host grad T copy, S and its masked copy, sigma S grad
+    T per element, the load per dof, 2D the cached int grad phi rows (local x 2) of element_gradient_integrals), the
+    Peltier window of a currents_heat_peltier source (d float64 per element) and the strained conductivity tensor of a
+    solid_currents_piezoresistive target (d x d float64 per element, kept with the host; the resistivity_change slot,
+    transform and assembly temporaries: definition.piezoresistive_memory); device: the float32 element state (the
+    coupling buffers and the seebeck / pi arrays are the model's transfer and material arrays)."""
+    n_fields = len(transient_field_names(dimensions))
+    past = (2 if time_scheme == 'bdf2' else 1) + int(adaptive)
+    host = [('host matrices (float64 CSR: G and C, their free blocks and reductions, one operator per factor)',
+             (6 + int(factors)) * FLOAT64_CSR_ENTRY_BYTES * float(entries)),
+            ('element blocks of the assembly (float64)', FLOAT64_BYTES * float(local * local) * float(n_elements)),
+            ('dof maps and dof vectors (potential history, held values, rhs, rate, reactions, loads)',
+             INT64_BYTES * float(local) * float(n_elements) + (8 + past) * FLOAT64_BYTES * float(n_dofs)),
+            ('element results and materials (host float64)',
+             (n_fields + 4 * dimensions) * FLOAT64_BYTES * float(n_elements)),
+            ('rule-point values of one post-processing chunk (float64)',
+             2 * (2 + dimensions) * 15 * FLOAT64_BYTES * float(min(n_elements, POST_CHUNK)))]
+    if circuit_ports:
+        host.append(('external circuit port responses (float64)',
+                     response_cache_bytes(n_dofs, circuit_ports, value_bytes=8, entries=RESPONSE_CACHE_SIZE)))
+    if periodic:
+        host.append(('periodic ties (pair ids, root maps; host int64)', 4 * INT64_BYTES * float(n_dofs)))
+    if loss_window:
+        host.append(('Joule loss window of the heat coupling (float64 and element ids per element)',
+                     (FLOAT64_BYTES + INT64_BYTES) * float(n_elements)))
+    host.extend(pole_memory_items(pole_dofs, pole_entries, pole_term_rows, past + 1, entries))
+    rows = float(ferro_elements) * (QUADRATIC_ROWS[dimensions] if local in (6, 10) else 1)
+    if ferro_elements:
+        host.extend(ferro_memory_items(rows, ferro_elements, local, dimensions, entries, past, vector=ferro_vector))
+    if seebeck:
+        host.append(('Seebeck terms (grad T, S, sigma S grad T; host float64 per element, the load per dof)',
+                     FLOAT64_BYTES * ((2 * dimensions + 2 + (2 * local if dimensions == 2 else 0)) * float(n_elements)
+                                      + float(n_dofs))))
+    if peltier_window:
+        host.append(('Peltier S J window of the heat coupling (float64 per axis and element)',
+                     dimensions * FLOAT64_BYTES * float(n_elements)))
+    if strained:
+        host.append(('piezoresistive conductivity tensor of the operator (host float64, d x d per element)',
+                     dimensions * dimensions * FLOAT64_BYTES * float(n_elements)))
+    if adaptive and (pole_dofs or ferro_elements):   # _step_error: the judged states of past + 1 points + 3 work
+        host.append(('adaptive local error of the pole states (q, Lorentz r: up to 2 per pole dof) and P (float64)',
+                     (past + 4) * FLOAT64_BYTES * (2.0 * float(pole_dofs) + dimensions * rows)))
+    if n_records:
+        host.append(('terminal and total series (Python floats)',
+                     SERIES_VALUE_BYTES * float(n_records)
+                     * (3 + 2 * int(pole_dofs > 0) + int(ferro_elements > 0) + 4 * n_terminals + n_grounds
+                        + 3 * n_films + 2 * n_shells)))
+    device = ((f'element fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * float(n_elements)),)
+    return {'host_items': tuple(host), 'device_items': device}
+
+
+def transient_solve_counts(n_steps, *, time_scheme='backward_euler', breakpoints=0, initial='rest',
+                           circuit_ports=0) -> dict:
+    """Machine-independent work of a non-adaptive run of n_steps time_step steps with `breakpoints` drive / circuit
+    breakpoints inside it: 'solves' (one per step, + 1 per breakpoint for the even split before it, + 1 for a
+    stationary start, + circuit_ports port-column solves per operator), 'factorizations' (one per distinct operator:
+    the time_step ones (backward Euler; BDF2 adds its ratio-1 operator), 2 per breakpoint (the split and landing steps'
+    unequal dt), 1 for a stationary start). Adaptive runs take as many steps as the error allows: n_steps is then a
+    guess (time_step steps)."""
+    operators = (1 if time_scheme == 'backward_euler' else 2) + 2 * int(breakpoints) + int(initial == 'stationary')
+    solves = int(n_steps) + int(breakpoints) + int(initial == 'stationary') + int(circuit_ports) * operators
+    return {'solves': solves, 'factorizations': operators}

@@ -1,6 +1,7 @@
-"""Magnetic coupling types: magnetic_heat_induction (magnetic_fields_ac -> heat, E13 'sum' into volumetric_power) and
-magnetic_solid_lorentz_force (magnetostatics / magnetic_fields_ac -> solid_mechanics, 'sum' into body_force_x / _y;
-transforms physics/magnetic/couplings.py); discovered and registered by definitions.register."""
+"""Magnetic coupling types: magnetic_heat_induction (magnetic_fields_ac -> heat, E13 'sum' into volumetric_power, with
+the thin-layer / impedance-boundary loss) and magnetic_solid_lorentz_force (magnetostatics / magnetic_fields_ac ->
+solid_mechanics, 'sum' into body_force_x / _y; transforms physics/magnetic/couplings.py); discovered and registered by
+definitions.register."""
 from ..model.definition_helpers import is_axisymmetric
 from ..model.schema import CouplingType, Issue
 from ..physics.magnetic.couplings import FORCE_SLOTS, HEAT_SLOT, InductionHeatSource, make_lorentz_force_transforms
@@ -57,11 +58,16 @@ def _validate_lorentz(vctx, coupling_spec, values):
 # ---- types ----
 MAGNETIC_HEAT_INDUCTION = CouplingType(
     INDUCTION_COUPLING_NAME, 'Induction heating (magnetic fields AC -> heat)', MAGNETIC_AC_TYPE_NAME, HEAT_TYPE_NAME,
-    summary='Turns the eddy-current and magnetic losses of the alternating magnetic field into a heat source of the '
-            'heat physics. It adds up with the other heating couplings of that heat physics.',
-    description='q_eddy + q_magnetic [W/m^3] of the last magnetic_fields_ac solve (period averages) become the heat '
-                'source. ' + HEAT_SOURCE_SUM_TEXT + ' Its window integral is eddy_loss plus the integral of '
-                'q_magnetic (W/m planar, W axisymmetric: use the same geometry for both physics, else a validation '
+    summary='Turns the eddy-current and magnetic losses of the alternating magnetic field, and those of its thin '
+            'layers and impedance boundaries, into a heat source of the heat physics. It adds up with the other '
+            'heating couplings of that heat physics.',
+    description='q_eddy + q_magnetic [W/m^3] of the last magnetic_fields_ac solve (period averages) plus, on '
+                'triangles, the loss of its thin_layer / impedance_boundary edges become the heat source; an edge '
+                'loss goes into the elements beside the edge as a volume density: an interior sheet half into each '
+                'side, an outer face into the element beside it, an impedance conductor object into its own '
+                '(unsolved) elements along the outline, its skin. ' + HEAT_SOURCE_SUM_TEXT + ' Its window integral '
+                'is eddy_loss plus the integral of q_magnetic plus the <feature>_loss of those features (not in '
+                'eddy_loss; W/m planar, W axisymmetric: use the same geometry for both physics, else a validation '
                 'warning). Stranded coils carry no eddy current, and their resistive loss is not transferred. '
                 'Transfers after each magnetic solve, which repeats only when a material or source changed, e.g. a '
                 'sigma_dc expression of heat_T (each change may cost a host refactorisation). Stationary study: one '

@@ -9,6 +9,7 @@ import numpy as np
 
 from ...core.constants import C0, FACES_3D, LUMPED_PORT_SHEET, PEC_SHEET, RESISTIVE_SHEET, TETRAHEDRON_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate
+from ...model.definition_helpers import EXPORT_CLASH_NOTE
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, FeatureType, Issue,
                              Param, feature_path, resolve_values)
 from .boundaries3d import AXES
@@ -132,9 +133,10 @@ _LUMPED_DESCRIPTION = (
     'length, width, reference_impedance (re, im).')
 _TOUCHSTONE_DESCRIPTION = (
     'Touchstone export of the S matrix of every solved frequency (em_fdfd_3d on tetrahedra, frequency_domain, port '
-    "features: lumped_port, wave_port): '<feature>.s<n>p' in the run directory (summary.json files.exports), version "
-    '1.0 or 2.0, RI / MA / DB, at the port reference impedances (lumped ports: real Z0) or renormalised to '
-    "reference_impedance (wave ports need it). Result 'table', one row per frequency (ascending): frequency [Hz], "
+    "features: lumped_port, wave_port): '<feature>.s<n>p' in the run directory (summary.json files.exports; "
+    f'{EXPORT_CLASH_NOTE}), version 1.0 or 2.0, RI / MA / DB, at the port reference impedances (lumped ports: real '
+    "Z0) or renormalised to reference_impedance (wave ports need it). Result 'table', one row per frequency "
+    '(ascending): frequency [Hz], '
     'S<i>_<j>_re / _im; arrays frequency, s_re / s_im, z_re / z_im [ohm], y_re / y_im [S] (f, n, n) at the written '
     'references, references [ohm], labels; export_file / export_text (the file); the shared S-parameter entries of '
     "core.sparameters (normalization 'power_wave', port_modes, reference_planes, measured_ports, wavelength), read by "

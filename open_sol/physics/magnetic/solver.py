@@ -14,11 +14,12 @@ from ...core.fv_diffusion import (BCSide, DiffusionPhysicsBase, DiffusionSystem,
 from ...core.solver_base import quasi_static_step
 from .fields import MagneticFields2D
 from .kept_preconditioner import KeptPreconditionerSolver, kept_preconditioner_solver
-from .materials import MAGNETIC_SCHEMA, PERMEABILITY_ARRAYS, REMANENCE_ARRAYS, SATURATION_ARRAY
+from .materials import (MAGNETIC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS, REMANENCE_ARRAYS,
+                        SATURATION_ARRAY)
 from .mirror_totals import MirrorTotals, tensor_touched_faces
 from .renderer import MagneticRenderer
-from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, nonlinear_set, run_saturation_loop,
-                         saturation_reluctivity, tabulated_reluctivity)
+from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, curve_energy_density, nonlinear_set,
+                         run_saturation_loop, saturation_reluctivity, tabulated_reluctivity)
 
 _ANCHOR_TEXT = 'magnetic insulation face, held potential or external-field ring'
 REMEDY_TEXT = 'Keep magnetic insulation (the default) on at least one face, or add an external field.'
@@ -140,6 +141,7 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         self._log_reluctivity_state = None
         self._saturation = None         # float64 J_s [T] of the saturating cells (k,), None = no J_s > 0
         self._bh_curves = []            # (window bool mask, cupy saturation.BHCurve) per add_bh_curve, later wins
+        self._magnetization_scale = None   # float64 (k,) Curie-law table scale of the saturating cells (None: 1)
         self._nonlinear = False         # J_s > 0 or a B-H table somewhere: the saturation loop runs
         self._nonlinear_cells = None    # window bool mask of the last refresh's saturating cells
         self._nonlinear_flat = None     # their flat window indices (k,): the compact loop state's cells
@@ -223,7 +225,7 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         if names.intersection(REMANENCE_ARRAYS):
             self._remanence_stale = True
             self._source_dirty = True
-        if SATURATION_ARRAY in names:
+        if SATURATION_ARRAY in names or MAGNETIZATION_SCALE_ARRAY in names:
             self._saturation_stale = True
             self.system.operator_dirty = True
 
@@ -536,6 +538,9 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
             self._saturation = saturation.reshape(-1)[flat]
         # the B-H curve cells of each table among the saturating cells (compact masks)
         self._compact_curves = [(mask, curve) for mask, (_, curve) in zip(compact_masks, self._bh_curves)]
+        self._magnetization_scale = None
+        if self._compact_curves and MAGNETIZATION_SCALE_ARRAY in names:   # the Curie law (curie.py)
+            self._magnetization_scale = materials.magnetization_scale[window].astype(np.float64).reshape(-1)[flat]
 
     def _solve_saturated(self):
         """Fixed point on ln nu (saturation.run_saturation_loop, Anderson-mixed or damped Picard): each iteration
@@ -601,7 +606,7 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         else:
             nu_xx, nu_yy = 1.0 / (MU0 * mu_xx), 1.0 / (MU0 * mu_yy)
         for mask, curve in self._compact_curves:
-            tabulated = tabulated_reluctivity(field_magnitude, curve, xp)
+            tabulated = tabulated_reluctivity(field_magnitude, curve, xp, self._magnetization_scale)
             nu_xx = xp.where(mask, tabulated, nu_xx)
             nu_yy = xp.where(mask, tabulated, nu_yy)
         return xp.log(xp.stack((nu_xx, nu_yy)))
@@ -692,7 +697,9 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
 
     def _update_fields(self):
         """A from the unknown; H from the physical face fluxes (operator flux + remanence face terms) averaged to the
-        centres, B = H / nu + B_r (both 0 in held cells), w_mag = (nu_xx B_x^2 + nu_yy B_y^2) / 2; edge-extended."""
+        centres, B = H / nu + B_r (both 0 in held cells), w_mag = (nu_xx B_x^2 + nu_yy B_y^2) / 2, on saturating cells
+        int_0^B H dB of their curves (_saturated_energy_density; the energy scalar stays the secant W = I Lambda / 2);
+        edge-extended."""
         system = self.system
         xp = self.xp
         window = system.window
@@ -722,15 +729,35 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         fields.B_x[window] = B_x
         fields.B_y[window] = B_y
         fields.B_abs[window] = xp.hypot(B_x, B_y)
+        saturated = (self._saturated_energy_density(B_x, B_y) if self._assembled_reluctivity is not None
+                     and self._permeability is not None else None)
         B_x *= B_x   # w_mag = (nu_xx B_x^2 + nu_yy B_y^2) / 2
         B_x *= nu_xx
         B_y *= B_y
         B_y *= nu_yy
         B_x += B_y
         B_x *= 0.5
+        if saturated is not None:
+            cells, density = saturated
+            B_x[cells] = density
         fields.w_mag[window] = B_x
         for destination, source in self._derived_pml_copies:
             xp.copyto(destination, source)
+
+    def _saturated_energy_density(self, B_x, B_y) -> tuple:
+        """(window cells, float64 (k,) int_0^B H dB) of the saturating cells at their centre B (window B_x / B_y, no
+        remanence there): the J_s curve of each axis' mu_dc weighted by B_c^2 / |B|^2 (exact for isotropic mu_dc; the
+        per-axis secant law has no energy otherwise), each B-H table B-indexed (saturation.curve_energy_density)."""
+        xp = self.xp
+        cells = xp.unravel_index(self._nonlinear_flat, self.system.window_shape)   # window arrays: no flat view kept
+        flux_x, flux_y = B_x[cells].astype(np.float64), B_y[cells].astype(np.float64)
+        square_x, square_y = flux_x * flux_x, flux_y * flux_y
+        squared = square_x + square_y
+        safe = xp.where(squared > 0.0, squared, 1.0)
+        permeabilities = tuple(mu[cells].astype(np.float64) for mu in self._permeability)
+        density = curve_energy_density(xp.sqrt(squared), permeabilities, self._saturation, self._compact_curves,
+                                       self._magnetization_scale, xp, shares=(square_x / safe, square_y / safe))
+        return cells, density
 
     def _applied_source_changed(self):
         self._source_dirty = True

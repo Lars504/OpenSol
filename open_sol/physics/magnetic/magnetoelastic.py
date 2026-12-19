@@ -4,12 +4,10 @@ the magnetostrictive strain as an initial stress of a FEM solid, and the stress-
 magnetostriction, Villari effect) of a linear magnetic material.
 
 Rules:
-- Stress tensor T_ij = H_i B_j - 1/2 delta_ij H . B per cell / element (time-harmonic peak phasors: the time average
-  1/2 Re(H_i B_j* - 1/2 delta_ij H . B*)); the force of an item is the sum of T . S over its faces / its volume, with
-  the face value taken from the more vacuum-like side (|B - mu0 H| / |B| smaller; equal within FACE_TIE: the mean).
-  So the force summed over a body surrounded by vacuum is exactly the vacuum Maxwell stress integrated over its outer
-  faces (the discrete total), wherever the interface force lands inside it. Axisymmetric: ring-weighted faces and
-  volumes plus the hoop term f_r += 1/2 H . B / r (T_phiphi = -1/2 H . B).
+- Force density: the face scheme of core.maxwell_stress with (F, G) = (H, B) and vacuum constant mu0 (stress tensor
+  T_ij = H_i B_j - 1/2 delta_ij H . B, time-harmonic peak phasors time-averaged; face value from the more vacuum-like
+  side, |B - mu0 H| / |B| smaller; axisymmetric hoop term), so the force summed over a body surrounded by vacuum is
+  exactly the vacuum Maxwell stress integrated over its outer faces.
 - B and H come from the model.solver_hooks.MagneticStressSolver hook when the solver has it (2 in-plane / (r, z)
   components: magnetic_fields_ac on both meshes, magnetic_fields_transient; 3: magnetic_fields_ac_3d,
   magnetic_fields_transient_3d, magnetostatics_3d on tetrahedra), else from the solver's `fields` B_x .. / H_x ..
@@ -27,10 +25,10 @@ import numpy as np
 
 from ...core.backend import array_module_of, to_host
 from ...core.constants import DTYPE, MU0
+from ...core.maxwell_stress import StressFaces, grid_force, mesh_force
 from ...model.solver_hooks import MagneticStressSolver
 from .materials import SATURATION_ARRAY
 
-FACE_TIE = 1e-3                  # relative difference of the vacuum measure below which a face takes the mean
 VILLARI_MIN_DENOMINATOR = 0.05   # 1 - 3 chi0 lambda_s sigma' mu0 / J_s^2 below this: the linearised model breaks down
 _AXES = 'xyz'
 
@@ -52,151 +50,6 @@ def stress_fields(magnetic):
                 tuple(getattr(fields, f'H_{axis}') for axis in names), len(names))
     raise TypeError(f"magnetic physics '{magnetic.name}' ({type(magnetic).__name__}) exposes no B / H components "
                     '(magnetic_stress_fields() or fields B_x / H_x): it cannot drive a magneto-elastic coupling')
-
-
-def _product(a, b):
-    """a b (real) or the time average 1/2 Re(a b*) (complex peak phasors)."""
-    xp = array_module_of(a)
-    if xp.iscomplexobj(a) or xp.iscomplexobj(b):
-        return 0.5 * (a * xp.conj(b)).real
-    return a * b
-
-
-def _vacuum_measure(B, H):
-    """|B - mu0 H| / |B| per item (0 in vacuum, large in permeable or magnetised material; 0 where B = 0)."""
-    xp = array_module_of(B[0])
-    deviation = sum(xp.abs(b - MU0 * h) ** 2 for b, h in zip(B, H))
-    magnitude = sum(xp.abs(b) ** 2 for b in B)
-    return xp.sqrt(deviation / xp.maximum(magnitude, 1e-300))
-
-
-def _face_weight(xp, d_a, d_b):
-    """Weight of side a's traction on a face: 1 where a is more vacuum-like, 0 where b is, 1/2 on a tie."""
-    scale = FACE_TIE * xp.maximum(xp.maximum(d_a, d_b), 1e-12)
-    return xp.where(d_a < d_b - scale, 1.0, xp.where(d_b < d_a - scale, 0.0, 0.5))
-
-
-# ---- geometry of the source mesh ----
-class _FaceGeometry:
-    """Faces of a triangle / tetrahedron mesh (host numpy, moved to the field backend on first use): owner a, neighbour
-    b (-1 outer boundary), area vectors S (d, n_faces) pointing from a to b (axisymmetric: x 2 pi r at the face
-    midpoint, 2 pi dropped), item volumes (axisymmetric: area x r_centroid) and r_centroid."""
-
-    def __init__(self, mesh, axisymmetric):
-        points = mesh.points
-        if points.shape[1] == 2:
-            items = mesh.triangles
-            pairs, owners = mesh.edges, mesh.edge_elements
-            p, q = points[pairs[:, 0]], points[pairs[:, 1]]
-            normal = np.stack([q[:, 1] - p[:, 1], p[:, 0] - q[:, 0]], axis=1)
-            middle = 0.5 * (p + q)
-            volume = mesh.areas()
-        else:
-            items = mesh.tets
-            pairs, owners = mesh.faces, mesh.face_elements
-            p0, p1, p2 = (points[pairs[:, k]] for k in range(3))
-            normal = 0.5 * np.cross(p1 - p0, p2 - p0)
-            middle = (p0 + p1 + p2) / 3.0
-            volume = mesh.volumes()
-        centroids = points[items].mean(axis=1)
-        a = owners[:, 0].astype(np.int64)
-        b = owners[:, 1].astype(np.int64)
-        flip = np.einsum('fd,fd->f', normal, middle - centroids[a]) < 0.0
-        normal[flip] *= -1.0
-        self.r = None
-        if axisymmetric:
-            normal = normal * middle[:, :1]
-            self.r = centroids[:, 0].copy()
-            volume = volume * self.r
-        self.a, self.b, self.S, self.volume = a, b, normal.T.copy(), np.asarray(volume, dtype=np.float64)
-        self._device = {}
-
-    def on(self, xp):
-        """(a, b, S, volume, r) on the array module xp (cached)."""
-        if xp not in self._device:
-            convert = (lambda value: None if value is None else xp.asarray(value))
-            self._device[xp] = tuple(convert(value) for value in (self.a, self.b, self.S, self.volume, self.r))
-        return self._device[xp]
-
-
-def _mesh_force(geometry, B, H, d):
-    """(d,) per-element force densities [N/m^3] of the face scheme on a triangle / tetrahedron mesh."""
-    xp = array_module_of(B[0])
-    a, b, S, volume, r = geometry.on(xp)
-    interior = b >= 0
-    b_safe = xp.where(interior, b, 0)
-    measure = _vacuum_measure(B, H)
-    weight = xp.where(interior, _face_weight(xp, measure[a], measure[b_safe]), 1.0)
-    n = volume.shape[0]
-    hb = sum(_product(h, bb) for h, bb in zip(H, B))
-    force = []
-    for i in range(d):
-        def traction(items):
-            flux = sum(_product(H[i][items], B[j][items]) * S[j] for j in range(d))
-            return flux - 0.5 * hb[items] * S[i]
-        t = weight * traction(a) + (1.0 - weight) * xp.where(interior, traction(b_safe), 0.0)
-        total = xp.bincount(a, weights=t, minlength=n) - xp.bincount(b_safe, weights=xp.where(interior, t, 0.0),
-                                                                     minlength=n)
-        force.append(total / volume)
-    if r is not None:
-        force[0] = force[0] + 0.5 * hb / r
-    return force
-
-
-def _grid_force(domain, B, H, d, axisymmetric):
-    """(d,) full-grid force densities [N/m^3] of the face scheme on a tensor grid (faces by slicing)."""
-    xp = array_module_of(B[0])
-    widths = [xp.asarray(width) for width in domain.cell_widths()[:d]]
-    shape = B[0].shape
-
-    def along(vector, axis):
-        view = [1] * d
-        view[axis] = -1
-        return vector.reshape(view)
-
-    volume = 1.0
-    for axis in range(d):
-        volume = volume * along(widths[axis], axis)
-    r_faces = r_centres = None
-    if axisymmetric:
-        edges = np.asarray(domain.cell_edges()[0], dtype=np.float64)
-        if edges[0] < -1e-12 * max(abs(edges[-1]), 1.0):
-            raise ValueError('axisymmetric magnetic stress: the grid reaches r < 0')
-        r_faces = xp.asarray(np.maximum(edges, 0.0))
-        r_centres = along(0.5 * (r_faces[1:] + r_faces[:-1]), 0)
-        volume = volume * r_centres
-    measure = _vacuum_measure(B, H)
-    hb = sum(_product(h, b) for h, b in zip(H, B))
-    force = [xp.zeros(shape, dtype=np.float64) for _ in range(d)]
-    for k in range(d):   # faces normal to axis k
-        other = 1.0
-        for axis in range(d):
-            if axis != k:
-                other = other * along(widths[axis], axis)
-
-        def face_area(part):
-            """Area of the faces normal to k at the face positions `part` (a slice of the n + 1 faces)."""
-            if not axisymmetric:
-                return other
-            return other * (along(r_faces[part], 0) if k == 0 else r_centres)
-
-        lo = tuple(slice(None, -1) if axis == k else slice(None) for axis in range(d))
-        hi = tuple(slice(1, None) if axis == k else slice(None) for axis in range(d))
-        first = tuple(slice(0, 1) if axis == k else slice(None) for axis in range(d))
-        last = tuple(slice(-1, None) if axis == k else slice(None) for axis in range(d))
-        area_inner, area_first, area_last = face_area(slice(1, -1)), face_area(slice(0, 1)), face_area(slice(-1, None))
-        weight = _face_weight(xp, measure[lo], measure[hi])
-        for i in range(d):
-            T = _product(H[i], B[k]) - (0.5 * hb if i == k else 0.0)
-            flux = (weight * T[lo] + (1.0 - weight) * T[hi]) * area_inner
-            force[i][lo] += flux
-            force[i][hi] -= flux
-            force[i][first] -= T[first] * area_first
-            force[i][last] += T[last] * area_last
-    force = [component / volume for component in force]
-    if axisymmetric:
-        force[0] = force[0] + 0.5 * hb / r_centres
-    return force
 
 
 class MaxwellForceDensity:
@@ -223,11 +76,11 @@ class MaxwellForceDensity:
         axisymmetric = bool(getattr(magnetic, 'axisymmetric', False))
         mesh = getattr(magnetic.domain, 'mesh', None)
         if mesh is None:
-            force = _grid_force(magnetic.domain, B, H, self.dims, axisymmetric)
+            force = grid_force(magnetic.domain, B, H, self.dims, axisymmetric, vacuum=MU0)
         else:
             if self._geometry is None:
-                self._geometry = _FaceGeometry(mesh, axisymmetric)
-            force = _mesh_force(self._geometry, B, H, self.dims)
+                self._geometry = StressFaces(mesh, axisymmetric)
+            force = mesh_force(self._geometry, B, H, self.dims, vacuum=MU0)
         xp = array_module_of(B[0])
         self.values = tuple(xp.asarray(component, dtype=DTYPE).reshape(B[0].shape) for component in force)
         self._revision = revision

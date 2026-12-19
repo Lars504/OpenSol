@@ -1,0 +1,65 @@
+{
+  "title": "Hemispherical earth electrode in unbounded soil: grounding resistance with infinite elements (electric currents, axisymmetric, analytic)",
+  "description": "A hemispherical electrode pressed into the ground surface drives current into a half-space of uniform soil; infinite elements stretch a small window onto the unbounded soil, checked against R = 1 / (2 pi sigma a).\n\n### Model\n- `electric_currents` on axisymmetric (r, z) triangles (quadratic elements, curved along the circles); the ground surface is the top edge y_hi (z = 0 there), insulating (nothing is set on it), the soil fills the window below it.\n- `electrode`: terminal on the half disc of radius `a_e` about the surface point (0, `L_win`), at `V0`.\n- `open_soil`: a spherical infinite-element layer `r_in` < r < `r_out` about the same point (a quarter ring in the (r, z) window) stretches the soil onto the unbounded half-space and grounds it at infinity; the window corner beyond the ring is held at 0 V with it.\n- `probe`: the potential at depth `z_p` and radius `x_p`.\n- Triangles of `h_el` = a / 10; the automatic direct solver.\n\n### Analytic\n- The current spreads radially from the hemisphere: J = I / (2 pi r^2), V(r) = V0 a / r, with r the distance from the surface point.\n- Grounding resistance R = 1 / (2 pi sigma a) = 31.8 Ohm here, current V0 / R = 3.14 A.\n- All the current leaves the window into the layer: the current to infinity equals the electrode current.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `R_ground` | V0 / electrode current [Ohm] | ~1e-3 (tolerance 5e-3) |\n| `I_balance` | exterior current / electrode current | 1 to round-off (tolerance 1e-5) |\n| `V_probe` | probe potential [V] | ~1e-3 (tolerance 5e-3) |\n\n### Line profile tab\n`V_shallow`: the potential along a line at depth a / 2 against V0 a / r (no tolerance; shown for comparison).\n\n### Notes\n- The tolerances come from the discretisation: inside the layer the potential is 1 / r, which P2 elements of a / 10 follow to ~1e-4 near the electrode; the infinite-element layer (rational depth map, 1.5 a thick with 15 elements across) adds ~1e-3 to the current. A closed box this small grounded at its walls would be off by ~15 % (a / L_win).\n- The current balance is exact up to round-off: the soil has no sources, so the electrode current all reaches the held outer surface of the layer.\n- Well under a second on a CPU (about 7,000 triangles).",
+  "version": 2,
+  "parameters": [
+    {"name": "V0", "expression": 100.0, "description": "voltage of the electrode against remote earth [V]"},
+    {"name": "sigma_soil", "expression": 0.01, "description": "electrical conductivity of the soil [S/m]"},
+    {"name": "a_e", "expression": 0.5, "description": "radius of the hemispherical electrode [m]"},
+    {"name": "L_win", "expression": "6*a_e", "description": "side of the drawn (r, z) window; the ground surface is its top edge [m]"},
+    {"name": "r_in", "expression": "4*a_e", "description": "inner radius of the infinite-element layer [m]"},
+    {"name": "r_out", "expression": "5.5*a_e", "description": "outer radius of the infinite-element layer (infinity) [m]"},
+    {"name": "h_el", "expression": "0.1*a_e", "description": "triangle size [m]"},
+    {"name": "x_p", "expression": "2*a_e", "description": "radius of the probe point [m]"},
+    {"name": "z_p", "expression": "a_e", "description": "depth of the probe point below the surface [m]"},
+    {"name": "R_ref", "expression": "1/(2*pi*sigma_soil*a_e)", "description": "analytic grounding resistance [Ohm]; derived: 1 / (2 pi sigma a)"}
+  ],
+  "domain": {"size_x": "L_win", "size_y": "L_win"},
+  "geometry": [
+    {"name": "electrode", "kind": "circle", "params": {"cx": 0.0, "cy": "L_win", "r": "a_e"}},
+    {"name": "layer_outer", "kind": "circle", "params": {"cx": 0.0, "cy": "L_win", "r": "r_out"}},
+    {"name": "layer_hole", "kind": "circle", "params": {"cx": 0.0, "cy": "L_win", "r": "r_in"}},
+    {"name": "layer", "kind": "difference", "params": {"base": "layer_outer", "subtract": ["layer_hole"]}},
+    {"name": "probe_point", "kind": "point", "params": {"x": "x_p", "y": "L_win - z_p"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "soil", "library": null, "properties": {"sigma_dc": "sigma_soil"}, "dispersion": null,
+     "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "currents",
+      "type": "electric_currents",
+      "settings": {"geometry": "axisymmetric", "discretization": "quadratic"},
+      "features": [
+        {"name": "electrode", "type": "terminal", "selection": ["electrode"], "params": {"voltage": "V0"},
+         "enabled": true},
+        {"name": "open_soil", "type": "infinite_elements", "selection": ["layer"],
+         "params": {"geometry_type": "spherical", "center_x": 0.0, "center_y": "L_win", "pole_distance": 0.0},
+         "enabled": true},
+        {"name": "probe", "type": "potential_probe", "selection": ["probe_point"], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "h_el"}],
+  "solvers": [],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": ["currents.V"], "sweep": null},
+  "derived_values": [
+    {"name": "R_ground", "expression": "V0/currents_current_electrode", "selection": [], "operation": "expression",
+     "reference": "R_ref", "tolerance": 0.005},
+    {"name": "I_balance", "expression": "currents_exterior_current/currents_current_electrode", "selection": [],
+     "operation": "expression", "reference": 1.0, "tolerance": 1e-05},
+    {"name": "V_probe", "expression": "values", "selection": [], "operation": "last", "source": "currents.probe",
+     "reference": "V0*a_e/sqrt(x_p**2 + z_p**2)", "tolerance": 0.005}
+  ],
+  "analytic_curves": [
+    {"name": "V_shallow", "target": "line", "field": "currents.V",
+     "expression": "V0*a_e/sqrt(x**2 + (L_win - y)**2)",
+     "line": ["a_e", "L_win - a_e/2", "3.5*a_e", "L_win - a_e/2"]}
+  ]
+}

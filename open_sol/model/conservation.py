@@ -56,9 +56,11 @@ CHECKS = {
 
 _GAIN_FEATURES = frozenset({'gain_medium'})   # feature types that make an EM physics active (negative Q allowed)
 # electric_currents / electrostatics: the held currents (charges) sum to zero only without injections, i.e. when every
-# enabled feature is one of these
+# enabled feature is one of these (a floating / charge / current-driven voltage or terminal is a held region too: its
+# flux is in the sum; the terminal matrices only read the solve)
 _POTENTIAL_TYPES = frozenset({'electric_currents', 'electrostatics'})
-_NON_INJECTING_POTENTIAL_FEATURES = frozenset({'voltage', 'terminal', 'potential_probe', 'symmetry'})
+_NON_INJECTING_POTENTIAL_FEATURES = frozenset({'voltage', 'terminal', 'potential_probe', 'symmetry',
+                                               'capacitance_matrix', 'conductance_matrix'})
 _POTENTIAL_TERMINAL_FEATURES = frozenset({'voltage', 'terminal'})
 _CONTACT_FEATURES = frozenset({'ohmic_contact'})   # drift_diffusion: gates carry no steady current
 _TERMINAL_COLUMNS = ('current', 'charge')

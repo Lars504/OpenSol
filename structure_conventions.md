@@ -32,12 +32,15 @@ open_sol/
 ├── core/            # constants (import, never redefine), grids and graded meshes, Domain / Domain3D, MaterialGrid,
 │                    # PhysicsSolver ABC, backend (cpu / gpu) and kernel twins, GPU / host memory, memory and run-time
 │                    # estimates, DiffusionSystem and its adjoint, design-density regions (EM and diffusion), metric,
-│                    # mirror planes, cut cells, grid transfers, resonance finder
+│                    # mirror planes, cut cells, grid transfers, resonance finder, Maxwell stress and body force totals,
+│                    # dielectric dispersion models (eps_r(omega), pure numpy)
 ├── materials/       # library Materials (one file each), REGISTRY, crystal tensors
 ├── physics/<pkg>/   # one package per physics family (solvers, renderers, definition*.py, selftests*.py): em (2D
-│                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential (electric_currents(_ac),
-│                    # electrostatics), mechanics, membrane, semiconductor, acoustics, fluid, magnetic,
-│                    # pde (coefficient_form_pde: equations written as coefficient expressions), ale (moving_mesh)
+│                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential
+│                    # (electric_currents(_ac / _transient), electrostatics), mechanics, membrane, semiconductor,
+│                    # acoustics, fluid, magnetic, particles (charged_particle_tracing in the static fields of
+│                    # other physics), pde (coefficient_form_pde: equations written as coefficient expressions), ale
+│                    # (moving_mesh)
 ├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid, line_block,
 │                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
 │                    # host_direct, explicit_kernels, reduced_basis of wavelength sweeps, nedelec_krylov: p-multigrid
@@ -58,7 +61,7 @@ open_sol/
 ├── circuit/         # classical coupled-mode circuits on plain numbers (Kerr resonators, networks with delay lines,
 │                    # NLS envelopes, Lugiato-Lefever microring combs, photonic S-parameter circuits:
 │                    # sparameter_network) fed by solved S / band / Kerr / Duffing / D_int tables; core only
-│                    # (core.circuit: netlists; core.sparameters: the shared S format)
+│                    # (core.circuit / circuit_netlist: electrical netlists; core.sparameters: the shared S format)
 ├── thin_film/       # transfer-matrix solver of planar multilayer stacks on plain numbers (coherent / incoherent
 │                    # layers, s / p, profiles, ellipsometry, group delay, library indices); core + materials only
 ├── rcwa/            # RCWA (Fourier modal method) of layered periodic stacks on plain numbers: diffraction orders,
@@ -292,7 +295,11 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - Catalogue (types, couplings, studies, default instances): `api_reference.md`, physics/<pkg> sub files, coupling sub
   file "Registered coupling types", model sub file "Study catalogue". Polarisations are named by the out-of-plane
   field (`ez`, `hz`), never TE / TM. Same-named material properties of several types (rho, k, cp, ...) are one
-  property: `register_physics` raises unless kind, unit, bounds and flags agree.
+  property: `register_physics` raises unless kind, unit, bounds and flags agree. A type that runs without a property
+  another type reads and that changes the physics (magnet_coercivity: the magnet law) lists it in
+  `PhysicsType.ignored_material_properties`, so validate refuses a user-set value (warns when another present type
+  reads it) and warns for a library-merged one
+  (model sub file, bullet "Validation never raises"), never silently.
 - A new EM type sets `family='em'` (coupling/definitions builds heat_em_thermo_optic / em_heat_joule from the
   registered family-'em' types), keeps `state()['q_accum']` (None allowed) and the EM loss protocol when it absorbs
   (`coupling/definitions.py` header), takes thermo-optic writes through `index_reference.INDEX_SLOTS`, and builds its
@@ -301,7 +308,9 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   (optomechanics: the study hands `runner.physics[...]` to the coupling's evaluate; frequency_response:
   `solver_hooks.PhysicsDriveSolver`, the physics it reads a `DriveOpticsSolver`; magnetic AC small signal:
   `BiasedSolver.bind_bias` after the stationary study solved its `MagneticBiasSource` group first), never in its apply:
-  build order is not solve order. Such a read is no coupling (coupling sub file "Not a coupling").
+  build order is not solve order. Such a read is no coupling (coupling sub file "Not a coupling"). The one exception,
+  charged_particle_tracing, reads its sources lazily on every read and re-traces when their fields' digest changed
+  (particles sub file "Sources"), never in its apply either.
 - A type solving on several mesh kinds (one solver class per kind) keeps the rules every kind follows as module
   functions of its tensor `solver.py` that the element solvers call, never a copy (potential / heat sub files).
 - Source slot writers: every CouplingType declares `writes(vctx, spec)` (schema comment); validate allows one
@@ -534,7 +543,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - Point location dominates reads on element meshes (renderers, checks, derived values): locate through
   `TetrahedronDomain.locate` / `TriangleDomain.located` (remembers point sets, a kept read-only points array by
   identity, and on triangles the sampling operator per dof map; read-only results), never a fresh locator or points
-  array per component or plane. A selftest whose time split shows a large 'other' is paying for its check's reads
+  array per component or plane; ever-new point sets (field-line stages) through their `point_locator()` (no store).
+  A selftest whose time split shows a large 'other' is paying for its check's reads
   (model sub file "CLI time split").
 - Allocate where needed (mandatory for new engines): pole arrays on their bounding box, optional accumulators once
   enabled, build temporaries only in BuildContext caches (`release_caches()`); status of the EM engines: physics/em
@@ -565,9 +575,11 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   (FixedPatternCsr, block patterns, device tangents, Bloch), domain / sampling / transfers, scalar diffusion (2D and
   tetrahedra), factor entry count, error indicators, tetrahedra (gmsh solids, sheets, CAD imports, the box-method dual), Nedelec surface
   terms (ports), vector elasticity on tetrahedra, complex scalar harmonic systems, mixed u-p, squeeze film, reduced
-  sweeps, line elements, prestress, total-Lagrangian kernels (finite_strain), self-tests.
+  sweeps, line elements, prestress, total-Lagrangian kernels (finite_strain), infinite elements, interface layers (thin films, contact
+  resistances: doubled dofs), Laplace boundary elements (shared tiers, H-matrix / ACA, recompression, point sums), self-tests.
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
-  grid transfers, mirror planes, cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
+  grid transfers, mirror planes, forces (Maxwell stress, body totals), field lines (tracer, samplers, ionisation
+  integrals), cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
   (host parking), resonance finder, run-time estimate, step graphs, damped iteration, iteration log, DiffusionSystem (`fv_diffusion`;
   heat, potential, magnetic), S-parameters (the shared format, port sweeps).
 - `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), iteration log
@@ -593,10 +605,14 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   (impedance walls, resistive sheets, lumped ports, Touchstone), periodic (Floquet) ports and diffraction orders,
   beam envelope and undepleted harmonic generation on tetrahedra, inverse design on tetrahedra (design refresh,
   adjoint), em_fdtd_3d on tetrahedra (decision), sources / monitors / definition.
-- `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading, heat_fluid),
-  thermal noise (and its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
-- `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes), element meshes, self-tests and open items
-  (+ the DiffusionSystem notes of core).
+- `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading, heat_fluid, contact
+  layers), thermal noise (and its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
+- `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes), terminal networks, DC terminal matrices,
+  forces, breakdown integral (field lines, start points, stops), open boundaries (infinite elements, periodic
+  conditions), element meshes, electrostatics_bem (boundary-element capacitance extraction, dense or H-matrix / ACA
+  methods), self-tests and open
+  items (+ the
+  DiffusionSystem notes of core).
 - `open_sol/physics/mechanics/`: layout, backends, SolidMechanicsPhysics / ElasticSystem, anisotropic stiffness,
   eigenfrequency (2D, 3D), piezoelectric plane strain, frequency response, guided modes, 2D Bloch cells,
   optomechanical g0, spontaneous Brillouin (brillouin_scattering), squeeze film, ElasticSystem3D, triangle and
@@ -628,14 +644,20 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   convection, self-tests, triangles / cuDSS (decision).
 - `open_sol/physics/magnetic/`: layout and registration, shared rules (snapshots, saturation loops, memory),
   MagneticPhysics (2D tensor), magnetostatics_3d (tensor, tetrahedra), triangle meshes, magnetic_fields_ac(_3d),
-  magnetic_fields_transient (Jiles-Atherton, moving band), self-tests.
+  magnetic_fields_transient (Jiles-Atherton, moving band), magnetic_fields_h_transient (H formulation, saturation by
+  co-energy), magnetic_fields_h_transient_3d (3D H formulation: transport currents of crossing conductors, mirror
+  planes), self-tests.
+- `open_sol/physics/particles/`: layout (engine / provider / physics), static sources read by digest (no study hook),
+  free space and walls (no thin walls), weights and space charge, estimates.
 - `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents, the tetrahedron box method), self-tests.
-- `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries.
+- `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries, tabulated
+  curves (B-H tables), permanent magnets (no remanence, magnet_coercivity opt-out).
 - `open_sol/model/`: model layer (expressions, names, analytic / derived curves and values, curve errors, selftest
   examples / cache / subsets / backends / timing, schema, 3D prisms, CAD solids and sheets, polar / spherical /
   cylindrical domains, 1D models, arrays, fab layouts, polygon booleans, layout imports, per-physics meshes / build / Session,
   triangle / tetrahedron / swept prism meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
-  Session reads, display reduction, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
+  Session reads, shared periodic / infinite-element / force_calculation features (feature scalars merged by the Session), display reduction, ring angle of derived values,
+  validation, worker, progress stages, run_study, reused sweep builds,
   studies (incl. quantum noise and the quantum seam units), physics drives, snapshot solutions, solution feedback,
   parity sectors, mesh refinement levels, parameter estimation, run-time estimate rules, solve flow, solve methods,
   solve flow teaching); registry / templates / describe; import contracts.

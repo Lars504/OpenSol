@@ -18,9 +18,10 @@ cross-section): the div-free q closest to a uniform |J| (same factor). q is div-
 T: C T = q on the faces of a support S (window elements inside the winding's bounding box + SUPPORT_MARGIN element
 sizes), C the face-edge incidence (circulation a -> b -> c of the ascending face nodes), T = 0 on the edges of S's
 boundary faces (the terminal side excepted in 'window_face' mode: n x T is free there, the side must be an insulation
-face: the load int T . curl W / grad v then has no boundary term), tree gauge (spanning tree of the free edges with
-the fixed edges contracted, scipy minimum_spanning_tree), the cotree values from the SPD normal equations C^T C (one
-host SuperLU); residual max |C T - q| <= RESIDUAL_TOLERANCE max |q| or ValueError (a support with a handle)."""
+face: the load int T . curl W / grad v then has no boundary term; open_terminal gives the faces each solver checks at
+build), tree gauge (spanning tree of the free edges with the fixed edges contracted, scipy minimum_spanning_tree), the
+cotree values from the SPD normal equations C^T C (one host SuperLU); residual max |C T - q| <= RESIDUAL_TOLERANCE
+max |q| or ValueError (a support with a handle)."""
 import math
 from dataclasses import dataclass
 
@@ -129,11 +130,26 @@ def coil_per_ampere(mesh, winding, axis, turns, label, locate, path=None) -> tup
     return computed_coil_per_ampere(mesh, winding, turns, path, label), math.nan
 
 
+def open_terminal(mesh, per_ampere, path):
+    """(terminal side, int64 mesh faces of it with a nonzero T per ampere on an edge) of a 'window_face' path, else
+    None: n x T is free and nonzero on those faces, so each solver must find them insulation at build (module
+    header; ValueError there otherwise)."""
+    if path is None or path.terminal != 'window_face':
+        return None
+    from ...fem.mesh3d import window_faces
+    side = window_faces(mesh, path.terminal_face)
+    n = np.int64(mesh.n_points)
+    nodes = mesh.edges[np.flatnonzero(per_ampere)].astype(np.int64)   # lower node first
+    corners = mesh.faces[side].astype(np.int64)                         # ascending
+    keys = corners[:, [0, 0, 1]] * n + corners[:, [1, 2, 2]]            # ab, ac, bc
+    return path.terminal_face, side[np.isin(keys, nodes[:, 0] * n + nodes[:, 1]).any(axis=1)]
+
+
 def _centroids(mesh, elements):
     return mesh.points[mesh.tets[elements]].mean(axis=1)
 
 
-def _component_labels(edge_rows):
+def patch_labels(edge_rows):
     """Connected components (labels, count) of faces given their edges (n, 3) (faces sharing an edge connect)."""
     import scipy.sparse
     from scipy.sparse.csgraph import connected_components
@@ -215,7 +231,7 @@ def _winding_fluxes(mesh, winding, elements, turns, path, label):
         # each straddling face is seen from both owners: keep the owner-0 view (sign +1)
         rows, columns = np.nonzero(straddle & (sign > 0.0))
         cut_faces = element_faces[rows, columns]
-        labels, n_parts = _component_labels(edge_rows[rows, columns])
+        labels, n_parts = patch_labels(edge_rows[rows, columns])
         face_centres = mesh.points[mesh.faces[cut_faces]].mean(axis=1)
         pick = _pick_component(labels, n_parts, face_centres, path.cut_side, label,
                                f'the cut plane {path.cut_axis} = {path.cut_position:.6g} m')
@@ -235,7 +251,7 @@ def _winding_fluxes(mesh, winding, elements, turns, path, label):
         on_side = ~inner & np.isin(element_faces, side)
         rows, columns = np.nonzero(on_side)
         side_faces = element_faces[rows, columns]
-        labels, n_parts = _component_labels(edge_rows[rows, columns])
+        labels, n_parts = patch_labels(edge_rows[rows, columns])
         if n_parts != 2:
             raise ValueError(f"{label}: the winding meets the window side {path.terminal_face} in {n_parts} patches; "
                              "terminal 'window_face' needs exactly two (its two ends)")

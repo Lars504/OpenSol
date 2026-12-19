@@ -12,6 +12,13 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
 - The one exception: an entry named for its wavelength (`water_532nm`, `germanium_4um`: germanium absorbs at 1.55 um)
   holds its optical data at that wavelength. Data for another wavelength or regime (GHz moduli of water) goes into such
   a new entry, never into the plain one (`water`): existing models and examples read the plain entry's values.
+- Low-frequency dielectric dispersion (electric_currents_ac only) is electrical-dict data: eps_dc / sigma_dc stay the
+  static values and the relaxation_* / drude_tau / eps_dc_loss / pole-table properties sit beside them (never the
+  em `poles`, which are optical fits). It goes into a regime entry (`water_microwave`), never the plain one: every
+  other potential type reads eps_dc as the static value and the transient type refuses the dispersion properties.
+- Ferroelectric hysteresis data (ferro_* in the electrical dict, `pzt_ferroelectric`) goes into its own entry, never
+  a plain dielectric one: every electric type but electric_currents_transient refuses a selected material with
+  ferro_ps, and eps_dc there is the background permittivity beside the hysteresis.
 - Formula-backed entries (`index_formulas.IndexFormula`: Sellmeier / custom n^2 with source and validity range,
   ValueError outside it): the optical value is `formula.permittivity(wavelength)` evaluated at import, never a typed
   copy, and the entry joins `INDEX_FORMULAS` (materials `__init__`), which the self-test em_library_index_formulas
@@ -36,3 +43,47 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
   header comment; a 3D model needs `'plane': 'full'` written out, 2D defaults to 'sagittal' (validation
   `_check_crystal_entries`). `materials/__init__` detects crystal entries itself and imports crystal_tensors only to
   expand one, so a crystal_tensors edit reruns only crystal-model selftests (root "Selftest reuse and shared code").
+- Tabulated curves (`Material.tables`, {`TABLE_KINDS` key: `MaterialTable`}, built with `MaterialTable.of_kind`):
+  a kind fixes the axes, units, interpolation / extrapolation (what its consumer implements: a table cannot declare
+  another) and the model property its rows feed; `model_properties()` puts the rows there ('B-H' -> `bh_curve`
+  [[H, B], ...]), so the library merge carries them to every physics like a user-set table (a set property replaces
+  the library rows; None keeps them). Consumers of `model_properties()` / merged properties meet lists beside
+  floats (placeholders, describe, finite checks). The kind's property name is a literal in `_base` (materials imports
+  no physics.magnetic): a rename of `BH_CURVE_PROPERTY` edits both. A new kind adds its TABLE_KINDS entry, its rules to
+  `TABLE_INTERPOLATIONS` / `TABLE_EXTRAPOLATIONS` only when its consumer implements them, and the consumer's warning
+  or refusal for types that read the material but ignore the curve.
+- Table opt-outs: each kind names a bool `opt_out_property` (B-H: `use_library_curve`, a literal both here and in
+  `physics.magnetic.materials.USE_LIBRARY_CURVE_PROPERTY`); False drops the library rows in the merge
+  (`TABLE_OPT_OUTS`, `dropped_library_tables`, `library_properties`), and the directive itself never reaches merged
+  properties, so consumers only see the table missing (no consumer tests the flag). It is a 'bool' material Param
+  without expands_to (the schema allows exactly 'table' and 'bool' without one) declared by every type that reads or
+  warns about the curve; the model layer may not import materials in schema, so a new bool material property must be
+  such an opt-out. Merge sites that bypass `effective_material_data` (`Simulation.add_material` with a Material
+  object, GUI placeholders) go through `library_properties`. Validation warns for an opt-out without that library
+  table; the magnetic messages point at it through `definition_magnets.library_curve_note`.
+- A library entry with a B-H table keeps its mu_dc (initial permeability, in the `magnetic` dict: about the secant of
+  the first table row; the linear types and AC 'none' use it); magnetostatics warns about mu_dc beside a bh_curve only
+  when the user set it. B-H tables of library entries start at (0, 0), stay 10-25 rows, and end where the slope is
+  within ~1.5 mu0 (the solver extrapolates with mu0 beyond the last row); their reference says 'typical datasheet
+  values, representative' (no measured product curves). The GUI property forms (both) show a library table as
+  'N-row table  (library)' before the columns (`app_state.material_form.table_placeholder`) and a bool directive as a
+  check box showing its default when unset (`bool_property_value`).
+- `seebeck` (electrical dict, V/K) is read only with heat_currents_seebeck (its array is allocated by the coupling),
+  so adding it to an entry changes no other model.
+- The library has no temperature coefficient of conductivity: conductor entries state theirs in the description as a
+  sigma_dc(heat_T) expression for the user to write (the magnets' remanence / coercivity coefficients are Curie-law
+  properties, below).
+- `curie_temperature` (magnetic dict, K) of the soft steels / ferrites is read only with heat_magnetic_curie (its
+  arrays are allocated by the coupling); the values are typical, unverified (the description says so).
+- Permanent magnets (`ndfeb_n42`, `smco_2_17`) hold no remanence: remanence_x / _y carry the model's direction, so a
+  library value would add silently to a user's other component; B_r stands in the description and the model sets
+  both components. They do hold magnet_coercivity (the nonlinear magnet law), so a model selecting one without a
+  remanence fails the magnet-law check (loudly, by design), and tensor-mesh magnetostatics / the periodic steady state
+  refuse it: their messages name the library value and its opt-out, magnet_coercivity 0 on the material
+  (`definition_magnets.library_magnet_note`). The magnetic types without the law warn instead (the magnet runs
+  linear there; `PhysicsType.ignored_material_properties`, model validate `check_materials`). Their sigma_dc makes the magnet an eddy-current region in the AC /
+  transient types. The Curie data (curie_temperature, remanence_ / coercivity_temperature_coefficient) sit in the
+  magnetic dict like the soft magnets'.
+- `pi_11` / `pi_12` / `pi_44` (cube axes, 1/Pa) and `gauge_factor` (electrical dict) are read only with
+  solid_currents_piezoresistive (arrays allocated by the coupling): `silicon_p_doped` / `silicon_n_doped` carry them;
+  the plain `silicon` entry (intrinsic, no sigma_dc) does not, since the coefficients depend on the doping type.

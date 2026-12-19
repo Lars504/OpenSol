@@ -8,6 +8,7 @@ import math
 from dataclasses import replace
 
 from ...core import time_estimate as te
+from ...core.circuit import response_cache_bytes
 from ...core.constants import AXISYMMETRIC, GEOMETRY_SETTING, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      INT64_BYTES, MemoryEstimate, host_lu_bytes)
@@ -25,20 +26,36 @@ from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, 
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end, scipy_available
-from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature, validate_circuit_drive
+from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE, TIME_TOLERANCE_SETTING,
+                               circuit_probe_feature, circuit_step_params, circuit_substep_item,
+                               external_circuit_feature, validate_circuit_drive)
 from ..harmonic_direct import RECYCLED_ITEM, cudss_ldlt_estimate_items, host_ldlt_factor_items
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
+from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
+                                 machine_time_items)
+from .definition_curie import CURIE_PARAMS, curie_issues
 from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTOR_SCALARS_HELP, ja_initial_issues,
-                                 magnet_material_issues, superconductor_feature, superconductor_scalar_names)
-from .definition_periodic import is_periodic_study, periodic_issues, periodic_memory_items
-from .definition_magnetostatics import (_BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES, _curve_material_issues,
+                                 library_curve_note, magnet_material_issues, superconductor_feature,
+                                 superconductor_scalar_names)
+from .definition_periodic import is_periodic_study, periodic_circuit_size, periodic_issues, periodic_memory_items
+from .definition_transient_homogenization import (HOMOGENIZATION_SCALARS_HELP, LITZ_COIL_DESCRIPTION,
+                                                  LITZ_COIL_PARAMS, homogenization_issues,
+                                                  homogenization_memory_items, homogenization_scalar_names,
+                                                  homogenization_time_items, homogenized_elements,
+                                                  transient_laminated_core_feature)
+from .definition_transient_surfaces import (SURFACE_SCALARS_HELP, TRANSIENT_SURFACE_FEATURES, edge_counts,
+                                            surface_issues, surface_memory_items, surface_scalar_names,
+                                            surface_time_items)
+from .definition_magnetostatics import (USE_LIBRARY_CURVE, _BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES,
+                                        _curve_material_issues,
                                         external_field_mirror_issues, mirror_plane_issues, validate_whole_window)
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
 from .hysteresis import MAX_SUBSTEP_FRACTION
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_TRANSIENT_SCHEMA, OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY)
-from .periodic import apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes
+from .periodic import (PERIODIC_FEATURE, apply_periodic_conditions, periodic_feature_type, periodic_mesh_axes,
+                       spec_window, validation_conditions)
 from .renderer import MAGNETIC_TRANSIENT_FIELD_INFOS
 from .transient_harmonics import HARMONIC_FIELDS
 from .waveforms import PERIODIC_KINDS, Waveform, common_period
@@ -83,7 +100,8 @@ _GEOMETRY_PARAM = geometry_param(
 _SETTINGS = (
     _GEOMETRY_PARAM,
     Param('time_step', 'float', 1e-4, label='Time step', unit='s', min=0.0, min_exclusive=True,
-          help='Step of the time scheme (dt_limit). Keep it well below the waveform period (backward Euler 50 steps '
+          help='Step of the time scheme (dt_limit; with an external_circuit the largest sub-step: steps land on its '
+               'breakpoints and switching events). Keep it well below the waveform period (backward Euler 50 steps '
                'per period or more for hysteresis loops, BDF2 20 or more) and the eddy-current time mu sigma L^2 of '
                'interest. Hysteretic elements integrate Jiles-Atherton in sub-increments of 2e-3 mu0 Ms; a step '
                'needing more than 20000 (|dB| > 40 mu0 Ms) raises.',
@@ -93,10 +111,12 @@ _SETTINGS = (
                          ('bdf2', 'Second-order backward differences')),
           help="'backward_euler': first order, strongly damped; 'bdf2': variable-step second-order backward "
                'differences (backward Euler on the first step; a step-length change keeps second order). An '
-               "external_circuit needs 'backward_euler' (the circuit steps by backward Euler; validation error). The "
-               'energy bookkeeping closes with either (numerical_dissipation holds the algorithmic part).',
+               'external_circuit steps with the same scheme, both restarting by backward Euler after each circuit '
+               'breakpoint and switching event. The energy bookkeeping closes with either (numerical_dissipation '
+               'holds the algorithmic part).',
           tip='How the time steps are taken. Backward Euler is robust; the second-order scheme is more accurate for '
-              'the same step, but does not work with an external circuit.'),
+              'the same step.'),
+    *circuit_step_params(),   # adaptive_time_step (only beside an external_circuit: validation error), time_tolerance
     Param('thickness', 'float', 1.0, label='Thickness', unit='m', min=0.0, min_exclusive=True, visible_if=_PLANAR,
           help='Out-of-plane length of the planar model: coil flux linkages, voltages and resistances, energies and '
                'losses are for this length (1 m: per metre). Unused axisymmetric.',
@@ -158,7 +178,9 @@ _BH_CURVE_HELP = (
     '[1000, 1.4], [5000, 1.7]]. H(B) is linear between rows; beyond the last row B = B_n + mu0 (H - H_n), so end the '
     'table well into saturation. Isotropic (the mu_dc entries are ignored there), Newton with the segment slope in the '
     'full 2 x 2 tangent, exact stored energy. Not with saturation_polarization, ja_ms or a remanence in the same '
-    'material (validation error). A constant table per material (entries may be parameter expressions).')
+    'material (validation error). A constant table per material (entries may be parameter expressions). A library '
+    'material with a B-H table fills it when left unset (a set value replaces the library curve; use_library_curve '
+    '= false drops it, e.g. for a Jiles-Atherton model of the same steel).')
 _MATERIAL_PROPERTIES = (
     *MAGNETOSTATICS_MATERIAL_PROPERTIES[:3],   # mu_dc, mu_dc_xx, mu_dc_yy (the magnetostatics Param objects)
     *(param for param in MAGNETIC_AC_MATERIAL_PROPERTIES if param.name in ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy')),
@@ -180,8 +202,10 @@ _MATERIAL_PROPERTIES = (
     *(replace(_named(MAGNETOSTATICS_MATERIAL_PROPERTIES, name), help=_REMANENCE_HELP) for name in REMANENCE_ARRAYS),
     replace(_named(MAGNETOSTATICS_MATERIAL_PROPERTIES, SATURATION_ARRAY), help=_SATURATION_HELP),
     replace(_BH_CURVE, help=_BH_CURVE_HELP),
+    USE_LIBRARY_CURVE,
     *MAGNET_PARAMS,        # nonlinear magnets and the initial JA magnetisation (definition_magnets)
     *JA_INITIAL_PARAMS,
+    *CURIE_PARAMS,         # the Curie law (definition_curie; with the heat_magnetic_curie coupling)
 )
 _OPERATOR_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES if param.name not in REMANENCE_ARRAYS)
 _PERMEABILITY_NAMES = ('mu_dc', 'mu_dc_xx', 'mu_dc_yy')
@@ -221,7 +245,9 @@ def _apply_coil(ctx, solver, feature_spec, values, selection):
     return solver.add_coil(feature_spec.name, ctx.domain_mask(selection.entities), turns=values['turns'],
                            direction=values['direction'], current=values['current'],
                            waveform=waveform_from_values(values, ctx.parameters), fill_factor=values['fill_factor'],
-                           drive=values['drive'])
+                           drive=values['drive'], winding=values['winding'], strands=values['strands'],
+                           strand_diameter=values['strand_diameter'], litz_f_min=values['litz_f_min'],
+                           litz_f_max=values['litz_f_max'], proximity_poles=values['proximity_poles'])
 
 
 COIL_RESULT_COLUMNS = ('current', 'voltage', 'flux_linkage', 'resistance')
@@ -383,8 +409,25 @@ def _validate_external_field(vctx, physics_spec, feature_spec, values):
     return issues + waveform_issues(vctx, physics_spec, feature_spec, values)
 
 
-def _load_torque(parameters, text):
-    """load(t, omega, theta) -> T_load [N m] of the load_torque expression (parameters, t, omega, theta)."""
+def load_torque_issues(vctx, path, values) -> list:
+    """Errors of a dynamic rotor's load_torque expression (names: parameters, t, omega, theta; a parameter named omega
+    / theta shadows them): the planar moving band and the 3D rotors (sliding_interface, moving_conductor)."""
+    issues = []
+    clashes = sorted(set(_LOAD_NAMES) & set(vctx.parameters))
+    if clashes:
+        issues.append(Issue('error', path, f"parameter(s) {', '.join(clashes)} shadow the load_torque variables "
+                                           'omega / theta: rename them'))
+    try:
+        compile_expression(str(values.get('load_torque', '0'))).check_names(
+            set(vctx.parameters) | {'t', *_LOAD_NAMES}, 'a load torque may use parameters, t, omega and theta')
+    except ExpressionError as error:
+        issues.append(Issue('error', path, f'load_torque: {error_message(error)}'))
+    return issues
+
+
+def load_torque_function(parameters, text):
+    """load(t, omega, theta) -> T_load [N m] of the load_torque expression (parameters, t, omega, theta); shared with
+    the 3D rotors."""
     expression = compile_expression(str(text))
     namespace = dict(parameters)
 
@@ -398,7 +441,7 @@ def _apply_moving_band(ctx, solver, feature_spec, values, selection):
     motion = {'motion': values['motion']}
     if values['motion'] == 'dynamic':
         motion.update(inertia=values['inertia'], damping=values['damping'],
-                      load=_load_torque(ctx.parameters, values['load_torque']),
+                      load=load_torque_function(ctx.parameters, values['load_torque']),
                       angle_tolerance=values['angle_tolerance'], max_iterations=values['motion_max_iterations'])
     return solver.add_moving_band(feature_spec.name, (values['centre_x'], values['centre_y']), values['inner_radius'],
                                   values['outer_radius'], values['speed'], values['initial_angle'],
@@ -421,16 +464,7 @@ def _validate_band(vctx, physics_spec, feature_spec, values):
     an error)."""
     issues = []
     if values.get('motion') == 'dynamic':
-        path = feature_path(physics_spec, feature_spec)
-        clashes = sorted(set(_LOAD_NAMES) & set(vctx.parameters))
-        if clashes:
-            issues.append(Issue('error', path, f"parameter(s) {', '.join(clashes)} shadow the load_torque variables "
-                                               'omega / theta: rename them'))
-        try:
-            compile_expression(str(values.get('load_torque', '0'))).check_names(
-                set(vctx.parameters) | {'t', *_LOAD_NAMES}, 'a load torque may use parameters, t, omega and theta')
-        except ExpressionError as error:
-            issues.append(Issue('error', path, f'load_torque: {error_message(error)}'))
+        issues.extend(load_torque_issues(vctx, feature_path(physics_spec, feature_spec), values))
     inner, outer = values.get('inner_radius'), values.get('outer_radius')
     if isinstance(inner, float) and isinstance(outer, float) and not inner < outer:
         issues.append(Issue('error', feature_path(physics_spec, feature_spec),
@@ -439,7 +473,40 @@ def _validate_band(vctx, physics_spec, feature_spec, values):
     if len(bands) > 1 and feature_spec.name == bands[0]:
         issues.append(Issue('error', feature_path(physics_spec, feature_spec),
                             f"{len(bands)} moving_band features ({', '.join(bands)}): one per physics"))
+    issues.extend(_band_sector_issues(vctx, physics_spec, feature_spec, values))
     return issues
+
+
+def _band_sector_issues(vctx, physics_spec, feature_spec, values) -> list:
+    """A band beside periodic conditions: one rotational sector condition only (a translation cell holds no turning
+    rotor), the band centre on its rotation centre, the annulus inside the window but across the two periodic faces
+    (literal values; the build checks the mesh: one circle node on each cut, tied with the condition's sign)."""
+    conditions = validation_conditions(vctx, physics_spec)
+    if not conditions:
+        return []
+    path = feature_path(physics_spec, feature_spec)
+    if len(conditions) != 1 or conditions[0].symmetry.kind != 'rotation':
+        return [Issue('error', path, f"moving band '{feature_spec.name}' beside the periodic condition(s) "
+                                     f"{', '.join(condition.name for condition in conditions)}: a turning rotor needs "
+                                     'one rotational sector condition (transform rotation, the band centre on its '
+                                     'centre) or the full machine')]
+    condition = conditions[0]
+    centre, outer = (values.get('centre_x'), values.get('centre_y')), values.get('outer_radius')
+    window = spec_window(vctx)
+    if window is None or not all(isinstance(value, (int, float)) for value in (*centre, outer)):
+        return []
+    cx, cy = condition.symmetry.centre[:2]
+    x0, y0, x1, y1 = window
+    if math.hypot(centre[0] - cx, centre[1] - cy) > 1e-9 * max(x1 - x0, y1 - y0):
+        return [Issue('error', path, f'the band centre ({centre[0]:g}, {centre[1]:g}) m must be the rotation centre '
+                                     f"({cx:g}, {cy:g}) m of the sector condition '{condition.name}'")]
+    distances = {'x_lo': cx - x0, 'x_hi': x1 - cx, 'y_lo': cy - y0, 'y_hi': y1 - cy}
+    reached = [face for face, distance in distances.items() if face not in condition.faces and distance <= outer]
+    if reached:
+        return [Issue('error', path, f"the band annulus (outer_radius {outer:g} m) reaches {', '.join(reached)}, "
+                                     f"which is no face of the sector condition '{condition.name}': only its two "
+                                     'radial cuts may cut the band')]
+    return []
 
 
 # ---- validation (CPU only) ----
@@ -476,7 +543,8 @@ def _material_issues(vctx, physics_spec):
             if _saturates(properties, vctx.parameters):
                 issues.append(Issue('error', path, f"material '{material.name}' sets ja_ms and a saturating curve "
                                                    f'({SATURATION_ARRAY} or {BH_CURVE_PROPERTY}): the hysteresis '
-                                                   'model saturates itself (remove the curve)'))
+                                                   'model saturates itself (remove the curve)'
+                                                   f'{library_curve_note(material, properties)}'))
         issues.extend(_curve_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
                                              _PERMEABILITY_NAMES))
         issues.extend(magnet_material_issues(material, properties, vctx.parameters, REMANENCE_ARRAYS,
@@ -498,13 +566,14 @@ _CHOOSE_PARITY = ('Set a magnetic_insulation (odd image), or a symmetry or perfe
 
 def _validate_transient(vctx, physics_spec, settings_values):
     """Face conflicts, the mirror planes (mirror_plane_issues: no magnetic_field on any plane), a moving band beside a
-    plane or axisymmetric, the axisymmetric axis rules, bdf2 beside an external circuit, one external field and no
-    natural face condition on the faces it holds, the material rules (once per model), scipy, a cusolver_qr node
-    (error), the host direct size limits."""
+    plane or axisymmetric, the axisymmetric axis rules, adaptive_time_step without an external circuit, one external
+    field and no natural face condition on the faces it holds, the material rules (once per model), scipy, a
+    cusolver_qr node (error), the host direct size limits."""
     path = ('physics', physics_spec.name)
     axisymmetric = is_axisymmetric(settings_values)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     issues = face_conflicts(vctx, physics_spec, _FACE_FEATURES, path)
+    issues.extend(curie_issues(vctx, physics_spec))
     issues.extend(mirror_plane_issues(vctx, physics_spec, _FACE_FEATURES, axisymmetric,
                                       refused_face_types=frozenset({'magnetic_field'}), choose_text=_CHOOSE_PARITY))
     mirrors = mirror_faces(vctx.spec, physics_spec.name)
@@ -520,10 +589,11 @@ def _validate_transient(vctx, physics_spec, settings_values):
         if bands:
             issues.append(Issue('error', path, f"moving band '{bands[0]}' needs geometry 'planar': a rotor turning "
                                                'about z is no body of revolution about the axis'))
-    if (settings_values or {}).get('time_scheme') == 'bdf2' and any(feature.type == EXTERNAL_CIRCUIT_FEATURE
-                                                                    for feature in enabled):
-        issues.append(Issue('error', path, "an external_circuit steps by backward Euler: set time_scheme "
-                                           "'backward_euler'"))
+    if (settings_values or {}).get(ADAPTIVE_TIME_STEP_SETTING) and not any(feature.type == EXTERNAL_CIRCUIT_FEATURE
+                                                                           for feature in enabled):
+        issues.append(Issue('error', path, f'{ADAPTIVE_TIME_STEP_SETTING} needs an external_circuit (the step error '
+                                           "is measured on the circuit and its coils' flux linkages): turn it off "
+                                           'or add the circuit'))
     externals = [feature.name for feature in enabled if feature.type == 'external_field']
     if len(externals) > 1:
         issues.append(Issue('error', path, f"{len(externals)} external_field features ({', '.join(externals)}): at "
@@ -539,6 +609,8 @@ def _validate_transient(vctx, physics_spec, settings_values):
                                     f'{feature.type} feature sets a natural condition: remove it from the face (only '
                                     'model mirror planes keep their own condition)'))
     issues.extend(_material_issues(vctx, physics_spec))
+    issues.extend(surface_issues(vctx, physics_spec, settings_values, _FACE_FEATURES | {'external_field'}, mirrors))
+    issues.extend(homogenization_issues(vctx, physics_spec, settings_values, is_periodic_study(vctx.spec)))
     if is_periodic_study(vctx.spec):
         issues.extend(periodic_issues(vctx, physics_spec, enabled))
     if not scipy_available():
@@ -564,7 +636,8 @@ def _validate_transient(vctx, physics_spec, settings_values):
 
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
-    """MagneticTransientFEMPhysics with the build's 'linear' runtime, the model mirror faces (core.mirror.mirror_faces,
+    """MagneticTransientFEMPhysics with the build's 'linear' runtime (periodic_study: a periodic_steady_state study
+    builds no time-domain series), the model mirror faces (core.mirror.mirror_faces,
     this physics' signs; before the coils and conductors: their image factors) and one add_bh_curve per material
     region with a bh_curve."""
     from .solver_transient_fem import MagneticTransientFEMPhysics   # lazy: the solver imports cupy
@@ -573,7 +646,10 @@ def _create(ctx, physics_spec, values):
                                          nonlinear_max_iterations=values['nonlinear_max_iterations'],
                                          host_solver=ctx.solvers(physics_spec.name)['linear'],
                                          axisymmetric=is_axisymmetric(values), time_scheme=values['time_scheme'],
-                                         hysteresis_model=values['hysteresis_model'])
+                                         hysteresis_model=values['hysteresis_model'],
+                                         adaptive_time_step=values[ADAPTIVE_TIME_STEP_SETTING],
+                                         time_tolerance=values[TIME_TOLERANCE_SETTING],
+                                         periodic_study=is_periodic_study(ctx.spec))
     solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     apply_periodic_conditions(ctx, physics_spec, solver)   # periodic / sector ties and copy factor: before the coils
     for region in ctx.material_regions:
@@ -621,6 +697,11 @@ def _enabled(context, feature_type) -> list:
     return [feature for feature in context.physics_spec.features if feature.enabled and feature.type == feature_type]
 
 
+def _circuit_coils(context) -> int:
+    """Enabled coils with drive 'circuit' (the external circuit's ports)."""
+    return sum(1 for feature in _enabled(context, 'coil') if feature.params.get('drive') == 'circuit')
+
+
 def _harmonic_orders(context) -> float:
     """n_harmonics + 1 of the enabled harmonic_analysis (0 without one)."""
     analyses = _enabled(context, 'harmonic_analysis')
@@ -649,7 +730,11 @@ def _memory_estimate(settings_values, mesh, context):
     scaled; cuDSS: harmonic_direct.cudss_ldlt_items), the rule-point and element arrays (1 point per element planar,
     6 axisymmetric), the live constitutive evaluations, A and its history, loads and Newton vectors, the element
     results, the saturating points' curve terms, the Jiles-Atherton state where a material sets ja_ms (all elements
-    counted), the harmonic windows; device: the float32 element state (uncalibrated)."""
+    counted), the harmonic windows, the external circuit's cached port responses (core.circuit.response_cache_bytes);
+    a linear model without a moving band beside a circuit on a host back end keeps OPERATOR_CACHE_SIZE c0 / dt
+    operators (factor, free block and assembled matrix; responses per operator; the solver's _caches_operators, an
+    upper figure: a fixed dt without landings fills one); device: the float32 element state (uncalibrated)."""
+    from .operator_cache import OPERATOR_CACHE_SIZE   # (no cupy; lazy like the 3D estimate)
     dofs = _unknowns(mesh)
     elements = int(mesh.n_elements)
     points = elements * _rule_points()[is_axisymmetric(settings_values)]
@@ -674,7 +759,21 @@ def _memory_estimate(settings_values, mesh, context):
                                                                                            * dofs)),)
     if any(context.material_sets(name) for name in REMANENCE_ARRAYS):
         built_items += (('remanent flux density B_r (host float64)', 2 * FLOAT64_BYTES * elements),)
+    circuit_coils = _circuit_coils(context)
     saturating = _saturating_fraction(context, mesh)
+    nonlinear = bool(saturating or context.material_sets('ja_ms') or context.material_sets(MAGNET_PARAMS[0].name)
+                     or _enabled(context, 'superconductor'))
+    operators = (OPERATOR_CACHE_SIZE if circuit_coils and not nonlinear and not _enabled(context, 'moving_band')
+                 and not linear_solver_cudss(context.solvers) else 1)   # the solver's _caches_operators
+    if circuit_coils:   # core.circuit.FieldCircuit: one cached response per port and kept operator (complex solves)
+        built_items += (('external-circuit port responses (host complex128)',
+                         int(response_cache_bytes(dofs, circuit_coils, COMPLEX128_BYTES, entries=operators))),)
+    single_factor = factor_items   # one operator's factor (the harmonic balance's per order)
+    if operators > 1:   # the further kept factors with their free block and assembled K + s M
+        factor_items += ((f'{operators - 1} further cached c0 / dt operators: factors and matrices (host, the '
+                          'adaptive ladder and landings)',
+                          (operators - 1) * (sum(size for _, size in factor_items)
+                                             + 2 * COMPLEX128_CSR_ENTRY_BYTES * entries)),)
     if saturating:
         built_items += (('saturating curve terms (host float64)',
                          int(_EVALUATIONS_ALIVE * _CURVE_POINT_VALUES * FLOAT64_BYTES * saturating * points)),)
@@ -697,20 +796,32 @@ def _memory_estimate(settings_values, mesh, context):
         built_items += (('harmonic analysis windows (host complex128)',
                          int(_HARMONIC_COMPLEX_COPIES * COMPLEX128_BYTES * orders * elements
                              + 3 * FLOAT64_BYTES * elements)),)
+    periodic_study = is_periodic_study(context.spec)
+    periodic_band = None   # (circle dofs, amplitudes, harmonics, largest order shift, band elements) of the HB
     for band in _moving_bands(context):   # the dense block's pattern and value copies, the field basis matrices
         inner, outer, annulus_elements, harmonics = _band_counts(band, mesh, context)
         built_items += (('moving-band dense block (host, uncalibrated)',
                          int(_BAND_COPIES * COMPLEX128_CSR_ENTRY_BYTES * (inner + outer) ** 2)),
                         ('moving-band field basis (2 x complex128 per band element and harmonic, host)',
                          int(2 * COMPLEX128_BYTES * annulus_elements * harmonics)))
-        if not (saturating or context.material_sets('ja_ms')):   # its real factor replaces the complex one above
-            amplitudes = _band_amplitudes(harmonics)
+        amplitudes = _band_amplitudes(harmonics, context)
+        if periodic_study:   # periodic_band.PeriodicBand: shift m n / n_min with m = 1 assumed (uncalibrated)
+            turning = plain_number(band.params.get('speed', 0.0), context.parameters) not in (None, 0, 0.0)
+            shift = (2.0 * harmonics - 1.0 if _band_sector(context)[1] else harmonics) if turning else 0.0
+            periodic_band = (inner + outer, amplitudes, harmonics, shift, annulus_elements)
+        elif not (saturating or context.material_sets('ja_ms')):   # its real factor replaces the complex one above
             built_items += (('condensed moving band of a linear model (host float64)',
                              int(FLOAT64_BYTES * (_CONDENSED_DENSE_COPIES * amplitudes ** 2
                                                   + amplitudes * (inner + outer)
                                                   + min(_CONDENSED_BLOCK_VALUES, 2 * amplitudes) * dofs))),)
-    if is_periodic_study(context.spec):   # harmonic balance: one factor per kept order (periodic_fem.py)
-        built_items += periodic_memory_items(context, dofs, int(saturating * points), factor_items)
+    built_items += surface_memory_items(context, mesh)
+    built_items += homogenization_memory_items(context, mesh, _rule_points()[is_axisymmetric(settings_values)])
+    if periodic_study:   # harmonic balance: one factor per kept order (periodic_fem.py)
+        interior, one_sided, _, _ = edge_counts(context, mesh)   # 2 x 2 trace blocks (4 x 4 on a two-sided sheet)
+        built_items += periodic_memory_items(context, dofs, int(saturating * points), single_factor,
+                                             ports=circuit_coils, circuit_size=periodic_circuit_size(context),
+                                             surface_entries=16.0 * interior + 4.0 * one_sided, band=periodic_band,
+                                             homogenized_elements=homogenized_elements(context, mesh))
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
@@ -756,12 +867,27 @@ def _moving_bands(context) -> list:
     return _enabled(context, 'moving_band')
 
 
+def _band_sector(context) -> tuple:
+    """(copies, antiperiodic) of the rotational periodic_condition the moving band turns in ((1, False): the full
+    turn; an unresolved sector angle counts as the full turn)."""
+    for feature in _enabled(context, PERIODIC_FEATURE):
+        params = feature.params if isinstance(feature.params, dict) else {}
+        if params.get('transform', 'translation') != 'rotation':
+            continue
+        angle = plain_number(params.get('sector_angle', 90.0), context.parameters)
+        if angle:
+            return max(int(round(360.0 / angle)), 1), params.get('periodicity', 'periodic') == 'antiperiodic'
+    return 1, False
+
+
 def _band_counts(band, mesh, context) -> tuple:
-    """(inner circle nodes, outer circle nodes, annulus elements, harmonics) of a moving_band feature: the built mesh's
-    edges on circle objects of its radii, else the circumferences over the mean element edge."""
+    """(inner circle dofs, outer circle dofs, annulus elements, harmonics) of a moving_band feature: the built mesh's
+    edges on circle objects of its radii (an arc of a sector: its segments, the end node folded into the start one),
+    else the circumferences (/ sector copies) over the mean element edge; harmonics per sector."""
     def number(name, default):
         value = plain_number(band.params.get(name, default), context.parameters)
         return default if value is None else value
+    copies, _ = _band_sector(context)
     radii = number('inner_radius', 1e-2), number('outer_radius', 1.1e-2)
     x_low, x_high, y_low, y_high = mesh.extent
     mean_edge = math.sqrt(4.0 / math.sqrt(3.0) * (x_high - x_low) * (y_high - y_low) / int(mesh.n_elements))
@@ -771,17 +897,18 @@ def _band_counts(band, mesh, context) -> tuple:
     for radius in radii:
         built = [mesh.outline_edges[name] for name, circle_radius in circles.items()
                  if mesh.outline_edges.get(name) and math.isclose(circle_radius, radius, rel_tol=1e-6)]
-        nodes.append(float(built[0]) if built else max(2.0 * math.pi * radius / mean_edge, 6.0))
-    gap_edge = 2.0 * math.pi * sum(radii) / sum(nodes)
-    annulus = math.pi * (radii[1] ** 2 - radii[0] ** 2)
+        nodes.append(float(built[0]) if built else max(2.0 * math.pi * radius / copies / mean_edge, 6.0))
+    gap_edge = 2.0 * math.pi * sum(radii) / copies / sum(nodes)
+    annulus = math.pi * (radii[1] ** 2 - radii[0] ** 2) / copies
     elements = max(annulus / (math.sqrt(3.0) / 4.0 * gap_edge ** 2), sum(nodes))   # at least one layer of triangles
     resolved = max(min(nodes) // 2, 1.0)
     return (*nodes, elements, min(number('harmonics', 0) or resolved, resolved))
 
 
-def _band_amplitudes(harmonics) -> float:
-    """MovingBand.amplitude_count: Re, Im per harmonic and the mean on both circles."""
-    return 2.0 * (2.0 * harmonics + 1.0)
+def _band_amplitudes(harmonics, context) -> float:
+    """MovingBand.amplitude_count: Re, Im per harmonic and (not across antiperiodic sector ties) the mean on both
+    circles."""
+    return 2.0 * (2.0 * harmonics + (0.0 if _band_sector(context)[1] else 1.0))
 
 
 def _fastest_frequency(context) -> float:
@@ -843,7 +970,10 @@ def _time_estimate(settings_values, mesh, context):
     residual norms (nonlinear), band block, curve and Jiles-Atherton work, the 'linear' role (a changed operator: GMRES
     on the old host factor, else refactorised; a linear model factorises once, twice with bdf2, its turning rotor the
     first angles and then once more: the condensed band's small dense system per angle), the energies, fields and
-    harmonic windows of the accepted step. Line-search halvings (counter line_search_steps) are not priced."""
+    harmonic windows of the accepted step. Line-search halvings (counter line_search_steps) are not priced. With an
+    external circuit the steps are counted at time_step plus the item 'external circuit sub-steps' (its breakpoint
+    landings and adaptive steps, each priced as one step: circuit_feature.circuit_substep_item); switching events and
+    retakes are not estimated."""
     unknowns = float(_unknowns(mesh))
     elements = float(mesh.n_elements)
     axisymmetric = is_axisymmetric(settings_values)
@@ -865,8 +995,7 @@ def _time_estimate(settings_values, mesh, context):
     # a Newton loop evaluates its start once, then each proposal; a linear model the accepted field only
     evaluations = iterations + angles if nonlinear else 1.0
     evaluations_kind = 'guess' if nonlinear else 'exact'
-    circuit_coils = sum(1 for feature in features
-                        if feature.type == 'coil' and feature.params.get('drive') == 'circuit')
+    circuit_coils = _circuit_coils(context)
     counters = ('solvers', context.name, 'counters')
     field_solves = (*counters, 'newton_iterations')
     # assembled per field solve with the nonlinear tangent, else once per scale (bdf2: the backward-Euler first step
@@ -884,7 +1013,7 @@ def _time_estimate(settings_values, mesh, context):
         band_entries += block
         fem_elements = max(fem_elements - annulus_elements, 1.0)
         if turning and not nonlinear:
-            amplitudes = _band_amplitudes(harmonics)
+            amplitudes = _band_amplitudes(harmonics, context)
             first_angles = float(math.ceil(amplitudes / _TURNED_ANGLE_SOLVES))
             duration = context.count('duration')
             condensed = duration is None or angles * float(duration) / time_step > first_angles
@@ -947,6 +1076,9 @@ def _time_estimate(settings_values, mesh, context):
             ja_ops = jiles_atherton_ops(1.0, hysteretic_elements, 2, increments)
         items.append(te.TimeItem('Jiles-Atherton evaluation', 'evaluation', evaluations, 'guess', ja_ops,
                                  per_step=True))
+    items += surface_time_items(context, mesh, evaluations, evaluations_kind)
+    items += homogenization_time_items(context, mesh, points_per_element, evaluations, evaluations_kind)
+    items += machine_time_items(context.physics_spec)
     orders = _harmonic_orders(context)
     if orders:
         signals = _harmonic_signals(context)
@@ -993,19 +1125,25 @@ def _time_estimate(settings_values, mesh, context):
     missing = tuple(label for label, present in (
         ('core-loss windows', any(feature.type == 'core_loss' for feature in features)),
         ('external circuit network solve', circuit_coils > 0)) if present)
-    return te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
+    estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
+    substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
+                                              context.count('duration'))
+    return te.combine((estimate, te.TimeEstimate((() if substeps is None else (substeps,)), not_estimated=unpriced,
+                                                 dt_limit=time_step)))
 
 
 def _steps_in_time(settings_values):
-    """Always: backward Euler / BDF2 with dt_limit = time_step (finite), so the type steps a time_dependent study."""
+    """Always: backward Euler / BDF2 with dt_limit = time_step (finite; with an external circuit the largest of its
+    sub-steps), so the type steps a time_dependent study."""
     return True
 
 
 def _scalar_outputs(settings_values, physics_spec):
     """hysteresis_energy, eddy_energy, eddy_loss, the energy bookkeeping, then <coil>_current / _voltage /
-    _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled solid_conductor, <band>_torque / _angle /
-    _speed / _mechanical_work (+ _kinetic_energy / _friction_energy / _load_energy of a dynamic rotor) of an enabled
-    moving band, <feature>_steady / _steady_time / _change of a harmonic_analysis, <feature>_loss per core_loss."""
+    _flux_linkage per enabled coil, <conductor>_current / _voltage per enabled solid_conductor, <band>_torque / _angle
+    / _speed / _mechanical_work / _mechanical_power (+ _kinetic_energy / _friction_energy / _load_energy of a dynamic
+    rotor) of an enabled moving band, <feature>_steady / _steady_time / _change of a harmonic_analysis, <feature>_loss per core_loss, then the outputs of
+    each enabled machine_outputs (definition_machine.machine_scalar_names)."""
     names = ['hysteresis_energy', 'eddy_energy', 'eddy_loss', 'input_energy', 'magnetic_energy',
              'numerical_dissipation', 'energy_balance_error']
     for feature in physics_spec.features:
@@ -1014,12 +1152,15 @@ def _scalar_outputs(settings_values, physics_spec):
         elif feature.enabled and feature.type == 'solid_conductor':
             names.extend((f'{feature.name}_current', f'{feature.name}_voltage'))
         elif feature.enabled and feature.type == 'moving_band':
-            names.extend(f'{feature.name}_{key}' for key in ('torque', 'angle', 'speed', 'mechanical_work'))
+            names.extend(f'{feature.name}_{key}' for key in ('torque', 'angle', 'speed', 'mechanical_work',
+                                                             'mechanical_power'))
             if feature.params.get('motion') == 'dynamic':
                 names.extend(f'{feature.name}_{key}' for key in ('kinetic_energy', 'friction_energy', 'load_energy'))
         elif feature.enabled and feature.type == 'harmonic_analysis':
             names.extend(f'{feature.name}_{key}' for key in ('steady', 'steady_time', 'change'))
-    return tuple(names + core_loss_scalar_names(physics_spec) + superconductor_scalar_names(physics_spec))
+    return tuple(names + core_loss_scalar_names(physics_spec) + superconductor_scalar_names(physics_spec)
+                 + surface_scalar_names(physics_spec) + homogenization_scalar_names(physics_spec)
+                 + machine_scalar_names(physics_spec))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -1119,19 +1260,28 @@ _SCALARS_HELP = (
     '_flux_linkage and per solid_conductor <conductor>_current, _voltage (terminal values of the joined images); a '
     'moving band\'s <band>_torque [N m] on the rotor about +z, <band>_angle [deg], <band>_speed [rpm], '
     '<band>_mechanical_work [J] (the field work on the rotor, sum E_band(A_n, theta_n) - E_band(A_n, theta_n+1) at '
-    'frozen flux), a dynamic rotor\'s <band>_kinetic_energy, _friction_energy (b omega^2), _load_energy (T_load omega) '
-    '[J]; a harmonic_analysis\'s <feature>_steady (1 / 0), _steady_time [s], _change. Energy bookkeeping (cumulative, '
+    'frozen flux), <band>_mechanical_power [W] (torque x speed of the latest step), a dynamic rotor\'s '
+    '<band>_kinetic_energy, _friction_energy (b omega^2), _load_energy (T_load omega) [J] (all of the whole machine: in a sector model every sector\'s); a harmonic_analysis\'s <feature>_steady '
+    '(1 / 0), _steady_time [s], _change. Energy bookkeeping (cumulative, '
     'J): input_energy = sum of I dlambda over the coils (their R I^2 excluded), the applied-field work, the work of an '
     'external field\'s held potential and V I dt of the solid conductors; magnetic_energy = stored energy of the '
     'linear and saturating elements (exact int H dB of their curves) and the band; numerical_dissipation = the '
     "algorithmic loss of the time scheme ((1/2) dH . dB dV + (1/2) dA . K_band dA per backward-Euler step, BDF2's "
     'remainder); energy_balance_error = input_energy - magnetic_energy - mechanical_work - hysteresis_energy - '
     'eddy_energy - numerical_dissipation, 0 up to the solve (Newton) residual. Energies, losses and core-loss totals '
-    'count the images of the model mirror planes (x 2 per plane); planar for the thickness, axisymmetric whole rings; '
+    'count the images of the model mirror planes (x 2 per plane) and the copies of a periodic condition; planar for '
+    'the thickness, axisymmetric whole rings; '
     + CORE_LOSS_SCALARS_HELP + ' [W] of its latest closed window. In a periodic_steady_state study: eddy_loss the '
-    'period mean [W], eddy_energy and input_energy per period [J], magnetic_energy the period-mean stored energy, '
-    'energy_balance_error = input_energy - eddy_energy (harmonic truncation), hysteresis_energy and '
-    'numerical_dissipation 0; coil / conductor values at the shown sample. ' + SUPERCONDUCTOR_SCALARS_HELP + '.')
+    'period mean [W], eddy_energy and input_energy per period [J] (input_energy includes the power the external '
+    'circuit feeds the field through its coils), magnetic_energy the period-mean stored energy (surface terms and '
+    'the band included), a thin layer / impedance boundary\'s <feature>_loss its period mean [W] (exact per harmonic) '
+    'and surface_loss_energy their loss per period [J], a moving band\'s <band>_torque the period-mean torque [N m] '
+    '(the waveform over the period: its xy result), <band>_mechanical_power = mean torque x omega_m [W] and '
+    '<band>_mechanical_work that x period [J], <band>_angle at the shown sample, energy_balance_error = input_energy '
+    '- eddy_energy - surface_loss_energy - homogenized_loss_energy - <band>_mechanical_work (harmonic truncation), '
+    'magnetic_energy with the laminated cores\' and litz windings\' stored energy, hysteresis_energy and '
+    'numerical_dissipation 0; coil / conductor values at the shown sample. ' + SUPERCONDUCTOR_SCALARS_HELP + '; '
+    + SURFACE_SCALARS_HELP + '; ' + HOMOGENIZATION_SCALARS_HELP + '; ' + MACHINE_SCALARS_HELP + '.')
 _BAND_DESCRIPTION = (
     'Rotating machine air gap (no selection; planar only, never beside a model mirror plane): the window elements '
     'whose centroids lie between inner_radius and outer_radius about the centre form an air annulus (mu_dc 1, no '
@@ -1149,7 +1299,24 @@ _BAND_DESCRIPTION = (
     'secant does not, but resolve the mechanical period anyway (backward Euler damps it and lengthens it by (omega_n '
     'dt)^2 / 3). One moving band per physics: several bands (several rotors) are refused. Rotor-side fields, probes, '
     'B-H loops and coils are in the rotor frame (the displayed rotor does not turn); the band elements show the '
-    'analytic field in the stator frame. Eddy currents in the rotor are correct in its own frame (no motional term).')
+    'analytic field in the stator frame. Eddy currents in the rotor are correct in its own frame (no motional term). '
+    'Sector model: beside one rotational periodic_condition (sector angle 2 pi / p_s, p_s = 360 / sector_angle '
+    'sectors) the band is that sector of the gap: centre_x / _y on the rotation centre, the annulus cut by the two '
+    'periodic faces only (one circle node on each cut, tied by the condition: draw the circles about that centre). '
+    'Only the harmonics of the symmetry exist, A(phi + alpha) = s A(phi): periodic n = k p_s (with the mean term), '
+    'antiperiodic n alpha = (2k+1) pi, n = (2k+1) p_s / 2 (p_s even, no mean term); harmonics counts these orders per '
+    'sector (0: half the arc segments of the coarser circle). The traces integrate over the sector arc (the turned '
+    "rotor's trace past the cut is its (anti)periodic image). Torque, mechanical_work and the motion are the whole "
+    "machine's (p_s x the drawn sector's torque): inertia, damping and load_torque are those of the whole rotor; "
+    'energies count every sector as the other totals. A translation condition beside a band is refused. In a '
+    'periodic_steady_state study (harmonic balance) the band turns at the prescribed speed (motion dynamic is '
+    'refused): its lowest order n_min (1 full turn, p_s periodic, p_s / 2 antiperiodic sector) x the mechanical '
+    'frequency must be a whole multiple m of the base frequency f0 (the band adds that tone to the f0 search; a '
+    'synchronous machine: the electrical frequency); band order n then shifts the rotor-frame time orders by m n / '
+    'n_min (rotor fields stay in the rotor frame: a synchronous rotor field is dc there), an odd shift needs all '
+    "orders (harmonics 'auto' / 'all'), and rotor-side orders above highest_order are dropped (raise it to resolve "
+    'rotor losses of the slot harmonics). Its xy result holds one period of the torque waveform (ripple); '
+    '<feature>_torque is the period mean.')
 _PHYSICS_DESCRIPTION = (
     '2D time-domain magnetics by the vector potential: planar A_z (curl(H(B)) + sigma_dc dA_z/dt = J_coil, B = '
     'curl(A_z z), totals for the thickness) or axisymmetric A_phi (setting geometry: ring weights 2 pi r, B = '
@@ -1164,14 +1331,19 @@ _PHYSICS_DESCRIPTION = (
     'currents J = -sigma_dc dA/dt (conductors joined at infinity: no electric scalar potential, so a conductor carries '
     'a net current), except in solid_conductor features: J = sigma_dc (-dA/dt + g v) with v per conductor from its '
     'net current (0: isolated) or voltage. Stranded coils with waveforms (sine, step, sum of sines, expression, a DC '
-    'offset, a ramped start) or an external circuit (R / L / C / V / I netlist, backward Euler, committed per '
-    'accepted step). Applied fields: tangential H on faces (magnetic_field) or a uniform B0 f(t) held on the window '
+    'offset, a ramped start) or an external circuit (SPICE-like netlist with diodes, switches and transistors, the '
+    'same time scheme; steps land on its source corners and switching events, adaptive_time_step sizes them by the '
+    'local error of the circuit and coil flux linkages, time_step the largest). Applied fields: tangential H on faces (magnetic_field) or a uniform B0 f(t) held on the window '
     'edge (external_field). Mirror planes: symmetry features (A even), the planes of other physics (their parity), '
     'quarter models included; totals count the images. Rotating machines (planar): one moving band (an analytic '
     'air-gap annulus) turns the rotor at a prescribed speed or by its equation of motion and gives torque, angle and '
     'speed. Energy bookkeeping scalars check electrical input = stored + mechanical output + losses per step. Iron '
     'loss: feature core_loss (Steinmetz / iGSE / Bertotti over windows of the element B(t), field q_core). Periodic '
-    'steady state and harmonics: feature harmonic_analysis. Outer faces default to magnetic insulation.')
+    'steady state and harmonics: feature harmonic_analysis. Unmeshed thin regions: thin_layer (a conducting / '
+    'magnetic sheet, low-order in time), thin_gap and impedance_boundary (a good conductor by its fitted surface '
+    'admittance). Homogenized windings and cores in time: laminated_core (sheet eddy currents by exact sheet modes) and '
+    "coils with winding 'litz' (proximity and skin effect by auxiliary states). Outer faces default to magnetic "
+    'insulation.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 2D, flat or around an axis, with eddy currents, saturation, '
                     'magnetic hysteresis, permanent magnets and rotating machines: B-H loops, losses, torque, coils '
                     'driven by waveforms or circuits, harmonics and the periodic steady state.')
@@ -1232,9 +1404,10 @@ _FEATURES = (
                               tip='Number of wire turns in the winding.'),
                         Param('fill_factor', 'float', 1.0, label='Copper fill factor', unit='1', min=0.0, max=1.0,
                               min_exclusive=True, help='Conducting share of the winding (R_dc).',
-                              tip='Share of the winding cross-section that is wire; sets the coil resistance.')),
+                              tip='Share of the winding cross-section that is wire; sets the coil resistance.'),
+                        *LITZ_COIL_PARAMS),
                 summary='A winding of many thin turns; reports its current, voltage and flux linkage at every step.',
-                description=_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, validate=_validate_coil,
+                description=_COIL_DESCRIPTION + LITZ_COIL_DESCRIPTION, apply=_apply_coil, result=_coil_result, validate=_validate_coil,
                 grids=_GRIDS),
     FeatureType('solid_conductor', 'Solid conductor', 'domain_condition', 'domain', result_kind='table',
                 params=(Param('drive', 'choice', 'current', label='Drive', choices=('current', 'voltage'),
@@ -1340,7 +1513,7 @@ _FEATURES = (
                         Param('inertia', 'float', 1e-4, label='Rotor inertia', unit='kg m^2', min=0.0,
                               min_exclusive=True, visible_if=_DYNAMIC,
                               help='Moment of inertia J of the rotor and load about the axis, for the model '
-                                   'thickness (a solid cylinder: m R^2 / 2).',
+                                   'thickness (a solid cylinder: m R^2 / 2); a sector model: the whole rotor.',
                               tip='Moment of inertia of everything that turns with the rotor.'),
                         Param('damping', 'float', 0.0, label='Viscous damping', unit='N m s', min=0.0,
                               visible_if=_DYNAMIC, help='b of the friction torque b omega (per radian per second).',
@@ -1348,7 +1521,8 @@ _FEATURES = (
                         Param('load_torque', 'str', '0', label='Load torque', unit='N m', visible_if=_DYNAMIC,
                               help='Expression of the parameters, t [s], omega [rad/s] and theta [rad]; > 0 opposes '
                                    'counter-clockwise rotation (a brake or driven load), e.g. 0.5 + 1e-3 * omega '
-                                   '(fan: c * omega * abs(omega)); for the model thickness.',
+                                   '(fan: c * omega * abs(omega)); for the model thickness, the whole machine in a '
+                                   'sector model.',
                               tip='Torque the load takes from the shaft; may depend on time t and speed omega.'),
                         Param('angle_tolerance', 'float', 1e-10, label='Angle tolerance', unit='rad', min=0.0,
                               min_exclusive=True, visible_if=_DYNAMIC,
@@ -1363,17 +1537,24 @@ _FEATURES = (
                               tip='Starting angle of the rotor.'),
                         Param('harmonics', 'int', 0, label='Harmonics', unit='1', min=0,
                               help='Fourier harmonics of the gap field; 0 = half the nodes of the coarser circle '
-                                   '(the most the P1 traces resolve).',
+                                   '(the most the P1 traces resolve). A sector model: the number of orders the '
+                                   'symmetry allows (k p_s periodic, (2k+1) p_s / 2 antiperiodic) kept per sector, '
+                                   '0 = half the arc segments of the coarser circle.',
                               tip='Number of air-gap harmonics; 0 picks the most the mesh resolves.')),
                 summary='Turns a rotor inside an air gap at a set speed, or lets the magnetic torque drive it '
                         'against its inertia and load, and reports torque, angle and speed.',
                 description=_BAND_DESCRIPTION, apply=_apply_moving_band, result=_band_result,
                 validate=_validate_band, grids=_GRIDS),
-    external_circuit_feature(('coil',), _GRIDS),
+    external_circuit_feature(('coil',), _GRIDS, analyses=('transient',)),
+    circuit_probe_feature(_GRIDS),
     core_loss_feature(_GRIDS, True, 'W', 'mean over the latest closed window of each region, in W for the model '
                                          'thickness (axisymmetric the whole ring), with the mirror images'),
     superconductor_feature(_GRIDS),
+    transient_laminated_core_feature(_GRIDS),
     periodic_feature_type(three_d=False),
+    machine_feature(_GRIDS, 'moving_band', True),
+    machine_series_feature(_GRIDS, True),
+    *TRANSIENT_SURFACE_FEATURES,
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_TRANSIENT_FIELD_INFOS.values())
@@ -1421,8 +1602,10 @@ def _selftest_cases():
     from .selftests_magnet_materials import TRANSIENT_MAGNET_CASES
     from .selftests_transient_motion import TRANSIENT_MOTION_SELFTEST_CASES
     from .selftests_periodic import PERIODIC_SELFTEST_CASES
+    from .selftests_thin_layers import THIN_LAYER_TRANSIENT_CASES
+    from .selftests_transient_homogenization import TRANSIENT_HOMOGENIZATION_CASES
     return (TRANSIENT_SELFTEST_CASES + TRANSIENT_MOTION_SELFTEST_CASES + PERIODIC_SELFTEST_CASES
-            + TRANSIENT_MAGNET_CASES)
+            + TRANSIENT_MAGNET_CASES + THIN_LAYER_TRANSIENT_CASES + TRANSIENT_HOMOGENIZATION_CASES)
 
 
 def register(registry):

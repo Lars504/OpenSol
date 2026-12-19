@@ -2737,8 +2737,9 @@ def mesh_transfers(spec, registry, meshes) -> list:
     """[{coupling, source_mesh, target_mesh, kind, nnz, bytes}] of the enabled couplings whose source and target run
     on different meshes with a CouplingType.mesh_transfer ('field': interpolate; 'value': its value_kind); meshes =
     {name: estimate} (couplings touching a missing one are skipped). Tensor pairs: core grid_transfer_estimate; a
-    triangle mesh: _TRIANGLE_TRANSFER_ENTRIES per target cell / element (calibrated by T2; a conservative transfer
-    holds more, ~ the size ratio squared, plus a host float64 copy)."""
+    tetrahedron mesh: _tetrahedron_transfer_entries; a triangle mesh: _TRIANGLE_TRANSFER_ENTRIES per target cell /
+    element (calibrated by T2; a conservative transfer holds more, ~ the size ratio squared, plus a host float64
+    copy)."""
     records = []
     for coupling in spec.couplings:
         if not coupling.enabled:
@@ -2759,11 +2760,25 @@ def mesh_transfers(spec, registry, meshes) -> list:
             nnz, size = grid_transfer_estimate([getattr(source, axis) for axis in axes],
                                                [getattr(target, axis) for axis in axes], kind)
         else:
-            nnz = _TRIANGLE_TRANSFER_ENTRIES * int(target.n_cells)
+            tetrahedra = TETRAHEDRON_MESH in (source.kind, target.kind)
+            nnz = (_tetrahedron_transfer_entries(source, target, kind) if tetrahedra
+                   else _TRIANGLE_TRANSFER_ENTRIES * int(target.n_cells))
             size = nnz * (2 * FLOAT32_BYTES) + (int(target.n_cells) + 1) * FLOAT32_BYTES
         records.append({'coupling': coupling.name, 'source_mesh': source_mesh, 'target_mesh': target_mesh,
                         'kind': kind, 'nnz': int(nnz), 'bytes': int(size)})
     return records
+
+
+def _tetrahedron_transfer_entries(source, target, kind) -> int:
+    """Matrix entries of a model.mesh_transfer.TetrahedronTransfer (fem.transfer3d; an element source is per element by
+    the field_dofs contract). interpolate: 8 per target element from a tensor grid (trilinear), 1 per target cell /
+    element from tetrahedra (the P0 value of the element holding the point); conservative: one per overlapping
+    (source, target) pair: two partitions of one box into N_s and N_t cube-like cells overlap in ~(N_s^(1/3) +
+    N_t^(1/3))^3 pairs (a tetrahedron overlaps somewhat more than a cube of its volume: uncalibrated)."""
+    n_source, n_target = int(source.n_cells), int(target.n_cells)
+    if kind == 'interpolate':
+        return (8 if source.kind == TENSOR_MESH else 1) * n_target
+    return int(math.ceil((n_source ** (1.0 / 3.0) + n_target ** (1.0 / 3.0)) ** 3))
 
 
 def _material_region_infos(spec, shapes, mesh, present_types):

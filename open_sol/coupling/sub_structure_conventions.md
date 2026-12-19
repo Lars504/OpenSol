@@ -26,6 +26,15 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   without a coupling never read each other, so the order within a chunk does not change a result.
   `study._run_harmonic_pulse` uses `advance_uncoupled` for its stride-1 solvers too. elastic_waves and em_fdtd_ez / _hz
   have it (physics/acoustics, physics/em sub files).
+- Initial transfer (opt-in, `CouplingTerm(initial_transfer=True)`; heat_currents_seebeck): a staggered coupling
+  first transfers after tick 0's steps, so its target's initial state and first step miss the source (a thermocouple
+  read 0 EMF for one step). With the flag, `advance` at tick 0 (a fresh run or after `Session.reset_run_records`;
+  study and scripts alike) runs `_initial_transfers` before any step: quasi-static sources solved at t
+  (`step(t, inf)`: one more solve and probe sample at t0 per run), transient sources read as they stand (their
+  initial condition, never stepped), then `apply_now`. One-way: no reverse coupling runs before tick 0. Opt in only
+  when every transient source type holds its initial condition in `state()` before its first step (heat does; a
+  transient potential solver starts lazily in its first step) and the target takes a slot before it starts; a
+  contributor term refuses the flag (raise).
 - `prepare`'s stride-cost `prepare_warnings` are warned only by `Simulation.run` (the model path validates strides).
   The runner never calls `solver.prepare` / `finalize` (`Simulation.finalize` does: builder, first `run`).
 - `flush()` (end of every time-dependent run, also after a cancel): the other couplings, the trailing solvers' partial
@@ -73,7 +82,7 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   (heat_solid_thermal_strain in physics/mechanics/definition.py).
 - Heat in flows: `definitions_heat_fluid.py` (fluid_heat_fluid_velocity, laminar_flow / fluid_flow_3d ->
   heat_fluid, mesh_transfer 'field' + partner_materials: the fluid cells on the heat mesh come from the painted
-  viscosity; tetrahedra have no transfer) and `definitions_buoyancy.py` (heat_flow_buoyancy, heat / heat_fluid ->
+  viscosity; not across tetrahedra: no `tetrahedron_transfer`) and `definitions_buoyancy.py` (heat_flow_buoyancy, heat / heat_fluid ->
   the flow's overwriting body_force_* slots, one CouplingGroup of a term per axis). Together they are a stationary
   loop-back pair; selftests in `selftests_heat_fluid.py`.
 - Hook couplings (`definitions_ale.py`: the moving-mesh couplings): the transform calls a method of its target
@@ -86,7 +95,15 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
 - Transient loss heat (`definitions_acdc.py`): magnetic_transient_heat_loss (planar) and
   magnetic_transient_3d_heat_loss share `_create_transient_loss` (the source's `take_loss_power`, one reader per
   source physics). `_transient_loss_issues` counts the readers per coupling type, so one physics of each type
-  may have its own reader.
+  may have its own reader. currents_transient_heat_joule reads electric_currents_transient through the same port and
+  transform (`TransientLossHeatSource`), but its create first calls the source's `enable_loss_window()` (the solver
+  accumulates no window without a reader); a new window-averaged source either accumulates always or is enabled the
+  same way, before its first step.
+- AC induction heat (magnetic_heat_induction, magnetic_3d_heat_induction): q_eddy + q_magnetic plus the source's
+  `surface_loss_density()` port (thin-layer / impedance-boundary loss put into the elements beside the edges / faces,
+  W/m^3; None without such features): heat takes only volume sources, so surface losses are deposited in the adjacent
+  element layer, its integral = the `<feature>_loss` scalars (not in eddy_loss: no double count). A new AC source
+  type for these couplings must have the port (the tensor grid returns None).
 - 3D Lorentz force (`definitions_magnetic3d.py`): magnetic_solid_lorentz_force_3d, magnetostatics_3d /
   magnetic_fields_ac_3d / magnetic_fields_transient_3d -> solid_mechanics_3d body_force_x / _y / _z, one CouplingGroup
   of three 'sum' terms (other body-force contributors add) with mesh_transfer 'value'. The transform
@@ -99,8 +116,9 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   3 components; magnetic_fields_ac on both meshes, magnetic_fields_transient, the 3D AC / transient types,
   magnetostatics_3d on tetrahedra), else the source's `fields` B_x / H_x (magnetostatics on both meshes,
   magnetostatics_3d on the tensor grid), else TypeError; H is always the solver's own
-  constitutive H, never rebuilt from mu_dc here; the face scheme is conservative (body totals = the vacuum stress over its outer
-  faces), a change to the face rule must keep that. magnetic_solid_magnetostriction and
+  constitutive H, never rebuilt from mu_dc here; the face scheme (`core.maxwell_stress`, shared with the electric
+  force) is conservative (body totals = the vacuum stress over its outer faces), a change to the face rule must keep
+  that. magnetic_solid_magnetostriction and
   solid_magnetic_stress_permeability are same-mesh material writers (coupling protocol objects writing MaterialGrid
   arrays under a mask, base values read at the first write, the target's materials_changed told): the solid's
   initial_stress_* arrays come from `CouplingType.target_material_arrays` (allocated by
@@ -116,6 +134,53 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   `_LoopBackMixer` act on arrays (the older writers' dict values only work at relaxation 1 without Anderson). The
   backward writer reads its target's own B (`reads_target`, B_abs in its source_fields), so it is a loop-back in any
   physics order. Not beside the older writer of the same arrays (validation error).
+- Curie (`definitions_curie.py`; law and writer `physics/magnetic/curie.py`, rules in the magnetic sub file):
+  heat_magnetic_curie (heat -> every magnetic type, same mesh, element T) is a material writer like the magneto-elastic
+  law ones: host float64 (n_properties, n_items) transfer values (relaxed / Anderson-mixed in a stationary loop with
+  loss -> heat couplings), the Curie arrays and `magnetization_scale` allocated through `target_material_arrays`.
+  At most one per target and not beside another writer of mu_dc / remanence (validation error).
+  `CouplingType.rewrites_materials` (set here) makes `definition_helpers.material_follows_state` true for the target,
+  so its estimators count the rebuilds / refactorisations a writer causes; a new material writer should set it.
+- Thermoelectric (`definitions_thermoelectric.py`, weak forms in its header): heat_currents_seebeck (heat ->
+  electric_currents 'temperature_gradient', allocates the `seebeck` array through `target_material_arrays`: no
+  material property triggers it) and currents_heat_peltier (electric_currents -> heat 'thermoelectric_flux'). Both
+  slots are one float32 (d, n_elements) array, so they are same-mesh only (`mesh_transfer` None; `field_dofs` would
+  call them P0 scalars) and element meshes only (validation error on tensor meshes); the stationary loop relaxes /
+  mixes them like any array. Peltier without Seebeck on the pair is an error (Kelvin: one S, and only the Seebeck
+  coupling allocates it). The Seebeck part of J . E lives in q_joule (currents_heat_joule), the S T J flux in the
+  Peltier slot: dropping either breaks the junction balance. electric_currents_transient too (explicitly staggered:
+  the Peltier source is a dt-weighted S J_cond window enabled by its create, one reader per source; the Joule partner
+  is currents_transient_heat_joule, picked per source type by `_validate_peltier`); not electric_currents_ac (a
+  static drive has no phasor). heat_currents_seebeck is an initial transfer (runner bullet above): the currents' t0
+  state and first step carry heat's start grad T; currents -> heat stays one step behind at t0.
+- Piezoresistive (`definitions_piezoresistive.py`; law, transform and conductivity in
+  `physics/potential/piezoresistive.py`): solid_currents_piezoresistive (solid_mechanics / _3d -> electric_currents
+  'resistivity_change', one float32 (6, n_elements) Voigt slot: same-mesh, element meshes only, like the
+  thermoelectric slots). The transform computes Delta itself from the solid's stress_* / strain_* and the target's
+  pi_11 / pi_12 / pi_44 / gauge_factor arrays (allocated through `target_material_arrays`, no trigger property), so
+  the currents solver only knows "a resistivity change": it re-assembles sigma (I + Delta)^-1 and re-factorises per
+  transfer. The crystal rotation is a coupling param (one wafer orientation per target); several targets of one
+  solid each get their own coupling. Those arrays are read at transfer time only: a field-dependent pi changes the
+  conductivity at the next solid solve, not on its own `materials_changed`. One-way; targets electric_currents,
+  _ac (static strain, admittivity tensor) and _transient (per-axis sigma made a tensor by
+  `piezoresistive.strained_conductivity`: the pi arrays are allocated only on a type whose optional schema lists them).
+- Inductionless MHD (`definitions_mhd.py`, model and staggered scheme in its header; solver side
+  `physics/potential/mhd.py`): flow_currents_motional_emf (laminar_flow / fluid_flow_3d -> electric_currents
+  'motional_drive', one float32 slot of u x B rows and B rows, (6, nx, ny) in 2D, (6, n_elements) on tetrahedra, so
+  the force side needs no B) and currents_flow_lorentz_force (the currents' lorentz_force_x / _y (/ _z) -> the flow's
+  body_force_* as 'sum' contributors: heat_flow_buoyancy overwrites the same slots, so the two cannot share a flow).
+  2D: one tensor mesh for flow / currents / magnetostatics (`_planar_tensor_issues`). 3D: fluid_flow_3d on its
+  tensor grid, electric_currents on tetrahedra, magnetostatics_3d (optional) on the currents' mesh; the EMF type is
+  mesh_transfer 'field' + partner_materials (the painted viscosity > 0 masks u x B to the fluid, rho / viscosity feed
+  the braking-rate check), u_x / u_y / u_z are moved separately (scalar views only) and the motional term is built
+  per element in `MotionalDrive3D`; the force type is 'value' conservative (totals kept on the flow grid). Both carry
+  `tetrahedron_transfer`. 3D refuses (`_three_d_issues`): out_of_plane_circuit 'shorted' (2D only; 'open' is the
+  inert default), model mirror planes, currents not on tetrahedra, a flow other than fluid_flow_3d. The EMF type's
+  `target_scalar_outputs` (MHD_SCALARS) is how a coupling adds '<target>_<scalar>' names to `scalar_output_names`;
+  the scalars only exist after enable_motional_emf (create). The stationary loop's Picard gain is ~(2 Ha / pi)^2:
+  diverges above Ha ~ 1.5 without anderson_depth (validation warning); the time-dependent explicit force raises on
+  2 every dt_lbm sigma B^2 / rho > 1 (3D: per element, fluid elements only). Selftest `selftests_mhd.py` (2D
+  Hartmann flow); 3D by `examples/multiphysics/analytic_mhd_hartmann_duct_3d.json`.
 
 ## Couplings across meshes
 - `CouplingType.mesh_transfer` / `value_kind` / `partner_materials` (comments in model/schema.py): 'field' transforms
@@ -127,6 +192,11 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   side) (`BuildContext.transfer_views`; dynamic material updates reading another mesh use the same views), so a
   field several couplings read is interpolated once per source revision into one buffer: a transform must never
   hand a view's array itself to a slot that keeps it by reference (another reader's refresh would rewrite it).
+- Tetrahedra across meshes are opt-in per type (`CouplingType.tetrahedron_transfer`; validate refuses the others):
+  set it only after the type's transforms ran on per-element arrays moved to / from a 3D tensor grid (shapes
+  (n_elements,) vs (nx, ny, nz); `TransferredPhysics` moves arrays of ndim >= the transfer's `source_ndim`: 3 for a
+  3D tensor source, 1 for tetrahedra, so a (d, n_elements) state array raises there). The memory estimate of these
+  matrices: `meshing._tetrahedron_transfer_entries` (overlap pairs of a conservative one: uncalibrated).
 
 ## Additive source slots (E13, `slot_sum.py`)
 - Contributor API (no builder or validate change): (1) the transform returns the slot's full-grid (nx, ny), 3D (nx,

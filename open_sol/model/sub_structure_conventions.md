@@ -362,6 +362,25 @@ templates, describe. Current state, no changelog.
   `FluidPhysics.set_face_value`), never re-allocates per step and is not re-called for an equal value.
 - resonance_monitor: a new time-stepped physics with a point probe declares a `ResonanceProbe`
   (`definition_resonance`) instead of copying the feature (numerics: core sub file "Resonance finder").
+- periodic_condition and infinite_elements on element meshes: a type builds its FeatureType with the factories of
+  `definition_periodic` / `definition_infinite` (texts and type rules as hooks; physics-neutral, contract
+  shared_features_physics_neutral), never a copy. Parameter names, choices and order are model JSON: one factory
+  change reaches every type using it. `apply_periodic_conditions` resolves over the registered type's Params and
+  runs at create (after the mirror faces, before anything that reads ties or copy factors), so the feature's own
+  apply is None; the solver takes `add_periodic_condition(PeriodicCondition)` / `set_infinite_elements(...)`.
+  `periodic_conditions(ctx, physics_spec)` is the one build-time list of a physics' conditions (the force feature
+  reads sector copies from it).
+- force_calculation (body force / torque totals, `definition_force`): a type passes its stress-field reader
+  (solver -> (flux, intensity): electric (D, E), magnetic (B, H)) and texts to `force_feature_type`, wraps its
+  scalar_outputs with `with_force_scalars(own, dims)` and appends `force_scalars_help(dims)`, never a copy. Its
+  runtime `ForceTotal` reports the scalars itself: `solver_hooks.ScalarFeature.feature_scalars(solver)`, merged by
+  `Session._physics_scalars` into the solver's `scalars()` (the one scalar read), so a new feature total needs no
+  edit of the solver classes. Types running in 2D and 3D (dims None) set `PhysicsType.scalar_outputs_dimensions`
+  (their scalar_outputs then gets dimensions=, through `schema.physics_scalar_outputs`, the only caller; without it
+  the force names raise), so planar 2D declares force_x / _y, torque_z only and ForceTotal reports the same
+  (declared_force_suffixes of the model's dimensions). Mirror planes, sector copies and the
+  infinite-element layer are resolved at apply (build errors where geometry decides; validation repeats them on
+  bounding boxes / shared objects).
 - BuildContext masks: the cached ones (`object_window_mask`, `object_box_mask`, `perimeter_mask` / `_weights`) are
   shared across features: never write into them (cupy has no read-only flag); `domain_mask` is fresh. Object-perimeter
   fluxes (heat_flux, convection, radiation, current_density, ...) take
@@ -425,7 +444,13 @@ templates, describe. Current state, no changelog.
   / counts, `requires_uniform_mesh`): do not repeat them; ValidationContext helpers return None / [] for problems
   reported elsewhere. Model-wide material checks run once (`definition_helpers.reports_model_checks`; EM: the first
   physics of family 'em'); domain size is reported at ('geometry',). Messages name the offending value (`short_repr`)
-  and the valid alternatives. Checks see the base parameter values only; `_check_sweep` re-runs parameters, geometry,
+  and the valid alternatives. Material properties per present type are judged in `check_materials`, the one place:
+  user-set ones no present type reads warn (`_check_unread_properties`; library-merged ones are never "unread"), and
+  a property a present type declares in `PhysicsType.ignored_material_properties` (another type reads it, this one
+  runs without it) is an error when user-set (a warning when another present type reads it) and a warning naming the
+  library material when merged from one
+  (`_check_ignored_properties`, selected materials only): a type that silently drops a property that changes the
+  physics declares it there instead of a check of its own. Checks see the base parameter values only; `_check_sweep` re-runs parameters, geometry,
   domain size, `estimate_mesh` and (with a budget) `estimate_memory` per sweep value.
 - Worker (`worker.py`; GUI side: gui sub file): the only thread touching cupy or a Session in the GUI process; events
   carry CPU data; Progress / LiveFrame / LiveResults / MemoryStatus are `take_latest` slots, the rest queued. Each job
@@ -492,6 +517,10 @@ templates, describe. Current state, no changelog.
   result content (`s_matrix_*` extras, normalised xy `fraction_*` series, a `q_factor` column, the terminal current /
   charge column), so a new result reusing those names is checked too. Solver balances cover the last build only (a
   sweep that builds per value: its last value; open: per-value hook records need the sweep table and api plumbing).
+- Time-dependent start: `_run_time_dependent` has no t0 pass of its own; couplings that must reach their target's
+  initial state opt in to the runner's initial transfer (`CouplingTerm(initial_transfer=True)`, coupling sub file
+  "Runner and couplings"), run by the first `advance` of a run, so reused sweep builds (clock reset) and scripts get it
+  too. Its t0 snapshot is recorded before that pass (the targets' unstarted state).
 - Study catalogue: `study.register` registers time_dependent, stationary, frequency_domain and mode_analysis, then the
   `study_*.py` modules in registry order; which physics types run a study is `PhysicsType.supported_studies`
   (api_reference per type), what a study does its `StudyType.description` and the module docstrings. frequency_domain
@@ -560,7 +589,8 @@ templates, describe. Current state, no changelog.
   harmonic balance): a study run on a type whose `steps_in_time` is True without stepping it; the hook starts from
   rest (it calls the solver's `reset_records`) and its samples are `_numbered_snapshots` ('sample k', the last live).
   Its `HARMONIC_CHOICES` / `SOLVER_OPTIONS` mirror physics/magnetic names (no physics import in model/): keep in step.
-  A type's definition sees the study by `spec.study.type` (definition_periodic.is_periodic_study).
+  A type's definition sees the study by `spec.study.type` (physics/magnetic `definition_periodic.is_periodic_study`,
+  not model.definition_periodic).
 - Physics drives (`solver_hooks.PhysicsDriveSolver`, frequency_response; brillouin_scattering): after the background
   stage and the static states, before `reset_frequency_response`, stage 'Optical drives' (only when a solved physics
   has drives) calls `bind_physics_drives(runner.physics, progress)`: the hook through which a feature of a solved

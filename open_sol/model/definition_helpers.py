@@ -1,12 +1,13 @@
 """Validate / apply helpers shared by the physics definition.py modules (point features, outer-face and
 held-object conflicts, parameter-evaluable predicates, the xy-tensor bound, the study duration, the wavelength-range
 check, the solver roles and the CG iteration-limit warning (numbers from solvers.pcg), plus the material Params, flux /
-probe callbacks and conductor checks of the DiffusionSystem types, and the shared 'geometry' setting (planar /
-axisymmetric) with its (r, z) validation)."""
+probe callbacks and conductor checks of the DiffusionSystem types, the matrix-feature marker, and the shared
+'geometry' setting (planar / axisymmetric) with its (r, z) validation)."""
 import math
 
 import numpy as np
 
+from ..core.circuit_export import rename_subckt, spice_name
 from ..core.constants import (AXISYMMETRIC, AZIMUTHAL_ORDER_SETTING, FACES_3D, GEOMETRY_SETTING, TENSOR_MESH,
                               TETRAHEDRON_MESH, TRIANGLE_MESH)
 from ..core.fv_diffusion import BCSide
@@ -502,8 +503,19 @@ def dynamic_material_values(spec, registry, property_names=None):
 
 def material_follows_state(context, property_names) -> bool:
     """Whether a spec material sets one of property_names to an expression of a physics state field or time t (a
-    DynamicMaterialUpdate re-writes it during the run)."""
-    return next(dynamic_material_values(context.spec, context.registry, property_names), None) is not None
+    DynamicMaterialUpdate re-writes it during the run), or an enabled coupling into the physics rewrites its material
+    arrays during the run (CouplingType.rewrites_materials: the Curie law)."""
+    if next(dynamic_material_values(context.spec, context.registry, property_names), None) is not None:
+        return True
+    name = context.physics_spec.name
+    for coupling in context.spec.couplings:
+        if coupling.enabled and coupling.target == name:
+            try:
+                if context.registry.coupling_type(coupling.type).rewrites_materials:
+                    return True
+            except KeyError:   # an unknown coupling type: reported by validate
+                continue
+    return False
 
 
 def reused_sweep(spec):
@@ -1247,6 +1259,84 @@ def make_point_probe(quantity, unit):
     def probe_result_callback(session, solver, probe, feature_spec, options):
         return probe_result(probe, unit=unit)
     return apply_probe, probe_result_callback
+
+
+class MatrixMarker:
+    """Runtime object of a matrix feature (inductance / impedance / terminal matrices): apply only records the feature
+    name and its resolved values (e.g. a subcircuit length), the result callback computes the matrix from the solver
+    at request time."""
+
+    def __init__(self, name, values=None):
+        self.name = name
+        self.values = dict(values or {})
+
+
+def apply_matrix_marker(ctx, solver, feature_spec, values, selection):
+    """FeatureType apply of a matrix feature: a MatrixMarker of the feature name and values."""
+    return MatrixMarker(feature_spec.name, values)
+
+
+SUBCKT_EXTENSION = '.sub'   # export_file of a matrix feature's subcircuit: '<feature>.sub' in the run directory
+# help-text phrase of the run-directory clash rule (run_export), shared by every feature with an export_file
+EXPORT_CLASH_NOTE = ("'<physics>.<feature><ext>' instead when another physics of the run has a feature of the same "
+                     "name (a SPICE .sub then also names its subckt <physics>_<feature>)")
+
+
+def run_export_file(physics, feature, export_file, built_features) -> str:
+    """Run-directory name of a feature result's export_file (Session.feature_result; io sub file "Exports"): the
+    feature's own '<feature><ext>' unless another physics of the run has a built feature of the same name, then
+    '<physics>.<feature><ext>' for every such claimant (physics and feature names are identifiers, so a dotted name
+    is unique and never meets a plain one); built_features: the session's (physics, feature) keys."""
+    if any(name == feature and owner != physics for owner, name in built_features):
+        return f'{physics}.{export_file}'
+    return export_file
+
+
+def run_export(physics, feature, result, built_features) -> dict:
+    """The feature result with its 'export_file' made unique across the run (run_export_file; a copy when renamed: a
+    callback may return a kept dict). A renamed SPICE subcircuit (SUBCKT_EXTENSION) also takes the new stem as its
+    .subckt name (core.circuit_export.rename_subckt: spice_name, '.' -> '_'), so file and subckt agree and two
+    physics' files can sit in one netlist (a plain feature literally named '<physics>_<feature>' would still meet
+    it)."""
+    export_file = run_export_file(physics, feature, str(result['export_file']), built_features)
+    if export_file == result['export_file']:
+        return result
+    renamed = {**result, 'export_file': export_file}
+    if export_file.endswith(SUBCKT_EXTENSION):
+        renamed['export_text'] = rename_subckt(result['export_text'], export_file[:-len(SUBCKT_EXTENSION)])
+    return renamed
+
+
+def subckt_export(feature_name, text_fn) -> dict:
+    """Result keys of a matrix feature's SPICE subcircuit (io sub file "Exports"): export_file '<feature>.sub' +
+    export_text = text_fn() (a core.circuit_export.lumped_subckt call), or export_note 'no subcircuit export: <reason>'
+    when text_fn raises ValueError (a non-reciprocal, indefinite or non-passive matrix, names that do not fit SPICE);
+    the result's matrices stay either way."""
+    try:
+        text = text_fn()
+    except ValueError as error:
+        return {'export_note': f'no subcircuit export: {error}'}
+    return {'export_file': spice_name(feature_name, 'feature name') + SUBCKT_EXTENSION, 'export_text': text}
+
+
+def subckt_name_issues(path, names, what) -> list:
+    """Warning per name the subcircuit export cannot take as a port (no SPICE name, or the same SPICE name as an
+    earlier one after sanitising to [A-Za-z0-9_], case-insensitive): the export is skipped, the matrices stay. what:
+    the port noun of the message ('coil', ...)."""
+    issues, seen = [], {}
+    for name in names:
+        try:
+            token = spice_name(name).lower()
+        except ValueError:
+            issues.append(Issue('warning', path, f"{what} '{name}' gives no SPICE name: the subcircuit export is "
+                                                 f'skipped; rename the {what}'))
+            continue
+        if token in seen:
+            issues.append(Issue('warning', path, f"{what} '{name}' gives the same SPICE name as '{seen[token]}' "
+                                                 f'(names map to [A-Za-z0-9_], case-insensitive): the subcircuit '
+                                                 f'export is skipped; rename the {what}'))
+        seen.setdefault(token, name)
+    return issues
 
 
 def reports_model_checks(vctx, physics_spec, type_name):

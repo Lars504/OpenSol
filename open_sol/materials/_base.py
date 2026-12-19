@@ -1,5 +1,10 @@
-"""Material (library dataclass: EM poles, optical, thermal, mechanical, electrical and fluid property dicts) and
-NkTable (tabulated n + j k per wavelength for the nk_fit dispersion fit)."""
+"""Material (library dataclass: EM poles, optical, thermal, mechanical, electrical, magnetic, fluid property dicts,
+tables), NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x) curve, its axes, units and rules) and
+TABLE_KINDS.
+
+NkTable: tabulated complex index for the nk_fit dispersion fit. MaterialTable: a tabulated curve with its source;
+TABLE_KINDS: the curves a Material may carry and the model property each feeds."""
+import math
 from dataclasses import dataclass
 from typing import Optional
 
@@ -32,10 +37,115 @@ class NkTable:
 
 
 @dataclass(frozen=True)
+class TableKind:
+    """What a Material.tables entry of one kind must be: its axes (name, unit), the interpolation / extrapolation the
+    consuming solver applies (a library table cannot declare another), the value rules, and the model property its
+    rows [[x, y], ...] feed through Material.model_properties (the library merge)."""
+
+    model_property: str
+    x: tuple                  # (name, unit)
+    y: tuple                  # (name, unit)
+    interpolation: str
+    extrapolation: str
+    origin_first: bool        # True: an optional first row (0, 0), every other x and y > 0
+    y_increasing: bool        # True: y strictly increasing too
+    opt_out_property: str     # bool model property: False drops the library table in the merge (a merge directive)
+
+
+# Table interpolations / extrapolations a TableKind may name (each is what its consumer implements; a new kind whose
+# consumer does something else adds its rule here): 'linear': piecewise linear between the rows; 'mu0_slope': beyond
+# the last row y = y_n + mu0 (x - x_n) (a B-H curve's full saturation, physics/magnetic/saturation.py).
+TABLE_INTERPOLATIONS = ('linear',)
+TABLE_EXTRAPOLATIONS = ('mu0_slope',)
+BH_TABLE = 'B-H'
+TABLE_KINDS = {
+    # anhysteretic B-H curve of a soft magnetic material: the model property bh_curve
+    # (= physics.magnetic.materials.BH_CURVE_PROPERTY; not imported: materials stays free of physics.magnetic, whose
+    # saturation.bh_curve applies the same rules again when a model uses the rows)
+    # use_library_curve (= physics.magnetic.materials.USE_LIBRARY_CURVE_PROPERTY, also a literal there) = False:
+    # the model drops the library curve (the material is linear at mu_dc, or takes another law)
+    BH_TABLE: TableKind('bh_curve', ('H', 'A/m'), ('B', 'T'), 'linear', 'mu0_slope', origin_first=True,
+                        y_increasing=True, opt_out_property='use_library_curve'),
+}
+
+
+@dataclass(frozen=True)
+class MaterialTable:
+    """Tabulated curve y(x) of a library material (builtin float tuples, x strictly increasing, >= 2 rows, finite)
+    with its axis names and units, the interpolation / extrapolation rule its consumer applies and its source.
+    Construct a library entry's table with `of_kind`, which takes the axes and rules from TABLE_KINDS."""
+
+    x: tuple
+    y: tuple
+    x_name: str
+    y_name: str
+    x_unit: str
+    y_unit: str
+    interpolation: str
+    extrapolation: str
+    reference: str
+
+    def __post_init__(self):
+        if not (isinstance(self.x, tuple) and isinstance(self.y, tuple)):
+            raise ValueError(f'MaterialTable {self.y_name}({self.x_name}): x and y must be tuples (use of_kind)')
+        if not (len(self.x) == len(self.y) >= 2):
+            raise ValueError(f'MaterialTable {self.y_name}({self.x_name}) needs >= 2 rows of equal length, got '
+                             f'{len(self.x)} x and {len(self.y)} y values')
+        if not all(isinstance(value, float) and math.isfinite(value) for value in (*self.x, *self.y)):
+            raise ValueError(f'MaterialTable {self.y_name}({self.x_name}): every value must be a finite builtin float '
+                             '(use of_kind)')
+        if any(later <= earlier for earlier, later in zip(self.x, self.x[1:])):
+            raise ValueError(f'MaterialTable {self.y_name}({self.x_name}): {self.x_name} must increase strictly')
+        if self.interpolation not in TABLE_INTERPOLATIONS:
+            raise ValueError(f'MaterialTable interpolation must be one of {TABLE_INTERPOLATIONS}, got '
+                             f'{self.interpolation!r}')
+        if self.extrapolation not in TABLE_EXTRAPOLATIONS:
+            raise ValueError(f'MaterialTable extrapolation must be one of {TABLE_EXTRAPOLATIONS}, got '
+                             f'{self.extrapolation!r}')
+        if not self.reference:
+            raise ValueError(f'MaterialTable {self.y_name}({self.x_name}) needs its source (reference)')
+
+    @classmethod
+    def of_kind(cls, kind, rows, reference):
+        """MaterialTable of TABLE_KINDS[kind] (its axes, units and rules) from (x, y) rows in table order."""
+        if kind not in TABLE_KINDS:
+            raise ValueError(f'unknown material table kind {kind!r}; known: {sorted(TABLE_KINDS)}')
+        spec = TABLE_KINDS[kind]
+        rows = [(float(row[0]), float(row[1])) for row in rows]
+        return cls(tuple(row[0] for row in rows), tuple(row[1] for row in rows), spec.x[0], spec.y[0], spec.x[1],
+                   spec.y[1], spec.interpolation, spec.extrapolation, reference)
+
+    def rows(self) -> list:
+        """[[x, y], ...] of builtin floats: the raw value of a 'table' model property."""
+        return [[float(x), float(y)] for x, y in zip(self.x, self.y)]
+
+    def check_kind(self, kind, owner) -> None:
+        """ValueError unless this table fits TABLE_KINDS[kind] (axes, units, rules, value rules); owner names the
+        material in the message."""
+        if kind not in TABLE_KINDS:
+            raise ValueError(f'{owner}: unknown table kind {kind!r}; known: {sorted(TABLE_KINDS)}')
+        spec = TABLE_KINDS[kind]
+        declared = ((self.x_name, self.x_unit), (self.y_name, self.y_unit), self.interpolation, self.extrapolation)
+        expected = (spec.x, spec.y, spec.interpolation, spec.extrapolation)
+        if declared != expected:
+            raise ValueError(f'{owner}: table {kind!r} declares axes / rules {declared}, the kind needs {expected} '
+                             '(build it with MaterialTable.of_kind)')
+        if spec.y_increasing and any(later <= earlier for earlier, later in zip(self.y, self.y[1:])):
+            raise ValueError(f'{owner}: table {kind!r}: {self.y_name} must increase strictly')
+        if spec.origin_first:
+            first = 1 if (self.x[0], self.y[0]) == (0.0, 0.0) else 0
+            if min(self.x[first:]) <= 0.0 or min(self.y[first:]) <= 0.0:
+                raise ValueError(f'{owner}: table {kind!r}: {self.x_name} and {self.y_name} must be > 0 except an '
+                                 'optional first row (0, 0)')
+
+
+@dataclass(frozen=True)
 class Material:
     """Library material: EM dispersion pole(s), static optical (EM) dict, thermal dict (`cp_` = specific heat),
-    mechanical dict (isotropic youngs_modulus / poisson_ratio), electrical dict (DC sigma_dc / eps_dc), fluid dict
-    (viscosity) and the ASCII description describe('materials') shows."""
+    mechanical dict (isotropic youngs_modulus / poisson_ratio), electrical dict (DC sigma_dc / eps_dc), magnetic dict
+    (mu_dc: the initial relative permeability; beside a 'B-H' table its first-row secant), fluid dict (viscosity),
+    tables ({TABLE_KINDS key: MaterialTable}, e.g. the 'B-H' curve) and the ASCII description describe('materials')
+    shows."""
 
     name: str
     em: Optional[object] = None
@@ -47,16 +157,43 @@ class Material:
     summary: str = ''         # GUI tooltip of the library entry (Add material menu, Library combo); '' -> none
     nk_table: Optional[NkTable] = None   # tabulated n, k for the 'nk_fit' dispersion model; None -> not offered
     fluid: Optional[dict] = None         # laminar_flow data (dynamic viscosity); density stays in thermal
+    tables: Optional[dict] = None        # {TABLE_KINDS key: MaterialTable}; each feeds its kind's model property
+    magnetic: Optional[dict] = None      # static magnetic data (mu_dc) of the magnetic physics types
 
-    def model_properties(self) -> dict:
-        """Model-vocabulary property dict (optical + thermal + mechanical + electrical + fluid items, `cp_` renamed
-        `cp`) of builtin floats."""
+    def __post_init__(self):
+        if self.tables is None:
+            return
+        if not isinstance(self.tables, dict) or not self.tables:
+            raise ValueError(f"material '{self.name}': tables must be a non-empty dict {{kind: MaterialTable}} or None")
+        for kind, table in self.tables.items():
+            if not isinstance(table, MaterialTable):
+                raise ValueError(f"material '{self.name}': table {kind!r} must be a MaterialTable, got "
+                                 f'{type(table).__name__}')
+            table.check_kind(kind, f"material '{self.name}'")
+        scalar_names = self._scalar_properties()
+        clashes = sorted(TABLE_KINDS[kind].model_property for kind in self.tables
+                         if TABLE_KINDS[kind].model_property in scalar_names)
+        if clashes:
+            raise ValueError(f"material '{self.name}': {clashes} set both by a table and a property dict")
+
+    def _scalar_properties(self) -> dict:
+        """Model-vocabulary floats of the property dicts (`cp_` renamed `cp`)."""
         properties = {key: float(value) for key, value in (self.optical or {}).items()}
         for key, value in (self.thermal or {}).items():
             properties['cp' if key == 'cp_' else key] = float(value)
         properties.update({key: float(value) for key, value in (self.mechanical or {}).items()})
         properties.update({key: float(value) for key, value in (self.electrical or {}).items()})
+        properties.update({key: float(value) for key, value in (self.magnetic or {}).items()})
         properties.update({key: float(value) for key, value in (self.fluid or {}).items()})
+        return properties
+
+    def model_properties(self) -> dict:
+        """Model-vocabulary property dict: optical + thermal + mechanical + electrical + magnetic + fluid items as
+        builtin floats (`cp_` renamed `cp`), then each table as its kind's 'table' property (rows [[x, y], ...] of
+        builtin floats, fresh lists per call)."""
+        properties = self._scalar_properties()
+        for kind, table in (self.tables or {}).items():
+            properties[TABLE_KINDS[kind].model_property] = table.rows()
         return properties
 
     def dispersion_models(self) -> list:

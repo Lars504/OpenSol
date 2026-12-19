@@ -16,8 +16,17 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
   so their values are shown as they are.
 - Exports: a feature result carrying 'export_file' (a plain file name) and 'export_text' is written into the run
   directory by `save_results` (`_write_exports`, summary files.exports; the Touchstone .sNp of the sparameters features
-  and of em_fdfd_3d's touchstone feature, all through `core.sparameters.sparameter_result`): a new file export uses these keys, never a writer of its own in a physics module (physics never imports
-  io). The text stays in the result too (results.npz), so a loaded run can rewrite it.
+  and of em_fdfd_3d's touchstone feature, all through `core.sparameters.sparameter_result`; the SPICE .sub of the potential / magnetic matrix features, all through
+  `model.definition_helpers.subckt_export`): a new file export uses these keys, never a writer of its own in a physics module (physics never imports
+  io). The text stays in the result too (results.npz), so a loaded run can rewrite it. Names: a callback sets
+  '<feature><ext>'; `Session.feature_result` (the only caller of result callbacks) renames it
+  '<physics>.<feature><ext>' when another physics of the run has a built feature of the same name
+  (`definition_helpers.run_export` / `run_export_file`: every claimant, so two physics never overwrite each other's
+  file, and single-physics / distinct-name runs keep the plain name); live, saved and loaded results carry the written
+  name. A renamed SPICE .sub also renames its `.subckt` / `.ends` to the stem with '.' -> '_' (`<physics>_<feature>`,
+  `core.circuit_export.rename_subckt`), so both files fit one netlist; Touchstone text holds no feature name. Help
+  texts state the rule through `definition_helpers.EXPORT_CLASH_NOTE` (a new export feature reuses it).
+  `_write_exports` still raises on a duplicate (a callback whose stem is not its feature name).
 - Non-finite floats: `json_safe` writes 'nan' / 'inf' / '-inf'; loading maps them back to floats only in the numeric
   slots `load_summary` names (whole slots of numeric records: `_NUMERIC_SUMMARY_TREES`; and result scalars / table
   cells, `_restore_nonfinite`), so those match live while digests keep the strings. A new non-finite numeric summary

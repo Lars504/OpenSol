@@ -82,6 +82,27 @@ class FEMHeatPhysics3D(FEMHeatMixin, FEMDiffusionPhysicsBase3D):
             return (4.0 * values[:, 3:].sum(axis=1) - values[:, :3].sum(axis=1)) / 9.0
         return values.mean(axis=1)
 
+    def _facet_elements(self) -> np.ndarray:
+        return self.domain.mesh.face_elements
+
+    def _junction_dofs(self, entities) -> tuple:
+        system = self.system
+        if system.active is None or not entities.size:
+            return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+        ids = system.full.face_dofs(system._active_faces(entities))
+        return ids, ids
+
+    def _contact_trace_map(self):
+        return self.system.full   # the full-mesh map with the copies, on the current geometry (system.values)
+
+    def _contact_traces(self, trace_map, layer) -> tuple:
+        from ...fem.interface_layers import facet_trace_weights
+        facets = layer['facets']
+        inner = trace_map.face_local_dofs(facets, elements=layer['inside'])
+        outer = trace_map.face_local_dofs(facets, elements=layer['outside'])
+        return (inner, outer, facet_trace_weights(trace_map, facets),
+                facet_trace_weights(trace_map, facets, layer['h']))
+
     def add_point_heat_source_at(self, point, power: float) -> None:
         """Point heat source of total power P [W] at (x, y, z) [m]."""
         self.add_point_source_at(point, power)

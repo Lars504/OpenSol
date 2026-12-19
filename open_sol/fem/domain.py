@@ -96,6 +96,11 @@ class TriangleDomain:
         """Float64 (n_elements,) areas [m^2] (geometry order 2: curved elements exact to the P2 map)."""
         return element_areas(lagrange_dofs(self.mesh, 0, geometry_order=geometry_order))
 
+    def point_locator(self, geometry_order: int = 2):
+        """The mesh's PointLocator (the one located() uses) for callers locating ever-new points (field-line tracing):
+        no point-set store, where located() would hash and keep every set."""
+        return locator(self.mesh, int(geometry_order))
+
     def locate(self, points, geometry_order: int = 2) -> np.ndarray:
         """Read-only int64 containing element of each (n, 2) point [m], -1 outside the mesh."""
         return self.located(points, geometry_order).location.element

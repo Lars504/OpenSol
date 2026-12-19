@@ -43,7 +43,8 @@ class TransferredPhysics:
 
     def transferred(self, name):
         """State field `name` of the solver on this view's mesh (grid arrays interpolated, None / scalars as they are;
-        grid arrays = ndim >= the transfer's source_ndim: 2 on tensor grids, 1 on a triangle mesh)."""
+        grid arrays = ndim >= the transfer's source_ndim: 2 on tensor grids (3 on a 3D one next to tetrahedra), 1 on
+        an element mesh)."""
         if name not in self._fresh:
             value = self._solver.state()[name]
             if value is not None and getattr(value, 'ndim', 0) >= getattr(self._transfer, 'source_ndim', 2):
@@ -73,6 +74,8 @@ class CouplingTerm:
     `flush_transform` (default transform) only at the end-of-run flush; every None = runner.prepare sets max(strides).
     contribution 'sum' / 'index' (E13): the value goes into the term's own `buffer`; a SlotSum injects the slot.
     also_reads: further (physics, field) pairs the transform reads; they join source_fields and the change check.
+    initial_transfer: also transfer once before the first tick of a run (runner._initial_transfers: the target's
+    initial state and first step see the source's state at the start time); not for contributors (a SlotSum term).
     Source and target on different meshes (S7.2, set_mesh_transfers): source_transfer = the source seen from the
     target mesh (transform there), value_transfer = the transform's result moved from the source mesh."""
 
@@ -80,13 +83,17 @@ class CouplingTerm:
                  target: str, target_input: str,
                  transform=None, every: int = None, name: str = '', flush_transform=None,
                  after_source_step: bool = False, contribution: str = '', also_reads=(),
-                 source_transfer=None, value_transfer=None):
+                 source_transfer=None, value_transfer=None, initial_transfer: bool = False):
         if every is not None and int(every) < 1:
             raise ValueError(f"CouplingTerm every must be >= 1 or None, got {every}")
         if contribution not in ('', *CONTRIBUTIONS):
             raise ValueError(f"CouplingTerm contribution must be '' or one of {', '.join(CONTRIBUTIONS)}, got "
                              f"{contribution!r}")
+        if initial_transfer and contribution:
+            raise ValueError(f"coupling '{name}': initial_transfer is not supported on a '{contribution}' contributor "
+                             '(its SlotSum, not the term, is the runner coupling)')
         self.contribution = contribution
+        self.initial_transfer = bool(initial_transfer)
         self.buffer = None   # contributor: persistent full-grid float32 copy of the last value (None before one;
         #                      a lone 'index' contributor's SlotSum turns it into eps after each write: slot_sum)
         self.buffer_writes = 0   # values written into buffer so far

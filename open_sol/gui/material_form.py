@@ -19,9 +19,11 @@ from ..app_state.material_form import (
     inherited_placeholders as _inherited_placeholders, library_entries, library_material_of as _library_material,
     library_tips, material_library_edit, material_property_edit, material_property_groups, material_selection_edit,
     pole_error, pole_field_edit, pole_fields, pole_model_edit, property_placeholder, remove_crystal_edit,
+    bool_property_value, table_placeholder,
     remove_pole_edit)
 from ..materials.crystal_tensors import SAGITTAL_PLANE
 from .forms import (ERROR_COLOR, HINT_COLOR, ExpressionEdit, NumberEdit, SelectionPicker, TableEdit, ValueComboBox,
+                    make_param_editor,
                     error_label, growing_form, hint_label, param_row_label, rich_tooltip, tip_label)
 from .settings_widgets import _button_row, _collapsible_group, _form_layout, _group, _on_click, _slot
 
@@ -123,18 +125,23 @@ class MaterialFormMixin:
             layout.addWidget(box)
         layout.addWidget(hint_label(PROPERTIES_HINT))
 
-        def refresh_placeholders():   # crystal edits refresh in place
+        def refresh_placeholders():   # crystal and opt-out edits refresh in place
             current = _inherited_placeholders(self._document.spec.material(material_name))
             for key, param, editor in placeholder_editors:
-                if param.kind != 'table':   # a table keeps its column placeholder
+                if param.kind == 'table':   # its columns after the library text
+                    editor.setPlaceholderText(table_placeholder(param, current.get(key)))
+                elif param.kind != 'bool':
                     _set_property_placeholder(editor, param, current.get(key))
         self._refreshers.append(refresh_placeholders)
 
     def _material_property_editor(self, material_name, key, param, value, placeholder, ctx, rebuild_on_commit):
-        """ExpressionEdit, or a TableEdit (one row per line) for a 'table' property such as the B-H curve (it keeps its
-        column placeholder: no library / crystal text, like refresh_placeholders)."""
+        """ExpressionEdit, a TableEdit (one row per line; placeholder: the library text, e.g. 'N-row table
+        (library)', before its columns) for a 'table' property such as the B-H curve, or a check box for a 'bool'
+        merge directive (use_library_curve; unset shows its default)."""
         if param.kind == 'table':
-            editor = TableEdit(param, value, ctx)
+            editor = TableEdit(param, value, ctx, placeholder=table_placeholder(param, placeholder))
+        elif param.kind == 'bool':
+            editor = make_param_editor(param, bool_property_value(param, value), ctx, lambda _name, _value: None)
         else:
             editor = ExpressionEdit(param, value, ctx)
             _set_property_placeholder(editor, param, placeholder)

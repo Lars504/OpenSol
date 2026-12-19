@@ -1,265 +1,137 @@
-"""SPICE-like external circuits coupled to field solvers (numpy only): netlist parsing (R, L, C, mutual inductances K,
-independent V / I sources with DC, AC, SIN and PWL specs, linear controlled sources E / F / G / H, X field devices),
-modified nodal analysis (MNA) at DC, in the frequency domain and by backward Euler in time, and FieldCircuit, the
-coupling a field physics holds as its `circuit` attribute.
+"""SPICE-like external circuits coupled to field solvers (numpy only): FieldCircuit, the coupling a field physics holds
+as its `circuit` attribute, on the charge / flux-form engine core.circuit_mna.CircuitSystem (its `system`). The
+netlist grammar lives in core.circuit_netlist (parse_netlist, Element, Netlist, ELEMENT_KINDS, ... re-exported here),
+sources in core.circuit_sources.
 
-Netlist: one element per line, '*' starts a comment line, ';' an inline comment; node '0' (or 'gnd') is ground; values
-take SPICE suffixes (f p n u m k meg g t; trailing unit letters ignored: 10uF, 1kOhm).
-    R<name> n+ n- value          L<name> n+ n- value          C<name> n+ n- value
-    K<name> L<a> L<b> k          mutual inductance M = k sqrt(La Lb), 0 < |k| <= 1 (dots at each inductor's n+)
-    V<name> n+ n- [DC v] [AC mag [phase_deg]] [SIN(vo va freq [td [theta [phase_deg]]])] [PWL(t1 v1 t2 v2 ...)]
-    I<name> n+ n- (as V; the current flows from n+ through the source to n-)
-    E<name> n+ n- nc+ nc- gain   v(n+) - v(n-) = gain (v(nc+) - v(nc-))
-    G<name> n+ n- nc+ nc- gm     current gm (v(nc+) - v(nc-)) from n+ through the source to n-
-    H<name> n+ n- <branch> r     v(n+) - v(n-) = r I(branch)
-    F<name> n+ n- <branch> gain  current gain I(branch) from n+ through the source to n-
-    X<name> n+ n- <feature>      a coil / terminal feature of the physics with drive 'circuit' (current from n+ into
-                                 the device, out at n-; device voltage v(n+) - v(n-))
-<branch> names an element with a branch current (V, L, X, E, H; its current from n+ through it to n-). A bare number
-after the nodes of a source is its DC value. Harmonic solves use the AC phasors (a source without AC is 0, as in a
-SPICE AC analysis); stationary (DC) solves the DC values with inductors shorted and capacitors open; transient solves
-use SIN / PWL when given, else DC, and start from rest (zero inductor currents and capacitor voltages).
+Analyses (ANALYSES): stationary = the DC operating point (sources' DC values, inductors shorted, capacitors open, K
+ignored; D / S / M / Q by Newton with gmin / source stepping, warm-started from the previous operating point);
+harmonic = the AC phasors at physics.omega (a source without AC is 0, as in a SPICE AC analysis) of a LINEAR netlist:
+D / S / M / Q raise there (a field-coupled harmonic solve has no operating point to linearise at); transient = one
+implicit stage per solve_transient from the committed state, the sources' transient waveforms (DC without one). The
+transient starts from the IC= values of C / L (SPICE UIC: capacitor voltage / inductor current, 0 without one, node
+voltages 0); IC= does not enter stationary or harmonic solves.
 
 Field coupling (Schur complement on the field factor): a field physics provides circuit_ports(host) -> [(target,
 column, voltage_scale, series, offset)] for its circuit-driven devices (target.name = the X element's feature; the
 field rhs gains column x I, the device voltage is voltage_scale (column . x) + series I + offset) and
-circuit_solve(rhs) (its factor). FieldCircuit solves the field for the rhs and for each column (cached until
-operator_changed), forms the device impedance matrix Z and open-circuit voltages V0, solves the small dense MNA system
-with the devices as V = Z I + V0, writes target.circuit_current and returns the field solution x0 + X I."""
+circuit_solve(rhs) (its factor; numpy or cupy, read through core.backend.to_host). FieldCircuit solves the field for
+the rhs and for each column, forms the device impedance matrix Z = scale (C^T X) + diag(series) and the open-circuit
+voltages V0 = scale (C^T x0) + offset, solves the circuit with the devices as V = Z I + V0, writes
+target.circuit_current and returns the field solution x0 + X I.
+
+Response cache: the column responses X (and C^T X) of an operator are kept in a small LRU (RESPONSE_CACHE_SIZE
+entries, each n_unknowns x ports values: response_cache_bytes) keyed by the operator: operator_changed() (no key) after
+a rebuild forgets every entry (one entry is ever live, as before); operator_changed(key) with a hashable key that
+identifies the operator completely (e.g. (c0 / dt, rotor angle) of a dt ladder) makes that key current and reuses its
+entry when it recurs. The columns must be fixed for a key (they are not compared).
+
+Transient protocol. Default (coefficients None, what every caller had): each step is backward Euler from the
+committed state with c = 1 / dt (a restart: no history), the stage time = the caller's `time`; this is the old
+companion model exactly (capacitor C (v - v_n) / dt, inductor (flux - flux_n) / dt with flux = L i + sum M i_j). The
+first solve after reset() moves the reset state to time - dt; later steps must start at the committed time (a
+RuntimeError otherwise: commit() every accepted step, discard() a rejected one; after restoring a field state
+restore() the snapshot() saved with it, or reset()).
+Upgraded callers (BDF2 / TR-BDF2, sub-steps) pass coefficients = stage_coefficients(scheme, dt, dt_previous, stage,
+start=t) with `time` = coefficients.time; a field Newton loop re-solves a stage with new (Z, V0) (the pending stage is
+replaced, warm start), then
+    error = circuit.step_error()          # max of error_norm() (circuit LTE) and port_flux_error() (field ports)
+    event = circuit.switch_event()        # SwitchEvent or None (circuit_mna header: start / inside / end)
+    flipped = circuit.commit()  /  circuit.discard()
+and lands on circuit.breakpoints(t0, t1). A stage that does not converge raises CircuitNotConverged (the caller
+shrinks dt or gives up); flipped switch names from commit() (non-empty) mean the next step restarts (dt_previous None).
+
+Port flux linkages: every transient solve records the port projections p_k = column_k . x of the field solution and
+their stage rates (the stage formula of the circuit charges applied to p); port_flux_error weighs their local error
+with flux_scale_k = voltage_scale_k / c (the flux linkage per projection when the port voltage is the stage derivative
+of scale / c (column . x), as in the magnetic coils) or the caller's scales. The projections of the reset state are
+the field's business: set_port_start(column . x_start) once after reset() before the first port_flux_error (it raises
+without them).
+
+History: one CircuitRecord per committed step (time, element currents in netlist order, node voltages in
+netlist.nodes order, circuit Newton iterations and coupled solves of the step); result_table returns them as series
+beside the element rows, series(quantity) one node voltage / element current (circuit_quantity: 'V(a)', 'V(a, b)',
+'I(L1)') over time, the samples of a physics' circuit_probe feature (a 'timeseries' result derived values can
+reduce)."""
 import math
 import re
-from dataclasses import dataclass, field
+from collections import OrderedDict, namedtuple
+from dataclasses import dataclass
 
 import numpy as np
 
-GROUND_NAMES = ('0', 'gnd')
-ELEMENT_KINDS = {'R': 'resistor', 'L': 'inductor', 'C': 'capacitor', 'V': 'voltage_source', 'I': 'current_source',
-                 'E': 'vcvs', 'F': 'cccs', 'G': 'vccs', 'H': 'ccvs', 'K': 'mutual_inductance', 'X': 'field_device'}
-BRANCH_KINDS = 'VLXEH'   # elements with a branch-current unknown (the controllers of F / H)
+from . import time_stepping
+from .backend import to_host
+from .circuit_mna import ERROR_CURRENT_ATOL, ERROR_VOLTAGE_ATOL, RELTOL, CircuitSystem, StageCoefficients
+from .circuit_netlist import (BRANCH_KINDS, ELEMENT_KINDS, GROUND_NAMES, NONLINEAR_KINDS,  # noqa: F401 (re-exported)
+                              Element, Netlist, parse_netlist)
+from .circuit_sources import SourceSpec, parse_source, parse_value  # noqa: F401 (re-exported)
+
 ANALYSES = ('stationary', 'harmonic', 'transient')
-_SUFFIXES = {'f': 1e-15, 'p': 1e-12, 'n': 1e-9, 'u': 1e-6, 'm': 1e-3, 'k': 1e3, 'meg': 1e6, 'g': 1e9, 't': 1e12}
-_NUMBER = re.compile(r'^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(meg|[fpnumkgt])?[a-z]*$', re.IGNORECASE)
-_WAVEFORM = re.compile(r'\b(SIN|PWL)\s*\(([^)]*)\)', re.IGNORECASE)
 # Element result columns (FieldCircuit.result_table)
 RESULT_COLUMNS = ('element', 'kind', 'voltage_re', 'voltage_im', 'current_re', 'current_im')
 RESULT_UNITS = ('', '', 'V', 'V', 'A', 'A')
+RESPONSE_CACHE_SIZE = 4   # operators whose port responses are kept (keyed operator_changed): response_cache_bytes
+FLUX_ATOL = 1e-9          # [Wb] default absolute tolerance of the port flux-linkage local error
+TIME_MATCH = 1e-9         # relative tolerance of a step's start / stage time against the circuit's (rounding of t + dt)
+
+CircuitRecord = namedtuple('CircuitRecord', 'time currents node_voltages newton_iterations solves')
+CircuitRecord.__doc__ = """One committed transient step: time [s], element currents [A] (netlist.elements order, as in
+result rows), node voltages [V] (netlist.nodes order), the circuit Newton iterations of all its solves and the number
+of coupled solves (field Newton iterations) of the step."""
+
+CircuitQuantity = namedtuple('CircuitQuantity', 'text kind plus minus element unit')
+CircuitQuantity.__doc__ = """A recorded circuit series (circuit_quantity): canonical text ('V(a, b)', 'I(L1)'), kind
+'voltage' (node indices plus / minus in netlist.nodes, -1 = ground) or 'current' (element index in
+netlist.elements), unit 'V' / 'A'."""
+_QUANTITY = re.compile(r'^\s*([VvIi])\s*\(\s*([^,()\s]+)\s*(?:,\s*([^,()\s]+)\s*)?\)\s*$')
+_Responses = namedtuple('_Responses', 'responses projected')     # X [n, m], C^T X [m, m]
+_PortPoint = namedtuple('_PortPoint', 'time values')             # committed port projections (values None: unknown)
+_PortStage = namedtuple('_PortStage', 'coefficients values rate flux_scale')
 
 
-def parse_value(text, what='value') -> float:
-    """Float of a SPICE number with an optional scale suffix (case-insensitive; 'meg' = 1e6, 'm' = 1e-3)."""
-    match = _NUMBER.match(str(text).strip())
+class CircuitNotConverged(RuntimeError):
+    """A transient circuit stage did not converge (message: worst unknown, limiting devices): shrink dt and retake."""
+
+
+def response_cache_bytes(unknowns, ports, value_bytes=16, entries=1) -> float:
+    """Bytes of the cached field responses of `ports` circuit ports over `unknowns` field unknowns (value_bytes 16
+    complex, 8 real): `entries` operators (1 for callers of operator_changed() without a key, up to
+    RESPONSE_CACHE_SIZE with keys)."""
+    if not 1 <= entries <= RESPONSE_CACHE_SIZE:
+        raise ValueError(f'response_cache_bytes: entries must be 1..{RESPONSE_CACHE_SIZE}, got {entries}')
+    return float(entries) * float(unknowns) * float(ports) * float(value_bytes)
+
+
+def circuit_quantity(netlist, text, label='circuit') -> CircuitQuantity:
+    """CircuitQuantity of a series name of a flat Netlist: 'V(node)' (to ground), 'V(node1, node2)' (node1 - node2)
+    or 'I(element)' (from n+ through the element; any element but K); nodes case-sensitive ('0' / 'gnd' ground),
+    element names and the V / I case-insensitive. ValueError naming the nodes / elements otherwise."""
+    match = _QUANTITY.match(str(text))
     if match is None:
-        raise ValueError(f'{what}: cannot read {text!r} as a number (SPICE suffixes f p n u m k meg g t)')
-    scale = _SUFFIXES[match.group(2).lower()] if match.group(2) else 1.0
-    value = float(match.group(1)) * scale
-    if not math.isfinite(value):
-        raise ValueError(f'{what}: {text!r} is not finite')
-    return value
-
-
-@dataclass(frozen=True)
-class SourceSpec:
-    """Values of an independent source: DC, the AC phasor, SIN (vo, va, freq, td, theta, phase_deg) or PWL ((t, v)
-    pairs, times increasing)."""
-    dc: float = 0.0
-    ac: complex = 0j
-    sin: tuple | None = None
-    pwl: tuple | None = None
-
-    def at(self, time) -> float:
-        """Transient value at `time` [s]: SIN / PWL when given (PWL held flat outside its points), else DC."""
-        if self.sin is not None:
-            offset, amplitude, frequency, delay, damping, phase = self.sin
-            if time < delay:
-                return offset + amplitude * math.sin(math.radians(phase))
-            elapsed = time - delay
-            return offset + amplitude * math.exp(-elapsed * damping) * math.sin(
-                2.0 * math.pi * frequency * elapsed + math.radians(phase))
-        if self.pwl is not None:
-            times, values = self.pwl
-            return float(np.interp(time, times, values))
-        return self.dc
-
-
-@dataclass(frozen=True)
-class Element:
-    """One netlist element: name (as written), kind (ELEMENT_KINDS letter), node indices (-1 = ground), value (R, L,
-    C; the gain / transconductance / transresistance of E, G, H, F; k of K; NaN otherwise), source (V / I), device
-    (X: the feature name), control (E / G: the controlling node pair), controller (F / H: the controlling branch
-    element's name as written; K: the two inductor names)."""
-    name: str
-    kind: str
-    nodes: tuple
-    value: float = math.nan
-    source: SourceSpec | None = None
-    device: str = ''
-    control: tuple = ()
-    controller: tuple = ()
-
-
-@dataclass(frozen=True)
-class Netlist:
-    """Parsed netlist: node names (index order, ground excluded), elements in netlist order (K excluded) and the K
-    couplings."""
-    nodes: tuple
-    elements: tuple
-    couplings: tuple = ()
-
-    @property
-    def devices(self) -> tuple:
-        """X elements in netlist order."""
-        return tuple(element for element in self.elements if element.kind == 'X')
-
-    @property
-    def branch_elements(self) -> tuple:
-        """Elements with a branch-current unknown (BRANCH_KINDS) in netlist order."""
-        return tuple(element for element in self.elements if element.kind in BRANCH_KINDS)
-
-    @property
-    def n_unknowns(self) -> int:
-        return len(self.nodes) + len(self.branch_elements)
-
-
-def _source_spec(tokens, label) -> SourceSpec:
-    """SourceSpec of the tokens after a source's nodes."""
-    text = ' '.join(tokens)
-    sin = pwl = None
-    for kind, body in _WAVEFORM.findall(text):
-        values = [parse_value(token, f'{label} {kind.upper()}') for token in body.replace(',', ' ').split()]
-        if kind.upper() == 'SIN':
-            if not 3 <= len(values) <= 6:
-                raise ValueError(f'{label}: SIN(vo va freq [td [theta [phase]]]) takes 3 to 6 values, got '
-                                 f'{len(values)}')
-            sin = tuple(values + [0.0] * (6 - len(values)))
-        else:
-            if len(values) < 2 or len(values) % 2:
-                raise ValueError(f'{label}: PWL needs (time, value) pairs, got {len(values)} numbers')
-            times, levels = np.array(values[0::2]), np.array(values[1::2])
-            if np.any(np.diff(times) <= 0.0):
-                raise ValueError(f'{label}: PWL times must increase')
-            pwl = (times, levels)
-    rest = _WAVEFORM.sub(' ', text).split()
-    dc, ac = 0.0, 0j
-    index = 0
-    while index < len(rest):
-        word = rest[index].upper()
-        if word == 'DC' and index + 1 < len(rest):
-            dc = parse_value(rest[index + 1], f'{label} DC')
-            index += 2
-        elif word == 'AC' and index + 1 < len(rest):
-            magnitude = parse_value(rest[index + 1], f'{label} AC')
-            phase = 0.0
-            if index + 2 < len(rest) and _NUMBER.match(rest[index + 2]):
-                phase = parse_value(rest[index + 2], f'{label} AC phase')
-                index += 1
-            ac = complex(magnitude * np.exp(1j * math.radians(phase)))
-            index += 2
-        elif index == 0 and _NUMBER.match(rest[index]):
-            dc = parse_value(rest[index], f'{label} value')
-            index += 1
-        else:
-            raise ValueError(f'{label}: cannot read {rest[index]!r} (expected DC v, AC mag [phase], SIN(...), PWL(...))')
-    return SourceSpec(dc, ac, sin, pwl)
-
-
-def parse_netlist(text, label='netlist') -> Netlist:
-    """Netlist of the text (module header grammar); ValueError naming the line on any error (also a K naming no
-    inductor, an F / H naming no branch element, a pair coupled twice)."""
-    if not isinstance(text, str) or not text.strip():
-        raise ValueError(f'{label}: the netlist is empty')
-    nodes, elements, couplings, names = {}, [], [], set()
-    lines = {}   # upper-case element name -> where (for the reference checks)
-
-    def node_index(name):
+        raise ValueError(f"{label}: {text!r} is no circuit quantity: write V(node), V(node1, node2) or I(element)")
+    letter, first, second = match.group(1).upper(), match.group(2), match.group(3)
+    canonical = f'{letter}({first}' + (f', {second})' if second is not None else ')')
+    if letter == 'I':
+        if second is not None:
+            raise ValueError(f'{label}: {text!r}: I() takes one element name')
+        names = [element.name.upper() for element in netlist.elements]
+        if first.upper() not in names:
+            raise ValueError(f"{label}: {text!r}: no element {first!r} (elements: "
+                             f"{', '.join(element.name for element in netlist.elements)})")
+        return CircuitQuantity(canonical, 'current', -1, -1, names.index(first.upper()), 'A')
+    nodes = []
+    for name in (first, second if second is not None else GROUND_NAMES[0]):
         if name.lower() in GROUND_NAMES:
-            return -1
-        return nodes.setdefault(name, len(nodes))
-
-    def pair_of(tokens, first, where, name, what):
-        pair = (node_index(tokens[first]), node_index(tokens[first + 1]))
-        if pair[0] == pair[1]:
-            raise ValueError(f'{where}: {name} {what} node {tokens[first]!r} to itself')
-        return pair
-
-    for number, raw in enumerate(text.splitlines(), start=1):
-        line = raw.split(';', 1)[0].strip()
-        if not line or line.startswith('*'):
-            continue
-        where = f'{label} line {number}'
-        tokens = line.split()
-        name = tokens[0]
-        kind = name[0].upper()
-        if kind not in ELEMENT_KINDS:
-            raise ValueError(f'{where}: element {name!r} must start with one of {", ".join(ELEMENT_KINDS)}')
-        if name.upper() in names:
-            raise ValueError(f'{where}: duplicate element name {name!r}')
-        names.add(name.upper())
-        lines[name.upper()] = where
-        if kind == 'K':
-            if len(tokens) != 4:
-                raise ValueError(f'{where}: {name} takes exactly L<a> L<b> k')
-            value = parse_value(tokens[3], f'{where} {name}')
-            if not 0.0 < abs(value) <= 1.0:
-                raise ValueError(f'{where}: {name} needs 0 < |k| <= 1, got {value}')
-            couplings.append(Element(name, kind, (), value=value, controller=(tokens[1], tokens[2])))
-            continue
-        if len(tokens) < 4 and kind != 'V' and kind != 'I':
-            raise ValueError(f'{where}: {name} needs two nodes and a value / feature')
-        if len(tokens) < 3:
-            raise ValueError(f'{where}: {name} needs two nodes')
-        pair = pair_of(tokens, 1, where, name, 'connects')
-        if kind in 'RLC':
-            if len(tokens) != 4:
-                raise ValueError(f'{where}: {name} takes exactly n+ n- value')
-            value = parse_value(tokens[3], f'{where} {name}')
-            if not value > 0.0:
-                raise ValueError(f'{where}: {name} must be > 0, got {value}')
-            elements.append(Element(name, kind, pair, value=value))
-        elif kind in 'VI':
-            elements.append(Element(name, kind, pair, source=_source_spec(tokens[3:], f'{where} {name}')))
-        elif kind in 'EG':
-            if len(tokens) != 6:
-                raise ValueError(f'{where}: {name} takes exactly n+ n- nc+ nc- value')
-            control = pair_of(tokens, 3, where, name, 'is controlled by')
-            elements.append(Element(name, kind, pair, value=parse_value(tokens[5], f'{where} {name}'),
-                                    control=control))
-        elif kind in 'FH':
-            if len(tokens) != 5:
-                raise ValueError(f'{where}: {name} takes exactly n+ n- <branch element> value')
-            elements.append(Element(name, kind, pair, value=parse_value(tokens[4], f'{where} {name}'),
-                                    controller=(tokens[3],)))
+            nodes.append(-1)
+        elif name in netlist.nodes:
+            nodes.append(netlist.nodes.index(name))
         else:
-            if len(tokens) != 4:
-                raise ValueError(f'{where}: {name} takes exactly n+ n- <feature>')
-            elements.append(Element(name, kind, pair, device=tokens[3]))
-    if not elements:
-        raise ValueError(f'{label}: the netlist has no element')
-    kinds = {element.name.upper(): element.kind for element in elements}
-    for element in elements:
-        if element.kind in 'FH':
-            controller = element.controller[0]
-            if kinds.get(controller.upper(), '') not in BRANCH_KINDS or controller.upper() == element.name.upper():
-                raise ValueError(f'{lines[element.name.upper()]}: {element.name} names {controller!r}, which is no '
-                                 f'other element with a branch current ({", ".join(BRANCH_KINDS)})')
-    coupled = set()
-    for coupling in couplings:
-        first, second = (inductor.upper() for inductor in coupling.controller)
-        where = lines[coupling.name.upper()]
-        if kinds.get(first) != 'L' or kinds.get(second) != 'L' or first == second:
-            raise ValueError(f'{where}: {coupling.name} must name two different inductors, got '
-                             f'{coupling.controller[0]!r}, {coupling.controller[1]!r}')
-        if frozenset((first, second)) in coupled:
-            raise ValueError(f'{where}: {coupling.name} couples a pair of inductors coupled before')
-        coupled.add(frozenset((first, second)))
-    devices = [element.device for element in elements if element.kind == 'X']
-    if len(set(devices)) != len(devices):
-        raise ValueError(f'{label}: a feature is named by more than one X element')
-    if not nodes:
-        raise ValueError(f'{label}: every element connects ground to ground')
-    return Netlist(tuple(nodes), tuple(elements), tuple(couplings))
+            raise ValueError(f"{label}: {text!r}: no node {name!r} (nodes: {', '.join(netlist.nodes)}; ground 0 / "
+                             'gnd; node names are case-sensitive)')
+    return CircuitQuantity(canonical, 'voltage', nodes[0], nodes[1], -1, 'V')
 
 
-@dataclass
+@dataclass(eq=False)
 class _Port:
     target: object
     column: np.ndarray
@@ -268,286 +140,454 @@ class _Port:
     offset: complex
 
 
-@dataclass
-class CircuitState:
-    """Transient state after the last accepted step: element voltages (n+ - n-) and currents by element name, time."""
-    time: float = 0.0
-    voltages: dict = field(default_factory=dict)
-    currents: dict = field(default_factory=dict)
-
-
 class FieldCircuit:
-    """An external circuit held by a field physics (its `circuit` attribute): the MNA of the netlist with the field
-    devices (X elements) as V = Z I + V0 of the field's Schur complement. Harmonic (solve_harmonic, the physics' omega)
-    or backward-Euler transient (solve_transient, then commit() once the step is accepted)."""
+    """An external circuit held by a field physics (its `circuit` attribute): a CircuitSystem of the netlist with the
+    field devices (X elements) as V = Z I + V0 of the field's Schur complement. Stationary (solve_stationary), harmonic
+    (solve_harmonic, the physics' omega) or transient (solve_transient, then commit() / discard()); module header:
+    protocols. Keyword options go to CircuitSystem (reltol, vntol, abstol, gmin, event_fraction)."""
 
-    def __init__(self, netlist_text, label='external_circuit'):
+    def __init__(self, netlist_text, label='external_circuit', **options):
         self.label = label
         self.netlist = parse_netlist(netlist_text, label)
-        self._device_names = {element.device for element in self.netlist.devices}
-        self._responses = None     # (n_unknowns, k) field solutions per port column, None after an operator change
-        self.state = CircuitState()
-        self.last = None            # {element name: (voltage, current)} of the last solve
-        self.last_kind = ''         # 'stationary' | 'harmonic' | 'transient'
-        self.history = []           # transient: (time, {element: current}) per committed step
-        self._pending = None        # transient: (state, history row) of the last solve until commit()
+        self.system = CircuitSystem(self.netlist, label, **options)
+        self._device_names = frozenset(element.device for element in self.netlist.devices)
+        self._n_ports = len(self.system.port_names)
+        self._nonlinear = tuple(element.name for element in self.netlist.nonlinear_elements)
+        self._responses = OrderedDict()    # operator key -> _Responses (LRU, at most RESPONSE_CACHE_SIZE)
+        self._revision = 0
+        self._operator_key = ('revision', 0)
         self.n_solves = 0
+        self.reset()
 
     @property
     def n_rows(self) -> int:
-        """MNA unknowns (non-ground nodes + V, L and X branch currents)."""
-        return self.netlist.n_unknowns
+        """Circuit unknowns (non-ground nodes, diode RS internal nodes, V L X E H branch currents)."""
+        return self.system.size
 
     @property
     def device_names(self) -> frozenset:
-        return frozenset(self._device_names)
+        return self._device_names
 
     def drives(self, target) -> bool:
         """Whether an X element names this coil / terminal (its .name is the feature name)."""
         return getattr(target, 'name', None) in self._device_names
 
-    def operator_changed(self) -> None:
-        """The field operator was rebuilt: the cached port responses are stale."""
-        self._responses = None
+    def operator_changed(self, key=None) -> None:
+        """The field operator was rebuilt. No key: every cached port response is stale (forgotten). A hashable key
+        identifying the new operator completely: that operator's cached responses are reused when it recurs (LRU of
+        RESPONSE_CACHE_SIZE); a material / geometry change must still call operator_changed() without a key."""
+        if key is None:
+            self._revision += 1
+            self._responses.clear()
+            self._operator_key = ('revision', self._revision)
+        else:
+            self._operator_key = ('key', key)
 
-    def reset(self) -> None:
-        """Back to rest (a rerun from t = 0): transient state and history cleared."""
-        self.state = CircuitState()
+    def reset(self, time=0.0) -> None:
+        """Back to the initial state at `time` (a rerun: the IC= values, switch states from 0 V, no history, no pending
+        step, port projections unknown, counters and the stationary warm start cleared); the response cache stays."""
+        time = float(time)
+        system = self.system
+        system.reset(time)
+        system.operating = None
+        system.last = None
+        for name in system.counters:
+            system.counters[name] = 0
         self.history = []
-        self.last = None
-        self._pending = None
+        self.last_kind = ''          # 'stationary' | 'harmonic' | 'transient'
+        self._solution = None        # Solution / HarmonicResult of the last solve
+        self._last_values = None     # its {element: (voltage, current)} (lazy)
+        self._steps = 0              # committed steps since reset
+        self._step_iterations = 0    # circuit Newton iterations of the pending step's solves
+        self._step_solves = 0        # coupled solves of the pending step
+        self._port_points = [_PortPoint(time, np.zeros(0) if self._n_ports == 0 else None)]
+        self._port_rate = None       # port projection rate of the step that reached the committed point
+        self._port_pending = []      # _PortStage per pending stage
 
     # --- field coupling ---------------------------------------------------------
-    def solve_stationary(self, physics, host, rhs) -> np.ndarray:
-        """Field solution of a stationary (DC) solve with the circuit closed through the devices: the sources' DC
-        values, inductors shorted, capacitors open (the physics' ports give its DC device relations)."""
-        return self._coupled_solve(physics, host, rhs, lambda impedance, open_voltage, ports: self._solve_mna(
-            'stationary', ports=ports, impedance=impedance, open_voltage=open_voltage))
+    def solve_stationary(self, physics, host, rhs):
+        """Field solution of a stationary (DC) solve with the circuit closed through the devices: the operating point
+        at the sources' DC values (inductors shorted, capacitors open; the physics' ports give its DC device
+        relations). RuntimeError when no operating point is found (every continuation's diagnosis)."""
+        return self._coupled_solve(physics, host, rhs, 'stationary')
 
-    def solve_harmonic(self, physics, host, rhs) -> np.ndarray:
-        """Field solution of the harmonic solve at physics.omega with the circuit closed through the devices."""
-        omega = float(physics.omega)
-        return self._coupled_solve(physics, host, rhs, lambda impedance, open_voltage, ports: self._solve_mna(
-            'harmonic', omega=omega, ports=ports, impedance=impedance, open_voltage=open_voltage))
+    def solve_harmonic(self, physics, host, rhs):
+        """Field solution of the harmonic solve at physics.omega with the circuit closed through the devices (linear
+        netlists only)."""
+        if self._nonlinear:
+            raise ValueError(f'{self.label}: {", ".join(self._nonlinear)}: nonlinear elements (D / S / M / Q) cannot '
+                             'enter a field-coupled harmonic solve (no operating point to linearise at); use R L C K V '
+                             'I E F G H X, or a transient study')
+        return self._coupled_solve(physics, host, rhs, 'harmonic', omega=float(physics.omega))
 
-    def solve_transient(self, physics, host, rhs, time, dt) -> np.ndarray:
-        """Field solution of one backward-Euler step to `time` (step dt) with the circuit closed, from the committed
-        state; the result is pending until commit() (a Newton loop may solve the step again)."""
-        if not (math.isfinite(dt) and dt > 0.0):
-            raise ValueError(f'{self.label}: a transient circuit step needs a finite dt > 0, got {dt}')
-        return self._coupled_solve(physics, host, rhs, lambda impedance, open_voltage, ports: self._solve_mna(
-            'transient', time=float(time), dt=float(dt), ports=ports, impedance=impedance, open_voltage=open_voltage))
+    def solve_transient(self, physics, host, rhs, time, dt, coefficients=None):
+        """Field solution of one transient stage with the circuit closed, from the committed state; pending until
+        commit() (a Newton loop may solve the stage again). coefficients None: a backward-Euler step to `time` over dt
+        (module header); else the StageCoefficients of stage_coefficients(...), `time` its stage time and dt its step.
+        CircuitNotConverged when the circuit's Newton fails."""
+        time, dt = float(time), float(dt)
+        if not (math.isfinite(dt) and dt > 0.0 and math.isfinite(time)):
+            raise ValueError(f'{self.label}: a transient circuit step needs a finite time and dt > 0, got {time}, {dt}')
+        if coefficients is None:
+            self._anchor(time - dt, dt)
+            coefficients = self.system.stage_coefficients('backward_euler', dt)._replace(time=time)
+        else:
+            if not isinstance(coefficients, StageCoefficients):
+                raise TypeError(f'{self.label}: coefficients must be StageCoefficients (stage_coefficients), got '
+                                f'{type(coefficients).__name__}')
+            if (abs(coefficients.time - time) > TIME_MATCH * max(abs(time), dt)
+                    or abs(coefficients.dt - dt) > TIME_MATCH * dt):
+                raise ValueError(f'{self.label}: the stage coefficients are for t = {coefficients.time:.12g} s, dt = '
+                                 f'{coefficients.dt:.9g} s but the solve is at t = {time:.12g} s, dt = {dt:.9g} s')
+        return self._coupled_solve(physics, host, rhs, 'transient', coefficients=coefficients)
 
     def _ports(self, physics, host) -> list:
         """The physics' ports in netlist X order; ValueError when they do not match the X elements one to one."""
         given = {}
         for target, column, scale, series, offset in physics.circuit_ports(host):
-            given[target.name] = _Port(target, np.asarray(column), complex(scale), complex(series), complex(offset))
+            given[target.name] = _Port(target, to_host(column), scale, series, offset)
         missing = sorted(self._device_names - set(given))
         extra = sorted(set(given) - self._device_names)
         if missing or extra:
             raise ValueError(f'{self.label}: X elements name {", ".join(missing) or "-"} but the physics has no '
                              f"circuit-driven feature of that name; circuit-driven features {', '.join(extra) or '-'} "
                              'are named by no X element')
-        return [given[element.device] for element in self.netlist.devices]
+        return [given[name] for name in self.system.port_names]
 
-    def _coupled_solve(self, physics, host, rhs, solve_mna) -> np.ndarray:
+    def _port_responses(self, physics, ports, columns, size) -> _Responses:
+        """Cached (X, C^T X) of the current operator (solved and stored when missing)."""
+        key = self._operator_key
+        entry = self._responses.get(key)
+        if entry is not None and entry.responses.shape == (size, len(ports)):
+            self._responses.move_to_end(key)
+            return entry
+        responses = np.stack([to_host(physics.circuit_solve(port.column)) for port in ports], axis=1)
+        entry = _Responses(responses, columns.T @ responses)
+        self._responses[key] = entry
+        self._responses.move_to_end(key)
+        while len(self._responses) > RESPONSE_CACHE_SIZE:
+            self._responses.popitem(last=False)
+        return entry
+
+    def _coupled_solve(self, physics, host, rhs, analysis, *, omega=None, coefficients=None):
+        system = self.system
         ports = self._ports(physics, host)
-        base = np.asarray(physics.circuit_solve(rhs))
+        base = to_host(physics.circuit_solve(rhs))
+        impedance = open_voltage = None
+        if ports:
+            columns = np.stack([port.column for port in ports], axis=1)
+            responses, projected = self._port_responses(physics, ports, columns, base.size)
+            scales = np.array([port.voltage_scale for port in ports])
+            base_projection = columns.T @ base
+            impedance = scales[:, None] * projected + np.diag([port.series for port in ports])
+            open_voltage = scales * base_projection + np.array([port.offset for port in ports])
+        if analysis == 'stationary':
+            warm = system.operating
+            solution = system.operating_point(None, impedance, open_voltage, x0=None if warm is None else warm.x)
+        elif analysis == 'harmonic':
+            solution = system.harmonic(omega, impedance, open_voltage)
+        else:
+            solution = system.stage(coefficients, impedance, open_voltage)
+            self._step_iterations += solution.iterations
+            self._step_solves += 1
+            if not solution.converged:
+                self._port_pending = self._port_pending[:coefficients.stage]
+                raise CircuitNotConverged(solution.message)
+        self._solution = solution
+        self._last_values = None
+        self.last_kind = analysis
+        self.n_solves += 1
         if not ports:
-            solve_mna(np.zeros((0, 0), dtype=np.complex128), np.zeros(0, dtype=np.complex128), ports)
+            if analysis == 'transient':
+                self._record_ports(coefficients, np.zeros(0), np.zeros(0))
             return base
-        if self._responses is None or self._responses.shape != (base.size, len(ports)):
-            self._responses = np.stack([np.asarray(physics.circuit_solve(port.column)) for port in ports], axis=1)
-        columns = np.stack([port.column for port in ports], axis=1)
-        scales = np.array([port.voltage_scale for port in ports])
-        impedance = scales[:, None] * (columns.T @ self._responses) + np.diag([port.series for port in ports])
-        open_voltage = scales * (columns.T @ base) + np.array([port.offset for port in ports])
-        currents = solve_mna(impedance, open_voltage, ports)
+        currents = system.port_currents(solution)
         for port, current in zip(ports, currents):
             port.target.circuit_current = complex(current)
-        return base + self._responses @ currents
+        if analysis == 'transient':
+            self._record_ports(coefficients, np.real(base_projection + projected @ currents),
+                               np.real(scales) / coefficients.c)
+        return base + responses @ currents
 
-    # --- MNA ----------------------------------------------------------------------
-    def _solve_mna(self, mode, omega=0.0, time=0.0, dt=None, ports=(), impedance=None, open_voltage=None):
-        """Dense complex MNA solve (stationary: DC values, L shorted, C open; harmonic: phasors at omega; transient:
-        backward Euler from self.state); returns the X branch currents in netlist order and records the element
-        voltages / currents."""
-        if mode not in ANALYSES:
-            raise ValueError(f'{self.label}: unknown circuit analysis {mode!r}')
-        netlist = self.netlist
-        n_nodes = len(netlist.nodes)
-        size = netlist.n_unknowns
-        matrix = np.zeros((size, size), dtype=np.complex128)
-        rhs = np.zeros(size, dtype=np.complex128)
-        branch = {element.name: n_nodes + k for k, element in enumerate(netlist.branch_elements)}
-        by_name = {name.upper(): row for name, row in branch.items()}   # F / H / K references, case-insensitive
-        device_rows = [branch[element.name] for element in netlist.devices]
-        transient = mode == 'transient'
-        previous = self.state
+    # --- transient state ----------------------------------------------------------
+    def _anchor(self, start, dt) -> None:
+        """Check that a step starts at the committed time; before the first committed step the reset state moves to
+        `start` (the field's start time)."""
+        committed = self.system.time
+        if abs(committed - start) <= TIME_MATCH * max(abs(start), dt):
+            return
+        if self._steps == 0 and not self.system.pending:
+            values = self._port_points[0].values
+            self.system.reset(start)
+            self._port_points = [_PortPoint(start, values)]
+            return
+        raise RuntimeError(f'{self.label}: the field steps from t = {start:.12g} s but the circuit is committed at '
+                           f't = {committed:.12g} s (commit() every accepted step, discard() a rejected one, restore() '
+                           'the snapshot() of a restored field state, or reset())')
 
-        def stamp(row, column, value):
-            if row >= 0 and column >= 0:
-                matrix[row, column] += value
+    def stage_coefficients(self, scheme, dt, dt_previous=None, stage=0, *, start=None) -> StageCoefficients:
+        """CircuitSystem.stage_coefficients from the committed time (dt_previous None: restart, backward Euler);
+        start = the field's step start, checked against the committed time (and the reset state moved to it before
+        the first committed step)."""
+        if start is not None:
+            self._anchor(float(start), float(dt))
+        return self.system.stage_coefficients(scheme, dt, dt_previous, stage)
 
-        def conductance(nodes, value):
-            p, n = nodes
-            stamp(p, p, value)
-            stamp(n, n, value)
-            stamp(p, n, -value)
-            stamp(n, p, -value)
+    def stage_count(self, scheme, dt_previous) -> int:
+        """Stages of one step (2: TR-BDF2 with history, else 1)."""
+        return self.system.stage_count(scheme, dt_previous)
 
-        def transconductance(nodes, control, value):   # current value (v(c+) - v(c-)) leaving p, entering n
-            for row, sign in zip(nodes, (1.0, -1.0)):
-                stamp(row, control[0], sign * value)
-                stamp(row, control[1], -sign * value)
+    def _record_ports(self, coefficients, values, flux_scale) -> None:
+        """Pending port projections of a stage with their stage rate (None when a history value is unknown)."""
+        c = coefficients
+        terms = [(c.w_n, self._port_points[0].values)]
+        if c.w_previous:
+            terms.append((c.w_previous, self._port_points[1].values if len(self._port_points) > 1 else None))
+        if c.w_rate:
+            terms.append((c.w_rate, self._port_rate))
+        if c.w_stage:
+            terms.append((c.w_stage, self._port_pending[0].values if self._port_pending else None))
+        rate = c.c * values
+        for weight, history in terms:
+            if history is None:
+                rate = None
+                break
+            rate = rate + weight * history
+        self._port_pending = self._port_pending[:c.stage] + [_PortStage(c, values, rate, flux_scale)]
 
-        def inject(nodes, current):   # current into node p, out of node n
-            p, n = nodes
-            if p >= 0:
-                rhs[p] += current
-            if n >= 0:
-                rhs[n] -= current
+    def set_port_start(self, projections) -> None:
+        """Port projections column_k . x of the committed field state (netlist X order) after reset(), before the
+        first step: the history point of the port flux-linkage local error."""
+        if self._steps or self.system.pending:
+            raise RuntimeError(f'{self.label}: set_port_start only after reset(), before the first step')
+        values = np.real(np.asarray(to_host(projections))).astype(np.float64).reshape(-1)
+        if values.size != self._n_ports or not np.all(np.isfinite(values)):
+            raise ValueError(f'{self.label}: set_port_start needs {self._n_ports} finite projections, got {values}')
+        self._port_points = [_PortPoint(self._port_points[0].time, values)]
 
-        def branch_kcl(nodes, row):   # the branch current leaves p and enters n
-            p, n = nodes
-            stamp(p, row, 1.0)
-            stamp(n, row, -1.0)
-            stamp(row, p, 1.0)
-            stamp(row, n, -1.0)
-
-        for element in netlist.elements:
-            kind, nodes = element.kind, element.nodes
-            if kind == 'R':
-                conductance(nodes, 1.0 / element.value)
-            elif kind == 'C':
-                if transient:
-                    conductance(nodes, element.value / dt)
-                    inject(nodes, element.value / dt * previous.voltages.get(element.name, 0.0))
-                elif mode == 'harmonic':
-                    conductance(nodes, 1j * omega * element.value)
-            elif kind == 'L':
-                row = branch[element.name]
-                branch_kcl(nodes, row)
-                if transient:
-                    matrix[row, row] -= element.value / dt
-                    rhs[row] -= element.value / dt * previous.currents.get(element.name, 0.0)
-                elif mode == 'harmonic':
-                    matrix[row, row] -= 1j * omega * element.value
-            elif kind == 'V':
-                row = branch[element.name]
-                branch_kcl(nodes, row)
-                rhs[row] = self._source_value(element, mode, time)
-            elif kind == 'I':
-                inject(nodes, -self._source_value(element, mode, time))   # from n+ through the source to n-
-            elif kind == 'E':
-                row = branch[element.name]
-                branch_kcl(nodes, row)
-                stamp(row, element.control[0], -element.value)
-                stamp(row, element.control[1], element.value)
-            elif kind == 'G':
-                transconductance(nodes, element.control, element.value)
-            elif kind == 'H':
-                row = branch[element.name]
-                branch_kcl(nodes, row)
-                matrix[row, by_name[element.controller[0].upper()]] -= element.value
-            elif kind == 'F':
-                controller = by_name[element.controller[0].upper()]
-                stamp(nodes[0], controller, element.value)
-                stamp(nodes[1], controller, -element.value)
-            else:
-                branch_kcl(nodes, branch[element.name])
-        if mode != 'stationary':   # K: v_a gains M dI_b / dt and v_b M dI_a / dt (nothing at DC)
-            inductors = {element.name.upper(): element for element in netlist.elements if element.kind == 'L'}
-            for coupling in netlist.couplings:
-                first, second = (name.upper() for name in coupling.controller)
-                mutual = coupling.value * math.sqrt(inductors[first].value * inductors[second].value)
-                for row, other in ((by_name[first], inductors[second]), (by_name[second], inductors[first])):
-                    if transient:
-                        matrix[row, branch[other.name]] -= mutual / dt
-                        rhs[row] -= mutual / dt * previous.currents.get(other.name, 0.0)
-                    else:
-                        matrix[row, branch[other.name]] -= 1j * omega * mutual
-        if device_rows:
-            rows = np.asarray(device_rows)
-            matrix[np.ix_(rows, rows)] -= impedance
-            rhs[rows] += open_voltage
-        try:
-            solution = np.linalg.solve(matrix, rhs)
-        except np.linalg.LinAlgError as exc:
-            raise ValueError(f'{self.label}: the circuit equations are singular (a floating node, a loop of voltage '
-                             'sources / inductors at DC, or a cut set of current sources / capacitors): '
-                             f'{exc}') from exc
-        if not np.all(np.isfinite(solution)):
-            raise ValueError(f'{self.label}: the circuit solve gave non-finite values')
-        self._record(mode, solution, branch, omega, time, dt)
-        return solution[rows] if device_rows else np.zeros(0, dtype=np.complex128)
-
-    @staticmethod
-    def _source_value(element, mode, time) -> complex:
-        """V / I source value of an analysis: DC, the AC phasor, or the transient waveform at `time`."""
-        if mode == 'transient':
-            return element.source.at(time)
-        return element.source.dc if mode == 'stationary' else element.source.ac
-
-    def _record(self, mode, solution, branch, omega, time, dt):
-        """Element voltages / currents of a solve; transient: the new state and a history row."""
-        def node_voltage(index):
-            return solution[index] if index >= 0 else 0.0
-
-        transient = mode == 'transient'
-        previous = self.state
-        by_name = {name.upper(): row for name, row in branch.items()}
-        last = {}
-        for element in self.netlist.elements:
-            voltage = complex(node_voltage(element.nodes[0]) - node_voltage(element.nodes[1]))
-            if element.kind == 'R':
-                current = voltage / element.value
-            elif element.kind == 'C':
-                current = (element.value / dt * (voltage - previous.voltages.get(element.name, 0.0)) if transient
-                           else 1j * omega * element.value * voltage if mode == 'harmonic' else 0j)
-            elif element.kind == 'I':
-                current = complex(self._source_value(element, mode, time))
-            elif element.kind == 'G':
-                control = element.control
-                current = element.value * complex(node_voltage(control[0]) - node_voltage(control[1]))
-            elif element.kind == 'F':
-                current = element.value * complex(solution[by_name[element.controller[0].upper()]])
-            else:
-                current = complex(solution[branch[element.name]])
-            last[element.name] = (voltage, complex(current))
-        self.last = last
-        self.last_kind = mode
-        self.n_solves += 1
-        if transient:   # pending until commit(): a Newton loop solves one step several times
-            self._pending = (CircuitState(time, {name: values[0].real for name, values in last.items()},
-                                          {name: values[1].real for name, values in last.items()}),
-                             (time, {name: values[1].real for name, values in last.items()}))
-
-    def commit(self) -> None:
-        """Accept the last transient solve as the step: its element voltages / currents become the state the next
-        step starts from (capacitor voltages, inductor currents) and a history row."""
-        if self._pending is None:
+    def commit(self) -> tuple:
+        """Accept the pending step: the circuit's committed state (history, rates, switch states), the port
+        projections and a history row. Returns the switches flipped at the step end (non-empty: the next step restarts
+        by backward Euler)."""
+        system = self.system
+        pending = system.pending
+        if not pending:
             raise RuntimeError(f'{self.label}: commit() without a transient solve')
-        self.state, row = self._pending
-        self.history.append(row)
-        self._pending = None
+        last = pending[-1]
+        if not all(solution.converged for solution in pending):
+            raise RuntimeError(f'{self.label}: the pending step did not converge: {last.message}')
+        if len(self._port_pending) != len(pending) or self._port_pending[-1].coefficients is not last.coefficients:
+            raise RuntimeError(f'{self.label}: the pending port projections do not match the pending circuit stages '
+                               '(solve every stage through solve_transient)')
+        port = self._port_pending[-1]
+        flipped = system.commit()
+        values = system.element_values(last)
+        currents = np.array([float(values[element.name][1]) for element in self.netlist.elements])
+        self.history.append(CircuitRecord(last.time, currents, last.x[:len(self.netlist.nodes)].copy(),
+                                          self._step_iterations, self._step_solves))
+        point = _PortPoint(last.time, port.values)
+        if last.coefficients.restart:
+            self._port_points = [point, self._port_points[0]]
+        else:
+            self._port_points = [point] + self._port_points[:3]
+        self._port_rate = port.rate
+        self._port_pending = []
+        self._steps += 1
+        self._step_iterations = self._step_solves = 0
+        return flipped
+
+    def discard(self) -> None:
+        """Drop the pending step (rejected, failed or retaken): the committed state is untouched."""
+        self.system.discard()
+        self._port_pending = []
+        self._step_iterations = self._step_solves = 0
+
+    def flip_switches(self, names) -> None:
+        """Flip voltage-controlled switches at the committed time (a 'start' SwitchEvent, after discard())."""
+        self.system.flip_switches(names)
+
+    def snapshot(self) -> dict:
+        """The committed transient state (circuit history and switch states, port projections, history rows, the
+        last solve) for restore(): what a field solver's solution_state keeps beside its own state (time continuity).
+        RuntimeError with a pending step."""
+        return {'system': self.system.snapshot(), 'history': list(self.history), 'steps': self._steps,
+                'port_points': list(self._port_points), 'port_rate': self._port_rate, 'last_kind': self.last_kind,
+                'solution': self._solution,
+                'last_values': self._last_values if self.last_kind == 'periodic' else None}
+
+    def restore(self, snapshot) -> None:
+        """Back to a snapshot() of this circuit (no pending step; the response cache and counters stay)."""
+        self.system.restore(snapshot['system'])
+        self.history = list(snapshot['history'])
+        self._steps = snapshot['steps']
+        self._port_points = list(snapshot['port_points'])
+        self._port_rate = snapshot['port_rate']
+        self._port_pending = []
+        self.last_kind = snapshot['last_kind']
+        self._solution = snapshot['solution']
+        self._last_values = snapshot.get('last_values')   # kept for a periodic state (its solution is no one solve)
+        self._step_iterations = self._step_solves = 0
+
+    # --- events, breakpoints, local error -----------------------------------------
+    def switch_event(self):
+        """SwitchEvent of the pending step or None (core.circuit_mna header: start / inside / end)."""
+        return self.system.switch_event()
+
+    def breakpoints(self, t0, t1) -> np.ndarray:
+        """Sorted times in (t0, t1] to land on: source waveform corners, time-controlled switch crossings."""
+        return self.system.breakpoints(t0, t1)
+
+    def local_error(self) -> np.ndarray:
+        """Signed local error of the circuit's element charges y of the pending step (CircuitSystem.local_error)."""
+        return self.system.local_error()
+
+    def error_norm(self, error=None, **options) -> float:
+        """Weighted circuit local-error norm, 1 = on tolerance (CircuitSystem.error_norm: rtol, voltage_atol,
+        current_atol, kind)."""
+        return self.system.error_norm(error, **options)
+
+    def port_flux_error(self, *, scales=None, rtol=RELTOL, atol=FLUX_ATOL, kind='max') -> float:
+        """Weighted norm (1 = on tolerance) of the local error of the port flux linkages lambda_k = scale_k (column_k
+        . x) of the pending step: scales None = voltage_scale / c of the last stage (module header), else per port;
+        BDF from the committed projections since the last restart, TR-BDF2 from the stage rates; weights rtol
+        max(|lambda_new|, |lambda_n|) + atol [Wb]. 0 without ports. RuntimeError when the projections of the reset
+        state are needed but unknown (set_port_start)."""
+        pending = self.system.pending
+        if not pending:
+            raise RuntimeError(f'{self.label}: no pending step')
+        last_stage = pending[-1]
+        coefficients = last_stage.coefficients
+        if (not all(solution.converged for solution in pending)
+                or coefficients.stage != self.system.stage_count(coefficients.scheme, coefficients.dt_previous) - 1):
+            raise RuntimeError(f'{self.label}: the pending step is not fully solved')
+        if not self._port_pending or self._port_pending[-1].coefficients is not coefficients:
+            raise RuntimeError(f'{self.label}: the pending port projections do not match the pending circuit stage')
+        if self._n_ports == 0:
+            return 0.0
+        last = self._port_pending[-1]
+        scale = last.flux_scale if scales is None else np.asarray(scales, dtype=np.float64).reshape(-1)
+        if scale.shape != (self._n_ports,):
+            raise ValueError(f'{self.label}: port_flux_error needs {self._n_ports} scales, got {scale.shape}')
+        unknown = (f'{self.label}: the port projections of the reset state are unknown: call set_port_start(column . '
+                   'x_start) after reset()')
+        if coefficients.scheme == 'tr_bdf2' and not coefficients.restart:
+            rates = (self._port_rate, self._port_pending[0].rate, last.rate)
+            if any(rate is None for rate in rates):
+                raise RuntimeError(unknown)
+            error = time_stepping.tr_bdf2_local_error(coefficients.dt, *rates)
+        else:
+            count = 2 if coefficients.restart else coefficients.order + 2
+            points = [_PortPoint(coefficients.time, last.values)]
+            for point in self._port_points[:count - 1]:
+                if point.values is None:
+                    break
+                points.append(point)
+            if len(points) < 2:
+                raise RuntimeError(unknown)
+            error = time_stepping.bdf_local_error(coefficients.order, [p.time for p in points],
+                                                  [p.values for p in points])
+        previous = self._port_points[0].values
+        return time_stepping.error_norm(scale * error, scale * last.values,
+                                        None if previous is None else scale * previous, rtol=rtol, atol=atol,
+                                        kind=kind)
+
+    def step_error(self, *, rtol=RELTOL, voltage_atol=ERROR_VOLTAGE_ATOL, current_atol=ERROR_CURRENT_ATOL,
+                   flux_atol=FLUX_ATOL, flux_scales=None, kind='max') -> float:
+        """Local-error norm of the pending step for a step controller: the larger of the circuit's error_norm and the
+        port flux linkages' port_flux_error (1 = on tolerance)."""
+        return max(self.error_norm(rtol=rtol, voltage_atol=voltage_atol, current_atol=current_atol, kind=kind),
+                   self.port_flux_error(scales=flux_scales, rtol=rtol, atol=flux_atol, kind=kind))
+
+    def diagnostics(self) -> dict:
+        """CircuitSystem.diagnostics plus the solves and cached port responses."""
+        return dict(self.system.diagnostics(), coupled_solves=self.n_solves, cached_responses=len(self._responses))
+
+    def set_periodic(self, results, period, n_samples) -> None:
+        """Publish a periodic steady state found outside the circuit's own analyses (a field's harmonic balance that
+        closes the circuit rows itself, CircuitSystem.harmonic_operator): results = one CircuitSystem HarmonicResult per
+        kept harmonic order (omega = order x 2 pi / period, its x, the sources' phasors of that order; the dc real),
+        synthesised x(t) = Re sum_k X_k exp(j omega_k t) at n_samples + 1 times t_i = i period / n_samples, i = 0 ..
+        n_samples (first = last: a trapezoid over them integrates the period exactly) into `history` (series(),
+        circuit_probe; Newton iterations and coupled solves 0) and result_table() (last_kind 'periodic': the rows at
+        t = period, real, beside the period's series). Replaces the history (reset() first)."""
+        period, n_samples = float(period), int(n_samples)
+        if not (math.isfinite(period) and period > 0.0 and n_samples >= 1):
+            raise ValueError(f'{self.label}: set_periodic needs a period > 0 and n_samples >= 1, got {period}, '
+                             f'{n_samples}')
+        times = np.arange(n_samples + 1) * (period / n_samples)
+        times[-1] = period
+        elements = self.netlist.elements
+        n_nodes = len(self.netlist.nodes)
+        currents = np.zeros((times.size, len(elements)))
+        voltages = np.zeros((times.size, len(elements)))
+        nodes = np.zeros((times.size, n_nodes))
+        for result in results:
+            phases = np.exp(1j * float(result.omega) * times)[:, None]
+            values = self.system.element_values(result)
+            voltages += np.real(phases * np.array([complex(values[element.name][0]) for element in elements]))
+            currents += np.real(phases * np.array([complex(values[element.name][1]) for element in elements]))
+            nodes += np.real(phases * np.asarray(result.x)[None, :n_nodes])
+        self.history = [CircuitRecord(float(time), currents[i].copy(), nodes[i].copy(), 0, 0)
+                        for i, time in enumerate(times)]
+        self.last_kind = 'periodic'
+        self._solution = tuple(results)
+        self._last_values = {element.name: (complex(voltages[-1, k]), complex(currents[-1, k]))
+                             for k, element in enumerate(elements)}
 
     # --- results ------------------------------------------------------------------
+    @property
+    def last(self):
+        """{element name: (voltage, current)} (complex) of the last solve, None before one."""
+        if self._solution is None:
+            return None
+        if self._last_values is None:
+            self._last_values = {name: (complex(voltage), complex(current)) for name, (voltage, current)
+                                 in self.system.element_values(self._solution).items()}
+        return self._last_values
+
     def result_table(self) -> dict:
         """'table' result of the last solve: one row per element [element, kind, voltage re / im, current re / im]
-        (transient: real values, plus 'times' and per element 'current_<name>' series)."""
-        if self.last is None:
+        (transient: real values, plus the committed steps' 'times', per element 'current_<name>', per node
+        'voltage_<node>', 'newton_iterations' and 'coupled_solves' series; periodic (set_periodic): the values at the
+        period's end and the 'times', current_ and voltage_ series of one period)."""
+        last = self.last
+        if last is None:
             raise RuntimeError(f'{self.label}: no circuit solve yet')
-        rows = [[element.name, ELEMENT_KINDS[element.kind], *self._parts(self.last[element.name])]
+        rows = [[element.name, ELEMENT_KINDS[element.kind], *self._parts(last[element.name])]
                 for element in self.netlist.elements]
         result = {'kind': 'table', 'columns': list(RESULT_COLUMNS), 'units': list(RESULT_UNITS), 'rows': rows,
                   'analysis': self.last_kind}
-        if self.last_kind == 'transient' and self.history:
-            result['times'] = [time for time, _ in self.history]
-            for element in self.netlist.elements:
-                result[f'current_{element.name}'] = [currents[element.name] for _, currents in self.history]
+        if self.last_kind in ('transient', 'periodic') and self.history:
+            history = self.history
+            result['times'] = [record.time for record in history]
+            currents = np.array([record.currents for record in history])
+            for k, element in enumerate(self.netlist.elements):
+                result[f'current_{element.name}'] = currents[:, k].tolist()
+            voltages = np.array([record.node_voltages for record in history])
+            for k, node in enumerate(self.netlist.nodes):
+                result[f'voltage_{node}'] = voltages[:, k].tolist()
+            if self.last_kind == 'transient':
+                result['newton_iterations'] = [record.newton_iterations for record in history]
+                result['coupled_solves'] = [record.solves for record in history]
         return result
+
+    def series(self, quantity) -> tuple:
+        """(times [s], values, CircuitQuantity) of a node voltage or element current (circuit_quantity text or a
+        CircuitQuantity of this netlist) over the committed transient steps since reset (float64 arrays, empty
+        before the first step; the reset state is no sample), or after set_periodic over one period (t = 0 .. period,
+        both ends)."""
+        if not isinstance(quantity, CircuitQuantity):
+            quantity = circuit_quantity(self.netlist, quantity, self.label)
+        history = self.history
+        times = np.array([record.time for record in history], dtype=np.float64)
+        if quantity.kind == 'current':
+            values = np.array([record.currents[quantity.element] for record in history], dtype=np.float64)
+        else:
+            values = np.zeros(times.size)
+            for node, sign in ((quantity.plus, 1.0), (quantity.minus, -1.0)):
+                if node >= 0:
+                    values += sign * np.array([record.node_voltages[node] for record in history], dtype=np.float64)
+        return times, values, quantity
 
     @staticmethod
     def _parts(values):

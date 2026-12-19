@@ -1,4 +1,4 @@
-"""Self-tests of the 3D Lorentz force (lorentz3d totals, the LorentzForceSolver hook and the coupling
+"""Self-tests of the 3D Lorentz force (core.body_totals totals, the LorentzForceSolver hook and the coupling
 magnetic_solid_lorentz_force_3d): a square coil in a uniform external field on a uniform tensor mesh (magnetostatics_3d;
 torque m x B against I times the flux-linkage change of an axial field, zero net force, and the solid_mechanics_3d
 body force it receives integrating to the same torque), and a straight solid-conductor bar in a uniform applied field

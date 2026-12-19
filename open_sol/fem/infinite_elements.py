@@ -1,8 +1,9 @@
 """Infinite-element coordinate maps (physics-neutral): InfiniteElementMap stretches a layer of elements around the
 modelled region onto the unbounded exterior by the rational depth map s -> s P / (P - s) (Cartesian per axis,
 cylindrical about an axis or in the plane, spherical about a centre), with the mapped points and Jacobian F = dx'/dx at
-quadrature points, the scalar-Laplace tensor factor det F F^-1 C F^-T and the 2D curl (Piola) transform of planar A_z /
-axisymmetric A_phi; infinite_element_map derives a map from a mesh and the layer's elements. Host numpy."""
+quadrature points, the scalar-Laplace tensor factor det F F^-1 C F^-T, the 3D Nedelec (H(curl)) factors F^T nu F / det F
+(curl-curl) and det F F^-1 sigma F^-T (vector mass), and the 2D curl (Piola) transform of planar A_z / axisymmetric
+A_phi; infinite_element_map derives a map from a mesh and the layer's elements. Host numpy."""
 # Map (decisions): s = the depth into the layer from its inner surface (an inner box face, or the inner radius r0 of a
 # radial part), P = the pole distance >= the layer thickness w: s' = s P / (P - s), ds'/ds = (P / (P - s))^2. The
 # slope is 1 at s = 0 and the tangential factor r' / r is 1 there, so F = I across the inner surface (no metric jump
@@ -18,10 +19,22 @@ axisymmetric A_phi; infinite_element_map derives a map from a mesh and the layer
 # layer is radial in the (r, z) plane about a centre on the axis (r = 0 maps to r' = 0), a 'cylindrical' / 'cartesian'
 # one stretches r and z separately (a cylinder shell and its end caps).
 # Weak forms (physical = mapped coordinates x'): scalar int a grad'u . grad'v dV' = int grad u . (det F F^-1 a F^-T)
-# grad v dV (tensor_factor / stiffness_coefficient); 2D curl: planar B' = F B / det F (B = (dA/dy, -dA/dx), the 2D
-# Piola transform: R F^-T R^T = F / det F), dV' = det F dV; axisymmetric B' = (F / det F) Rax (grad A + A F^T e_r / r'),
-# Rax (g_r, g_z) = (-g_z, g_r), per-radian weight r' det F dA = (r' / r) det F x (r dA) (curl_transform_2d). The unknown
-# keeps its physical value at the mapped point (A_phi, not psi).
+# grad v dV (tensor_factor / stiffness_coefficient; axisymmetric (r, z): the per-radian measure r' dA' = (r' / r)
+# det F x (r dA), so the factor gains r' / r, the assembly's weights already holding r; m = 0 has no phi gradient, so
+# nothing else changes); 2D curl: planar B' = F B / det F (B = (dA/dy, -dA/dx), the 2D Piola transform: R F^-T R^T =
+# F / det F), dV' = det F dV; axisymmetric B' = (F / det F) Rax (grad A + A F^T e_r / r'), Rax (g_r, g_z) = (-g_z,
+# g_r), per-radian weight r' det F dA = (r' / r) det F x (r dA) (curl_transform_2d). The unknown keeps its physical
+# value at the mapped point (A_phi, not psi; a scalar potential u, not a scaled one).
+# 3D H(curl) (Nedelec A): x' = phi(x), F = dx'/dx (F_ij = d x'_i / d x_j), J = det F > 0. The unknown is the covariant
+# pullback A(x) = F^T A'(phi(x)) (A . dx = A' . dx': tangential traces, hence the Nedelec dofs, unchanged; A = A' where
+# F = I, i.e. across the inner surface), so A' = F^-T A, curl' A' = F curl A / J (the curl transforms as a 2-form) and
+# dV' = J dV. Then int curl'A' . nu curl'B' dV' = int curl A . (F^T nu F / J) curl B dV (curl_tensor_factor /
+# curl_coefficient) and int A' . sigma B' dV' = int A . (J F^-1 sigma F^-T) B dV (tensor_factor /
+# vector_mass_coefficient: the scalar-Laplace factor, since grad u transforms like A). Both stay symmetric (complex
+# symmetric for complex nu / sigma). A Cartesian x layer (F = diag(g, 1, 1), g = ds'/ds): nu diag(g, 1 / g, 1 / g),
+# sigma diag(1 / g, g, g). The layer's field values (dofs, probes, displays) are the pulled-back A and B = curl A =
+# J F^-1 B', not the physical A' / B' at the mapped point. Gauge / mass terms on the layer take the same mass factor
+# (they are int A' . alpha A').
 from dataclasses import dataclass
 
 import numpy as np
@@ -30,6 +43,7 @@ INFINITE_ELEMENT_KINDS = ('cartesian', 'cylindrical', 'spherical')
 AXES = 'xyz'
 INFINITE_RULE_EXTRA = 2     # extra quadrature degree on layer elements (rational map; triangles clamp to Dunavant 6)
 _SURFACE_SPREAD = 1e-6      # relative spread of the radius over a radial layer's inner surface nodes before raising
+SYMMETRY_RTOL = 1e-6        # x max(extent, |mapped point|): check_symmetry's tolerance (the stretch across a cut)
 
 
 def rational_depth(depth, pole):
@@ -76,6 +90,27 @@ class InfiniteElementMap:
         """Window faces ('x_lo', ...) the Cartesian layer reaches (a radial layer: none; its outer surface is
         inside the window or touches it only at points)."""
         return tuple(face for face in sorted(self.poles) if self.poles[face] > 0.0)
+
+    def on_outer_surface(self, points) -> np.ndarray:
+        """Bool (...,) of points (..., d) [m] on the layer's outer surface (some part's depth within tolerance of its
+        thickness: the far field, at infinity when the pole equals the thickness); tolerance _SURFACE_SPREAD x the
+        outer radius (radial part, faceted outlines) or 1e-9 x the layer's extent (Cartesian faces)."""
+        points = np.asarray(points, dtype=np.float64)
+        d = self.dimensions
+        extent = (max(self.bounds[d + axis] - self.bounds[axis] for axis in range(d))
+                  + 2.0 * max(self.thickness.values()))
+        reached = np.zeros(points.shape[:-1], dtype=bool)
+        for axis in self.cartesian_axes:
+            for face, sign, edge in ((f'{AXES[axis]}_lo', -1.0, self.bounds[axis]),
+                                     (f'{AXES[axis]}_hi', 1.0, self.bounds[d + axis])):
+                if face in self.thickness:
+                    reached |= sign * (points[..., axis] - edge) >= self.thickness[face] - 1e-9 * extent
+        if self.radial_axes:
+            axes = np.asarray(self.radial_axes)
+            rho = np.sqrt(np.sum((points[..., axes] - np.asarray(self.center)[axes]) ** 2, axis=-1))
+            outer = self.radius + self.thickness['radial']
+            reached |= rho >= outer - _SURFACE_SPREAD * outer
+        return reached
 
     def quadrature_degree(self, degree) -> int:
         """Rule degree of the layer's elements for a form of rule degree `degree` elsewhere."""
@@ -135,34 +170,116 @@ class InfiniteElementMap:
         return (mapped.reshape(lead + (d,)), forward.reshape(lead + (d, d)), inverse.reshape(lead + (d, d)),
                 determinant.reshape(lead))
 
-    def tensor_factor(self, points, tensor=None) -> np.ndarray:
-        """(..., d, d) det F F^-1 C F^-T at points (..., d): the mapped coefficient of a scalar operator
-        -div(C grad u) (C (..., d, d) broadcast against the points, None = the identity); components written out."""
-        _, _, inverse, determinant = self.jacobian(points)
+    def tensor_factor(self, points, tensor=None, axisymmetric=False) -> np.ndarray:
+        """(..., d, d) det F F^-1 C F^-T (x r' / r when axisymmetric: 2D (r, z), weights holding r) at points (..., d):
+        the mapped coefficient of a scalar operator -div(C grad u) (C (..., d, d) broadcast against the points, None =
+        the identity; complex C gives a complex factor); components written out. ValueError for an axisymmetric point
+        at r <= 0 (rule points never are)."""
+        mapped, _, inverse, determinant = self.jacobian(points)
         d = self.dimensions
+        if axisymmetric:
+            if d != 2:
+                raise ValueError('infinite elements: an axisymmetric tensor factor needs a 2D (r, z) map')
+            radius = np.asarray(points, dtype=np.float64)[..., 0]
+            if not (radius > 0.0).all():
+                raise ValueError('infinite elements: an axisymmetric stiffness point lies on or beyond the axis '
+                                 '(r <= 0): only rule points inside elements can be mapped')
+            determinant = determinant * (mapped[..., 0] / radius)
         if tensor is None:
             product = inverse   # F^-1 C with C = I
         else:
-            tensor = np.broadcast_to(np.asarray(tensor, dtype=np.float64), inverse.shape)
-            product = np.zeros_like(inverse)
+            tensor = np.asarray(tensor)
+            tensor = np.broadcast_to(tensor, np.broadcast_shapes(tensor.shape, inverse.shape))
+            product = np.empty(tensor.shape, dtype=np.result_type(tensor.dtype, np.float64))
             for row in range(d):
                 for column in range(d):
                     product[..., row, column] = sum(inverse[..., row, k] * tensor[..., k, column] for k in range(d))
-        result = np.empty_like(inverse)
+        result = np.empty(product.shape, dtype=product.dtype)
         for row in range(d):
             for column in range(d):
                 result[..., row, column] = determinant * sum(product[..., row, k] * inverse[..., column, k]
                                                              for k in range(d))
         return result
 
-    def stiffness_coefficient(self, tensor):
+    def stiffness_coefficient(self, tensor, axisymmetric=False):
         """Callable f(points (m, q, d), elements (m,)) -> (m, q, d, d) of the mapped per-element tensors C (n_elements,
-        d, d) (the fem.assembly3d coefficient form of the layer's elements)."""
-        tensor = np.asarray(tensor, dtype=np.float64)
+        d, d) over the whole mesh, real or complex (kept: AC admittivities), x r' / r when axisymmetric (2D (r, z)):
+        the varying function of a fem.assembly SplitCoefficient (2D assemble_stiffness, 3D Lagrange stiffness) on the
+        layer's elements."""
+        tensor = np.asarray(tensor)
+        d = self.dimensions
+        if tensor.ndim != 3 or tensor.shape[1:] != (d, d):
+            raise ValueError(f'infinite elements: the stiffness tensor must be per element (n_elements, {d}, {d}), '
+                             f'got shape {tensor.shape}')
+        if not (np.issubdtype(tensor.dtype, np.floating) or np.issubdtype(tensor.dtype, np.complexfloating)):
+            tensor = tensor.astype(np.float64)
 
         def coefficient(points, elements):
-            return self.tensor_factor(points, tensor[np.asarray(elements)][:, None, :, :])
+            return self.tensor_factor(points, tensor[np.asarray(elements)][:, None, :, :], axisymmetric)
         return coefficient
+
+    def curl_tensor_factor(self, points, tensor=None) -> np.ndarray:
+        """(..., 3, 3) F^T C F / det F at points (..., 3) (3D maps only): the mapped curl-curl coefficient of a Nedelec
+        (H(curl)) unknown (module header; C (..., 3, 3) broadcast against the points, None = the identity; complex C
+        gives a complex factor); components written out. The vector-mass factor det F F^-1 C F^-T is tensor_factor."""
+        if self.dimensions != 3:
+            raise ValueError('infinite elements: the Nedelec curl factor F^T C F / det F needs a 3D map (a 2D curl '
+                             'is a scalar: its factor is C / det F)')
+        _, forward, _, determinant = self.jacobian(points)
+        if tensor is None:
+            product = forward.swapaxes(-1, -2)   # F^T C with C = I
+        else:
+            tensor = np.asarray(tensor)
+            tensor = np.broadcast_to(tensor, np.broadcast_shapes(tensor.shape, forward.shape))
+            product = np.empty(tensor.shape, dtype=np.result_type(tensor.dtype, np.float64))
+            for row in range(3):
+                for column in range(3):
+                    product[..., row, column] = sum(forward[..., k, row] * tensor[..., k, column] for k in range(3))
+        scale = 1.0 / determinant
+        result = np.empty(product.shape, dtype=product.dtype)
+        for row in range(3):
+            for column in range(3):
+                result[..., row, column] = scale * sum(product[..., row, k] * forward[..., k, column]
+                                                       for k in range(3))
+        return result
+
+    def curl_coefficient(self, tensor):
+        """Callable f(points (m, q, 3), elements (m,)) -> (m, q, 3, 3) F^T nu F / det F of the per-element nu over the
+        whole mesh ((n_elements,) isotropic, (n_elements, 3) diagonal or (n_elements, 3, 3) symmetric; real or complex,
+        kept): the varying function of a fem.assembly SplitCoefficient for the curl-curl term of
+        fem.assembly3d.nedelec_blocks_3d on the layer's elements (3D maps only)."""
+        tensor = self._element_tensors(tensor, 'curl')
+
+        def coefficient(points, elements):
+            return self.curl_tensor_factor(points, _expanded(tensor[np.asarray(elements)])[:, None, :, :])
+        return coefficient
+
+    def vector_mass_coefficient(self, tensor):
+        """Callable f(points (m, q, 3), elements (m,)) -> (m, q, 3, 3) det F F^-1 sigma F^-T of the per-element sigma
+        over the whole mesh (forms of curl_coefficient): the varying function of a SplitCoefficient for the vector mass
+        term (conductivity, j omega sigma, gauge) of fem.assembly3d.nedelec_blocks_3d on the layer's elements (3D maps
+        only; the 2D / 3D scalar stiffness takes stiffness_coefficient)."""
+        tensor = self._element_tensors(tensor, 'vector mass')
+
+        def coefficient(points, elements):
+            return self.tensor_factor(points, _expanded(tensor[np.asarray(elements)])[:, None, :, :])
+        return coefficient
+
+    def _element_tensors(self, tensor, what) -> np.ndarray:
+        """Per-element (n_elements,) / (n_elements, 3) / (n_elements, 3, 3) values of a Nedelec layer coefficient,
+        float64 unless complex (3D maps only; expanded to 3 x 3 per chunk by _expanded, never over the mesh)."""
+        if self.dimensions != 3:
+            raise ValueError(f'infinite elements: the Nedelec {what} coefficient needs a 3D map')
+        tensor = np.asarray(tensor)
+        if tensor.ndim not in (1, 2, 3) or tensor.shape[1:] not in ((), (3,), (3, 3)):
+            raise ValueError(f'infinite elements: the {what} coefficient must be per element (n_elements,), '
+                             f'(n_elements, 3) or (n_elements, 3, 3), got shape {tensor.shape}')
+        if tensor.shape[0] != self.layer.shape[0]:
+            raise ValueError(f'infinite elements: the {what} coefficient has {tensor.shape[0]} elements, the mesh '
+                             f'{self.layer.shape[0]}')
+        if not np.iscomplexobj(tensor):
+            tensor = tensor.astype(np.float64, copy=False)
+        return tensor
 
     def gradient_transform(self, points, gradients) -> tuple:
         """(physical gradients F^-T g (..., d), volume factor det F (...,)) of reference gradients g (..., d) at
@@ -211,6 +328,40 @@ class InfiniteElementMap:
         for face in self.layer_faces:
             parts.append(f'{face} thickness {self.thickness[face]:.6g} m, pole {self.poles[face]:.6g} m')
         return '; '.join(parts)
+
+    def check_symmetry(self, source_points, destination_points, symmetry, extent, label) -> None:
+        """ValueError (naming label) unless the stretch commutes with a periodic / sector map (a
+        fem.periodic_constraints.SymmetryMap with points()): the mapped source points (n, d) taken through `symmetry`
+        land on the mapped destination points (n, d, the source points' partners) within SYMMETRY_RTOL x max(extent,
+        |mapped point|) [m]; pairs on or beyond the outer surface are skipped (held at the far field). Then the
+        Jacobian commutes too (F(T x) R = R F(x)), so dofs tied across the cut see one mapped exterior: a translation
+        needs a cartesian layer that does not stretch the periodic faces, a rotation a radial layer about the
+        rotation axis."""
+        source_points = np.asarray(source_points, dtype=np.float64)
+        destination_points = np.asarray(destination_points, dtype=np.float64)
+        keep = ~(self.on_outer_surface(source_points) | self.on_outer_surface(destination_points))
+        if not keep.any():
+            return
+        mapped_source = self.jacobian(source_points[keep])[0]
+        mapped_destination = self.jacobian(destination_points[keep])[0]
+        image = symmetry.points(mapped_source)
+        scale = np.maximum(float(extent), np.abs(mapped_destination).max(axis=1))
+        miss = np.abs(image - mapped_destination).max(axis=1) > SYMMETRY_RTOL * scale
+        if miss.any():
+            where = np.round(destination_points[keep][int(np.argmax(miss))], 12).tolist()
+            raise ValueError(f'{label}: the infinite-element layer is not stretched alike on both sides of the cut '
+                             f"(first mismatch at {where} m): a translation needs a 'cartesian' layer that does not "
+                             'stretch the periodic faces, a rotation a radial layer about the rotation axis')
+
+
+def _expanded(values) -> np.ndarray:
+    """(m, 3, 3) tensors of per-element values (m,) isotropic, (m, 3) diagonal or (m, 3, 3) (returned as given)."""
+    if values.ndim == 3:
+        return values
+    full = np.zeros((values.shape[0], 3, 3), dtype=values.dtype)
+    for axis in range(3):
+        full[:, axis, axis] = values if values.ndim == 1 else values[:, axis]
+    return full
 
 
 def radial_axes_of(kind, dimensions, axisymmetric=False, axis=None) -> tuple:

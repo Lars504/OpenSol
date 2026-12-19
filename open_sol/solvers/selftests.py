@@ -139,7 +139,7 @@ def _general_operator(rng, nx, ny):
 
 def _check_sparse_direct(results_by_name):
     """sparse_direct factorize / solve / transposed solve / recycled GMRES: cpu (scipy operator) vs gpu (scipy_splu,
-    cusolver_qr), and the cpu refusal of cusolver_qr."""
+    cusolver_qr), the real kept-factor CG (_check_kept_factor_cg) and the cpu refusal of cusolver_qr."""
     import scipy.sparse
     import scipy.sparse.linalg
     from ..core.backend import to_host
@@ -173,12 +173,31 @@ def _check_sparse_direct(results_by_name):
                 errors[f'{key}_recycled'] = norm_relative_error(to_host(solution), references['recycled'])
         if (backend == 'cpu') != isinstance(factor.solve(device_rhs), np.ndarray):
             failed.append(f'{key}_solution_on_backend')
+    _check_kept_factor_cg(rng, nx, ny, errors, failed)
     if back_ends['cpu_auto'] != 'scipy_splu':
         failed.append('cpu_auto_resolves_scipy_splu')
     _refused(failed, 'cpu_refuses_cusolver_qr',
              lambda: SparseDirectSolver(back_end='cusolver_qr', backend='cpu').back_end, ValueError)
     _check_auto_pardiso_rule(failed, back_ends)
     return _outcome(errors, failed, {'back_ends': back_ends, 'backends': list(backends)})
+
+
+def _check_kept_factor_cg(rng, nx, ny, errors, failed) -> None:
+    """pcg.kept_factor_krylov (RecycledFactor's real reuse): CG on a perturbed SPD grid operator preconditioned by the
+    real host factor of the unperturbed one, vs spsolve (host only)."""
+    import scipy.sparse
+    import scipy.sparse.linalg
+    from .pcg import kept_factor_krylov
+    from .sparse_direct import RECYCLE_MAX_ITERATIONS, SparseDirectSolver
+    spd = (_laplacian(nx, ny) + scipy.sparse.identity(nx * ny)).tocsr()
+    perturbed = (spd + scipy.sparse.diags(0.05 * rng.uniform(0.0, 1.0, nx * ny))).tocsr()
+    rhs = rng.standard_normal(nx * ny)
+    factor = SparseDirectSolver(back_end='scipy_splu', backend='cpu').factorize_host(spd, real=True)
+    solution, _iterations = kept_factor_krylov(factor.solve_host, perturbed, rhs, 1e-10, RECYCLE_MAX_ITERATIONS)
+    if solution is None:
+        failed.append('kept_factor_cg_converged')
+    else:
+        errors['kept_factor_cg'] = norm_relative_error(solution, scipy.sparse.linalg.spsolve(perturbed.tocsc(), rhs))
 
 
 def _check_auto_pardiso_rule(failed, back_ends) -> None:

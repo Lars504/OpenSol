@@ -1,8 +1,10 @@
 """CurrentsRenderer / ElectrostaticsRenderer: window-shaped V, E, flux, source, Joule and ion-concentration fields
-of a PotentialPhysics (electric_currents / electrostatics); THREE_D_FIELD_INFOS, the z components on tetrahedra."""
+of a PotentialPhysics (electric_currents / electrostatics); THREE_D_FIELD_INFOS, the z components on tetrahedra;
+MHD_FIELD_INFOS(_3D), the Lorentz force fields of a motional drive."""
 from ...core.renderer import FieldInfo, PhysicsRenderer, polar_field_infos
 from ...model.schema import OPTIMIZATION_STUDY
 from .electrolyte import ION_CONCENTRATION_FIELDS
+from .mhd import CURRENT_Z_FIELD, FORCE_FIELDS, FORCE_FIELDS_3D
 
 _ION_CONCENTRATION_INFOS = {   # computed on demand from V (PotentialPhysics.ion_concentration), not in state()
     name: FieldInfo(name, f'Ion concentration, species {index}', unit='mol/L', cmap='viridis')
@@ -34,6 +36,21 @@ THREE_D_FIELD_INFOS = {
         'eps_dc_zz': FieldInfo('eps_dc_zz', 'DC relative permittivity zz', unit='1', cmap='YlOrBr')},
 }
 
+# Fields of a tensor-grid electric_currents with a motional drive (MHD couplings, PotentialPhysics.motional): the
+# force density beside J_z (THREE_D_FIELD_INFOS['currents']['J_z'], the out-of-plane current in 2D)
+MHD_FIELD_INFOS = {
+    FORCE_FIELDS[0]: FieldInfo(FORCE_FIELDS[0], 'Lorentz force density x', unit='N/m^3', signed=True, cmap='RdBu_r',
+                               parity='polar_x'),
+    FORCE_FIELDS[1]: FieldInfo(FORCE_FIELDS[1], 'Lorentz force density y', unit='N/m^3', signed=True, cmap='RdBu_r',
+                               parity='polar_y'),
+}
+# ... and on tetrahedra (FEMPotentialPhysics3D.motional): the three force components (J_z is a 3D field anyway)
+MHD_FIELD_INFOS_3D = {
+    **MHD_FIELD_INFOS,
+    FORCE_FIELDS_3D[2]: FieldInfo(FORCE_FIELDS_3D[2], 'Lorentz force density z', unit='N/m^3', signed=True,
+                                  cmap='RdBu_r', parity='polar_z'),
+}
+
 
 class _PotentialRenderer(PhysicsRenderer):
     """Window-shaped float32 fields of a PotentialPhysics: V, E, flux, sources, q_joule, the xx / yy coefficients and
@@ -47,6 +64,8 @@ class _PotentialRenderer(PhysicsRenderer):
         coordinates = getattr(physics.domain, 'coordinates', None)
         if coordinates is not None and coordinates.polar:   # E / J / D and the xx / yy coefficients: grid frame
             infos = polar_field_infos(infos, physics.axisymmetric)
+        if getattr(physics, 'motional', None) is not None:   # planar Cartesian only (enable_motional_emf)
+            infos = {**infos, CURRENT_Z_FIELD: THREE_D_FIELD_INFOS['currents'][CURRENT_Z_FIELD], **MHD_FIELD_INFOS}
         if infos != type(self).field_infos:
             self.field_infos = infos
         spec = physics.spec
@@ -66,6 +85,9 @@ class _PotentialRenderer(PhysicsRenderer):
             return getattr(physics.fields, attribute)[window]
         if component in ION_CONCENTRATION_FIELDS:
             return physics.ion_concentration(ION_CONCENTRATION_FIELDS.index(component))
+        motional = getattr(physics, 'motional', None)
+        if motional is not None and component in (CURRENT_Z_FIELD, *FORCE_FIELDS):
+            return motional.state()[component][window]
         if component == 'design_density':
             return physics.design_density()
         return getattr(physics.domain.materials, component)[window]

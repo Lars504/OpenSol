@@ -4,17 +4,32 @@ The mesh holds a rotor (inside r_inner), the band annulus (r_inner < r < r_outer
 FEM) and a stator (outside r_outer); the rotor mesh stays in its own frame and turns by theta(t) = theta0 + omega t.
 In the band A_z solves Laplace exactly: A = u0(r) + Re sum_n z_n(r) exp(i n phi), z_n(r) = alpha r^n + beta r^-n fixed
 by the Fourier coefficients of the P1 traces on the two circles (z_n = (1 / pi) int g exp(-i n phi) dphi, exact for
-the piecewise-linear trace in phi; the rotor's turned by exp(-i n theta)), harmonics 1..N. Its energy
+the piecewise-linear trace in phi; the rotor's turned by exp(-i n theta)) of the harmonic orders n. Its energy
     E = sum_n (D11 |z1|^2 + 2 D12 Re(z1 conj z2) + D22 |z2|^2) / 2 + (2 pi nu0 / ln rho) (u2 - u1)^2 / 2,
     D11 = D22 = pi nu0 n (1 + q^2) / (1 - q^2),  D12 = -2 pi nu0 n q / (1 - q^2),  q = rho^-n,  rho = r_outer / r_inner,
 gives a dense symmetric block on the circle dofs (the rotor-rotor and stator-stator parts do not depend on theta), and
 the torque on the rotor -dE/dtheta = -thickness sum_n n D12 Im(z1 exp(-i n theta) conj z2) [N m] (the Maxwell stress
-integral, r-independent in the band; Arkkio's band average gives the same value). Motion 'prescribed' turns the rotor
-at a fixed speed; 'dynamic' integrates J d omega/dt = T_em - T_load(t, omega, theta) - b omega, d theta/dt = omega by
-backward Euler inside each field step (MagneticTransientFEMPhysics._solve_motion: speed_after per trial angle).
-Only that rotor-stator part is recomputed per angle: pattern, blocks and the field basis at the fixed points are bound
-once. It acts through the 2 N + 1 Fourier amplitudes of each circle, so a linear model solves every angle on one factor
-and a small dense system (CondensedBand). Numpy only (scipy inside block_matrix and CondensedBand.turn)."""
+integral, r-independent in the band; Arkkio's band average gives the same value).
+Full turn: orders n = 1..N and the mean term. Sector model (set_sector: one of p_s = copies sectors of angle alpha = 2
+pi / p_s with periodic or antiperiodic ties on the radial cuts of rotor and stator): only the orders the symmetry
+allows exist, A(phi + alpha) = s A(phi) gives exp(i n alpha) = s, i.e. n alpha = 2 pi k (periodic, n = k p_s) or
+n alpha = (2 k + 1) pi (antiperiodic, n = (2 k + 1) p_s / 2, p_s even; no mean term: the trace has zero mean). The
+full-turn coefficients are then p_s x the integrals over the sector arc (the trace of each other sector is the
+image s^j of this one: the turned rotor's trace beyond the cut is that image, which the exp(-i n theta) turn of these
+orders supplies with its sign), the arc's end node is folded into its start node with the tie sign (one column per
+tie class), harmonics N counts the orders kept per sector. The block, energy_of and the bookkeeping are those of the
+drawn sector (E / p_s); torque_of is the whole machine's (all p_s sectors).
+Motion 'prescribed' turns the rotor at a fixed speed; 'dynamic' integrates J d omega/dt = T_em - T_load(t, omega,
+theta) - b omega, d theta/dt = omega by backward Euler inside each field step
+(MagneticTransientFEMPhysics._solve_motion: speed_after per trial angle; J, b and T_load of the whole machine, as the
+torque). Only that rotor-stator part is
+recomputed per angle: pattern, blocks and the field basis at the fixed points are bound once. It acts through the
+2 N (+ 1 mean) Fourier amplitudes of each circle, so a linear model solves every angle on one factor and a small dense
+system (CondensedBand). The periodic steady state (periodic_band.PeriodicBand) uses the angle-mean block (mean_matrix),
+the per-order coupling coefficients (coupling) and the amplitude-level energy / flux (energy_of_amplitudes,
+flux_of_amplitudes). The backward-Euler speed equation (implicit_speed) and the rigid-rotor state RigidRotor are
+shared with the 3D rotors (sliding3d, motion3d dynamic motion). Numpy only (scipy inside block_matrix and
+CondensedBand.turn)."""
 import math
 
 import numpy as np
@@ -26,6 +41,7 @@ MOTIONS = ('prescribed', 'dynamic')
 _SPEED_ITERATIONS = 50  # secant iterations of the scalar speed equation (one for a load torque affine in omega)
 _SPEED_TOLERANCE = 1e-12   # |residual| of the speed equation relative to its largest term
 _COMPLIANCE_COLUMNS = 64   # right-hand sides per block solve of CondensedBand (bounds its dense block's memory)
+_END_TOLERANCE = 1e-6      # rad: a sector circle node this close to a radial cut lies on it (mesh points on a cut face)
 
 
 def _ramp(k, length):
@@ -36,36 +52,147 @@ def _ramp(k, length):
     return np.where(kl < _SERIES_LIMIT, series, closed)
 
 
-def trace_projection(angles, harmonics) -> tuple:
-    """(Z (N, n) complex, mean (n,)) of nodal values at `angles` [rad] on a circle, the trace linear in phi between
-    neighbouring nodes (periodic): z = Z @ values for harmonics 1..N, the mean (1 / 2 pi) int g = mean @ values."""
-    angles = np.mod(np.asarray(angles, dtype=np.float64), 2.0 * math.pi)
+def _hat_integrals(k, previous, following, left, right) -> np.ndarray:
+    """int hat_j exp(-i k phi) dphi (N, n) of the hats rising over `left` from `previous` and falling over `right` to
+    `following` (a zero length: that side is absent, an end node of an arc)."""
+    has_left, has_right = left > 0.0, right > 0.0
+    safe_left, safe_right = np.where(has_left, left, 1.0), np.where(has_right, right, 1.0)
+    rising = np.exp(-1j * k * previous) * _ramp(k, safe_left) / safe_left
+    falling = np.exp(-1j * k * following) * np.conj(_ramp(k, safe_right)) / safe_right
+    return np.where(has_left, rising, 0.0) + np.where(has_right, falling, 0.0)
+
+
+def trace_projection(angles, orders, arc=None) -> tuple:
+    """(Z (N, n) complex, mean (n,)) of nodal values at `angles` [rad] about the band centre, the trace linear in phi
+    between neighbouring nodes: z = Z @ values the full-turn coefficients (1 / pi) int g exp(-i n phi) dphi of the
+    integer harmonic `orders` n (N,), the mean (1 / 2 pi) int g = mean @ values. arc None: the nodes go round the
+    full circle (periodic). arc (start [rad], width [rad], copies): the angles cover [start, start + width] with a node
+    at each end (one sector of a trace repeated `copies` times round the circle as its periodic / antiperiodic image;
+    exact for the orders of that symmetry, exp(i n width) = sign): the integrals over the arc x copies, one-sided hats
+    at the two end nodes (the caller folds the end node into the start node with the tie sign)."""
+    angles = np.asarray(angles, dtype=np.float64)
+    if arc is None:
+        angles = np.mod(angles, 2.0 * math.pi)
     order = np.argsort(angles)
     phi = angles[order]
-    if phi.size < 3 or np.any(np.diff(phi) <= 0.0):
-        raise ValueError('moving band: a circle needs >= 3 nodes at distinct angles')
-    previous = np.roll(phi, 1)
-    previous[0] -= 2.0 * math.pi
-    following = np.roll(phi, -1)
-    following[-1] += 2.0 * math.pi
+    if phi.size < (3 if arc is None else 2) or np.any(np.diff(phi) <= 0.0):
+        raise ValueError('moving band: a circle needs >= 3 nodes (an arc >= 2) at distinct angles')
+    if arc is None:
+        previous = np.roll(phi, 1)
+        previous[0] -= 2.0 * math.pi
+        following = np.roll(phi, -1)
+        following[-1] += 2.0 * math.pi
+        scale = 1.0
+    else:
+        start, width, scale = float(arc[0]), float(arc[1]), float(arc[2])
+        if abs(phi[0] - start) > _END_TOLERANCE or abs(phi[-1] - start - width) > _END_TOLERANCE:
+            raise ValueError(f'moving band: the arc nodes span {phi[0]:.9g} .. {phi[-1]:.9g} rad, not the sector '
+                             f'{start:.9g} .. {start + width:.9g} rad')
+        previous = np.concatenate((phi[:1], phi[:-1]))
+        following = np.concatenate((phi[1:], phi[-1:]))
     left, right = phi - previous, following - phi
-    k = np.arange(1, int(harmonics) + 1, dtype=np.float64)[:, None]
-    rising = np.exp(-1j * k * previous) * _ramp(k, left) / left
-    falling = np.exp(-1j * k * following) * np.conj(_ramp(k, right)) / right
-    projection = np.empty((int(harmonics), phi.size), dtype=np.complex128)
-    projection[:, order] = (rising + falling) / math.pi
+    k = np.asarray(orders, dtype=np.float64)[:, None]
+    projection = np.empty((k.shape[0], phi.size), dtype=np.complex128)
+    projection[:, order] = scale / math.pi * _hat_integrals(k, previous, following, left, right)
     mean = np.empty(phi.size)
-    mean[order] = (left + right) / (4.0 * math.pi)
+    mean[order] = scale * (left + right) / (4.0 * math.pi)
     return projection, mean
+
+
+def implicit_speed(inertia, damping, load, speed, angle, time, dt, torque, label) -> float:
+    """Backward-Euler speed [rad/s] at the step end `time` [s] of a rigid rotor at (speed [rad/s], angle [rad]) for the
+    electromagnetic torque [N m]: the root of J (omega - omega_n) / dt + b omega + T_load(t, omega, theta_n + dt omega)
+    = torque (inertia J [kg m^2] > 0, damping b [N m s] >= 0, load(t, omega, theta) [N m]; secant, exact in one step
+    for a load affine in omega and theta); RuntimeError naming `label` when it does not converge. Shared by the planar
+    moving band and the 3D rotors (sliding3d, motion3d)."""
+    scale = inertia / dt
+
+    def residual(omega):
+        return scale * (omega - speed) + damping * omega + load(time, omega, angle + dt * omega) - torque
+    omega_a = speed
+    value_a = residual(omega_a)
+    omega_b = omega_a - value_a / (scale + damping)
+    for _ in range(_SPEED_ITERATIONS):
+        value_b = residual(omega_b)
+        size = max(abs(torque), scale * max(abs(omega_b), abs(speed)), damping * abs(omega_b), 1e-300)
+        if abs(value_b) <= _SPEED_TOLERANCE * size:
+            return omega_b
+        if value_b == value_a:
+            break
+        omega_a, value_a, omega_b = omega_b, value_b, omega_b - value_b * (omega_b - omega_a) / (value_b - value_a)
+    raise RuntimeError(f'{label}: the speed equation at t = {time:.6g} s did not converge (a load torque not smooth '
+                       'in omega?): use a smaller time_step')
+
+
+class RigidRotor:
+    """Equation of motion of a rigid rotor of the 3D transient magnetics (sliding3d dynamic motion, motion3d dynamic
+    moving conductors), the planar band's conventions: J d omega/dt = T_em - T_load(t, omega, theta) - b omega,
+    d theta/dt = omega, backward Euler (implicit_speed); inertia J [kg m^2] > 0, damping b [N m s] >= 0, load(t,
+    omega, theta) -> T_load [N m] (> 0 opposes positive rotation), all of the whole machine. State: theta [rad],
+    omega [rad/s] of the last accepted step; the cumulative friction b omega^2 dt and load T_load omega dt [J]
+    (right-point, as the step) and the initial kinetic energy (the mechanical side of the energy balance)."""
+
+    def __init__(self, label, inertia, damping=0.0, load=None, theta0=0.0, omega0=0.0):
+        if inertia is None or not (math.isfinite(float(inertia)) and float(inertia) > 0.0):
+            raise ValueError(f'{label}: dynamic motion needs a finite inertia > 0 kg m^2, got {inertia}')
+        if not (math.isfinite(float(damping)) and float(damping) >= 0.0):
+            raise ValueError(f'{label}: damping must be finite and >= 0, got {damping}')
+        self.label = label
+        self.inertia, self.damping = float(inertia), float(damping)
+        self._load = load if load is not None else (lambda time, omega, theta: 0.0)
+        self.theta0, self.omega0 = float(theta0), float(omega0)
+        self.clear()
+
+    def clear(self) -> None:
+        """Back to rest at t = 0: the initial angle and speed, zero friction / load work."""
+        self.theta, self.omega = self.theta0, self.omega0
+        self.friction_energy = self.load_energy = 0.0
+
+    def load_torque(self, time, omega, theta) -> float:
+        """T_load [N m]; a non-finite value raises."""
+        value = float(self._load(float(time), float(omega), float(theta)))
+        if not math.isfinite(value):
+            raise ValueError(f'{self.label}: the load torque is {value} at t = {time:.6g} s, omega = {omega:.6g} rad/s')
+        return value
+
+    def speed_after(self, time, dt, torque) -> float:
+        """Backward-Euler omega [rad/s] at the step end for the whole-machine electromagnetic torque [N m]."""
+        return implicit_speed(self.inertia, self.damping, self.load_torque, self.omega, self.theta, time, dt, torque,
+                              self.label)
+
+    def commit(self, time, dt, theta, omega) -> None:
+        """Accept a step ending at `time`: the state and the right-point friction / load work."""
+        self.friction_energy += self.damping * omega * omega * dt
+        self.load_energy += self.load_torque(time, omega, theta) * omega * dt
+        self.theta, self.omega = float(theta), float(omega)
+
+    @property
+    def kinetic_energy(self) -> float:
+        """(1/2) J omega^2 [J]."""
+        return 0.5 * self.inertia * self.omega ** 2
+
+    def rest(self, work) -> float:
+        """Mechanical rest [J] of the cumulative field work on the rotor `work` [J, whole machine]: work - (kinetic -
+        initial kinetic) - friction - load (backward Euler's damping of the swing, plus each rotor's own mismatch
+        between the torque its motion used and the work the field balance books)."""
+        return (float(work) - (self.kinetic_energy - 0.5 * self.inertia * self.omega0 ** 2) - self.friction_energy
+                - self.load_energy)
+
+    def state(self) -> tuple:
+        return self.theta, self.omega, self.friction_energy, self.load_energy
+
+    def restore(self, state) -> None:
+        self.theta, self.omega, self.friction_energy, self.load_energy = (float(value) for value in state)
 
 
 class MovingBand:
     """The band of one rotating machine: geometry and motion (centre [m], radii [m], speed [rpm] (dynamic: the initial
-    speed), initial angle [deg], harmonics: 0 = half the nodes of the coarser circle), bound to the circle dofs by
-    bind(); the operator block per angle (cached for the last angle), torque and band fields from nodal A. Dynamic
-    motion: rotor inertia [kg m^2] > 0, viscous damping [N m s/rad] >= 0, load(t, omega, theta) -> load torque [N m]
-    (opposing positive rotation when > 0), the angle loop's tolerance [rad] and iteration limit. State: theta [rad]
-    and speed [rad/s] of the last accepted step, the mechanical bookkeeping [J]."""
+    speed), initial angle [deg], harmonics: orders kept (per sector in a sector model), 0 = half the segments of the
+    coarser circle (arc)), bound to the circle dofs by bind() (after set_sector in a sector model); the operator
+    block per angle (cached for the last angle), torque and band fields from nodal A. Dynamic motion: rotor inertia
+    [kg m^2] > 0, viscous damping [N m s/rad] >= 0, load(t, omega, theta) -> load torque [N m] (opposing positive
+    rotation when > 0), the angle loop's tolerance [rad] and iteration limit, all of the whole machine. State: theta
+    [rad] and speed [rad/s] of the last accepted step, the mechanical bookkeeping [J] (whole machine)."""
 
     def __init__(self, name, centre, r_inner, r_outer, speed_rpm=0.0, initial_angle=0.0, harmonics=0,
                  motion='prescribed', inertia=None, damping=0.0, load=None, angle_tolerance=1e-10,
@@ -102,12 +229,42 @@ class MovingBand:
         self.max_iterations = int(max_iterations)
         self.motion_iterations = 0   # field solves of the angle loops (work counter)
         self._cached_cross = self._cached_matrix = None   # (theta, block) of the last angle
+        # sector model (set_sector): copies p_s of the drawn sector, tie sign s, the sector's start angle and width
+        # [rad] about the centre (None: the full turn); sector_ends ((start dof, end dof) of the rotor and the stator
+        # arc, bind) for the solver's tie check
+        self.copies, self.sign, self.sector = 1, 1.0, None
+        self.sector_ends = ()
         self.times, self.torques, self.angles, self.speeds = [], [], [], []
         self.clear()
 
     @property
     def dynamic(self) -> bool:
         return self.motion == 'dynamic'
+
+    def set_sector(self, copies, sign, start, width) -> None:
+        """The model is one of `copies` sectors of `width` [rad] (= 2 pi / copies) starting at angle `start` [rad]
+        about the centre, A(phi + width) = sign A(phi) on rotor and stator (sign +1 periodic, -1 antiperiodic: an even
+        copies count); before bind."""
+        copies, sign, width = int(copies), float(sign), float(width)
+        if copies < 2 or sign not in (1.0, -1.0) or (sign < 0.0 and copies % 2):
+            raise ValueError(f"moving band '{self.name}': a sector needs copies >= 2 (even when antiperiodic) and sign "
+                             f'+-1, got {copies}, {sign}')
+        if abs(width * copies - 2.0 * math.pi) > 1e-9:
+            raise ValueError(f"moving band '{self.name}': the sector width {width:.9g} rad is not 2 pi / {copies}")
+        self.copies, self.sign, self.sector = copies, sign, (float(start), width)
+
+    @property
+    def has_mean(self) -> bool:
+        """The band carries the mean term (u2 - u1): not across antiperiodic ties (the trace has zero mean)."""
+        return self.sign > 0.0
+
+    def orders(self, count) -> np.ndarray:
+        """The first `count` harmonic orders n the symmetry allows (float64): 1..N on the full turn, k p_s periodic,
+        (2 k - 1) p_s / 2 antiperiodic (k = 1..N)."""
+        index = np.arange(1, int(count) + 1, dtype=np.float64)
+        if self.sign < 0.0:
+            return (2.0 * index - 1.0) * (self.copies // 2)
+        return index * self.copies
 
     def angle(self, time) -> float:
         """Prescribed rotor angle [rad] at `time` [s] (dynamic motion: ValueError, the angle is solved)."""
@@ -125,26 +282,9 @@ class MovingBand:
 
     def speed_after(self, time, dt, torque) -> float:
         """Backward-Euler speed [rad/s] at the step end `time` from the accepted state for the electromagnetic torque
-        [N m]: the root of J (omega - omega_n) / dt + b omega + T_load(t, omega, theta_n + dt omega) = torque (secant;
-        exact in one step for a load affine in omega and theta); RuntimeError when it does not converge."""
-        scale = self.inertia / dt
-
-        def residual(omega):
-            return (scale * (omega - self.speed) + self.damping * omega
-                    + self.load_torque(time, omega, self.theta + dt * omega) - torque)
-        omega_a = self.speed
-        value_a = residual(omega_a)
-        omega_b = omega_a - value_a / (scale + self.damping)
-        for _ in range(_SPEED_ITERATIONS):
-            value_b = residual(omega_b)
-            size = max(abs(torque), scale * max(abs(omega_b), abs(self.speed)), self.damping * abs(omega_b), 1e-300)
-            if abs(value_b) <= _SPEED_TOLERANCE * size:
-                return omega_b
-            if value_b == value_a:
-                break
-            omega_a, value_a, omega_b = omega_b, value_b, omega_b - value_b * (omega_b - omega_a) / (value_b - value_a)
-        raise RuntimeError(f"moving band '{self.name}': the speed equation at t = {time:.6g} s did not converge (a "
-                           'load torque not smooth in omega?): use a smaller time_step')
+        [N m]: implicit_speed with this band's inertia, damping, load, speed and angle."""
+        return implicit_speed(self.inertia, self.damping, self.load_torque, self.speed, self.theta, time, dt, torque,
+                              f"moving band '{self.name}'")
 
     def commit(self, time, dt, theta, speed, torque) -> None:
         """Accept a step ending at `time`: state, mechanical bookkeeping (dynamic: friction b omega^2 dt and load
@@ -177,42 +317,91 @@ class MovingBand:
     def bind(self, inner_dofs, inner_points, outer_dofs, outer_points, n_dofs, field_points) -> None:
         """Circle dofs (rotor side inner, stator side outer) and their points (rotor points in the rotor frame at
         theta = 0, i.e. as meshed), the points (k, 2) inside the annulus `flux` evaluates (stator frame); the harmonics
-        and everything theta does not change: projections, rotor and stator blocks, sparsity pattern, field basis."""
-        smaller = min(len(inner_dofs), len(outer_dofs))
+        and everything theta does not change: projections, rotor and stator blocks, sparsity pattern, field basis. A
+        sector model (set_sector) takes the arc nodes with one node on each cut and folds the end one into the start
+        one (sector_ends)."""
+        inner_dofs, inner_angles, inner_end = self._circle(inner_dofs, inner_points, 'rotor (inner)')
+        outer_dofs, outer_angles, outer_end = self._circle(outer_dofs, outer_points, 'stator (outer)')
+        smaller = min(inner_dofs.size, outer_dofs.size) - (self.sector is not None)   # segments of the coarser one
         harmonics = self.requested_harmonics or smaller // 2
         if not 1 <= harmonics <= smaller // 2:
             raise ValueError(f"moving band '{self.name}': harmonics {harmonics} must lie in 1 .. {smaller // 2} (half "
-                             'the nodes of the coarser circle; more would alias the P1 traces)')
+                             f"the segments of the coarser {'arc' if self.sector else 'circle'}; more would alias the "
+                             'P1 traces)')
         self.harmonics = harmonics
-        self.inner_dofs = np.asarray(inner_dofs, dtype=np.int64)
-        self.outer_dofs = np.asarray(outer_dofs, dtype=np.int64)
-        Zr, mr = trace_projection(self.polar(inner_points)[1], harmonics)
-        Zs, ms = trace_projection(self.polar(outer_points)[1], harmonics)
+        n = self.orders(harmonics)
+        Zr, mr, self.inner_dofs = self._projection(inner_dofs, inner_angles, inner_end, n)
+        Zs, ms, self.outer_dofs = self._projection(outer_dofs, outer_angles, outer_end, n)
+        self.sector_ends = () if self.sector is None else (
+            (int(inner_dofs[inner_end[0]]), int(inner_dofs[inner_end[1]])),
+            (int(outer_dofs[outer_end[0]]), int(outer_dofs[outer_end[1]])))
         self._inner_projection = Zr
         nu0 = 1.0 / MU0
-        n = np.arange(1, harmonics + 1, dtype=np.float64)
+        window = 1.0 / self.copies   # the drawn sector's share of the band energy
         self._ratio = self.r_outer / self.r_inner
         q = self._ratio ** -n
         self._q = q
         self._n = n
-        self._diagonal = math.pi * nu0 * n * (1.0 + q * q) / (1.0 - q * q)
-        self._coupling = -2.0 * math.pi * nu0 * n * q / (1.0 - q * q)
-        self._mean_weight = 2.0 * math.pi * nu0 / math.log(self._ratio)
-        inner_block = (np.real(Zr.T @ (self._diagonal[:, None] * np.conj(Zr)))
-                       + self._mean_weight * np.outer(mr, mr))
-        outer_block = (np.real(Zs.T @ (self._diagonal[:, None] * np.conj(Zs)))
-                       + self._mean_weight * np.outer(ms, ms))
-        self._energy_weight = 0.5 * math.pi * nu0 * n / (1.0 - q * q)
-        # real amplitude rows of each circle (2 N + 1, nodes): Re z_n, Im z_n, mean
-        self.inner_rows = np.concatenate((Zr.real, Zr.imag, mr[None, :]))
-        self.outer_rows = np.concatenate((Zs.real, Zs.imag, ms[None, :]))
-        self.amplitude_count = 2 * (2 * harmonics + 1)
+        self._diagonal = window * math.pi * nu0 * n * (1.0 + q * q) / (1.0 - q * q)
+        self._coupling = -window * 2.0 * math.pi * nu0 * n * q / (1.0 - q * q)
+        self._mean_weight = window * 2.0 * math.pi * nu0 / math.log(self._ratio) if self.has_mean else 0.0
+        inner_block = np.real(Zr.T @ (self._diagonal[:, None] * np.conj(Zr)))
+        outer_block = np.real(Zs.T @ (self._diagonal[:, None] * np.conj(Zs)))
+        self._energy_weight = window * 0.5 * math.pi * nu0 * n / (1.0 - q * q)
+        # real amplitude rows of each circle (2 N (+ 1), nodes): Re z_n, Im z_n (, mean)
+        self.inner_rows = np.concatenate((Zr.real, Zr.imag))
+        self.outer_rows = np.concatenate((Zs.real, Zs.imag))
+        self._cross_mean = 0.0
+        if self.has_mean:
+            inner_block += self._mean_weight * np.outer(mr, mr)
+            outer_block += self._mean_weight * np.outer(ms, ms)
+            self.inner_rows = np.concatenate((self.inner_rows, mr[None, :]))
+            self.outer_rows = np.concatenate((self.outer_rows, ms[None, :]))
+            self._cross_mean = self._mean_weight * np.outer(mr, ms)
+        self.amplitude_count = 2 * self.inner_rows.shape[0]
         # Re(X^T conj(Zs)) of the rotor-stator block as one real product over the stacked parts
-        self._outer_parts = self.outer_rows[:-1]
-        self._cross_mean = self._mean_weight * np.outer(mr, ms)
+        self._outer_parts = self.outer_rows[:2 * harmonics]
         self._bind_pattern(int(n_dofs), inner_block, outer_block)
         self._bind_field_points(np.asarray(field_points, dtype=np.float64))
         self._cached_cross = self._cached_matrix = None
+
+    def _circle(self, dofs, points, label) -> tuple:
+        """(dofs, angles [rad], end) of one circle: full turn the polar angles and end None; a sector the angles in
+        [start, start + width] and end = (index of the node on the start cut, index of the node on the end cut);
+        ValueError when a node lies outside the sector or a cut holds no node / several nodes."""
+        dofs = np.asarray(dofs, dtype=np.int64)
+        angles = self.polar(np.asarray(points, dtype=np.float64))[1]
+        if self.sector is None:
+            return dofs, angles, None
+        start, width = self.sector
+        middle = start + 0.5 * width
+        relative = np.mod(angles - middle + math.pi, 2.0 * math.pi) - math.pi + 0.5 * width   # 0 .. width inside
+        outside = (relative < -_END_TOLERANCE) | (relative > width + _END_TOLERANCE)
+        if outside.any():
+            raise ValueError(f"moving band '{self.name}': {int(outside.sum())} {label} circle nodes lie outside the "
+                             f'sector {math.degrees(start):.6g} .. {math.degrees(start + width):.6g} deg about the '
+                             'band centre (the band centre must be the rotation centre of the sector condition)')
+        first = np.flatnonzero(np.abs(relative) <= _END_TOLERANCE)
+        last = np.flatnonzero(np.abs(relative - width) <= _END_TOLERANCE)
+        if first.size != 1 or last.size != 1:
+            raise ValueError(f"moving band '{self.name}': the {label} circle has {first.size} and {last.size} nodes on "
+                             'the two radial cuts of the sector (one each: both periodic faces must cut the band '
+                             'annulus through the centre)')
+        relative[first], relative[last] = 0.0, width
+        return dofs, start + relative, (int(first[0]), int(last[0]))
+
+    def _projection(self, dofs, angles, end, orders) -> tuple:
+        """(Z, mean, dofs) of one circle (trace_projection); a sector's end-cut node folded into its start-cut node
+        with the tie sign (its column added x sign, the node dropped)."""
+        if self.sector is None:
+            projection, mean = trace_projection(angles, orders)
+            return projection, mean, dofs
+        projection, mean = trace_projection(angles, orders, (self.sector[0], self.sector[1], self.copies))
+        first, last = end
+        projection[:, first] += self.sign * projection[:, last]
+        mean[first] += self.sign * mean[last]
+        keep = np.arange(dofs.size) != last
+        return projection[:, keep], mean[keep], dofs[keep]
 
     def _bind_pattern(self, n_dofs, inner_block, outer_block) -> None:
         """Canonical CSR index arrays of the dense block on the circle dofs, its values without the rotor-stator part
@@ -266,6 +455,18 @@ class MovingBand:
         matrix.has_canonical_format = True
         return matrix
 
+    def mean_matrix(self):
+        """scipy CSR (n_dofs, n_dofs) of the band energy Hessian averaged over the rotor angle: the rotor-rotor and
+        stator-stator parts and the mean term's coupling (every turning harmonic averages out; the harmonic-balance
+        periodic steady state's fixed band block, periodic_band.py)."""
+        return self.block_matrix(np.zeros((self.inner_dofs.size, self.outer_dofs.size)) - self._cross_mean)
+
+    @property
+    def coupling(self) -> np.ndarray:
+        """(N,) rotor-stator coefficients c_n of the drawn window's band energy: its turning part is sum_n c_n Re(z1_n
+        exp(-i n theta) conj z2_n) (rotor amplitudes z1 in the rotor frame); apply_turning is its Hessian."""
+        return self._coupling
+
     def matrix(self, theta):
         """scipy CSR (n_dofs, n_dofs) of the band energy Hessian at rotor angle theta (cached for the last angle)."""
         if self._cached_matrix is None or self._cached_matrix[0] != theta:
@@ -286,8 +487,8 @@ class MovingBand:
         return inner * self.outer_dofs.size + outer
 
     def amplitudes(self, values) -> np.ndarray:
-        """(amplitude_count,) Fourier amplitudes of nodal A, each circle in its own frame: rotor Re z1, Im z1, mean,
-        then the stator's."""
+        """(amplitude_count,) Fourier amplitudes of nodal A (tied across a sector's cuts), each circle in its own
+        frame: rotor Re z1, Im z1 (, mean: has_mean), then the stator's."""
         return np.concatenate((self.inner_rows @ values[self.inner_dofs], self.outer_rows @ values[self.outer_dofs]))
 
     def apply_turning(self, amplitudes, theta) -> np.ndarray:
@@ -297,45 +498,58 @@ class MovingBand:
         weights_shape = (count,) + (1,) * (amplitudes.ndim - 1)
         cosine = (self._coupling * np.cos(self._n * theta)).reshape(weights_shape)
         sine = (self._coupling * np.sin(self._n * theta)).reshape(weights_shape)
-        half = 2 * count + 1
+        half = self.amplitude_count // 2
         rotor_re, rotor_im = amplitudes[:count], amplitudes[count:2 * count]
         stator_re, stator_im = amplitudes[half:half + count], amplitudes[half + count:half + 2 * count]
         out = np.empty(amplitudes.shape)
         out[:count] = cosine * stator_re - sine * stator_im
         out[count:2 * count] = sine * stator_re + cosine * stator_im
-        out[2 * count] = -self._mean_weight * amplitudes[-1]
         out[half:half + count] = cosine * rotor_re + sine * rotor_im
         out[half + count:half + 2 * count] = cosine * rotor_im - sine * rotor_re
-        out[-1] = -self._mean_weight * amplitudes[2 * count]
+        if self.has_mean:
+            out[2 * count] = -self._mean_weight * amplitudes[half + 2 * count]
+            out[half + 2 * count] = -self._mean_weight * amplitudes[2 * count]
         return out
 
     def _coefficients(self, amplitudes, theta) -> tuple:
-        """(z1 turned into the stator frame, z2, u1, u2) of the amplitudes."""
+        """(z1 turned into the stator frame, z2, u1, u2) of the amplitudes (u 0 without the mean term)."""
         count = self.harmonics
-        rotor, stator = amplitudes[:2 * count + 1], amplitudes[2 * count + 1:]
+        half = self.amplitude_count // 2
+        rotor, stator = amplitudes[:half], amplitudes[half:]
         z1 = (rotor[:count] + 1j * rotor[count:2 * count]) * np.exp(-1j * self._n * theta)
         z2 = stator[:count] + 1j * stator[count:2 * count]
-        return z1, z2, float(rotor[-1]), float(stator[-1])
+        if not self.has_mean:
+            return z1, z2, 0.0, 0.0
+        return z1, z2, float(rotor[2 * count]), float(stator[2 * count])
 
     def torque_of_amplitudes(self, amplitudes, theta, thickness) -> float:
-        """Torque on the rotor about +z [N m] for the out-of-plane length `thickness`."""
+        """Torque on the rotor about +z [N m] for the out-of-plane length `thickness`, of the whole machine (a sector
+        model: copies x the drawn sector's)."""
         z1, z2, _, _ = self._coefficients(amplitudes, theta)
-        return -float(thickness) * float(np.sum(self._n * self._coupling * np.imag(z1 * np.conj(z2))))
+        return -float(thickness) * self.copies * float(np.sum(self._n * self._coupling * np.imag(z1 * np.conj(z2))))
 
     def torque_of(self, values, theta, thickness) -> float:
         """torque_of_amplitudes of nodal A."""
         return self.torque_of_amplitudes(self.amplitudes(values), theta, thickness)
 
     def energy_of(self, values, theta) -> float:
-        """Band energy [J/m] of nodal A at rotor angle theta, = A . matrix(theta) A / 2 (sums of squares: no
-        cancellation in a thin band)."""
-        z1, z2, u1, u2 = self._coefficients(self.amplitudes(values), theta)
+        """Band energy [J/m] of nodal A at rotor angle theta in the drawn window (a sector model: the whole band's /
+        copies), = A . matrix(theta) A / 2 (sums of squares: no cancellation in a thin band)."""
+        return self.energy_of_amplitudes(self.amplitudes(values), theta)
+
+    def energy_of_amplitudes(self, amplitudes, theta) -> float:
+        """energy_of of the Fourier amplitudes (amplitudes())."""
+        z1, z2, u1, u2 = self._coefficients(amplitudes, theta)
         waves = np.abs(z1 - self._q * z2) ** 2 + np.abs(z2 - self._q * z1) ** 2
         return float(self._energy_weight @ waves) + 0.5 * self._mean_weight * (u2 - u1) ** 2
 
     def flux(self, values, theta) -> tuple:
         """(B_x, B_y) [T] of the band solution at the bound field points (stator frame)."""
-        z1, z2, u1, u2 = self._coefficients(self.amplitudes(values), theta)
+        return self.flux_of_amplitudes(self.amplitudes(values), theta)
+
+    def flux_of_amplitudes(self, amplitudes, theta) -> tuple:
+        """flux of the Fourier amplitudes (amplitudes())."""
+        z1, z2, u1, u2 = self._coefficients(amplitudes, theta)
         rising = self._rising_basis @ (z2 - z1 * self._q)      # sum n alpha x^n exp(i n phi) / r
         falling = self._falling_basis @ (z1 - z2 * self._q)    # sum n beta x^-n exp(i n phi) / r
         b_r = -np.imag(rising + falling)                       # (1 / r) dA/dphi
@@ -355,6 +569,7 @@ class MovingBand:
         self.torque = 0.0
         self.theta, self.speed = self.theta0, self.omega
         self.mechanical_work = 0.0    # field work on the rotor at frozen flux: sum E_band(A_n, theta_n) - (.., theta_n+1)
+        # of the whole machine (the solver adds copies x the drawn sector's)
         self.friction_energy = 0.0
         self.load_energy = 0.0
         self.times.clear()
@@ -367,28 +582,29 @@ class CondensedBand:
     """A linear operator K(theta) = K0 + Q^T X(theta) Q condensed on the band's amplitudes a = Q A (K0: the operator
     without its rotor-stator part, X: MovingBand.apply_turning). Every angle reuses the factor of K0: with G = Q K0^-1
     Q^T and a0 = Q K0^-1 b the coupling forces solve (I + X G) f = X a0, then a = a0 - G f and K0 A = b - Q^T f.
-    factor: the RecycledFactor holding K0 (size unknowns, the first free.size of them the dofs `free`)."""
+    factor: the RecycledFactor holding K0 (size unknowns); columns, signs: the unknown of each circle dof of the band
+    (inner then outer; -1: pinned at A = 0, adds nothing) and its sign (periodic ties: dof = sign x class root), so Q
+    acts on the solve's unknowns (Q P). Every unknown holds at most one circle dof (the solver checks)."""
 
-    def __init__(self, band, factor, free, size):
+    def __init__(self, band, factor, columns, signs, size):
         self.band = band
         self._factor = factor
-        position = np.full(band.n_dofs, -1, dtype=np.int64)
-        position[free] = np.arange(free.size)
-        inner, outer = position[band.inner_dofs], position[band.outer_dofs]
-        inner_free, outer_free = inner >= 0, outer >= 0   # a circle dof pinned at A = 0 adds nothing to the amplitudes
-        n_inner = int(inner_free.sum())
-        self._positions = np.concatenate((inner[inner_free], outer[outer_free]))
-        count = band.amplitude_count
-        self._rows = np.zeros((count, self._positions.size))   # Q on those unknowns
-        self._rows[:count // 2, :n_inner] = band.inner_rows[:, inner_free]
-        self._rows[count // 2:, n_inner:] = band.outer_rows[:, outer_free]
+        columns = np.asarray(columns, dtype=np.int64)
+        count, n_inner = band.amplitude_count, band.inner_dofs.size
+        rows = np.zeros((count, columns.size))   # Q on the circle dofs, x their tie signs
+        rows[:count // 2, :n_inner] = band.inner_rows
+        rows[count // 2:, n_inner:] = band.outer_rows
+        rows *= np.asarray(signs, dtype=np.float64)
+        free = columns >= 0
+        self._positions = columns[free]
+        self._rows = rows[:, free]                 # Q on those unknowns
         self._compliance = np.empty((count, count))            # G
         for start in range(0, count, _COMPLIANCE_COLUMNS):
-            columns = self._rows[start:start + _COMPLIANCE_COLUMNS]
-            loads = np.zeros((size, len(columns)))
-            loads[self._positions] = columns.T
+            block = self._rows[start:start + _COMPLIANCE_COLUMNS]
+            loads = np.zeros((size, len(block)))
+            loads[self._positions] = block.T
             responses = factor.factorization.solve_host_block(loads)
-            self._compliance[:, start:start + len(columns)] = self._rows @ responses[self._positions]
+            self._compliance[:, start:start + len(block)] = self._rows @ responses[self._positions]
         self.theta = None
         self._small_factor = None
         self._base_load = self._base_amplitudes = None   # the last right-hand side (by identity) and its a0

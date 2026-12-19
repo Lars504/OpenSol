@@ -1,14 +1,15 @@
 """Self-tests of magnetic_fields_ac on triangle meshes (MagneticACFEMPhysics): the planar skin-depth slab and the
 axisymmetric skin annulus against their continuous closed forms (sinh / modified Bessel), the current-driven solid strip
-against a fine finite-volume reference plus the circuit-row and Poynting identities. cpu backend, Automatic host
-SuperLU. Registered by definition_ac."""
+against a fine finite-volume reference plus the circuit-row and Poynting identities, the lossy-dielectric slab of
+displacement_current (sinh with the complex propagation constant, P1 and P2) and its strip's complex Poynting identity.
+cpu backend, Automatic host SuperLU. Registered by definition_ac."""
 import math
 
 import numpy as np
 
-from ...core.constants import MU0, TRIANGLE_MESH
+from ...core.constants import EPS0, MU0, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import last_value, scaled_worst_result
+from ...model.selftest_helpers import SubChecks, last_value, scaled_worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 from .selftests import (_BAND, _LENGTH, _MAGNETIC, _RUN, _WIDTH, _Y_MIRROR_FACTOR, _band_rectangle, _derived_value,
@@ -29,9 +30,11 @@ _GAUSS_INTERVALS = 2000            # composite Gauss-Legendre intervals of the a
 
 
 # ---- specs ----
-def _ac_fem_model(title, features, materials, geometry, frequency, derived_values=(), axisymmetric=False):
-    """Stationary magnetic_fields_ac-only P2 model on a uniform 'triangles' mesh, cpu backend."""
-    settings = {'frequency': frequency, 'discretization': 'quadratic'}
+def _ac_fem_model(title, features, materials, geometry, frequency, derived_values=(), axisymmetric=False,
+                  extra_settings=None):
+    """Stationary magnetic_fields_ac-only model (P2 unless extra_settings say otherwise) on a uniform 'triangles' mesh,
+    cpu backend."""
+    settings = {'frequency': frequency, 'discretization': 'quadratic', **(extra_settings or {})}
     if axisymmetric:
         settings['geometry'] = 'axisymmetric'
     return ModelSpec(
@@ -233,6 +236,101 @@ def _check_circuit(results_by_name):
     return scaled_worst_result(errors, tolerances, measured=measured)
 
 
+# ---- displacement current: lossy-dielectric (ferrite) slab ----
+# A MnZn-ferrite-like medium where omega eps0 eps_r / sigma ~ 2.2: gamma^2 = j omega mu (sigma + j omega eps0 eps_r),
+# gamma ~ (1301 + 6069j) 1/m (wavelength ~1.04 mm in the 1 mm window, decay ~0.77 mm; 10 um elements: |gamma| h ~
+# 0.06). Without the displacement current gamma would be (1 + j) 2810 1/m: the run is far from that solution.
+_FERRITE_SIGMA = 50.0              # S/m
+_FERRITE_EPS = 1e5                 # eps_dc
+_FERRITE_MU = 2000.0               # mu_dc
+_DIELECTRIC_FREQUENCY = 2e7        # Hz
+_DIELECTRIC_TOLERANCES = {'quadratic': _FIELD_TOLERANCE, 'linear': 5e-3}   # relative: P2 / P1 discretisation error
+_DISPLACEMENT_SETTINGS = {'displacement_current': True}
+
+
+def _ferrite(selection):
+    return MaterialSpec('ferrite', properties={'sigma_dc': _FERRITE_SIGMA, 'eps_dc': _FERRITE_EPS,
+                                               'mu_dc': _FERRITE_MU}, selection=[selection])
+
+
+def _dielectric_values():
+    return [*_scalar_values(), _scalar_value('We', f'{_MAGNETIC}_electric_energy')]
+
+
+def _dielectric_specs():
+    """'quadratic' / 'linear': the held-driven slab of _skin_slab_specs filled with the ferrite, displacement_current
+    on; 'strip': a current-driven solid ferrite strip on the band in air (P2)."""
+    points, probes = _probes('slab')
+    specs = {order: _ac_fem_model(
+        f'Self-test: lossy-dielectric slab on triangles ({order}, magnetic_fields_ac displacement_current)',
+        [FeatureSpec('drive', 'fixed_potential', ['drive_strip'], {'potential': _DRIVE_POTENTIAL}),
+         FeatureSpec('wall', 'magnetic_insulation', ['x_hi']), _mirror_y(), *probes],
+        [_ferrite('slab')], [_band_rectangle('slab', 0.0, _LENGTH), _band_rectangle('drive_strip', 0.0, _DRIVE_STRIP),
+                             *points],
+        _DIELECTRIC_FREQUENCY, _dielectric_values(),
+        extra_settings={**_DISPLACEMENT_SETTINGS, 'discretization': order}) for order in _DIELECTRIC_TOLERANCES}
+    specs['strip'] = _ac_fem_model(
+        'Self-test: current-driven lossy-dielectric strip on triangles (magnetic_fields_ac displacement_current)',
+        [_mirror_y(),
+         FeatureSpec('bar', 'coil', ['band'], {'conductor': 'solid', 'drive': 'current', 'current': _STRIP_CURRENT,
+                                               'phase': _STRIP_PHASE})],
+        [_ferrite('band')], [_band_rectangle('band', *_BAND)], _DIELECTRIC_FREQUENCY, _dielectric_values(),
+        extra_settings=_DISPLACEMENT_SETTINGS)
+    return specs
+
+
+def _dielectric_solution(positions):
+    """|A| at positions, loss, magnetic and electric energy per m of depth (window height) of the held-driven slab:
+    A = A0 sinh(gamma (L - x)) / sinh(gamma S), S = L - h, gamma = a + j b; with y = L - x,
+    |sinh(gamma y)|^2 = (cosh 2ay - cos 2by) / 2 and |cosh(gamma y)|^2 = (cosh 2ay + cos 2by) / 2 integrate in closed
+    form; q = sigma omega^2 |A|^2 / 2, w_e = eps omega^2 |A|^2 / 4,
+    w_m = |gamma|^2 |A0 cosh(gamma y) / sinh(gamma S)|^2 / (4 mu)."""
+    omega = 2.0 * math.pi * _DIELECTRIC_FREQUENCY
+    permittivity = EPS0 * _FERRITE_EPS
+    permeability = MU0 * _FERRITE_MU
+    gamma = np.sqrt(1j * omega * permeability * (_FERRITE_SIGMA + 1j * omega * permittivity))
+    a, b = gamma.real, gamma.imag
+    span = _LENGTH - _DRIVE_STRIP
+    potential = _DRIVE_POTENTIAL * np.sinh(gamma * (_LENGTH - np.asarray(positions))) / np.sinh(gamma * span)
+    sinh_squared = 0.5 * (math.cosh(2.0 * a * span) - math.cos(2.0 * b * span))   # |sinh(gamma S)|^2
+    hyperbolic, trigonometric = math.sinh(2.0 * a * span) / (2.0 * a), math.sin(2.0 * b * span) / (2.0 * b)
+    sinh_integral = 0.5 * (hyperbolic - trigonometric)
+    cosh_integral = 0.5 * (hyperbolic + trigonometric)
+    scale = _WIDTH * _DRIVE_POTENTIAL ** 2 / sinh_squared
+    loss = scale * 0.5 * _FERRITE_SIGMA * omega ** 2 * sinh_integral
+    electric = scale * 0.25 * permittivity * omega ** 2 * sinh_integral
+    magnetic = scale * abs(gamma) ** 2 / (4.0 * permeability) * cosh_integral
+    return np.abs(potential), loss, magnetic, electric, gamma
+
+
+def _check_dielectric(results_by_name):
+    """Per order: |A| at the probes (relative to the largest), eddy_loss, energy and electric_energy against
+    _dielectric_solution (x 4: the y mirror images). Strip: the complex Poynting identity of the solid row, V I* / 2 =
+    eddy_loss + 2 j omega (energy - electric_energy) (the strip and its images: current x 4), relative to |V I*| / 2."""
+    expected_potential, loss, magnetic, electric, gamma = _dielectric_solution(_PROBE_X['slab'])
+    expected = {'eddy_loss': ('P', _Y_MIRROR_FACTOR * loss), 'energy': ('W', _Y_MIRROR_FACTOR * magnetic),
+                'electric_energy': ('We', _Y_MIRROR_FACTOR * electric)}
+    checks = SubChecks()
+    for order, tolerance in _DIELECTRIC_TOLERANCES.items():
+        results = results_by_name[order]
+        measured = _probe_values(results, len(_PROBE_X['slab']))
+        checks.add_error(f'{order}_A_probes',
+                         float(np.max(np.abs(measured - expected_potential)) / np.max(expected_potential)), tolerance,
+                         measured=measured.tolist(), expected=expected_potential.tolist())
+        for name, (value, reference) in expected.items():
+            checks.add_relative(f'{order}_{name}', _derived_value(results, value), reference, tolerance)
+    results = results_by_name['strip']
+    row = results.result(_MAGNETIC, 'bar')
+    voltage = complex(row['voltage_re'], row['voltage_im'])
+    power = 0.5 * voltage * complex(row['current_re'], row['current_im']).conjugate()
+    omega = 2.0 * math.pi * _DIELECTRIC_FREQUENCY
+    balance = complex(_derived_value(results, 'P'),
+                      2.0 * omega * (_derived_value(results, 'W') - _derived_value(results, 'We')))
+    checks.add_error('strip_complex_poynting', abs(power - balance) / abs(power), _IDENTITY_TOLERANCE,
+                     measured=[power.real, power.imag], expected=[balance.real, balance.imag])
+    return checks.result(gamma_per_m=[float(gamma.real), float(gamma.imag)])
+
+
 # ---- cases ----
 _LAYOUT_TEXT = (f'P2 on uniform {_ELEMENT * 1e6:g} um triangles of a {_LENGTH * 1e3:g} x {_WIDTH * 1e3:g} mm window '
                 '(symmetry y faces: 1D in x / r), copper sigma_dc 5.8e7 S/m, cpu backend, one host SuperLU solve')
@@ -281,4 +379,21 @@ AC_FEM_SELFTEST_CASES = (
                      f'tolerance {_CIRCUIT_TOLERANCE:g} (linear field: the Schur complement is exact). error = the '
                      'largest error over its tolerance; tolerance 1.'),
         specs=_circuit_specs, check=_check_circuit),
+    SelfTestCase(
+        name='magnet_ac_fem_displacement_slab',
+        label='Magnetic fields AC on triangles: displacement current in a lossy-dielectric slab',
+        description=(f'magnetic_fields_ac with displacement_current on uniform {_ELEMENT * 1e6:g} um triangles of a '
+                     f'{_LENGTH * 1e3:g} x {_WIDTH * 1e3:g} mm window (symmetry y faces: 1D in x), cpu backend: a '
+                     f'ferrite (sigma_dc {_FERRITE_SIGMA:g} S/m, eps_dc {_FERRITE_EPS:g}, mu_dc {_FERRITE_MU:g}) fills '
+                     f'the window, A = {_DRIVE_POTENTIAL:g} T m held on the first {_DRIVE_STRIP * 1e6:g} um strip, '
+                     f'insulation x_hi, f = {_DIELECTRIC_FREQUENCY:g} Hz (omega eps / sigma ~ 2.2). Continuous: A = '
+                     'A0 sinh(gamma (L - x)) / sinh(gamma (L - h)), gamma^2 = j omega mu (sigma + j omega eps0 eps_r); '
+                     '|A| at three probe nodes, eddy_loss, energy and electric_energy (closed-form integrals, x 4: the '
+                     'y mirror images), relative '
+                     + ', '.join(f'{tolerance:g} ({order})' for order, tolerance in _DIELECTRIC_TOLERANCES.items())
+                     + '. A current-driven solid ferrite strip on the band in air (P2): the complex Poynting identity '
+                     'V I* / 2 = eddy_loss + 2 j omega (energy - electric_energy) (exact for the shared quadrature) to '
+                     f'{_IDENTITY_TOLERANCE:g} of |V I*| / 2. error = the largest error over its tolerance; '
+                     'tolerance 1.'),
+        specs=_dielectric_specs, check=_check_dielectric),
 )
