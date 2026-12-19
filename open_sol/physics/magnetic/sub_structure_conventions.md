@@ -876,7 +876,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
     constant operator, `_bind_external` and the bookkeeping (its work dA . K_a A_n+1 is numerical_dissipation): a new
     operator path must add it too. max_peclet then only warns (finalize_warnings; runtime_warnings once per region
     when a dynamic region speeds past it). Its size is nu_a / nu ~ Pe^2 / 3 at low Pe: the spin-down example runs it
-    (Pe ~ 1e-4) only as a path check; its O(h) effect at Pe >~ 1 has no closed-form check (Rm ~ 12 Pe there).
+    (Pe ~ 1e-4) only as a path check. Its scale and sign are checked at the function level
+    (`magnetic_transient_3d_streamline_weight`: upwind_weight and one tetrahedron's block against the hand-integrated
+    int B . N B dV at Pe 2-5); the solved O(h) effect at Pe >~ 1 has no closed-form check (Rm ~ 12 Pe there).
   - dynamics 'dynamic' (rotation only; `_spin_step`, `moving_band.RigidRotor`): backward Euler on the step-end speed,
     secant on g(omega) = speed_after(T_em(omega)) - omega, each trial rescales the unit-speed C (`_motion_parts`),
     recomputes the streamline term and refactorises (also drops the per-position operator cache). The committed speed
@@ -1433,7 +1435,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `selftests_transient3d_hysteresis.py` (a JA layer in a uniform sine field against the scalar JA model solved for
   H(t), one two-period run per order; its flux error is the gauge current in the air layers, proportional to the gauge,
   not the time step), `selftests_transient3d_motion.py` (a square bar spinning in a transverse field: the low-Rm drag
-  torque -sigma omega B0^2 L w^4 / 12; Rm 6e-4, so the reaction field's error stays below the 1e-4 tolerance).
+  torque -sigma omega B0^2 L w^4 / 12; Rm 6e-4, so the reaction field's error stays below the 1e-4 tolerance; and the
+  streamline term at the function level, no run).
 - `selftests_core_loss.py` (registered by definition_ac and definition_ac3d) and `selftests_transient_motion.py`
   (definition_transient): air in a held external field gives an exactly uniform B, so the AC core-loss totals are
   checked against density x volume at round-off; the pendulum / synchronous rotor use a weak magnet (B_r 0.01 T in

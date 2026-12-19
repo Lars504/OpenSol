@@ -6,14 +6,20 @@ the first-order reaction field adds no torque by the bar's x / y symmetry; the s
 the rotation, so this is the drawn instant's answer: check_invariance off), so the drag torque about the axis is T =
 -sigma omega B0^2 L w_y w_x^3 / 12, the mechanical power int v . (J x B) dV = omega T and the ohmic loss -omega T once
 the field step has diffused in. Linear elements with backward Euler and quadratic with BDF2; the energy bookkeeping
-(with the mechanical term) closes. Registered by definition_transient3d."""
+(with the mechanical term) closes. The streamline stabilisation (invisible at the bar's Pe) is checked at the function
+level at Pe 2-5 (_check_streamline: no run). Registered by definition_transient3d."""
 import math
 
+import numpy as np
+
 from ...core.constants import MU0
+from ...fem.dofs3d import nedelec_degree_prolongation, nedelec_dofs_3d
+from ...fem.mesh3d import build_tetrahedron_mesh
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import FeatureSpec, MaterialSpec
 from .selftests_3d import _box
+from .motion3d import moving_conductor, streamline_blocks, upwind_weight
 from .selftests_transient3d import _QUIET_GAUGE, _derived, _scalar_value, _spec
 
 _SPIN_SIZE = (6e-3, 6e-3, 1.5e-3)      # m window: 8 x 8 x 2 cubes, 4 x 4 across the bar (no variation along z)
@@ -87,6 +93,103 @@ def _check_spin(results_by_name):
     return checks.result(expected_torque=expected)
 
 
+# streamline stabilisation (function level, no run): one skewed tetrahedron
+_STREAM_POINTS = ((0.0, 0.0, 0.0), (1.1e-3, 0.1e-3, 0.2e-3), (0.2e-3, 0.9e-3, 0.1e-3), (0.3e-3, 0.2e-3, 1.2e-3))  # m
+_STREAM_MU_R = 2.0                      # initial relative permeability (Pe scales with it)
+_STREAM_SIGMA_SHAPE = (1.0, 0.6, 0.8)   # per-axis sigma / sigma_max (Pe takes the largest)
+_STREAM_FIELD = (0.3, -0.5, 0.7)        # T: the uniform B of the test potential A = B x r / 2
+_STREAM_VELOCITY = (2.0, -1.0, 2.0)     # m/s translation (oblique: every N component is used)
+_STREAM_AXIS, _STREAM_CENTRE, _STREAM_RPM = (1.0, 2.0, 2.0), (-1e-3, 2e-3, 0.5e-3), 3000.0   # rotation, axis / 3
+_STREAM_PECLET = {'translation': 5.0, 'rotation': 2.0}   # element Peclet numbers the sigma is chosen for
+_STREAM_UPWIND_PECLET = (1e-6, 5e-4, 2e-3, 0.05, 0.7, 2.0, 5.0, 10.0, 40.0)   # both sides of UPWIND_SERIES
+_STREAM_UPWIND_TOLERANCE = 1e-8         # coth Pe - 1 / Pe loses ~1 / Pe^2 x eps just above UPWIND_SERIES
+_STREAM_BLOCK_TOLERANCE = 1e-10         # exact rules on an affine element: rounding
+
+
+def _upwind_reference(peclet):
+    """coth Pe - 1 / Pe in closed form, its series Pe / 3 - Pe^3 / 45 + 2 Pe^5 / 945 below 0.05."""
+    if peclet < 0.05:
+        return peclet / 3.0 - peclet ** 3 / 45.0 + 2.0 * peclet ** 5 / 945.0
+    return math.cosh(peclet) / math.sinh(peclet) - 1.0 / peclet
+
+
+def _skew(vector):
+    x, y, z = vector
+    return np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])
+
+
+def _streamline_expected(motion, corners, field):
+    """(int B . N B dV of the uniform field B over the tetrahedron, the region, sigma_max) by hand: N = nu_a (|v|^2 I -
+    v v^T) / |v|_max^2, nu_a = xi(Pe) sigma_max |v|_max h / 2, Pe = mu0 mu_r sigma_max |v|_max h / 2 (h the longest
+    edge, |v|_max the largest corner speed), sigma_max chosen for _STREAM_PECLET[motion]. The integrand |v x B|^2 is
+    constant (translation) or the quadratic d^T W^T (|B|^2 I - B B^T) W d of d = r - c, v = W d (rotation), integrated
+    exactly with int d d^T dV = V / 20 (sum d_a d_a^T + (sum d_a)(sum d_a)^T) over the corners."""
+    spans = corners[1:] - corners[0]
+    volume = abs(float(np.linalg.det(spans))) / 6.0
+    longest = max(float(np.linalg.norm(corners[a] - corners[b])) for a in range(4) for b in range(a + 1, 4))
+    across = float(field @ field) * np.eye(3) - np.outer(field, field)
+    if motion == 'translation':
+        velocity = np.asarray(_STREAM_VELOCITY)
+        region = moving_conductor('slab', np.ones(1, dtype=bool), 'translation', velocity, (0.0, 0.0, 1.0),
+                                  (0.0, 0.0, 0.0), 0.0, 1.0, 'streamline self-test', stabilization='streamline')
+        fastest = float(np.linalg.norm(velocity))
+        integral = volume * float(velocity @ across @ velocity)
+    else:
+        axis = np.asarray(_STREAM_AXIS) / 3.0
+        centre = np.asarray(_STREAM_CENTRE)
+        region = moving_conductor('rotor', np.ones(1, dtype=bool), 'rotation', (0.0, 0.0, 0.0), axis, centre,
+                                  _STREAM_RPM, 1.0, 'streamline self-test', stabilization='streamline')
+        spin = _skew(_STREAM_RPM * 2.0 * math.pi / 60.0 * axis)   # v = spin @ (r - c)
+        arms = corners - centre
+        fastest = float(np.linalg.norm(arms @ spin.T, axis=1).max())
+        moments = volume / 20.0 * (arms.T @ arms + np.outer(arms.sum(axis=0), arms.sum(axis=0)))
+        integral = float(np.trace(spin.T @ across @ spin @ moments))
+    peclet = _STREAM_PECLET[motion]
+    sigma_max = 2.0 * peclet / (MU0 * _STREAM_MU_R * fastest * longest)
+    reluctivity = _upwind_reference(peclet) * sigma_max * fastest * longest / 2.0
+    return reluctivity / fastest ** 2 * integral, region, sigma_max
+
+
+def _check_streamline(_results):
+    """upwind_weight against coth Pe - 1 / Pe; streamline_blocks on one skewed tetrahedron (Nedelec degree 1 and 2,
+    translation at Pe 5 and rotation at Pe 2, mu_r 2, anisotropic sigma): the quadratic form a^T K a of the exact
+    interpolant a of A = B x r / 2 (edge line integrals, prolongated for degree 2) against _streamline_expected, the
+    same for B along v (translation: 0), and the block's symmetry."""
+    checks = SubChecks()
+    for peclet in _STREAM_UPWIND_PECLET:
+        checks.add_relative(f'upwind_weight_{peclet:g}', float(upwind_weight(peclet)), _upwind_reference(peclet),
+                            _STREAM_UPWIND_TOLERANCE)
+    corners = np.asarray(_STREAM_POINTS)
+    mesh = build_tetrahedron_mesh(corners, [[0, 1, 2, 3]])
+    corners = mesh.points[mesh.tets[0]]
+    start, end = mesh.points[mesh.edges[:, 0]], mesh.points[mesh.edges[:, 1]]
+    elements = np.zeros(1, dtype=np.int64)
+    permeability = np.full(1, _STREAM_MU_R)
+    along = np.asarray(_STREAM_VELOCITY) / float(np.linalg.norm(_STREAM_VELOCITY))
+    for degree in (1, 2):
+        dofs = nedelec_dofs_3d(mesh, degree)
+        embed = None if degree == 1 else nedelec_degree_prolongation(dofs)
+        for motion in ('translation', 'rotation'):
+            for label, field in (('field', np.asarray(_STREAM_FIELD)), ('along_v', 0.6 * along)):
+                if label == 'along_v' and motion == 'rotation':
+                    continue
+                expected, region, sigma_max = _streamline_expected(motion, corners, field)
+                sigma = sigma_max * np.asarray([_STREAM_SIGMA_SHAPE])
+                block = streamline_blocks(dofs, sigma, permeability, elements, region, 2 * degree)[0]
+                edges = np.einsum('ec,ec->e', 0.5 * np.cross(field, 0.5 * (start + end)), end - start)
+                values = (edges if embed is None else embed @ edges)[dofs.element_dofs[0]]
+                energy = float(values @ block @ values)
+                name = f'degree{degree}_{motion}_{label}'
+                if label == 'along_v':   # no reluctivity along v: zero against a field across v (along x z)
+                    scale, _, _ = _streamline_expected(motion, corners, np.cross(field, (0.0, 0.0, 1.0)))
+                    checks.add_error(name, abs(energy) / scale, _STREAM_BLOCK_TOLERANCE, value=energy)
+                else:
+                    checks.add_relative(name, energy, expected, _STREAM_BLOCK_TOLERANCE)
+                    checks.add_error(f'{name}_symmetry', float(np.abs(block - block.T).max() / np.abs(block).max()),
+                                     _STREAM_BLOCK_TOLERANCE)
+    return checks.result(peclet=_STREAM_PECLET)
+
+
 TRANSIENT_3D_MOTION_CASES = (
     SelfTestCase(
         name='magnetic_transient_3d_spinning_bar_drag',
@@ -101,4 +204,17 @@ TRANSIENT_3D_MOTION_CASES = (
                      f'({_SPIN_IDENTITY_TOLERANCE:g}), eddy_loss = -power ({_SPIN_LOSS_TOLERANCE:g}), '
                      f'|energy_balance_error| / eddy_energy ({_SPIN_BALANCE_TOLERANCE:g}).'),
         specs=_spin_runs, check=_check_spin),
+    SelfTestCase(
+        name='magnetic_transient_3d_streamline_weight',
+        label='Magnetic fields transient 3D: moving-conductor streamline term against its closed form (no run)',
+        description=('Function level (compute-light, no run): motion3d.upwind_weight against coth Pe - 1 / Pe at Pe '
+                     f'{", ".join(f"{value:g}" for value in _STREAM_UPWIND_PECLET)} ({_STREAM_UPWIND_TOLERANCE:g}); '
+                     'motion3d.streamline_blocks on one skewed tetrahedron, Nedelec degree 1 and 2, mu_r '
+                     f'{_STREAM_MU_R:g}, anisotropic sigma, a translation at Pe {_STREAM_PECLET["translation"]:g} and '
+                     f'a rotation at Pe {_STREAM_PECLET["rotation"]:g}: the energy a^T K a of the exact interpolant of '
+                     'a uniform B against int B . N B dV, N = nu_a (|v|^2 I - v v^T) / |v|_max^2, nu_a = xi(Pe) '
+                     'sigma_max |v|_max h / 2 integrated by hand (scale and sign of the artificial reluctivity), '
+                     'zero for B along a translation velocity, and the block symmetric '
+                     f'({_STREAM_BLOCK_TOLERANCE:g}).'),
+        specs=lambda: {}, check=_check_streamline),
 )
