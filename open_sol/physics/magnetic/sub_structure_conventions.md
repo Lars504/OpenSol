@@ -19,9 +19,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params). Both transient
   types also register `definition_machine`'s machine_outputs / machine_series (rotating-machine post-processing).
   `selftests_coupled.py` is registered by coupling/definitions_magnetic, `selftests_curie.py` by
-  coupling/definitions_curie (the six Curie Params live in `definition_curie.py`, added to every magnetic type's
-  material Params; `curie_issues` warns from each type's validate); `selftests_ac.py` holds only
-  `magnet_ac_axisymmetric_graded` (the psi-form cases of `selftests.py` run through the AC solver).
+  coupling/definitions_curie (the six Curie Params live in `definition_curie.py`, added to the material Params of the
+  six types the coupling targets; `curie_issues` warns from each of their validates; the others: section "Curie
+  law"); `selftests_ac.py` holds only `magnet_ac_axisymmetric_graded` (the psi-form cases of `selftests.py` run
+  through the AC solver).
 - Every solver of both 2D types and the 3D type dispatches on `ctx.domain.grid_kind` in its definition's create:
   tensor (MagneticPhysics / MagneticACPhysics / MagneticPhysics3D), triangles (MagneticFEMPhysics /
   MagneticACFEMPhysics), tetrahedra (MagneticFEMPhysics3D).
@@ -1602,6 +1603,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   only the coupling target): each magnetic solver marks its saturation / effective curves / operator stale for the
   Curie arrays. The time-dependent runner applies couplings after the solvers step, so the first magnetic step runs
   at the reference values.
+- Targets: the six A / scalar-potential types (`MAGNETIC_TYPE_NAMES` of the coupling). The H-formulation types and
+  magnetostrictive_vibration have no law: their `ignored_material_properties` carry `definition_curie.IGNORED_CURIE`
+  (a user-set curie_temperature > 0 is a validation error unless another present type reads it; curie_temperature 0
+  is the opt-out, also of a library entry's value). A new magnetic type either reads the Curie arrays or lists it.
+- Self-tests (`selftests_curie.py`, uniform T from a heat physics with one held face, the cheapest feed): magnetostatics
+  core and transient magnet on triangles, magnetic_fields_ac induction slab on P2 triangles (boundary-layer rows on
+  the slab face resolve the 76 um skin below T_c, the 200 um slice elements the 1.6 mm one above; R_s / X_s against
+  j omega mu tanh(k S) / k), magnetostatics_3d iron box on Kuhn tetrahedra (B = mu_r(T) B_ext). AC 3D and transient
+  3D have no run of their own (same writer, same arrays; their materials_changed rebuilds), nor do the tensor grids.
 
 ## Self-tests
 - Coils / homogenization: `selftests_coils3d.py` (registered by definition3d: the computed drive's leg currents on a

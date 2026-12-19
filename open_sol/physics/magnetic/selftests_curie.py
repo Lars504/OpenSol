@@ -1,18 +1,22 @@
 """Self-tests of the Curie law (curie.py, coupling heat_magnetic_curie of coupling/definitions_curie.py): the law and
 the scaled B-H table evaluations without a run (against tables rebuilt with the scaled magnetisation), a winding pair
 around a linear core in magnetostatics on P2 triangles held at a uniform temperature by a heat physics (the core field,
-so the winding's inductance, from the iron value through the Curie law to the air value above T_c), and a permanent
+so the winding's inductance, from the iron value through the Curie law to the air value above T_c), a permanent
 magnet in an ideal-iron circuit (perfect magnetic conductor faces) of magnetic_fields_transient whose flux density
-follows B_r(T) = B_r0 (1 + alpha_Br (T - T_ref)) and drops to the floor above T_c. Registered by
-coupling/definitions_curie."""
+follows B_r(T) = B_r0 (1 + alpha_Br (T - T_ref)) and drops to the floor above T_c, the induction heating of a
+conducting iron slab under a surface field in magnetic_fields_ac on P2 triangles with boundary layers (surface
+impedance against the skin-depth closed form below and above T_c), and an iron box in a uniform applied field in
+magnetostatics_3d on Kuhn tetrahedra (B = mu_r(T) B_ext). Registered by coupling/definitions_curie."""
 import numpy as np
 
-from ...core.constants import MU0, TRIANGLE_MESH
+from ...core.constants import MU0, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.selftest_helpers import SubChecks, float32_value, no_runs
+from ...model.selftest_helpers import SubChecks, float32_value, last_value, no_runs
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
-                           MeshSpec, ModelSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec)
-from .selftests import MAGNETOSTATICS_TYPE_NAME, _table_rows
+                           MeshBoundaryLayerSpec, MeshSpec, ModelSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec)
+from .selftests import _Y_MIRROR_FACTOR, MAGNETOSTATICS_TYPE_NAME, _scalar_value, _table_rows
+from .selftests_3d import MAGNETOSTATICS_3D_TYPE_NAME
+from .selftests_ac import MAGNETIC_AC_TYPE_NAME
 from .selftests_transient import TRANSIENT_TYPE_NAME
 
 CURIE_COUPLING = 'heat_magnetic_curie'   # = coupling/definitions_curie.CURIE_COUPLING_NAME (not imported)
@@ -106,11 +110,11 @@ _CORE_TEMPERATURES = {'cold': 300.0, 'warm': 900.0, 'hot': 1100.0}   # K: the re
 _CORE_TOLERANCE = 1e-6            # float32 field values
 
 
-def _heat_physics(temperature):
-    """Steady heat with x_lo at T and the other faces insulated, no source: T uniform (x_lo is no magnetic mirror
-    plane in either case, so no heat feature lies on one)."""
+def _heat_physics(temperature, face='x_lo'):
+    """Steady heat with `face` at T and the other faces insulated, no source: T uniform (the face is no magnetic
+    mirror plane in any case, so no heat feature lies on one)."""
     return PhysicsSpec(_HEAT, _HEAT_TYPE, features=[
-        FeatureSpec('wall', 'temperature', ['x_lo'], {'temperature': temperature})])
+        FeatureSpec('wall', 'temperature', [face], {'temperature': temperature})])
 
 
 def _rectangle(name, x_range, height):
@@ -138,9 +142,10 @@ def _core_spec(temperature):
         derived_values=[DerivedValueSpec('B_core', 'abs(B_y)', ['core'], 'mean')])
 
 
-def _core_permeability(temperature):
-    """mu_r of the core at T as the writer stores it (float32): 1 + m(T) (mu_ref - 1), m = 0 above T_c."""
-    law = {key: float32_value(value) for key, value in _CORE_LAW.items()}
+def _core_permeability(temperature, law=_CORE_LAW):
+    """mu_r at T of a material with the law's mu_dc and curie_* values as the writer stores it (float32): 1 + m(T)
+    (mu_ref - 1), m = 0 above T_c (no Curie-Weiss constant)."""
+    law = {key: float32_value(value) for key, value in law.items()}
     curie, reference = law['curie_temperature'], law['curie_reference_temperature']
     ratio = ((curie - temperature) / (curie - reference)) ** law['curie_exponent'] if temperature < curie else 0.0
     return float32_value(1.0 + ratio * (law['mu_dc'] - 1.0))
@@ -214,6 +219,117 @@ def _check_magnet(results_by_name):
     return checks.result()
 
 
+# ---- magnetic_ac_curie_induction_slab: induction heating of an iron slab below / above T_c (1D layout in x) ----
+# A current sheet J in air on [0, t] beside the symmetry face x_lo puts H_y = J t on the slab face x = t by Ampere,
+# whatever the slab does; the slab [t, t + S] ends on magnetic insulation (A = 0) and the y faces are symmetry, so
+# A = c sinh(k (t + S - x)) in the slab, k = (1 + j) / delta: surface impedance Z = j omega mu tanh(k S) / k (the half
+# space (1 + j) / (sigma delta) within ~1e-3 at S / delta = 3.8 above T_c). Heat holds T on x_hi (x_lo is a magnetic
+# mirror plane). P2 holds the sheet's quadratic A exactly; boundary layers resolve the skin below T_c (rows from 2 um,
+# delta 76 um), the 200 um elements behind them the one above (delta 1.6 mm).
+_INDUCTION_LAW = {**_CORE_LAW, 'sigma_dc': 1e7}   # S/m (float32-exact)
+_INDUCTION_FREQUENCY = 1e4         # Hz
+_INDUCTION_SHEET, _INDUCTION_SLAB, _INDUCTION_HEIGHT = 1e-4, 6e-3, 2e-4   # m: sheet t, slab S, slice height (= dx)
+_INDUCTION_DENSITY = 1e6           # A/m^2: H0 = J t = 100 A/m
+_INDUCTION_LAYERS = (2e-6, 1.1, 45)   # first [m], growth, rows: 2 .. 133 um over the first 1.44 mm of the slab
+_INDUCTION_MIRROR = 2.0 * _Y_MIRROR_FACTOR   # symmetry x_lo, y_lo, y_hi: totals x 2 per plane
+_LAW_TEMPERATURES = {'below': 900.0, 'above': 1100.0}   # K: mu_r 439.3 (core law) and 1 (exact in float32)
+_INDUCTION_TOLERANCE = 1e-3        # relative R_s, X_s: P2 discretisation (rows <= 10 um over the first skin depth)
+
+
+def _induction_spec(temperature):
+    end = _INDUCTION_SHEET + _INDUCTION_SLAB
+    first, growth, rows = _INDUCTION_LAYERS
+    return ModelSpec(
+        title=f'Self-test: Curie law, induction heating of an iron slab at {temperature:g} K (magnetic fields AC)',
+        domain=DomainSpec(size_x=end, size_y=_INDUCTION_HEIGHT),
+        geometry=[_rectangle('sheet', (0.0, _INDUCTION_SHEET), _INDUCTION_HEIGHT),
+                  _rectangle('slab', (_INDUCTION_SHEET, end), _INDUCTION_HEIGHT)],
+        materials=[MaterialSpec('background', properties={'k': 1.0}, selection=['all']),
+                   MaterialSpec('iron', properties={**_INDUCTION_LAW, 'k': 1.0}, selection=['slab'])],
+        physics=[_heat_physics(temperature, 'x_hi'),
+                 PhysicsSpec(_MAGNETIC, MAGNETIC_AC_TYPE_NAME,
+                             settings={'frequency': _INDUCTION_FREQUENCY, 'discretization': 'quadratic'},
+                             features=[FeatureSpec('mirror', 'symmetry', ['x_lo', 'y_lo', 'y_hi']),
+                                       FeatureSpec('back', 'magnetic_insulation', ['x_hi']),
+                                       FeatureSpec('sheet', 'current_source', ['sheet'],
+                                                   {'density': _INDUCTION_DENSITY})])],
+        couplings=[CouplingSpec('curie', CURIE_COUPLING, _HEAT, _MAGNETIC)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_INDUCTION_HEIGHT,
+                         boundary_layers=[MeshBoundaryLayerSpec('slab', first, growth, rows, 'inside', 'x_lo')])],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=[_scalar_value('P', f'{_MAGNETIC}_eddy_loss'), _scalar_value('W', f'{_MAGNETIC}_energy')])
+
+
+def _surface_impedance(temperature):
+    """(Z [Ohm], delta [m]) of the slab at T: j omega mu tanh(k S) / k with the float32 mu_r(T) and sigma."""
+    omega = 2.0 * np.pi * _INDUCTION_FREQUENCY
+    mu = MU0 * _core_permeability(temperature, _INDUCTION_LAW)
+    delta = float(np.sqrt(2.0 / (omega * mu * float32_value(_INDUCTION_LAW['sigma_dc']))))
+    k = (1.0 + 1.0j) / delta
+    return complex(1j * omega * mu * np.tanh(k * _INDUCTION_SLAB) / k), delta
+
+
+def _check_induction(results_by_name):
+    """Per run the surface resistance R_s = 2 P / H0^2 and reactance X_s = 4 omega W_slab / H0^2 per area of the
+    unfolded slab face (eddy_loss and energy / (mirror factor x height); W_slab = energy less the sheet's mu0 J^2 t^3 /
+    12) against Re / Im of Z; the details give R_s sigma delta (1 for the half space) and the below / above loss ratio
+    (~ sqrt(mu_r) under the same H0: the induction heating the iron loses at T_c)."""
+    checks = SubChecks()
+    omega = 2.0 * np.pi * _INDUCTION_FREQUENCY
+    field = _INDUCTION_DENSITY * _INDUCTION_SHEET
+    area = _INDUCTION_MIRROR * _INDUCTION_HEIGHT
+    sheet_energy = MU0 * _INDUCTION_DENSITY ** 2 * _INDUCTION_SHEET ** 3 / 12.0
+    sigma = float32_value(_INDUCTION_LAW['sigma_dc'])
+    losses = {}
+    for run, temperature in _LAW_TEMPERATURES.items():
+        derived = results_by_name[run].summary()['derived']
+        loss, energy = float(derived['P']), float(derived['W'])
+        impedance, delta = _surface_impedance(temperature)
+        resistance = 2.0 * loss / (area * field ** 2)
+        reactance = 4.0 * omega * (energy / area - sheet_energy) / field ** 2
+        losses[run] = loss
+        checks.add_relative(f'{run}_surface_resistance', resistance, impedance.real, _INDUCTION_TOLERANCE,
+                            temperature=temperature, skin_depth=delta, half_space_ratio=resistance * sigma * delta)
+        checks.add_relative(f'{run}_surface_reactance', reactance, impedance.imag, _INDUCTION_TOLERANCE)
+    return checks.result(loss_ratio=losses['below'] / losses['above'])
+
+
+# ---- magnetostatics_3d_curie_box: an iron box in a uniform applied field on Kuhn tetrahedra ----
+# external_field holds phi_m = -B_ext . r / mu0 on every window face, so H = B_ext / mu0 in the uniform iron and B =
+# mu_r(T) B_ext exactly (linear phi_m is in the element space). magnetic_fields_ac_3d and magnetic_fields_transient_3d
+# read the same written arrays (materials_changed: mu_dc rebuilds their operators) and have no run of their own.
+_BOX_CELL, _BOX_CELLS = 1e-4, 2   # m: 2 x 2 x 2 Kuhn cubes (48 tetrahedra)
+_BOX_FIELD = 1e-3                 # T, applied B_x
+_BOX_PROBE = (0.7e-4, 1.1e-4, 0.9e-4)   # m, inside one element (B is uniform anyway)
+_BOX_TOLERANCE = 1e-6             # float32 mu_r and probe samples
+
+
+def _box_spec(temperature):
+    size = _BOX_CELLS * _BOX_CELL
+    return ModelSpec(
+        title=f'Self-test: Curie law, iron box in a uniform field at {temperature:g} K (magnetostatics 3D)',
+        domain=DomainSpec(size_x=size, size_y=size, size_z=size),
+        geometry=[GeometrySpec('centre', 'point', dict(zip('xyz', _BOX_PROBE)))],
+        materials=[MaterialSpec('iron', properties={**_CORE_LAW, 'k': 1.0}, selection=['all'])],
+        physics=[_heat_physics(temperature),
+                 PhysicsSpec(_MAGNETIC, MAGNETOSTATICS_3D_TYPE_NAME, settings={'discretization': 'linear'},
+                             features=[FeatureSpec('applied', 'external_field', ['all'],
+                                                   {'B_x': _BOX_FIELD, 'B_y': 0.0, 'B_z': 0.0}),
+                                       FeatureSpec('probe', 'probe', ['centre'], {'component': 'B_abs'})])],
+        couplings=[CouplingSpec('curie', CURIE_COUPLING, _HEAT, _MAGNETIC)],
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_BOX_CELL, mesher='builtin')],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY))
+
+
+def _check_box(results_by_name):
+    """The B_abs probe per run against mu_r(T) B_ext (float32 mu_r)."""
+    checks = SubChecks()
+    for run, temperature in _LAW_TEMPERATURES.items():
+        checks.add_relative(f'{run}_flux_density', last_value(results_by_name[run], _MAGNETIC, 'probe'),
+                            _core_permeability(temperature) * _BOX_FIELD, _BOX_TOLERANCE, temperature=temperature)
+    return checks.result()
+
+
 _CORE_TEXT = (f"mu_dc {_CORE_LAW['mu_dc']:g}, T_c {_CORE_LAW['curie_temperature']:g} K, T_ref "
               f"{_CORE_LAW['curie_reference_temperature']:g} K, beta {_CORE_LAW['curie_exponent']:g}")
 CURIE_CASES = (
@@ -253,4 +369,34 @@ CURIE_CASES = (
                      f'{_MAGNET_TEMPERATURES} K; tolerance {_MAGNET_TOLERANCE:g}.'),
         specs=lambda: {run: _magnet_spec(value) for run, value in _MAGNET_TEMPERATURES.items()},
         check=_check_magnet),
+    SelfTestCase(
+        name='magnetic_ac_curie_induction_slab',
+        label='Curie law: induction heating of an iron slab below and above T_c (magnetic fields AC, heat)',
+        description=('magnetic_fields_ac on P2 triangles, 1D layout in x: a current sheet '
+                     f'{_INDUCTION_DENSITY:g} A/m^2 in air on [0, {_INDUCTION_SHEET * 1e3:g}] mm beside the symmetry '
+                     f'face x_lo (H0 = J t on the slab face), an iron slab {_INDUCTION_SLAB * 1e3:g} mm thick '
+                     f"(sigma_dc {_INDUCTION_LAW['sigma_dc']:g} S/m, {_CORE_TEXT}) to magnetic insulation on x_hi, "
+                     f'symmetry y faces, f = {_INDUCTION_FREQUENCY:g} Hz; a {_INDUCTION_HEIGHT * 1e6:g} um slice of '
+                     f'{_INDUCTION_HEIGHT * 1e6:g} um elements with {_INDUCTION_LAYERS[2]} boundary-layer rows on the '
+                     f'slab face (first {_INDUCTION_LAYERS[0] * 1e6:g} um, growth {_INDUCTION_LAYERS[1]:g}). A steady '
+                     'heat physics with x_hi at T holds T uniform and heat_magnetic_curie writes mu_dc. Per run the '
+                     'surface resistance 2 P / H0^2 and reactance 4 omega W_slab / H0^2 per area of the unfolded face '
+                     '(eddy_loss and energy over the mirror factor 8 x the height, less the sheet energy) against '
+                     'j omega mu tanh(k S) / k, k = (1 + j) / delta, float32 mu_r(T) and sigma, at '
+                     f'{_LAW_TEMPERATURES} K (delta 76 um below T_c, 1.6 mm above); tolerance '
+                     f'{_INDUCTION_TOLERANCE:g} (P2 discretisation).'),
+        specs=lambda: {run: _induction_spec(value) for run, value in _LAW_TEMPERATURES.items()},
+        check=_check_induction),
+    SelfTestCase(
+        name='magnetostatics_3d_curie_box',
+        label='Curie law: iron box in a uniform field (magnetostatics 3D on tetrahedra, heat)',
+        description=(f'magnetostatics_3d, linear elements on {_BOX_CELLS} x {_BOX_CELLS} x {_BOX_CELLS} Kuhn cubes '
+                     f'of {_BOX_CELL * 1e6:g} um filled with iron ({_CORE_TEXT}) in an external_field B_x = '
+                     f'{_BOX_FIELD:g} T (held on every window face: H = B_ext / mu0 in the uniform iron); a steady '
+                     'heat physics on the same tetrahedra with x_lo at T holds T uniform and heat_magnetic_curie '
+                     'writes mu_dc. B_abs probe per run against mu_r(T) B_ext (float32 mu_r) at '
+                     f'{_LAW_TEMPERATURES} K; tolerance {_BOX_TOLERANCE:g}. magnetic_fields_ac_3d and '
+                     'magnetic_fields_transient_3d read the same written arrays.'),
+        specs=lambda: {run: _box_spec(value) for run, value in _LAW_TEMPERATURES.items()},
+        check=_check_box),
 )

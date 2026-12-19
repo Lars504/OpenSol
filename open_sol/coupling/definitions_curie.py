@@ -1,6 +1,8 @@
 """Temperature-dependent magnetic materials (heat -> magnetic): heat_magnetic_curie, the Curie law of
-physics/magnetic/curie.py applied per element / cell at the heat temperature to every magnetic type on the same mesh
-(a same-mesh material writer); discovered and registered by definitions.register."""
+physics/magnetic/curie.py applied per element / cell at the heat temperature to the magnetic types of
+MAGNETIC_TYPE_NAMES on the same mesh (a same-mesh material writer; the H formulation and magnetostrictive_vibration
+have no law and list curie_temperature in their ignored_material_properties); discovered and registered by
+definitions.register."""
 from ..model.definition_helpers import dynamic_material_values, evaluates_to, plain_number, selected_material_data
 from ..model.schema import CouplingType, Issue, Param
 from ..physics.magnetic.curie import SCALED_ARRAYS, CurieTemperatureWriter
@@ -121,10 +123,12 @@ def _selftest_cases():
 
 
 def register(registry, physics):
-    """heat_magnetic_curie when heat and a magnetic type are registered; its selftest loader when heat, magnetostatics
-    and magnetic_fields_transient are (physics: definitions.RegisteredPhysics)."""
+    """heat_magnetic_curie when heat and a magnetic type are registered; its selftest loader when heat and the magnetic
+    types its runs use (magnetostatics, magnetic_fields_ac, magnetic_fields_transient, magnetostatics_3d) are
+    (physics: definitions.RegisteredPhysics)."""
     names = physics.names
     if HEAT_TYPE_NAME in names and set(MAGNETIC_TYPE_NAMES) & names:
         registry.register_coupling(HEAT_MAGNETIC_CURIE)
-    if {HEAT_TYPE_NAME, 'magnetostatics', 'magnetic_fields_transient'} <= names:
+    if {HEAT_TYPE_NAME, 'magnetostatics', 'magnetic_fields_ac', 'magnetic_fields_transient',
+            'magnetostatics_3d'} <= names:
         registry.register_selftests(_selftest_cases)
