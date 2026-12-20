@@ -265,7 +265,7 @@ def _cell_faces(case):
 def _cell_model(case, order=None):
     """case 'circuit' / 'sheet': the harmonic balance (order None; magnetic_fields_transient) or magnetic_fields_ac at
     order x _FREQUENCY ('linear' P1) of the linear slab, the coil in the circuit or driven by _SHEET_TERMS."""
-    coil = {'turns': _TURNS, 'direction': '+z'}
+    coil = {'turns': _TURNS, **({'direction': '+z'} if order is None else {})}   # the AC coil: +z always
     if case == 'circuit':
         coil['drive'] = 'circuit'
     elif order is None:
@@ -400,8 +400,9 @@ def _homogenized_model(order=None):
 
 def _check_homogenized(results_by_name):
     """Per order 1, 3: the coil voltage harmonic against magnetic_fields_ac (litz skin impedance included); the
-    period-mean stack + proximity loss against the sum of the AC magnetic_loss, the ohmic loss against the sum of the
-    AC coil power minus magnetic_loss (no eddy current anywhere); the energy balance against the homogenized loss."""
+    period-mean stack + proximity loss against the sum of the AC magnetic_loss, the ohmic loss against the sum of
+    twice the AC coil power (the coil and its x_hi image: the window totals count both) minus magnetic_loss (no eddy
+    current anywhere); the energy balance against the homogenized loss."""
     checks = SubChecks()
     periodic = results_by_name['periodic']
     voltages = _phasors(periodic, f'{_COIL}_voltage')
@@ -412,7 +413,8 @@ def _check_homogenized(results_by_name):
         checks.add_error(f'voltage_order_{order}', abs(voltages[order] - expected) / abs(expected), _AC_TOLERANCE,
                          measured=abs(voltages[order]), expected=abs(expected))
         magnetic += _derived(ac, 'P_magnetic')
-        ohmic += _derived(ac, 'P_coil') - _derived(ac, 'P_magnetic')
+        # the window totals count the coil's x_hi image (a separate coil of the same current), its power does not
+        ohmic += 2.0 * _derived(ac, 'P_coil') - _derived(ac, 'P_magnetic')
     stack, proximity = _derived(periodic, 'P_stack'), _derived(periodic, 'P_proximity')
     checks.add_relative('stack_and_proximity_loss', stack + proximity, magnetic, _AC_TOLERANCE)
     checks.add_relative('ohmic_loss', _derived(periodic, 'P_ohmic'), ohmic, _AC_TOLERANCE)
@@ -498,7 +500,8 @@ PERIODIC_SELFTEST_CASES = (
                      f'{_LITZ[2]:g} S/m), coil sum_of_sines orders 1 and 3, against magnetic_fields_ac (\'linear\' P1, '
                      'the same mesh and features) at each order: the coil voltage harmonics (the litz skin '
                      'impedance R_dc z(j k omega) included), stack_loss + coil_proximity_loss against the sum of the '
-                     'AC magnetic_loss and coil_ohmic_loss against the sum of the AC coil power minus magnetic_loss '
+                     'AC magnetic_loss and coil_ohmic_loss against the sum of twice the AC coil power (the window '
+                     'totals count the coil\'s x_hi image, its terminal values do not) minus magnetic_loss '
                      f'within {_AC_TOLERANCE:g} (each harmonic takes the exact homogenized laws); '
                      f'energy_balance_error below {_BALANCE_TOLERANCE:g} of homogenized_loss_energy.'),
         specs=lambda: {'periodic': _homogenized_model(), **{f'ac_{order}': _homogenized_model(order)

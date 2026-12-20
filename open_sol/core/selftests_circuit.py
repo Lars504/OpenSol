@@ -19,9 +19,10 @@ import math
 import numpy as np
 
 # --- tolerances (uncalibrated, see the module docstring) --------------------------------------------------------------
-_FD_STEP = 1e-6               # [V] central-difference step: truncation ~ (h / N VT)^2 / 6 ~ 3e-10, round-off ~ 1e-11
+_FD_STEP = 1e-6               # [V] central-difference step: truncation ~ (h / N VT)^2 / 6 ~ 3e-10, round-off ~ eps |V| / h
+#                               ~ 1e-10 of max |J| (charges / currents of volts over 1 uV)
 _JACOBIAN_RTOL = 1e-5         # entrywise, relative to |J_ij| + _JACOBIAN_FLOOR max |J|
-_JACOBIAN_FLOOR = 1e-6
+_JACOBIAN_FLOOR = 1e-4        # zero entries: absolute 1e-9 max |J|, above that round-off
 _JACOBIAN_GMIN = 1e-9         # [S] gmin of the derivative checks (its terms are differentiated too)
 _BALANCE_RTOL = 1e-9          # currents / Jacobian rows and columns summing to zero (round-off)
 _ROUND_TRIP_RTOL = 1e-10      # limited evaluation = linearisation of the evaluation at the limited point

@@ -214,9 +214,11 @@ def _check_reciprocity(results_by_name):
             continue
         names, matrix = method(physics)
         expected = np.array([2.0, 1.0])[:, None] * np.array(compliance)
-        error = max(float(np.abs(matrix - expected).max() / np.abs(expected).max()),
-                    abs(physics.inductance_asymmetry - asymmetry) / asymmetry)
-        checks.add(case, list(names) == ['a', 'b'] and error <= 1e-12, value=error, names=list(names))
+        error = float(np.abs(matrix - expected).max() / np.abs(expected).max())
+        # the asymmetry is a difference of 1 and 1 + 3 s: relative round-off eps / 3 s ~ 1e-10 at the direct limit
+        asymmetry_error = abs(physics.inductance_asymmetry - asymmetry) / asymmetry
+        checks.add(case, list(names) == ['a', 'b'] and error <= 1e-12 and asymmetry_error <= 1e-9, value=error,
+                   asymmetry_error=asymmetry_error, names=list(names))
     return checks.result()
 
 
@@ -249,7 +251,7 @@ INDUCTANCE_MATRIX_CASES = (
             'compliance G = [[2, 1], [1 + s, 3]], two planar coils of mirror factors 2 and 1): at half the limit of a '
             'direct double solve (RECIPROCITY_ROUNDOFF), of an iterative one at tolerance 1e-4 (100 x: 1e-2) and of a '
             'single-precision one (RECIPROCITY_SINGLE) it returns the names and the rows of G scaled by the mirror '
-            'factors and keeps inductance_asymmetry = s / 3 (round-off 1e-12); at twice each limit it raises '
-            'ValueError. error = failed sub-checks, tolerance 0.'),
+            'factors (round-off 1e-12) and keeps inductance_asymmetry = s / 3 (1e-9: a difference of 1 and 1 + s); '
+            'at twice each limit it raises ValueError. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {}, check=_check_reciprocity),
 )

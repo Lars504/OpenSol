@@ -48,11 +48,12 @@ _WORK_TOLERANCE = 0.1                   # tie work against the closed-form integ
 _BALANCE_TOLERANCE = 1e-7               # |energy_balance_error| / energy
 _STATIC_WORK = 1e-6                     # |mechanical_energy| / energy of the lone rotor (gauge energy share)
 _INERTIA = 3e-6                         # kg m^2: the pendulum swings ~3 pitches in _STEPS steps from 45 deg
-# machine outputs: 24 cells (three coils 8 cells = 120 deg apart, sides 6 cells = 90 deg apart), two segments per step
+# machine outputs: 24 cells (three coils 8 cells = 120 deg apart, sides 6 cells = 90 deg apart), three segments per step
 _MACHINE_SEGMENTS = 24
+_MACHINE_RADII = tuple(value * _MM for value in (0.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 25.0))   # no stator ring
 _MACHINE_Z = tuple(value * _MM for value in (0.0, 3.0, 6.0, 14.0, 17.0, 20.0))   # air, end arcs, sides, end arcs, air
-_MACHINE_STEPS = 12                     # one electrical period (p = 1)
-_MACHINE_SPEED = 60.0 * 2 / (_MACHINE_SEGMENTS * _STEP)   # rpm
+_MACHINE_STEPS = 8                      # one electrical period (p = 1): one factor per step (a new position)
+_MACHINE_SPEED = 60.0 * 3 / (_MACHINE_SEGMENTS * _STEP)   # rpm
 _COIL_RING = (16.0 * _MM, 18.0 * _MM)   # winding annulus (element centroids)
 _COIL_STARTS = (0, 8, 16)               # first angular cell of each coil (phases a, b, c)
 _COIL_SPAN = 6                          # cells from the +z side to the -z side
@@ -90,13 +91,22 @@ def _assign(domain, properties):
         materials.assign(name, None, values)
 
 
-def _physics(mesh, properties, half=False, segments=_SEGMENTS, speed=_SPEED, initial_angle=0.0):
-    """An unfinalised MagneticTransientFEMPhysics3D with the rotor (centroids inside the sliding radius)."""
+def _diagonal(mesh) -> float:
+    window = np.asarray(mesh.window, dtype=np.float64)
+    return float(np.linalg.norm(window[3:] - window[:3]))
+
+
+def _physics(mesh, properties, half=False, segments=_SEGMENTS, speed=_SPEED, initial_angle=0.0, gauge_window=None):
+    """An unfinalised MagneticTransientFEMPhysics3D with the rotor (centroids inside the sliding radius).
+    gauge_window: a mesh whose window diagonal L sets the gauge mass (alpha ~ gauge / L^2; default this mesh's), so
+    the half model's B matches the full one's to round-off."""
     from ...fem.domain3d import TetrahedronDomain
     from .periodic import periodic_condition
-    from .solver_transient_fem3d import MagneticTransientFEMPhysics3D
+    from .solver_transient_fem3d import DEFAULT_GAUGE, MagneticTransientFEMPhysics3D
     domain = TetrahedronDomain(mesh, backend='cpu')
-    physics = MagneticTransientFEMPhysics3D(domain, _STEP, discretization='linear', time_scheme='backward_euler')
+    gauge = DEFAULT_GAUGE * (1.0 if gauge_window is None else (_diagonal(mesh) / _diagonal(gauge_window)) ** 2)
+    physics = MagneticTransientFEMPhysics3D(domain, _STEP, discretization='linear', time_scheme='backward_euler',
+                                            gauge_regularization=gauge)
     _assign(domain, properties)
     if half:
         physics.add_periodic_condition(periodic_condition(
@@ -177,7 +187,7 @@ def _check_rotor(_):
     checks.add_relative('angle', scalars['rotor_angle'], math.degrees(theta), 1e-12)
     # B: the half model (180 deg antiperiodic) against the full one
     half_mesh = _mesh(half=True)
-    half_records = _run(_physics(half_mesh, _properties(half_mesh, ring=False), half=True))
+    half_records = _run(_physics(half_mesh, _properties(half_mesh, ring=False), half=True, gauge_window=mesh))
     half_centroids = half_mesh.centroids()
     half_stator = np.flatnonzero(_polar(half_centroids)[0] > _SLIDING)
     image = _match(half_centroids[half_stator], centroids)
@@ -300,7 +310,7 @@ def _check_dynamic(_):
 
 def _machine_mesh():
     from ...fem.prism_layers import polar_prism_mesh
-    return polar_prism_mesh(_RADII, _MACHINE_SEGMENTS, _MACHINE_Z)
+    return polar_prism_mesh(_MACHINE_RADII, _MACHINE_SEGMENTS, _MACHINE_Z)
 
 
 def _winding(mesh, first):
@@ -403,7 +413,7 @@ TRANSIENT_3D_SLIDING_CASES = (
             f'({_ROUND_OFF:g}), the stator B against the closed form (projection {_FIELD_AMPLITUDE:g}, L2 '
             f'{_FIELD_RESIDUAL:g}), energy constant, the trapezoid tie work ~0 ({_STATIC_WORK:g} of the energy), '
             f'the balance ({_BALANCE_TOLERANCE:g}), the angle; a 180 deg antiperiodic half model gives the same '
-            f'stator B and energy ({_ROUND_OFF:g}). {_NOTE}'),
+            f'stator B and energy ({_ROUND_OFF:g}; its gauge mass scaled to the full window\'s). {_NOTE}'),
         specs=lambda: {}, check=_check_rotor, max_wall_time=120.0),
     SelfTestCase(
         name='magnetic_transient_3d_sliding_torque',
@@ -428,7 +438,8 @@ TRANSIENT_3D_SLIDING_CASES = (
         label='Magnetic fields transient 3D: machine outputs of a PM rotor with three stator coils',
         description=(
             f'CPU, scripted: the PM rotor at {_MACHINE_SPEED:g} rpm in a {_MACHINE_SEGMENTS}-cell slab of five layers '
-            f'(z edges ' + ', '.join(f'{value / _MM:g}' for value in _MACHINE_Z) + ' mm) with three '
+            f'(radii ' + ', '.join(f'{value / _MM:g}' for value in _MACHINE_RADII) + ' mm, z edges '
+            + ', '.join(f'{value / _MM:g}' for value in _MACHINE_Z) + ' mm) with three '
             f'{_TURNS}-turn racetrack coils (path computed, cut terminals; sides at {_COIL_RING[0] / _MM:g}-'
             f'{_COIL_RING[1] / _MM:g} mm, 90 deg apart) 120 deg apart, one electrical period of {_MACHINE_STEPS} '
             f'steps recorded by MachineOutputs: k_e against the closed-form flux linkage ({_KE_TOLERANCE:g}), psi_d '

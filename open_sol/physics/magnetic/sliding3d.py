@@ -237,6 +237,7 @@ class SlidingInterface3D:
         self._sector = None
         self._sector_cells = self.segments
         self._sign = 1.0
+        self._end_cut = np.zeros(self.edges.size, dtype=bool)
         if sector is None:
             self.period = self.segments
             return
@@ -256,6 +257,10 @@ class SlidingInterface3D:
         self._sector, self._sign = float(angle), float(sign)
         self._sector_cells = int(round(cells))
         self.period = self._sector_cells * (2 if sign < 0.0 else 1)
+        # surface edges on the sector's end cut: the periodic copies of those on its start cut, so a turned pair of
+        # them ties its two rotor copies to one stator edge (the periodic relation of the copies)
+        relative = np.mod(self._angles(self._points[self._edge_nodes]) - self._start, 2.0 * math.pi)
+        self._end_cut = (np.abs(relative - self._sector) <= WRAP_FRACTION * self.pitch).all(axis=1)
 
     def _turned(self, points, angle) -> np.ndarray:
         if angle == 0.0:
@@ -293,7 +298,8 @@ class SlidingInterface3D:
         ends = self._nodes[nearest].reshape(-1, 2)
         wanted = np.minimum(ends[:, 0], ends[:, 1]) * self._n_points + np.maximum(ends[:, 0], ends[:, 1])
         found = np.minimum(np.searchsorted(self._edge_keys, wanted), self.edges.size - 1)
-        if (self._edge_keys[found] != wanted).any() or np.unique(found).size != found.size:
+        distinct = found[~self._end_cut]   # an end-cut edge shares its image with its start-cut copy
+        if (self._edge_keys[found] != wanted).any() or np.unique(distinct).size != distinct.size:
             raise ValueError(f"{label}: sliding interface '{self.name}': turned by {steps} segments the surface "
                              'edges do not land on surface edges one to one (the faces of a segment are '
                              'triangulated differently from its neighbour)')
@@ -393,7 +399,8 @@ def sector_of(conditions, axis_index, centre, tolerance, label) -> tuple | None:
 def drive_off_side(mesh, values, side, natural, label) -> np.ndarray:
     """Coil drive field T (Nedelec-1 values per mesh edge) moved off the `side` elements (bool per element): T' = T -
     G psi_ext with T' = 0 on every edge of the side, psi integrated along a breadth-first tree of the side's edges in
-    each connected piece where T is not 0 (G psi = T there: T must be curl-free on the side, ValueError otherwise),
+    each connected piece where T is not 0 (G psi = T there: T must be curl-free on the side to CURL_FREE_TOLERANCE of
+    the largest |T|, ValueError otherwise),
     shifted to 0 on the piece's `natural` nodes (bool per node: on outer faces where the tangential A is free; psi must
     be one value there, ValueError otherwise), psi_ext = psi on those pieces and 0 elsewhere. curl T' = curl T exactly
     (the same current) and int T' . curl W = int T . curl W + the boundary term int psi_ext n . curl W, which vanishes
@@ -412,7 +419,7 @@ def drive_off_side(mesh, values, side, natural, label) -> np.ndarray:
     _, labels = connected_components(graph, directed=False)
     keys = ends[:, 0] * np.int64(n_points) + ends[:, 1]   # ascending (mesh edges are sorted rows)
     psi = np.zeros(n_points)
-    scale = float(np.abs(side_values).max())
+    scale = float(np.abs(values).max())   # the coil's T: a side holding only round-off of it passes
     for piece in np.unique(labels[ends[side_values != 0.0, 0]]):
         root = int(ends[np.argmax(labels[ends[:, 0]] == piece), 0])
         order, parent = breadth_first_order(graph, root, directed=False, return_predecessors=True)

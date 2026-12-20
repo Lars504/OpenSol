@@ -76,7 +76,7 @@ _LITZ_HELP = (
     'follows turns x strands x pi d^2 / 4 / area (leave fill_factor at 1). Needs mu_dc = 1 and one sigma_dc > 0 (the '
     'strand metal) on the winding.')
 _LITZ_PARAMS = (
-    *(replace(param, visible_if=None if param.name == 'winding' else _LITZ,
+    *(replace(param, visible_if=() if param.name == 'winding' else _LITZ,
               help=_LITZ_HELP if param.name == 'winding' else param.help)
       for param in litz_coil_params()),
     Param('litz_f_min', 'float', DEFAULT_LITZ_F_MIN, label='Litz band: lowest frequency', unit='Hz', min=0.0,

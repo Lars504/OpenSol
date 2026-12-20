@@ -837,7 +837,7 @@ _COIL_DESCRIPTION = (
     '(the strand metal) on the winding, not inside a laminated core, effective_curve / small_signal element or another '
     'litz winding; straight-sided (affine) elements only.')
 _LITZ = (('winding', ('litz',)),)
-_LITZ_PARAMS = tuple(replace(param, visible_if=None if param.name == 'winding' else _LITZ,
+_LITZ_PARAMS = tuple(replace(param, visible_if=() if param.name == 'winding' else _LITZ,
                              help=('\'uniform\': R_dc from fill_factor; \'litz\': round strands homogenized at the '
                                    'frequency, the strand-direction tensor permeability of the winding and a complex '
                                    'skin resistance (feature description); leave fill_factor at 1.')

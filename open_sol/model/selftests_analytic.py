@@ -854,7 +854,7 @@ ANALYTIC_SELFTEST_CASES = (
                     '(forward beyond FC VJ, small forward, reverse, breakdown), n / p MOSFETs (level 1 with body '
                     'effect, overlap / bulk capacitances and body diode: cutoff, linear, saturation and the two '
                     'drain-source swapped regions) and npn / pnp BJTs (forward, reverse, saturation; VAF, IKF, TF, TR) '
-                    'against central differences of current and charge (h = 1 uV, entrywise 1e-5 of |J_ij| + 1e-6 '
+                    'against central differences of current and charge (h = 1 uV, entrywise 1e-5 of |J_ij| + 1e-4 '
                     'max |J|), currents and Jacobian rows / columns summing to zero (1e-9); pnjlim\'s logarithmic '
                     'step and a small step left untouched; the limiting round trip of diode (also the reflected '
                     'breakdown limiting), nmos and npn: limited, equal to the evaluation at the limited junctions '

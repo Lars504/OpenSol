@@ -71,7 +71,8 @@ def _check_coupling_matrix(checks):
     checks.add('pattern_whatever_h', zero.nnz == unit.nnz == lossy.nnz and np.array_equal(zero.indices, unit.indices),
                {'nnz': [zero.nnz, unit.nnz, lossy.nnz]})
     checks.add_error('zero_row_sums', np.abs(np.asarray(unit.sum(axis=1))).max() / scale, 1e-12)
-    checks.add_error('complex_scaling', np.abs((lossy - complex_h * unit).data).max() / scale, 1e-12)
+    checks.add_error('complex_scaling', np.max(np.abs((lossy - complex_h * unit).data), initial=0.0) / scale,
+                     1e-12)   # exact: the difference stores no entries
     checks.add_raises('unsplit_refused', lambda: interface_coupling_matrix(lagrange_dofs(mesh, 2), facets, 1.0))
 
 
