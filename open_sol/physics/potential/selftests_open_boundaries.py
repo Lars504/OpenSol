@@ -82,7 +82,7 @@ _PAIR_CELL = 1e-5                  # m, h
 _PAIR_SIDE, _PAIR_SPACING = 10, 30   # cells, s and d
 _PAIR_INNER, _PAIR_HALF = 50, 60   # cells, half-widths of the inner box and of the window
 _PAIR_VOLTAGE = 1.0                # V, V0 (the squares at +-V0)
-_PAIR_TOLERANCE = 3e-2             # relative Q with the layer (not calibrated)
+_PAIR_TOLERANCE = 2e-2             # relative Q with the layer (measured 6.2e-3)
 _PAIR_IMPROVEMENT = 0.5            # error with the layer / truncated error must stay below it
 _PAIR_GAUSS = 1e-6                 # |Q_infinity| / Q (antisymmetry, CG to 1e-12)
 
@@ -518,7 +518,7 @@ OPEN_BOUNDARY_SELFTEST_CASES = (
                      f'{_PAIR_INNER} h (pole_distance 0; every edge on a cell edge). The charge per metre of the + '
                      'square against 2 V0 pi eps0 / acosh(d / (2 a)), a = s Gamma(1/4)^2 / (4 pi^(3/2)) (the '
                      'capacitance radius of a square, which also gives its dipole response), relative '
-                     f'{_PAIR_TOLERANCE:g} (not calibrated); the window without the layer (faces at 0 V, ~8 % high) '
+                     f'{_PAIR_TOLERANCE:g}; the window without the layer (faces at 0 V, ~8 % high) '
                      f'must be >= 1 / {_PAIR_IMPROVEMENT:g} x worse; the two charges opposite and the exterior_charge '
                      f'(to infinity) 0 to {_PAIR_GAUSS:g} of Q.'),
         specs=lambda: {run: _square_pair_spec(run) for run in ('infinite', 'truncated')}, check=_check_square_pair),

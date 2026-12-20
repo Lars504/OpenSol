@@ -401,7 +401,8 @@ def _power_law_slab(kim_field) -> tuple:
         critical = (_SC_CRITICAL / (1.0 + MU0 * np.abs(0.5 * (levels[1:] + levels[:-1])) / kim_field) if kim_field
                     else _SC_CRITICAL)
         ratio = current / critical
-        return levels, current, _SC_CRITICAL_FIELD * np.abs(ratio) ** (_SC_INDEX - 1.0) * ratio
+        with np.errstate(over='ignore'):   # LSODA trial states overflow |J / J_c|^24: inf, a rejected step
+            return levels, current, _SC_CRITICAL_FIELD * np.abs(ratio) ** (_SC_INDEX - 1.0) * ratio
 
     def rate(time, inner):
         electric = state(time, inner)[2]
@@ -417,6 +418,8 @@ def _power_law_slab(kim_field) -> tuple:
         _, current, electric = state(time, solution.y[:, index])
         power[index] = width * float(current @ electric)
     loss = float(np.sum(0.5 * (power[1:] + power[:-1]) * np.diff(times)))
+    if not (np.isfinite(solution.y).all() and math.isfinite(loss)):
+        raise RuntimeError('the 1D power-law slab reference is not finite (an overflowed power law was accepted)')
     levels = state(end, solution.y[:, -1])[0]
     low, high = levels[:-1], levels[1:]
     stored = 0.5 * MU0 * width * float(np.sum(low * low + low * high + high * high)) / 3.0

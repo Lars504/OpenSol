@@ -26,8 +26,10 @@ real LDL^T through the 'linear' sparse_direct role on the free-free block of one
 elements, their mass and linear curl data summed once per build, the constant part once per c0 / dt; group 1: the
 superconductors' tangent blocks per iteration; the last group: the saturable elements' blocks); a changed tangent is
 first re-solved by CG on the kept factor (as h_formulation: circuit.RecycledFactor reuse_tolerance), refactorised when
-that fails or stalls. Line search: the exact minimum of the convex Phi along the update (safeguarded 1D Newton, as
-h_formulation). Converged when the full Newton step is <= nonlinear_tolerance x max |h|. A failure raises
+that fails or stalls. A nonlinear step starts from the linear extrapolation of the last two committed states. Line
+search: the exact minimum of the convex Phi along the update (safeguarded 1D Newton with rtsafe bisection, as
+h_formulation). Converged when the full Newton step is <= nonlinear_tolerance x max |h|, or on the energy-norm
+round-off floor (as h_formulation). A failure raises
 FieldNotConverged and the step is retaken shorter (StepController.newton_failed). A linear model (no superconductor, no
 saturable element) solves once per step and keeps its factor while c0 / dt holds (operator_cache.scale_key).
 adaptive_time_step: bdf_local_error of h (rtol time_tolerance, atol rtol x the peak |h|).
@@ -1723,6 +1725,10 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
         flux_history = self._flux_history(weight, weight_previous, dt)
         critical = self._critical()
         values = self.values.copy()
+        if len(self._history) >= 2 and self._nonlinear:   # linear predictor from the last two committed states
+            (t_now, h_now, _), (t_before, h_before, _) = self._history[:2]
+            if t_now > t_before:
+                values = values + (time - t_now) / (t_now - t_before) * (h_now - h_before)
         values[self._held] = self._held_values(time)
         coupled = self.circuit is not None   # (also without circuit-driven conductors: the circuit steps along)
         if coupled and coefficients is None:
@@ -1736,9 +1742,10 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
                                   'Newton with an exact line search on the step functional',
                                   'largest edge change / largest |h|', tolerance=self.tolerance,
                                   solve_label='time step') if log is not None else None)
-        tiny = np.finfo(np.float64).tiny
+        tiny = float(np.finfo(np.float64).tiny)   # a Python float: a zero state reads relative = inf, no numpy warning
         iterations = 0
         converged = False
+        first_descent = None   # |dPhi/dalpha(0)| of the first Newton update: the energy-norm scale of the step
         while iterations < self.max_iterations:
             iterations += 1
             current = self._current(values, offset)
@@ -1786,6 +1793,12 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
                 if coupled:   # converged only on a coupled step (the circuit's pending stage must match the field)
                     continue
                 converged = True
+                break
+            descent = float(solution @ free_residual)
+            if first_descent is None:
+                first_descent = abs(descent)
+            elif not descent < 0.0 and abs(descent) <= self.tolerance ** 2 * first_descent:
+                converged = True   # the update is round-off: converged in the energy norm (h_formulation docstring)
                 break
             alpha = self._line_search(update, solution, free_residual, current, electric, scale, critical, time,
                                       magnetic)
@@ -1920,7 +1933,7 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
         """Exact minimum of the convex Phi along the update: safeguarded 1D Newton on dPhi/dalpha = slope0 + alpha
         (dh^T (c0/dt) M dh + sum |K| dJ . diag(rho) dJ) + sum_sc |K| dJ . (E(J + alpha dJ) - E(J)) + (c0/dt) sum_q w_q
         dH . (B(H + alpha dH) - B(H)) (the saturable points: the co-energy W along the direction), the bracket grown
-        to ALPHA_MAX."""
+        to ALPHA_MAX; bisection as h_formulation._line_search (rtsafe)."""
         slope0 = float(solution @ free_residual)
         if not slope0 < 0.0:
             raise FieldNotConverged(f'{self._label()}: the Newton update is no descent direction at t = {time:.9g} s '
@@ -1958,6 +1971,7 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
         if first < 0.0:
             return high
         alpha = high
+        moved = high - low   # the step before the last (rtsafe): Newton must at least halve it, else bisect
         for _ in range(LINE_SEARCH_ITERATIONS):
             if abs(first) <= LINE_SEARCH_TOLERANCE * abs(slope0):
                 break
@@ -1968,7 +1982,11 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
             if high - low <= 1e-12 * high:
                 break
             proposal = alpha - first / second if math.isfinite(first) and second > 0.0 else -1.0
-            alpha = proposal if low < proposal < high else 0.5 * (low + high)
+            # a power law far above its knee (dPhi ~ alpha^n) moves Newton by alpha / n only: bisect then
+            previous, moved = moved, abs(proposal - alpha)
+            if not (low < proposal < high) or 2.0 * moved > previous:
+                proposal, moved = 0.5 * (low + high), 0.5 * (high - low)
+            alpha = proposal
             first, second = derivatives(alpha)
         if not alpha > 0.0 or (first > 0.0 and alpha <= 1e-12):
             raise FieldNotConverged(f'{self._label()}: the line search found no decrease at t = {time:.9g} s')

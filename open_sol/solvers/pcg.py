@@ -96,8 +96,9 @@ MAX_BLOCK_GRAPHS = 4         # kept graphs; a further key clears them
 
 _KERNELS = {}
 _HOST_AXPY = {}   # dtype -> scipy BLAS axpy of the cpu backend (fetched on first use)
-# cpu: below this length dots and axpys run as serial numba loops (when numba imports): threaded BLAS spent ~20 us per
-# call on 1.7e4-long vectors (solid_mechanics_3d profile, 1.35 s of 6.35 s), its thread start-up, not the arithmetic
+# cpu: below this length dots and axpys run as serial numba loops (without numba serial numpy forms): threaded BLAS
+# spent ~20 us per call on 1.7e4-long vectors (solid_mechanics_3d profile, 1.35 s of 6.35 s), its thread start-up, not
+# the arithmetic
 HOST_SMALL_VECTOR_LIMIT = 100_000
 
 # gpu reductions to one scalar: a cp.ReductionKernel runs those on ONE thread block (RTX 3050: 25 GB/s float64 against
@@ -403,13 +404,13 @@ def _small_axpy_numba(numba):
 
 
 def _host_small(name, a, b):
-    """The short-vector twin 'dot' / 'axpy' (core.kernels.host_twin: a serial numba loop, the BLAS form without numba)
-    for C-contiguous host vectors a, b shorter than HOST_SMALL_VECTOR_LIMIT, else its BLAS form."""
-    blas, factory = _HOST_SMALL[name]
+    """The short-vector twin 'dot' / 'axpy' (core.kernels.host_twin: a serial numba loop, without numba the serial
+    numpy form) for C-contiguous host vectors a, b shorter than HOST_SMALL_VECTOR_LIMIT, else its BLAS form."""
+    blas, serial, factory = _HOST_SMALL[name]
     if a.size >= HOST_SMALL_VECTOR_LIMIT or not (a.flags.c_contiguous and b.flags.c_contiguous):
         return blas
     from ..core.kernels import host_twin
-    return host_twin(f'pcg.small_{name}', blas, factory)
+    return host_twin(f'pcg.small_{name}', serial, factory)
 
 
 def _host_axpy(alpha, x, y):
@@ -438,8 +439,19 @@ def host_csr_matvec():
     return getattr(_sparsetools, 'csr_matvec', None)
 
 
-# name -> (BLAS form, numba factory) of the short-vector twins (_host_small)
-_HOST_SMALL = {'dot': (np.dot, _small_dot_numba), 'axpy': (_blas_axpy, _small_axpy_numba)}
+def _serial_dot(a, b):
+    """sum a b (unconjugated, like np.dot) on one thread: a temporary and numpy's pairwise sum."""
+    return np.add.reduce(a * b)
+
+
+def _serial_axpy(alpha, x, y):
+    """y += alpha x on one thread (a temporary)."""
+    y += alpha * x
+
+
+# name -> (BLAS form, serial numpy form, numba factory) of the short-vector twins (_host_small): threaded BLAS on short
+# vectors pays its thread start-up per call (~20 us measured; 7 ms per call on a CPU-quota container, 25x the solve)
+_HOST_SMALL = {'dot': (np.dot, _serial_dot, _small_dot_numba), 'axpy': (_blas_axpy, _serial_axpy, _small_axpy_numba)}
 
 
 def _host_vector_dot(a, b, out=None):

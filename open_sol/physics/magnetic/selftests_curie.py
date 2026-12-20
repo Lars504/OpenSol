@@ -99,14 +99,16 @@ def _check_law(results_by_name):
 # ---- magnetostatics_curie_core: a winding pair (current sheets +-J) around a linear core in the 1D layout ----
 # Planar, insulation on x_lo (A = 0, the anchor), symmetry (field normal: H_y = 0) on x_hi and the y faces: no field
 # outside the pair, between the sheets H_y = J t exactly, B_y = mu0 mu_r(T) J t; P2 holds A exactly (quadratic in the
-# sheets, linear in the core), so the core mean is exact up to float32 storage. (Insulation on both x faces would force
-# zero net flux, a return path through the air.)
+# sheets, linear in the core), so the core B_y = (A(x_a) - A(x_b)) / (x_b - x_a) of two points inside the core is exact
+# up to float32 storage (the published B is averaged to the nodes, mixing the core's with the sheets' at its edges).
+# (Insulation on both x faces would force zero net flux, a return path through the air.)
 _CORE_SIZE, _CORE_ELEMENT = (1e-3, 5e-5), 2.5e-5   # m: 40 x 2 squares, every edge on an element edge
 _GO, _CORE, _RETURN = (0.2e-3, 0.3e-3), (0.3e-3, 0.7e-3), (0.7e-3, 0.8e-3)   # m, x ranges
 _DENSITY = 1e6                    # A/m^2: H_y = J t = 100 A/m in the core
 _CORE_LAW = {'mu_dc': 1000.0, 'curie_temperature': 1043.0, 'curie_reference_temperature': 300.0,
              'curie_exponent': 0.5}   # every value and temperature exact in float32
 _CORE_TEMPERATURES = {'cold': 300.0, 'warm': 900.0, 'hot': 1100.0}   # K: the reference, below and above T_c
+_CORE_PROBES = (0.35e-3, 0.65e-3)   # m: x of the A probes inside the core (on element nodes, at mid-height)
 _CORE_TOLERANCE = 1e-6            # float32 field values
 
 
@@ -127,7 +129,9 @@ def _core_spec(temperature):
         title=f'Self-test: Curie law, core of a winding pair at {temperature:g} K (magnetostatics)',
         domain=DomainSpec(size_x=length, size_y=height),
         geometry=[_rectangle('go', _GO, height), _rectangle('core', _CORE, height),
-                  _rectangle('ret', _RETURN, height)],
+                  _rectangle('ret', _RETURN, height),
+                  *(GeometrySpec(f'probe_{index}', 'point', {'x': x, 'y': 0.5 * height})
+                    for index, x in enumerate(_CORE_PROBES))],
         materials=[MaterialSpec('background', properties={'k': 1.0}, selection=['all']),
                    MaterialSpec('iron', properties={**_CORE_LAW, 'k': 1.0}, selection=['core'])],
         physics=[_heat_physics(temperature),
@@ -139,7 +143,8 @@ def _core_spec(temperature):
         couplings=[CouplingSpec('curie', CURIE_COUPLING, _HEAT, _MAGNETIC)],
         meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CORE_ELEMENT)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
-        derived_values=[DerivedValueSpec('B_core', 'abs(B_y)', ['core'], 'mean')])
+        derived_values=[DerivedValueSpec(f'A_{index}', 'A', operation='at', point=f'probe_{index}')
+                        for index in range(len(_CORE_PROBES))])
 
 
 def _core_permeability(temperature, law=_CORE_LAW):
@@ -152,13 +157,14 @@ def _core_permeability(temperature, law=_CORE_LAW):
 
 
 def _check_core(results_by_name):
-    """Core B_y per run against mu0 mu_r(T) J t; hot / cold = 1 / mu_ref (the air value: the winding's inductance
-    falls by the same ratio)."""
+    """Core B_y = -dA/dx (the two A probes) per run against mu0 mu_r(T) J t; hot / cold = 1 / mu_ref (the air value:
+    the winding's inductance falls by the same ratio)."""
     checks = SubChecks()
     sheet = _DENSITY * (_GO[1] - _GO[0])   # A/m
     measured = {}
     for run, temperature in _CORE_TEMPERATURES.items():
-        measured[run] = float(results_by_name[run].summary()['derived']['B_core'])
+        derived = results_by_name[run].summary()['derived']
+        measured[run] = (float(derived['A_0']) - float(derived['A_1'])) / (_CORE_PROBES[1] - _CORE_PROBES[0])
         checks.add_relative(f'{run}_core_field', measured[run], MU0 * _core_permeability(temperature) * sheet,
                             _CORE_TOLERANCE, temperature=temperature)
     checks.add_relative('air_ratio', measured['hot'] / measured['cold'], 1.0 / _CORE_LAW['mu_dc'], _CORE_TOLERANCE)
@@ -351,8 +357,8 @@ CURIE_CASES = (
                      f'x {_CORE_SIZE[1] * 1e3:g} mm, symmetry y faces) with current sheets +-{_DENSITY:g} A/m^2 at '
                      f'x = {_GO} and {_RETURN} m around a core ({_CORE_TEXT}); insulation on x_lo, symmetry on x_hi '
                      '(no field outside the pair); a steady heat physics with x_lo at T holds T uniform and '
-                     'heat_magnetic_curie writes mu_dc. Core mean |B_y| per run against mu0 (1 + m(T) (mu_dc - 1)) '
-                     'J t (float32 mu_r) at '
+                     'heat_magnetic_curie writes mu_dc. Core B_y = -dA/dx from A at x = '
+                     f'{_CORE_PROBES} m (P2: exact) per run against mu0 (1 + m(T) (mu_dc - 1)) J t (float32 mu_r) at '
                      f'{_CORE_TEMPERATURES} K and hot / cold = 1 / mu_dc (the air value above T_c: the winding '
                      f'inductance follows the same ratio), tolerance {_CORE_TOLERANCE:g}.'),
         specs=lambda: {run: _core_spec(value) for run, value in _CORE_TEMPERATURES.items()},

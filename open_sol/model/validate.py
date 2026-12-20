@@ -164,7 +164,7 @@ class _Validator:
         self.physics_by_name = _first_by_name(spec.physics)
         self.consumed = consumed_objects(spec)
         self.physics_entries = []   # (PhysicsSpec, PhysicsType, settings values or None) of registered physics
-        self.scalar_names = set()   # '<physics>_<scalar>' of valid scalar outputs (check_physics; derived values)
+        self.scalar_names = set()   # '<physics>_<scalar>' of scalar outputs (check_physics, target_scalar_outputs)
         self.mesh_inputs_ok = True  # False when physics settings / boundary providers (mesh estimate inputs) fail
         self.empty_object_messages = {}   # (mesh name, domain object) -> warning when it selects no cell, else None
 
@@ -1153,6 +1153,9 @@ class _Validator:
                     self.error(path, f"the {role} must be a {coupling_role_text(coupling_type, role)} physics; "
                                      f"'{physics_name}' is '{physics.type}'; "
                                      f"{self._physics_choices(role, coupling_type)}")
+            if coupling.target in self.physics_by_name:   # reported by its target's scalars()
+                self.scalar_names.update(f'{coupling.target}_{scalar}'   # (schema.scalar_output_names)
+                                         for scalar in coupling_type.target_scalar_outputs)
             self._check_every(path, coupling.every, allow_none=True)
             self._check_values(path, coupling_type.params, coupling.params, 'parameter', _COUPLING_EXPRESSION_NAMES)
             if self.n_errors == errors_before:

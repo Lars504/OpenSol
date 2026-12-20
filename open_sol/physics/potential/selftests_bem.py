@@ -507,7 +507,7 @@ def _check_axisymmetric_sphere(results_by_name):
 _BOX = 0.6                         # m, cube window (display only)
 _CENTRE = (0.3, 0.3, 0.3)
 _GROUND_Z = 0.1                    # m: centre height 2 a above the plane
-_SIZES = (0.08, 0.025)             # m: element size, on the sphere (as pressure_acoustics_bem_3d's sphere)
+_SIZES = (0.08, 0.02)              # m: element size, on the sphere (0.2 a: at 0.25 a a gmsh 5 sliver folds when curved)
 _CHARGE = 1e-11                    # C
 _SPHERE_MODEL_TOLERANCE = 2e-2
 
@@ -579,7 +579,7 @@ BEM_SELFTEST_CASES = (
                      f'within {_RING_TOLERANCE:g} of C_11; a thin disc ({_DISC_CHORDS} chords graded toward the rim) '
                      f'C = 8 eps0 a within {_DISC_TOLERANCE:g}. error '
                      '= number of failed sub-checks, tolerance 0.'),
-        specs=lambda: {}, check=_check_kernels, backends=('cpu',)),
+        specs=lambda: {}, check=_check_kernels, backends=('cpu',), heavy=True),
     SelfTestCase(
         name='electrostatics_bem_two_wires',
         label='Electrostatics BEM: two parallel wires on planar triangles (matrix, charges, energy, probe)',
@@ -621,9 +621,10 @@ BEM_SELFTEST_CASES = (
 
 
 # ---- FEM-BEM exterior (fem.bem_coupling) ----
-_CUBE_CELLS = 8                    # squares per cube edge (768 panels, 386 trace dofs)
+_CUBE_CELLS = 4                    # squares per cube edge (192 panels, 98 trace dofs)
 _CUBE_SOURCE = (0.40, 0.45, 0.55)  # x the side: a point source inside the unit cube
-_CUBE_TOLERANCE = 4e-2             # flux of 1 / r through the cube (4 pi): P1 traces, edge-singular densities
+_CUBE_TOLERANCE = 2e-2             # flux of 1 / r through the cube (4 pi): P1 traces, edge-singular densities
+#                                    (measured 1.2e-2, 7e-3 with the plane; ~h^2)
 _SQUARE_CELLS = 32                 # segments per side of the unit square
 _SQUARE_SOURCE = (0.45, 0.55)      # dipole position (x the side), moment along (1, 0.5)
 _SQUARE_TOLERANCE = 2e-2           # u^T D u against u^T b (b the Galerkin flux of the exact normal derivative)
@@ -761,6 +762,7 @@ _EXTERIOR_ELEMENT = 1.5e-4         # m, planar triangles (P2, curved circle edge
 _EXTERIOR_WIRE_TOLERANCE = 1e-2
 _EXTERIOR_BOX = 0.3                # m, cube window around the sphere
 _EXTERIOR_SIZES = (0.06, 0.025)    # m: element size, on the sphere
+_EXTERIOR_GRADING = 2.0            # max_ratio: the cube faces coarse (the dense block ~ panels^2)
 _EXTERIOR_SPHERE_TOLERANCE = 2e-2
 
 
@@ -790,8 +792,9 @@ def _exterior_sphere_spec():
     features = [FeatureSpec('ball', 'terminal', ['sphere'], {'voltage': 1.0}),
                 FeatureSpec('open', 'bem_exterior', [], {'eps_r_exterior': 1.0}),
                 FeatureSpec('C', 'capacitance_matrix', [], {'convention': 'maxwell'})]
-    mesh = MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_EXTERIOR_SIZES[0], max_ratio=1.3,
-                    mesher='gmsh', geometry_order=2, refinements=[RefinementSpec('sphere', _EXTERIOR_SIZES[1])])
+    mesh = MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_EXTERIOR_SIZES[0],
+                    max_ratio=_EXTERIOR_GRADING, mesher='gmsh', geometry_order=2,
+                    refinements=[RefinementSpec('sphere', _EXTERIOR_SIZES[1])])
     return ModelSpec(
         title='Self-test: isolated sphere in a cube with a BEM exterior (electrostatics, tetrahedra)',
         domain=DomainSpec(size_x=_EXTERIOR_BOX, size_y=_EXTERIOR_BOX, size_z=_EXTERIOR_BOX), geometry=geometry,
@@ -852,8 +855,10 @@ BEM_EXTERIOR_SELFTEST_CASES = (
                      "terminals a = 1 mm, d = 4 a at 1 V / 0 V, Maxwell matrix C' [[1, -1], [-1, 1]], C' = pi eps0 / "
                      f'acosh(d / 2 a), within {_EXTERIOR_WIRE_TOLERANCE:g}. With gmsh (else noted as skipped): a '
                      f'sphere a = {_RADIUS:g} m at 1 V in a {_EXTERIOR_BOX:g} m cube (tetrahedra '
-                     f'{_EXTERIOR_SIZES[0]:g} m, {_EXTERIOR_SIZES[1]:g} m on the sphere, geometry_order 2), C = 4 pi '
+                     f'{_EXTERIOR_SIZES[0]:g} m, {_EXTERIOR_SIZES[1]:g} m on the sphere, '
+                     f'max_ratio {_EXTERIOR_GRADING:g}, '
+                     'geometry_order 2), C = 4 pi '
                      f'eps0 a within {_EXTERIOR_SPHERE_TOLERANCE:g}. error = number of failed sub-checks, tolerance '
                      '0.'),
-        specs=_exterior_specs, check=_check_exterior_models, backends=('cpu',)),
+        specs=_exterior_specs, check=_check_exterior_models, backends=('cpu',), heavy=True),
 )

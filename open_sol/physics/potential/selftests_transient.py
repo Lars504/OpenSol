@@ -743,5 +743,5 @@ CURRENTS_TRANSIENT_SELFTEST_CASES = (
             '(input - stored - hysteresis work; >= 0 for backward Euler); with probes the P_x and E_x samples '
             f'({_PROBE_EXACT:g}, float32) and the remanent polarisation and coercive field of the descending branch '
             'against the replay\'s (1e-5) and inside (0, ferro_ps) / (0, amplitude).'),
-        specs=lambda: {run: _ferro_spec(run) for run in _FERRO_RUNS}, check=_check_ferro),
+        specs=lambda: {run: _ferro_spec(run) for run in _FERRO_RUNS}, check=_check_ferro, heavy=True),
 )

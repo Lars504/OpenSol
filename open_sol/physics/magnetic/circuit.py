@@ -129,6 +129,10 @@ KEPT_FACTOR_TOLERANCE_FLOOR = 1e-13
 KEPT_FACTOR_REFACTORIZATIONS_GUESS = 1.0
 KEPT_FACTOR_CG_ITERATIONS_GUESS = 6
 KEPT_FACTOR_CG_VECTORS = 6
+# After a failed real re-solve the next 1, 2, 4, ... (at most this many) new tangents are factorised without trying
+# (a steep law changes its early tangents too much for the kept factor: each failure costs ~8 CG iterations); a
+# successful re-solve resets the back-off
+KEPT_FACTOR_BACKOFF_MAX = 8
 
 
 def newton_reuse_tolerance(nonlinear_tolerance):
@@ -175,7 +179,9 @@ class RecycledFactor:
     unless the caller opts in with reuse_tolerance: then solvers.pcg.kept_factor_krylov in float64 (CG when
     positive_definite, else GMRES) accepts a re-solve whose error estimate ||M^-1 r||_2 is <= reuse_tolerance x
     max(reference, ||x||_2) (solve's reference; Newton callers take newton_reuse_tolerance), with the same cap and the
-    same fallback (a fresh factorisation when it fails, stalls or breaks down); a complex rhs always refactorises.
+    same fallback (a fresh factorisation when it fails, stalls or breaks down), and after a failure skips the re-solve
+    for the next 1, 2, 4, ... new revisions (KEPT_FACTOR_BACKOFF_MAX; reset by a success); a complex rhs always
+    refactorises.
     Both count on the runtime (count_recycled: recycled_solves, gmres_iterations = every Krylov iteration).
     symmetric False: a general (LU) factor, e.g. an operator with a motion term (the owner may switch it between
     builds; the next factorisation follows)."""
@@ -198,6 +204,8 @@ class RecycledFactor:
         self.recycled_revision = None   # operator revision of the latest recycled solves
         self.recycled_iterations = 0    # Krylov iterations they took in all
         self.factor_bytes = None      # host L + U of the last factorisation (0: a device factor)
+        self.backoff = 0              # real reuse: new revisions factorised outright after the last failure
+        self.backoff_left = 0         # of those, still to come (KEPT_FACTOR_BACKOFF_MAX)
 
     def solve(self, matrix, rhs, revision, reference=0.0) -> np.ndarray:
         """Host solution of matrix x = rhs (matrix: the operator of `revision`; complex unless real with a real rhs).
@@ -212,6 +220,9 @@ class RecycledFactor:
               and (not self.real or (self.reuse_tolerance is not None and np.asarray(rhs).dtype.kind != 'c'))):
             if self.recycled_revision != revision:
                 self.recycled_revision, self.recycled_iterations = revision, 0
+                if self.real and self.backoff_left > 0:   # backing off after a failed re-solve: factorise
+                    self.backoff_left -= 1
+                    self.recycled_iterations = RECYCLE_MAX_ITERATIONS
             if self.recycled_iterations < RECYCLE_MAX_ITERATIONS:
                 start = (self.last_solution if self.last_solution is not None and self.last_solution.size == rhs.size
                          else None)
@@ -221,6 +232,9 @@ class RecycledFactor:
                         initial=None if start is None or start.dtype.kind == 'c' else start, reference=reference,
                         positive_definite=self.positive_definite)
                     self.host_solver.count_recycled(iterations, solution is not None)
+                    self.backoff = 0 if solution is not None else min(max(2 * self.backoff, 1),
+                                                                      KEPT_FACTOR_BACKOFF_MAX)
+                    self.backoff_left = self.backoff
                 else:
                     solution, iterations = self.host_solver.solve_recycled_host(factorization, matrix, rhs, start)
                 self.recycled_iterations += iterations
@@ -248,3 +262,4 @@ class RecycledFactor:
         if release is not None:
             release()
         self.factorization = self.revision = self.last_solution = self.recycled_revision = None
+        self.backoff = self.backoff_left = 0

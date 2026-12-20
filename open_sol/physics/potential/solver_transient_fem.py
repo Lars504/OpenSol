@@ -488,6 +488,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         self._initial_energy = 0.0
         self._source_current = 0.0
         self._infinity_current = 0.0   # into the domain through the infinite-element layer's outer surface [A]
+        self._peak_gross_current = 0.0   # max over the accepted steps of sum |I| of _balance_currents (its scale)
         self._series = {}
         self._loss_time = 0.0
         if self._loss_energy is not None:
@@ -769,24 +770,31 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
 
     def conservation_records(self):
         """ConservationSolver: terminal_current_sum of the last accepted step, |sum of the terminal, ground, volume
-        source currents and the current to infinity (infinite-element layer)| / their gross (every other boundary is
-        insulating: the solve's residual); [] before a step."""
+        source currents and the current to infinity (infinite-element layer)| / the largest of their gross over the
+        accepted steps (every other boundary is insulating: the solve's residual); [] before a step."""
         if not self._started or self.n_steps == 0:
             return []
-        currents = ([terminal.current for terminal in self.terminals] + [ground.current for ground in self.grounds]
-                    + ([self._source_current] if self.sources else [])
-                    + ([self._infinity_current] if self._infinite is not None else []))
+        currents = self._balance_currents()
         check = 'terminal_current_sum'
         if len(currents) < 2:
             return [{'check': check, 'skipped': 'fewer than two terminals / grounds / sources'}]
         gross = float(sum(abs(current) for current in currents))
-        if not gross > 0.0:
-            return [{'check': check, 'skipped': 'no current flows in the last step'}]
+        scale = max(gross, self._peak_gross_current)
+        if not scale > 0.0:
+            return [{'check': check, 'skipped': 'no current has flowed'}]
         total = float(sum(currents))
-        return [{'check': check, 'residual': abs(total) / gross, 'label': f't = {self.time:.6g} s',
-                 'terms': {'sum': total, 'gross': gross},
+        return [{'check': check, 'residual': abs(total) / scale, 'label': f't = {self.time:.6g} s',
+                 'terms': {'sum': total, 'gross': gross, 'peak_gross': self._peak_gross_current},
                  'note': 'currents into the domain (conduction + displacement) [A] (whole device) at the latest '
-                         'accepted step; residual = |sum| / sum |I|'}]
+                         'accepted step; residual = |sum| / the largest sum |I| of the accepted steps (a quiet last '
+                         'step, e.g. after a pulse, holds round-off currents only)'}]
+
+    def _balance_currents(self) -> list:
+        """The terminal, ground and volume source currents and the current to infinity (infinite-element layer) of the
+        last _finish: they sum to 0."""
+        return ([terminal.current for terminal in self.terminals] + [ground.current for ground in self.grounds]
+                + ([self._source_current] if self.sources else [])
+                + ([self._infinity_current] if self._infinite is not None else []))
 
     # --- potential API (the definition callbacks) ---------------------------------
     def boundary_dofs(self, entities) -> np.ndarray:
@@ -911,6 +919,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'totals': dict(self._totals), 'initial_energy': self._initial_energy,
                  'source_current': self._source_current, 'infinity_current': self._infinity_current,
+                 'peak_gross_current': self._peak_gross_current,
                  'loss_window': (None if self._loss_energy is None else self._loss_energy.copy(), self._loss_time),
                  'peltier_window': (None if self._peltier_flux is None else self._peltier_flux.copy(),
                                     self._peltier_time),
@@ -950,6 +959,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         self._initial_energy = state['initial_energy']
         self._source_current = state['source_current']
         self._infinity_current = state['infinity_current']
+        self._peak_gross_current = state['peak_gross_current']
         loss_energy, loss_time = state['loss_window']
         if (loss_energy is None) != (self._loss_energy is None):
             raise ValueError(f'{self._label()}: the saved state and this run differ in their heat coupling (loss '
@@ -1554,8 +1564,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         iteration solves J x' = rhs + P^T (s b(P_k) - b(H_P) / dt)_free + s P^T K_chi P x_k (+ ports, through the
         circuit), J = A + s P^T K_chi P (K_chi of the rows' slopes: the committed state's upper slope first, then the
         last sub-increment's), on the kept tangent factor (CG on an earlier tangent's factor, else a new
-        factorisation); converged when phi changes by <= tolerance relative
-        to |phi| with the port currents settled, or when the iterate's residual is at its rounding floor; else a full
+        factorisation); converged when phi changes by <= tolerance relative to the larger of |phi| and the committed
+        |phi_n| with the port currents settled, or when the iterate's residual is at its rounding floor; else a full
         step when it lowers the residual norm enough, halved down to MIN_STEP (the port load J x' - right-hand side of
         the solve frozen). FieldNotConverged when the line search or the loop fails."""
         ferro = host.ferro
@@ -1588,13 +1598,17 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
 
         x = reduction.masters(self.values[free])
         values = potential(x)
+        # the change's scale: the iterate, or the committed phi_n where the step ends at phi ~ 0 (a drive zero: |d phi|
+        # / |phi| stays ~1 at round-off there)
+        committed_size = float(np.linalg.norm(self.values))
         P, _, _ = self._ferro_evaluate(ferro, committed, values)
         slope = ferro.model.upper_slope(committed)
         terms = nonlinear(P)
         log = active_log()
         stream = IterationStream(f'{self.name}/newton', self.name, 'solving one time step of the ferroelectric '
                                  'hysteresis', 'Newton with a residual line search',
-                                 'relative change of the potential |d phi| / |phi|', tolerance=self.tolerance,
+                                 'relative change of the potential |d phi| / max(|phi|, |phi_n|)',
+                                 tolerance=self.tolerance,
                                  solve_label='time step')
         change = math.inf
         for iteration in range(self.max_iterations):
@@ -1614,7 +1628,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
             port_load = None if self.circuit is None else jacobian @ solution - right
             proposal = potential(solution)
             change = float(np.linalg.norm(proposal - values)) / max(float(np.linalg.norm(proposal)),
-                                                                    float(np.linalg.norm(values)), 1e-300)
+                                                                    float(np.linalg.norm(values)), committed_size,
+                                                                    1e-300)
             if log is not None:
                 log.add(stream, iteration + 1, change)
             candidate = self._ferro_evaluate(ferro, committed, proposal)
@@ -1754,6 +1769,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
             infinity = self._infinite_dofs
             share = 0.0 if load is None else float(load[infinity].sum())
             self._infinity_current = scale * float(conduction[infinity].sum() + displacement[infinity].sum() - share)
+        self._peak_gross_current = max(self._peak_gross_current,
+                                       float(sum(abs(current) for current in self._balance_currents())))
         if load is not None:
             input_power += scale * float(values @ load)
         totals = self._totals

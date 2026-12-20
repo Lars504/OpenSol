@@ -62,7 +62,7 @@ _TENSOR_SPACING = 30               # cells, d
 _TENSOR_INNER = 50                 # cells, half-width of the modelled inner box
 _TENSOR_HALF = 60                  # cells, half-width of the window (a 10-cell layer)
 _SQUARE_GMD = 0.447049             # self GMD / side of a uniform square
-_TENSOR_ENERGY_TOLERANCE = 1e-2    # relative W with the layer (not calibrated)
+_TENSOR_ENERGY_TOLERANCE = 1e-2    # relative W with the layer
 
 # 3D sphere (gmsh tetrahedra)
 _ELEMENT_3D = (0.3 * _RADIUS, 0.25 * _RADIUS)   # m, maximum element size, inside the sphere

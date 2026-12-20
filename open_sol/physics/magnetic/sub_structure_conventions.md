@@ -408,7 +408,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   potential's ferroelectric Newton): a changed real operator is re-solved by `solvers.pcg.kept_factor_krylov` on the
   old factor (CG with positive_definite, else float64 GMRES) before refactorising, judged on the error estimate
   ||M^-1 r||_2 <= reuse_tolerance x max(reference, ||x||_2), not on RECYCLE_RTOL; the per-revision iteration cap and
-  the refactorise fallback (failure, CG stall projection, breakdown) are the complex path's. Newton callers take
+  the refactorise fallback (failure, CG stall projection, breakdown) are the complex path's; after a failed re-solve
+  the next 1, 2, 4, ... (KEPT_FACTOR_BACKOFF_MAX) new revisions factorise without trying (a power law's early
+  tangents fail ~8 CG iterations each), a success resets it. Newton callers take
   `newton_reuse_tolerance(nonlinear_tolerance)` (1 % of it, floor 1e-13, None below 1e-12): never a fixed rtol, or a
   tight Newton tolerance is never met / a loose one wastes iterations. Without reuse_tolerance (every other real
   user: the A transients, moving_band's K0, potential's kept operators) every change still refactorises. cuDSS factors
@@ -1547,7 +1549,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   carries the circuit snapshot (restore refuses a mismatch).
 - Newton: the line search is the exact minimum of the convex step functional along the direction (1D safeguarded
   Newton, bracket grown to ALPHA_MAX), not a residual-norm halving: E ~ J^n is far too steep for Armijo halving from
-  the slow side. Both H solvers (2D and 3D) take the real kept-factor reuse (`RecycledFactor(real=True,
+  the slow side. The safeguard bisects when a 1D Newton step does not halve the one before last (rtsafe): from the steep
+  side (a Newton update overshooting a power law, dPhi ~ alpha^n) plain Newton shrinks alpha by 1 / n per evaluation
+  and exhausts LINE_SEARCH_ITERATIONS. A nonlinear step starts from the linear extrapolation of the last two committed
+  states (half the iterations of the Norris wire). Besides the max-norm step test, a step is converged when the update
+  no longer descends and ||dh||_K^2 <= tolerance^2 x the first iteration's: the max-norm update of a stiff power law
+  can sit on a round-off floor above the tolerance (then 'no descent' used to fail and halve every step). Both H solvers (2D and 3D) take the real kept-factor reuse (`RecycledFactor(real=True,
   positive_definite=True, reuse_tolerance=newton_reuse_tolerance(tolerance))`, bullet "Real kept-factor reuse"): the
   update solve passes `reference=max |h|` (the update is an increment: its error is judged against the state, the
   convergence test's scale); the 2D Schur columns K^-1 C keep the default (their own norm). The descent test of the

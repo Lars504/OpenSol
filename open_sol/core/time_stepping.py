@@ -269,7 +269,7 @@ class StepController:
         span = target - t
         wanted = self._capped(proposal)
         reach = min(wanted * (1.0 + STRETCH), self._cap())
-        if span <= reach:
+        if span <= reach + tolerance:   # a target a round-off past max_step (accumulated times) lands, not split
             self._pending = (span, target, at_breakpoint, wanted)
             return span
         dt = 0.5 * span if span < 2.0 * wanted else wanted

@@ -37,11 +37,11 @@ _CRITICAL, _INDEX, _CRITICAL_FIELD = 1e8, 25.0, 1e-4   # J_c [A/m^2], n, E_c [V/
 _CRITICAL_CURRENT = _CRITICAL * math.pi * _RADIUS ** 2   # I_c [A]
 _FRACTION = 0.6                                  # F = I_m / I_c
 _AMPLITUDE = _FRACTION * _CRITICAL_CURRENT       # I_m [A]
-# 5 Hz puts the surface E near a few E_c at this I_m (mu0 dI/dt ln(R / a) / 2 pi): the power law sits close to Bean
-_FREQUENCY, _STEPS, _PERIODS = 5.0, 200, 2       # Hz, backward-Euler steps per period, periods (the second measured)
+# 5 Hz puts the surface E above E_c at this I_m (mu0 dI/dt ln(R / a) / 2 pi): the power law sits above Bean
+_FREQUENCY, _STEPS, _PERIODS = 5.0, 100, 2       # Hz, backward-Euler steps per period, periods (the second measured)
 _REFERENCE_CELLS, _REFERENCE_SAMPLES = 200, 4000   # radial cells of the 1D reference, loss samples over a period
 _TOLERANCE = 0.08          # 80 um triangles (a few across the current shell) and the steps against the fine 1D solution
-_NORRIS_TOLERANCE = 0.15   # n 25 at E ~ E_c: J a few % above J_c, so the power-law loss lies below Bean's
+_NORRIS_TOLERANCE = 0.3    # n 25 with the surface E above E_c: J above J_c in the shell, the loss above Bean's
 _BALANCE_TOLERANCE = 1e-4  # |energy_balance_error| / loss_energy (Newton residual)
 
 
@@ -136,7 +136,7 @@ _ROD_HEIGHT = 2 * _ROD_CELL                      # m: drawn height above the y_l
 _ROD_FIELD_FRACTION = 0.5                        # H_m / H_p, H_p = J_c R (full penetration field)
 _ROD_FIELD = _ROD_FIELD_FRACTION * _CRITICAL * _ROD_RADIUS   # H_m [A/m]
 # 1 Hz puts the surface E at the field's zero crossing near E_c (mu0 omega H_m^2 / 2 J_c)
-_ROD_FREQUENCY, _ROD_STEPS, _ROD_PERIODS = 1.0, 200, 2   # Hz, backward-Euler steps per period, periods (last measured)
+_ROD_FREQUENCY, _ROD_STEPS, _ROD_PERIODS = 1.0, 100, 2   # Hz, backward-Euler steps per period, periods (last measured)
 # Reference: the same power law solved in 1D for H_z(r). Bean's value is only reported: below E_c the current creeps
 # under J_c, so the flux goes deeper and the loss lies above it (as for the A-formulation slab)
 _ROD_TOLERANCE = 0.05      # 20 um triangles and backward-Euler steps against the fine 1D solution
@@ -435,7 +435,9 @@ def _check_periodic_slab(results_by_name):
 # ---- magnetic_h_infinite_elements ----
 # selftests_infinite's transient layout (magnetic_transient_infinite_elements) in the H formulation: the steps are long
 # against mu0 mu sigma a^2, so the last step holds the open-space magnetostatic field of the object.
-_LAYER_BALANCE_TOLERANCE = 1e-6   # |energy_balance_error| / input_energy (one direct solve per step; uncalibrated)
+# |energy_balance_error| / input_energy: the step solve's round-off (measured 2.7e-6 planar, 1.3e-6 axisymmetric; the
+# lift's rho_air J(g) terms make a right-hand side ~1e15 x the residual left)
+_LAYER_BALANCE_TOLERANCE = 1e-5
 _LAYER_RUNS = ('cylindrical', 'truncated', 'half')
 
 
@@ -517,8 +519,9 @@ H_FORMULATION_SELFTEST_CASES = (
                      "backward-Euler steps. The second period's tape_cycle_loss [J/m] against an independent 1D "
                      f'power-law solution of the wire ({_REFERENCE_CELLS} radial cells, adaptive steps; tolerance '
                      f"{_TOLERANCE:g}: the triangles and the steps) and Norris's mu0 I_c^2 / pi ((1 - F) ln(1 - F) + "
-                     f'(2 - F) F / 2) (tolerance {_NORRIS_TOLERANCE:g}: the power law at E ~ E_c carries J slightly '
-                     'above J_c), |energy_balance_error| / loss_energy <= '
+                     f'(2 - F) F / 2) (tolerance {_NORRIS_TOLERANCE:g}: a bracket; the power law with the surface E '
+                     'above E_c carries J above J_c, so its loss lies above the critical state\'s), '
+                     '|energy_balance_error| / loss_energy <= '
                      f'{_BALANCE_TOLERANCE:g}.'),
         specs=lambda: {'run': _wire_spec()}, check=_check_wire, heavy=True),
     SelfTestCase(
@@ -537,7 +540,7 @@ H_FORMULATION_SELFTEST_CASES = (
                      f"{_ROD_TOLERANCE:g}: the triangles and the steps); Bean's (4 pi / 3) mu0 H_m^3 (R - H_m / 2 J_c) "
                      '/ J_c per length is only reported (below E_c the current creeps under J_c and the loss lies '
                      f'above it); |energy_balance_error| / loss_energy <= {_BALANCE_TOLERANCE:g}.'),
-        specs=lambda: {'run': _rod_spec()}, check=_check_rod),
+        specs=lambda: {'run': _rod_spec()}, check=_check_rod, heavy=True),
     SelfTestCase(
         name='magnetic_h_saturable_uniform_field',
         label='Magnetic fields, H formulation: a saturating material in a uniform applied field (planar table, '

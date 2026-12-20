@@ -157,8 +157,8 @@ def _basis_rows(dofs, points, locator):
 def _evaluation_matrix(dofs, points, n_rows, locator):
     """CSR (n_rows, dofs.n_dofs) evaluating a Lagrange field at points (row = point index)."""
     inside, element_dofs, values, _ = _basis_rows(dofs, points, locator)
-    rows = np.broadcast_to(inside[:, None], element_dofs.shape)
-    return _to_csr([rows], [element_dofs], [values], (n_rows, dofs.n_dofs))
+    rows = np.broadcast_to(inside[:, None], element_dofs.shape).ravel()
+    return _to_csr([rows], [element_dofs.ravel()], [values.ravel()], (n_rows, dofs.n_dofs))
 
 
 def _element_volumes(dofs) -> np.ndarray:

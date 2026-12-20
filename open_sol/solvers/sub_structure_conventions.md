@@ -124,6 +124,8 @@ Root rules: structure_conventions.md "Solver roles".
   caller replacing those arrays calls `release_block_graphs()` (ElasticSystem3D.assemble, its multigrid guard);
   factorize drops them. Callbacks and fused objects launch plain kernels inside a block (no sync, no allocation, no
   graph of their own); the own multigrid hierarchy launches into the capture through its `inside_capture` flag.
+- CPU vectors below `HOST_SMALL_VECTOR_LIMIT`: dots / axpys go through `_HOST_SMALL` (numba loop, else a serial numpy
+  form), never threaded BLAS: on a CPU-quota container OpenBLAS's thread start-up cost ms per call on short vectors.
 - Memory: `workspace_bytes` / `mixed_extra_bytes` are what the physics' estimators count (the pcg SolverType estimate
   is empty, the solution vector is physics-owned, a matrix-free mixed caller counts its own float32 operator):
   `core.memory_estimate.diffusion_system_estimate`, `fem.diffusion.fem_system_estimate` and the mechanics

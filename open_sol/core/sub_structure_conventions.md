@@ -696,7 +696,7 @@ A new accepted sync joins this list.
   and the stepper restart after it; breakpoints() already drops corners within rounding of t0, so call it from the
   current time, never from a time nudged past a corner.
 
-- Engine self-tests: `selftests_circuit` (cases mna_* registered in model.selftests_analytic; uncalibrated
+- Engine self-tests: `selftests_circuit` (cases mna_* registered in model.selftests_analytic;
   tolerances listed at its top): a change of device / netlist / source / stepping behaviour updates its checks.
 - Export (`circuit_export.lumped_subckt`, layout in its header): takes plain arrays + port names, never physics
   objects or result tables; a caller holding a matrix table unpacks it. Per-length matrices (2D planar impedance /

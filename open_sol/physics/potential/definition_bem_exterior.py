@@ -386,7 +386,8 @@ def bem_exterior_feature(kind) -> FeatureType:
     if kind not in KINDS:
         raise ValueError(f'bem_exterior kind must be one of {KINDS}, got {kind!r}')
     return FeatureType(BEM_EXTERIOR_FEATURE, 'Open exterior (boundary elements)', 'boundary_condition', 'boundary',
-                       params=_params(kind), allow_interior=False, summary=_SUMMARY, description=_description(kind),
+                       params=_params(kind), allow_interior=False, min_entities=0,   # none: every window face
+                       summary=_SUMMARY, description=_description(kind),
                        apply=_apply(kind), validate=_issues(kind), memory_estimate=_memory,
                        memory_estimate_context=True, grids=GRIDS)
 

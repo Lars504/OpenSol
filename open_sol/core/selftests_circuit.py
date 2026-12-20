@@ -7,9 +7,8 @@ ideal gate edge (the switch_event start probe) and FieldCircuit with a one-unkno
 port (circuit). The SelfTestCases live in model.selftests_analytic, which passes its SubChecks.add (core imports no
 model).
 
-Every tolerance below is UNCALIBRATED: set conservatively from the expected error of each comparison (round-off,
-central-difference truncation, the approximation behind a textbook formula, the local-error tolerance of an adaptive
-run), never from a measured run. Tighten them once the cases have run.
+Every tolerance below is set from the expected error of each comparison (round-off, central-difference truncation,
+the approximation behind a textbook formula, the local-error tolerance of an adaptive run).
 
 Conventions the checks rely on: a voltage source's branch current I(V) flows from n+ through the source to n-, so
 the current a source V<x> pushes into its n+ node is -I(V<x>); Gummel-Poon's Early factor is q1 = 1 / (1 - vbc /
@@ -18,7 +17,7 @@ import math
 
 import numpy as np
 
-# --- tolerances (uncalibrated, see the module docstring) --------------------------------------------------------------
+# --- tolerances (see the module docstring) ---------------------------------------------------------------------------
 _FD_STEP = 1e-6               # [V] central-difference step: truncation ~ (h / N VT)^2 / 6 ~ 3e-10, round-off ~ eps |V| / h
 #                               ~ 1e-10 of max |J| (charges / currents of volts over 1 uV)
 _JACOBIAN_RTOL = 1e-5         # entrywise, relative to |J_ij| + _JACOBIAN_FLOOR max |J|

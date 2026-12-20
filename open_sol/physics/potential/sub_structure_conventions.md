@@ -351,7 +351,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   value gathers on one pattern. Grounds and terminals must not share a dof (`_claim` raises at add time, covering
   grounds and voltage terminals too): a shared node would short them silently. Currents are reactions of the full operator x
   scale (2D planar: thickness, axisymmetric: 2 pi, 3D: 1), so terminal + ground currents sum to zero exactly
-  (`conservation_records`, 'terminal_current_sum') and the terminal powers equal joule_loss.
+  (`conservation_records`, 'terminal_current_sum') and the terminal powers equal joule_loss. The transient solver
+  judges the last step's sum against the largest gross current of the accepted steps (`_peak_gross_current`): a quiet
+  last step (after a pulse) holds round-off currents only, whose own gross would read a residual ~1.
 - Drive 'floating' is a tied terminal with value 0 that is no circuit port (its reaction current is the solve
   residual, its impedance NaN). Code testing "tied" tests `drive != 'voltage'`, "current-loaded" `== 'current'`, "port"
   `== 'circuit'`.
