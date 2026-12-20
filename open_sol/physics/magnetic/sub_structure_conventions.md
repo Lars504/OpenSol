@@ -743,7 +743,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - `motion2d` holds the whole model; the solvers only call `bind_region` (solved / claims / sigma > 0 / Peclet refusal
   or warning / mirror misfit / invariance), `motion_terms` (per region a MotionPart: rows into the solver's element
   blocks, coupling + streamline blocks), `part_forces`, `record_outputs` (clears and accumulates power, loss, force,
-  torque x depth; returns rule-point J and e) and `region_scalars`. Claims: windings, laminated / hysteretic / magnet /
+  torque x depth through `clear_outputs`, never `clear`: the cumulative `work` survives steps, only a reset zeroes it;
+  returns rule-point J and e) and `region_scalars`. Claims: windings, laminated / hysteretic / magnet /
   remanent elements, elements beside thin layers, solid conductors, superconductors, other moving regions.
 - Rules: transient planar uses a degree-2 triangle rule on the moving elements (exact for linear C, J, loss), the
   axisymmetric transient reuses the solver's degree-4 sub-rule; the AC solver uses its own curl blocks (every group).

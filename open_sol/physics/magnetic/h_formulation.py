@@ -1674,6 +1674,8 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             if first_descent is None:
                 first_descent = abs(descent)
             elif not descent < 0.0 and abs(descent) <= self.tolerance ** 2 * first_descent:
+                if coupled:   # only the settled-circuit test ends a coupled step (as the max-norm exit)
+                    continue
                 converged = True   # the update is round-off: converged in the energy norm (module docstring)
                 break
             alpha = self._line_search(values, update, current, electric, free_residual, scale, critical, time,

@@ -88,9 +88,15 @@ class MovingConductor2D:
         """Torque [N m] about the rotation centre of the latest results (planar): torque - (c x F)_z."""
         return float(self.torque - (self.centre[0] * self.force[1] - self.centre[1] * self.force[0]))
 
-    def clear(self) -> None:
-        self.power = self.loss = self.torque = self.work = 0.0
+    def clear_outputs(self) -> None:
+        """Zero the per-step results (power, loss, force, torque); the cumulative work stays."""
+        self.power = self.loss = self.torque = 0.0
         self.force = np.zeros(2)
+
+    def clear(self) -> None:
+        """Zero every result, the cumulative work included (a solver reset)."""
+        self.clear_outputs()
+        self.work = 0.0
 
 
 def moving_conductor_2d(name, mask, motion, velocity, centre, speed, max_peclet, label, axisymmetric,
@@ -412,7 +418,7 @@ def record_outputs(parts, potential, fields, axisymmetric, depth, phasor=False) 
     `potential` and the lab-frame E at each part's rule points (fields: (m, q) per part; the solver's -dA/dt or -j
     omega A); still regions read 0. Returns per part (J, e) at its points: J = sigma (E + e) and the motional EMF e."""
     for region in {id(part.region): part.region for part in parts}.values():
-        region.clear()
+        region.clear_outputs()   # never clear(): the transient solver accumulates work across steps
     out = []
     for part, field_E in zip(parts, fields):
         local = potential[part.block.element_dofs]
