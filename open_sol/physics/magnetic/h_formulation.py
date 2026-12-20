@@ -865,9 +865,10 @@ class MagneticHTransientFEMPhysics(HTransientBase):
             superconducting[region.positions] = True
         self._rho = np.where(sigma > 0.0, 1.0 / np.where(sigma > 0.0, sigma, 1.0), self.air_resistivity)
         self._rho[superconducting] = 0.0
-        self._nonlinear = bool(self.superconductors) or self._saturable is not None
         positions = [region.positions for region in self.superconductors]
         self._sc_positions = np.concatenate(positions) if positions else np.zeros(0, dtype=np.int64)
+        self._superconducting = bool(self._sc_positions.size)   # (as the 3D solver: h_common.NewtonExits reads it)
+        self._nonlinear = self._superconducting or self._saturable is not None
         self._sc_index = np.concatenate([np.full(p.size, r.power_index) for p, r in
                                          zip(positions, self.superconductors)]) if positions else np.zeros(0)
         self._sc_field = np.concatenate([np.full(p.size, r.critical_field) for p, r in
