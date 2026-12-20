@@ -2,9 +2,11 @@
 solves or steps: currents_ac_heat_joule (electric_currents_ac q_joule), currents_transient_heat_joule
 (electric_currents_transient Joule loss averaged over the transfer window), magnetic_3d_heat_induction
 (magnetic_fields_ac_3d q_eddy + q_magnetic + its surface-term loss) and magnetic_transient_heat_loss
-(magnetic_fields_transient eddy + hysteresis loss averaged over the transfer window), magnetic_heat_core_loss (q_core of
-the core_loss features of magnetic_fields_ac / _ac_3d / _transient / _transient_3d); transforms physics/magnetic/loss_couplings.py;
-discovered and registered by definitions.register."""
+(magnetic_fields_transient eddy + hysteresis loss averaged over the transfer window), magnetic_transient_3d_heat_loss,
+magnetic_h_transient_heat_loss / magnetic_h_transient_3d_heat_loss (the E . J loss of the H-formulation types averaged
+over the transfer window), magnetic_heat_core_loss (q_core of the core_loss features of magnetic_fields_ac / _ac_3d /
+_transient / _transient_3d); transforms physics/magnetic/loss_couplings.py; discovered and registered by
+definitions.register."""
 from ..model.definition_helpers import is_axisymmetric
 from ..model.schema import CouplingType, Issue
 from ..physics.magnetic.loss_couplings import StateLossHeatSource, TransientLossHeatSource
@@ -33,6 +35,12 @@ MAGNETIC_TRANSIENT_3D_TYPE_NAME = 'magnetic_fields_transient_3d'
 CORE_LOSS_SOURCE_TYPES = (MAGNETIC_AC_TYPE_NAME, MAGNETIC_AC_3D_TYPE_NAME, MAGNETIC_TRANSIENT_TYPE_NAME,
                           MAGNETIC_TRANSIENT_3D_TYPE_NAME)
 TRANSIENT_3D_LOSS_NAME = 'magnetic_transient_3d_heat_loss'
+# the H-formulation types' E . J loss windows (= physics.magnetic.definition_h / definition_h3d and selftests_acdc_heat
+# names, not imported)
+MAGNETIC_H_TYPE_NAME = 'magnetic_fields_h_transient'
+MAGNETIC_H_3D_TYPE_NAME = 'magnetic_fields_h_transient_3d'
+H_LOSS_NAME = 'magnetic_h_transient_heat_loss'
+H_3D_LOSS_NAME = 'magnetic_h_transient_3d_heat_loss'
 
 
 # ---- create callbacks (worker thread, GPU) ----
@@ -61,6 +69,11 @@ def _create_magnetic_3d_induction(ctx, coupling_spec, values, every):
 
 def _create_transient_loss(ctx, coupling_spec, values, every):
     return _term(ctx, coupling_spec, every, 'q_eddy', TransientLossHeatSource())
+
+
+def _create_h_loss(ctx, coupling_spec, values, every):
+    """The window-averaged E . J loss of an H-formulation type (its take_loss_power port; q_loss gives the shape)."""
+    return _term(ctx, coupling_spec, every, 'q_loss', TransientLossHeatSource())
 
 
 def _create_core_loss(ctx, coupling_spec, values, every):
@@ -93,9 +106,10 @@ def _geometry_issues(vctx, coupling_spec, values):
 
 
 def _transient_loss_issues(vctx, coupling_spec, values):
-    """Error for a second enabled coupling of this type (magnetic_transient_heat_loss, _3d_heat_loss or
-    currents_transient_heat_joule) reading the same source (each transfer restarts the source's loss window, so a
-    second reader would see only what the first left), plus the geometry check."""
+    """Error for a second enabled coupling of this type (magnetic_transient_heat_loss, _3d_heat_loss,
+    magnetic_h_transient_heat_loss, _3d_heat_loss or currents_transient_heat_joule) reading the same source (each
+    transfer restarts the source's loss window, so a second reader would see only what the first left), plus the
+    geometry check."""
     readers = [coupling.name for coupling in vctx.spec.couplings
                if coupling.enabled and coupling.type == coupling_spec.type and coupling.source == coupling_spec.source]
     issues = []
@@ -227,6 +241,58 @@ MAGNETIC_TRANSIENT_HEAT_LOSS = CouplingType(
     mesh_transfer='value')
 
 
+_H_LOSS_TEXT = (
+    'Per element the mean of E . J over the steps since the previous transfer (take_loss_power: the element density '
+    'q_loss of every accepted sub-step, dt-weighted) becomes the heat source: rho |J|^2 of the normal conductors (1 '
+    '/ sigma_dc), the E-J power-law loss of the superconductors and the air_resistivity loss rho_air |J|^2 of every '
+    'other element (air, iron, insulators). The air share is kept, so the heat is exactly the dissipation loss_energy '
+    'counts (at a sound air_resistivity it is small: check q_loss there); an infinite-element layer and the elements '
+    'beyond it give 0 (the exterior, not heat in the drawn region). Saturable materials (saturation_polarization, '
+    'bh_curve) have no hysteresis here and add no loss. ')
+_H_WINDOW_TEXT = (
+    ' Choose the every (here, or through the heat every) so a window spans whole periods of a periodic drive (AC loss '
+    'per cycle) or the stretch of interest. Each transfer restarts the window: one such coupling per magnetic physics '
+    '(validation error). No step since the last transfer: the heat keeps its last source. Two-way: a sigma_dc (or '
+    'mu_dc) expression of heat_T is re-read when the temperature changes, and each change rebuilds the H operators and '
+    "refactorises (not priced by the run-time estimate); a superconductor's critical_current_density and power_index "
+    'are feature values and do not follow the temperature.')
+
+MAGNETIC_H_TRANSIENT_HEAT_LOSS = CouplingType(
+    H_LOSS_NAME, 'Conductor and superconductor loss (magnetic fields H formulation -> heat)', MAGNETIC_H_TYPE_NAME,
+    HEAT_TYPE_NAME,
+    summary='Turns the resistive and superconductor losses of the H-formulation field, averaged over the time since '
+            'the previous transfer, into a heat source of the heat physics. It adds up with the other heating '
+            'couplings of that heat physics.',
+    description=_H_LOSS_TEXT + HEAT_SOURCE_SUM_TEXT + ' Its integral over the drawn window (planar times the thickness '
+                'setting, axisymmetric over the rings) is the gain of loss_energy over the window / its length / the '
+                'window mirror factor (loss_energy counts the mirror images, 2 per model mirror plane, and the '
+                'periodic copies; the heat source only the drawn part), less the share of an infinite-element layer. '
+                'A DC transport current I through a conductor of resistance R per thickness gives I^2 R once the '
+                'field has settled.' + _H_WINDOW_TEXT,
+    create=_create_h_loss,
+    validate=_transient_loss_issues,
+    writes=writes_heat_source,
+    mesh_transfer='value')
+
+MAGNETIC_H_TRANSIENT_3D_HEAT_LOSS = CouplingType(
+    H_3D_LOSS_NAME, 'Conductor and superconductor loss (magnetic fields H formulation 3D -> heat)',
+    MAGNETIC_H_3D_TYPE_NAME, HEAT_TYPE_NAME,
+    summary='Turns the resistive and superconductor losses of the 3D H-formulation field, averaged over the time since '
+            'the previous transfer, into a heat source of the heat physics. It adds up with the other heating '
+            'couplings of that heat physics.',
+    description=_H_LOSS_TEXT.replace('Per element', 'Per tetrahedron', 1) + HEAT_SOURCE_SUM_TEXT
+                + ' Its integral over the drawn window is the gain of loss_energy over the window / its length / the '
+                'window mirror factor (loss_energy counts the mirror images and the periodic copies; the heat source '
+                'only the drawn part), less the share of an infinite-element layer. A DC transport current through a '
+                'crossing conductor heats it with I^2 R once the field has settled (the air beside it carries a '
+                'parallel share of the current, about (rho_conductor / rho_air) x (air area / conductor area)).'
+                + _H_WINDOW_TEXT,
+    create=_create_h_loss,
+    validate=_transient_loss_issues,
+    writes=writes_heat_source,
+    mesh_transfer='value')
+
+
 MAGNETIC_HEAT_CORE_LOSS = CouplingType(
     CORE_LOSS_NAME, 'Core (iron) loss (magnetic fields -> heat)', CORE_LOSS_SOURCE_TYPES, HEAT_TYPE_NAME,
     summary='Turns the iron loss of the core_loss features (Steinmetz, iGSE or Bertotti) into a heat source of the '
@@ -275,6 +341,18 @@ def _transient_3d_selftest_cases():
     return TRANSIENT_3D_HEAT_CASES
 
 
+def _h_selftest_cases():
+    """The magnetic_h_transient_heat_loss SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_acdc_heat import H_HEAT_CASES
+    return H_HEAT_CASES
+
+
+def _h_3d_selftest_cases():
+    """The magnetic_h_transient_3d_heat_loss SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_acdc_heat import H_3D_HEAT_CASES
+    return H_3D_HEAT_CASES
+
+
 def register(registry, physics):
     """Each coupling (+ its selftest loader; magnetic_heat_core_loss has none) when heat and its source type are
     registered (physics: definitions.RegisteredPhysics)."""
@@ -296,5 +374,11 @@ def register(registry, physics):
     if MAGNETIC_TRANSIENT_TYPE_NAME in names:
         registry.register_coupling(MAGNETIC_TRANSIENT_HEAT_LOSS)
         registry.register_selftests(_transient_selftest_cases)
+    if MAGNETIC_H_TYPE_NAME in names:
+        registry.register_coupling(MAGNETIC_H_TRANSIENT_HEAT_LOSS)
+        registry.register_selftests(_h_selftest_cases)
+    if MAGNETIC_H_3D_TYPE_NAME in names:
+        registry.register_coupling(MAGNETIC_H_TRANSIENT_3D_HEAT_LOSS)
+        registry.register_selftests(_h_3d_selftest_cases)
     if any(name in names for name in CORE_LOSS_SOURCE_TYPES):
         registry.register_coupling(MAGNETIC_HEAT_CORE_LOSS)

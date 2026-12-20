@@ -17,8 +17,8 @@ from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_E
                                      MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, enabled_feature_entities, face_conflicts,
-                                         linear_solver_cudss, mirror_feature_issues, numpy_calls, plain_number,
-                                         selected_material_data, validate_points_inside)
+                                         linear_solver_cudss, material_follows_state, mirror_feature_issues,
+                                         numpy_calls, plain_number, selected_material_data, validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
@@ -329,7 +329,7 @@ _SC_ELEMENT_VALUES = 18 + 36 + 3 * 36 + 12   # per superconducting element: curl
                                             # their outer-product temporaries, C J and the law arrays
 _CHUNK_VALUES = 6 * 36           # per element of one build chunk: mass blocks, its four pair products, curl blocks
 _DOF_VECTORS = 14                # float64 per dof: h, history (4 kept), held / free / used masks, residual, update, ...
-_ELEMENT_RESULTS = _N_FIELDS + 6   # host float64 per mesh element: the fields and the material reads
+_ELEMENT_RESULTS = _N_FIELDS + 7   # host float64 per mesh element: the fields, the material reads, the heat loss window
 # per transport conductor, float64 per dof (upper figure: held and rim edges <= dofs): its held profile, the line
 # profile temporaries of one image (projected ends, angles), the full-length check vector, the rim loops
 _CONDUCTOR_DOF_VALUES = 12
@@ -412,7 +412,7 @@ _TANGENT_BYTES_PER_SC_ELEMENT = 36 * 8 * 6   # blocks: rho |K| C C^T + the outer
 _RESIDUAL_BYTES_PER_ELEMENT = 600            # J gather (h and the curls), the law, |K| C E and its scatter
 _RESIDUAL_BYTES_PER_DOF = 64                 # mass product, sums, masks
 _LAW_BYTES_PER_SC_ELEMENT = 200              # one line-search evaluation: trial J, the power law, the dot products
-_ACCEPT_BYTES_PER_ELEMENT = 1000             # _accept / _set_fields: energies, mean H and B, the 17 fields
+_ACCEPT_BYTES_PER_ELEMENT = 1024             # _accept / _set_fields: energies (+ heat loss window), the 17 fields
 _CONDUCTOR_BYTES_PER_DOF = 48                # per conductor and step: its held values and voltage (profile x residual)
 _ITERATION_NUMPY_CALLS = 60
 _ACCEPT_NUMPY_CALLS = 120
@@ -569,7 +569,9 @@ def _time_estimate(settings_values, mesh, context):
     missing = tuple(label for label, present in (
         ('adaptive sub-steps, error rejections and Newton retakes',
          bool((settings_values or {}).get(ADAPTIVE_TIME_STEP_SETTING)) or nonlinear),
-        ('external circuit network solve', circuit)) if present)
+        ('external circuit network solve', circuit),
+        ('operator rebuilds after state-dependent materials (e.g. sigma_dc of heat_T)',
+         material_follows_state(context, tuple(param.name for param in _MATERIAL_PROPERTIES)))) if present)
     estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
                                               context.count('duration'))

@@ -98,7 +98,12 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   may have its own reader. currents_transient_heat_joule reads electric_currents_transient through the same port and
   transform (`TransientLossHeatSource`), but its create first calls the source's `enable_loss_window()` (the solver
   accumulates no window without a reader); a new window-averaged source either accumulates always or is enabled the
-  same way, before its first step.
+  same way, before its first step. magnetic_h_transient_heat_loss / _3d_heat_loss (the H-formulation types, source
+  field q_loss) use the same create and transform; their windows accumulate always. They keep the air_resistivity
+  loss (the heat is the dissipation loss_energy counts) but zero an infinite-element layer: window integral = gain of
+  loss_energy / window length / window_mirror_factor, less the layer share. Like the A types they have no
+  `tetrahedron_transfer` (3D: heat on the same tetrahedra). Pinned by `selftests_acdc_heat.py` (2D wire, 3D bar: DC
+  transport current, I^2 R and loss_energy / duration).
 - Surface losses of the electric-currents sources (contact_layer films, current_shells) reach the Joule couplings
   only through q_joule and the transient loss window, deposited half in each element beside a facet by the source
   physics (potential sub file "Contact layers"): the Joule couplings copy q_joule and add no surface term of their

@@ -116,6 +116,12 @@ beside the lift + _lift_stored), numerical dissipation h^T M (c0 h - hist) + sum
 (backward Euler, linear: (1/2) dh^T M dh; beside the lift + the layer's work of the reduced field);
 energy_balance_error = input - W - loss - dissipation = -dt h_free^T r_free (the Newton residual).
 
+Heat port (take_loss_power, coupling magnetic_h_transient_3d_heat_loss): every accepted sub-step adds dt x its element
+density E . J (the q_loss of the step, the same elements as loss_energy: air_resistivity elements included) to a window
+that take_loss_power hands out as its mean and restarts; the infinite-element layer and beyond read 0 (the exterior).
+Its integral over the window elements (x window_mirror_factor) is the gain of loss_energy over the window / its length,
+less the layer's share.
+
 External circuit (solver.circuit = core.circuit.FieldCircuit; conductors of drive 'circuit' are its X elements, the
 current of the joined conductor the circuit unknown): steps follow the circuit's step control (_advance: landing on its
 breakpoints with a restart, switching events retaken to end there, flips at a commit restart, adaptive steps judged on
@@ -401,6 +407,9 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
         self._peak = 0.0              # largest |h| of the accepted steps (adaptive atol)
         self._energies = {name: 0.0 for name in ENERGY_NAMES}
         self._loss_times, self._loss_totals = [], []   # accepted step times and the cumulative window loss then
+        # heat port (take_loss_power): E . J energy density [J/m^3] per window element since the last call, its time
+        self._loss_energy = np.zeros(self.elements.size)
+        self._loss_time = 0.0
         self._lift_factor = 0.0       # f of the committed lift beside infinite elements (0 at rest, whatever f(0))
         self._mean_flux = np.zeros((self.elements.size, 3))   # element-mean B of the latest step (Kim J_c)
         self._element_current = np.zeros((self.elements.size, 3))
@@ -455,6 +464,23 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
         for array_name in self.material_schema:
             state[array_name] = getattr(self.domain.materials, array_name)
         return state
+
+    def take_loss_power(self, out) -> bool:
+        """Heat-coupling port (magnetic_h_transient_3d_heat_loss): write the mean loss density E . J [W/m^3] per element
+        since the last call (the element density of every accepted sub-step, dt-weighted: rho |J|^2 of the normal
+        conductors, the E-J power-law loss of the superconductors, the air_resistivity loss of every other window
+        element, as loss_energy counts them; 0 off the window and in an infinite-element layer and beyond it, the
+        exterior) into out ((n_elements,) on the backend), then restart the window; False (out untouched) when no step
+        was accepted since. Each call restarts the window: one reader per physics."""
+        if not self._loss_time > 0.0:
+            return False
+        mean = np.zeros(self.window.size)
+        mean[self.elements] = self._loss_energy / self._loss_time
+        mean[self.elements[self._hidden]] = 0.0
+        out[...] = self.xp.asarray(mean, dtype=DTYPE)
+        self._loss_energy[...] = 0.0
+        self._loss_time = 0.0
+        return True
 
     def renderer(self):
         return LagrangeSampleRenderer(self, 'magnetic', MAGNETIC_H_3D_FIELD_INFOS,
@@ -532,6 +558,7 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
         state = {'values': self.values.copy(), 'time': self.time, 'n_steps': self.n_steps, 'peak': self._peak,
                  'lift_factor': self._lift_factor, 'energies': dict(self._energies),
                  'loss_record': (list(self._loss_times), list(self._loss_totals)),
+                 'loss_window': (self._loss_energy.copy(), self._loss_time),
                  'mean_flux': self._mean_flux.copy(), 'element_current': self._element_current.copy(),
                  'element_values': {name: values.copy() for name, values in self._element_values.items()},
                  'regions': [(region.loss, region.energy, list(region.times), list(region.energies))
@@ -554,6 +581,8 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
         self._lift_factor = state.get('lift_factor', 0.0)
         self._energies = dict(state['energies'])
         self._loss_times, self._loss_totals = (list(record) for record in state['loss_record'])
+        loss_energy, self._loss_time = state['loss_window']
+        self._loss_energy = loss_energy.copy()
         self._mean_flux = state['mean_flux'].copy()
         self._element_current = state['element_current'].copy()
         self._element_values = {name: values.copy() for name, values in state['element_values'].items()}
@@ -1937,6 +1966,8 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
         energies['magnetic_energy'] = energy_new
         self._loss_times.append(step.time)
         self._loss_totals.append(energies['loss_energy'])
+        self._loss_energy += step.dt * density   # the heat port's window (the infinite-element layer zeroed on take)
+        self._loss_time += step.dt
         for region in self.superconductors:
             loss = float(self._volume[region.positions] @ density[region.positions])
             region.record(step.time, loss, step.dt * loss)

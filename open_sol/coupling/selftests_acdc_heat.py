@@ -11,7 +11,10 @@ centre rise of the last period's loop area x frequency), and a copper block in a
 physics through magnetic_transient_3d_heat_loss over the whole run (the window integral of the source against the
 magnetic eddy_energy / duration), and an impedance-boundary conductor of magnetic_fields_ac_3d heating a steady heat
 physics through magnetic_3d_heat_induction (its face loss against the closed form and against the integral of the
-source over the conductor). Specs built fresh; registered by definitions_acdc."""
+source over the conductor), and a DC transport current through a wire of magnetic_fields_h_transient (2D) and a bar of
+magnetic_fields_h_transient_3d heating steady heat through magnetic_h_transient_heat_loss / _3d_heat_loss over one
+window (the source's integral against loss_energy / duration and I^2 R). Specs built fresh; registered by
+definitions_acdc."""
 import math
 
 from ..core.constants import MU0, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -441,4 +444,136 @@ MAGNETIC_3D_INDUCTION_CASES = (
                      f'face loss heats its skin elements) against wall_loss, relative {_WALL_HEAT_TOLERANCE:g} '
                      '(float32 per-element values).'),
         specs=lambda: {'run': _wall_heat_spec()}, check=_check_wall_heat),
+)
+
+
+# ---- magnetic_h_transient_heat_loss_wire: a square wire of magnetic_fields_h_transient carrying a DC step current,
+# steady heat stride = the whole run (one loss window); the held line field closes the outer loops on I, so at DC the
+# air carries no current and the wire's J is uniform (E constant in it) ----
+H_LOSS = 'magnetic_h_transient_heat_loss'   # = definitions_acdc.H_LOSS_NAME (not imported)
+_H_TYPE = 'magnetic_fields_h_transient'
+_H_WIRE_HALF, _H_WIRE_SIDE = 2e-3, 1e-3      # m: half window, side of the square wire (centred, its edges mesh lines)
+_H_WIRE_ELEMENT = 0.25e-3                    # m: uniform triangles
+_H_WIRE_SIGMA, _H_WIRE_K = 1e6, 100.0        # S/m (float32-exact: R = 1 / (sigma side^2) = 1 Ohm per metre), W/(m K)
+_H_WIRE_CURRENT = 10.0                       # A per metre of thickness, constant from t = 0+ (a DC step)
+# s, backward-Euler steps (= the heat every): the wire's slowest diffusion mode mu0 sigma a^2 / 2 pi^2 ~ 6e-8 s is left
+# at ~6e-4 of J after the first step, and its zero-net-current J adds its square (~4e-7) to that step's loss only
+_H_WIRE_STEP, _H_WIRE_STEPS = 1e-4, 4
+
+
+def _h_wire_heat_spec():
+    low, high = _H_WIRE_HALF - _H_WIRE_SIDE / 2, _H_WIRE_HALF + _H_WIRE_SIDE / 2
+    duration = _H_WIRE_STEPS * _H_WIRE_STEP
+    return ModelSpec(
+        title='Self-test: H-formulation Joule heating of a wire with a DC transport current',
+        domain=DomainSpec(size_x=2 * _H_WIRE_HALF, size_y=2 * _H_WIRE_HALF),
+        geometry=[GeometrySpec('wire', 'rectangle', {'x0': low, 'y0': low, 'x1': high, 'y1': high})],
+        materials=[MaterialSpec('medium', properties={'k': _H_WIRE_K}, selection=['all']),
+                   MaterialSpec('metal', properties={'sigma_dc': _H_WIRE_SIGMA, 'k': _H_WIRE_K}, selection=['wire'])],
+        physics=[PhysicsSpec('magnetic', _H_TYPE, settings={'time_step': _H_WIRE_STEP, 'thickness': 1.0},
+                             features=[FeatureSpec('transport', 'conductor', ['wire'],
+                                                   {'current': _H_WIRE_CURRENT, 'waveform': 'constant'})]),
+                 PhysicsSpec('heat', _HEAT_TYPE, settings={'T0': _T0}, every=_H_WIRE_STEPS, features=[
+                     FeatureSpec('walls', 'temperature', ['x_lo', 'x_hi'], {'temperature': _T0})])],
+        couplings=[CouplingSpec('loss', H_LOSS, 'magnetic', 'heat')],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_H_WIRE_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}),
+        derived_values=[DerivedValueSpec('P_heat', 'heat_Q', ['all'], 'integral'),
+                        DerivedValueSpec('P_wire', 'heat_Q', ['wire'], 'integral'),
+                        DerivedValueSpec('E_loss', 'magnetic_loss_energy', [], GLOBAL_DERIVED_OPERATION)])
+
+
+def _check_h_wire_heat(results_by_name):
+    """One window over the run: the heat source's integral (per metre, thickness 1 m) = loss_energy / duration = I^2 R
+    (R = 1 / (sigma side^2) per metre), all of it in the wire (no air current at DC)."""
+    derived = {name: float(value) for name, value in results_by_name['run'].summary()['derived'].items()}
+    joule = _H_WIRE_CURRENT ** 2 / (float32_value(_H_WIRE_SIGMA) * _H_WIRE_SIDE ** 2)
+    checks = SubChecks()
+    checks.add_relative('window_power', derived['P_heat'], derived['E_loss'] / (_H_WIRE_STEPS * _H_WIRE_STEP),
+                        _RISE_TOLERANCE)
+    checks.add_relative('joule_I2R', derived['P_heat'], joule, _RISE_TOLERANCE)
+    checks.add_relative('heat_in_wire', derived['P_wire'], derived['P_heat'], _RISE_TOLERANCE)
+    return checks.result(joule_W_per_m=joule)
+
+
+H_HEAT_CASES = (
+    SelfTestCase(
+        name='magnetic_h_transient_heat_loss_wire',
+        label='H-formulation magnetics + heat: Joule heating of a wire with a DC transport current',
+        description=(f'magnetic_fields_h_transient on uniform {_H_WIRE_ELEMENT * 1e3:g} mm triangles: a square wire of '
+                     f'side {_H_WIRE_SIDE * 1e3:g} mm (sigma_dc {_H_WIRE_SIGMA:g} S/m) centred in a '
+                     f'{2 * _H_WIRE_HALF * 1e3:g} mm square, a conductor feature with a constant current '
+                     f'{_H_WIRE_CURRENT:g} A (a step at t = 0+; every outer face holds its line field), '
+                     f'{_H_WIRE_STEPS} backward-Euler steps of {_H_WIRE_STEP:g} s; steady heat on the same mesh with '
+                     f'every {_H_WIRE_STEPS}, so one {H_LOSS} window spans the run. The integral of the transferred '
+                     'heat source against loss_energy / duration and against I^2 / (sigma side^2) per metre (the '
+                     'diffusion transient decays within the first step), and its integral over the wire against the '
+                     f'total (no air current at DC); relative {_RISE_TOLERANCE:g} (float32 per-element values).'),
+        specs=lambda: {'run': _h_wire_heat_spec()}, check=_check_h_wire_heat),
+)
+
+
+# ---- magnetic_h_transient_3d_heat_loss_bar: a square bar of magnetic_fields_h_transient_3d crossing the window with a
+# DC step current, steady heat stride = the whole run; the air beside it carries its parallel share of the current,
+# (A_air / rho_air) / (A_bar / rho_bar) ~ 2.4e-6, which lowers the total loss by as much ----
+H_3D_LOSS = 'magnetic_h_transient_3d_heat_loss'   # = definitions_acdc.H_3D_LOSS_NAME (not imported)
+_H3D_TYPE = 'magnetic_fields_h_transient_3d'
+_H3D_WINDOW = (0.05, 0.05, 0.01)     # m: the bar crosses z_lo -> z_hi
+_H3D_CELL = 0.005                    # m: 10 x 10 x 2 Kuhn cubes
+_H3D_BAR = (0.02, 0.03)              # m: the bar's range along x and y
+_H3D_SIGMA, _H3D_K = 1e7, 400.0      # S/m (float32-exact), W/(m K)
+_H3D_CURRENT = 100.0                 # A, constant from t = 0+
+# s, backward-Euler steps (= the heat every): the bar's slowest mode ~6e-5 s leaves ~6e-4 of J after the first step
+_H3D_STEP, _H3D_STEPS = 0.1, 3
+
+
+def _h3d_bar_heat_spec():
+    low, high = _H3D_BAR
+    return ModelSpec(
+        title='Self-test: 3D H-formulation Joule heating of a bar with a DC transport current',
+        domain=DomainSpec(size_x=_H3D_WINDOW[0], size_y=_H3D_WINDOW[1], size_z=_H3D_WINDOW[2]),
+        geometry=[GeometrySpec('bar', 'box', {'x0': low, 'y0': low, 'z0': 0.0, 'x1': high, 'y1': high,
+                                              'z1': _H3D_WINDOW[2]})],
+        materials=[MaterialSpec('medium', properties={'k': _H3D_K}, selection=['all']),
+                   MaterialSpec('metal', properties={'sigma_dc': _H3D_SIGMA, 'k': _H3D_K}, selection=['bar'])],
+        physics=[PhysicsSpec('magnetic', _H3D_TYPE, settings={'time_step': _H3D_STEP},
+                             features=[FeatureSpec('wire', 'conductor', ['bar'],
+                                                   {'current': _H3D_CURRENT, 'waveform': 'constant'})]),
+                 PhysicsSpec('heat', _HEAT_TYPE, settings={'T0': _T0}, every=_H3D_STEPS, features=[
+                     FeatureSpec('base', 'temperature', ['z_lo'], {'temperature': _T0})])],
+        couplings=[CouplingSpec('loss', H_3D_LOSS, 'magnetic', 'heat')],
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_H3D_CELL, mesher='builtin')],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _H3D_STEPS * _H3D_STEP}),
+        derived_values=[DerivedValueSpec('P_heat', 'heat_Q', ['all'], 'integral'),
+                        DerivedValueSpec('E_loss', 'magnetic_loss_energy', [], GLOBAL_DERIVED_OPERATION)])
+
+
+def _check_h3d_bar_heat(results_by_name):
+    """One window over the run: the heat source's integral = loss_energy / duration = I^2 L / (sigma A) (the air's
+    parallel share ~2.4e-6 below)."""
+    derived = {name: float(value) for name, value in results_by_name['run'].summary()['derived'].items()}
+    joule = _H3D_CURRENT ** 2 * _H3D_WINDOW[2] / (float32_value(_H3D_SIGMA) * (_H3D_BAR[1] - _H3D_BAR[0]) ** 2)
+    checks = SubChecks()
+    checks.add_relative('window_power', derived['P_heat'], derived['E_loss'] / (_H3D_STEPS * _H3D_STEP),
+                        _BLOCK_TOLERANCE)
+    checks.add_relative('joule_I2R', derived['P_heat'], joule, _BLOCK_TOLERANCE)
+    return checks.result(joule_W=joule)
+
+
+H_3D_HEAT_CASES = (
+    SelfTestCase(
+        name='magnetic_h_transient_3d_heat_loss_bar',
+        label='H-formulation magnetics 3D + heat: Joule heating of a bar with a DC transport current',
+        description=(f'magnetic_fields_h_transient_3d on builtin Kuhn tetrahedra ({_H3D_CELL * 1e3:g} mm cubes): a '
+                     f'square bar ({(_H3D_BAR[1] - _H3D_BAR[0]) * 1e2:g} cm side, sigma_dc {_H3D_SIGMA:g} S/m) along '
+                     f'z through a {_H3D_WINDOW[0] * 1e2:g} x {_H3D_WINDOW[1] * 1e2:g} x {_H3D_WINDOW[2] * 1e2:g} cm '
+                     f'window, a conductor feature with a constant current {_H3D_CURRENT:g} A (every outer face holds '
+                     f'its line field), {_H3D_STEPS} backward-Euler steps of {_H3D_STEP:g} s; steady heat on the same '
+                     f'mesh (T0 on z_lo) with every {_H3D_STEPS}, so one {H_3D_LOSS} window spans the run. The '
+                     'integral of the transferred heat source against loss_energy / duration and against I^2 L / '
+                     f'(sigma A); relative {_BLOCK_TOLERANCE:g} (float32 per-element values; the air\'s parallel '
+                     'share of the current lowers the loss by ~2.4e-6).'),
+        specs=lambda: {'run': _h3d_bar_heat_spec()}, check=_check_h3d_bar_heat),
 )

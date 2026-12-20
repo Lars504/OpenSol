@@ -1,7 +1,8 @@
 """Transforms of the loss -> heat couplings of coupling/definitions_acdc.py: the period-averaged eddy + magnetic loss of
 magnetic_fields_ac_3d (state fields q_eddy + q_magnetic, plus its impedance / thin-layer face loss put into the
-elements beside the faces: surface_loss_density) and the window-averaged eddy + hysteresis loss of
-magnetic_fields_transient (its take_loss_power port); per-element float32 buffers on the source's backend, kept between
+elements beside the faces: surface_loss_density) and the window-averaged loss of the transient types through their
+take_loss_power port (magnetic_fields_transient / _3d: eddy + hysteresis, the H-formulation types: E . J,
+electric_currents_transient: Joule); per-element float32 buffers on the source's backend, kept between
 transfers (a slot that keeps the array by reference sees the next transfer's values)."""
 from ...core.backend import array_module_of
 from ...core.constants import DTYPE
@@ -32,9 +33,9 @@ class StateLossHeatSource:
 
 
 class TransientLossHeatSource:
-    """CouplingTerm transform (q_eddy, magnetic_fields_transient, heat) -> the mean eddy + hysteresis loss [W/m^3]
-    since the previous transfer (magnetic.take_loss_power, which restarts the window); None (the slot keeps its last
-    value) when the magnetic physics did not step since."""
+    """CouplingTerm transform (a per-element state field of the source giving shape and backend: q_eddy, q_loss or
+    q_joule; the source; heat) -> the mean loss [W/m^3] since the previous transfer (source.take_loss_power, which
+    restarts the window); None (the slot keeps its last value) when the source did not step since."""
 
     def __init__(self):
         self.buffer = None

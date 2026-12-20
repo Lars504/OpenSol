@@ -1561,6 +1561,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Energies per depth inside, x depth (thickness / 2 pi) x the window mirror factor in `scalars`; the balance error is
   dt (-lambda . I - h_free . r_free): it measures the Newton residual outside span C, so keep the multiplier the
   least-squares one of the converged residual.
+- Heat port `take_loss_power(out)` (both H types; couplings magnetic_h_transient_heat_loss / _3d_heat_loss in
+  coupling/definitions_acdc): `_accept` adds dt x the element density E . J (the `density` that loss_energy weights:
+  air_resistivity elements included, so the heat integral equals the loss_energy gain) to `_loss_energy` (per window
+  element) and `_loss_time`; the take writes the mean, zeroes the infinite-element layer and beyond (`_hidden_positions`
+  / 3D `_hidden`: the exterior), restarts. The window is saved / restored with the solution state. A new loss term must
+  enter `density` (or the window beside it), else heat and loss_energy disagree. Two-way: a sigma_dc / mu_dc expression
+  of heat_T reaches the solver through `materials_changed` -> a full `_build` (history kept; the time estimate lists
+  it as not estimated); J_c and n are feature values, not temperature dependent.
 
 ## magnetic_fields_h_transient_3d (MagneticHTransientFEMPhysics3D, `h_formulation3d.py`; tetrahedra only)
 - Standalone like the 2D H solver (no NedelecMagnetics3D, no MirrorTotals); it imports the 2D module's constants
@@ -1614,6 +1622,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   magnetic_moment (of the unfolded window, about its centre, air currents included), per superconductor / conductor
   _magnetization_x / _y / _z per volume of the joined region, per conductor _current (joined) and _voltage. The
   moment is 1/2 int r x J: a current leaving through insulation faces (a 1D slab) shows HALF of <H> - H_a.
+- Heat port: the 2D type's bullet "Heat port" (same window, `_hidden` zeroed on take).
 - Infinite elements (`set_infinite_elements`, feature `INFINITE_ELEMENTS_H_3D`), the 2D bullet in 3D: H = F^T H', J =
   det F F^-1 J'; per layer element (`_layer_positions` order) the unit-mu0 mapped Whitney mass `_layer_mass_unit` and,
   J being constant per element, `_layer_resistive` = rho_air T / |K| with T = int F^T F / det F (`_layer_geometry`,

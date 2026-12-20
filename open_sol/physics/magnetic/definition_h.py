@@ -15,9 +15,9 @@ from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, painted_fraction
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, enabled_feature_entities, evaluates_to, face_conflicts,
-                                         geometry_param, is_axisymmetric, linear_solver_cudss, mirror_feature_issues,
-                                         numpy_calls, plain_number, possible_material_names, reports_model_checks,
-                                         selected_material_data, validate_points_inside)
+                                         geometry_param, is_axisymmetric, linear_solver_cudss, material_follows_state,
+                                         mirror_feature_issues, numpy_calls, plain_number, possible_material_names,
+                                         reports_model_checks, selected_material_data, validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
@@ -421,7 +421,7 @@ _CSR_COPIES = 4          # host CSR copies: mass, the tangent, its blocks_csr su
 # law's E, dE/dJ and the line-search trial (6)
 _ELEMENT_VALUES = 94
 _DOF_VECTORS = 14        # float64 per dof: h, history (4 kept), held / free / face masks, update, residuals, products
-_ELEMENT_RESULTS = _N_FIELDS + 3   # host float64 per mesh element: the fields and the material reads
+_ELEMENT_RESULTS = _N_FIELDS + 4   # host float64 per mesh element: the fields, the material reads, the heat loss window
 # float64 per saturable element (h_saturation.SaturableMass at the axisymmetric 6 points, the planar 3 booked alike):
 # Whitney functions at the points (36), weights (6), mu / J_s / dofs (5); one Newton pass: point H, B, direction, B
 # history, the line-search change (5 x 12), |H|, mu, mu_d, W (4 x 6), the tangent's weighted functions and
@@ -481,7 +481,7 @@ _TANGENT_BYTES_PER_ELEMENT = 9 * 8 * 6     # blocks: scale x mass + slope x curl
 _RESIDUAL_BYTES_PER_ELEMENT = 200          # J gather, the law, the E s scatter
 _RESIDUAL_BYTES_PER_DOF = 64               # mass product, sums, masks
 _LAW_BYTES_PER_ELEMENT = 120               # one line-search evaluation: trial J, the power law, two dot products
-_ACCEPT_BYTES_PER_ELEMENT = 600            # _accept / _set_fields: energies, densities, mean H and B, the fields
+_ACCEPT_BYTES_PER_ELEMENT = 624            # _accept / _set_fields: energies, densities (+ heat loss window), the fields
 _ITERATION_NUMPY_CALLS = 60
 _LAYER_BYTES_PER_ELEMENT = 7 * 24 * 8      # infinite-element rule points: Whitney basis, Jacobians, mapped tensors
 _LIFT_VECTOR_PASSES = 4                    # the lift offset, its rate x (load - mass) and the energy terms
@@ -604,7 +604,9 @@ def _time_estimate(settings_values, mesh, context):
     missing = tuple(label for label, present in (
         ('adaptive sub-steps, error rejections and Newton retakes',
          bool((settings_values or {}).get(ADAPTIVE_TIME_STEP_SETTING)) or nonlinear),
-        ('external circuit network solve', circuit)) if present)
+        ('external circuit network solve', circuit),
+        ('operator rebuilds after state-dependent materials (e.g. sigma_dc of heat_T)',
+         material_follows_state(context, tuple(param.name for param in _MATERIAL_PROPERTIES)))) if present)
     estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
                                               context.count('duration'))
