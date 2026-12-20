@@ -34,11 +34,13 @@ from ..harmonic_direct import RECYCLED_ITEM, cudss_ldlt_estimate_items, host_ldl
 from .definition_ac import EPS_DC_TIP, MAGNETIC_AC_MATERIAL_PROPERTIES, displacement_limit_issues
 from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, core_loss_scalar_names
 from .body_force import magnetic_force_feature
+from .circuit import kept_factor_krylov_item
 from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
                                  machine_time_items)
 from .definition_curie import CURIE_PARAMS, curie_issues
-from .definition_motion2d import (lu_factor_scale, lu_not_estimated, moving_conductor_feature_2d, moving_features,
-                                 moving_memory_items, moving_scalar_names, moving_time_items)
+from .definition_motion2d import (lu_factor_scale, lu_not_estimated, motion_term_features,
+                                 moving_conductor_feature_2d, moving_memory_items, moving_scalar_names,
+                                 moving_time_items)
 from .definition_magnets import (JA_INITIAL_PARAMS, MAGNET_PARAMS, SUPERCONDUCTOR_SCALARS_HELP, ja_initial_issues,
                                  library_curve_note, magnet_material_issues, superconductor_feature,
                                  superconductor_scalar_names)
@@ -72,9 +74,9 @@ _OUTER_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 _FACE_FEATURES = frozenset({'magnetic_insulation', 'perfect_magnetic_conductor', 'magnetic_field', 'symmetry'})
 _NATURAL_FACE_FEATURES = frozenset({'perfect_magnetic_conductor', 'magnetic_field', 'symmetry'})
 _DRIVE_FEATURES = ('coil', 'solid_conductor', 'magnetic_field', 'external_field')   # features with a waveform
-# The 'linear' job: one symmetric factor per Newton operator (circuit.RecycledFactor: LDL^T, a changed operator first
-# recycled by GMRES on the old factor; a linear model's turning rotor: one real factor, moving_band.CondensedBand);
-# Automatic on the gpu backend with nvmath-python a double cuDSS factor.
+# The 'linear' job: one real symmetric factor per Newton operator (circuit.RecycledFactor(real=True): float64 LDL^T, a
+# changed operator first re-solved by GMRES on the old factor; a linear model's turning rotor:
+# moving_band.CondensedBand); Automatic on the gpu backend with nvmath-python a double cuDSS factor.
 MAGNETIC_TRANSIENT_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                                             setting_choices={'back_end': MAGNETIC_AC_DIRECT_BACK_ENDS},
                                             auto_back_ends={TRIANGLE_MESH: 'cudss'})
@@ -770,7 +772,7 @@ def _create(ctx, physics_spec, values):
 
 
 _N_FIELDS = 9          # solver_transient_fem.TRANSIENT_FIELD_NAMES
-_CSR_COPIES = 6        # host CSR copies: tangent, mass, their sum, the free rows, the free block, the complex cast
+_CSR_COPIES = 6        # host float64 CSR copies: tangent, mass, their sum, the free rows, the free block, factor input
 # float64 values per rule point kept by the solver (_set_active): weights, the curl operator (2 x 3), the points (2), g,
 # w g^2, the last step's B and H (2 + 2)
 _POINT_VALUES = 15
@@ -787,7 +789,7 @@ _CURVE_POINT_VALUES = 12   # float64 per saturating rule point of the curve term
 _JA_ARRAYS = 40        # float64 (n, 2) arrays per hysteretic element of one Jiles-Atherton evaluation (state, trial,
                        # sub-increment temporaries; uncalibrated)
 _VECTOR_JA_ARRAYS = 30   # float64 (n, 2, 2) arrays of the vector model's slopes and their products (uncalibrated)
-_BAND_COPIES = 4       # complex CSR copies of the band block: pattern, slots, kept and turned values, factor input
+_BAND_COPIES = 4       # float64 CSR copies of the band block: pattern, slots, kept and turned values, factor input
 # complex (orders, elements) arrays of the harmonic field window: the running sums, the coefficients of the last two
 # windows, one segment's integrals and the new coefficients at a window close
 _HARMONIC_COMPLEX_COPIES = 5
@@ -840,9 +842,10 @@ _SUPERCONDUCTOR_VALUES = 6 * 8 + 3 * 3 + 8   # per element: 6 points x (weights,
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """Host: the CSR copies of one Newton operator, the factor (complex SuperLU on the FEM heuristic; MUMPS / PARDISO
-    scaled; cuDSS: harmonic_direct.cudss_ldlt_items), the rule-point and element arrays (1 point per element planar,
-    6 axisymmetric), the live constitutive evaluations, A and its history, loads and Newton vectors, the element
+    """Host: the CSR copies of one Newton operator, the factor (float64 SuperLU on the FEM heuristic; MUMPS / PARDISO
+    scaled; cuDSS: harmonic_direct.cudss_ldlt_items; the harmonic balance's per-order factors complex128) and the
+    GMRES basis of its kept-factor re-solves (circuit.kept_factor_krylov_item; not on cuDSS), the rule-point and
+    element arrays (1 point per element planar, 6 axisymmetric), the live constitutive evaluations, A and its history, loads and Newton vectors, the element
     results, the saturating points' curve terms, the Jiles-Atherton state where a material sets ja_ms (all elements
     counted), the harmonic windows, the external circuit's cached port responses (core.circuit.response_cache_bytes);
     a linear model without a moving band beside a circuit on a host back end keeps OPERATOR_CACHE_SIZE c0 / dt
@@ -853,10 +856,15 @@ def _memory_estimate(settings_values, mesh, context):
     elements = int(mesh.n_elements)
     points = elements * _rule_points()[is_axisymmetric(settings_values)]
     entries = int(round(lagrange_entries_per_dof(mesh, 1) * dofs))
-    moving = bool(moving_features(context.physics_spec))   # the motion term makes the operator an LU
-    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
-                                          FEM_FILL_FACTOR * host_lu_bytes(dofs), dofs, entries, symmetric=not moving)
-    built_items = (('host matrices (CSR copies)', _CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
+    moving = bool(motion_term_features(context.physics_spec))   # the motion term makes the operator an LU
+    complex_lu = FEM_FILL_FACTOR * host_lu_bytes(dofs)
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, FEM heuristic, uncalibrated)',
+                                          complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES, dofs,
+                                          entries, value_bytes=FLOAT64_BYTES, symmetric=not moving)
+    # one operator's complex factor: the harmonic balance's per order (periodic_fem)
+    single_factor = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
+                                           complex_lu, dofs, entries, symmetric=not moving)
+    built_items = (('host matrices (CSR copies)', _CSR_COPIES * FLOAT64_CSR_ENTRY_BYTES * entries),
                    ('rule-point arrays (host float64)', _POINT_VALUES * FLOAT64_BYTES * points),
                    ('element blocks, integrals and dof maps (host)', _ELEMENT_VALUES * FLOAT64_BYTES * elements
                     + 3 * INT64_BYTES * elements),
@@ -864,14 +872,14 @@ def _memory_estimate(settings_values, mesh, context):
                     _EVALUATIONS_ALIVE * FLOAT64_BYTES * (_EVALUATION_POINT_VALUES * points
                                                           + _EVALUATION_ELEMENT_VALUES * elements)),
                    ('A, history, loads and Newton vectors (host)',
-                    _DOF_VECTORS * FLOAT64_BYTES * dofs + 2 * COMPLEX128_BYTES * dofs),
+                    (_DOF_VECTORS + 2) * FLOAT64_BYTES * dofs),
                    ('element results and materials (host float64)', (_N_FIELDS + 10) * FLOAT64_BYTES * elements),
                    ('loss window of the heat port (host float64)', FLOAT64_BYTES * elements))
     conductors = len(_enabled(context, 'solid_conductor'))
     if conductors:   # a coupling vector each, the bordered copy of the free block
         built_items += (('solid-conductor coupling vectors and the bordered matrix (host)',
-                         conductors * FLOAT64_BYTES * dofs + COMPLEX128_CSR_ENTRY_BYTES * (entries + 2 * conductors
-                                                                                           * dofs)),)
+                         conductors * FLOAT64_BYTES * dofs + FLOAT64_CSR_ENTRY_BYTES * (entries + 2 * conductors
+                                                                                         * dofs)),)
     if any(context.material_sets(name) for name in REMANENCE_ARRAYS):
         built_items += (('remanent flux density B_r (host float64)', 2 * FLOAT64_BYTES * elements),)
     if settings_values.get(DISPLACEMENT_SETTING):
@@ -884,15 +892,16 @@ def _memory_estimate(settings_values, mesh, context):
                      or _enabled(context, 'superconductor'))
     operators = (OPERATOR_CACHE_SIZE if circuit_coils and not nonlinear and not _enabled(context, 'moving_band')
                  and not linear_solver_cudss(context.solvers) else 1)   # the solver's _caches_operators
-    if circuit_coils:   # core.circuit.FieldCircuit: one cached response per port and kept operator (complex solves)
-        built_items += (('external-circuit port responses (host complex128)',
-                         int(response_cache_bytes(dofs, circuit_coils, COMPLEX128_BYTES, entries=operators))),)
-    single_factor = factor_items   # one operator's factor (the harmonic balance's per order)
+    if circuit_coils:   # core.circuit.FieldCircuit: one cached response per port and kept operator (real solves)
+        built_items += (('external-circuit port responses (host float64)',
+                         int(response_cache_bytes(dofs, circuit_coils, FLOAT64_BYTES, entries=operators))),)
+    if not linear_solver_cudss(context.solvers):   # GMRES on the kept factor after an operator change
+        built_items += (kept_factor_krylov_item(dofs, positive_definite=False),)
     if operators > 1:   # the further kept factors with their free block and assembled K + s M
         factor_items += ((f'{operators - 1} further cached c0 / dt operators: factors and matrices (host, the '
                           'adaptive ladder and landings)',
                           (operators - 1) * (sum(size for _, size in factor_items)
-                                             + 2 * COMPLEX128_CSR_ENTRY_BYTES * entries)),)
+                                             + 2 * FLOAT64_CSR_ENTRY_BYTES * entries)),)
     if saturating:
         built_items += (('saturating curve terms (host float64)',
                          int(_EVALUATIONS_ALIVE * _CURVE_POINT_VALUES * FLOAT64_BYTES * saturating * points)),)
@@ -920,7 +929,7 @@ def _memory_estimate(settings_values, mesh, context):
     for band in _moving_bands(context):   # the dense block's pattern and value copies, the field basis matrices
         inner, outer, annulus_elements, harmonics = _band_counts(band, mesh, context)
         built_items += (('moving-band dense block (host, uncalibrated)',
-                         int(_BAND_COPIES * COMPLEX128_CSR_ENTRY_BYTES * (inner + outer) ** 2)),
+                         int(_BAND_COPIES * FLOAT64_CSR_ENTRY_BYTES * (inner + outer) ** 2)),
                         ('moving-band field basis (2 x complex128 per band element and harmonic, host)',
                          int(2 * COMPLEX128_BYTES * annulus_elements * harmonics)))
         amplitudes = _band_amplitudes(harmonics, context)
@@ -928,7 +937,7 @@ def _memory_estimate(settings_values, mesh, context):
             turning = plain_number(band.params.get('speed', 0.0), context.parameters) not in (None, 0, 0.0)
             shift = (2.0 * harmonics - 1.0 if _band_sector(context)[1] else harmonics) if turning else 0.0
             periodic_band = (inner + outer, amplitudes, harmonics, shift, annulus_elements)
-        elif not (saturating or context.material_sets('ja_ms')):   # its real factor replaces the complex one above
+        elif not (saturating or context.material_sets('ja_ms')):   # its own real factor beside the one above
             built_items += (('condensed moving band of a linear model (host float64)',
                              int(FLOAT64_BYTES * (_CONDENSED_DENSE_COPIES * amplitudes ** 2
                                                   + amplitudes * (inner + outer)
@@ -942,7 +951,9 @@ def _memory_estimate(settings_values, mesh, context):
                                              ports=circuit_coils, circuit_size=periodic_circuit_size(context),
                                              surface_entries=16.0 * interior + 4.0 * one_sided, band=periodic_band,
                                              homogenized_elements=homogenized_elements(context, mesh))
-    cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, symmetric=not moving)
+    cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES,
+                                      value_bytes=COMPLEX128_BYTES if periodic_study else FLOAT64_BYTES,
+                                      symmetric=not moving)
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
 
@@ -962,9 +973,9 @@ _SOLVE_BYTES_PER_DOF = 200          # _solve_field: rhs, base residual, update a
 _SOLVE_NUMPY_CALLS = 40
 _RESIDUAL_BYTES_PER_DOF = 184       # _residual_norm (nonlinear): base residual, the bordered / circuit terms, norms
 _RESIDUAL_NUMPY_CALLS = 33          # (the floor's mass-term gathers and norms, the JA |B| maxima included)
-_OPERATOR_PASSES = 8                # _free_block: row and column restriction, the complex copy of the factor
+_OPERATOR_PASSES = 6                # _free_block: row and column restriction, the factor's input copy
 _OPERATOR_NUMPY_CALLS = 150         # the scipy sparse constructors and their index checks included
-_TURNED_BYTES_PER_ENTRY = 56        # _turned_operator: the kept values' copy, the complex copy of the factor
+_TURNED_BYTES_PER_ENTRY = 32        # _turned_operator: the kept values' copy, the factor's input copy
 _GMRES_NUMPY_CALLS = 40             # scipy gmres per iteration
 _STEP_BYTES_PER_ELEMENT = 1500      # _finish_step: the element fields, q_eddy, J, w_hyst, the loss window
 _STEP_BYTES_PER_POINT = 200         # _finish_step: the step flux, the trapezoid work, the axisymmetric q_eddy rule
@@ -1093,9 +1104,9 @@ def vector_jiles_atherton_ops(paths, rows, components, increments) -> tuple:
 def _time_estimate(settings_values, mesh, context):
     """Per time step (dt_limit = time_step) the field solves (1, nonlinear x NEWTON_ITERATIONS_GUESS, a dynamic rotor x
     MOTION_ITERATIONS_GUESS) with their constitutive evaluations (one more per field solve), tangent assembly and
-    residual norms (nonlinear), band block, curve and Jiles-Atherton work, the 'linear' role (a changed operator: GMRES
-    on the old host factor, else refactorised; a linear model factorises once, twice with bdf2, its turning rotor the
-    first angles and then once more: the condensed band's small dense system per angle), the energies, fields and
+    residual norms (nonlinear), band block, curve and Jiles-Atherton work, the 'linear' role (real float64 factors; a
+    changed operator: GMRES on the old host factor, else refactorised; a linear model factorises once, twice with
+    bdf2, its turning rotor the first angles and then once more: the condensed band's small dense system per angle), the energies, fields and
     harmonic windows of the accepted step. Line-search halvings (counter line_search_steps) are not priced. With an
     external circuit the steps are counted at time_step plus the item 'external circuit sub-steps' (its breakpoint
     landings and adaptive steps, each priced as one step: circuit_feature.circuit_substep_item); switching events and
@@ -1247,18 +1258,18 @@ def _time_estimate(settings_values, mesh, context):
     if recycled:
         items.append(te.TimeItem(
             RECYCLED_ITEM, 'iteration', changed_operators * RECYCLED_GMRES_ITERATIONS_GUESS, 'guess',
-            (te.HostSolve(unknowns, 2, True, scale=FEM_FILL_FACTOR, library=library),
-             te.HostStream(COMPLEX128_CSR_ENTRY_BYTES * operator_entries + 4 * COMPLEX128_BYTES * unknowns),
-             # complex Gram-Schmidt against half the Krylov basis on average
-             te.DenseFlops(8.0 * unknowns * 0.5 * RECYCLED_GMRES_ITERATIONS_GUESS, host=True),
+            (te.HostSolve(unknowns, 2, False, scale=FEM_FILL_FACTOR, library=library),
+             te.HostStream(FLOAT64_CSR_ENTRY_BYTES * operator_entries + 4 * FLOAT64_BYTES * unknowns),
+             # real Gram-Schmidt against half the Krylov basis on average
+             te.DenseFlops(2.0 * unknowns * 0.5 * RECYCLED_GMRES_ITERATIONS_GUESS, host=True),
              numpy_calls(_GMRES_NUMPY_CALLS)), limit=changed_operators * RECYCLE_MAX_ITERATIONS,
             per_step=not condensed,
             counter=('solvers', context.name, 'roles', 'linear', 'counters', 'gmres_iterations')))
-    # condensed: two back-substitutions per step, with an external circuit per angle, right-hand side and port (the few
-    # complex factors set the value size: an upper bound for its one real factor and solves)
+    # condensed: two back-substitutions per step, with an external circuit per angle, right-hand side and port (every
+    # factor is real: float64 values)
     solves = ((2.0 * angles * (1.0 + circuit_coils) if circuit_coils else 2.0) if condensed
               else iterations * (1.0 + circuit_coils) if changing else 1.0)
-    linear = context.solver_work('linear', unknowns=unknowns, nnz=operator_entries, value_bytes=16, dimensions=2,
+    linear = context.solver_work('linear', unknowns=unknowns, nnz=operator_entries, value_bytes=8, dimensions=2,
                                  solves=solves, solves_kind=iterations_kind, per_step=True,
                                  factorizations=(changed_operators * (REFACTORED_SHARE_GUESS if recycled else 1.0)
                                                  + (1.0 if condensed else 0.0)

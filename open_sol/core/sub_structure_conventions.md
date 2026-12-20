@@ -594,6 +594,11 @@ A new accepted sync joins this list.
   (switch crossing) is discard() + propose with the crossing time as a breakpoint, never an accept followed by
   mark_restart. min_step raises only for a proposal shrunk by rejections / Newton failures, not for a landing or
   BDF2-ratio-capped step.
+- `sub_steps.SubStepLoop` is the one sub-step loop of the implicit field solvers (electric_currents_transient, the 2D /
+  3D A and H magnetic transients; `FieldNotConverged`, `landing_dt`, MAX_STEP_ATTEMPTS / MAX_EVENT_RETAKES live there):
+  a solver supplies hooks (`_attempt`, `_discard`, `_accept`, `_sub_step_*`), never a copy of the loop, and a change
+  of the attempt order goes into the loop for all of them. `start_controller` builds every adaptive controller on the
+  dt ladder (time_step / 2^k), which the solvers' c0 / dt factor caches rely on.
 
 ## External circuits (`circuit`, `circuit_netlist`, `circuit_mna`, `circuit_transient`)
 - Parser and MNA are separate: `circuit_netlist` (numpy only, imports circuit_sources and circuit_devices) turns text

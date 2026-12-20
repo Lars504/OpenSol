@@ -8,7 +8,9 @@ one. Time: variable-step BDF2 (backward Euler on the first step) or backward Eul
 w(B) + x^T Q x / 2 - b . x, Q = (c0 / dt) M_sigma (+ conductor border) + M_alpha (+ the linear curl part), by Newton on
 the saturating elements (single-valued curves: J_s or bh_curve, isotropic; tangent nu I + (nu_d - nu) e e^T per rule
 point, nedelec_curl_tangent_blocks_3d) with an Armijo line search on Phi; a linear model factorises once per c0 / dt.
-One real symmetric LDL^T per operator through the 'linear' sparse_direct role (circuit.RecycledFactor(real=True)).
+One real symmetric LDL^T per operator through the 'linear' sparse_direct role (circuit.RecycledFactor(real=True)); a
+saturating model's Newton tangents are first re-solved on the kept factor (newton_reuse_tolerance: CG, GMRES beside a
+motion term) and refactorised only when that fails.
 Stranded coils driven by a current waveform, a voltage waveform (internal Schur complement on the cached port
 responses, nested inside the circuit's: circuit_solve) or an external circuit (core.circuit transient ports on the
 same BDF2 / backward-Euler stage as the field; with a circuit step() sub-steps through
@@ -79,13 +81,13 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.circuit import TIME_MATCH, CircuitNotConverged
 from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
 from ...core.body_totals import reached_planes, totals_scalars, unfold_totals
 from ...core.constants import DTYPE, FACES_3D, MU0
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.iteration_log import IterationStream, active_log
-from ...core.time_stepping import BDF_SCHEMES, LAND_FRACTION, StepController, bdf_coefficients
+from ...core.sub_steps import FieldNotConverged, SubStepLoop, controller_at, start_controller
+from ...core.time_stepping import BDF_SCHEMES, StepController, bdf_coefficients
 from ...fem.assembly3d import nedelec_blocks_3d, nedelec_curl_tangent_blocks_3d, rule_values_3d
 from ...fem.dofs3d import lagrange_dofs_3d, nedelec_gradient_matrix
 from ...fem.elements3d import nedelec_basis_3d, piola_curls_3d, tetrahedron_geometry
@@ -96,7 +98,7 @@ from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_nedelec_3d
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
-from .circuit import RecycledFactor
+from .circuit import RecycledFactor, newton_reuse_tolerance
 from .coils_general3d import coil_per_ampere, open_terminal
 from .core_loss import CoreLossRegion, CoreLossSet, TimeDomainCoreLoss
 from .displacement import absolute_permittivity, acceleration, displacement_load, electric_energy, rate_history
@@ -121,8 +123,7 @@ from .renderer import MAGNETIC_TRANSIENT_3D_FIELD_INFOS
 from .saturation import bh_curve, refuse_curve_conflicts, saturation_curve_terms, tabulated_curve_terms
 from .moving_band import RigidRotor
 from .sliding3d import AIR_TOLERANCE, SlidingInterface3D, drive_off_side, sector_of
-from .solver_transient_fem import (DEFAULT_TIME_TOLERANCE, MAX_EVENT_RETAKES, MAX_STEP_ATTEMPTS, BHRecorder,
-                                   FieldNotConverged, _landing_dt)
+from .solver_transient_fem import DEFAULT_TIME_TOLERANCE, BHRecorder
 from .surface_impedance_fit import DEFAULT_POLES, admittance_scale, fit_sqrt_admittance
 from .system_fem import ARMIJO_FRACTION, ENERGY_ROUNDING, MIN_STEP
 from .transient_homogenization import (DEFAULT_LAMINATION_MODES, DEFAULT_LITZ_F_MAX, DEFAULT_LITZ_F_MIN,
@@ -396,7 +397,7 @@ class SolidConductor3D:
         return self.voltage_factor / (self.current_factor * self.conductance)
 
 
-class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
+class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
     """Transient A on a fem.domain3d.TetrahedronDomain (window elements; insulation-face dofs held at 0 or the external
     fields' lift, untouched dofs at 0):
     BDF2 / backward Euler with a Newton loop per step on the saturating elements; the free unknowns (+ one border row
@@ -714,23 +715,15 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         return [items[name] for name in self.circuit.system.port_names]
 
     def _step_controller(self, t) -> StepController:
-        """The kept StepController when it stands at t, else a new one (backward Euler first; adaptive: on the dt
-        ladder time_step / 2^k, so _constant_operator's kept factors recur) from the committed
-        circuit time (bitwise, so stage times land exactly), the port projections of the reset state handed to the
-        circuit before its first step (coils: load . A on the free dofs; conductors 0, their flux scale is 0)."""
-        controller = self._controller
-        if controller is not None and abs(controller.t - t) <= LAND_FRACTION * max(abs(t), controller.min_step):
-            return controller
+        """The kept StepController when it stands at t, else a new one (sub_steps.start_controller: backward Euler
+        first, adaptive on the dt ladder time_step / 2^k so _constant_operator's kept factors recur, from the
+        committed circuit time), the port projections of the reset state handed to the circuit before its first step
+        (coils: load . A on the free dofs; conductors 0, their flux scale is 0)."""
+        if controller_at(self._controller, t):
+            return self._controller
         circuit = self.circuit
-        start, committed = t, circuit.system.time
-        if abs(committed - t) <= TIME_MATCH * max(abs(t), self.time_step):
-            start = committed
-        elif circuit.history:   # (before its first step the circuit's reset state moves to the field's start)
-            raise RuntimeError(f'{self._label()}: the step starts at t = {t:.12g} s but the external circuit is '
-                               f'committed at t = {committed:.12g} s')
-        controller = StepController(self.time_scheme, self.time_step, adaptive=self.adaptive_time_step,
-                                    ladder=self.adaptive_time_step, label=self._label())
-        controller.reset(start)
+        controller = start_controller(t, circuit, self.time_scheme, self.time_step, self.adaptive_time_step,
+                                      self._label())
         if not circuit.history and not circuit.system.pending:
             if self._host_dirty:
                 self._build()   # the projections need the free dofs
@@ -741,84 +734,26 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         return controller
 
     def _sub_steps(self, t, t_end) -> None:
-        """Sub-steps from t to t_end with the external circuit (as magnetic_fields_transient's _circuit_steps; reference
-        loop core.circuit_transient.simulate_transient): StepController(time_scheme, max_step = time_step,
-        adaptive_time_step) landing on the circuit's breakpoints (restart after each), the circuit on the field's
-        stage (stage_coefficients: BDF2 too); per attempt a field / circuit Newton failure retakes shorter
-        (newton_failed), a switching event inside the step retakes to its time, one at the start flips the switches
-        first (restart), adaptive steps are judged on FieldCircuit.step_error (rtol = time_tolerance; the port flux
-        linkages of the coils, m load . A, the conductors' ports weighed 0: their projection V dt / c0 is no state);
-        flips at commit restart. The first step from the initial state is accepted unjudged and, adaptive, followed by
-        a restart (its history point is the rest state, which the sources need not hold)."""
-        circuit = self.circuit
-        controller = self._step_controller(t)
-        scheme, adaptive = self.time_scheme, self.adaptive_time_step
+        """Sub-steps from t to t_end with the external circuit (core.sub_steps.SubStepLoop, as
+        magnetic_fields_transient's _circuit_steps): adaptive steps judged on FieldCircuit.step_error (rtol =
+        time_tolerance; the port flux linkages of the coils, m load . A, the conductors' ports weighed 0: their
+        projection V dt / c0 is no state); the first step from the initial state is accepted unjudged and, adaptive,
+        followed by a restart."""
+        self._run_sub_steps(self._step_controller(t), t_end)
+
+    def _sub_step_unjudged(self) -> bool:
+        return not self.circuit.history
+
+    def _sub_step_error(self, attempt, previous, order) -> float:
         flux_scales = [0.0 if isinstance(item, SolidConductor3D) else item.mirror_factor
                        for item in self._circuit_items()]
-        event_times = []
-        attempts = retakes = 0
-        last_failure = ''
-        while t_end - controller.t > LAND_FRACTION * max(abs(controller.t), controller.min_step):
-            start = controller.t
-            attempts += 1
-            if attempts > MAX_STEP_ATTEMPTS:
-                raise RuntimeError(f'{self._label()}: {MAX_STEP_ATTEMPTS} sub-step attempts at t = {start:.9g} s of '
-                                   f'the step to {t_end:.9g} s ({controller.counters()})')
-            upcoming = circuit.breakpoints(start, t_end)
-            if event_times:
-                upcoming = np.concatenate((upcoming, event_times))
-            try:
-                controller.propose(t_end, upcoming)
-            except RuntimeError as exc:
-                hint = f'; last failure: {last_failure}' if last_failure else ''
-                raise RuntimeError(f'{self._label()}: the step to t = {t_end:.9g} s stopped at t = {start:.9g} s: '
-                                   f'{exc}{hint}') from None
-            dt = _landing_dt(start, controller.pending_step[1])
-            previous = controller.previous_step
-            coefficients = circuit.stage_coefficients(scheme, dt, previous, 0, start=start)
-            first = not circuit.history
-            committed = self._committed_currents
-            try:
-                attempt = self._attempt(coefficients.time, dt, previous, coefficients)
-            except (CircuitNotConverged, FieldNotConverged) as exc:
-                last_failure = str(exc)
-                self._release_step(committed)
-                circuit.discard()
-                controller.newton_failed()
-                continue
-            event = circuit.switch_event()
-            if event is not None and event.at != 'end':
-                self._discard(attempt)
-                controller.discard()
-                retakes += 1
-                if retakes > MAX_EVENT_RETAKES:
-                    raise RuntimeError(f'{self._label()}: {retakes} retakes for switching events at t = {start:.9g} s '
-                                       f'(switches {", ".join(event.switches)}): the switching time does not settle; '
-                                       'a control that hovers at the threshold needs hysteresis (VH), one that '
-                                       'crosses it right after a step start without a source corner there (a '
-                                       'field-driven jump) a rise time')
-                if event.at == 'inside':
-                    event_times = [event.time]
-                else:
-                    circuit.flip_switches(event.switches)
-                    event_times = []
-                    if not controller.restart:
-                        controller.mark_restart()
-                continue
-            if adaptive and not first:
-                norm = circuit.step_error(rtol=self.time_tolerance, flux_scales=flux_scales)
-                if not controller.judge(norm):
-                    last_failure = f'local error norm {norm:.3g} (time_tolerance {self.time_tolerance:g})'
-                    self._discard(attempt)
-                    continue
-            else:
-                controller.accept(1.0 if adaptive else None)
-            flipped = self._accept(attempt)
-            if (flipped or (first and adaptive)) and not controller.restart:
-                controller.mark_restart()
-            event_times = []
-            retakes = 0
-            last_failure = ''
+        return self.circuit.step_error(rtol=self.time_tolerance, flux_scales=flux_scales)
+
+    def _sub_step_begin(self):
+        return self._committed_currents
+
+    def _sub_step_failed(self, token) -> None:
+        self._release_step(token)
 
     def dt_limit(self) -> float:
         return self.time_step
@@ -3064,7 +2999,13 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
 
     def _set_matrix(self, matrix, key=None) -> None:
         """The factor's matrix: a new operator revision; the circuit's port responses follow (key: the cache key of
-        a kept operator, None: every cached response is stale)."""
+        a kept operator, None: every cached response is stale). A Newton tangent is first re-solved on the kept factor
+        (newton_reuse_tolerance; CG on the symmetric Hessian of Phi, the border included; GMRES with the motion
+        term's LU; a tangent CG cannot take fails its checks and refactorises), a linear model's new operator is
+        factorised."""
+        factor = self._factor
+        factor.reuse_tolerance = newton_reuse_tolerance(self.tolerance) if self._nonlinear.size else None
+        factor.positive_definite = factor.symmetric
         self._matrix = matrix
         self._revision_count += 1
         self._operator_revision = self._revision_count

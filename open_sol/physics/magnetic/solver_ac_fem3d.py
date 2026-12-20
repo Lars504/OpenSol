@@ -87,6 +87,57 @@ class _TensorElements:
     imaginary: np.ndarray | None
 
 
+def _same_tensors(first, second) -> bool:
+    """Equal _TensorElements (None for both counts)."""
+    if first is None or second is None:
+        return first is second
+    return all(np.array_equal(a, b) for a, b in ((first.elements, second.elements), (first.real, second.real),
+                                                (first.factors, second.factors))) and (
+        (first.imaginary is None) == (second.imaginary is None)
+        and (first.imaginary is None or np.array_equal(first.imaginary, second.imaginary)))
+
+
+@dataclass(eq=False)
+class _OperatorParts:
+    """The frequency-independent parts of the eliminated operator (_build_host) on one layout (the dof map, solved
+    elements, free / fixed dofs and held values, infinite-element mapping, periodic ties): the free blocks (free rows
+    / columns, reduced by the ties; all on one pattern: the dof map's kept pattern sliced alike) and lifts of the held
+    values of S = K(nu) + alpha M_1 (kept while nu and the tensors are those of `nu` / `tensors`; nu_cross its
+    off-diagonal reluctivities) and of the eddy masses (kept while sigma_eddy and the permittivity hold): masses =
+    ((kind, block, lift), ...) with kind 'sigma' (M(sigma_eddy), x j omega; absent without a conducting element) and
+    'eps' (M(eps0 eps_dc), x -omega^2; displacement_current). The operator at omega is their data sum (_combined) plus
+    the surface terms."""
+    dofs: object
+    infinite: object
+    periodic: object
+    elements: np.ndarray
+    free: np.ndarray
+    fixed: np.ndarray
+    fixed_values: np.ndarray
+    nu: np.ndarray = None
+    tensors: object = None
+    stiffness: object = None
+    stiffness_lift: np.ndarray = None
+    nu_cross: object = None
+    sigma_eddy: np.ndarray = None
+    permittivity: object = None
+    masses: tuple = ()
+
+    def same_layout(self, dofs, infinite, periodic, elements, free, fixed, fixed_values) -> bool:
+        return (self.dofs is dofs and self.infinite is infinite and self.periodic is periodic
+                and np.array_equal(self.elements, elements)
+                and np.array_equal(self.free, free) and np.array_equal(self.fixed, fixed)
+                and np.array_equal(self.fixed_values, fixed_values))
+
+    def same_stiffness(self, nu, tensors) -> bool:
+        return self.stiffness is not None and np.array_equal(self.nu, nu) and _same_tensors(self.tensors, tensors)
+
+    def same_masses(self, sigma_eddy, permittivity) -> bool:
+        return (self.sigma_eddy is not None and np.array_equal(self.sigma_eddy, sigma_eddy)
+                and (self.permittivity is None) == (permittivity is None)
+                and (permittivity is None or np.array_equal(self.permittivity, permittivity)))
+
+
 @dataclass(eq=False)
 class ACCoil3D:
     """Stranded coil on tetrahedra: axis index, turns, complex current [A] (> 0 counter-clockwise seen from +axis),
@@ -202,7 +253,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
     """curl(nu curl A) + j omega sigma A = curl T (+ solid-conductor terminal drives) at one frequency on a
     fem.domain3d.TetrahedronDomain (window elements only; dofs no window element touches are held at 0): host complex
     factor of the eliminated bordered system (plus external-circuit rows through the Schur complement), GMRES on the
-    old factor after an operator change; frequency changes rebuild."""
+    old factor after an operator change; a frequency change recombines the kept frequency-independent parts
+    (_OperatorParts: S = K + alpha M, M(sigma), M(eps)) and refactorises (or recycles)."""
 
     type_label = 'magnetic_fields_ac_3d'
     material_schema = dict(MAGNETIC_AC_3D_SCHEMA)
@@ -253,6 +305,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self._binding = None         # (coil / conductor ids, sigma_eddy, face kinds) of the bound conductor potentials
         self.values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)   # A of the last solve (full numbering)
         self._host = None
+        self._parts = None           # _OperatorParts: the frequency-independent operator parts of the last host build
         self._host_dirty = True
         self._source_dirty = True
         self._operator_revision = 0
@@ -335,8 +388,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         return [('info', bias_text(f"'{self.bias_physics}'", elements.size, flux))]
 
     def set_frequency(self, frequency) -> None:
-        """New frequency [Hz] (a reused sweep build): the operator is rebuilt (the conductor potentials are kept);
-        RecycledFactor solves by GMRES on the old factor or refactorises."""
+        """New frequency [Hz] (a reused sweep build): the operator is recombined from the kept frequency-independent
+        parts (_operator_parts; S reassembled only where nu follows omega: laminated cores, litz windings; the
+        conductor potentials are kept); RecycledFactor solves by GMRES on the old factor or refactorises."""
         frequency = float(frequency)
         if not (math.isfinite(frequency) and frequency > 0.0):
             raise ValueError(f'{self.type_label} needs a finite frequency > 0 Hz, got {frequency}')
@@ -696,6 +750,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         re-derived."""
         self.values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
         self._binding = None
+        self._parts = None
 
     def set_coil_current(self, coil: ACCoil3D, current: complex) -> None:
         """New prescribed complex current [A] of a 'current' coil (time-dependent / swept feature values)."""
@@ -902,7 +957,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         it), the full-tensor elements (_TensorElements, None without a small-signal bias or a litz coil)).
         effective_curve elements take exp(state) times their loss factor; a bound small-signal bias its real pairs
         times the loss factors 1 / (1 - j mu_dc_loss / mu_dc); a litz winding the strand tensor (_litz_tensors). The
-        tensors go in by _curl_matrix, their diagonal here (for the post-processing)."""
+        tensors go in by _volume_matrices, their diagonal here (for the post-processing)."""
         window = self.window
         mu = self._permeabilities()
         loss = np.zeros(mu.shape[0])
@@ -986,47 +1041,143 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         return _TensorElements(elements[order], np.ascontiguousarray(tensor.real), np.ones(elements.size),
                                np.ascontiguousarray(tensor.imag))
 
-    def _curl_matrix(self, nu, tensors, mass):
-        """(K, M) of the window elements streamed into the dof map's kept pattern (assemble_nedelec_parts_3d: no block
-        stacks, the slot map kept across frequencies); the full-tensor elements (a bound small-signal bias, litz
-        windings: _TensorElements) replace their K blocks per chunk by nedelec_curl_tangent_blocks_3d of the real
-        pairs times the factors, + j those of the imaginary pairs. Returns (K, M, nu_cross (n, 3) complex or None)."""
+    def _volume_matrices(self, nu, tensors, alpha, eddy) -> tuple:
+        """Full-numbering CSRs over the solved window elements, streamed in one pass into the dof map's kept pattern
+        (assemble_nedelec_parts_3d: every matrix on that pattern, the slot map kept across builds): S = K(nu) + alpha
+        M_1 (nu None: not assembled; the infinite-element layer mapped, _mapped) and M(c) of each eddy coefficient c
+        (n, 3) of `eddy` (sigma_eddy, eps0 eps_dc: zero in the layer), its blocks computed only on the elements where
+        c is nonzero (zero blocks elsewhere keep the shared pattern). The full-tensor elements (a bound small-signal
+        bias, litz windings: _TensorElements) replace their K blocks per chunk by nedelec_curl_tangent_blocks_3d of
+        the real pairs times the factors, + j those of the imaginary pairs. Returns (S or None, [M(c)], nu_cross
+        (n, 3) complex or None)."""
         dofs = self.dofs
-        nu_mapped, mass_mapped = self._mapped(nu, mass)   # infinite-element layer: SplitCoefficients
-        if tensors is None:
-            def blocks(chunk):
-                return nedelec_blocks_3d(dofs, nu_mapped, mass_mapped, chunk)[1:]
-            curl, mass_matrix = assemble_nedelec_parts_3d(dofs, [(self.elements, blocks)])
-            return curl, mass_matrix, None
-        elements = tensors.elements   # sorted window elements
+        n_local = dofs.n_local
+        stiff = nu is not None
+        gauge = np.full((self.window.size, 3), alpha) if stiff else None
+        nu_mapped, gauge_mapped = self._mapped(nu, gauge)   # infinite-element layer: SplitCoefficients
+        supports = [np.any(coefficient != 0.0, axis=1) for coefficient in eddy]
+        elements = None if tensors is None else tensors.elements   # sorted window elements
         n_points = tetrahedron_rule(2 * self.order).weights.size
 
         def point_blocks(pairs, start, stop):
             tensor = np.broadcast_to(pairs[start:stop, None, :], (stop - start, n_points, 6))
             return nedelec_curl_tangent_blocks_3d(dofs, tensor, elements[start:stop])
 
-        def tensor_blocks(chunk):
-            _, curl_blocks, mass_blocks = nedelec_blocks_3d(dofs, nu_mapped, mass_mapped, chunk)
-            if not len(chunk):
-                return curl_blocks, mass_blocks
-            low, high = (int(value) for value in np.searchsorted(elements, (chunk[0], chunk[-1] + 1)))
-            positions = np.searchsorted(chunk, elements[low:high])
-            if high > low and not np.array_equal(chunk[np.minimum(positions, len(chunk) - 1)], elements[low:high]):
-                raise ValueError(f'{self._label()}: a small-signal bias or litz winding element is not a solved '
-                                 'window element')
-            for start in range(low, high, POST_CHUNK):
-                stop = min(start + POST_CHUNK, high)
-                blocks = point_blocks(tensors.real, start, stop) * tensors.factors[start:stop, None, None]
-                if tensors.imaginary is not None and tensors.imaginary[start:stop].any():
-                    blocks = blocks + 1j * point_blocks(tensors.imaginary, start, stop)
-                curl_blocks[positions[start - low:stop - low]] = blocks
-            return curl_blocks, mass_blocks
-        curl, mass_matrix = assemble_nedelec_parts_3d(dofs, [(self.elements, tensor_blocks)])
+        def stiffness_blocks(chunk):
+            _, curl_blocks, mass_blocks = nedelec_blocks_3d(dofs, nu_mapped, gauge_mapped, chunk)
+            if tensors is not None and len(chunk):
+                low, high = (int(value) for value in np.searchsorted(elements, (chunk[0], chunk[-1] + 1)))
+                positions = np.searchsorted(chunk, elements[low:high])
+                if high > low and not np.array_equal(chunk[np.minimum(positions, len(chunk) - 1)],
+                                                     elements[low:high]):
+                    raise ValueError(f'{self._label()}: a small-signal bias or litz winding element is not a solved '
+                                     'window element')
+                for start in range(low, high, POST_CHUNK):
+                    stop = min(start + POST_CHUNK, high)
+                    blocks = point_blocks(tensors.real, start, stop) * tensors.factors[start:stop, None, None]
+                    if tensors.imaginary is not None and tensors.imaginary[start:stop].any():
+                        blocks = blocks + 1j * point_blocks(tensors.imaginary, start, stop)
+                    curl_blocks[positions[start - low:stop - low]] = blocks
+            return curl_blocks + mass_blocks
+
+        def blocks(chunk):
+            out = [stiffness_blocks(chunk)] if stiff else []
+            for coefficient, support in zip(eddy, supports):
+                part = np.zeros((len(chunk), n_local, n_local))
+                rows = np.flatnonzero(support[chunk])
+                if rows.size:
+                    part[rows] = nedelec_blocks_3d(dofs, None, coefficient, chunk[rows])[2]
+                out.append(part)
+            return tuple(out)
+
+        matrices = list(assemble_nedelec_parts_3d(dofs, [(self.elements, blocks)]))
+        stiffness = matrices.pop(0) if stiff else None
+        if tensors is None or not stiff:
+            return stiffness, matrices, None
         cross = np.zeros((self.window.size, 3), dtype=np.complex128)
         cross[elements] = tensors.real[:, 3:] * tensors.factors[:, None]
         if tensors.imaginary is not None:
             cross[elements] += 1j * tensors.imaginary[:, 3:]
-        return curl, mass_matrix, cross
+        return stiffness, matrices, cross
+
+    def _eliminate(self, matrix, free, fixed, fixed_values) -> tuple:
+        """(canonical free block, reduced by the periodic ties; lift of the held values) of a full-numbering CSR (the
+        slices keep explicit zeros: matrices on one pattern give blocks on one pattern)."""
+        rows = matrix[free]
+        block = rows[:, free].tocsr()
+        lift = rows[:, fixed] @ fixed_values
+        if self._reduction is not None:   # periodic ties: P^T K P on the class roots
+            block, lift = self._reduction.reduce(block), self._reduction.restrict(lift)
+        block.sum_duplicates()   # canonical (a no-op when already); never drops entries
+        return block, lift
+
+    def _operator_parts(self, nu, tensors, alpha, sigma_eddy, permittivity, free, fixed, fixed_values):
+        """The _OperatorParts of this build: those of the last build where their layout and inputs hold (a frequency
+        change keeps S unless nu follows omega: laminated cores, litz windings; the effective_curve loop keeps the
+        eddy masses), the stale ones assembled in one pass (_volume_matrices) and eliminated one matrix at a time."""
+        parts = self._parts
+        if parts is None or not parts.same_layout(self.dofs, self._infinite, self._periodic, self.elements, free, fixed,
+                                                  fixed_values):
+            parts = _OperatorParts(self.dofs, self._infinite, self._periodic, self.elements.copy(), free.copy(),
+                                   fixed.copy(), fixed_values.copy())
+        self._parts = None   # stale until complete (an exception leaves nothing half-built)
+        stiff = not parts.same_stiffness(nu, tensors)
+        masses = not parts.same_masses(sigma_eddy, permittivity)
+        eddy, kinds = [], []
+        if masses:
+            if (sigma_eddy[self.elements] != 0.0).any():
+                eddy.append(sigma_eddy)
+                kinds.append('sigma')
+            if permittivity is not None:
+                eddy.append(permittivity)
+                kinds.append('eps')
+        if stiff:
+            parts.stiffness = None   # the old blocks go before the new ones are sliced
+        if masses:
+            parts.masses = ()
+        if stiff or eddy:
+            stiffness, matrices, nu_cross = self._volume_matrices(nu if stiff else None, tensors, alpha, eddy)
+            if stiff:
+                parts.stiffness, parts.stiffness_lift = self._eliminate(stiffness, free, fixed, fixed_values)
+                parts.nu, parts.tensors, parts.nu_cross = nu.copy(), tensors, nu_cross
+                del stiffness
+            kept = []
+            while matrices:   # one full matrix released per elimination
+                kept.append((kinds[len(kept)], *self._eliminate(matrices.pop(0), free, fixed, fixed_values)))
+            if masses:
+                parts.masses = tuple(kept)
+        if masses:
+            parts.sigma_eddy = sigma_eddy.copy()
+            parts.permittivity = None if permittivity is None else permittivity.copy()
+        pattern = parts.stiffness
+        for _, block, _ in parts.masses:
+            if not (np.array_equal(block.indptr, pattern.indptr) and np.array_equal(block.indices, pattern.indices)):
+                raise RuntimeError(f'{self._label()}: the eddy mass and the curl operator left different patterns '
+                                   '(the frequency sum needs one)')
+        self._parts = parts
+        return parts
+
+    def _combined(self, parts):
+        """(eliminated operator S + j omega M(sigma_eddy) - omega^2 M(eps0 eps_dc) + the surface terms at this
+        frequency, its lift): a data sum on the parts' shared pattern (the index arrays of S shared, never modified
+        in place), the surface terms (their own pattern, frequency dependent) by pattern_sum."""
+        import scipy.sparse   # lazy (module rule)
+        pattern = parts.stiffness
+        data = pattern.data.astype(np.complex128)
+        lift = parts.stiffness_lift.astype(np.complex128)
+        for kind, block, block_lift in parts.masses:
+            coefficient = 1j * self.omega if kind == 'sigma' else -self.omega * self.omega
+            data += coefficient * block.data
+            lift += coefficient * block_lift
+        matrix = scipy.sparse.csr_matrix((data, pattern.indices, pattern.indptr), shape=pattern.shape)
+        matrix.has_canonical_format = True
+        if self._surface_matrices:
+            surfaces = list(self._surface_matrices.values())
+            surface, surface_lift = self._eliminate(surfaces[0] if len(surfaces) == 1 else pattern_sum(surfaces),
+                                                    parts.free, parts.fixed, parts.fixed_values)
+            matrix = pattern_sum([matrix, surface])
+            lift = lift + surface_lift
+        return matrix, lift
 
     def _external_dofs(self):
         """Full-map dofs of A0 = B x (r - c) / 2 (NedelecMagnetics3D._applied_potential_dofs: exact in degree 1,
@@ -1096,8 +1247,9 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             conductor.conductance = complex(conductor.gradient @ conductor.coupling)
 
     def _build_host(self):
-        """Complex operator K(nu) + M(alpha + j omega sigma_eddy) on the window elements, its elimination bordered by
-        the current / circuit conductor rows, the conductor potentials and the coil resistances."""
+        """Complex operator K(nu) + M(alpha + j omega sigma_eddy) on the window elements (from the kept
+        frequency-independent parts: _operator_parts, _combined), its elimination bordered by the current / circuit
+        conductor rows, the conductor potentials and the coil resistances."""
         self._check_coil_terminals()
         if self._surface_terms:   # impedance conductors leave the solve: no element blocks, their own dofs held
             self.elements, self._surface_matrices, self._surface_faces = self._surface_layout()
@@ -1142,20 +1294,15 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         if permittivity is not None:
             self._conductor_admittances(admittivity)
         alpha = self.gauge_regularization / (MU0 * self._diagonal ** 2)
-        mass = alpha + 1j * self.omega * admittivity
-        curl, mass_matrix, nu_cross = self._curl_matrix(nu, tensors, mass)
-        operator = pattern_sum([curl, mass_matrix, *self._surface_matrices.values()])
+        parts = self._operator_parts(nu, tensors, alpha, sigma_eddy, permittivity, free, fixed, fixed_values)
+        nu_cross = parts.nu_cross
+        matrix, lift = self._combined(parts)
         face_load = self._face_load()
         self._layer_curl = None
         if self._infinite is not None:
-            self._layer_curl, layer_mass = self._layer_matrices(nu, mass)
+            self._layer_curl, layer_mass = self._layer_matrices(nu, alpha + 1j * self.omega * admittivity)
             if self._infinite_lift is not None:
                 face_load = face_load + self._background_load(self._layer_curl, layer_mass)
-        rows = operator[free]
-        matrix = rows[:, free].tocsr()
-        lift = rows[:, fixed] @ fixed_values
-        if self._reduction is not None:   # periodic ties: P^T K P on the class roots
-            matrix, lift = self._reduction.reduce(matrix), self._reduction.restrict(lift)
         if bordered:
             import scipy.sparse   # lazy (module rule)
             scale = 1j * self.omega

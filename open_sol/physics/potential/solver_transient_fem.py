@@ -17,15 +17,18 @@ displacement C dphi/dt (the scheme's rate (c0 phi_n+1 - history) / dt), minus a 
 dofs, x scale (2D planar: thickness, axisymmetric: 2 pi, 3D: 1), so terminals + grounds + sources sum to zero
 (conservation_records).
 
-Steps (_sub_steps): every step(t, dt) runs sub-steps with core.time_stepping.StepController (max_step = time_step;
-adaptive_time_step on the local error of phi at the free dofs, the pole states and P, and with an external circuit also
+Steps (_sub_steps): every step(t, dt) runs sub-steps of the shared core.sub_steps.SubStepLoop (StepController with
+max_step = time_step, adaptive on the dt ladder time_step / 2^k so the kept c0 / dt factors recur; adaptive_time_step
+on the local error of phi at the free dofs, the pole states and P, and with an external circuit also
 FieldCircuit.step_error with the ports' terminal voltages as their 'flux linkages'), landing on the drive waveforms'
 and the circuit's breakpoints and switching events. Each sub-step is an _attempt (no committed state changes), then
 _accept-ed or _discard-ed (a circuit Newton failure retakes it shorter, a switching event retakes it to its time).
 Restarts: the initial state and every landing / switch flip is a restart point (an ideal edge makes phi jump right after
 it): the two steps after it are backward Euler (BDF2 history only from points after the restart), the first of them is
-not error-judged (from the jump no smooth stencil exists). Fields (element means) are published once per step() call,
-terminal values, totals and series per accepted sub-step.
+not error-judged (from the jump no smooth stencil exists). Fields (element means) are published lazily, on the first
+read after an accepted sub-step (state, fem_field, displacement_fields, element probes, solution_state: a run that
+reads them every N steps pays the post-processing every N steps; the element geometry and rule weights are kept in an
+ElementRuleCache per dof map), terminal values, totals and series per accepted sub-step.
 
 Initial state (initial): 'rest' phi = 0 at t0 (the drives switch on with the first step: an ideal step from 0);
 'stationary' the DC conduction solution G phi = q at the drives' t0 values (sigma_dc > 0 needed in every window
@@ -107,59 +110,52 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.circuit import RESPONSE_CACHE_SIZE, TIME_MATCH, CircuitNotConverged, response_cache_bytes
+from ...core.circuit import RESPONSE_CACHE_SIZE, TIME_MATCH, response_cache_bytes
 from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
 from ...core.circuit_mna import ERROR_VOLTAGE_ATOL
 from ...core.circuit_sources import SourceSpec, parse_source
-from ...core.constants import DTYPE, EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.constants import DTYPE, EPS0
 from ...core.damped_iteration import DampingSettings
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.iteration_log import IterationStream, active_log
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
-from ...core.time_stepping import (BDF_SCHEMES, LAND_FRACTION, StepController, bdf_coefficients, bdf_local_error,
+from ...core.sub_steps import FieldNotConverged, SubStepLoop, controller_at, start_controller
+from ...core.time_stepping import (BDF_SCHEMES, StepController, bdf_coefficients, bdf_local_error,
                                    error_norm)
 from ...fem.assembly import assemble_load, element_gradient_integrals, pattern_sum, scatter_local
 from ...fem.assembly3d import assemble_lagrange_gradient_load_3d, assemble_lagrange_load_3d
 from ...fem.diffusion import ReducedSplit
-from ...fem.dofs import lagrange_dofs
-from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.indicators import lagrange_at
-from ...fem.mesh3d import sliver_warnings
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
-from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
+from ...solvers.sparse_direct import SparseDirectSolver
 from ..magnetic.circuit import RecycledFactor, newton_reuse_tolerance
-from .contact_layers import (TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, contact_layer_notes,
-                             contact_layer_warnings, film_flux, film_jump, film_quadratic)
+from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, ContactLayerHost, film_flux, film_jump, film_quadratic
 from .shells import ShellHost
 from .dispersion_transient import PoleState, pole_memory_items, transient_poles
 from .ferroelectric import (QUADRATIC_ROWS, FerroelectricTerm, FerroSubstepError, ferro_memory_items,
                             ferro_term_params)
 from .piezoresistive import RESISTIVITY_CHANGE_SLOT, strained_conductivity
 from .solver import SEEBECK_ARRAY, SEEBECK_SLOT
-from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS,
-                        PERMITTIVITY_ARRAYS)
+from .fields_ac import AC_OPERATOR_ARRAYS, CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS
 from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANSIENT_FIELD_INFOS, FERRO_MODELS,
                                FERRO_PARAMETERS,
                                EXTERIOR_CURRENT_SCALAR, INITIAL_STATES, TRANSIENT_NODAL_FIELDS,
                                TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
                                TRANSIENT_TOTALS, transient_field_names)
-from .solver_ac_fem import (ORDERS, POST_CHUNK, DispersionHost, OpenBoundaryHost, claim_boundary,
-                            element_rule_values, locate_window_point, propagated_held, terminal_partition,
-                            terminal_ties)
+from .solver_ac_fem import (ORDERS, POST_CHUNK, DispersionHost, ElementRuleCache, OpenBoundaryHost,
+                            add_periodic_pairs, boundary_dofs, claim_boundary, finalize_checks, held_reduction,
+                            host_material, locate_window_point, prepare_window, propagated_held, rule_cache_bytes,
+                            tie_constraints, window_materials)
 
 TIME_SCHEMES = BDF_SCHEMES       # ('backward_euler', 'bdf2')
 RENDERER_NAME = 'currents_transient'
 DEFAULT_TIME_TOLERANCE = 1e-3    # = physics.circuit_feature.DEFAULT_TIME_TOLERANCE (adaptive steps)
-FACTOR_CACHE_SIZE = 3            # kept operator factors (time_step BE + BDF2 + one landing / stationary operator)
+FACTOR_CACHE_SIZE = 4            # kept operator factors (time_step BE + BDF2 + the landing / ladder / stationary ones)
 SCALE_MATCH = 1e-9               # relative: operator scales c0 / dt this close share one factor (t + dt rounding)
-# sub-steps (_sub_steps): step attempts per step() call, consecutive switching-event retakes at one time
-MAX_STEP_ATTEMPTS = 100_000
-MAX_EVENT_RETAKES = 64
 SERIES_VALUE_BYTES = 32          # one Python float in a series list (object + list slot), for the memory estimate
 FERRO_ERROR_FRACTION = 1e-6      # x ferro_ps: absolute tolerance of P in the adaptive local-error norm
 # ferroelectric Newton (_ferro_solve): the magnetic transient's line-search rules
@@ -184,20 +180,6 @@ _Step = namedtuple('_Step', 'time dt scale history values load currents poles fe
 _Seebeck = namedtuple('_Seebeck', 'seebeck flux load')
 
 
-class FieldNotConverged(RuntimeError):
-    """The ferroelectric Newton loop of a sub-step did not converge (or its model needed too many sub-increments): the
-    sub-step is retaken shorter. (The magnetic transient has its own class: potential imports only magnetic.circuit.)"""
-
-
-def _landing_dt(start, t_new) -> float:
-    """dt with start + dt == t_new in floating point when one exists (a step landing on an ideal edge must evaluate
-    the drive exactly there, its old level). The same few lines as physics/magnetic/solver_transient_fem._landing_dt
-    (not imported: potential keeps to magnetic.circuit)."""
-    dt = t_new - start
-    reached = start + dt
-    if reached != t_new:
-        dt += t_new - reached
-    return dt
 
 
 def as_source(waveform, label) -> SourceSpec | None:
@@ -323,7 +305,8 @@ class _Operator:
     revision: int
 
 
-class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, DispersionHost, PhysicsSolver):
+class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHost, ShellHost, DispersionHost,
+                                   PhysicsSolver):
     """Time-domain electric currents (conduction + displacement) on a fem.domain.TriangleDomain (planar per
     `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (straight tetrahedra): module header."""
 
@@ -387,40 +370,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
     def prepare(self, domain) -> None:
         """Register the conductivity / permittivity arrays, build the dof maps (clears grounds, terminals, sources and
         probes; the state is at rest); assembly is deferred."""
-        self.domain = domain
-        self.xp = domain.xp
-        domain.materials.add_properties(self.material_schema)
+        prepare_window(self, domain)
         mesh = domain.mesh
-        if domain.grid_kind == TETRAHEDRON_MESH:
-            if self.axisymmetric:
-                raise ValueError(f"{self.type_label}: geometry 'axisymmetric' needs a 2D triangle mesh")
-            if mesh.edge_midpoints is not None and mesh.curved_elements().any():
-                raise NotImplementedError(f'{self.type_label}: curved (second-order geometry) tetrahedra are not '
-                                          'supported (post-processing uses the affine map): mesh with straight '
-                                          'elements')
-            self.dimensions = 3
-            self.window = np.asarray(mesh.window_elements(), dtype=bool)
-            self.dofs = lagrange_dofs_3d(mesh, self.order)
-            self.element_map = lagrange_dofs_3d(mesh, 0)
-            self.scale = 1.0
-        elif domain.grid_kind == TRIANGLE_MESH:
-            self.dimensions = 2
-            self.window = np.asarray(mesh.pml_faces == 0, dtype=bool)
-            self.dofs = lagrange_dofs(mesh, self.order)
-            self.element_map = lagrange_dofs(mesh, 0)
-            self.scale = 2.0 * math.pi if self.axisymmetric else self.thickness
-        else:
-            raise ValueError(f'{self.type_label} runs on triangle or tetrahedron meshes, got {domain.grid_kind!r}')
-        self.elements = np.flatnonzero(self.window)
-        if self.elements.size == 0:
-            raise ValueError(f'{self.type_label}: the mesh has no window element')
-        self._post_degree = 2 * self.order + int(self.axisymmetric)
         self._field_names = transient_field_names(self.dimensions)
-        self._material_names = (*CONDUCTIVITY_ARRAYS[:self.dimensions], *PERMITTIVITY_ARRAYS[:self.dimensions])
-        self._owner = np.full(self.dofs.n_dofs, -1, dtype=np.int64)   # index into _boundaries per held / tied dof
-        self._boundaries = []        # grounds and terminals in add order
-        self.terminals = []
-        self.grounds = []
         self._init_contact_layers()  # films split self.dofs at create (contact_layers.ContactLayerHost)
         self._init_shells()          # current shells (shells.ShellHost): tangential terms, no renumbering
         self.sources = []            # VolumeSource
@@ -454,6 +406,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         # the conducting modelled elements it (and the Peltier window) sums over (None: from the next host)
         self._loss_energy = np.zeros(n_elements) if self._loss_enabled else None
         self._loss_elements = None
+        self._loss_rows = None       # their positions in self.elements (rows of the rule cache)
+        self._rule_cache = None      # ElementRuleCache of the window elements (_rules: rebuilt for another dof map)
         # thermoelectric ports: the transferred grad T (host float64 (n_elements, d), None before a
         # heat_currents_seebeck transfer), the _Seebeck terms derived from it (_seebeck_drive; recomputed when stale)
         # and those of the last accepted sub-step (published J_cond / q_joule); the Peltier window: time integral of S
@@ -512,21 +466,10 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
     def finalize(self) -> None:
         """Build the host system early (bad materials, oversized systems fail before the first step). Errors: no
         ground, voltage terminal, infinite-element layer or antiperiodic condition (no reference potential), a circuit
-        terminal no external circuit names, initial 'stationary' beside an external circuit."""
-        unbound = [terminal.name for terminal in self.terminals
-                   if terminal.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(terminal))]
-        if unbound:
-            raise ValueError(f"{self._label()}: terminal(s) {', '.join(unbound)} have drive 'circuit' but no "
-                             'external_circuit feature names them')
-        if (not self.grounds and not any(terminal.drive == 'voltage' for terminal in self.terminals)
-                and not self._open_reference()):
-            raise ValueError(f'{self._label()} needs a ground, a voltage-driven terminal, infinite elements or an '
-                             'antiperiodic condition: without one the potential has no reference')
+        terminal no external circuit names (finalize_checks), initial 'stationary' beside an external circuit."""
+        finalize_checks(self)
         self._check_initial()
         self._build_host()
-        self.finalize_warnings = ((sliver_warnings(self.domain.mesh) if self.dimensions == 3 else [])
-                                  + contact_layer_warnings(self.contact_layers, self._label()))
-        self.finalize_notes = contact_layer_notes(self.contact_layers, self._label())
 
     def materials_changed(self, names) -> None:
         # sigma_dc / eps_dc, the dispersion arrays and the ferroelectric ones (a change during the run raises at the
@@ -554,23 +497,21 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         if dt is None or not math.isfinite(dt):
             if not self._started:
                 self._start(t)
-            self._publish()
             self._record_probes(t)
             return
         if not dt > 0.0:
             raise ValueError(f'{self._label()}: a step needs dt > 0, got {dt}')
         self._sub_steps(t, t + float(dt))
-        self._publish()
         self._record_probes(t + dt)
-        for recorder in self.step_recorders:   # once per step() call: the fields are published per call
+        for recorder in self.step_recorders:   # once per step() call (their reads publish the fields)
             recorder.record(self)
 
     def dt_limit(self) -> float:
         return self.time_step
 
     def add_step_recorder(self, recorder):
-        """Call recorder.record(self) at the end of every step() that stepped (its fields published: one call per
-        step, not per sub-step) and recorder.clear() on reset_records (model.definition_force.ForceSeries)."""
+        """Call recorder.record(self) at the end of every step() that stepped (one call per step, not per sub-step;
+        its field reads publish) and recorder.clear() on reset_records (model.definition_force.ForceSeries)."""
         self.step_recorders.append(recorder)
         return recorder
 
@@ -583,6 +524,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         host = self._host
         if host is None or not self._started:
             raise ValueError(f'{self._label()}: no published state yet (displacement_fields)')
+        self._publish()
         values = self._element_values
         axes = 'xyz'[:self.dimensions]
         E = np.stack([values[f'E_{axis}'] for axis in axes], axis=1)
@@ -595,7 +537,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         return tuple(D[:, index] for index in range(len(axes))), tuple(E[:, index] for index in range(len(axes)))
 
     def state(self) -> dict:
-        """The per-element fields plus the conductivity / permittivity arrays of the run's axes."""
+        """The per-element fields (published on this read) plus the conductivity / permittivity arrays of the run's
+        axes."""
+        self._publish()
         state = dict(self._state)
         for array_name in self._material_names:
             state[array_name] = getattr(self.domain.materials, array_name)
@@ -799,10 +743,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
     # --- potential API (the definition callbacks) ---------------------------------
     def boundary_dofs(self, entities) -> np.ndarray:
         """Sorted int64 dofs on mesh boundary entities: triangle mesh edges or tetrahedron mesh faces."""
-        entities = np.asarray(entities, dtype=np.int64)
-        if self.dimensions == 3:
-            return self.dofs.face_dofs(entities)
-        return self.dofs.edge_dofs(entities)
+        return boundary_dofs(self.dofs, self.dimensions, entities)
 
     def add_ground(self, name: str, entities) -> TransientGround:
         """V = 0 on boundary entities (triangle edges / tetrahedron faces); none on a contact layer."""
@@ -838,12 +779,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
     def add_periodic_pairs(self, destination, source, sign) -> None:
         """Tie full-numbering dofs V_destination = sign V_source (+1 periodic, -1 antiperiodic) in the same classes as
         the tied terminals (electric_currents_ac's rule); none on dofs a contact layer doubles."""
-        destination = np.asarray(destination, dtype=np.int64).reshape(-1)
-        self._refuse_film_ties(destination, source)
-        self._periodic_pairs.append((destination, np.asarray(source, dtype=np.int64).reshape(-1),
-                                     np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
-        self._constraints = None
-        self._host_dirty = True
+        add_periodic_pairs(self, destination, source, sign)
 
     def set_terminal_value(self, terminal: TransientTerminal, value: float) -> None:
         """New value (voltage [V] / current [A], or the waveform's scale) of a voltage / current terminal (swept
@@ -893,6 +829,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         if component in TRANSIENT_NODAL_FIELDS:
             return self.dofs, self.values
         if component in self._element_values:
+            self._publish()
             return self.element_map, self._element_values[component]
         if component in self.material_schema:
             return self.element_map, np.asarray(to_host(getattr(self.domain.materials, component)),
@@ -1036,7 +973,7 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         return {name: getattr(materials, name) for name in names}
 
     def _host_material(self, name):
-        return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)
+        return host_material(self.domain, name)
 
     def _coefficients(self) -> tuple:
         """(sigma of G, eps0 eps_inf, static sigma_dc) (n_elements, d) per axis, checked on the window (0 off it), the
@@ -1044,14 +981,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         of G (piezoresistive.strained_conductivity of the resistivity_change slot; None without a change) and the
         Drude elements (None without): eps_inf = eps_dc - the relaxation / pole strengths (> 0), the Drude elements'
         conduction moved into their pole term (sigma of G 0; a piezoresistive change there raises)."""
-        d = self.dimensions
-        sigma = np.stack([self._host_material(name) for name in CONDUCTIVITY_ARRAYS[:d]], axis=1)
-        eps = np.stack([self._host_material(name) for name in PERMITTIVITY_ARRAYS[:d]], axis=1)
+        sigma, eps = window_materials(self)
         window = self.window
-        if not (np.isfinite(sigma[window]).all() and (sigma[window] >= 0.0).all()):
-            raise ValueError(f'{self._label()}: sigma_dc must be finite and >= 0 in every window element')
-        if not (np.isfinite(eps[window]).all() and (eps[window] > 0.0).all()):
-            raise ValueError(f'{self._label()}: eps_dc must be finite and > 0 in every window element')
         sigma = np.where(window[:, None], sigma, 0.0)
         conduction, poles, drude = sigma, None, None
         dispersion = self._dispersion()
@@ -1088,13 +1019,6 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
                                  'infinite-element layer (source-free open space): keep sources inside the modelled '
                                  'region')
 
-    def _tie_constraints(self):
-        if self._constraints is None:
-            self._constraints = terminal_ties(self.dofs.n_dofs, [terminal for terminal in self.terminals
-                                                                 if terminal.drive != 'voltage'],
-                                              self._periodic_pairs, self._label)
-        return self._constraints
-
     def _build_host(self) -> None:
         """G (diagonal sigma, or the strained tensor) and C (eps_inf) over the window (stretched alike in an
         infinite-element layer, whose outer surface is held at 0; plus the contact layers' jump terms) and the pole
@@ -1129,22 +1053,9 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         if shells is not None:   # current shells: G_s in the conduction, C_s in the capacitance operator
             conduction = pattern_sum([conduction, shells[0]])
             capacitance = pattern_sum([capacitance, shells[1]])
-        constraints = self._tie_constraints()
+        constraints = tie_constraints(self)
         tied = tuple(terminal for terminal in self.terminals if terminal.drive != 'voltage')
-        held_dofs = [ground.dofs for ground in self.grounds] + [terminal.dofs for terminal in self.terminals
-                                                               if terminal.drive == 'voltage']
-        if self._infinite is not None:
-            held_dofs.append(self._infinite_dofs)   # ground at infinity
-        held, seed, free, fixed, roots = terminal_partition(self.dofs.element_dofs, self.elements, constraints,
-                                                            held_dofs, tied, self._label())
-        reduction = constraints.reduction(free)
-        n_unknowns = reduction.n_reduced
-        rows = 0 if self.circuit is None else self.circuit.n_rows
-        self.host_solver.hint_unknowns(n_unknowns + rows)
-        limit = SPLU_3D_LIMIT_UNKNOWNS if self.dimensions == 3 else SPLU_LIMIT_UNKNOWNS
-        if self.host_solver.back_end not in CUDSS_BACK_ENDS and n_unknowns + rows > limit:
-            raise ValueError(f'{self._label()}: {n_unknowns + rows:,} unknowns exceed the {limit:,} limit of the host '
-                             'direct solver: coarsen the mesh, use linear elements or run on the gpu with cuDSS')
+        held, seed, free, fixed, roots, reduction = held_reduction(self, constraints, tied)
         conduction_free, _ = self._split_conduction.split(conduction, free, fixed)
         capacitance_free, _ = self._split_capacitance.split(capacitance, free, fixed)
         self._revision += 1
@@ -1340,29 +1251,19 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         self._totals['numerical_dissipation'] = 0.0
 
     def _step_controller(self, t) -> StepController:
-        """The sub-step controller at time t: the running one when it is there, else a new one (restart) from the
-        committed time (the circuit's when there is one, bitwise, so stage times land exactly); the circuit gets the
-        port projections of the start state before its first step."""
+        """The sub-step controller at time t: the running one when it is there, else a new one (sub_steps.
+        start_controller: restart, from the circuit's committed time); the circuit gets the port projections of the
+        start state before its first step."""
         if not self._started:
             self._start(t)
-        controller = self._controller
-        if controller is not None and abs(controller.t - t) <= LAND_FRACTION * max(abs(t), controller.min_step):
-            return controller
+        if controller_at(self._controller, t):
+            return self._controller
         if abs(self.time - t) > TIME_MATCH * max(abs(t), self.time_step):
             raise RuntimeError(f'{self._label()}: the step starts at t = {t:.12g} s but the field is at t = '
                                f'{self.time:.12g} s')
-        start = self.time
         circuit = self.circuit
-        if circuit is not None:
-            committed = circuit.system.time
-            if abs(committed - t) <= TIME_MATCH * max(abs(t), self.time_step):
-                start = committed
-            elif circuit.history:   # (before its first step the circuit's reset state moves to the field's start)
-                raise RuntimeError(f'{self._label()}: the step starts at t = {t:.12g} s but the external circuit is '
-                                   f'committed at t = {committed:.12g} s')
-        controller = StepController(self.time_scheme, self.time_step, adaptive=self.adaptive_time_step,
-                                    label=self._label())
-        controller.reset(start)
+        controller = start_controller(self.time, circuit, self.time_scheme,
+                                      self.time_step, self.adaptive_time_step, self._label())
         if circuit is not None and not circuit.history and not circuit.system.pending:
             terminals = {terminal.name: terminal for terminal in self.terminals if terminal.drive == 'circuit'}
             circuit.set_port_start([float(self.values[terminals[name].dofs[0]]) / self.scale
@@ -1371,86 +1272,32 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         return controller
 
     def _sub_steps(self, t, t_end) -> None:
-        """Sub-steps from t to t_end (module header): StepController(time_scheme, max_step = time_step,
-        adaptive_time_step) landing on _breakpoints (restart after each); a circuit Newton failure retakes shorter
-        (newton_failed), a switching event inside the step retakes to its time, one at the start flips the switches
-        first (restart); adaptive steps are judged on _step_error (rtol = time_tolerance) except the first after a
-        restart point; flips at commit restart."""
-        circuit = self.circuit
-        controller = self._step_controller(t)
-        scheme, adaptive = self.time_scheme, self.adaptive_time_step
-        event_times = []
-        attempts = retakes = 0
-        last_failure = ''
-        while t_end - controller.t > LAND_FRACTION * max(abs(controller.t), controller.min_step):
-            start = controller.t
-            attempts += 1
-            if attempts > MAX_STEP_ATTEMPTS:
-                raise RuntimeError(f'{self._label()}: {MAX_STEP_ATTEMPTS} sub-step attempts at t = {start:.9g} s of '
-                                   f'the step to {t_end:.9g} s ({controller.counters()})')
-            upcoming = self._breakpoints(start, t_end)
-            if event_times:
-                upcoming = np.concatenate((upcoming, event_times))
-            try:
-                controller.propose(t_end, upcoming)
-            except RuntimeError as exc:
-                hint = f'; last failure: {last_failure}' if last_failure else ''
-                raise RuntimeError(f'{self._label()}: the step to t = {t_end:.9g} s stopped at t = {start:.9g} s: '
-                                   f'{exc}{hint}') from None
-            t_new = controller.pending_step[1]
-            dt = _landing_dt(start, t_new)
-            # BDF2 only from two points after the restart point (an ideal edge jumps phi right after it)
-            previous = controller.previous_step if self._since_restart >= 2 else None
-            coefficients = None
-            if circuit is not None:
-                coefficients = circuit.stage_coefficients(scheme, dt, previous, 0, start=start)
-                t_new = coefficients.time
-            first = self._since_restart == 0
-            try:
-                attempt = self._attempt(t_new, dt, previous, coefficients)
-            except (CircuitNotConverged, FieldNotConverged) as exc:
-                last_failure = str(exc)
-                if circuit is not None:
-                    circuit.discard()
-                controller.newton_failed()
-                continue
-            if circuit is not None:
-                event = circuit.switch_event()
-                if event is not None and event.at != 'end':
-                    self._discard(attempt)
-                    controller.discard()
-                    retakes += 1
-                    if retakes > MAX_EVENT_RETAKES:
-                        raise RuntimeError(f'{self._label()}: {retakes} retakes for switching events at t = '
-                                           f'{start:.9g} s (switches {", ".join(event.switches)}): the switching time '
-                                           'does not settle; a control that hovers at the threshold needs hysteresis '
-                                           '(VH), one that crosses it right after a step start without a source '
-                                           'corner there (a field-driven jump) a rise time')
-                    if event.at == 'inside':
-                        event_times = [event.time]
-                    else:
-                        circuit.flip_switches(event.switches)
-                        event_times = []
-                        if not controller.restart:
-                            controller.mark_restart()
-                        self._mark_restart()
-                    continue
-            if adaptive and not first:
-                norm = self._step_error(attempt, previous)
-                if not controller.judge(norm):
-                    last_failure = f'local error norm {norm:.3g} (time_tolerance {self.time_tolerance:g})'
-                    self._discard(attempt)
-                    continue
-            else:
-                controller.accept(1.0 if adaptive else None)
-            flipped = self._accept(attempt)
-            if flipped and not controller.restart:
-                controller.mark_restart()
-            self._push_point(attempt.time, attempt.values, attempt.poles,
-                             None if attempt.ferro is None else attempt.ferro[0], controller.restart)
-            event_times = []
-            retakes = 0
-            last_failure = ''
+        """Sub-steps from t to t_end (core.sub_steps.SubStepLoop) landing on _breakpoints (restart after each); BDF2
+        only from two points after a restart point, the first step after one unjudged (no restart follows it)."""
+        self._run_sub_steps(self._step_controller(t), t_end)
+
+    # --- SubStepLoop hooks ------------------------------------------------------------------------------------------
+    RESTART_AFTER_FIRST = False   # every restart point starts unjudged (_sub_step_unjudged): no extra restart
+
+    def _sub_step_breakpoints(self, start, t_end):
+        return self._breakpoints(start, t_end)
+
+    def _sub_step_previous(self, controller):
+        # BDF2 only from two points after the restart point (an ideal edge jumps phi right after it)
+        return controller.previous_step if self._since_restart >= 2 else None
+
+    def _sub_step_unjudged(self) -> bool:
+        return self._since_restart == 0
+
+    def _sub_step_error(self, attempt, previous, order) -> float:
+        return self._step_error(attempt, previous)
+
+    def _sub_step_restarted(self) -> None:
+        self._mark_restart()
+
+    def _sub_step_accepted(self, attempt, restart) -> None:
+        self._push_point(attempt.time, attempt.values, attempt.poles,
+                         None if attempt.ferro is None else attempt.ferro[0], restart)
 
     def _mark_restart(self) -> None:
         """The committed point becomes a restart point (switches flipped at the start of a step)."""
@@ -1806,6 +1653,15 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         self._fields_dirty = True
 
     # --- internals: post-processing ------------------------------------------------------
+    def _rules(self) -> ElementRuleCache:
+        """The window elements' ElementRuleCache at the post-processing degree (geometry once per dof map: contact
+        layers replace the map at create)."""
+        cache = self._rule_cache
+        if cache is None or cache.dofs is not self.dofs or cache.elements is not self.elements:
+            cache = self._rule_cache = ElementRuleCache(self.dofs, self.elements, self._post_degree, self.dimensions,
+                                                        self.axisymmetric)
+        return cache
+
     def _publish(self) -> None:
         """Element means of V, E, J_cond = sigma E (- the Seebeck current sigma S grad T, + the Drude current -sigma
         grad u; sigma the strained tensor with a piezoresistive change), J_disp = eps0 eps_inf dE/dt (the step's rate;
@@ -1814,7 +1670,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         grad T . E; + the current shells' and contact layers' loss in the elements beside them), w_e = eps0 eps_inf
         |E|^2 / 2 (+ the polarisation energy) at the latest accepted state (all but V 0
         in an infinite-element layer and beyond it); float32 state copies. Only when a sub-step was accepted since the
-        last call."""
+        last call: on the first field read after it (state, fem_field, displacement_fields, element probes,
+        solution_state), not per step."""
         if not self._fields_dirty:
             return
         host = self._host
@@ -1824,10 +1681,11 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         seebeck_flux = None if seebeck is None else seebeck.flux
         values = {name: np.zeros(n_elements) for name in ('V', 'q_joule', 'w_e')}
         means = {name: np.zeros((n_elements, d)) for name in ('E', 'J_cond', 'J_disp', 'P')}
+        rules = self._rules()
         for start in range(0, self.elements.size, POST_CHUNK):
             chunk = self.elements[start:start + POST_CHUNK]
-            ((potential, gradient), (_, rate_gradient)), weights = element_rule_values(
-                self.dofs, (self.values, self._rate), chunk, self._post_degree, self.dimensions, self.axisymmetric)
+            ((potential, gradient), (_, rate_gradient)), weights = rules.values((self.values, self._rate),
+                                                                                slice(start, start + POST_CHUNK))
             volume = weights.sum(axis=1)
             permittivity = host.permittivity[chunk]
             if off is not None:   # stretched coordinates: no physical field there (the totals G, C include it)
@@ -1890,14 +1748,15 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
             if off is not None:
                 keep &= ~off
             self._loss_elements = np.flatnonzero(keep)
+            self._loss_rows = np.searchsorted(self.elements, self._loss_elements)   # a subset of the window
         elements = self._loss_elements
+        rules = self._rules()
         energy = self._loss_energy
         peltier = self._peltier_flux if seebeck is not None else None   # S 0 everywhere: nothing to add
         flux = None if seebeck is None else seebeck.flux
         for start in range(0, elements.size, POST_CHUNK):
             chunk = elements[start:start + POST_CHUNK]
-            ((_, gradient),), weights = element_rule_values(self.dofs, (values,), chunk, self._post_degree,
-                                                            self.dimensions, self.axisymmetric)
+            ((_, gradient),), weights = rules.values((values,), self._loss_rows[start:start + POST_CHUNK])
             volume = weights.sum(axis=1)
             mean_gradient = None
             if flux is not None or peltier is not None:
@@ -1981,6 +1840,8 @@ class PotentialTransientFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost
         return float(potential[0, 0])
 
     def _record_probes(self, time) -> None:
+        if any(probe.field_component != 'V' for probe, _, _ in self.probes):   # element means: published here
+            self._publish()
         for probe, element, reference in self.probes:
             component = probe.field_component
             value = (self._point_potential(element, reference) if component == 'V'
@@ -2007,13 +1868,14 @@ def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, ti
                            adaptive=False, factors=1, circuit_ports=0, n_records=0, n_terminals=0,
                            n_grounds=0, n_films=0, n_shells=0, periodic=False, loss_window=False, pole_dofs=0,
                            pole_entries=0, pole_term_rows=0, ferro_elements=0, ferro_vector=False, seebeck=False,
-                           peltier_window=False, strained=False) -> dict:
+                           peltier_window=False, strained=False, axisymmetric=False) -> dict:
     """{'host_items': ((label, bytes), ...), 'device_items': (...)} of PotentialTransientFEMPhysics besides its factors
     (the definition books `factors` = kept_factor_count host LDL^T factors of the n_dofs-ish reduced system, value
     bytes 8): G and C (full, free blocks, reduced) and one summed operator per factor (float64 CSR, `entries` stored
     entries of the full stiffness), the assembly's element blocks (local x local per element), dof maps and the dof
-    vectors (phi history points, held values, rhs, rate, reactions, loads), element results and materials, one
-    post-processing chunk, the circuit's port responses (RESPONSE_CACHE_SIZE operators x ports, float64), the series
+    vectors (phi history points, held values, rhs, rate, reactions, loads), element results and materials, the
+    post-processing's ElementRuleCache (rule_cache_bytes; axisymmetric: one rule degree more), one post-processing
+    chunk, the circuit's port responses (RESPONSE_CACHE_SIZE operators x ports, float64), the series
     (n_records accepted sub-steps x (times, 2 totals (4 with dispersion), 4 per terminal, 1 per ground, 3 per contact
     layer, 2 per current shell) Python floats), the periodic ties (PeriodicConstraints pair ids and root maps, int64;
     the tied terminals' share is small), the heat coupling's loss window (float64 per element and the conducting
@@ -2037,6 +1899,8 @@ def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, ti
              INT64_BYTES * float(local) * float(n_elements) + (8 + past) * FLOAT64_BYTES * float(n_dofs)),
             ('element results and materials (host float64)',
              (n_fields + 4 * dimensions) * FLOAT64_BYTES * float(n_elements)),
+            ('element geometry and rule weights of the post-processing (ElementRuleCache, float64)',
+             float(rule_cache_bytes(n_elements, dimensions, 2 if local in (6, 10) else 1, axisymmetric))),
             ('rule-point values of one post-processing chunk (float64)',
              2 * (2 + dimensions) * 15 * FLOAT64_BYTES * float(min(n_elements, POST_CHUNK)))]
     if circuit_ports:
@@ -2045,8 +1909,8 @@ def transient_memory_items(n_dofs, n_elements, entries, local, dimensions, *, ti
     if periodic:
         host.append(('periodic ties (pair ids, root maps; host int64)', 4 * INT64_BYTES * float(n_dofs)))
     if loss_window:
-        host.append(('Joule loss window of the heat coupling (float64 and element ids per element)',
-                     (FLOAT64_BYTES + INT64_BYTES) * float(n_elements)))
+        host.append(('Joule loss window of the heat coupling (float64, element ids and cache rows per element)',
+                     (FLOAT64_BYTES + 2 * INT64_BYTES) * float(n_elements)))
     host.extend(pole_memory_items(pole_dofs, pole_entries, pole_term_rows, past + 1, entries))
     rows = float(ferro_elements) * (QUADRATIC_ROWS[dimensions] if local in (6, 10) else 1)
     if ferro_elements:

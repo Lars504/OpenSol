@@ -279,7 +279,7 @@ def circuit_step_params() -> tuple:
     the physics' Params): adaptive_time_step (bool, default False) and time_tolerance (float, default
     DEFAULT_TIME_TOLERANCE, shown when adaptive). Contract of a physics adding them: time_step is the largest step;
     adaptive steps follow core.time_stepping.StepController on FieldCircuit.step_error (circuit charges / fluxes and
-    the port flux linkages, rtol = time_tolerance); both modes land on FieldCircuit.breakpoints and switch events and
+    the port flux linkages, rtol = time_tolerance) on the dt ladder time_step / 2^k (core.sub_steps); both modes land on FieldCircuit.breakpoints and switch events and
     restart backward Euler after them."""
     return (
         Param(ADAPTIVE_TIME_STEP_SETTING, 'bool', False, label='Adaptive time step',
@@ -287,7 +287,8 @@ def circuit_step_params() -> tuple:
                    'PWL corners, switch events; backward Euler restarts after each). True: the step length follows '
                    'the local truncation error of the circuit charges / fluxes and the coil flux linkages against '
                    'time_tolerance (core.time_stepping.StepController: rejected steps are retaken shorter, growth at '
-                   'most x2), time_step being the largest step, landing on the same breakpoints.',
+                   'most x2), time_step being the largest step, landing on the same breakpoints; steps other than '
+                   'landings are rounded down to time_step / 2^k, so the few step lengths reuse their factors.',
               tip='Let the solver choose shorter steps where the circuit or field changes fast (switching edges) '
                   'and longer ones elsewhere, up to the time step.'),
         Param(TIME_TOLERANCE_SETTING, 'float', DEFAULT_TIME_TOLERANCE, label='Time tolerance', unit='1', min=0.0,

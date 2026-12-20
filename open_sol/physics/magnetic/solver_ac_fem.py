@@ -33,7 +33,7 @@ from .homogenization import (LAMINATION_NORMALS_2D, LaminationRegion, homogenize
                              litz_resistance_factor, litz_winding)
 from .materials import (CONDUCTIVITY_ARRAYS, MAGNETIC_AC_SCHEMA, MAGNETIZATION_SCALE_ARRAY, PERMEABILITY_ARRAYS,
                         PERMITTIVITY_ARRAYS, SATURATION_ARRAY)
-from .motion2d import bind_region, motion_terms, moving_conductor_2d, record_outputs, region_scalars
+from .motion2d import bind_region, motion_terms, moving_conductor_2d, record_outputs, region_scalars, still_parts
 from .saturation import bh_curve
 from .renderer import MAGNETIC_AC_FIELD_INFOS
 from .solver import REMEDY_TEXT
@@ -202,6 +202,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self._surface_density = None   # per-element float32 [W/m^3] of their loss (surface_loss_density), None: none
         self.moving = []             # motion2d.MovingConductor2D regions (add_moving_conductor)
         self._motion_parts = []      # motion2d.MotionPart of the last host build ([] without a moving region)
+        self._still_parts = []       # motion2d.still_parts of the still moving regions (outputs only)
 
     def _infinite_changed(self) -> None:
         """The system's blocks (and their measures) were rebuilt for an infinite-element layer: rebuild the host."""
@@ -546,7 +547,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         infinite-element layer, another moving region, under a thin layer / gap / impedance boundary, an element
         without sigma_dc; an element Peclet number above max_peclet without stabilization, a mirror-plane misfit, a
         region visibly not invariant under its motion (unless check_invariance False). The operator turns
-        nonsymmetric (complex LU)."""
+        nonsymmetric (complex LU) unless the region stands still (speed 0 / v = 0: no motion term, its loss, force
+        and torque still reported)."""
         label = self._label()
         if any(item.name == name for item in (*self.coils, *self.moving)):
             raise ValueError(f"{label}: duplicate coil / moving conductor name '{name}'")
@@ -1157,12 +1159,13 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         """CSR (n_dofs, n_dofs) of the moving conductors' C and streamline terms on the curl quadrature (motion2d.MotionPart
         per block chunk: _motion_parts), None without; the refusals of add_moving_conductor (motion2d.bind_region:
         unsolved / wound host bool masks, the held and impedance-conductor / coil, laminated and litz elements); the
-        factor turns LU with them. Peclet warnings join runtime_warnings once."""
-        symmetric = not self.moving
+        factor turns LU with them. Peclet warnings join runtime_warnings once. A still region (speed 0) adds no term
+        (None when every region is still): its parts (_still_parts) only feed record_outputs."""
+        symmetric = all(region.still for region in self.moving)   # a still region adds no (nonsymmetric) C
         if self._factor.symmetric != symmetric:
             self._factor.drop()
             self._factor.symmetric = symmetric
-        self._motion_parts = []
+        self._motion_parts, self._still_parts = [], []
         if not self.moving:
             return None
         system, mesh = self.system, self.domain.mesh
@@ -1196,6 +1199,9 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         self.runtime_warnings.extend(warning for warning in warnings if warning not in self.runtime_warnings)
         self._motion_parts = motion_terms(self.moving, blocks, mesh, sigma_eddy, tensor.max(axis=1),
                                           self._axisymmetric)
+        self._still_parts = still_parts(self.moving, blocks, sigma_eddy)   # outputs only (a locked rotor's eddies)
+        if not self._motion_parts:
+            return None
         matrix = CsrAccumulator((n_dofs, n_dofs))
         for part in self._motion_parts:
             matrix.add(part.block.element_dofs, part.blocks)
@@ -1262,6 +1268,10 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
             conduction_E = [values.copy() for values in field_E]
             for part, (_, emf) in zip(parts, motion):
                 conduction_E[part.index][part.rows] += emf
+        if self._still_parts:   # still moving regions: loss, force, torque of J = sigma E (power 0)
+            record_outputs(self._still_parts, self._potential,
+                           [field_E[part.index][part.rows] for part in self._still_parts], self._axisymmetric,
+                           self._ring(), phasor=True)
         q_eddy, q_magnetic, w_mag, power, w_el = [], [], [], [], []
         for block, block_flux, block_E, block_conduction in zip(blocks, flux, field_E, conduction_E):
             elements = block.elements

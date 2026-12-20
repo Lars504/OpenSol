@@ -36,8 +36,9 @@ from .definition_core_loss import CORE_LOSS_SCALARS_HELP, core_loss_feature, cor
 from .definition_curie import CURIE_PARAMS
 from .displacement import DISPLACEMENT_SETTING, ELECTRICALLY_SMALL, NO_EFFECT_RATIO
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
-from .definition_motion2d import (lu_factor_scale, lu_not_estimated, moving_conductor_feature_2d, moving_features,
-                                 moving_memory_items, moving_scalar_names, moving_time_items)
+from .definition_motion2d import (lu_factor_scale, lu_not_estimated, motion_term_features,
+                                 moving_conductor_feature_2d, moving_memory_items, moving_scalar_names,
+                                 moving_time_items)
 from .definition_magnetostatics import (MAGNETOSTATICS_TYPE_NAME, USE_LIBRARY_CURVE, _BH_CURVE, _BOTH_GRIDS,
                                         _FEATURES as _DC_FEATURES,
                                         _GEOMETRY_PARAM, _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES,
@@ -805,7 +806,7 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     points = triangle_rule(PLANAR_DEGREES[order] + int(is_axisymmetric(settings_values))).weights.size
     local = 6 if order == 2 else 3
     entries = int(round(lagrange_entries_per_dof(mesh, order) * dofs))
-    moving = bool(moving_features(context.physics_spec))   # the motion term makes the operator an LU
+    moving = bool(motion_term_features(context.physics_spec))   # the motion term makes the operator an LU
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
                                           FEM_FILL_FACTOR * host_lu_bytes(unknowns), unknowns, entries,
                                           symmetric=not moving)

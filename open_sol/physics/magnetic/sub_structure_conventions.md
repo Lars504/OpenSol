@@ -404,16 +404,24 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `host_direct.factor_label`); cusolver_qr is a validation error.
 - Memory (`harmonic_direct.cudss_ldlt_items`, `host_ldlt_factor_items`): uncalibrated; circuit border entries, assembly,
   post-processing and GMRES are left out.
-- Real kept-factor reuse (`circuit.RecycledFactor(real=True, reuse_tolerance=...)`, opt-in; users: the H solvers and
-  potential's ferroelectric Newton): a changed real operator is re-solved by `solvers.pcg.kept_factor_krylov` on the
+- Real kept-factor reuse (`circuit.RecycledFactor(real=True, reuse_tolerance=...)`, opt-in; users: the H solvers,
+  both A transients' Newton (2D GMRES, 3D CG on the gauged SPD operator), the 2D A transient's linear operator
+  changes at RECYCLE_RTOL (landings, turned rotor angles: the complex factor's old recycling) and potential's
+  ferroelectric Newton): a changed real operator is re-solved by `solvers.pcg.kept_factor_krylov` on the
   old factor (CG with positive_definite, else float64 GMRES) before refactorising, judged on the error estimate
   ||M^-1 r||_2 <= reuse_tolerance x max(reference, ||x||_2), not on RECYCLE_RTOL; the per-revision iteration cap and
   the refactorise fallback (failure, CG stall projection, breakdown) are the complex path's; after a failed re-solve
   the next 1, 2, 4, ... (KEPT_FACTOR_BACKOFF_MAX) new revisions factorise without trying (a power law's early
-  tangents fail ~8 CG iterations each), a success resets it. Newton callers take
+  tangents fail ~8 CG iterations each), a success resets it. Every solve of a revision (update, Schur columns K^-1 C,
+  circuit port responses) draws on one RECYCLE_MAX_ITERATIONS budget, each re-solve capped at what is left; a new
+  revision whose predecessor had more solves than the budget holds at KEPT_FACTOR_RESOLVE_ITERATIONS each
+  (`kept_factor_pays`: about 4+ conductors, or a circuit) is factorised up front (`skipped_revisions`), never after
+  wasted CG; RecycledFactor counts the solves itself (no caller hint), and `kept_factor_newton_work` mirrors the rule
+  from the estimator's solves per tangent. Newton callers take
   `newton_reuse_tolerance(nonlinear_tolerance)` (1 % of it, floor 1e-13, None below 1e-12): never a fixed rtol, or a
   tight Newton tolerance is never met / a loose one wastes iterations. Without reuse_tolerance (every other real
-  user: the A transients, moving_band's K0, potential's kept operators) every change still refactorises. cuDSS factors
+  user: the 3D A transient's linear operator changes, moving_band's K0, potential's kept operators) every change
+  still refactorises. cuDSS factors
   are not recyclable: they refactorise on their plan, so the estimators' reuse branch (`kept_factor_newton_work`,
   `kept_factor_krylov_item`) applies only off cuDSS. The counters go to the runtime's count_recycled
   (recycled_solves, gmres_iterations: CG iterations included).
@@ -466,8 +474,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   material arrays, coil load, held dofs, Lagrange post-processing, conductor binding, mirror factors): change a
   helper there, not in one solver.
 - Stranded coils: drive circuit hands the current to the external_circuit feature (core.circuit Schur complement:
-  `circuit_ports` / `circuit_solve`; the held-dof part of load . A is the port offset). A frequency change rebuilds
-  the whole operator (no kept curl matrix as on triangles).
+  `circuit_ports` / `circuit_solve`; the held-dof part of load . A is the port offset).
+- Frequency sweeps (`_OperatorParts`): the eliminated free blocks and lifts of S = K(nu) + alpha M_1, M(sigma_eddy)
+  and M(eps0 eps_dc) are kept per layout (dof map, solved elements, free / fixed dofs and values, infinite mapping,
+  periodic ties); a build reassembles only the stale ones (nu: laminated cores and litz follow omega, the
+  effective_curve loop changes it; the masses only with sigma / eps) and `_combined` sums their data on the one
+  pattern (the eddy masses are assembled on the dof map's full kept pattern with zero blocks off the conductors, so
+  the slices match: checked, RuntimeError else). A new frequency-dependent volume term joins `masses` with its own
+  kind, a new input of K or M joins the keys, never a value read only at the first build. Surface terms are rebuilt
+  per frequency and summed by pattern_sum (their own pattern). Not yet a pencil (`factorize_pencil`): the factor
+  still goes through RecycledFactor's factorize_host (cuDSS plan / host-direct analysis reused by `previous=`).
 - Solid conductors (feature solid_conductor, `ACSolidConductor3D`): terminals are window sides (insulation or
   antisymmetry, the conductor's faces there); phi0 is solved once on G^T M_sigma G (`_bind_conductor`, real Cholesky,
   released), g = G phi0, c = M_sigma g. A rows K a + j omega M_sigma a + alpha M a + V c = f; current I = j omega c . a
@@ -562,7 +578,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   values). Anything new a step commits goes into `_accept`, never into the solve path: with a circuit an attempt may be
   thrown away. `_seed_rest` (rest B / H, JA M0, core windows, the harmonic rest sample) must stay repeatable.
 - Without an external circuit step(t, dt) is exactly one attempt + accept (failures raise). With one, `_circuit_steps`
-  sub-steps [t, t + dt] (reference loop: core.circuit_transient.simulate_transient) with a `StepController`
+  sub-steps [t, t + dt] through `core.sub_steps.SubStepLoop` (core sub file "Time stepping"; reference loop:
+  core.circuit_transient.simulate_transient) with a `StepController`
   (max_step = time_step, adaptive_time_step / time_tolerance from `circuit_step_params`) kept across step() calls
   (`_controller`; None after reset_records / restore_solution: the next step restarts by backward Euler from the
   committed circuit time, bitwise, and before the circuit's first step `set_port_start(load[free] . A[free])`). Field
@@ -571,7 +588,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   inside-event time) -> propose -> stage_coefficients(start=t) -> `_attempt` (FieldNotConverged / CircuitNotConverged:
   newton_failed, retake) -> switch_event (inside: retake landing on it; start: flip_switches + restart) -> judge on
   step_error (adaptive; the first step from rest is accepted unjudged and restarts) -> `_accept` (flips restart).
-  Limits MAX_STEP_ATTEMPTS / MAX_EVENT_RETAKES (not hysteresis' MAX_SUBSTEPS). History rows (circuit records, B-H
+  Limits core.sub_steps MAX_STEP_ATTEMPTS / MAX_EVENT_RETAKES (not hysteresis' MAX_SUBSTEPS). History rows (circuit records, B-H
   loops, harmonics, core-loss windows, the heat window) grow per sub-step; probes sample at the runner's step ends.
   adaptive_time_step without a circuit is a validation error and a finalize raise (no field error estimate).
 - Operator key and cache (as transient 3D, `operator_cache.py`): `_operator_key` = (scale_key(c0 / dt), theta) and
@@ -616,8 +633,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   m depth / dt load . (A_held - A_start)); the port flux linkage of the LTE is then voltage_scale / c = m depth column
   . x. The circuit's solve is pending until `_accept` commits it. The outer Newton also needs the coil currents of the
   coupled solve settled (`_currents_settled`, tolerance x |I| + circuit ABSTOL); the line search keeps them frozen.
-  Circuit state is in solution_state (`FieldCircuit.snapshot` / `restore`). The factor is complex though the system
-  is real: real parts are kept.
+  Circuit state is in solution_state (`FieldCircuit.snapshot` / `restore`). The factor is real
+  (`RecycledFactor(real=True)`, float64; GMRES re-solves, positive_definite False: the conductor border and the motion
+  term make it indefinite / nonsymmetric): reuse_tolerance is set per revision in `_system_operator`
+  (newton_reuse_tolerance in a Newton, RECYCLE_RTOL for a linear model) and `_set_linear_operator`'s cached factors
+  are real too. The estimators book float64 factors; only the harmonic balance (periodic_fem) keeps complex ones.
 - Eddy currents outside solid conductors carry no electric potential; windings carry none. Solid conductors
   (`SolidConductor`): J = sigma (-dA/dt + g v), g = 1 planar / 1 / r axisymmetric, v = V / depth. Voltage drive:
   load coupling v(t) (coupling = int sigma g phi); current drive borders the free block with one symmetric row per
@@ -736,16 +756,22 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 ## 2D moving conductors (`motion2d.py` + `definition_motion2d.py`; magnetic_fields_ac and magnetic_fields_transient)
 - Eulerian only (the motion3d model in 2D): J = sigma (E + e), e = s (v_x B_y - v_y B_x), s = +1 planar, -1
   axisymmetric (A_phi); coupling C_ij = -int sigma phi_i e(phi_j), nonsymmetric, so both solvers switch their
-  RecycledFactor to `symmetric=False` (LU) while a moving region is bound (the factor is dropped on a change). Planar:
-  translation (velocity_x/y) or rotation (centre, speed rpm, positive counter-clockwise); axisymmetric: translation
-  along z only (rotation about the axis gives v x B with no phi part; v_r refused). dynamics 'dynamic' refused (3D
-  only). Refused beside a moving band, periodic conditions or the periodic_steady_state study (transient).
+  RecycledFactor to `symmetric=False` (LU) while a region that is not still is bound (the factor is dropped on a
+  change). Planar: translation (velocity_x/y) or rotation (centre, speed rpm, positive counter-clockwise);
+  axisymmetric: translation along z only (rotation about the axis gives v x B with no phi part; v_r refused).
+  dynamics 'dynamic' refused (3D only). Refused beside a moving band, periodic conditions or the
+  periodic_steady_state study (transient).
 - `motion2d` holds the whole model; the solvers only call `bind_region` (solved / claims / sigma > 0 / Peclet refusal
   or warning / mirror misfit / invariance), `motion_terms` (per region a MotionPart: rows into the solver's element
-  blocks, coupling + streamline blocks), `part_forces`, `record_outputs` (clears and accumulates power, loss, force,
-  torque x depth through `clear_outputs`, never `clear`: the cumulative `work` survives steps, only a reset zeroes it;
-  returns rule-point J and e) and `region_scalars`. Claims: windings, laminated / hysteretic / magnet /
-  remanent elements, elements beside thin layers, solid conductors, superconductors, other moving regions.
+  blocks, coupling + streamline blocks), `still_parts`, `part_forces`, `record_outputs` (clears and accumulates power,
+  loss, force, torque x depth through `clear_outputs`, never `clear`: the cumulative `work` survives steps, only a
+  reset zeroes it; returns rule-point J and e) and `region_scalars`. Claims: windings, laminated / hysteretic / magnet
+  / remanent elements, elements beside thin layers, solid conductors, superconductors, other moving regions.
+- A still region (speed 0 / v = 0) has no motion term: its `still_parts` (emf / coupling None) stay apart from
+  `_motion_parts` (`_still_parts`), never reach the operator (the factor stays symmetric when every region is still;
+  `definition_motion2d.motion_term_features` mirrors `still` for the LU estimate), and record_outputs gives them the
+  loss, force and torque of J = sigma E (power 0): a locked-rotor point of a speed sweep must not read 0. Each
+  record_outputs call clears only the regions of its parts.
 - Rules: transient planar uses a degree-2 triangle rule on the moving elements (exact for linear C, J, loss), the
   axisymmetric transient reuses the solver's degree-4 sub-rule; the AC solver uses its own curl blocks (every group).
   Transient: motion blocks are added into the kept-pattern element blocks (same dofs, no new pattern); AC: a CSR
@@ -772,6 +798,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   and the per-order factors of the period-mean tangent (K(mean dH/dB) + j k omega0 M, the dc block real; bordered by
   the current-driven conductors with the transient's `_with_border(matrix, j k omega0)`) are kept across Newton steps
   (refreshed after the first step and when a GMRES needed > REFRESH_ITERATIONS). Memory: one factor per kept order.
+  A refresh refactorises each order's factor in place (`previous=`; SuperLU's dropped first): its operator terms are
+  summed by `pattern_sum`, never chained `+`, or a value-dependent pattern replans cuDSS / MUMPS / PARDISO. Not a
+  pencil: the mean tangent changes K itself, and S_k / D_k / the border differ per order.
 - The nonlinearity is the transient solver's own `_constitutive` at each AFT sample (no copy of the B-H laws): a law
   added there works here if single-valued. Jiles-Atherton, demagnetizing magnets, superconductors, a dynamic moving
   band, nonlinear circuit elements (D / S / M / Q) and expression waveforms are refused (solver and definition_periodic);
@@ -838,7 +867,13 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   element, with the largest initial mu (bh_curve: 1 / (mu0 initial_reluctivity)). Time schemes: variable-step BDF2
   (backward Euler on the first step) or backward_euler (`core.time_stepping.bdf_coefficients`; the definition keeps
   its choice order ('bdf2' first, saved models), the solver checks BDF_SCHEMES). The factor is real (`RecycledFactor(real=True)`;
-  harmonic_direct estimates with value_bytes 8).
+  harmonic_direct estimates with value_bytes 8). A saturating / hysteretic / magnet-law model re-solves each Newton
+  tangent on the kept factor first (`_set_matrix`: reuse_tolerance = newton_reuse_tolerance, positive_definite =
+  symmetric: CG on the Hessian of Phi, GMRES with the motion LU; a linear model's new operator gets no reuse). How well
+  that converges on the gauged operator (penalty gauge alpha: condition ~ the gauge's, round-off near the tolerance
+  floor) is UNMEASURED: compare `work_counters` (the 'linear' runtime's factorizations, recycled_solves, gmres_iterations)
+  with reuse on and off (newton_reuse_tolerance None) on a saturating model before trusting the estimators'
+  kept_factor_newton_work figures here.
 - Operator: one FixedPatternCsr over the window element dofs, with one group per `NONLINEAR_CHUNK` saturating
   elements. Constant data = curl (linear elements) + gauge + (c0 / dt) sigma. It is rebuilt only when c0 / dt changes.
   A model without saturation sets the matrix once per key. A saturating one adds the tangent blocks
@@ -1382,7 +1417,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   permeability, not per sheet), triangles refuse them beside a small-signal (biased) nu_xy, AC 3D refuses
   effective / small-signal elements inside a lamination. AC 3D litz: per winding element nu_t (I - d d^T) + nu_a d d^T,
   d = curl T / |curl T| per element (`ACCoil3D.directions`, from add_coil), nu_a the exact axial mix 1 + fill beta;
-  the full-tensor elements (bias and litz) go through one `_TensorElements` into `_curl_matrix`
+  the full-tensor elements (bias and litz) go through one `_TensorElements` into `_volume_matrices`
   (nedelec_curl_tangent_blocks_3d is float64: real pairs x factors + j imaginary pairs, two calls for litz) and their
   off-diagonals into nu_cross; the skin factor sits in `ACCoil3D.impedance_factor` (set at host build): read
   `series_resistance` (coil_results, impedance_matrix, circuit ports), never `resistance` alone. The fill is per
@@ -1544,9 +1579,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   offset. `circuit_solve` must stay linear and symmetric (FieldCircuit caches port responses per
   `operator_changed(('h', revision))`; `_noticed_revision` triggers it, `_build` resets it). Newton converges only on
   a coupled step (its size within tolerance and the circuit currents settled): the lift / constrained step that
-  follows is not judged alone, since it holds the currents fixed. `_advance` follows the A types' circuit step
-  control (anchored at circuit.time, breakpoints, switching-event retakes up to MAX_EVENT_RETAKES, flips -> restart,
-  adaptive norm max(h error, circuit.error_norm)); every rejected attempt must call circuit.discard. solution_state
+  follows is not judged alone, since it holds the currents fixed. `_advance` (`h_common.HTransientBase`) runs the A
+  types' loop, `core.sub_steps.SubStepLoop` (anchored at circuit.time, breakpoints, switching-event retakes, flips ->
+  restart, adaptive norm max(h error, circuit.error_norm), on the dt ladder); every rejected attempt must call
+  circuit.discard (`_discard`). The exits of both H Newton loops (max-norm, energy floor, the coupled circuit test that
+  alone may end a coupled step) and their iteration-log stream are `h_common.NewtonExits`: a loop body never tests
+  convergence itself. solution_state
   carries the circuit snapshot (restore refuses a mismatch).
 - Newton: the line search is the exact minimum of the convex step functional along the direction (1D safeguarded
   Newton, bracket grown to ALPHA_MAX), not a residual-norm halving: E ~ J^n is far too steep for Armijo halving from
@@ -1598,10 +1636,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   values (0 only where `_hidden_positions` / `_hidden`).
 
 ## magnetic_fields_h_transient_3d (MagneticHTransientFEMPhysics3D, `h_formulation3d.py`; tetrahedra only)
-- Standalone like the 2D H solver (no NedelecMagnetics3D, no MirrorTotals); it imports the 2D module's constants
-  (ALPHA_MAX, CLOSURE_TOLERANCE, line-search, ENERGY_NAMES, CONDUCTOR_DRIVES, MAX_EVENT_RETAKES, _landing_dt,
-  FieldNotConverged, refuse_hidden_surfaces) and copies its `_advance` / line-search
-  structure: keep the two in step when changing either. Unknowns: Whitney circulations on `nedelec_dofs_3d(mesh, 1)`
+- No NedelecMagnetics3D, no MirrorTotals: it shares `h_common.HTransientBase` with the 2D H solver (step driver,
+  held values and drawn currents, the Kim J_c lag, saturable history, probes, counters) and `NewtonExits`, imports
+  the 2D module's constants (ALPHA_MAX, CLOSURE_TOLERANCE, line-search, ENERGY_NAMES, CONDUCTOR_DRIVES,
+  refuse_hidden_surfaces); its Newton loop body (held-edge saddle instead of transport multipliers) and line search
+  stay parallel to the 2D ones: keep them in step when changing either. A shared behaviour goes into h_common. Unknowns: Whitney circulations on `nedelec_dofs_3d(mesh, 1)`
   (dof = mesh edge, lower -> higher node, no signs: tets keep ascending nodes); J = curl H per element; B / H are
   element means of the Whitney field ((grad L_b - grad L_a) / 4).
 - Periodic / sector conditions: bullet in "Periodic / sector conditions" (free-set reduction: `_reduced` / `_solve`).

@@ -633,7 +633,10 @@ def _create(ctx, physics_spec, values):
 
 _N_FIELDS = len(AC_3D_FIELD_NAMES)
 _POINT_VALUES = 14   # complex128 rule-point values of one post-processing chunk (A, B, E, J, densities; uncalibrated)
-_CSR_COPIES = 5      # complex host CSR copies: curl, mass, their pattern sum, its free rows, the free block
+_CSR_COPIES = 5      # complex host CSR copies (solver_ac_fem3d._OperatorParts): the full S = K + alpha M and
+#                      M(sigma), one's free rows while it is eliminated, the kept free blocks of S and M(sigma) and
+#                      the per-frequency sum (the full ones are freed as they are eliminated: an upper figure)
+_DISPLACEMENT_CSR_COPIES = 1   # displacement_current: M(eps0 eps_dc) and its kept free block (real; upper figure)
 _TANGENT_POINTS = 14   # rule points of a small-signal tangent block (upper figure, degree 4): (q, 3, 3) D and P^T D P
 
 
@@ -652,9 +655,12 @@ def _memory_estimate(settings_values, mesh, context):
     local = _LOCAL_DOFS[order]
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, '
                                           'uncalibrated)', host_lu_bytes(dofs, dimensions=3), dofs, entries)
-    built_items = (('host matrices (complex128 CSR copies)', _CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
+    displacement = bool(settings_values.get(DISPLACEMENT_SETTING))
+    copies = _CSR_COPIES + (_DISPLACEMENT_CSR_COPIES if displacement else 0)
+    built_items = (('host matrices (complex128 CSR copies: the kept frequency-independent parts and their sum)',
+                    copies * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('streamed assembly: one chunk of curl and mass blocks (complex128) and the kept slot map',
-                    nedelec_stream_bytes(elements, local, 2)),
+                    nedelec_stream_bytes(elements, local, 2 + int(displacement))),
                    ('Nedelec dof maps, A and loads (host)', INT64_BYTES * (local + 6) * elements
                     + 4 * COMPLEX128_BYTES * dofs),
                    ('element results and materials (host float64 / complex128)',

@@ -400,21 +400,33 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
 ## electric_currents_transient (`definition_transient.py`, `solver_transient_fem.py`, `fields_transient.py`)
 - `PotentialTransientFEMPhysics` (triangles planar / axisymmetric, straight tetrahedra): real G (sigma) + c0 / dt C
   (eps0 eps) on electric_currents_ac's material arrays and terminal vocabulary. Terminal ties, the held / free
-  partition, held-value propagation, boundary claims, post-processing rule values and probe location are module
-  functions of `solver_ac_fem.py` (`claim_boundary`, `terminal_ties`, `terminal_partition`, `propagated_held`,
-  `element_rule_values`, `locate_window_point`) that both solvers call: a terminal rule changes there, never in a copy.
-- Every step() runs sub-steps on a `core.time_stepping.StepController` (also without a circuit): drive waveforms
+  partition, held-value propagation, boundary claims, post-processing rule values, probe location and the host setup
+  (window / dof map / boundary lists in prepare, the finalize refusals and warnings, held / free reduction with the
+  direct-solver size limit, periodic ties, window materials) are module functions of `solver_ac_fem.py`
+  (`claim_boundary`, `terminal_ties`, `terminal_partition`, `propagated_held`, `element_rule_values`,
+  `ElementRuleCache`, `locate_window_point`, `prepare_window`, `finalize_checks`, `boundary_dofs`, `add_periodic_pairs`,
+  `tie_constraints`, `host_material`, `window_materials`, `held_reduction`) that both solvers call: a terminal or
+  setup rule changes there, never in a copy.
+- Every step() runs sub-steps of `core.sub_steps.SubStepLoop` (also without a circuit; RESTART_AFTER_FIRST off: every
+  restart point's first step is unjudged instead): drive waveforms
   (`core.circuit_sources.SourceSpec` scaled by the terminal / source value) and circuit breakpoints are landed on and
   restart it. A restart point (initial state, landing, switch flip) is followed by two backward-Euler steps (BDF2
   history only from points after it: an ideal edge makes phi jump right after the breakpoint) and its first step is
-  not error-judged. `_landing_dt` is a copy of the magnetic one (potential imports only magnetic.circuit).
+  not error-judged.
 - Adaptive steps work without a circuit (local error of phi at the free dofs, the pole states and P); with one,
   FieldCircuit.step_error is called with flux_scales = scale and flux_atol = ERROR_VOLTAGE_ATOL: the port 'flux
   linkage' is the terminal potential (voltage_scale = scale, not scale / c as for magnetic coils).
-- Factors: an LRU (`factor_cache`, default 3) of real LDL^T factors keyed by c0 / dt within SCALE_MATCH (t + dt
+- Factors: an LRU (`factor_cache`, default 4) of real LDL^T factors keyed by c0 / dt within SCALE_MATCH (t + dt
   rounding); the time_step operators (BE, BDF2 ratio 1) are evicted last; each landing step is a new factorisation.
+  Adaptive steps run on the dt ladder (time_step / 2^k, core sub file "Time stepping"), so their few c0 / dt recur;
+  without it every adaptive step would refactorise.
   A material change rebuilds G / C and drops every kept factor (circuit operator_changed()).
-- Fields are published once per step() call (the sub-steps only update terminal values, totals and series):
+- Fields are published lazily (`_fields_dirty`, set per accepted sub-step): the first read after it (state(),
+  fem_field / lagrange_field, displacement_fields, an element-valued probe, solution_state) runs `_publish`; step()
+  itself never does. A new reader of `_element_values` / `_state` must call `_publish()` first, or it reads a stale
+  step. The definition prices the publish at the rate of per-step readers (`_field_read_rate`). The window elements'
+  geometry and rule weights are an `ElementRuleCache` keyed by the dof map object (contact layers replace the map at
+  create); the loss window indexes it by `_loss_rows` (positions of its elements in `self.elements`).
   J_disp uses the scheme's rate of the last accepted sub-step. Totals are the discrete quadratic forms (joule_loss =
   scale phi.G phi, electric_energy = scale phi.C phi / 2; plus the poles' terms); numerical_dissipation is the
   remainder of the energy balance (the scheme's loss), not a check. Conservation: terminals + grounds + volume sources sum to 0.

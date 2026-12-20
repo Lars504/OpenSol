@@ -62,6 +62,7 @@ from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
 from .infinite_elements import INFINITE_ELEMENTS_TRANSIENT_3D, has_infinite_elements
 from .body_force import magnetic_force_feature
+from .circuit import kept_factor_krylov_item, kept_factor_newton_work, newton_reuse_tolerance
 from .definition_machine import (MACHINE_SCALARS_HELP, machine_feature, machine_scalar_names, machine_series_feature,
                                  machine_time_items)
 from .definition_sliding3d import (MOTION_ITERATIONS_GUESS, ROTOR_ENERGY_SUFFIXES, SLIDING_FEATURE,
@@ -815,6 +816,15 @@ def _magnets(context) -> bool:
     return context.material_sets(MAGNET_PARAMS[0].name)
 
 
+def _kept_factor_reuse(settings_values, context) -> bool:
+    """Whether the Newton tangents are re-solved on the kept factor (the solver's _set_matrix: a saturating /
+    hysteretic / magnet-law model, a recyclable host factor: not cuDSS, a nonlinear_tolerance with a
+    circuit.newton_reuse_tolerance)."""
+    tolerance = (settings_values or {}).get('nonlinear_tolerance', 1e-8)
+    return bool(_saturates(context) and not linear_solver_cudss(context.solvers)
+                and isinstance(tolerance, (int, float)) and newton_reuse_tolerance(tolerance) is not None)
+
+
 _N_FIELDS = len(TRANSIENT_3D_FIELD_NAMES)
 _MAGNET_POINT_VALUES = 14 + 24   # MagnetLaw per row (axis 3, parameters, cap) + evaluate's temporaries (3 x 3 tangent)
 _CSR_DATA = 8          # float64 data arrays on the pattern: curl, gauge, sigma, constant, Newton copy, two reduced,
@@ -860,6 +870,10 @@ _NEWTON_NUMPY_CALLS = 400
 _TANGENT_BYTES_PER_POINT = 2300  # the full tensors and the congruence P^T D P (81 three-operand products)
 _TANGENT_BYTES_PER_ENTRY = 40    # per block entry: the block and its sum into the pattern data
 _OPERATOR_PASSES = 4             # the constant data's copy, the free block's take and CSR, the factor's copy
+# per Krylov iteration of a kept-factor re-solve (circuit.RecycledFactor): float64 dof vector passes (the update,
+# residual, direction, three dots, the norm) and numpy calls besides its CSR product and back-substitution
+_CG_VECTOR_PASSES = 12
+_CG_NUMPY_CALLS = 10
 _TANGENT_NUMPY_CALLS = 120
 
 
@@ -881,7 +895,8 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
     constant curl / gauge / conductivity data (and the motion term) and solves the conductors' terminal potentials;
     every time step (BDF2 after a backward-Euler first step, or backward Euler) solves c0 / dt M + K once on a kept
     factor (refactorised when c0 / dt changes), or with saturating / hysteretic materials runs Newton, one new tangent
-    and factorisation per iteration; then the element fields, coil / conductor values, Lorentz and motion totals and
+    per iteration (re-solved on the kept factor first off cuDSS: _kept_factor_reuse; else factorised); then the
+    element fields, coil / conductor values, Lorentz and motion totals and
     the energy bookkeeping. labels: the memory labels per step ('assembled', 'nonlinear', 'conductors', 'factor',
     'solve', 'fields'); rows: bordered conductor rows."""
     from ...model.schema import solver_backend
@@ -918,9 +933,13 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
     steps = [assemble]
     if conductors:
         steps.append(conductor_potential_step(conductors, back_end, labels['conductors']))
+    reuse = saturating and _kept_factor_reuse(settings_values, context)
     nonlinear_text = (' Saturating or hysteretic materials make each step a Newton iteration: every round '
-                      'linearises H(B) at the latest field, factorises the new matrix and solves for a correction, '
-                      'with a line search, until the change of B is small.' if saturating else
+                      'linearises H(B) at the latest field, '
+                      + ('solves the new matrix iteratively on the factor kept from an earlier round (factorising it '
+                         'only when that does not converge)' if reuse else 'factorises the new matrix')
+                      + ' and solves for a correction, with a line search, until the change of B is small.'
+                      if saturating else
                       ' All materials are linear, so the matrix stays the same for every step of one length.')
     if _enabled(context.physics_spec, EXTERNAL_CIRCUIT_FEATURE):
         nonlinear_text += (' The external circuit is solved with every field solve (its devices through their '
@@ -949,7 +968,9 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
                                         'of the step'),
                  (r'\mathbf{K}\left( \mathbf{a} \right)', 'the magnetic part, H(B) of every element'
                   + ('; nonlinear in saturating and hysteretic materials' if saturating else '')))))
-    if saturating:
+    if reuse:
+        factorised = 'when a Newton iteration cannot reuse the kept factor (about once per step)'
+    elif saturating:
         factorised = 'at every Newton iteration'
     else:
         factorised = 'once per step length' + (' (twice: the backward-Euler first step and BDF2)' if bdf2 else '')
@@ -1047,7 +1068,8 @@ def _memory_estimate(settings_values, mesh, context):
     heuristic, an LU anyway; MUMPS / PARDISO scaled, LDL^T or with moving conductors LU; cuDSS: harmonic_direct items
     at 8 B on the 3D fill law, LU with moving conductors), one assembly chunk of element blocks, A and its history,
     the element results, materials and loss window, the motion term, the saturating elements' rule-point tangents and
-    the Jiles-Atherton state when a material saturates / is hysteretic, the conductors' vectors, the cached port
+    the Jiles-Atherton state when a material saturates / is hysteretic (and the Krylov vectors of the tangents'
+    kept-factor re-solves: circuit.kept_factor_krylov_item), the conductors' vectors, the cached port
     responses of the external circuit (core.circuit.response_cache_bytes: one operator, OPERATOR_CACHE_SIZE for a
     linear model on a host back end) and of the voltage-driven coils; a linear model beside a circuit on a host back
     end keeps OPERATOR_CACHE_SIZE c0 / dt operators (constant matrix + factor; the solver's _caches_operators, an
@@ -1165,6 +1187,8 @@ def _memory_estimate(settings_values, mesh, context):
     if voltage_coils:   # the responses and their columns while built (circuit_solve's Schur complement)
         nonlinear_items += (('voltage-coil port responses (host float64)',
                              2 * voltage_coils * FLOAT64_BYTES * unknowns),)
+    if _kept_factor_reuse(settings_values, context):   # the Newton tangents' re-solves: CG, GMRES with the motion LU
+        nonlinear_items += (kept_factor_krylov_item(unknowns, positive_definite=not moving),)
     conductors = len(_enabled(context.physics_spec, 'solid_conductor'))
     conductor_items = ()
     if conductors:   # phi0, g, c per conductor, the gradient matrix and the bordered copy of the free block
@@ -1188,7 +1212,8 @@ def _time_estimate(settings_values, mesh, context):
     """Per time step (dt_limit = time_step; with an external circuit the steps at time_step plus the item 'external
     circuit sub-steps' of its breakpoint landings and adaptive steps, each priced as one step:
     circuit_feature.circuit_substep_item): the 'linear' solves (saturating or hysteretic: a guess of
-    NEWTON_ITERATIONS_GUESS, each a new operator, plus one per circuit port; linear: one solve on the kept factor,
+    NEWTON_ITERATIONS_GUESS, each a new operator, plus one per circuit port; off cuDSS about one factorisation per
+    step and Krylov re-solves on the kept factor: circuit.kept_factor_newton_work; linear: one solve on the kept factor,
     factorised once per c0 / dt: twice per run with BDF2), the Newton passes over the nonlinear elements, their
     Jiles-Atherton rows, the post-processing of the accepted step (the constants above) and the surface terms
     (_surface_time_items; their dof split and blocks at the build: definition_ac3d._build_time_estimate) and the
@@ -1216,8 +1241,20 @@ def _time_estimate(settings_values, mesh, context):
     if sliding is not None and not saturating:   # one factor per rotor position: kept (a run's first pass) or per step
         kept = cache_positions and not on_cudss
         factorizations, per_step = (float(positions + 1), False) if kept else (trials, True)
+    solves = iterations * (1.0 + ports) if saturating else trials
+    reuse_items = []
+    if _kept_factor_reuse(settings_values, context):   # about one factorisation per step, Krylov re-solves
+        work = kept_factor_newton_work(iterations, 1.0 + ports)
+        solves = work['solves']
+        if not spinning:   # a dynamic moving conductor's motion term changes with each trial speed: factorised
+            factorizations = work['factorizations']
+        reuse_items.append(te.TimeItem(
+            'CG products and vectors of the kept-factor re-solves', 'iteration', work['products'], 'guess',
+            (te.HostStream(FLOAT64_CSR_ENTRY_BYTES * _ROW_ENTRIES[order] * unknowns
+                           + _CG_VECTOR_PASSES * FLOAT64_BYTES * unknowns),
+             numpy_calls(_CG_NUMPY_CALLS)), per_step=True))
     linear = context.solver_work('linear', unknowns=unknowns, nnz=_ROW_ENTRIES[order] * unknowns, value_bytes=8,
-                                 dimensions=3, solves=iterations * (1.0 + ports) if saturating else trials,
+                                 dimensions=3, solves=solves,
                                  solves_kind='guess' if guessed else 'exact', per_step=True,
                                  factorizations=factorizations,
                                  factorizations_kind='guess' if guessed else 'exact',
@@ -1231,6 +1268,7 @@ def _time_estimate(settings_values, mesh, context):
          te.HostStream(_STEP_BYTES_PER_POINT * element_points + _STEP_BYTES_PER_ELEMENT * elements
                        + _STEP_MATRIX_PRODUCTS * matrix_bytes + _STEP_BYTES_PER_DOF * unknowns),
          numpy_calls(_STEP_NUMPY_CALLS), te.Transfer(_N_FIELDS * FLOAT32_BYTES * elements)), per_step=True)]
+    items += reuse_items
     items += _surface_time_items(context, mesh, order)
     items += homogenization_time_items(context, mesh, _REGION_POINTS[order], 1.0, 'exact', three_d=True)
     items += _core_loss_time_items(context, mesh, time_step)

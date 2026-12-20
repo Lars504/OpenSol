@@ -73,7 +73,8 @@ class MovingConductor2D:
 
     @property
     def still(self) -> bool:
-        """No motion (speed 0 or v = 0): nothing to check or assemble."""
+        """No motion (speed 0 or v = 0): no motion term, no invariance / Peclet check; its loss, force and torque still
+        come from its eddy currents (still_parts)."""
         return self.omega == 0.0 if self.motion == 'rotation' else not np.any(self.velocity)
 
     def velocity_at(self, points) -> np.ndarray:
@@ -364,34 +365,42 @@ class MotionPart:
     """One CurlBlock chunk of a moving region at its rule: the region, the index of the solver block it came from and
     its rows there (positions), the sub-block, sigma (m,), the motional EMF per basis function emf (m, q, n)
     (motional_emf), the element blocks of C (coupling, (m, n, n): motion_block) and of the streamline term (upwind,
-    (m, n, n), None without stabilization)."""
+    (m, n, n), None without stabilization). A still region's part (still_parts) has emf, coupling and upwind None:
+    it only feeds record_outputs, never the operator (blocks raises)."""
     region: MovingConductor2D
     index: int
     rows: np.ndarray
     block: CurlBlock
     sigma: np.ndarray
-    emf: np.ndarray
-    coupling: np.ndarray
+    emf: np.ndarray | None
+    coupling: np.ndarray | None
     upwind: np.ndarray | None
 
     @property
     def blocks(self) -> np.ndarray:
-        """(m, n, n) C plus the streamline blocks: the part's operator."""
+        """(m, n, n) C plus the streamline blocks: the part's operator (ValueError for a still region's part)."""
+        if self.coupling is None:
+            raise ValueError(f"moving conductor '{self.region.name}' stands still: its part has no motion term "
+                             '(still_parts feeds record_outputs only)')
         return self.coupling if self.upwind is None else self.coupling + self.upwind
 
 
+def _region_chunks(region, blocks):
+    """(index, rows, sub-block) of each solver CurlBlock the region has elements in."""
+    for index, block in enumerate(blocks):
+        rows = np.flatnonzero(region.mask[block.elements])
+        if rows.size:
+            yield index, rows, sub_block(block, rows)
+
+
 def motion_terms(regions, blocks, mesh, sigma, permeability, axisymmetric) -> list:
-    """[MotionPart] of the moving regions (bind_region done; still ones skipped) over the solver's CurlBlocks `blocks`
-    (each region's rows of each block); sigma, permeability (n_elements,) as bind_region's."""
+    """[MotionPart] of the moving regions (bind_region done; still ones skipped: still_parts) over the solver's
+    CurlBlocks `blocks` (each region's rows of each block); sigma, permeability (n_elements,) as bind_region's."""
     parts = []
     for region in regions:
         if region.still:
             continue
-        for index, block in enumerate(blocks):
-            rows = np.flatnonzero(region.mask[block.elements])
-            if not rows.size:
-                continue
-            part = sub_block(block, rows)
+        for index, rows, part in _region_chunks(region, blocks):
             conductivity = sigma[part.elements]
             emf = motional_emf(part, region, axisymmetric)
             upwind = (streamline_block(mesh, part, region, permeability[part.elements], conductivity)
@@ -399,6 +408,15 @@ def motion_terms(regions, blocks, mesh, sigma, permeability, axisymmetric) -> li
             parts.append(MotionPart(region, index, rows, part, conductivity, emf,
                                     motion_block(part, conductivity, emf), upwind))
     return parts
+
+
+def still_parts(regions, blocks, sigma) -> list:
+    """[MotionPart] of the still regions (speed 0 or v = 0; bind_region done) over the solver's CurlBlocks `blocks`
+    with emf, coupling and upwind None: nothing joins the operator (no motion term, the factor may stay symmetric),
+    yet record_outputs gives them the loss, force and torque of J = sigma E (a locked rotor carries real eddy
+    currents; the power v . (J x B) is 0). sigma (n_elements,) as bind_region's."""
+    return [MotionPart(region, index, rows, part, sigma[part.elements], None, None, None)
+            for region in regions if region.still for index, rows, part in _region_chunks(region, blocks)]
 
 
 def part_forces(parts, potential, n_dofs) -> tuple:
@@ -416,13 +434,16 @@ def part_forces(parts, potential, n_dofs) -> tuple:
 def record_outputs(parts, potential, fields, axisymmetric, depth, phasor=False) -> list:
     """Each region's power, loss, force and torque (x depth: the thickness planar, 2 pi axisymmetric) from dof values
     `potential` and the lab-frame E at each part's rule points (fields: (m, q) per part; the solver's -dA/dt or -j
-    omega A); still regions read 0. Returns per part (J, e) at its points: J = sigma (E + e) and the motional EMF e."""
+    omega A). A still region's parts (still_parts) take e = 0: J = sigma E, its loss, force and torque those of the
+    eddy currents, its power 0 (v = 0). Returns per part (J, e) at its points: J = sigma (E + e) and the motional EMF
+    e (zeros on a still part). Only the regions of `parts` are cleared (clear_outputs)."""
     for region in {id(part.region): part.region for part in parts}.values():
         region.clear_outputs()   # never clear(): the transient solver accumulates work across steps
     out = []
     for part, field_E in zip(parts, fields):
         local = potential[part.block.element_dofs]
-        emf = np.einsum('mqn,mn->mq', part.emf, local)
+        emf = (np.zeros(np.shape(field_E), dtype=np.result_type(potential, np.float64)) if part.emf is None
+               else np.einsum('mqn,mn->mq', part.emf, local))
         flux = np.einsum('mqcn,mn->mqc', part.block.operator, local)
         current = part.sigma[:, None] * (field_E + emf)
         power, force, torque = region_totals(part.block, current, flux, part.region, axisymmetric, phasor)

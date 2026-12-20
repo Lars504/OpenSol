@@ -80,8 +80,9 @@ _SETTINGS = (
           tip='How the time steps are taken. Backward Euler is robust; the second-order scheme is more accurate.'),
     Param(ADAPTIVE_TIME_STEP_SETTING, 'bool', False, label='Adaptive time step',
           help='True: the step length follows the local truncation error of the edge circulations h against '
-               'time_tolerance (core.time_stepping.StepController, steps up to time_step, rejected steps retaken '
-               'shorter; the first step from rest is accepted unjudged and restarts), with an external_circuit also '
+               'time_tolerance (core.time_stepping.StepController, steps up to time_step rounded down to '
+               'time_step / 2^k except landings, rejected steps retaken shorter; the first step from rest is '
+               'accepted unjudged and restarts), with an external_circuit also '
                'that of the circuit charges / fluxes (FieldCircuit.error_norm). False: time_step throughout. Either '
                'way the steps land on the circuit breakpoints and switching events (backward Euler restarts after '
                'each).',

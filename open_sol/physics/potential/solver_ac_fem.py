@@ -38,11 +38,13 @@ from ...fem.assembly3d import assemble_lagrange_stiffness_3d, rule_values_3d
 from ...fem.diffusion import ReducedSplit, layer_outer_surface, window_face_edges
 from ...fem.dofs import lagrange_dofs
 from ...fem.dofs3d import lagrange_dofs_3d
-from ...fem.elements import element_geometry
+from ...fem.elements import element_geometry, lagrange_basis
+from ...fem.elements3d import lagrange_basis_3d, tetrahedron_geometry
 from ...fem.indicators import lagrange_at
 from ...fem.mesh3d import sliver_warnings, window_faces
 from ...fem.periodic_constraints import PeriodicConstraints, electrode_pairs
 from ...fem.quadrature import triangle_rule
+from ...fem.quadrature3d import TETRAHEDRON_MAX_DEGREE, tetrahedron_rule
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
@@ -124,6 +126,138 @@ def propagated_held(values, constraints, seed, held) -> np.ndarray:
     return np.where(held, constraints.propagate(np.where(seed, values, np.nan)), 0.0)
 
 
+# --- host set-up shared with the transient solver: the solver object is the AC or transient one ---------------------
+def prepare_window(solver, domain) -> None:
+    """The shared part of prepare: domain, xp and the material_schema arrays; per mesh kind (straight tetrahedra, or
+    triangles planar / axisymmetric) dimensions, the window elements (and their sorted ids `elements`), the Lagrange
+    dofs of solver.order, the P0 element_map and the totals' scale (2D planar: thickness, axisymmetric: 2 pi, 3D: 1);
+    the post-processing rule degree, the run's conductivity / permittivity names and empty ground / terminal claims.
+    ValueError on another mesh kind, axisymmetric tetrahedra, curved tetrahedra or a mesh without window element."""
+    solver.domain = domain
+    solver.xp = domain.xp
+    domain.materials.add_properties(solver.material_schema)
+    mesh = domain.mesh
+    label = solver.type_label
+    if domain.grid_kind == TETRAHEDRON_MESH:
+        if solver.axisymmetric:
+            raise ValueError(f"{label}: geometry 'axisymmetric' needs a 2D triangle mesh")
+        if mesh.edge_midpoints is not None and mesh.curved_elements().any():
+            raise NotImplementedError(f'{label}: curved (second-order geometry) tetrahedra are not supported '
+                                      '(post-processing uses the affine map): mesh with straight elements')
+        solver.dimensions = 3
+        solver.window = np.asarray(mesh.window_elements(), dtype=bool)
+        solver.dofs = lagrange_dofs_3d(mesh, solver.order)
+        solver.element_map = lagrange_dofs_3d(mesh, 0)
+        solver.scale = 1.0
+    elif domain.grid_kind == TRIANGLE_MESH:
+        solver.dimensions = 2
+        solver.window = np.asarray(mesh.pml_faces == 0, dtype=bool)
+        solver.dofs = lagrange_dofs(mesh, solver.order)
+        solver.element_map = lagrange_dofs(mesh, 0)
+        solver.scale = 2.0 * math.pi if solver.axisymmetric else solver.thickness
+    else:
+        raise ValueError(f'{label} runs on triangle or tetrahedron meshes, got {domain.grid_kind!r}')
+    solver.elements = np.flatnonzero(solver.window)
+    if solver.elements.size == 0:
+        raise ValueError(f'{label}: the mesh has no window element')
+    solver._post_degree = 2 * solver.order + int(solver.axisymmetric)
+    d = solver.dimensions
+    solver._material_names = (*CONDUCTIVITY_ARRAYS[:d], *PERMITTIVITY_ARRAYS[:d])
+    solver._owner = np.full(solver.dofs.n_dofs, -1, dtype=np.int64)   # index into _boundaries per held / tied dof
+    solver._boundaries = []        # grounds and terminals in add order
+    solver.terminals = []
+    solver.grounds = []
+
+
+def finalize_checks(solver) -> None:
+    """finalize's shared refusals before the host build: a terminal with drive 'circuit' that no external circuit
+    names, a potential without reference (no ground, voltage terminal, infinite-element layer or antiperiodic
+    condition); sets finalize_warnings (3D slivers, contact layers) and finalize_notes."""
+    unbound = [terminal.name for terminal in solver.terminals
+               if terminal.drive == 'circuit' and (solver.circuit is None or not solver.circuit.drives(terminal))]
+    if unbound:
+        raise ValueError(f"{solver._label()}: terminal(s) {', '.join(unbound)} have drive 'circuit' but no "
+                         'external_circuit feature names them')
+    if (not solver.grounds and not any(terminal.drive == 'voltage' for terminal in solver.terminals)
+            and not solver._open_reference()):
+        raise ValueError(f'{solver._label()} needs a ground, a voltage-driven terminal, infinite elements or an '
+                         'antiperiodic condition: without one the potential has no reference')
+    solver.finalize_warnings = ((sliver_warnings(solver.domain.mesh) if solver.dimensions == 3 else [])
+                                + contact_layer_warnings(solver.contact_layers, solver._label()))
+    solver.finalize_notes = contact_layer_notes(solver.contact_layers, solver._label())
+
+
+def boundary_dofs(dofs, dimensions, entities) -> np.ndarray:
+    """Sorted int64 dofs of a Lagrange map on mesh boundary entities: triangle mesh edges or tetrahedron mesh
+    faces."""
+    entities = np.asarray(entities, dtype=np.int64)
+    if dimensions == 3:
+        return dofs.face_dofs(entities)
+    return dofs.edge_dofs(entities)
+
+
+def add_periodic_pairs(solver, destination, source, sign) -> None:
+    """Tie full-numbering dofs V_destination = sign V_source (+1 periodic, -1 antiperiodic; fem.periodic_constraints)
+    in the same classes as the tied terminals' electrode ties (solver._periodic_pairs; the classes and the host are
+    rebuilt); none on dofs a contact layer doubles."""
+    destination = np.asarray(destination, dtype=np.int64).reshape(-1)
+    solver._refuse_film_ties(destination, source)
+    solver._periodic_pairs.append((destination, np.asarray(source, dtype=np.int64).reshape(-1),
+                                   np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
+    solver._constraints = None
+    solver._host_dirty = True
+
+
+def tie_constraints(solver) -> PeriodicConstraints:
+    """The tie classes on the full numbering (terminal_ties of the current / floating / circuit terminals and the
+    periodic pairs), kept in solver._constraints until a tied terminal or a pair is added (which reset it to None)."""
+    if solver._constraints is None:
+        solver._constraints = terminal_ties(solver.dofs.n_dofs, [terminal for terminal in solver.terminals
+                                                                 if terminal.drive != 'voltage'],
+                                            solver._periodic_pairs, solver._label)
+    return solver._constraints
+
+
+def host_material(domain, name) -> np.ndarray:
+    """A material array as host float64 (n_elements,)."""
+    return np.asarray(to_host(getattr(domain.materials, name)), dtype=np.float64).reshape(-1)
+
+
+def window_materials(solver) -> tuple:
+    """(sigma_dc, eps_dc) host float64 (n_elements, d) per axis of the run; ValueError unless sigma_dc is finite and
+    >= 0 and eps_dc finite and > 0 in every window element."""
+    d = solver.dimensions
+    sigma = np.stack([host_material(solver.domain, name) for name in CONDUCTIVITY_ARRAYS[:d]], axis=1)
+    eps = np.stack([host_material(solver.domain, name) for name in PERMITTIVITY_ARRAYS[:d]], axis=1)
+    window = solver.window
+    if not (np.isfinite(sigma[window]).all() and (sigma[window] >= 0.0).all()):
+        raise ValueError(f'{solver._label()}: sigma_dc must be finite and >= 0 in every window element')
+    if not (np.isfinite(eps[window]).all() and (eps[window] > 0.0).all()):
+        raise ValueError(f'{solver._label()}: eps_dc must be finite and > 0 in every window element')
+    return sigma, eps
+
+
+def held_reduction(solver, constraints, tied, unknowns='unknowns') -> tuple:
+    """(held, seed, free, fixed, roots, reduction) of one host build: terminal_partition with the held dofs of the
+    grounds, the voltage terminals and an infinite-element layer's outer surface (ground at infinity), the
+    MasterSlaveReduction of the free dofs; hints the host solver at the reduced size + the external circuit's rows and
+    refuses a host (not cuDSS) system over the SuperLU limit (unknowns: their name in that message)."""
+    held_dofs = [ground.dofs for ground in solver.grounds] + [terminal.dofs for terminal in solver.terminals
+                                                             if terminal.drive == 'voltage']
+    if solver._infinite is not None:
+        held_dofs.append(solver._infinite_dofs)   # ground at infinity
+    held, seed, free, fixed, roots = terminal_partition(solver.dofs.element_dofs, solver.elements, constraints,
+                                                        held_dofs, tied, solver._label())
+    reduction = constraints.reduction(free)
+    size = reduction.n_reduced + (0 if solver.circuit is None else solver.circuit.n_rows)
+    solver.host_solver.hint_unknowns(size)
+    limit = SPLU_3D_LIMIT_UNKNOWNS if solver.dimensions == 3 else SPLU_LIMIT_UNKNOWNS
+    if solver.host_solver.back_end not in CUDSS_BACK_ENDS and size > limit:
+        raise ValueError(f'{solver._label()}: {size:,} {unknowns} exceed the {limit:,} limit of the host direct '
+                         'solver: coarsen the mesh, use linear elements or run on the gpu with cuDSS')
+    return held, seed, free, fixed, roots, reduction
+
+
 def element_rule_values(dofs, vectors, chunk, degree, dimensions, axisymmetric=False) -> tuple:
     """([(V (m, q), grad V (m, q, d)) per nodal vector of `vectors`], weights (m, q): rule weight x det J, x r when
     axisymmetric) at the triangle_rule / tetrahedron_rule(degree) points of mesh elements `chunk` (sorted)."""
@@ -138,6 +272,83 @@ def element_rule_values(dofs, vectors, chunk, degree, dimensions, axisymmetric=F
     if axisymmetric:
         weights = weights * geometry.points[..., 0]
     return parts, weights
+
+
+class ElementRuleCache:
+    """element_rule_values with the mesh-constant part kept: for a fixed sorted element list of one dof map the rule
+    weights (x det J, x r axisymmetric) and inverse Jacobians (2D per point (m, q, 2, 2): curved elements map
+    isoparametrically; 3D affine (m, 3, 3)) are built once, the reference basis is shared, so values() costs one
+    gather and two thin contractions per vector. Keyed by the dof map OBJECT: the owner rebuilds it when `dofs` is
+    another object (contact layers split the map at create). Memory per element: 5 q (2D) / 9 + q (3D) float64 +
+    one int64 (rule_cache_bytes)."""
+
+    def __init__(self, dofs, elements, degree, dimensions, axisymmetric=False):
+        elements = np.asarray(elements, dtype=np.int64)
+        self.dofs = dofs
+        self.elements = elements
+        self.dimensions = dimensions
+        mesh = dofs.mesh
+        if dimensions == 3:
+            rule = tetrahedron_rule(min(max(int(degree), 1), TETRAHEDRON_MAX_DEGREE))
+            basis, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
+            self._rows = elements                              # dofs.element_dofs is indexed by mesh element
+            self.inverse = np.empty((elements.size, 3, 3))
+        else:
+            rule = triangle_rule(degree)
+            basis, reference_gradients = lagrange_basis(dofs.order, rule.points)
+            positions = dofs.element_position[elements]
+            if (positions < 0).any():
+                raise ValueError('ElementRuleCache: elements outside the dof map')
+            self._rows = positions
+            self.inverse = np.empty((elements.size, rule.weights.size, 2, 2))
+        self.weights = np.empty((elements.size, rule.weights.size))
+        for start in range(0, elements.size, POST_CHUNK):
+            chunk = elements[start:start + POST_CHUNK]
+            if dimensions == 3:
+                geometry = tetrahedron_geometry(mesh, chunk)
+                self.inverse[start:start + chunk.size] = geometry.inverse
+                self.weights[start:start + chunk.size] = np.abs(geometry.determinant)[:, None] * rule.weights[None, :]
+                continue
+            geometry = element_geometry(mesh, chunk, rule.points, dofs.geometry_order)
+            weights = rule.weights[None, :] * geometry.determinant
+            if axisymmetric:
+                weights = weights * geometry.points[..., 0]
+            self.weights[start:start + chunk.size] = weights
+            self.inverse[start:start + chunk.size] = geometry.inverse
+        self._basis = np.ascontiguousarray(np.asarray(basis).T)   # (n, q)
+        n_local, q, d = basis.shape[-1], rule.weights.size, dimensions
+        self._gradient_basis = np.ascontiguousarray(np.asarray(reference_gradients).transpose(1, 0, 2)).reshape(
+            n_local, q * d)                                     # (n, q d)
+
+    def values(self, vectors, rows) -> tuple:
+        """([(V (m, q), grad V (m, q, d)) per nodal vector of `vectors`], weights (m, q)) at cached elements `rows` (a
+        slice or index array into the cache's element list), as element_rule_values."""
+        inverse = self.inverse[rows]
+        if self.dimensions == 3:
+            inverse = inverse[:, None]                          # (m, 1, 3, 3): affine, every point alike
+        dof_rows = self.dofs.element_dofs[self._rows[rows]]
+        count, d = dof_rows.shape[0], self.dimensions
+        parts = []
+        for vector in vectors:
+            local = np.asarray(vector)[dof_rows]                # (m, n)
+            # einsum, not a BLAS GEMM: thin products (n <= 10 columns) on which a threaded BLAS spins
+            potential = np.einsum('mn,nq->mq', local, self._basis)
+            reference = np.einsum('mn,nk->mk', local, self._gradient_basis).reshape(count, -1, d)
+            gradient = reference[..., 0, None] * inverse[..., 0, :]   # rows x J^-1 (physical_gradients)
+            for axis in range(1, d):
+                gradient += reference[..., axis, None] * inverse[..., axis, :]
+            parts.append((potential, gradient))
+        return parts, self.weights[rows]
+
+
+def rule_cache_bytes(n_elements, dimensions, order, axisymmetric=False) -> int:
+    """Host bytes of an ElementRuleCache over n_elements at the post-processing degree 2 order (+1 axisymmetric)."""
+    degree = 2 * order + int(axisymmetric)
+    if dimensions == 3:
+        points = tetrahedron_rule(min(max(degree, 1), TETRAHEDRON_MAX_DEGREE)).weights.size
+        return int(n_elements) * (8 * (9 + points) + 8)
+    points = triangle_rule(degree).weights.size
+    return int(n_elements) * (8 * 5 * points + 8)
 
 
 def locate_window_point(domain, window, dimensions, point, label) -> tuple:
@@ -427,40 +638,8 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
     def prepare(self, domain) -> None:
         """Register the conductivity / permittivity arrays, build the dof maps (clears grounds, terminals and probes);
         assembly is deferred."""
-        self.domain = domain
-        self.xp = domain.xp
-        domain.materials.add_properties(self.material_schema)
-        mesh = domain.mesh
-        if domain.grid_kind == TETRAHEDRON_MESH:
-            if self.axisymmetric:
-                raise ValueError(f"{self.type_label}: geometry 'axisymmetric' needs a 2D triangle mesh")
-            if mesh.edge_midpoints is not None and mesh.curved_elements().any():
-                raise NotImplementedError(f'{self.type_label}: curved (second-order geometry) tetrahedra are not '
-                                          'supported (post-processing uses the affine map): mesh with straight '
-                                          'elements')
-            self.dimensions = 3
-            self.window = np.asarray(mesh.window_elements(), dtype=bool)
-            self.dofs = lagrange_dofs_3d(mesh, self.order)
-            self.element_map = lagrange_dofs_3d(mesh, 0)
-            self.scale = 1.0
-        elif domain.grid_kind == TRIANGLE_MESH:
-            self.dimensions = 2
-            self.window = np.asarray(mesh.pml_faces == 0, dtype=bool)
-            self.dofs = lagrange_dofs(mesh, self.order)
-            self.element_map = lagrange_dofs(mesh, 0)
-            self.scale = 2.0 * math.pi if self.axisymmetric else self.thickness
-        else:
-            raise ValueError(f'{self.type_label} runs on triangle or tetrahedron meshes, got {domain.grid_kind!r}')
-        self.elements = np.flatnonzero(self.window)
-        if self.elements.size == 0:
-            raise ValueError(f'{self.type_label}: the mesh has no window element')
-        self._post_degree = 2 * self.order + int(self.axisymmetric)
+        prepare_window(self, domain)
         self._field_names = element_field_names(self.dimensions)
-        self._material_names = (*CONDUCTIVITY_ARRAYS[:self.dimensions], *PERMITTIVITY_ARRAYS[:self.dimensions])
-        self._owner = np.full(self.dofs.n_dofs, -1, dtype=np.int64)   # index into _boundaries per held / tied dof
-        self._boundaries = []        # grounds and terminals in add order
-        self.terminals = []
-        self.grounds = []
         self.probes = []             # (FieldProbe, element, reference)
         self.values = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
         self._init_contact_layers()  # films split self.dofs at create (contact_layers.ContactLayerHost)
@@ -481,27 +660,16 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         self._resistivity_change = None
         self._dielectric_loss = None   # (n_elements, d) omega eps0 (-Im eps) [S/m], None without dielectric loss
         self._init_open_boundaries()
-        n_elements = mesh.n_elements
+        n_elements = domain.mesh.n_elements
         self._element_values = {name: np.zeros(n_elements) for name in self._field_names}
         self._state = {name: self.xp.zeros(n_elements, dtype=DTYPE) for name in self._field_names}
 
     def finalize(self) -> None:
         """Build the host system early (bad materials, oversized systems fail before the first solve). Errors: no
         ground, voltage terminal, infinite-element layer or antiperiodic condition (no reference potential), a circuit
-        terminal no external circuit names."""
-        unbound = [terminal.name for terminal in self.terminals
-                   if terminal.drive == 'circuit' and (self.circuit is None or not self.circuit.drives(terminal))]
-        if unbound:
-            raise ValueError(f"{self._label()}: terminal(s) {', '.join(unbound)} have drive 'circuit' but no "
-                             'external_circuit feature names them')
-        if (not self.grounds and not any(terminal.drive == 'voltage' for terminal in self.terminals)
-                and not self._open_reference()):
-            raise ValueError(f'{self._label()} needs a ground, a voltage-driven terminal, infinite elements or an '
-                             'antiperiodic condition: without one the potential has no reference')
+        terminal no external circuit names (finalize_checks)."""
+        finalize_checks(self)
         self._build_host()
-        self.finalize_warnings = ((sliver_warnings(self.domain.mesh) if self.dimensions == 3 else [])
-                                  + contact_layer_warnings(self.contact_layers, self._label()))
-        self.finalize_notes = contact_layer_notes(self.contact_layers, self._label())
 
     def materials_changed(self, names) -> None:
         if set(names) & AC_OPERATOR_ARRAYS:
@@ -661,10 +829,7 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
     # --- potential API (the definition callbacks) ---------------------------------
     def boundary_dofs(self, entities) -> np.ndarray:
         """Sorted int64 dofs on mesh boundary entities: triangle mesh edges or tetrahedron mesh faces."""
-        entities = np.asarray(entities, dtype=np.int64)
-        if self.dimensions == 3:
-            return self.dofs.face_dofs(entities)
-        return self.dofs.edge_dofs(entities)
+        return boundary_dofs(self.dofs, self.dimensions, entities)
 
     def add_ground(self, name: str, entities) -> ACGround:
         """V = 0 on boundary entities (triangle edges / tetrahedron faces)."""
@@ -694,12 +859,7 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         """Tie full-numbering dofs V_destination = sign V_source (+1 periodic, -1 antiperiodic;
         fem.periodic_constraints) in the same classes as the current / circuit terminals' electrode ties; held values
         (grounds, voltage terminals) propagate through the classes. None on dofs a contact layer doubles."""
-        destination = np.asarray(destination, dtype=np.int64).reshape(-1)
-        self._refuse_film_ties(destination, source)
-        self._periodic_pairs.append((destination, np.asarray(source, dtype=np.int64).reshape(-1),
-                                     np.broadcast_to(np.asarray(sign, dtype=np.float64), destination.shape)))
-        self._constraints = None
-        self._host_dirty = True
+        add_periodic_pairs(self, destination, source, sign)
 
     def set_terminal_value(self, terminal: ACTerminal, amplitude: float, phase: float = 0.0) -> None:
         """New voltage [V] or current [A] amplitude (phase [deg]) of a voltage / current terminal (swept feature
@@ -843,7 +1003,7 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         return {name: getattr(materials, name) for name in names}
 
     def _host_material(self, name):
-        return np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64).reshape(-1)
+        return host_material(self.domain, name)
 
     def _admittivity(self):
         """(n_elements, d) complex Y = sigma(omega) + j omega eps0 eps(omega) per axis, checked on the window (0 off
@@ -851,14 +1011,8 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         when a piezoresistive change is set (sigma_dc (I + Delta)^-1 x the Drude factor, plus the diagonal j omega eps0
         eps). Keeps eps0 Re eps (_permittivity: w_e, forces) and omega eps0 (-Im eps) (_dielectric_loss, None without
         one)."""
-        d = self.dimensions
-        sigma = np.stack([self._host_material(name) for name in CONDUCTIVITY_ARRAYS[:d]], axis=1)
-        eps = np.stack([self._host_material(name) for name in PERMITTIVITY_ARRAYS[:d]], axis=1)
+        sigma, eps = window_materials(self)
         window = self.window
-        if not (np.isfinite(sigma[window]).all() and (sigma[window] >= 0.0).all()):
-            raise ValueError(f'{self._label()}: sigma_dc must be finite and >= 0 in every window element')
-        if not (np.isfinite(eps[window]).all() and (eps[window] > 0.0).all()):
-            raise ValueError(f'{self._label()}: eps_dc must be finite and > 0 in every window element')
         if self.omega == 0.0 and not (sigma[window] > 0.0).all():
             raise ValueError(f'{self._label()}: at 0 Hz (DC conduction) every window element needs sigma_dc > 0 on '
                              'every axis: an insulator leaves its potential undetermined (mesh only the conductors, '
@@ -905,15 +1059,6 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         """Time average of a squared phasor magnitude: 1 / 2 (peak phasors), 1 at 0 Hz (DC values)."""
         return 1.0 if self.stationary else 0.5
 
-    def _tie_constraints(self) -> PeriodicConstraints:
-        """Tie classes on the full numbering: every current / floating / circuit terminal's dofs +1 to its lowest dof
-        (electrode_pairs) plus the periodic pairs; kept until a floating terminal or a pair is added."""
-        if self._constraints is None:
-            self._constraints = terminal_ties(self.dofs.n_dofs, [terminal for terminal in self.terminals
-                                                                 if terminal.drive != 'voltage'],
-                                              self._periodic_pairs, self._label)
-        return self._constraints
-
     def _build_host(self):
         """Complex operator over the window elements; held dofs (grounds, voltage terminals, untied dofs no window
         element touches; a class with a held member is held: propagate), the free dofs reduced onto their class roots
@@ -938,23 +1083,9 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
                            self._stiffness(self._permittivity, layer).tocsr(),
                            None if dielectric is None or not dielectric[layer].any()
                            else self._stiffness(dielectric, layer).tocsr())
-        constraints = self._tie_constraints()
+        constraints = tie_constraints(self)
         floating = tuple(terminal for terminal in self.terminals if terminal.drive != 'voltage')
-        held_dofs = [ground.dofs for ground in self.grounds] + [terminal.dofs for terminal in self.terminals
-                                                               if terminal.drive == 'voltage']
-        if self._infinite is not None:
-            held_dofs.append(self._infinite_dofs)   # ground at infinity
-        held, seed, free, fixed, roots = terminal_partition(self.dofs.element_dofs, self.elements, constraints,
-                                                            held_dofs, floating, self._label())
-        reduction = constraints.reduction(free)
-        n_unknowns = reduction.n_reduced
-        rows = 0 if self.circuit is None else self.circuit.n_rows
-        self.host_solver.hint_unknowns(n_unknowns + rows)
-        limit = SPLU_3D_LIMIT_UNKNOWNS if self.dimensions == 3 else SPLU_LIMIT_UNKNOWNS
-        if self.host_solver.back_end not in CUDSS_BACK_ENDS and n_unknowns + rows > limit:
-            raise ValueError(f'{self._label()}: {n_unknowns + rows:,} complex unknowns exceed the {limit:,} limit of '
-                             'the host direct solver: coarsen the mesh, use linear elements or run on the gpu with '
-                             'cuDSS')
+        held, seed, free, fixed, roots, reduction = held_reduction(self, constraints, floating, 'complex unknowns')
         reduced, coupling = self._split.split(operator, free, fixed)
         matrix = reduction.reduce(reduced)
         self._host = _HostSystem(operator, coupling, constraints, reduction, matrix, free, fixed, held, seed, floating,

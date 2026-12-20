@@ -133,6 +133,17 @@ KEPT_FACTOR_CG_VECTORS = 6
 # (a steep law changes its early tangents too much for the kept factor: each failure costs ~8 CG iterations); a
 # successful re-solve resets the back-off
 KEPT_FACTOR_BACKOFF_MAX = 8
+# Krylov iterations a re-solve is expected to take (the estimators' CG guess + its start and true-residual check): every
+# solve of one operator revision draws on one shared budget of RECYCLE_MAX_ITERATIONS (about what a factorisation is
+# worth), so a revision with more than RECYCLE_MAX_ITERATIONS // this many solves (Schur columns of several
+# conductors, circuit port responses) would exhaust it and factorise after wasted Krylov work: it factorises up front
+KEPT_FACTOR_RESOLVE_ITERATIONS = KEPT_FACTOR_CG_ITERATIONS_GUESS + 2
+
+
+def kept_factor_pays(solves_per_revision) -> bool:
+    """True when the real kept-factor reuse of a revision with this many solves fits the shared budget
+    (solves x KEPT_FACTOR_RESOLVE_ITERATIONS <= RECYCLE_MAX_ITERATIONS); else RecycledFactor factorises it up front."""
+    return float(solves_per_revision) * KEPT_FACTOR_RESOLVE_ITERATIONS <= RECYCLE_MAX_ITERATIONS
 
 
 def newton_reuse_tolerance(nonlinear_tolerance):
@@ -147,13 +158,16 @@ def newton_reuse_tolerance(nonlinear_tolerance):
 def kept_factor_newton_work(iterations, solves_per_iteration=1.0) -> dict:
     """Estimator work of a Newton step of `iterations` tangents on a reusing RecycledFactor (a recyclable host factor;
     cuDSS refactorises every tangent): {'factorizations': KEPT_FACTOR_REFACTORIZATIONS_GUESS (at most iterations),
-    'solves': direct solves of the factorised tangents + (KEPT_FACTOR_CG_ITERATIONS_GUESS + 2) back-substitutions per
+    'solves': direct solves of the factorised tangents + KEPT_FACTOR_RESOLVE_ITERATIONS back-substitutions per
     re-solve, 'products': as many CSR products of the re-solves} (solves_per_iteration: solves per tangent, e.g. 1 +
-    the Schur columns)."""
+    the Schur columns). A tangent whose solves do not fit the shared budget (kept_factor_pays False) is factorised
+    every iteration, as RecycledFactor does: no re-solve work."""
     iterations = float(iterations)
+    if not kept_factor_pays(solves_per_iteration):
+        return {'factorizations': iterations, 'solves': iterations * float(solves_per_iteration), 'products': 0.0}
     factorizations = min(iterations, KEPT_FACTOR_REFACTORIZATIONS_GUESS)
     resolves = (iterations - factorizations) * float(solves_per_iteration)
-    per_resolve = float(KEPT_FACTOR_CG_ITERATIONS_GUESS + 2)
+    per_resolve = float(KEPT_FACTOR_RESOLVE_ITERATIONS)
     return {'factorizations': factorizations,
             'solves': factorizations * float(solves_per_iteration) + per_resolve * resolves,
             'products': per_resolve * resolves}
@@ -178,10 +192,12 @@ class RecycledFactor:
     real symmetric system (factorize_host(real=True); float64 solutions for a real rhs) refactorises on every change
     unless the caller opts in with reuse_tolerance: then solvers.pcg.kept_factor_krylov in float64 (CG when
     positive_definite, else GMRES) accepts a re-solve whose error estimate ||M^-1 r||_2 is <= reuse_tolerance x
-    max(reference, ||x||_2) (solve's reference; Newton callers take newton_reuse_tolerance), with the same cap and the
-    same fallback (a fresh factorisation when it fails, stalls or breaks down), and after a failure skips the re-solve
-    for the next 1, 2, 4, ... new revisions (KEPT_FACTOR_BACKOFF_MAX; reset by a success); a complex rhs always
-    refactorises.
+    max(reference, ||x||_2) (solve's reference; Newton callers take newton_reuse_tolerance), each re-solve capped at
+    what is left of the revision's shared RECYCLE_MAX_ITERATIONS, with the same fallback (a fresh factorisation when it
+    fails, stalls or breaks down), and after a failure skips the re-solve for the next 1, 2, 4, ... new revisions
+    (KEPT_FACTOR_BACKOFF_MAX; reset by a success); a new revision is factorised up front when the last revision's
+    solves (Schur columns, circuit ports: counted here, no caller hint) would not fit that budget (kept_factor_pays:
+    skipped_revisions counts them); a complex rhs always refactorises.
     Both count on the runtime (count_recycled: recycled_solves, gmres_iterations = every Krylov iteration).
     symmetric False: a general (LU) factor, e.g. an operator with a motion term (the owner may switch it between
     builds; the next factorisation follows)."""
@@ -206,11 +222,20 @@ class RecycledFactor:
         self.factor_bytes = None      # host L + U of the last factorisation (0: a device factor)
         self.backoff = 0              # real reuse: new revisions factorised outright after the last failure
         self.backoff_left = 0         # of those, still to come (KEPT_FACTOR_BACKOFF_MAX)
+        self.solve_revision = None    # revision the solve count below belongs to
+        self.revision_solves = 0      # solves of it so far
+        self.expected_solves = 1      # solves of the revision before it (the next revision's expected count)
+        self.skipped_revisions = 0    # real reuse: revisions factorised up front (kept_factor_pays False)
 
     def solve(self, matrix, rhs, revision, reference=0.0) -> np.ndarray:
         """Host solution of matrix x = rhs (matrix: the operator of `revision`; complex unless real with a real rhs).
         reference (the real reuse only): the scale its error target is relative to when larger than ||x||_2, e.g. the
         state norm (max |state| for a max-norm test) when x is a Newton increment."""
+        if revision != self.solve_revision:
+            if self.solve_revision is not None:
+                self.expected_solves = self.revision_solves
+            self.solve_revision, self.revision_solves = revision, 0
+        self.revision_solves += 1
         factorization = self.factorization
         solution = None
         if factorization is not None and self.revision == revision:
@@ -223,12 +248,16 @@ class RecycledFactor:
                 if self.real and self.backoff_left > 0:   # backing off after a failed re-solve: factorise
                     self.backoff_left -= 1
                     self.recycled_iterations = RECYCLE_MAX_ITERATIONS
+                elif self.real and not kept_factor_pays(self.expected_solves):   # its solves would exhaust the budget
+                    self.skipped_revisions += 1
+                    self.recycled_iterations = RECYCLE_MAX_ITERATIONS
             if self.recycled_iterations < RECYCLE_MAX_ITERATIONS:
                 start = (self.last_solution if self.last_solution is not None and self.last_solution.size == rhs.size
                          else None)
-                if self.real:
+                if self.real:   # capped at the revision's remaining share of the budget
                     solution, iterations = kept_factor_krylov(
-                        factorization.solve_host, matrix, rhs, self.reuse_tolerance, RECYCLE_MAX_ITERATIONS,
+                        factorization.solve_host, matrix, rhs, self.reuse_tolerance,
+                        RECYCLE_MAX_ITERATIONS - self.recycled_iterations,
                         initial=None if start is None or start.dtype.kind == 'c' else start, reference=reference,
                         positive_definite=self.positive_definite)
                     self.host_solver.count_recycled(iterations, solution is not None)
@@ -263,3 +292,4 @@ class RecycledFactor:
             release()
         self.factorization = self.revision = self.last_solution = self.recycled_revision = None
         self.backoff = self.backoff_left = 0
+        self.solve_revision, self.revision_solves, self.expected_solves = None, 0, 1

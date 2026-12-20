@@ -47,7 +47,11 @@ from ...core.constants import DTYPE, MU0
 from ...core.iteration_log import IterationStream, active_log
 from ...fem.indicators import lagrange_at
 from ...fem.interface_layers import edge_trace_mass
+from ...fem.assembly import pattern_sum
 from ...fem.magnetostatics import curl_tangent_blocks
+from ...solvers.cudss_factor import release_factor
+from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .harmonic_balance import (AFT, RealPacking, at_time, base_frequency, gmres, kept_orders, mean_product,
                                source_fundamental, source_spectrum, spectrum_orders, time_points, waveform_spectrum)
 from .homogenization import litz_strand_resistivity
@@ -661,9 +665,11 @@ class PeriodicSteadyState:
     def _factorize(self, state) -> None:
         """One direct factor per kept order of K(mean tangent) + S_k + j k omega0 M (field block reduced by the ties,
         bordered by the current-driven conductors; the dc block real, its border rows by substitution) and, with a
-        circuit, its Schur complement on the circuit rows (_circuit_schur); the previous factors released."""
+        circuit, its Schur complement on the circuit rows (_circuit_schur). A refresh refactorises each order's factor
+        in place (previous=: the cuDSS plan / MUMPS-PARDISO analysis of the unchanged pattern reused, the operators
+        summed by pattern_sum so the pattern never depends on the values); SuperLU factors are dropped before their
+        order is factorised again (no second factor alive)."""
         solver = self.solver
-        self._release()
         blocks = solver._linear_blocks.copy()
         if self.curve:
             mean = state.tangents.mean(axis=0)
@@ -673,22 +679,23 @@ class PeriodicSteadyState:
             blocks[solver._curve_positions] += curl_tangent_blocks([solver._curve_block], [tangent])[0]
         stiffness = solver._blocks_matrix(blocks).tocsr()
         if self.band is not None:
-            stiffness = (stiffness + self.band.fixed).tocsr()
+            stiffness = pattern_sum([stiffness, self.band.fixed])
         host = solver.host_solver
         for position, slope in enumerate(self.slopes):
-            surface = self.surface_ops[position]
+            dc = bool(self.orders[position] == 0)
+            terms = [stiffness] if dc else [stiffness, slope * self.mass]
+            if self.surface_ops[position] is not None:
+                terms.append(self.surface_ops[position])
             if self.dispersive:   # the laminated cores' and litz windings' D_k (no element block of their own here)
-                surface = (self.dispersive_ops[position] if surface is None
-                           else surface + self.dispersive_ops[position])
-            if self.orders[position] == 0:
-                operator = stiffness if surface is None else stiffness + surface
-                factor = host.factorize_host(self._reduced_block(operator), real=True, symmetric=True)
-            else:
-                operator = stiffness + slope * self.mass
-                matrix = self._reduced_block(operator if surface is None else operator + surface)
-                if self.bordered:
-                    matrix = solver._with_border(matrix, slope)
-                factor = host.factorize_host(matrix, real=False, symmetric=True)
+                terms.append(self.dispersive_ops[position])
+            matrix = self._reduced_block(terms[0] if len(terms) == 1 else pattern_sum(terms))
+            if not dc and self.bordered:
+                matrix = solver._with_border(matrix, slope)
+            previous = self._factors.pop(position, None)
+            if host.back_end not in CUDSS_BACK_ENDS and host.back_end not in HOST_DIRECT_BACK_ENDS:
+                release_factor(previous)   # SuperLU (also after an 'auto' fall_back) refactorises nothing in place
+                previous = None
+            factor = host.factorize_host(matrix, real=dc, symmetric=True, previous=previous)
             self._factors[position] = factor
             if self.n_circuit:
                 self._schur[position] = self._circuit_schur(position, factor)
@@ -730,9 +737,7 @@ class PeriodicSteadyState:
 
     def _release(self) -> None:
         for factor in self._factors.values():
-            release = getattr(factor, 'release', None)
-            if release is not None:
-                release()
+            release_factor(factor)
         self._factors = {}
         self._schur = {}
         if self.band is not None:

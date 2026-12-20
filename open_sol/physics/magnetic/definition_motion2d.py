@@ -21,8 +21,9 @@ _ROTATION = (('motion', ('rotation',)),)
 # sub-block's points, weights and curl operator, the EMF per basis function, C and the streamline blocks) and of one
 # evaluation of the totals (J, e, B at the points and their products); uncalibrated, counted from the code
 _PART_VALUES_PER_POINT = 4          # points (2), weights, sigma-weighted temporaries
-_PART_VALUES_PER_POINT_DOF = 3      # curl operator (2), EMF
-_PART_VALUES_PER_DOF_PAIR = 3       # C, streamline, their sum
+_OPERATOR_VALUES_PER_POINT_DOF = 2  # the sub-block's curl operator (every part, still ones too)
+_EMF_VALUES_PER_POINT_DOF = 1       # EMF (moving parts only)
+_PART_VALUES_PER_DOF_PAIR = 3       # C, streamline, their sum (moving parts only)
 _OUTPUT_VALUES_PER_POINT = 12       # local A, e, B (2), J, the force / power / loss products
 _MOTION_NUMPY_CALLS = 60            # motion_terms per region and block chunk (element_peclet, the einsums, the blocks)
 _OUTPUT_NUMPY_CALLS = 40            # record_outputs and part_forces per part
@@ -36,6 +37,25 @@ def _axisymmetric(physics_spec) -> bool:
 def moving_features(physics_spec) -> list:
     """The enabled moving_conductor features."""
     return [feature for feature in physics_spec.features if feature.enabled and feature.type == MOVING_FEATURE]
+
+
+def _plain_zero(params, key) -> bool:
+    value = params.get(key, 0.0)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0.0
+
+
+def motion_term_features(physics_spec) -> list:
+    """The enabled moving_conductor features that add a motion term (motion2d.MovingConductor2D.still False): a still
+    one (speed 0 for a rotation, velocity 0 for a translation, as plain numbers) adds none, so the solvers keep a
+    symmetric factor and build only its output parts (motion2d.still_parts); a value that is not a plain number counts
+    as moving (upper bound)."""
+    moving = []
+    for feature in moving_features(physics_spec):
+        params = feature.params if isinstance(feature.params, dict) else {}
+        keys = ('speed',) if params.get('motion', 'translation') == 'rotation' else ('velocity_x', 'velocity_y')
+        if not all(_plain_zero(params, key) for key in keys):
+            moving.append(feature)
+    return moving
 
 
 def moving_scalar_names(physics_spec, axisymmetric, work=False) -> list:
@@ -128,13 +148,16 @@ _DESCRIPTION = (
     'region, an impedance-boundary conductor, the infinite-element layer, under a thin layer / gap / impedance '
     'boundary or on another moving conductor; every element needs sigma_dc > 0. Not beside a moving band, a '
     'periodic condition or the periodic_steady_state study; on a model mirror plane a translation must run along '
-    'it and a rotation is refused. The operator becomes nonsymmetric (an LU factor). Scalars: <feature>_power [W] = '
+    'it and a rotation is refused. The operator becomes nonsymmetric (an LU factor) unless the conductor stands still: '
+    'at speed 0 (velocity 0) there is no motion term, and the scalars still give the loss, force and torque of its '
+    'eddy currents (a locked-rotor point of a speed sweep), with power 0. Scalars: <feature>_power [W] = '
     'int v . (J x B) dV (the field\'s work rate on the conductor: negative for a drag, the drive delivers its '
     'negative), _loss [W] = int J^2 / sigma dV of its currents, _force_x / _force_y / _torque_z (axisymmetric '
-    '_force_z), _axis_torque [N m] (rotation, about its centre), transient also _work [J]; mechanical_power the sum '
-    '(x the mirror images). At steady state -power = loss. magnetic_fields_ac: time averages of the steady state at '
-    'the frequency (the conductor moves at constant speed through the time-harmonic field). Result \'table\': '
-    '[feature, power, loss, force / torque, axis_torque, peclet].')
+    '_force_z), _axis_torque [N m] (rotation, about its centre), transient also _work [J] (cumulative int power dt '
+    'since the start); mechanical_power the sum (x the mirror images). At steady state -power = loss. '
+    'magnetic_fields_ac: time averages of the steady state at the frequency (the conductor moves at constant speed '
+    'through the time-harmonic field). Result \'table\': [feature, power, loss, force / torque, axis_torque, '
+    'peclet].')
 
 
 def moving_conductor_feature_2d(transient) -> FeatureType:
@@ -196,20 +219,24 @@ def _points(order, axisymmetric, transient) -> int:
 
 
 def moving_memory_items(physics_spec, mesh, order, axisymmetric, transient) -> tuple:
-    """Host items of the moving conductors (all elements counted: an upper bound): the MotionParts, one evaluation of
-    their totals and, magnetic_fields_ac, the complex CSR of C (its COO and the pattern_sum copy); () without."""
+    """Host items of the moving conductors (all elements counted: an upper bound): the MotionParts (still regions only
+    their sub-blocks: motion2d.still_parts), one evaluation of their totals and, magnetic_fields_ac with a motion term,
+    the complex CSR of C (its COO and the pattern_sum copy); () without."""
     if not moving_features(physics_spec):
         return ()
     elements = int(mesh.n_elements)
     local = 6 if order == 2 else 3
     points = _points(order, axisymmetric, transient)
-    per_element = (FLOAT64_BYTES * (_PART_VALUES_PER_POINT * points + _PART_VALUES_PER_POINT_DOF * points * local
-                                    + _PART_VALUES_PER_DOF_PAIR * local * local + 1) + INT64_BYTES * local)
+    terms = bool(motion_term_features(physics_spec))
+    per_point_dof = _OPERATOR_VALUES_PER_POINT_DOF + (_EMF_VALUES_PER_POINT_DOF if terms else 0)
+    per_element = (FLOAT64_BYTES * (_PART_VALUES_PER_POINT * points + per_point_dof * points * local
+                                    + (_PART_VALUES_PER_DOF_PAIR * local * local if terms else 0) + 1)
+                   + INT64_BYTES * local)
     value_bytes = FLOAT64_BYTES if transient else 2 * FLOAT64_BYTES
     items = (('moving conductors: motion term blocks (host, all elements counted, uncalibrated)', per_element * elements),
              ('moving conductors: totals of one evaluation (host, all elements counted)',
               _OUTPUT_VALUES_PER_POINT * value_bytes * points * elements))
-    if not transient:
+    if terms and not transient:
         items += (('moving conductors: complex CSR of the motion term (COO and the summed copy)',
                    2 * COMPLEX128_CSR_ENTRY_BYTES * local * local * elements),)
     return items
@@ -217,31 +244,35 @@ def moving_memory_items(physics_spec, mesh, order, axisymmetric, transient) -> t
 
 def moving_time_items(physics_spec, mesh, order, axisymmetric, transient, count=1.0, count_kind='exact',
                       per_step=False) -> tuple:
-    """TimeItems of the moving conductors (all elements counted): the motion blocks once per build, the motion-term
-    products and totals `count` times (transient: per step, the Newton residuals and the accepted step); () without."""
+    """TimeItems of the moving conductors (all elements counted): the motion blocks once per build (regions with a
+    motion term: motion_term_features), the motion-term products and totals `count` times (transient: per step, the
+    Newton residuals and the accepted step; still regions their totals too: motion2d.still_parts); () without."""
     if not moving_features(physics_spec):
         return ()
     elements = float(mesh.n_elements)
     local = 6 if order == 2 else 3
     points = _points(order, axisymmetric, transient)
     regions = float(len(moving_features(physics_spec)))
+    terms = float(len(motion_term_features(physics_spec)))
     block_flops = 4.0 * points * local * local + 6.0 * points * local
     block_bytes = FLOAT64_BYTES * (3 * points * local + 3 * local * local + 4 * points) * 2.0
     output_bytes = FLOAT64_BYTES * (2 * points * local + _OUTPUT_VALUES_PER_POINT * points + 2 * local * local)
-    return (te.TimeItem('moving-conductor motion blocks', 'build', 1.0, 'exact',
-                        (te.DenseFlops(block_flops * elements, host=True), te.HostStream(block_bytes * elements),
-                         numpy_calls(_MOTION_NUMPY_CALLS * regions))),
-            te.TimeItem('moving-conductor terms and totals', 'step' if transient else 'solve', count, count_kind,
-                        (te.DenseFlops(6.0 * points * local * elements, host=True),
-                         te.HostStream(output_bytes * elements), numpy_calls(_OUTPUT_NUMPY_CALLS * regions)),
-                        per_step=per_step))
+    items = ()
+    if terms:
+        items += (te.TimeItem('moving-conductor motion blocks', 'build', 1.0, 'exact',
+                              (te.DenseFlops(block_flops * elements, host=True), te.HostStream(block_bytes * elements),
+                               numpy_calls(_MOTION_NUMPY_CALLS * terms))),)
+    return items + (te.TimeItem('moving-conductor terms and totals', 'step' if transient else 'solve', count,
+                                count_kind, (te.DenseFlops(6.0 * points * local * elements, host=True),
+                                             te.HostStream(output_bytes * elements),
+                                             numpy_calls(_OUTPUT_NUMPY_CALLS * regions)), per_step=per_step),)
 
 
 def lu_factor_scale(physics_spec, context, unknowns) -> float:
     """factor_scale of the 'linear' work with moving conductors: their nonsymmetric operator is an LU, which a host
     back end that would take LDL^T (PARDISO, MUMPS) pays about CUDSS_LU_OVER_LDLT x for (SuperLU is an LU either way;
-    cuDSS ignores the scale: lu_not_estimated); 1 without moving conductors."""
-    if not moving_features(physics_spec) or linear_solver_cudss(context.solvers):
+    cuDSS ignores the scale: lu_not_estimated); 1 without a motion term (no moving conductor, or every one still)."""
+    if not motion_term_features(physics_spec) or linear_solver_cudss(context.solvers):
         return 1.0
     resolved = (context.solvers or {}).get('linear')
     choice = 'auto' if resolved is None else resolved.values.get('back_end', 'auto')
@@ -250,7 +281,7 @@ def lu_factor_scale(physics_spec, context, unknowns) -> float:
 
 def lu_not_estimated(physics_spec, context) -> tuple:
     """The unpriced part of the LU (moving conductors on cuDSS: its time fit prices an LDL^T)."""
-    if moving_features(physics_spec) and linear_solver_cudss(context.solvers):
+    if motion_term_features(physics_spec) and linear_solver_cudss(context.solvers):
         return ('the extra work of the unsymmetric (LU) cuDSS factorisation of moving conductors (the cuDSS time fit '
                 'prices an LDL^T)',)
     return ()

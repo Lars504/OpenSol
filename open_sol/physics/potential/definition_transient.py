@@ -23,13 +23,16 @@ from ...core.time_stepping import BDF_SCHEMES
 from ...fem.diffusion import FEM_FILL_FACTOR, gradient_load_estimates, lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_DIRECT_BACK_ENDS, axisymmetric_issues, element_order,
-                                         face_conflicts, geometry_param, is_axisymmetric, linear_solver_cudss,
-                                         material_follows_state, numpy_calls, plain_number, selected_material_sets,
-                                         spec_merged_materials, validate_points_inside)
-from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
+                                         dynamic_material_values, face_conflicts, geometry_param, is_axisymmetric,
+                                         linear_solver_cudss, material_follows_state, numpy_calls, plain_number,
+                                         selected_material_sets, spec_merged_materials, validate_points_inside)
+from ...model.definition_force import (EVERY_PARAM, FORCE_FEATURE, force_scalars_help, force_time_items,
+                                       with_force_scalars)
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
+from ...model.expressions import ExpressionError, referenced_names
+from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values,
+                             state_field_names)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS)
 from ...solvers.roles import SolverRole
@@ -132,7 +135,8 @@ def _step_params():
                 'ferroelectric polarisation (and, with an external circuit, of its charges and fluxes and the '
                 'terminal potentials) against time_tolerance (core.time_stepping.StepController: '
                 'rejected steps are retaken shorter, growth at most x2), time_step being the largest step, landing on '
-                'the same corners. Works with or without an external circuit.'),
+                'the same corners; steps other than landings are rounded down to time_step / 2^k, so the few step '
+                'lengths reuse their kept factors. Works with or without an external circuit.'),
                     tip='Let the solver choose shorter steps where the potential changes fast (switching edges) and '
                         'longer ones elsewhere, up to the time step.'),
             replace(tolerance, help=(
@@ -306,6 +310,32 @@ def _peltier_coupled(spec, physics_spec) -> bool:
     """An enabled currents_heat_peltier reads this physics (its S J window is accumulated)."""
     return any(coupling.enabled and coupling.type == PELTIER_COUPLING and coupling.source == physics_spec.name
                for coupling in spec.couplings)
+
+
+def _field_read_rate(context, physics_spec) -> float:
+    """Element-field publishes per step (the solver publishes on the first read after an accepted step): 1 with an
+    element probe (any component but V), an enabled coupling reading the physics other than the heat / Peltier windows
+    (those take their own windows) or a material expression of its state fields (re-evaluated per step); else the
+    force_calculation evaluations (sum of 1 / every_n_steps, at most 1); 0 without a per-step reader."""
+    name = physics_spec.name
+    if any(str(_params(feature).get('component', 'V')) != 'V' for feature in _enabled(physics_spec, 'probe')):
+        return 1.0
+    if any(coupling.enabled and coupling.source == name and coupling.type not in (HEAT_JOULE_COUPLING, PELTIER_COUPLING)
+           for coupling in context.spec.couplings):
+        return 1.0
+    own = frozenset(expression for expression, (physics, _) in state_field_names(context.spec, context.registry).items()
+                    if physics == name)
+    for material, property_name in dynamic_material_values(context.spec, context.registry):
+        try:
+            if not referenced_names(material.properties[property_name]).isdisjoint(own):
+                return 1.0
+        except ExpressionError:   # reported by validate
+            continue
+    rate = 0.0
+    for feature in _enabled(physics_spec, FORCE_FEATURE):
+        every = _params(feature).get(EVERY_PARAM, 1)
+        rate += 1.0 / max(int(every) if isinstance(every, int) and not isinstance(every, bool) else 1, 1)
+    return min(rate, 1.0)
 
 
 def _has_circuit(physics_spec) -> bool:
@@ -519,7 +549,8 @@ def _pole_counts(spec, parameters, mesh, dofs, entries, local) -> dict:
 
 def _memory_estimate(settings_values, mesh, context):
     """Host: transient_memory_items (G, C, their reductions and one summed operator per kept factor, the assembly's
-    element blocks, dof vectors and the potential history, element results, one post-processing chunk, the circuit's
+    element blocks, dof vectors and the potential history, element results, the post-processing's kept element
+    geometry (ElementRuleCache) and one chunk, the circuit's
     port responses, the terminal series over the study, the periodic ties, the heat coupling's loss window, the
     dielectric dispersion's pole terms (_pole_counts) and its evaluation per build (definition_ac.dispersion_items),
     the ferroelectric term over the hysteretic elements (definition_ferroelectric.ferroelectric_element_count; its
@@ -563,7 +594,8 @@ def _memory_estimate(settings_values, mesh, context):
                                    pole_dofs=poles['dofs'], pole_entries=poles['entries'],
                                    pole_term_rows=poles['rows'], ferro_elements=ferro_elements,
                                    ferro_vector=settings_values[FERRO_MODEL_SETTING] == 'vector', seebeck=seebeck,
-                                   peltier_window=_peltier_coupled(context.spec, physics_spec), strained=strained)
+                                   peltier_window=_peltier_coupled(context.spec, physics_spec), strained=strained,
+                                   axisymmetric=is_axisymmetric(settings_values))
     complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
     superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
     kept = f' x {factors} kept step lengths' if factors > 1 else ''
@@ -590,6 +622,9 @@ _STEP_DOF_PASSES = 24       # float64 dof vectors: history, held, rhs, prolongat
 _STEP_NUMPY_CALLS = 60
 _POST_POINTS = {2: 7, 3: 15}   # rule points per element of the post-processing (degree 2 order + axisymmetric)
 _POST_PASSES = 6            # float64 passes per rule-point value: gather, gradients, weights, einsums
+_CACHED_POST_PASSES = 4     # the same with the geometry kept (ElementRuleCache): gather, reference sums, map, einsums
+_GEOMETRY_PASSES = 12       # float64 passes per rule point building the ElementRuleCache (Jacobians, inverses, weights)
+_POST_CHUNK = 20_000        # solver_ac_fem.POST_CHUNK: elements per post-processing block
 # per pole dof and step (dispersion_transient: history, step_terms, load, advance, reactions): float64 vector passes,
 # pole stiffness products (load, reactions: K c, K q) and numpy calls per term (+ a fixed share)
 _POLE_DOF_PASSES = 40
@@ -602,8 +637,10 @@ _CG_NUMPY_CALLS = 10
 
 
 def _time_estimate(settings_values, mesh, context):
-    """Per time step one field solve on a kept factor ('linear' role), the right-hand side, reactions, totals and the
-    element fields (and, read by currents_transient_heat_joule, the loss window's grad phi pass), the contact layers'
+    """Per time step one field solve on a kept factor ('linear' role), the right-hand side, reactions, totals, the
+    element fields at the rate something reads them per step (_field_read_rate; else once, at the end of the run;
+    their element geometry once per run: ElementRuleCache) (and, read by currents_transient_heat_joule, the loss
+    window's grad phi pass), the contact layers'
     film heat in the fields (and the loss window), the dielectric
     dispersion's pole update and its element fields / loss window passes per term element (_pole_counts), with
     ferroelectric materials the Newton per step (a guess of NEWTON_ITERATIONS_GUESS iterations, each a tangent assembly,
@@ -638,26 +675,34 @@ def _time_estimate(settings_values, mesh, context):
     csr_entry_bytes = FLOAT64_BYTES + te.INDEX_BYTES
     points = _POST_POINTS[dimensions] * elements
     n_fields = len(transient_field_names(dimensions))
+    field_ops = (te.HostStream(_CACHED_POST_PASSES * 2 * (1 + dimensions) * FLOAT64_BYTES * points
+                               + 2 * n_fields * FLOAT64_BYTES * elements),
+                 numpy_calls(40), te.Transfer(n_fields * FLOAT32_BYTES * elements))
+    reads = _field_read_rate(context, physics_spec)
+    joule_window = _heat_coupled(context.spec, physics_spec)
+    peltier_window = _peltier_coupled(context.spec, physics_spec)
     items = (te.TimeItem('right-hand side, terminal reactions and totals', 'step', 1.0, 'exact',
                          (te.HostStream(_STEP_CSR_PRODUCTS * csr_entry_bytes * entries
                                         + _STEP_DOF_PASSES * FLOAT64_BYTES * unknowns),
                           numpy_calls(_STEP_NUMPY_CALLS)), per_step=True),
-             te.TimeItem('element fields', 'step', 1.0, 'exact',
-                         (te.HostStream(_POST_PASSES * 2 * (1 + dimensions) * FLOAT64_BYTES * points
-                                        + 2 * n_fields * FLOAT64_BYTES * elements),
-                          numpy_calls(40), te.Transfer(n_fields * FLOAT32_BYTES * elements)), per_step=True))
-    joule_window = _heat_coupled(context.spec, physics_spec)
-    peltier_window = _peltier_coupled(context.spec, physics_spec)
+             te.TimeItem('element geometry of the post-processing (ElementRuleCache, once per dof map)', 'build',
+                         1.0, 'exact', (te.HostStream(_GEOMETRY_PASSES * FLOAT64_BYTES * points),
+                                        numpy_calls(30 * max(int(math.ceil(elements / _POST_CHUNK)), 1)))),
+             # published on the first read after an accepted step: per step only at the rate of per-step readers
+             te.TimeItem('element fields (published on read)', 'step', reads, 'exact', field_ops, per_step=True)
+             if reads > 0.0 else
+             te.TimeItem('element fields (published on read: once, at the end of the run)', 'step', 1.0, 'exact',
+                         field_ops))
     if joule_window or peltier_window:   # _accumulate_windows: one grad phi pass per accepted step
         label = ' and '.join(name for name, present in (('Joule loss', joule_window), ('Peltier S J', peltier_window))
                              if present)
         items += (te.TimeItem(f'{label} window (heat coupling)', 'step', 1.0, 'exact',
-                              (te.HostStream(_POST_PASSES * (1 + dimensions) * FLOAT64_BYTES * points
+                              (te.HostStream(_CACHED_POST_PASSES * (1 + dimensions) * FLOAT64_BYTES * points
                                              + (2 + 4 * dimensions * int(peltier_window)) * FLOAT64_BYTES * elements),
                                numpy_calls(15 + 10 * int(peltier_window))), per_step=True),)
     n_films = len(enabled_contact_layers(physics_spec))
-    if n_films:   # ContactLayerHost._film_heat in _publish (and the Joule window): per film two bincounts, the sum
-        passes = 1 + int(joule_window)
+    passes = reads + int(joule_window)
+    if n_films and passes:   # ContactLayerHost._film_heat in _publish (per read), the Joule window: two bincounts, sum
         items += (te.TimeItem('contact layer heat (film loss into q_joule beside the films)', 'step', 1.0, 'bounded',
                               (te.HostStream(passes * (2 + 3 * n_films) * FLOAT64_BYTES * elements),
                                numpy_calls(passes * 8 * n_films)), per_step=True),)
@@ -675,9 +720,9 @@ def _time_estimate(settings_values, mesh, context):
                                           numpy_calls(40)), per_step=True),)
     poles = _pole_counts(context.spec, context.parameters, mesh, unknowns, entries,
                          (4 if order == 1 else 10) if three_d else (3 if order == 1 else 6))
-    if poles['terms']:   # _attempt / _finish per step; _publish and the loss window per term element
+    if poles['terms']:   # _attempt / _finish per step; _publish (per read) and the loss window per term element
         term_points = _POST_POINTS[dimensions] * poles['elements']
-        passes = 2 if _heat_coupled(context.spec, physics_spec) else 1
+        passes = reads + int(joule_window)
         items += (te.TimeItem(f"dielectric dispersion ({poles['terms']} pole terms)", 'step', 1.0, 'exact',
                               (te.HostStream(_POLE_CSR_PRODUCTS * csr_entry_bytes * poles['entries']
                                              + _POLE_DOF_PASSES * FLOAT64_BYTES * poles['dofs']
