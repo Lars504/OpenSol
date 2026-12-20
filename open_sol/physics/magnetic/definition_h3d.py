@@ -1,6 +1,7 @@
 """Model-layer definition of the 'magnetic_fields_h_transient_3d' physics type (3D H formulation of time-domain
-magnetics on tetrahedra, with model mirror planes and periodic / sector conditions: E-J power-law superconductors,
-normal conductors, transport currents through conductors crossing the window, a uniform applied field; settings,
+magnetics on tetrahedra, with model mirror planes, periodic / sector conditions and an infinite-element layer: E-J
+power-law superconductors, normal conductors, transport currents through conductors crossing the window, a uniform
+applied field; settings,
 materials, features, validation, estimates, scalars) and its selftest loader; registered through definition.py. The
 create builds MagneticHTransientFEMPhysics3D (h_formulation3d.py) with the model mirror faces and the periodic
 conditions (periodic.py: h_periodic_feature_type(three_d=True)); conductors take drive 'current' or 'circuit'
@@ -35,6 +36,7 @@ from .definition_h import (H_BH_CURVE_HELP, H_OPTIONAL_MATERIAL_SCHEMA, H_SATURA
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE, superconductor_feature
 from .definition_waveforms import waveform_from_values, waveform_issues, waveform_params
+from .infinite_elements import INFINITE_ELEMENTS_H_3D, has_infinite_elements
 from .materials import BH_CURVE_PROPERTY, MAGNETIC_AC_3D_SCHEMA, SATURATION_ARRAY
 from .periodic import PERIODIC_FEATURE, apply_periodic_conditions, h_periodic_feature_type, periodic_mesh_axes
 from .renderer import MAGNETIC_H_3D_FIELD_INFOS
@@ -420,6 +422,13 @@ _ACCEPT_NUMPY_CALLS = 120
 _SATURABLE_ITERATION_BYTES = 8 * (72 + 5 * 12 + 6 * 4) + 8 * (2 * 72 + 24 + 2 * 36) + 36 * 8 * 2
 _SATURABLE_LAW_BYTES = 8 * (72 + 4 * 12 + 6 * 4)   # one line-search evaluation: the trial field, terms, two sums
 _SATURABLE_NUMPY_CALLS = 40
+# an infinite-element layer: per element of its one setup pass the 14 rule points x ~62 float64 (Whitney functions,
+# F, F^-1, the two mapped tensor factors, the points) and the scatter of its mapped blocks; per Newton iteration the
+# lift's offset J (3 float64 per element), the mapped law rho_air T J / |K| (12 float64 per element, booked on all
+# elements: an upper figure) and the lift vectors (the rate x (load - mass) and the energy terms per edge)
+_LAYER_BYTES_PER_ELEMENT = 14 * 62 * 8 + 2 * 45 * 8
+_LAYER_ITERATION_BYTES_PER_ELEMENT = (3 + 12) * 8
+_LIFT_VECTOR_PASSES = 4
 
 # beside a periodic_condition (fem.periodic_constraints.MasterSlaveReduction): per tangent P^T K P (the slot-map
 # gather and its bincount over the tangent entries), per solve P^T r (a weighted bincount) and P y (a gather), host
@@ -462,10 +471,11 @@ def _time_estimate(settings_values, mesh, context):
     (base + one response per circuit-driven conductor: per step, an upper figure for a linear model, whose responses
     are cached per operator) and, nonlinear, the move of the held edges onto the circuit currents, the tangent's held
     rows beside each assembly, and the sub-steps of its breakpoints and adaptive steps
-    (circuit_feature.circuit_substep_item). Beside a periodic_condition each tangent's reduction P^T K P and each
-    solve's P^T r / P y maps (the factor priced on all edges: an upper figure; a kept-factor CG re-solve maps once per
-    solve, its products counted on the full pattern). Adaptive steps, rejections, Newton retakes and the circuit's own
-    network solves are not counted (not_estimated)."""
+    (circuit_feature.circuit_substep_item). An infinite-element layer: its mapped blocks once (bounded by all
+    elements) and its mapped law with the lift terms per iteration. Beside a periodic_condition each tangent's
+    reduction P^T K P and each solve's P^T r / P y maps (the factor priced on all edges: an upper figure; a kept-factor
+    CG re-solve maps once per solve, its products counted on the full pattern). Adaptive steps, rejections, Newton
+    retakes and the circuit's own network solves are not counted (not_estimated)."""
     unknowns = float(_unknowns(mesh))
     elements = float(mesh.n_elements)
     entries = float(_entries(mesh))
@@ -512,6 +522,15 @@ def _time_estimate(settings_values, mesh, context):
             # per step: the B history (2 with bdf2), the old and new stored energies
             te.TimeItem('saturable points: B history and stored energies', 'step', 4.0 if bdf2 else 3.0, 'exact',
                         (te.HostStream(_SATURABLE_LAW_BYTES * saturable), numpy_calls(12)), per_step=True)))
+    if has_infinite_elements(context.physics_spec):   # (its elements stay priced as FEM elements: an upper bound)
+        items.append(te.TimeItem('infinite-element layer: mapped mass and curl tensors', 'setup', 1.0, 'exact',
+                                 (te.HostStream(_LAYER_BYTES_PER_ELEMENT * elements), numpy_calls(60)),
+                                 per_step=False))
+        items.append(te.TimeItem('infinite-element layer: mapped law and applied-field lift terms', 'iteration',
+                                 iterations, kind,
+                                 (te.HostStream(_LAYER_ITERATION_BYTES_PER_ELEMENT * elements
+                                                + _LIFT_VECTOR_PASSES * FLOAT64_BYTES * unknowns), numpy_calls(10)),
+                                 per_step=True, counter=counter if nonlinear else ()))
     on_cudss = linear_solver_cudss(context.solvers)
     ports = _circuit_ports(context)
     circuit = bool(_enabled(context, EXTERNAL_CIRCUIT_FEATURE))
@@ -617,7 +636,11 @@ _EXTERNAL_FIELD_DESCRIPTION = (
     'plane (symmetry), along an odd one (magnetic insulation as the mirror of another physics); validation error, the '
     'build raises too. Beside a periodic_condition it must be its own image (sign x the rotated B0 = B0: any field '
     'with a periodic translation, one along the axis of a periodic sector, one normal to the axis of an antiperiodic '
-    'half turn, else 0); the cut faces are not held.')
+    'half turn, else 0); the cut faces are not held. Beside infinite_elements the field is applied at infinity: the '
+    'layer carries the reduced field (total minus B0 f / mu0, lifted onto its interface edges) and the Faraday field '
+    'of the applied field on the interface faces keeps B . n and E_t continuous; a magnetic_insulation / odd mirror '
+    'face then needs B0 along it and the layer centre on its plane, a perfect_magnetic_conductor / symmetry / even '
+    'mirror face B0 normal to it (the build raises).')
 _CONDUCTOR_DESCRIPTION = (
     'A conductor carrying a prescribed net current I(t) = current x the waveform through the selected domains (in '
     'parallel: one voltage; superconducting or sigma_dc > 0 elements only), which must cross the window: they meet the '
@@ -636,7 +659,8 @@ _CONDUCTOR_DESCRIPTION = (
     '(validation error: its line field would need the row of periodic copies), and a conductor reaching a periodic cut '
     'raises at the build. Refused at the build: closed rings and bodies '
     'inside the window (a ring\'s current needs a cut: not supported), one patch or more than two, both on one side, a '
-    'patch on a face set by a face feature. current 0: no net current (eddy currents only). Drive circuit: the '
+    'patch on a face set by a face feature; any conductor beside infinite_elements (validation error: the layer '
+    'closes the window the conductor must cross). current 0: no net current (eddy currents only). Drive circuit: the '
     'current is that of the X element naming this feature in the external_circuit (from n+ into the conductor = from '
     'the entry patch to the exit patch; that of the joined conductor), solved with the field in each Newton iteration '
     '(the field gives the resistance and inductance of the conductor over the step through the held boundary field '
@@ -666,7 +690,8 @@ _SCALARS_HELP = (
     'dH per linear backward-Euler step); energy_balance_error = input_energy - magnetic_energy - loss_energy - '
     'numerical_dissipation (the Newton residual). cycle_loss [J]: the window loss over the last whole common drive '
     'period (0 before one); magnetic_moment_x / _y / _z [A m^2]: (1/2) int (r - c) x J dV over the window about its '
-    'centre (air currents included; of the unfolded window, nan with two mirror planes on one axis). Per enabled '
+    'centre (air currents included; of the unfolded window, nan with two mirror planes on one axis; beside '
+    'infinite_elements of the modelled region only, while the energies and losses include the layer). Per enabled '
     'superconductor and conductor <feature>_loss [W], _energy [J], _cycle_loss [J] (x 2 per mirror plane the region '
     'reaches), _magnetization_x / _y / _z [A/m] (about its centroid, per volume, of the region joined with its images); '
     'per conductor <feature>_current [A] (of the joined conductor) and _voltage [V]. Beside a periodic_condition the '
@@ -682,7 +707,8 @@ _PHYSICS_DESCRIPTION = (
     'solved with the field). Model mirror planes: symmetry features (current even, n x H = 0 held), the '
     'planes of other physics (their parity: perfect magnetic conductor even, magnetic insulation odd, natural); totals '
     'count the images. Periodic / sector conditions (periodic_condition) tie the edge circulations of two faces (one '
-    'cell of a row, one sector of a ring; totals count every copy). Backward Euler or BDF2, optional adaptive steps; '
+    'cell of a row, one sector of a ring; totals count every copy). An infinite-element layer (infinite_elements) maps '
+    'the exterior air to infinity, the applied field then held there. Backward Euler or BDF2, optional adaptive steps; '
     'Newton with an exact line search per step, a '
     'failed step retaken shorter. Outputs: B, H, J, E, the loss density and J / J_c per element; the AC loss per '
     'cycle, instantaneous loss and magnetisation per superconductor and conductor, transport voltages, the window '
@@ -747,6 +773,7 @@ _FEATURES = (
     external_circuit_feature(('conductor',), _GRIDS, analyses=('transient',)),
     circuit_probe_feature(_GRIDS),
     h_periodic_feature_type(three_d=True),
+    INFINITE_ELEMENTS_H_3D,
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_H_3D_FIELD_INFOS.values())

@@ -1,12 +1,13 @@
 """The 'infinite_elements' feature of the magnetic types (magnetostatics, magnetic_fields_ac, magnetic_fields_transient
-and magnetic_fields_h_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d and magnetic_fields_transient_3d
-on tetrahedra; magnetostatics also on planar rectangular cells, a 'cartesian' frame: solver.MagneticPhysics
-.set_infinite_elements): its FeatureTypes (2D, 2D transient, 2D H formulation, 3D scalar potential,
-the two 3D edge-element types) over the shared factory of model.definition_infinite (Params, apply, shared validation)
-with the magnetic texts, the external-field centring rule, the entity rules and the memory estimates; the map itself is
-fem.infinite_elements, the solvers apply it in their assembly (system_fem / solver_ac_fem curl blocks,
-solver_transient_fem layer blocks, h_formulation mapped Whitney masses and curl weights, solver_fem3d stiffness,
-nedelec_common3d mapped curl / mass coefficients). Imports no cupy at module level."""
+and magnetic_fields_h_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d, magnetic_fields_transient_3d
+and magnetic_fields_h_transient_3d on tetrahedra; magnetostatics also on planar rectangular cells, a 'cartesian' frame:
+solver.MagneticPhysics.set_infinite_elements): its FeatureTypes (2D, 2D triangles only, 2D transient, 2D H formulation,
+3D scalar potential, the two 3D edge-element A types, the 3D H formulation) over the shared factory of
+model.definition_infinite (Params, apply, shared validation) with the magnetic texts, the external-field centring rule,
+the entity rules and the memory estimates; the map itself is fem.infinite_elements, the solvers apply it in their
+assembly (system_fem / solver_ac_fem curl blocks, solver_transient_fem layer blocks, h_formulation mapped Whitney
+masses and curl weights, solver_fem3d stiffness, nedelec_common3d mapped curl / mass coefficients, h_formulation3d
+mapped Whitney masses and curl tensors). Imports no cupy at module level."""
 from functools import partial
 
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
@@ -21,8 +22,9 @@ from ...model.geometry import expand_entities
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue
 
 __all__ = ('INFINITE_ELEMENTS_2D', 'INFINITE_ELEMENTS_2D_TRIANGLES', 'INFINITE_ELEMENTS_3D', 'INFINITE_ELEMENTS_AC_3D',
-           'INFINITE_ELEMENTS_FEATURE', 'INFINITE_ELEMENTS_H_2D', 'INFINITE_ELEMENTS_TRANSIENT_2D', 'INFINITE_ELEMENTS_TRANSIENT_3D',
-           'has_infinite_elements')
+           'INFINITE_ELEMENTS_FEATURE', 'INFINITE_ELEMENTS_H_2D', 'INFINITE_ELEMENTS_H_3D',
+           'INFINITE_ELEMENTS_TRANSIENT_2D',
+           'INFINITE_ELEMENTS_TRANSIENT_3D', 'has_infinite_elements')
 
 _DESCRIPTION = (
     'Infinite-element domain: the selected domain objects form a layer around the modelled region (a frame of '
@@ -366,3 +368,78 @@ INFINITE_ELEMENTS_H_2D = infinite_elements_feature_type(
     three_d=False, summary=_NEDELEC_SUMMARY, description=_H_2D_DESCRIPTION, centre_note=_CENTRE_NOTE,
     mirror_reason=_MIRROR_REASON, centred_on_mirrors=_external_field, validate=_h_2d_issues,
     memory_estimate=_h_2d_memory)
+
+
+# ---- magnetic_fields_h_transient_3d (3D H formulation, Whitney edges) ----
+_H_3D_DESCRIPTION = (
+    'Infinite-element domain (3D H formulation): the selected domain objects form a layer around the modelled region '
+    "(a frame of boxes for 'cartesian', a spherical or cylindrical shell for the others, e.g. a difference of two "
+    'spheres) whose coordinates are stretched onto the unbounded exterior, so the open-space field is modelled in a '
+    "small window. Map: depth s into the layer from its inner surface -> s' = s P / (P - s), P = pole_distance (0 = "
+    "the layer thickness: the outer surface at infinity, the default); slope 1 at the inner surface. 'cartesian' "
+    "stretches each axis beyond the inner box (faces without a layer, e.g. mirror planes, are not stretched); "
+    "'cylindrical' radially about the line through the centre along `axis` plus the end caps; 'spherical' radially "
+    'about the centre. The inner surface of a radial layer must be a sphere / cylinder about the centre (checked at '
+    "build). Weak form: in the layer H is the covariant pullback F^T H' (the edge circulations unchanged) and J = curl "
+    "H the contravariant det F F^-1 J', so its edge-element mass takes mu0 det F F^-1 F^-T and its curl term rho_air "
+    'F^T F / det F, at a rule 2 degrees higher; the layer joins the constant part of the step operator (the kept '
+    'factor and its reuse are unchanged). The tangential field of the outer surface and every edge of the elements '
+    'beyond it (the corners of a shell inscribed in the window) are held at 0; magnetic_insulation on a stretched '
+    'window face is a build error. The layer is air (mu_dc = 1, sigma_dc = 0: only the air_resistivity), no '
+    'superconductor, saturating material or probe in it or beyond it (build errors; features sharing domain objects '
+    'with the layer: validation errors); no conductor feature (a 3D transport conductor crosses the window, which the '
+    'layer closes) and no periodic / sector condition beside it. With external_field the field is applied at '
+    'infinity: the unknown is the total H in the modelled region and the reduced H - f(t) B0 / mu0 in the layer, '
+    'joined by a lift on the interface edges; the applied field enters through its Faraday field E0 = -df/dt B0 x (x '
+    '- c) / 2 (c = the layer centre) on the interface faces, so normal B and tangential E stay continuous without an '
+    'integral over the exterior. Faces of the modelled region that hold the field keep it; a magnetic_insulation / '
+    'odd mirror face needs the field along it and the centre on its plane, a perfect_magnetic_conductor / symmetry / '
+    'even mirror face a field crossing it at right angles (build errors). Its DC limit is the magnetostatics_3d '
+    "field with the same layer ('linear' discretization). Totals: energies and losses include the layer (with "
+    'external_field the energy of the reduced field there, the input the work of the applied field through the '
+    'interface: the energy balance stays exact); the magnetic moment is that of the modelled region. Element fields '
+    'read 0 in the layer and beyond. One per physics.')
+_H_3D_DOMAIN_FEATURES = ('superconductor',)   # a conductor feature is refused anywhere (_h_3d_issues)
+_H_3D_LAYER_CHUNK = 10_000   # = h_formulation3d.LAYER_CHUNK (layer elements per rule-point stack)
+_H_3D_RULE_POINTS = 14       # the layer's rule (degree 4: the 14-point tetrahedron rule)
+_H_3D_POINT_VALUES = 62      # float64 per layer rule point of one stack: points, mapped points, Whitney functions (18),
+#                              F, F^-1, the mass and curl tensor factors (9 each), weights
+
+
+def _h_3d_issues(vctx, physics_spec, feature_spec, values, path) -> list:
+    """The edge-element rules (superconductor domains sharing objects with the layer, a periodic / sector condition
+    beside it) and any conductor feature beside the layer (errors)."""
+    issues = _nedelec_issues(vctx, physics_spec, feature_spec, values, path, domain_features=_H_3D_DOMAIN_FEATURES)
+    for feature in physics_spec.features:
+        if feature.enabled and feature.type == 'conductor':
+            issues.append(Issue('error', path, f"conductor '{feature.name}' beside infinite elements is not supported "
+                                               'by this physics (a 3D transport conductor crosses the window, which '
+                                               'the layer closes): truncate the window without the layer'))
+    return issues
+
+
+def _h_3d_memory(values, n_selected_cells, mesh):
+    """Host bool masks of the layer, its inner region and outside (per element) and the solver's position masks; the
+    layer's unit-mu0 mapped Whitney masses (6 x 6), curl tensors and mapped resistivities (3 x 3 each) per layer
+    element; the rule-point arrays of one LAYER_CHUNK stack; beside an external field the lift, M_layer g, the
+    interface load and their difference (float64 per edge), the lift's J (3 float64 per element) and the interface
+    search over the mesh faces (int64 element pairs and masks, ~2 faces per element)."""
+    elements = int(getattr(mesh, 'n_elements', 0))
+    edges = int(getattr(mesh, 'n_edges', 0)) or 2 * elements
+    faces = int(getattr(mesh, 'n_faces', 0)) or 2 * elements
+    layer = int(n_selected_cells)
+    return MemoryEstimate.from_items(host_items=(
+        ('infinite-element masks (host bool)', 5 * BOOL_BYTES * elements + BOOL_BYTES * edges),
+        ('infinite-element mapped Whitney masses and curl tensors (host float64)',
+         layer * (36 + 9 + 9) * FLOAT64_BYTES + 3 * INT64_BYTES * elements),
+        ('infinite-element layer quadrature of one stack (host float64)',
+         min(layer, _H_3D_LAYER_CHUNK) * _H_3D_RULE_POINTS * _H_3D_POINT_VALUES * FLOAT64_BYTES),
+        ('infinite-element external-field lift, interface load and lift J (host float64)',
+         FLOAT64_BYTES * (_H_LIFT_VECTORS * edges + 3 * elements)),
+        ('infinite-element interface-face search (host int64)', 5 * INT64_BYTES * faces)))
+
+
+INFINITE_ELEMENTS_H_3D = infinite_elements_feature_type(
+    three_d=True, summary=_NEDELEC_SUMMARY, description=_H_3D_DESCRIPTION, centre_note=_CENTRE_NOTE,
+    mirror_reason=_MIRROR_REASON, centred_on_mirrors=_external_field, validate=_h_3d_issues,
+    memory_estimate=_h_3d_memory)

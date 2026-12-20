@@ -14,7 +14,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   bh_curve Params with H-formulation help texts and the superconductor FeatureType of
   `definition_magnets.superconductor_feature(grids, description=)`; its saturation helpers `h_saturation_issues`,
   `add_h_bh_curves`, `h_saturable_fraction` are public for the 3D type), then magnetic_fields_h_transient_3d
-  (`definition_h3d.py`, tetrahedra; the magnetostatics_3d mu_dc, J_s and bh_curve and AC 3D sigma_dc Params), then
+  (`definition_h3d.py`, tetrahedra; the magnetostatics_3d mu_dc, J_s and bh_curve and AC 3D sigma_dc Params, the
+  `INFINITE_ELEMENTS_H_3D` feature of `infinite_elements.py`), then
   magnetostrictive_vibration
   (`definition_vibration.py`, triangles; it reuses the mechanics and magnetic material Params). Both transient
   types also register `definition_machine`'s machine_outputs / machine_series (rotating-machine post-processing).
@@ -308,8 +309,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   beside a translation (it needs the one rotational sector condition: "Sector band" below), axisymmetric models
   except a z translation, a PML ring on a cut face, Nedelec degree 2 (face dofs would map by 2 x 2 blocks).
 - Combinations refused at build (both orders; the features were written in parallel and share no dof numbering):
-  periodic / sector beside infinite elements (2D system, 3D scalar potential, AC 3D, transient 2D, H 2D; transient 3D
-  allows it: `periodic_layers`, below) or beside thin layers / gaps /
+  periodic / sector beside infinite elements (2D system, 3D scalar potential, AC 3D, transient 2D, H 2D, H 3D;
+  transient 3D allows it: `periodic_layers`, below) or beside thin layers / gaps /
   impedance boundaries on triangles; a periodic_steady_state study beside demagnetizing magnets or superconductors
   (validation and `periodic_fem._refuse`; periodic ties are solved there); the coil impedance matrix beside thin
   layers or periodic ties (2D) / periodic ties (AC 3D); infinite elements beside thin layers / impedance boundaries (AC
@@ -1131,7 +1132,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `FEMDiffusionSystem3D.stretch`) and the Nedelec types magnetic_fields_ac_3d / magnetic_fields_transient_3d
   (`nedelec_common3d`: feature types `INFINITE_ELEMENTS_AC_3D` / `_TRANSIENT_3D` with their own texts, entity rules
   and memory), magnetic_fields_transient on triangles (`INFINITE_ELEMENTS_TRANSIENT_2D`, below) and
-  magnetic_fields_h_transient (`INFINITE_ELEMENTS_H_2D`: its own section below). Rectangular cells: planar
+  magnetic_fields_h_transient (`INFINITE_ELEMENTS_H_2D`) and magnetic_fields_h_transient_3d (`INFINITE_ELEMENTS_H_3D`),
+  each a bullet in its own section below. Rectangular cells: planar
   magnetostatics only (`INFINITE_ELEMENTS_2D` lists TENSOR_MESH; magnetic_fields_ac takes the triangles-only copy
   `INFINITE_ELEMENTS_2D_TRIANGLES`, its tensor solver and MagneticPhysics3D raise NotImplementedError pointing to the
   element meshes).
@@ -1195,7 +1197,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   definition_ac3d; it also runs the transient type); magnetic_fields_transient 2D: a conducting cylinder in a
   stepped field after ~3 tau (DC limit = the open-space closed form) plus an energy-balance check
   (`magnetic_transient_infinite_elements`, tolerances uncalibrated; the same layout in the H formulation:
-  `magnetic_h_infinite_elements` in selftests_h_formulation.py). A spherical layer needs >= 3 P2 elements
+  `magnetic_h_infinite_elements` in selftests_h_formulation.py; 3D H: `magnetic_h3d_infinite_elements`, below). A
+  spherical layer needs >= 3 P2 elements
   across it: with two the mapped dipole is ~10 % too stiff (3D sphere: B inside +3 % of B0). Rectangular cells:
   `magnet_tensor_infinite_bifilar_energy` (square conductors, GMD closed form, 1e-2 uncalibrated, truncated run).
 
@@ -1611,6 +1614,24 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   magnetic_moment (of the unfolded window, about its centre, air currents included), per superconductor / conductor
   _magnetization_x / _y / _z per volume of the joined region, per conductor _current (joined) and _voltage. The
   moment is 1/2 int r x J: a current leaving through insulation faces (a 1D slab) shows HALF of <H> - H_a.
+- Infinite elements (`set_infinite_elements`, feature `INFINITE_ELEMENTS_H_3D`), the 2D bullet in 3D: H = F^T H', J =
+  det F F^-1 J'; per layer element (`_layer_positions` order) the unit-mu0 mapped Whitney mass `_layer_mass_unit` and,
+  J being constant per element, `_layer_resistive` = rho_air T / |K| with T = int F^T F / det F (`_layer_geometry`,
+  rule quadrature_degree(2), LAYER_CHUNK stacks). `_build` zeroes mu and rho on the layer and beyond (`_hidden`) in the
+  regular chunks and ADDS the mapped blocks to group 0 (constant part, kept-factor reuse unchanged); every E of the
+  linear law goes through `_linear_field` (`_law`, the line-search curvature): a new pass that multiplies J by
+  `_rho` alone is wrong in the layer. Held at 0: every edge beyond the layer and the layer's outer-surface faces
+  (`_surface_face`: layer-owned, on a stretched side, all corners `on_outer_surface`; natural there raises); only
+  `_inner_edge` held edges take the applied profile, layer faces skip the closure check. External field
+  (`_bind_infinite_external`): lift g on the interface edges (inner and layer), `_lift_current` per layer element,
+  the interface load over the inner / layer faces of Faraday's E0 / f' = -B0 x (x - c) / 2 (n_L out of the layer,
+  triangle rule 2); refused: n x E0 != 0 on a natural face, n x B0 != 0 on a held-at-zero face (beyond-owned faces
+  exempt). `_current(values, offset)`, rate (L - M_L g) in the history term, `_history` (t, h, lift factor), the saved
+  `lift_factor` and the energy terms (`_HStep3.lift / .layer`, `_lift_stored`) are the 2D ones. Element fields and
+  `_element_current` (the moment) read 0 on `_hidden`. Refused (build, both orders where it applies): anything but air
+  in or beyond the layer (mu 1, sigma 0, no superconductor / saturable / bh_curve), any conductor feature (3D
+  conductors cross the window the layer closes), probes in or beyond it, periodic conditions. DC limit = the P1
+  reduced scalar potential of magnetostatics_3d with the same layer (the self-test's reference).
 
 ## Curie law (`curie.py`, coupling heat_magnetic_curie in coupling/definitions_curie)
 - Scaling law only (no temperature axis on MaterialTable): M_s(T) / M_s(T_ref) = s =
@@ -1781,7 +1802,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`magnetic_h3d_periodic_slab_step`, the 3D twin of `magnetic_h_periodic_slab_step`): copper filling a 2 x 2 x 32
   cube window (half the A case's cube), x and y periodic (3 x 2 copies), the stepped field on the z faces against the
   slab series (probe, loss x 6, balance); plus a scripted half-turn antiperiodic sector (a Kuhn half box mirrored
-  across the y_lo midpoint) against its full model (element B / J, energies).
+  across the y_lo midpoint) against its full model (element B / J, energies). A sixth case
+  (`magnetic_h3d_infinite_elements`): the mu 10 block of `magnetic_ac_3d_infinite_elements` in a constant B_x inside
+  the cartesian layer, 4 backward-Euler steps of rho_air dt / (mu0 h^2) ~ 1e7, B_abs probes against magnetostatics_3d
+  'linear' with the same mesh and layer (the DC limit: equal up to relaxation and round-off), the truncated window
+  >= 2x worse, the energy balance.
 - `selftests_curie.py` (coupling/definitions_curie): the law, the scaled tables against tables rebuilt with B - mu0 H
   x s and the AC effective reluctivity of the rebuilt table (no run); a 1D core between two current sheets (P2,
   linear A: exact) from iron to air above T_c, and a magnet with all faces PMC (B = B_r(T)) in

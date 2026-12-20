@@ -17,18 +17,23 @@ end current V / (R + R_bar), the bar voltage, the field's input energy against t
 balance).
 Case five, one run and a scripted pair: a copper slab periodic along x and y (periodic conditions) under a stepped
 field against the 1D diffusion series (probe, loss with the copies, energy balance), and a half-turn antiperiodic
-sector against its full model (element B and J, energies). Registered by definition_h3d (H3D_SELFTEST_CASES)."""
+sector against its full model (element B and J, energies).
+Case six, three runs: a permeable block in a constant field inside a cartesian infinite-element layer against
+magnetostatics_3d (P1) with the same layer (the DC limit: B_abs probes, the energy balance) and the truncated window.
+Registered by definition_h3d (H3D_SELFTEST_CASES)."""
 import cmath
 import math
 
 import numpy as np
 
 from ...core.constants import MU0, TETRAHEDRON_MESH
-from ...model.schema import GLOBAL_DERIVED_OPERATION, TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.selftest_helpers import SubChecks
+from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.selftest_helpers import SubChecks, last_value
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
-from .selftests_3d import _box
+from .selftests_3d import MAGNETOSTATICS_3D_TYPE_NAME, _box
+from .selftests_infinite import (_IMPROVEMENT, _NEDELEC_BLOCK_MU, _NEDELEC_CELL, _NEDELEC_FIELD, _NEDELEC_UNIT,
+                                 _nedelec_window, _units)
 from .selftests_transient3d import _SLAB_CELL as _STEP_CELL
 from .selftests_transient3d import _SLAB_FIELD as _STEP_FIELD
 from .selftests_transient3d import _SLAB_RANGE as _STEP_RANGE
@@ -592,6 +597,83 @@ def _check_periodic_step(results_by_name):
     return checks.result(loss_power_expected_W=expected, turn_loss_energy_J=full_scalars['loss_energy'],
                          turn_elements=[sector.domain.mesh.n_elements, full.domain.mesh.n_elements])
 
+
+# ---- infinite elements: the permeable block of selftests_infinite's edge-element case in a constant field ----
+# Half model (symmetry on x_lo, B0 along x normal to it), builtin Kuhn cubes of 2 units, the modelled region 6 x 10 x
+# 10 units inside a cartesian frame layer 6 units thick on the other five faces. Without a conductor the H
+# formulation relaxes to a curl-free H = grad psi whose discrete div(mu H) and interface load are those of the P1
+# reduced scalar potential of magnetostatics_3d with the same layer (the Whitney mass of gradients is the P1 stiffness
+# at the same rule): the two agree to the relaxation and round-off.
+_LAYER_DT = 1e-7                       # s: rho_air dt / (mu0 h^2) ~ 1e7 (the stretched outer cells ~1e3)
+_LAYER_STEPS = 4                       # backward-Euler steps (each leaves <= ~1e-3 of the slowest curl mode)
+_LAYER_PROBES = {'block': (0.6, 5.1, 5.6), 'air': (4.6, 5.1, 5.6)}   # units from (0, offset, offset): off cube faces
+_LAYER_TOLERANCE = 1e-5                # |B_abs - B_abs reference| / B0: the relaxation, round-off and float32 fields
+_LAYER_BALANCE = 1e-6                  # |energy_balance_error| / input_energy (the input: the applied field's work)
+_LAYER_IMPROVEMENT = _IMPROVEMENT      # worst layer error / worst truncated-window error
+
+
+def _layer_spec(type_name, layer):
+    """The block in B_x = _NEDELEC_FIELD: 'layer' True: the window with the cartesian frame layer (selection 'layer' =
+    window minus the modelled region, centred on the symmetry plane); False: the modelled region alone (the field held
+    on its faces). type_name: this physics (constant waveform, backward Euler) or magnetostatics_3d ('linear': P1, the
+    DC limit)."""
+    size, (low, high) = _nedelec_window(layer)
+    offset = low[1] / _NEDELEC_UNIT
+    centre = 0.5 * (low[1] + high[1])
+    applied = {'B_x': _NEDELEC_FIELD, 'B_y': 0.0, 'B_z': 0.0}
+    if type_name == H3D_TYPE_NAME:
+        applied['waveform'] = 'constant'
+    geometry = [_box('block', _units(0, offset + 2, offset + 2), _units(4, offset + 8, offset + 8))]
+    features = [FeatureSpec('midplane', 'symmetry', ['x_lo']),
+                FeatureSpec('applied', 'external_field', ['all'], applied)]
+    for name, (x, y, z) in _LAYER_PROBES.items():
+        geometry.append(GeometrySpec(f'p_{name}', 'point', dict(zip('xyz', _units(x, offset + y, offset + z)))))
+        features.append(FeatureSpec(f'probe_{name}', 'probe', [f'p_{name}'], {'component': 'B_abs'}))
+    if layer:
+        geometry += [_box('window_box', (0.0, 0.0, 0.0), size), _box('region', low, high),
+                     GeometrySpec('layer', 'difference', {'base': 'window_box', 'subtract': ['region']})]
+        features.append(FeatureSpec('open_space', 'infinite_elements', ['layer'],
+                                    {'geometry_type': 'cartesian', 'center_x': 0.0, 'center_y': centre,
+                                     'center_z': centre}))
+    if type_name == H3D_TYPE_NAME:
+        settings = {'time_step': _LAYER_DT, 'time_scheme': 'backward_euler'}
+        study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _LAYER_DT * _LAYER_STEPS})
+        derived = [_value('E_in', 'input_energy'), _value('balance_error', 'energy_balance_error')]
+    else:
+        settings, study, derived = {'discretization': 'linear'}, StudySpec(type=STATIONARY_STUDY), []
+    return ModelSpec(
+        title=f"Self-test: a permeable block in a field, {'infinite elements' if layer else 'truncated'} "
+              f'({type_name})',
+        domain=DomainSpec(size_x=size[0], size_y=size[1], size_z=size[2]), geometry=geometry,
+        materials=[MaterialSpec('block', properties={'mu_dc': _NEDELEC_BLOCK_MU}, selection=['block'])],
+        physics=[PhysicsSpec(_PHYSICS, type_name, settings=settings, features=features)],
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_NEDELEC_CELL,
+                         mesher='builtin')],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=study, derived_values=derived)
+
+
+def _layer_runs():
+    return {'layer': _layer_spec(H3D_TYPE_NAME, True), 'reference': _layer_spec(MAGNETOSTATICS_3D_TYPE_NAME, True),
+            'truncated': _layer_spec(H3D_TYPE_NAME, False)}
+
+
+def _check_layer(results_by_name):
+    """Per probe |B_abs(layer) - B_abs(reference)| / B0, the worst of them against the truncated window's worst, the
+    energy balance of the layer run."""
+    checks = SubChecks()
+    values = {run: {name: last_value(results_by_name[run], _PHYSICS, f'probe_{name}') for name in _LAYER_PROBES}
+              for run in ('layer', 'reference', 'truncated')}
+    errors = {run: {name: abs(values[run][name] - values['reference'][name]) / _NEDELEC_FIELD
+                    for name in _LAYER_PROBES} for run in ('layer', 'truncated')}
+    for name, error in errors['layer'].items():
+        checks.add_error(f'{name}_B_vs_magnetostatics_3d', error, _LAYER_TOLERANCE)
+    worst, truncated = max(errors['layer'].values()), max(errors['truncated'].values())
+    checks.add_error('vs_truncated', worst / truncated if truncated > 0.0 else math.inf, _LAYER_IMPROVEMENT)
+    layer = results_by_name['layer'].summary()['derived']
+    checks.add_error('energy_balance', abs(float(layer['balance_error'])) / abs(float(layer['E_in'])), _LAYER_BALANCE)
+    return checks.result(B_abs=values, truncated_errors=errors['truncated'])
+
+
 H3D_SELFTEST_CASES = (
     SelfTestCase(
         name='magnetic_h3d_slab_and_uniform_field',
@@ -713,4 +795,25 @@ H3D_SELFTEST_CASES = (
             f'{_TURN_TOLERANCE:g}), magnetic, loss and input energy (relative {_TURN_TOLERANCE:g}: two direct solves '
             'of one discrete problem).'),
         specs=lambda: {'run': _periodic_step_spec()}, check=_check_periodic_step),
+    SelfTestCase(
+        name='magnetic_h3d_infinite_elements',
+        label='Magnetic fields, H formulation 3D: a permeable block in a field inside an infinite-element layer '
+              'against magnetostatics_3d',
+        description=(
+            'magnetic_fields_h_transient_3d on builtin Kuhn cubes of '
+            f'{_NEDELEC_CELL * 1e6:g} um: the external-field layout of magnetic_ac_3d_infinite_elements (half model, '
+            f'symmetry on x_lo; a mu_dc {_NEDELEC_BLOCK_MU:g} block of 4 x 6 x 6 x {_NEDELEC_UNIT * 1e6:g} um in a 6 x '
+            '10 x 10 unit region inside a cartesian infinite_elements frame 6 units thick on the other five faces, '
+            'centred on the symmetry plane), a constant external_field B_x = '
+            f'{_NEDELEC_FIELD:g} T (normal to the plane) applied at infinity from t = 0+, {_LAYER_STEPS} '
+            f'backward-Euler steps of {_LAYER_DT:g} s (rho_air dt / (mu0 h^2) ~ 1e7: the air currents die, the '
+            'discrete div(mu H) and the interface load fix the gradient part). That DC limit is the P1 reduced scalar '
+            "potential: B_abs at a probe in the block and one in the air beside it against magnetostatics_3d "
+            f"('linear', the same mesh and layer; |dB| / B0 <= {_LAYER_TOLERANCE:g}: the relaxation, round-off and "
+            'float32 fields), the worst of them at most '
+            f'{_LAYER_IMPROVEMENT:g} x the worst error of the H run on the modelled region alone (the applied field '
+            'held on its faces), |energy_balance_error| / input_energy <= '
+            f'{_LAYER_BALANCE:g} (the input: the work of the applied field through the interface). error = the '
+            'largest error over its tolerance; tolerance 1.'),
+        specs=_layer_runs, check=_check_layer),
 )
