@@ -723,7 +723,7 @@ CURRENTS_TRANSIENT_SELFTEST_CASES = (
             'reverse at the end). The circuit result\'s step times (within 1e-9 time_step), its V(t) and V(a) '
             'series and the terminal voltage series (of the pulse level) and the terminal current series against '
             f'the reference diode current (of its peak), each within {_DIODE_TOLERANCE:g} (both engines run the '
-            'same Newton of core.circuit_mna; set before a first run: uncalibrated).'),
+            'same Newton of core.circuit_mna).'),
         specs=lambda: {'run': _diode_spec()}, check=_check_diode),
     SelfTestCase(
         name='currents_transient_ferroelectric',

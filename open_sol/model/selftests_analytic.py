@@ -859,7 +859,7 @@ ANALYTIC_SELFTEST_CASES = (
                     'step and a small step left untouched; the limiting round trip of diode (also the reflected '
                     'breakdown limiting), nmos and npn: limited, equal to the evaluation at the limited junctions '
                     'linearised back (1e-10), different from the unlimited value, bit-identical to it at convergence. '
-                    'Tolerances uncalibrated. error = number of failed sub-checks, tolerance 0.',
+                    'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_core_circuit_check('check_circuit_device_jacobians'),
         max_wall_time=10.0),
@@ -905,7 +905,7 @@ ANALYTIC_SELFTEST_CASES = (
         description='CPU checks of core.circuit_transient.simulate_transient (no model run): an RC step (tau = 1 ms) '
                     'with fixed steps tau / 10 and tau / 20 over 2 tau: the final error falls 1.6-2.4x for backward '
                     'Euler and 3-5x for BDF2 and TR-BDF2; adaptive BDF2 (tolerance 1e-4) RC and RL steps within 2e-3 '
-                    'of 1 - exp(-t / tau) and tau read from the 1 - 1/e crossing (5e-3). Tolerances uncalibrated. '
+                    'of 1 - exp(-t / tau) and tau read from the 1 - 1/e crossing (5e-3). '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_core_circuit_check('check_circuit_linear_transients'),
@@ -918,7 +918,7 @@ ANALYTIC_SELFTEST_CASES = (
                     'source, GAMMA 0) in saturation beta / 2 (VGS - VT)^2 (1 + lambda VDS) at three biases, in the '
                     'linear region and cut off, a pmos in saturation, and an npn with IC = IS exp(VBE / VT) (1 + VCB / '
                     'VAF) (Gummel-Poon\'s Early factor: VCB, not VCE) and IB = IC0 / BF at three biases (1e-6 + '
-                    'gmin 1e-11 A). Tolerances uncalibrated. error = number of failed sub-checks, tolerance 0.',
+                    'gmin 1e-11 A). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_core_circuit_check('check_circuit_nonlinear_dc'),
         max_wall_time=10.0),
@@ -931,8 +931,8 @@ ANALYTIC_SELFTEST_CASES = (
                     'RON 10 mohm at D = 0.5 and 100 kHz, freewheeling diode, 100 uH, 10 uF, 2 ohm) started from IC= '
                     'near its averaged steady state, over 20 periods: mean output over the last 5 periods within 2 % '
                     'of D Vin - (1 - D) Vd - D RON I (Vd of the diode at the load current), mean inductor current '
-                    'within 2 % of Vout / R, inductor ripple within 10 % of (Vin - RON I - Vout) D T / L. Tolerances '
-                    'uncalibrated. error = number of failed sub-checks, tolerance 0.',
+                    'within 2 % of Vout / R, inductor ripple within 10 % of (Vin - RON I - Vout) D T / L. '
+                    'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_core_circuit_check('check_circuit_switching_transients'),
         max_wall_time=60.0),
@@ -946,7 +946,7 @@ ANALYTIC_SELFTEST_CASES = (
                     'control right after each edge, CircuitSystem start probe, reports a start event instead of '
                     'endless retakes), the switch flips on the step that starts at each edge (the step before ends '
                     'on it within 1e-12 of t_end; two start events, no inside event) and v(out) follows the '
-                    'piecewise RC charging (tau 1 ms on, ROFF leakage off) within 2e-3 V. Tolerances uncalibrated. '
+                    'piecewise RC charging (tau 1 ms on, ROFF leakage off) within 2e-3 V. '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_core_circuit_check('check_circuit_switch_ideal_edge'),

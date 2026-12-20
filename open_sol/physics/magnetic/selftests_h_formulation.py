@@ -553,7 +553,7 @@ H_FORMULATION_SELFTEST_CASES = (
                      f'- W(H0)) V, W the co-energy int_0^H0 B dH (relative {_SAT_TOLERANCE:g}: the saturable point '
                      'quadrature, planar and r-weighted, and the stored energy int H dB), the probed B_y = B(H0) '
                      f'H0_y / |H0| (relative {_SAT_FLUX_TOLERANCE:g}: float32), |energy_balance_error| / input_energy '
-                     f'<= {_SAT_BALANCE_TOLERANCE:g}. Tolerances set before a first run (uncalibrated).'),
+                     f'<= {_SAT_BALANCE_TOLERANCE:g}.'),
         specs=lambda: {'planar': _saturable_spec(False), 'axisymmetric': _saturable_spec(True)},
         check=_check_saturable),
     SelfTestCase(
@@ -605,7 +605,6 @@ H_FORMULATION_SELFTEST_CASES = (
                      f'(sphere), |B - B_exact| / B0 <= {_TRANSIENT_TOLERANCE:g}; the cylinder in the window without '
                      'the layer (the field held on its edge) must be clearly worse (worst error ratio <= '
                      f'{_IMPROVEMENT:g}); |energy_balance_error| / input_energy <= {_LAYER_BALANCE_TOLERANCE:g} in '
-                     'the layer runs (the reduced field in the layer, the lift work and the interface load). '
-                     'Tolerances set before a first run (uncalibrated).'),
+                     'the layer runs (the reduced field in the layer, the lift work and the interface load).'),
         specs=lambda: {run: _layer_spec(run) for run in _LAYER_RUNS}, check=_check_layer),
 )

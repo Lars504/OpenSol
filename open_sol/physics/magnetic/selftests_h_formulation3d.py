@@ -682,7 +682,7 @@ H3D_SELFTEST_CASES = (
             f'(3 B_0)) / (J_c0 d / 2) - H_m (an order check, relative {_SC_BEAN_TOLERANCE:g}: flux creep at n = '
             f'{_SC_INDEX:g}), |energy_balance_error| / loss_energy <= {_SC_BALANCE_TOLERANCE:g} (the Newton residual: '
             'the line search and the step bookkeeping), tape_energy = loss_energy (relative '
-            f'{_SC_REGION_TOLERANCE:g}). Tolerances set before a first run (uncalibrated).'),
+            f'{_SC_REGION_TOLERANCE:g}).'),
         specs=lambda: {name: _superconducting_slab_spec(kim_field) for name, kim_field in _SC_RUNS.items()},
         check=_check_superconducting_slab),
     SelfTestCase(
@@ -711,6 +711,6 @@ H3D_SELFTEST_CASES = (
             '(the sector and its turned copy, nodes merged, materials copied): window_mirror_factor 2, every full '
             'element B and J = -R x the sector element\'s (relative to the largest, '
             f'{_TURN_TOLERANCE:g}), magnetic, loss and input energy (relative {_TURN_TOLERANCE:g}: two direct solves '
-            'of one discrete problem). Tolerances set before a first run (uncalibrated).'),
+            'of one discrete problem).'),
         specs=lambda: {'run': _periodic_step_spec()}, check=_check_periodic_step),
 )

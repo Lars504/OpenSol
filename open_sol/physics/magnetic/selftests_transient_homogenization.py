@@ -552,7 +552,6 @@ TRANSIENT_HOMOGENIZATION_3D_CASES = (
                      'against the continuous step responses mu0 H0 (1 - exp(-t / tau)), tau = phi mu0 sigma a^2 / 4, '
                      f'and of the axial series within {_RING_EXACT_TOLERANCE:g} mu0 H0, litz_proximity_loss and '
                      'homogenized_loss_energy against the replays x the volume of each law '
-                     f'{_BOX_REPLAY_TOLERANCE:g}, |energy_balance_error| / input_energy {_BOX_BALANCE_TOLERANCE:g}. '
-                     'Tolerances set before a first run (uncalibrated).'),
+                     f'{_BOX_REPLAY_TOLERANCE:g}, |energy_balance_error| / input_energy {_BOX_BALANCE_TOLERANCE:g}.'),
         specs=_litz_ring_specs, check=_check_litz_ring),
 )

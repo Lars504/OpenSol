@@ -1647,11 +1647,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   Kuhn ring, axis vs computed rings with inductance_matrix and the AC 3D impedance_matrix, the 'window_face' terminal
   refusals: validation of both families and the tensor grid, the per-face build backstop by finalize only) and
   `selftests_homogenization.py` (registered by definition_ac: formula limits, a resolved vs homogenized lamination
-  stack against the exact 1D solution, a 4 x 4 litz bundle, impedance-matrix reciprocity / superposition). Their
-  model tolerances were set before a first run (uncalibrated). `selftests_transient_homogenization.py` (registered by
-  definition_transient): 8-triangle 1D cuts with uniform B, so the FEM equals a scalar replay of the series
-  (`_replay`); a lamination step against the exact sheet series, a litz bundle against the classical proximity loss
-  (uncalibrated as well); TRANSIENT_HOMOGENIZATION_3D_CASES (registered by definition_transient3d): the same
+  stack against the exact 1D solution, a 4 x 4 litz bundle, impedance-matrix reciprocity / superposition).
+  `selftests_transient_homogenization.py` (registered by definition_transient): 8-triangle 1D cuts with uniform B, so the FEM equals a scalar replay of the series
+  (`_replay`); a lamination step against the exact sheet series, a litz bundle against the classical proximity loss; TRANSIENT_HOMOGENIZATION_3D_CASES (registered by definition_transient3d): the same
   lamination step on a 48-tetrahedron Kuhn box (uniform B_x); the litz tensor law without a run (the region built as
   `_bind_dispersive` builds it against homogenization.py's AC laws); a litz ring (5 x 5 x 1 cubes, zero current) under a
   field step along the coil axis: H stays uniform whatever the per-element law, so each probe follows the replay of
@@ -1687,7 +1685,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `magnetic_transient_3d_displacement_slab` (TRANSIENT_DISPLACEMENT_3D_CASES, definition_transient3d): the
   magnetic_ac_3d_displacement_slab layout stepped (BDF2, 100 steps per period, 5 periods: the ferrite's free modes ring
   down as exp(-sigma t / 2 eps)), its order-1 amplitude against that AC 3D run on the same mesh, the phase against the
-  1D phasor. Tolerances set before a first run (uncalibrated).
+  1D phasor.
 - `selftests_core_loss.py` (registered by definition_ac, definition_ac3d and definition_transient3d) and
   `selftests_transient_motion.py` (definition_transient): air in a held external field gives an exactly uniform B, so
   the AC core-loss totals are checked against density x volume at round-off; the 3D transient twin holds B along a
@@ -1760,7 +1758,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   W) V (the table's reference integrates the rows itself, the J_s one is
   `selftests_h_formulation3d.saturated_stored_energy`: neither calls saturation.py). A cheap normal wire
   driven by V1 through R1 of an external circuit: the DC current V / (R + R_wire), its voltage and the energy balance
-  (circuit probes against the scalars). Tolerances set before a first run (uncalibrated).
+  (circuit probes against the scalars).
   `magnetic_h_periodic_slab_step`: the `selftests_transient3d` slab step in 2D (its constants and series imported:
   one source), a copper strip two triangles wide (half the 3D cell: the Delaunay probe element's centroid sits off the
   centre) filling the window between x_lo -> x_hi periodic faces (3 cells) and y faces holding the stepped external
@@ -1781,8 +1779,7 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   (`magnetic_h3d_periodic_slab_step`, the 3D twin of `magnetic_h_periodic_slab_step`): copper filling a 2 x 2 x 32
   cube window (half the A case's cube), x and y periodic (3 x 2 copies), the stepped field on the z faces against the
   slab series (probe, loss x 6, balance); plus a scripted half-turn antiperiodic sector (a Kuhn half box mirrored
-  across the y_lo midpoint) against its full model (element B / J, energies). Tolerances set before a first run
-  (uncalibrated).
+  across the y_lo midpoint) against its full model (element B / J, energies).
 - `selftests_curie.py` (coupling/definitions_curie): the law, the scaled tables against tables rebuilt with B - mu0 H
   x s and the AC effective reluctivity of the rebuilt table (no run); a 1D core between two current sheets (P2,
   linear A: exact) from iron to air above T_c, and a magnet with all faces PMC (B = B_r(T)) in

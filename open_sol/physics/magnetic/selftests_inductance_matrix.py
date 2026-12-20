@@ -239,8 +239,7 @@ INDUCTANCE_MATRIX_CASES = (
             f'sqrt(L_aa L_bb) (relative {_SUBCKT:g}) with its length comment. Saturating: L against the closed form '
             'at the SECANT permeability |B| / H(|B|) of the band\'s solved B (B_y at its centre, H by bisection on the '
             f'curve; relative {_SATURATING:g}: the float32 B), and the differential permeability\'s matrix must miss '
-            f'it by >= {_DISCRIMINATION * _SATURATING:g}. Both: L symmetric and the asymmetry key <= {_SYMMETRY:g}. '
-            'Tolerances set before a first run (uncalibrated).'),
+            f'it by >= {_DISCRIMINATION * _SATURATING:g}. Both: L symmetric and the asymmetry key <= {_SYMMETRY:g}.'),
         specs=lambda: {run: _matrix_spec(run) for run in _CURRENTS}, check=_check_matrix),
     SelfTestCase(
         name='magnet_fem_inductance_reciprocity',
