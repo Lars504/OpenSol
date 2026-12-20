@@ -112,7 +112,12 @@ and inductance of the step (Z = depth S^-1 plus the held-profile terms). Converg
 nonlinear_tolerance and the circuit currents settled (a linear field: one coupled solve per step); otherwise the field
 is lifted onto the new currents and takes the constrained Newton step with its line search. The held profile moves
 with the circuit current within a step, so the tangent's unmasked held columns K[:, held] are kept beside it
-(_held_coupling)."""
+(_held_coupling).
+
+Force and torque (force_calculation, physics/magnetic/body_force.py): host_stress_fields hands the accepted step's
+element-mean B and H (host float64 per mesh element) to the Maxwell-stress surface totals; step recorders
+(add_step_recorder: the per-step ForceSeries) record after every accepted sub-step. A body whose stress surface reads
+an infinite-element layer or the elements beyond it (element fields 0 there) raises (refuse_hidden_surfaces)."""
 import math
 from collections import namedtuple
 from dataclasses import dataclass, field
@@ -170,6 +175,19 @@ _A, _B = np.array([1, 2, 0]), np.array([2, 0, 1])
 # the energy bookkeeping or None
 _HStep = namedtuple('_HStep', 'time dt values history scale current field currents multipliers voltages held_power '
                               'iterations saturable saved lift layer')
+
+
+def refuse_hidden_surfaces(recorders, hidden, label) -> None:
+    """ValueError when a step recorder's stress surface (its `surface.items`: a force_calculation body,
+    model.definition_force) reads an element of the host bool (n_elements,) `hidden` mask (an infinite-element layer
+    and the elements beyond it, whose element fields read 0): the body lies beyond the layer. Shared with
+    h_formulation3d."""
+    for recorder in recorders:
+        surface = getattr(recorder, 'surface', None)
+        if surface is not None and hidden[np.asarray(surface.items, dtype=np.int64)].any():
+            raise ValueError(f"{label}: force_calculation '{recorder.name}' reads the stress of elements in it or "
+                             'beyond it, where the element fields read 0 (the layer holds the mapped field): select a '
+                             'body inside the modelled region')
 
 
 class FieldNotConverged(RuntimeError):
@@ -349,6 +367,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._lift_energy = 0.0
         self._net_zero = False   # planar transport currents beside the layer must sum to zero (_bind_infinite)
         self.superconductors, self.conductors, self.probes = [], [], []
+        self.step_recorders = []      # record(solver) / clear(): model.definition_force.ForceSeries (add_step_recorder)
         self.external = None
         self.circuit = None           # core.circuit.FieldCircuit of an external_circuit feature (its X elements: the
         #                               conductors with drive 'circuit')
@@ -402,9 +421,11 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
             self._linear_key = None
 
     def reset_records(self) -> None:
-        """RerunSolver (reused sweep build): back to rest at t = 0 and the probe series cleared."""
+        """RerunSolver (reused sweep build): back to rest at t = 0, the probe series and step recorders cleared."""
         for probe, *_ in self.probes:
             probe.clear()
+        for recorder in self.step_recorders:
+            recorder.clear()
         self._rest()
         self._linear_key = None
 
@@ -488,6 +509,26 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         if self._owns_host_solver:
             counters.update(self.host_solver.work_counters())
         return counters
+
+    def host_stress_fields(self) -> tuple:
+        """((B_x, B_y), (H_x, H_y)) host float64 views (n_elements,) of the latest accepted step, read only: the
+        element means of the Whitney H and its B (body_force.magnetic_force_fields; axisymmetric the (r, z) parts; 0
+        outside the window and in an infinite-element layer and beyond it, which _bind_infinite keeps out of every
+        recorder's stress surface)."""
+        values = self._element_values
+        return (values['B_x'], values['B_y']), (values['H_x'], values['H_y'])
+
+    def add_step_recorder(self, recorder):
+        """Call recorder.record(self) after every accepted (sub-)step (fields, energies and conductor values of its end
+        committed) and recorder.clear() on reset_records (model.definition_force.ForceSeries); a recorder with a
+        `surface` (core.maxwell_stress.SurfaceFaces) must not read an infinite-element layer or the elements beyond it
+        (checked here and in _bind_infinite: either may come first)."""
+        if self._infinite is not None:
+            hidden = np.zeros(self.window.size, dtype=bool)
+            hidden[self.elements[self._hidden_positions]] = True
+            refuse_hidden_surfaces([recorder], hidden, f'{self._label()}: the infinite-element layer')
+        self.step_recorders.append(recorder)
+        return recorder
 
     def fem_field(self, component) -> tuple:
         """(P0 DofMap, host values per mesh element)."""
@@ -915,6 +956,7 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         if probes:
             raise ValueError(f"{label}: probe '{probes[0]}' lies in it or beyond it, where the element fields read 0 "
                              '(the layer holds the mapped field): place it inside the modelled region')
+        refuse_hidden_surfaces(self.step_recorders, beyond, label)
         self._net_zero = (not self.axisymmetric and any(conductor.driven for conductor in self.conductors)
                           and not any(sign < 0 for sign in self.mirror_faces.values()))
 
@@ -1851,6 +1893,8 @@ class MagneticHTransientFEMPhysics(PhysicsSolver):
         self._history = [(step.time, step.values, step.lift)] + self._history[:3]
         self._element_current = step.current
         self._set_fields(step, density)
+        for recorder in self.step_recorders:
+            recorder.record(self)
         return flipped
 
     def _lift_stored(self, values, factor) -> float:

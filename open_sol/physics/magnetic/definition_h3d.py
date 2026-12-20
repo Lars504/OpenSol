@@ -16,6 +16,7 @@ from ...core.constants import MU0, TETRAHEDRON_MESH
 from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES,
                                      MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
+from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
 from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, enabled_feature_entities, face_conflicts,
                                          linear_solver_cudss, mirror_feature_issues, numpy_calls, plain_number,
                                          selected_material_data, validate_points_inside)
@@ -27,6 +28,7 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, DEFAULT_TIME_TOLERANC
                                TIME_TOLERANCE_SETTING, circuit_port_count, circuit_probe_feature, circuit_substep_item,
                                external_circuit_feature, validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
+from .body_force import magnetic_force_feature
 from .circuit import kept_factor_krylov_item, kept_factor_newton_work, newton_reuse_tolerance
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES
@@ -475,7 +477,8 @@ def _time_estimate(settings_values, mesh, context):
     elements) and its mapped law with the lift terms per iteration. Beside a periodic_condition each tangent's
     reduction P^T K P and each solve's P^T r / P y maps (the factor priced on all edges: an upper figure; a kept-factor
     CG re-solve maps once per solve, its products counted on the full pattern). Adaptive steps, rejections, Newton
-    retakes and the circuit's own network solves are not counted (not_estimated)."""
+    retakes and the circuit's own network solves are not counted (not_estimated). Per enabled force_calculation its
+    surface stress per recorded step (model.definition_force.force_time_items)."""
     unknowns = float(_unknowns(mesh))
     elements = float(mesh.n_elements)
     entries = float(_entries(mesh))
@@ -570,6 +573,7 @@ def _time_estimate(settings_values, mesh, context):
         ('adaptive sub-steps, error rejections and Newton retakes',
          bool((settings_values or {}).get(ADAPTIVE_TIME_STEP_SETTING)) or nonlinear),
         ('external circuit network solve', circuit)) if present)
+    items += force_time_items(context.physics_spec, mesh)   # force_calculation: the surface stress per step
     estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
                                               context.count('duration'))
@@ -712,7 +716,8 @@ _PHYSICS_DESCRIPTION = (
     'Newton with an exact line search per step, a '
     'failed step retaken shorter. Outputs: B, H, J, E, the loss density and J / J_c per element; the AC loss per '
     'cycle, instantaneous loss and magnetisation per superconductor and conductor, transport voltages, the window '
-    'magnetic moment, the energy balance. Permeability: linear (diagonal mu_dc) or saturating (saturation_polarization '
+    'magnetic moment, the energy balance, force and torque per selected body (force_calculation, per step: e.g. '
+    'superconductor levitation). Permeability: linear (diagonal mu_dc) or saturating (saturation_polarization '
     'or a bh_curve: isotropic anhysteretic B(H), Newton on the step co-energy). Not supported: closed conductor rings '
     'with a net current (no cuts), hysteresis, remanence, curved elements; refused: tensor and triangle meshes.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 3D by the H formulation, for superconductors (E-J power law) and '
@@ -774,6 +779,7 @@ _FEATURES = (
     circuit_probe_feature(_GRIDS),
     h_periodic_feature_type(three_d=True),
     INFINITE_ELEMENTS_H_3D,
+    magnetic_force_feature(3, _GRIDS, transient=True, h_formulation=True),   # per step (body_force)
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_H_3D_FIELD_INFOS.values())
@@ -803,8 +809,8 @@ MAGNETIC_FIELDS_H_TRANSIENT_3D = PhysicsType(
     validate=_validate_h3d,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    scalar_outputs=_scalar_outputs,
-    scalar_outputs_help=_SCALARS_HELP,
+    scalar_outputs=with_force_scalars(_scalar_outputs, 3),
+    scalar_outputs_help=_SCALARS_HELP + force_scalars_help(3, ' At the latest step (instantaneous).'),
     solver_roles={'linear': MAGNETIC_H3D_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled system; the float32 element fields on the Domain's xp
     grids=_GRIDS,
@@ -815,8 +821,9 @@ MAGNETIC_FIELDS_H_TRANSIENT_3D = PhysicsType(
 
 def _selftest_cases():
     """The magnetic_fields_h_transient_3d SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_body_force import BODY_FORCE_H3D_SELFTEST_CASES
     from .selftests_h_formulation3d import H3D_SELFTEST_CASES
-    return H3D_SELFTEST_CASES
+    return H3D_SELFTEST_CASES + BODY_FORCE_H3D_SELFTEST_CASES
 
 
 def register(registry):

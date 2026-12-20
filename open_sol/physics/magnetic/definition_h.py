@@ -13,6 +13,7 @@ from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, 
                                      INT64_BYTES, MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, painted_fraction
+from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, enabled_feature_entities, evaluates_to, face_conflicts,
                                          geometry_param, is_axisymmetric, linear_solver_cudss, mirror_feature_issues,
@@ -26,6 +27,7 @@ from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, DEFAULT_TIME_TOLERANC
                                TIME_TOLERANCE_SETTING, circuit_port_count, circuit_probe_feature, circuit_substep_item,
                                external_circuit_feature, validate_circuit_drive)
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
+from .body_force import magnetic_force_feature
 from .circuit import kept_factor_krylov_item, kept_factor_newton_work, newton_reuse_tolerance
 from .definition_ac import MAGNETIC_AC_MATERIAL_PROPERTIES
 from .definition_curie import IGNORED_CURIE
@@ -524,7 +526,8 @@ def _time_estimate(settings_values, mesh, context):
     lift onto the circuit currents, the unmasked tangent beside each assembly, and the sub-steps of its breakpoints and
     adaptive steps (circuit_feature.circuit_substep_item). Adaptive steps, rejections, Newton retakes and the circuit's
     own network solves are not counted (not_estimated). Unknowns without the periodic destination edges (_unknowns).
-    An infinite-element layer: its mapped blocks once (bounded by all elements) and the lift terms per iteration."""
+    An infinite-element layer: its mapped blocks once (bounded by all elements) and the lift terms per iteration. Per
+    enabled force_calculation its surface stress per recorded step (model.definition_force.force_time_items)."""
     unknowns = float(_unknowns(mesh, context.physics_spec))
     elements = float(mesh.n_elements)
     entries = float(_entries(mesh))
@@ -605,6 +608,7 @@ def _time_estimate(settings_values, mesh, context):
         ('adaptive sub-steps, error rejections and Newton retakes',
          bool((settings_values or {}).get(ADAPTIVE_TIME_STEP_SETTING)) or nonlinear),
         ('external circuit network solve', circuit)) if present)
+    items += force_time_items(context.physics_spec, mesh)   # force_calculation: the surface stress per step
     estimate = te.combine((te.TimeEstimate(tuple(items), not_estimated=missing, dt_limit=time_step), linear))
     substeps, unpriced = circuit_substep_item(estimate, context.physics_spec, settings_values,
                                               context.count('duration'))
@@ -746,7 +750,8 @@ _PHYSICS_DESCRIPTION = (
     'ring; totals count the copies; no transport current beside them). '
     'Backward Euler or BDF2, optional adaptive steps; Newton with an exact line search per step, a failed step retaken '
     'shorter. Outputs: B, H, J_z, E_z, the loss density and J / J_c per element; AC loss per cycle, instantaneous loss '
-    'and magnetisation per superconductor and conductor, transport voltages, the energy balance. Refused: tensor '
+    'and magnetisation per superconductor and conductor, transport voltages, the energy balance, force and torque '
+    'per selected body (force_calculation, per step: e.g. superconductor levitation). Refused: tensor '
     'meshes and tetrahedra. Permeability: linear (diagonal mu_dc) or saturating (saturation_polarization or a '
     'bh_curve: isotropic anhysteretic B(H), Newton on the step co-energy); no hysteresis, no remanence.')
 _PHYSICS_SUMMARY = ('Time-domain magnetic fields in 2D by the H formulation, for superconductors (E-J power law) and '
@@ -806,6 +811,7 @@ _FEATURES = (
     external_circuit_feature(('conductor',), _GRIDS, analyses=('transient',)),
     circuit_probe_feature(_GRIDS),
     INFINITE_ELEMENTS_H_2D,
+    magnetic_force_feature(2, _GRIDS, transient=True, h_formulation=True),   # per step (body_force)
 )
 
 _FIELD_INFOS = tuple(MAGNETIC_H_FIELD_INFOS.values())
@@ -837,8 +843,8 @@ MAGNETIC_FIELDS_H_TRANSIENT = PhysicsType(
     validate=_validate_h,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
-    scalar_outputs=_scalar_outputs,
-    scalar_outputs_help=_SCALARS_HELP,
+    scalar_outputs=with_force_scalars(_scalar_outputs, 2),
+    scalar_outputs_help=_SCALARS_HELP + force_scalars_help(2, ' At the latest step (instantaneous).'),
     solver_roles={'linear': MAGNETIC_H_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled system; the float32 element fields on the Domain's xp
     grids=_GRIDS,
@@ -849,8 +855,9 @@ MAGNETIC_FIELDS_H_TRANSIENT = PhysicsType(
 
 def _selftest_cases():
     """The magnetic_fields_h_transient SelfTestCases (imported on the first registry.selftests())."""
+    from .selftests_body_force import BODY_FORCE_H_SELFTEST_CASES
     from .selftests_h_formulation import H_FORMULATION_SELFTEST_CASES
-    return H_FORMULATION_SELFTEST_CASES
+    return H_FORMULATION_SELFTEST_CASES + BODY_FORCE_H_SELFTEST_CASES
 
 
 def register(registry):
