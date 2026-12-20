@@ -136,7 +136,12 @@ circuit current within a step, so the tangent's held rows K[held, :] are kept be
 K_fh = K[held, free]^T). Converged when that coupled step is within nonlinear_tolerance and the circuit currents
 settled (a linear field: one coupled solve per step); otherwise the held edges are moved onto the new currents (the
 free part along -K_ff^-1 K_fh: the inductive correction) and the free-edge Newton step with its line search
-follows."""
+follows.
+
+Force and torque (force_calculation, physics/magnetic/body_force.py), as h_formulation: host_stress_fields gives the
+accepted step's element-mean B and H, step recorders (add_step_recorder) record after every accepted sub-step, a body
+whose stress surface reads an infinite-element layer or the elements beyond it raises
+(h_formulation.refuse_hidden_surfaces)."""
 import math
 from collections import namedtuple
 from dataclasses import dataclass, field
@@ -170,7 +175,8 @@ from .circuit import RecycledFactor, newton_reuse_tolerance
 from .coils_general3d import patch_labels
 from .h_formulation import (ALPHA_MAX, CLOSURE_TOLERANCE, CONDUCTOR_DRIVES, DEFAULT_AIR_RESISTIVITY,
                             DEFAULT_TIME_TOLERANCE, ENERGY_NAMES, LINE_SEARCH_ITERATIONS, LINE_SEARCH_TOLERANCE,
-                            MAX_EVENT_RETAKES, MAX_STEP_ATTEMPTS, FieldNotConverged, _landing_dt)
+                            MAX_EVENT_RETAKES, MAX_STEP_ATTEMPTS, FieldNotConverged, _landing_dt,
+                            refuse_hidden_surfaces)
 from .h_saturation import SaturableMass, saturating_elements
 from .materials import MAGNETIC_AC_3D_SCHEMA, SATURATION_ARRAY
 from .mirror_fields import check_external_field
@@ -378,6 +384,7 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
         self._geometry()
         self._outer_geometry()
         self.superconductors, self.conductors, self.probes = [], [], []
+        self.step_recorders = []      # record(solver) / clear(): model.definition_force.ForceSeries (add_step_recorder)
         self.external = None
         self.circuit = None           # core.circuit.FieldCircuit of an external_circuit feature (its X elements: the
         #                               conductors with drive 'circuit')
@@ -437,9 +444,11 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
             self._built = False
 
     def reset_records(self) -> None:
-        """RerunSolver (reused sweep build): back to rest at t = 0 and the probe series cleared."""
+        """RerunSolver (reused sweep build): back to rest at t = 0, the probe series and step recorders cleared."""
         for probe, *_ in self.probes:
             probe.clear()
+        for recorder in self.step_recorders:
+            recorder.clear()
         self._rest()
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
@@ -485,6 +494,30 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
     def renderer(self):
         return LagrangeSampleRenderer(self, 'magnetic', MAGNETIC_H_3D_FIELD_INFOS,
                                       lambda: f't = {self.time:.4g} s, step {self.n_steps}')
+
+    def host_stress_fields(self) -> tuple:
+        """((B_x, B_y, B_z), (H_x, H_y, H_z)) host float64 views (n_elements,) of the latest accepted step, read only:
+        the element means of the Whitney H and its B (body_force.magnetic_force_fields; 0 outside the window and in an
+        infinite-element layer and beyond it, which _bind_infinite / add_step_recorder keep out of every recorder's
+        stress surface)."""
+        values = self._element_values
+        return tuple(values[f'B_{axis}'] for axis in 'xyz'), tuple(values[f'H_{axis}'] for axis in 'xyz')
+
+    def add_step_recorder(self, recorder):
+        """Call recorder.record(self) after every accepted (sub-)step (fields, energies and conductor values of its end
+        committed) and recorder.clear() on reset_records (model.definition_force.ForceSeries); a recorder with a
+        `surface` must not read an infinite-element layer or the elements beyond it (checked here and in
+        _bind_infinite: either may come first)."""
+        if self._infinite is not None:
+            refuse_hidden_surfaces([recorder], self._hidden_elements(), f'{self._label()}: the infinite-element layer')
+        self.step_recorders.append(recorder)
+        return recorder
+
+    def _hidden_elements(self) -> np.ndarray:
+        """Host bool (n_elements,) mesh elements in the infinite-element layer or beyond it."""
+        hidden = np.zeros(self.window.size, dtype=bool)
+        hidden[self.elements[self._hidden]] = True
+        return hidden
 
     def lagrange_field(self, component) -> tuple:
         """(P0 DofMap3D, host per-element values) of a renderer component."""
@@ -994,6 +1027,7 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
         if bad:
             raise ValueError(f"{label}: probe(s) {', '.join(bad)} lie in the layer or beyond it, whose element fields "
                              'read 0: place them in the modelled region')
+        refuse_hidden_surfaces(self.step_recorders, self._hidden_elements(), label)
 
     def _bind_saturable(self, mu):
         """SaturableMass of the saturating window elements (J_s > 0 with mu_dc > 1, isotropic; bh_curve masks), None
@@ -1984,6 +2018,8 @@ class MagneticHTransientFEMPhysics3D(PhysicsSolver):
         self._element_current = (step.current if self._infinite is None   # the moment: the modelled region only
                                  else np.where(self._hidden[:, None], 0.0, step.current))
         self._set_fields(step, density)
+        for recorder in self.step_recorders:
+            recorder.record(self)
         return flipped
 
     def _lift_stored(self, values, factor) -> float:

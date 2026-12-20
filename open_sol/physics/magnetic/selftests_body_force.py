@@ -3,14 +3,18 @@ across a uniform air gap, F = B^2 A / (2 mu0), on triangles (magnetostatics; mag
 the static pull at the peak field) and on Kuhn tetrahedra (magnetostatics_3d, the gap between two ideal-iron poles),
 and the torque on a tilted permeable elliptic cylinder in a uniform field (magnetostatics, triangles, infinite
 elements) against the demagnetisation-factor closed form. magnetic_fields_transient / magnetic_fields_transient_3d
-take the same reader and surface totals per step (ForceSeries), so the static cases cover their stress path. Specs
-built fresh; registered by definition_magnetostatics (BODY_FORCE_SELFTEST_CASES), definition_ac
-(BODY_FORCE_AC_SELFTEST_CASES) and definition3d (BODY_FORCE_3D_SELFTEST_CASES)."""
+take the same reader and surface totals per step (ForceSeries), so the static cases cover their stress path. The H
+formulation types (magnetic_fields_h_transient / _3d, their element means through host_stress_fields) run the gap stack
+with the field along the plates (the H types hold H_t, not B_n) at the DC limit of a field step: the tangential-field
+interface pull, the per-step series and (2D) the half model on a symmetry plane. Specs built fresh; registered by
+definition_magnetostatics (BODY_FORCE_SELFTEST_CASES), definition_ac (BODY_FORCE_AC_SELFTEST_CASES), definition3d
+(BODY_FORCE_3D_SELFTEST_CASES), definition_h (BODY_FORCE_H_SELFTEST_CASES) and definition_h3d
+(BODY_FORCE_H3D_SELFTEST_CASES)."""
 import math
 
 from ...core.constants import MU0, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...model.schema import STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import worst_result
+from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.selftest_helpers import SubChecks, worst_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import _MAGNETIC, _RUN, MAGNETOSTATICS_TYPE_NAME
@@ -18,6 +22,8 @@ from .selftests_3d import MAGNETOSTATICS_3D_TYPE_NAME, _box
 from .selftests_ac import MAGNETIC_AC_TYPE_NAME
 from .selftests_infinite import _ELEMENT as _OPEN_ELEMENT, _HALF, _RADIUS, _circle, _layer_feature, _ring
 
+_H_TYPE_NAME = 'magnetic_fields_h_transient'         # = definition_h.MAGNETIC_H_TYPE_NAME (not imported)
+_H3D_TYPE_NAME = 'magnetic_fields_h_transient_3d'    # = definition_h3d.MAGNETIC_H3D_TYPE_NAME (not imported)
 _SUFFIXES_2D = ('force_x', 'force_y', 'torque_z')
 _SUFFIXES_3D = ('force_x', 'force_y', 'force_z', 'torque_x', 'torque_y', 'torque_z')
 
@@ -285,4 +291,169 @@ BODY_FORCE_3D_SELFTEST_CASES = (
                      f'relative deviation (forces / F_z, torques / (F_z W)), tolerance {_TOLERANCE:g}.'),
         specs=lambda: {_RUN: _gap_3d_spec()},
         check=_check_gap_3d),
+)
+
+
+# magnetic_h_force_gap / magnetic_h3d_force_gap: the magnet_force_gap stack (plates a = _PLATE spanning the window, the
+# gap d between) in the H formulation with the field ALONG the plates. The H types hold the tangential H on the window
+# faces (the A types the normal B, so the normal-field layout fringes here), and an applied B_x = mu0 H0 makes H = H0 x
+# uniform everywhere exact: Whitney edges hold a constant field, the held circulations are its own, every interface
+# has n . B = 0 (the discrete div(mu H) the steps conserve stays 0 from rest), so the DC limit is that field with B =
+# mu H0 per layer, the magnetostatic field of permeable plates. The plates conduct (_H_SIGMA): the field step from rest
+# drives eddy currents whose slowest mode (each plate's thickness with the far face held, the gap a near-instant link:
+# tau = 4 mu sigma a^2 / pi^2 ~ 2 us) shrinks by (1 + dt / tau) ~ 50 per backward-Euler step, ~1e-13 after
+# _H_STEPS. air_resistivity _H_AIR_RESISTIVITY keeps rho_air dt / (mu0 h^2) ~ 1e6 (the factor's round-off in the
+# curl-free directions; the gap's eddy time mu0 d^2 / rho_air ~ 5 ns stays far below dt). Stress of the top plate: the
+# gap elements beside its lower face (T_yy = -mu0 H0^2 / 2, S = -W) and its own on the window face y_hi (T_yy = -mu0
+# mu_r H0^2 / 2, S = +W; its x faces cancel), so F_y = -(mu0 H0^2 W / 2) (mu_r - 1) per unit depth: the tangential-field
+# interface force (mu_iron - mu_air) H_t^2 / 2 pushing the iron face into the gap (the twin of the normal-field pull
+# B^2 / (2 mu0) (1 - 1 / mu_r) of magnet_force_gap), F_x = 0, torque_z 0 about (W / 2, 0). 'half': x in [0, W / 2]
+# with a symmetry plane on x_lo (B_x crosses it at right angles: H_t = H_y = 0 held there, as everywhere on the x
+# faces), the plate joined with its image: the same totals about (0, 0). Every accepted step records one series row,
+# its last the scalar. 3D: the stack along z on Kuhn tetrahedra (_CELL_3D cubes, W = _SIDE_CELLS cells square), the
+# field B_x held on every face (n x H0: 0 on the x faces), F_z = -(mu0 H0^2 W^2 / 2) (mu_r - 1), F_x = F_y = 0 and
+# every torque 0 about (W / 2, W / 2, 0).
+_H_FIELD = 1e-3                    # T, B0 = mu0 H0 along x (the plates carry mu_r B0 = 1 T)
+_H_SIGMA = 1e5                     # S/m of the plates
+_H_AIR_RESISTIVITY = 1e-4          # Ohm m
+_H_STEP, _H_STEPS = 1e-4, 8        # s, backward-Euler steps (the eddy transient dies by ~1e-13)
+_H_LAYER_CELLS = (2, 4, 2)         # 3D: bottom plate, gap, top plate (cells along z)
+_H_TOLERANCE = 1e-6                # relative: the transient left (~1e-13) and the factor's round-off
+
+
+def _h_force(area) -> float:
+    """F [N] (2D: per unit depth, area = W) toward the gap: -(B0^2 area / (2 mu0)) (mu_r - 1)."""
+    return -_H_FIELD ** 2 * area / (2.0 * MU0) * (_PERMEABILITY - 1.0)
+
+
+def _h_material():
+    return MaterialSpec('conducting_iron', properties={'mu_dc': _PERMEABILITY, 'sigma_dc': _H_SIGMA},
+                        selection=['bottom', 'top'])
+
+
+def _h_settings():
+    return {'time_step': _H_STEP, 'time_scheme': 'backward_euler', 'air_resistivity': _H_AIR_RESISTIVITY}
+
+
+def _h_gap_spec(half):
+    """The 2D stack in the H formulation, B_x applied ('constant' from t = 0+); half: x in [0, W / 2] with a symmetry
+    plane on x_lo (reference point on it)."""
+    width = 0.5 * _WIDTH if half else _WIDTH
+    height = 2.0 * _PLATE + _GAP
+    features = [FeatureSpec('applied', 'external_field', ['all'], {'B_x': _H_FIELD, 'B_y': 0.0,
+                                                                   'waveform': 'constant'}),
+                FeatureSpec('pull', 'force_calculation', ['top'],
+                            {'reference_x': 0.0 if half else 0.5 * _WIDTH, 'reference_y': 0.0, 'every_n_steps': 1})]
+    if half:
+        features.append(FeatureSpec('mirror', 'symmetry', ['x_lo']))
+    return ModelSpec(
+        title=f"Self-test: tangential-field pull on a conducting iron plate (H formulation, {'half' if half else 'full'} "
+              'model)',
+        domain=DomainSpec(size_x=width, size_y=height),
+        geometry=[GeometrySpec('bottom', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': width, 'y1': _PLATE}),
+                  GeometrySpec('top', 'rectangle', {'x0': 0.0, 'y0': height - _PLATE, 'x1': width, 'y1': height})],
+        materials=[_h_material()],
+        physics=[PhysicsSpec(_MAGNETIC, _H_TYPE_NAME, settings={**_h_settings(), 'thickness': 1.0},
+                             features=features)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _H_STEP * _H_STEPS}),
+        derived_values=_force_values('pull', _SUFFIXES_2D))
+
+
+def _check_h_gap(results_by_name):
+    """Per run ('full', 'half'): force_y against _h_force(W), force_x / F and torque_z / (F W) against 0, the force
+    series one row per step with its last force_y the scalar."""
+    expected = _h_force(_WIDTH)
+    checks = SubChecks()
+    for run, results in results_by_name.items():
+        derived = results.summary()['derived']
+        values = {suffix: float(derived[f'pull_{suffix}']) for suffix in _SUFFIXES_2D}
+        checks.add_relative(f'{run}_force_y', values['force_y'], expected, _H_TOLERANCE)
+        checks.add_error(f'{run}_force_x', abs(values['force_x'] / expected), _H_TOLERANCE, value=values['force_x'])
+        checks.add_error(f'{run}_torque_z', abs(values['torque_z'] / (expected * _WIDTH)), _H_TOLERANCE,
+                         value=values['torque_z'])
+        series = results.result(_MAGNETIC, 'pull')
+        rows = len(series['x'])
+        checks.add(f'{run}_series_rows', rows == _H_STEPS, rows, expected=_H_STEPS)
+        last = series['series']['force_y'][-1] if rows else float('nan')
+        checks.add_error(f'{run}_series_last', abs(last / values['force_y'] - 1.0), 1e-12, value=last)
+    return checks.result(expected_force_y=expected)
+
+
+def _h3d_gap_spec():
+    side = _SIDE_CELLS * _CELL_3D
+    edges = [0.0]
+    for count in _H_LAYER_CELLS:
+        edges.append(edges[-1] + count * _CELL_3D)
+    return ModelSpec(
+        title='Self-test: tangential-field pull on a conducting iron plate (3D H formulation, tetrahedra)',
+        domain=DomainSpec(size_x=side, size_y=side, size_z=edges[-1]),
+        geometry=[_box('bottom', (0.0, 0.0, edges[0]), (side, side, edges[1])),
+                  _box('top', (0.0, 0.0, edges[2]), (side, side, edges[3]))],
+        materials=[_h_material()],
+        physics=[PhysicsSpec(_MAGNETIC, _H3D_TYPE_NAME, settings=_h_settings(),
+                             features=[FeatureSpec('applied', 'external_field', ['all'],
+                                                   {'B_x': _H_FIELD, 'B_y': 0.0, 'B_z': 0.0, 'waveform': 'constant'}),
+                                       FeatureSpec('pull', 'force_calculation', ['top'],
+                                                   {'reference_x': 0.5 * side, 'reference_y': 0.5 * side,
+                                                    'reference_z': 0.0, 'every_n_steps': 1})])],
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_CELL_3D, mesher='builtin')],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _H_STEP * _H_STEPS}),
+        derived_values=_force_values('pull', _SUFFIXES_3D))
+
+
+def _check_h3d_gap(results_by_name):
+    """force_z against _h_force(W^2); force_x / _y against 0 (/ F_z), the torques against 0 (/ (F_z W)); the series
+    one row per step."""
+    side = _SIDE_CELLS * _CELL_3D
+    expected = _h_force(side ** 2)
+    values = _derived(results_by_name, [f'pull_{suffix}' for suffix in _SUFFIXES_3D])
+    errors = {'force_z': abs(values['pull_force_z'] / expected - 1.0),
+              **{suffix: abs(values[f'pull_{suffix}'] / expected) for suffix in ('force_x', 'force_y')},
+              **{suffix: abs(values[f'pull_{suffix}'] / (expected * side))
+                 for suffix in ('torque_x', 'torque_y', 'torque_z')}}
+    rows = len(results_by_name[_RUN].result(_MAGNETIC, 'pull')['x'])
+    errors['series_rows'] = 0.0 if rows == _H_STEPS else float('inf')
+    return worst_result(errors, _H_TOLERANCE, expected_force_z=expected, series_rows=rows, **values)
+
+
+_H_GAP_TEXT = (f'iron plates (mu_dc {_PERMEABILITY:g}, sigma_dc {_H_SIGMA:g} S/m) spanning the window across an air '
+               f'gap, an external_field B_x = {_H_FIELD:g} T along them switched on at t = 0+ (constant waveform), '
+               f'air_resistivity {_H_AIR_RESISTIVITY:g} Ohm m, {_H_STEPS} backward-Euler steps of {_H_STEP:g} s (the '
+               "plates' eddy transient, tau ~ 2 us, dies by ~1e-13): the DC limit is the exact uniform H = H0 x (held "
+               'tangential H, n . B = 0 on every interface), B = mu H0 per layer. ')
+
+BODY_FORCE_H_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnetic_h_force_gap',
+        label='Magnetic fields, H formulation: tangential-field pull on a conducting iron plate (force_calculation)',
+        description=('magnetic_fields_h_transient force_calculation on the top plate of the magnet_force_gap stack '
+                     f'({_PLATE * 1e3:g} mm plates, {_GAP * 1e3:g} mm gap, {_WIDTH * 1e3:g} mm wide, '
+                     f'{_ELEMENT * 1e3:g} mm triangles, host SuperLU): ' + _H_GAP_TEXT
+                     + "Runs 'full' and 'half' (x in [0, W / 2], a symmetry plane on x_lo: the plate joined with its "
+                       'image). Reference F_y = -(B0^2 W / (2 mu0)) (mu_r - 1) per unit depth (the gap stress on the '
+                       "lower face less the plate's own on the window face y_hi: the tangential-field interface force "
+                       '(mu_iron - mu_air) H_t^2 / 2 toward the gap), force_x 0, torque_z 0 about the plate centre '
+                       f'line; relative {_H_TOLERANCE:g}. The force series: one row per accepted step, its last '
+                       'force_y the scalar (1e-12).'),
+        specs=lambda: {'full': _h_gap_spec(False), 'half': _h_gap_spec(True)},
+        check=_check_h_gap),
+)
+
+BODY_FORCE_H3D_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnetic_h3d_force_gap',
+        label='Magnetic fields, H formulation 3D: tangential-field pull on a conducting iron plate on tetrahedra',
+        description=('magnetic_fields_h_transient_3d force_calculation on Kuhn tetrahedra (builtin mesher, '
+                     f'{_CELL_3D * 1e3:g} mm cubes, host SuperLU): a {_SIDE_CELLS * _CELL_3D * 1e3:g} mm square '
+                     f'column along z of a {_H_LAYER_CELLS[0] * _CELL_3D * 1e3:g} mm plate, a '
+                     f'{_H_LAYER_CELLS[1] * _CELL_3D * 1e3:g} mm gap and the top plate (the body), '
+                     + _H_GAP_TEXT + 'The field held on every face (n x H0). Reference F_z = -(B0^2 W^2 / (2 mu0)) '
+                     '(mu_r - 1), force_x / _y 0, every torque 0 about the column axis; one series row per step. '
+                     f'error = the largest relative deviation (forces / F_z, torques / (F_z W)), tolerance '
+                     f'{_H_TOLERANCE:g}.'),
+        specs=lambda: {_RUN: _h3d_gap_spec()},
+        check=_check_h3d_gap),
 )

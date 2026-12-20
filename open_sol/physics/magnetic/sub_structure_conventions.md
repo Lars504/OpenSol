@@ -229,12 +229,20 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 
 ## Body force / torque (`body_force.py`, the shared force_calculation of `model.definition_force`)
 - magnetostatics (tensor, triangles), magnetostatics_3d (tensor, tetrahedra), magnetic_fields_ac,
-  magnetic_fields_ac_3d and (per step: model.definition_force.ForceSeries, a step recorder) magnetic_fields_transient
-  and magnetic_fields_transient_3d carry it: Maxwell stress of (B, H) from `magnetoelastic.stress_fields` (one
-  reader for the couplings and the totals; a solver's `host_stress_fields()` first: the 3D transient's host element
-  means, no device copy per step), taken beside the body, so magnets, held iron, anisotropic and nonlinear material
-  (the step's constitutive H) need no special case; AC values are time averages. The coil Lorentz totals
-  (`<coil>_force_*`) are a separate, unchanged path.
+  magnetic_fields_ac_3d and (per step: model.definition_force.ForceSeries, a step recorder) magnetic_fields_transient,
+  magnetic_fields_transient_3d, magnetic_fields_h_transient and magnetic_fields_h_transient_3d carry it: Maxwell
+  stress of (B, H) from `magnetoelastic.stress_fields` (one reader for the couplings and the totals; a solver's
+  `host_stress_fields()` first: the host element means of the 3D transient and of both H solvers, no device copy per
+  step), taken beside the body, so magnets, held iron, anisotropic and nonlinear material (the step's constitutive H)
+  need no special case; AC values are time averages. The coil Lorentz totals (`<coil>_force_*`) are a separate,
+  unchanged path. Planar 2D totals are per unit depth in every type (the thickness setting does not scale them).
+- H types (`magnetic_force_feature(..., h_formulation=True)`: own description): the element means of the Whitney H and
+  B = mu H (saturating elements the point mean of B(H)) of the accepted step, recorded in `_accept` after
+  `_set_fields`; they are no MagneticStressSolver (no magneto-elastic coupling reads them). Their element fields read
+  0 in an infinite-element layer AND beyond it, while the shared `_apply` only drops the layer selection from the valid
+  stress items: `h_formulation.refuse_hidden_surfaces` raises for a recorder surface reading a hidden element (a body
+  beyond the layer), in `add_step_recorder` and in `_bind_infinite` (either may come first). A new reader of the H
+  element fields beside the layer needs the same rule.
 - Transient rotors: `rotor_frame()` of both transient solvers (2D: window elements with centroid inside the band's
   r_inner, turned by band.theta about its centre; 3D: the sliding mask, `SlidingInterface3D.to_lab`). A body whose
   stress items are all rotor elements is turned to the lab; all outside (stator, or the 2D band annulus, whose fields
@@ -242,7 +250,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   full-circle integral is frame-free. Not in the 2D periodic steady-state study (validation; no steps).
 - Beside a periodic cut only the torque about the rotation axis (and the axial force) survive the sector join; a
   translation cut is refused.
-- Self-tests `selftests_body_force.py` (three tuples: definition_magnetostatics, definition_ac, definition3d): the iron
+- Self-tests `selftests_body_force.py` (five tuples: definition_magnetostatics, definition_ac, definition3d,
+  definition_h, definition_h3d): the iron
   plate across a uniform gap on triangles, magnetostatics (`magnet_force_gap`) and magnetic_fields_ac without a
   conductor (`magnet_ac_force_gap`: the time average = half the static pull at the peak external field), and on Kuhn
   tetrahedra between two ideal-iron poles (`magnet3d_force_gap`, P1: the plate touches the Omega = 0 pole, whose held
@@ -251,9 +260,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   torque component 0. The one non-zero torque, `magnet_torque_ellipse` (tilted elliptic cylinder, infinite-element
   window, 2D demagnetisation factors), selects an air circle around the body: the stress is read at the element means
   ~h / 3 outside the outline, an error ~h kappa, large on the ellipse's own tips (recorded as `direct`, not checked);
-  tolerance 5e-2. The transient series bookkeeping and the magnetic_fields_ac_3d reader are not checked. Types without
-  force_calculation (magnetic_fields_h_transient(_3d), magnetostrictive_vibration) are refused by validation
-  (unknown feature type), never read as zero.
+  tolerance 5e-2. The H types hold H_t, not B_n, so the normal-field gap fringes there: `magnetic_h_force_gap` /
+  `magnetic_h3d_force_gap` turn the field along the plates (uniform H = H0 x exact: constant Whitney field, n . B = 0
+  on every interface) and give the plates sigma_dc, read at the DC limit of a field step: F = -(mu0 H0^2 A / 2) (mu_r -
+  1) (the plate's own stress on the window face less the gap's), 1e-6; air_resistivity 1e-4 keeps rho_air dt / (mu0
+  h^2) ~ 1e6 (at the default 1 Ohm m and 0.1 mm cells the curl-free round-off would reach ~1e-6). The 2D case adds the
+  half model on a symmetry plane and both check one series row per step. The A transient series and the
+  magnetic_fields_ac_3d reader are not checked. Types without force_calculation (magnetostrictive_vibration) are
+  refused by validation (unknown feature type), never read as zero.
 
 ## Triangle meshes (MagneticFEMPhysics, MagneticACFEMPhysics)
 - Unknown A itself (planar A_z, axisymmetric A_phi), NOT psi: P1 cannot hold psi = B r^2 / 2 and int (nu / r) |grad
@@ -1569,11 +1583,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   enter `density` (or the window beside it), else heat and loss_energy disagree. Two-way: a sigma_dc / mu_dc expression
   of heat_T reaches the solver through `materials_changed` -> a full `_build` (history kept; the time estimate lists
   it as not estimated); J_c and n are feature values, not temperature dependent.
+- force_calculation (both H types; section "Body force / torque"): `step_recorders` record in `_accept` (after
+  `_set_fields`, so each accepted sub-step, rejected attempts never), cleared in reset_records; `host_stress_fields`
+  returns the `_element_values` arrays themselves (written in place per step, the dict replaced on restore: a reader
+  fetches them per evaluation, never keeps them). A new element-field pass must keep B / H there the physical step
+  values (0 only where `_hidden_positions` / `_hidden`).
 
 ## magnetic_fields_h_transient_3d (MagneticHTransientFEMPhysics3D, `h_formulation3d.py`; tetrahedra only)
 - Standalone like the 2D H solver (no NedelecMagnetics3D, no MirrorTotals); it imports the 2D module's constants
   (ALPHA_MAX, CLOSURE_TOLERANCE, line-search, ENERGY_NAMES, CONDUCTOR_DRIVES, MAX_EVENT_RETAKES, _landing_dt,
-  FieldNotConverged) and copies its `_advance` / line-search
+  FieldNotConverged, refuse_hidden_surfaces) and copies its `_advance` / line-search
   structure: keep the two in step when changing either. Unknowns: Whitney circulations on `nedelec_dofs_3d(mesh, 1)`
   (dof = mesh edge, lower -> higher node, no signs: tets keep ascending nodes); J = curl H per element; B / H are
   element means of the Whitney field ((grad L_b - grad L_a) / 4).
