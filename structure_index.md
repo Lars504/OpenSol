@@ -8,37 +8,37 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 49-58
 - open_sol/app_state/: lines 60-109
 - open_sol/circuit/: lines 111-121
-- open_sol/core/: lines 123-182
-- open_sol/coupling/: lines 184-228
-- open_sol/fem/: lines 230-327
-- open_sol/gui/: lines 329-365
-- open_sol/io/: lines 367-373
-- open_sol/materials/: lines 375-428
-- open_sol/mesh_study/: lines 430-440
-- open_sol/model/: lines 442-543
-- open_sol/physics/: lines 545-549
-- open_sol/physics/acoustics/: lines 551-604
-- open_sol/physics/ale/: lines 606-612
-- open_sol/physics/em/: lines 614-750
-- open_sol/physics/em/solvers/: lines 752-776
-- open_sol/physics/em3d/: lines 778-850
-- open_sol/physics/eme/: lines 852-870
-- open_sol/physics/fluid/: lines 872-903
-- open_sol/physics/heat/: lines 905-940
-- open_sol/physics/magnetic/: lines 942-1070
-- open_sol/physics/mechanics/: lines 1072-1217
-- open_sol/physics/membrane/: lines 1219-1245
-- open_sol/physics/nlfd/: lines 1247-1267
-- open_sol/physics/particles/: lines 1269-1275
-- open_sol/physics/pde/: lines 1277-1289
-- open_sol/physics/potential/: lines 1291-1346
-- open_sol/physics/semiconductor/: lines 1348-1385
-- open_sol/quantum/: lines 1387-1397
-- open_sol/rcwa/: lines 1399-1408
-- open_sol/solvers/: lines 1410-1431
-- open_sol/thin_film/: lines 1433-1439
-- open_sol/viz/: lines 1441-1455
-- open_sol/web/: lines 1457-1488
+- open_sol/core/: lines 123-183
+- open_sol/coupling/: lines 185-229
+- open_sol/fem/: lines 231-328
+- open_sol/gui/: lines 330-366
+- open_sol/io/: lines 368-374
+- open_sol/materials/: lines 376-429
+- open_sol/mesh_study/: lines 431-441
+- open_sol/model/: lines 443-544
+- open_sol/physics/: lines 546-550
+- open_sol/physics/acoustics/: lines 552-605
+- open_sol/physics/ale/: lines 607-613
+- open_sol/physics/em/: lines 615-751
+- open_sol/physics/em/solvers/: lines 753-777
+- open_sol/physics/em3d/: lines 779-851
+- open_sol/physics/eme/: lines 853-871
+- open_sol/physics/fluid/: lines 873-904
+- open_sol/physics/heat/: lines 906-941
+- open_sol/physics/magnetic/: lines 943-1072
+- open_sol/physics/mechanics/: lines 1074-1219
+- open_sol/physics/membrane/: lines 1221-1247
+- open_sol/physics/nlfd/: lines 1249-1269
+- open_sol/physics/particles/: lines 1271-1277
+- open_sol/physics/pde/: lines 1279-1291
+- open_sol/physics/potential/: lines 1293-1348
+- open_sol/physics/semiconductor/: lines 1350-1387
+- open_sol/quantum/: lines 1389-1399
+- open_sol/rcwa/: lines 1401-1410
+- open_sol/solvers/: lines 1412-1433
+- open_sol/thin_film/: lines 1435-1441
+- open_sol/viz/: lines 1443-1457
+- open_sol/web/: lines 1459-1490
 
 ## open_sol/
 
@@ -175,6 +175,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `sparameters.py`: Shared S-parameter format of every port-based solver: SParameters (complex S[f, i, j] with port names, mode numbers, reference planes, normalisation and measured columns stated), its feature-result entries and their reader, the Touchstone ...
 - `step_graphs.py`: StepGraphCache: the CUDA graph cache of the launch-bound steppers (fixed-argument launch blocks replayed as graphs after one eager run per key; a failed capture warns and stays eager).
 - `step_tables.py`: StepTable: per-step values of an explicit stepper (source waveforms, DFT sample times) tabulated ahead in fixed device rows read at a device step index, so every per-step launch keeps fixed arguments (CUDA step graphs).
+- `sub_steps.py`: Sub-step loop of the implicit transient field solvers with an optional external circuit (core.circuit FieldCircuit): SubStepLoop (a mixin: `_run_sub_steps(controller, t_end)` over the solver's hooks), start_controller (the StepController ...
 - `time_estimate.py`: CPU run-time estimates: the op catalogue, TimeItem / TimeEstimate, pricing by a machine profile and the post-run time_check
 - `time_profile.py`: Machine profile of the run-time estimate: microbenchmarks per backend, stored as measured (size, seconds) curves in the user's cache folder and priced by log-log interpolation
 - `time_stepping.py`: Shared implicit time stepping of the field and circuit solvers (numpy only): scheme names, the BDF / TR-BDF2 stage coefficients of the charge (flux) form F(x, t) + dQ(x)/dt = 0, local-error estimates with their weighted norm, and ...
@@ -976,6 +977,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `displacement.py`: Displacement current of the magnetic A types (setting displacement_current of magnetic_fields_ac, _ac_3d, magnetic_fields_transient and _transient_3d): the setting name, the validation limits, the solvers' permittivity reads and the ...
 - `fields.py`: Magnetic field sets: MagneticFields2D (A, B, H, w_mag, currents), MagneticFields3D (phi_m, B, H) and the AC phasor MagneticFieldsAC2D.
 - `foster_series.py`: Foster series of passive (positive-real) frequency responses and their auxiliary states in time stepping, shared by the time-domain impedance boundaries (surface_impedance_fit), laminated cores and litz windings (transient_homogenization): ...
+- `h_common.py`: Shared base of the H-formulation transient solvers (magnetic_fields_h_transient on triangles, h_formulation, and magnetic_fields_h_transient_3d on tetrahedra, h_formulation3d): HTransientBase (the step / sub-step driver over ...
 - `h_formulation.py`: magnetic_fields_h_transient (MagneticHTransientFEMPhysics): the 2D H formulation of time-domain magnetics on a triangle mesh, planar or axisymmetric (r, z), for superconductors (E-J power law) and conductors carrying prescribed transport ...
 - `h_formulation3d.py`: magnetic_fields_h_transient_3d (MagneticHTransientFEMPhysics3D): the 3D H formulation of time-domain magnetics on a tetrahedron mesh, for superconductors (isotropic E-J power law) and normal conductors in an applied uniform field, with ...
 - `h_saturation.py`: Saturable (nonlinear, isotropic, anhysteretic) permeability of both H formulations (h_formulation.py, h_formulation3d.py): the magnetic term of the per-step functional over the saturating window elements, evaluated at the points of a rule ...

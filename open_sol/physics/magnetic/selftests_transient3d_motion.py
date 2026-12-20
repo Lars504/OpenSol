@@ -14,13 +14,10 @@ import math
 import numpy as np
 
 from ...core.constants import MU0
-from ...fem.dofs3d import nedelec_degree_prolongation, nedelec_dofs_3d
-from ...fem.mesh3d import build_tetrahedron_mesh
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import FeatureSpec, MaterialSpec
 from .selftests_3d import _box
-from .motion3d import moving_conductor, refuse_variant_region, streamline_blocks, upwind_weight
 from .selftests_transient3d import _QUIET_GAUGE, _derived, _scalar_value, _spec
 
 _SPIN_SIZE = (6e-3, 6e-3, 1.5e-3)      # m window: 8 x 8 x 2 cubes, 4 x 4 across the bar (no variation along z)
@@ -125,6 +122,7 @@ def _streamline_expected(motion, corners, field):
     edge, |v|_max the largest corner speed), sigma_max chosen for _STREAM_PECLET[motion]. The integrand |v x B|^2 is
     constant (translation) or the quadratic d^T W^T (|B|^2 I - B B^T) W d of d = r - c, v = W d (rotation), integrated
     exactly with int d d^T dV = V / 20 (sum d_a d_a^T + (sum d_a)(sum d_a)^T) over the corners."""
+    from .motion3d import moving_conductor
     spans = corners[1:] - corners[0]
     volume = abs(float(np.linalg.det(spans))) / 6.0
     longest = max(float(np.linalg.norm(corners[a] - corners[b])) for a in range(4) for b in range(a + 1, 4))
@@ -156,6 +154,9 @@ def _check_streamline(_results):
     translation at Pe 5 and rotation at Pe 2, mu_r 2, anisotropic sigma): the quadratic form a^T K a of the exact
     interpolant a of A = B x r / 2 (edge line integrals, prolongated for degree 2) against _streamline_expected, the
     same for B along v (translation: 0), and the block's symmetry."""
+    from ...fem.dofs3d import nedelec_degree_prolongation, nedelec_dofs_3d
+    from ...fem.mesh3d import build_tetrahedron_mesh
+    from .motion3d import streamline_blocks, upwind_weight
     checks = SubChecks()
     for peclet in _STREAM_UPWIND_PECLET:
         checks.add_relative(f'upwind_weight_{peclet:g}', float(upwind_weight(peclet)), _upwind_reference(peclet),
@@ -210,6 +211,7 @@ def _check_invariance(_results):
     from ...core.constants import FACES_3D
     from ...fem.mesh3d import structured_box_mesh, window_faces
     from ...fem.sampling3d import PointLocator3D
+    from .motion3d import moving_conductor, refuse_variant_region
     mesh = structured_box_mesh(*_INV_EDGES)
     domain = SimpleNamespace(mesh=mesh, locate=PointLocator3D(mesh).locate)   # the two members the check reads
     centroids = mesh.centroids()
