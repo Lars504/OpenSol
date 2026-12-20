@@ -1648,8 +1648,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   refusals: validation of both families and the tensor grid, the per-face build backstop by finalize only) and
   `selftests_homogenization.py` (registered by definition_ac: formula limits, a resolved vs homogenized lamination
   stack against the exact 1D solution, a 4 x 4 litz bundle, impedance-matrix reciprocity / superposition).
-  `selftests_transient_homogenization.py` (registered by definition_transient): 8-triangle 1D cuts with uniform B, so the FEM equals a scalar replay of the series
-  (`_replay`); a lamination step against the exact sheet series, a litz bundle against the classical proximity loss; TRANSIENT_HOMOGENIZATION_3D_CASES (registered by definition_transient3d): the same
+  `selftests_transient_homogenization.py` (registered by definition_transient): 8-triangle 1D cuts with uniform B,
+  so the FEM equals a scalar replay of the series (`_replay`); a lamination step against the exact sheet series, a
+  litz bundle against the classical proximity loss; TRANSIENT_HOMOGENIZATION_3D_CASES (registered by
+  definition_transient3d): the same
   lamination step on a 48-tetrahedron Kuhn box (uniform B_x); the litz tensor law without a run (the region built as
   `_bind_dispersive` builds it against homogenization.py's AC laws); a litz ring (5 x 5 x 1 cubes, zero current) under a
   field step along the coil axis: H stays uniform whatever the per-element law, so each probe follows the replay of
