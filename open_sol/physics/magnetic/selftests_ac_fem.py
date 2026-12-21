@@ -2,7 +2,8 @@
 axisymmetric skin annulus against their continuous closed forms (sinh / modified Bessel), the current-driven solid strip
 against a fine finite-volume reference plus the circuit-row and Poynting identities, the lossy-dielectric slab of
 displacement_current (sinh with the complex propagation constant, P1 and P2) and its strip's complex Poynting identity.
-cpu backend, Automatic host SuperLU. Registered by definition_ac."""
+The magnetic loss of mu_dc_loss: a lossy core in a held uniform field and a conducting slab of complex mu. cpu backend,
+Automatic host SuperLU. Registered by definition_ac."""
 import math
 
 import numpy as np
@@ -327,6 +328,114 @@ def _check_dielectric(results_by_name):
     return checks.result(gamma_per_m=[float(gamma.real), float(gamma.imag)])
 
 
+# ---- magnetic loss (mu_dc_loss): mu = mu_dc - j mu_dc_loss, nu = 1 / (mu0 mu) ----
+# 'core': a non-conducting lossy strip across the width of a square air window in a held uniform B_y (external_field):
+# normal B is continuous and H_x = 0, so B = B0 everywhere, exact on any mesh; energy = (1/4) B0^2 (Re(nu) A_core +
+# A_air / mu0), magnetic_loss = (omega / 2) Im(nu) B0^2 A_core = (omega / 2) mu0 mu'' |H|^2 A_core, eddy_loss 0.
+# 'slab': the held-driven slab of magnet_ac_fem_skin_slab filled with a conductor of complex mu: gamma^2 = j omega sigma
+# mu0 (mu' - j mu''), A = A0 sinh(gamma (L - x)) / sinh(gamma S); the frequency puts |gamma| at the copper slab's
+# 1.43e4 1/m (|gamma| h = 0.14, its P2 error), and magnetic_loss / eddy_loss ~ mu'' / |mu| ~ 0.45.
+_LOSS_PERMEABILITY = (100.0, 30.0)      # mu_dc, mu_dc_loss of the core (float32-exact)
+_LOSS_CORE_SIZE = 0.4e-3                # m, square window
+_LOSS_CORE_ELEMENT = 1e-4               # m: the strip edges on element edges
+_LOSS_CORE_BAND = (0.1e-3, 0.3e-3)      # m, y range of the core strip
+_LOSS_FIELD = 0.1                       # T, held B_y (peak, phase 0)
+_LOSS_SLAB_PERMEABILITY = (2.0, 1.0)    # mu_dc, mu_dc_loss of the conducting slab (sigma_dc copper)
+_LOSS_FREQUENCY = 2e5                   # Hz (both runs): |gamma| ~ 1.43e4 1/m in the slab
+_LOSS_CORE_TOLERANCE = 1e-8             # uniform field: exact, float64 host solve and sums
+_LOSS_SLAB_TOLERANCE = _FIELD_TOLERANCE   # P2 discretisation error at |gamma| h = 0.14 (the skin slab's)
+
+
+def _loss_values():
+    return [*_scalar_values(), _scalar_value('Pm', f'{_MAGNETIC}_magnetic_loss')]
+
+
+def _complex_reluctivity(permeability):
+    """nu = 1 / (mu0 (mu' - j mu'')) of a (mu_dc, mu_dc_loss) pair."""
+    real, loss = permeability
+    return 1.0 / (MU0 * complex(real, -loss))
+
+
+def _magnetic_loss_specs():
+    """'core': the lossy strip in the held uniform field; 'slab': the held-driven slab of complex mu (P2 both)."""
+    lo, hi = _LOSS_CORE_BAND
+    core = ModelSpec(
+        title='Self-test: lossy non-conducting core in a held uniform field (magnetic_fields_ac mu_dc_loss)',
+        domain=DomainSpec(size_x=_LOSS_CORE_SIZE, size_y=_LOSS_CORE_SIZE),
+        geometry=[GeometrySpec('core', 'rectangle', {'x0': 0.0, 'y0': lo, 'x1': _LOSS_CORE_SIZE, 'y1': hi})],
+        materials=[MaterialSpec('lossy_core', properties=dict(zip(('mu_dc', 'mu_dc_loss'), _LOSS_PERMEABILITY)),
+                                selection=['core'])],
+        physics=[PhysicsSpec(_MAGNETIC, MAGNETIC_AC_TYPE_NAME,
+                             settings={'frequency': _LOSS_FREQUENCY, 'discretization': 'quadratic'},
+                             features=[FeatureSpec('applied', 'external_field', ['all'],
+                                                   {'B_x': 0.0, 'B_y': _LOSS_FIELD})])],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_LOSS_CORE_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=_loss_values())
+    points, probes = _probes('slab')
+    properties = {'sigma_dc': _COPPER, **dict(zip(('mu_dc', 'mu_dc_loss'), _LOSS_SLAB_PERMEABILITY))}
+    slab = _ac_fem_model(
+        'Self-test: skin-depth slab of complex permeability on triangles (magnetic_fields_ac mu_dc_loss)',
+        [FeatureSpec('drive', 'fixed_potential', ['drive_strip'], {'potential': _DRIVE_POTENTIAL}),
+         FeatureSpec('wall', 'magnetic_insulation', ['x_hi']), _mirror_y(), *probes],
+        [MaterialSpec('lossy_metal', properties=properties, selection=['slab'])],
+        [_band_rectangle('slab', 0.0, _LENGTH), _band_rectangle('drive_strip', 0.0, _DRIVE_STRIP), *points],
+        _LOSS_FREQUENCY, _loss_values())
+    return {'core': core, 'slab': slab}
+
+
+def _loss_core_solution():
+    """(energy, magnetic_loss) per m of depth of the core run."""
+    nu = _complex_reluctivity(_LOSS_PERMEABILITY)
+    omega = 2.0 * math.pi * _LOSS_FREQUENCY
+    core_area = _LOSS_CORE_SIZE * (_LOSS_CORE_BAND[1] - _LOSS_CORE_BAND[0])
+    air_area = _LOSS_CORE_SIZE ** 2 - core_area
+    energy = 0.25 * _LOSS_FIELD ** 2 * (nu.real * core_area + air_area / MU0)
+    return energy, 0.5 * omega * nu.imag * _LOSS_FIELD ** 2 * core_area
+
+
+def _loss_slab_solution(positions):
+    """|A| at positions, eddy_loss, energy and magnetic_loss per m of depth (window height) of the slab run: A = A0
+    sinh(gamma y) / sinh(gamma S), y = L - x, S = L - h, gamma = a + j b; q_eddy = sigma omega^2 |A|^2 / 2, |B|^2 =
+    |gamma|^2 |A0 cosh(gamma y) / sinh(gamma S)|^2, w_m = Re(nu) |B|^2 / 4, q_m = omega Im(nu) |B|^2 / 2 (the
+    integrals of |sinh|^2 and |cosh|^2 in closed form as in _dielectric_solution)."""
+    omega = 2.0 * math.pi * _LOSS_FREQUENCY
+    nu = _complex_reluctivity(_LOSS_SLAB_PERMEABILITY)
+    gamma = np.sqrt(1j * omega * _COPPER / nu)   # principal root: a, b > 0
+    a, b = gamma.real, gamma.imag
+    span = _LENGTH - _DRIVE_STRIP
+    potential = _DRIVE_POTENTIAL * np.sinh(gamma * (_LENGTH - np.asarray(positions))) / np.sinh(gamma * span)
+    sinh_squared = 0.5 * (math.cosh(2.0 * a * span) - math.cos(2.0 * b * span))   # |sinh(gamma S)|^2
+    hyperbolic, trigonometric = math.sinh(2.0 * a * span) / (2.0 * a), math.sin(2.0 * b * span) / (2.0 * b)
+    scale = _WIDTH * _DRIVE_POTENTIAL ** 2 / sinh_squared
+    eddy = scale * 0.5 * _COPPER * omega ** 2 * 0.5 * (hyperbolic - trigonometric)
+    flux = scale * abs(gamma) ** 2 * 0.5 * (hyperbolic + trigonometric)   # int |B|^2 dA
+    return np.abs(potential), eddy, 0.25 * nu.real * flux, 0.5 * omega * nu.imag * flux, gamma
+
+
+def _check_magnetic_loss(results_by_name):
+    """core: energy and magnetic_loss against the uniform-field closed forms, eddy_loss 0 (/ magnetic_loss); slab:
+    |A| at the probes (relative to the largest), eddy_loss, energy and magnetic_loss against _loss_slab_solution (x 4:
+    the y mirror images)."""
+    checks = SubChecks()
+    core = results_by_name['core']
+    energy, loss = _loss_core_solution()
+    checks.add_relative('core_energy', _derived_value(core, 'W'), energy, _LOSS_CORE_TOLERANCE)
+    checks.add_relative('core_magnetic_loss', _derived_value(core, 'Pm'), loss, _LOSS_CORE_TOLERANCE)
+    checks.add_error('core_eddy_loss', abs(_derived_value(core, 'P')) / loss, _LOSS_CORE_TOLERANCE,
+                     value=_derived_value(core, 'P'))
+    slab = results_by_name['slab']
+    expected_potential, eddy, magnetic, magnetic_loss, gamma = _loss_slab_solution(_PROBE_X['slab'])
+    measured = _probe_values(slab, len(_PROBE_X['slab']))
+    checks.add_error('slab_A_probes', float(np.max(np.abs(measured - expected_potential)) / np.max(expected_potential)),
+                     _LOSS_SLAB_TOLERANCE, measured=measured.tolist(), expected=expected_potential.tolist())
+    for name, value, reference in (('eddy_loss', 'P', eddy), ('energy', 'W', magnetic),
+                                   ('magnetic_loss', 'Pm', magnetic_loss)):
+        checks.add_relative(f'slab_{name}', _derived_value(slab, value), _Y_MIRROR_FACTOR * reference,
+                            _LOSS_SLAB_TOLERANCE)
+    return checks.result(gamma_per_m=[float(gamma.real), float(gamma.imag)])
+
+
 # ---- cases ----
 _LAYOUT_TEXT = (f'P2 on uniform {_ELEMENT * 1e6:g} um triangles of a {_LENGTH * 1e3:g} x {_WIDTH * 1e3:g} mm window '
                 '(symmetry y faces: 1D in x / r), copper sigma_dc 5.8e7 S/m, cpu backend, one host SuperLU solve')
@@ -392,4 +501,22 @@ AC_FEM_SELFTEST_CASES = (
                      f'{_IDENTITY_TOLERANCE:g} of |V I*| / 2. error = the largest error over its tolerance; '
                      'tolerance 1.'),
         specs=_dielectric_specs, check=_check_dielectric),
+    SelfTestCase(
+        name='magnet_ac_fem_magnetic_loss',
+        label='Magnetic fields AC on triangles: magnetic loss of a complex permeability (mu_dc_loss)',
+        description=('magnetic_fields_ac (P2 triangles, cpu backend, host SuperLU) with mu = mu_dc - j mu_dc_loss, '
+                     f'nu = 1 / (mu0 mu), f = {_LOSS_FREQUENCY:g} Hz, two runs. core: a non-conducting strip (mu_dc '
+                     f'{_LOSS_PERMEABILITY[0]:g}, mu_dc_loss {_LOSS_PERMEABILITY[1]:g}) across a '
+                     f'{_LOSS_CORE_SIZE * 1e3:g} mm square air window ({_LOSS_CORE_ELEMENT * 1e3:g} mm triangles) in a '
+                     f'held external_field B_y = {_LOSS_FIELD:g} T: B uniform everywhere (exact on any mesh), energy '
+                     "against (1/4) B0^2 (Re(nu) A_core + A_air / mu0), magnetic_loss against (omega / 2) Im(nu) B0^2 "
+                     "A_core = (omega / 2) mu0 mu'' |H|^2 A_core, eddy_loss 0, relative "
+                     f'{_LOSS_CORE_TOLERANCE:g}. slab: the magnet_ac_fem_skin_slab layout ({_LAYOUT_TEXT}) filled '
+                     f'with sigma_dc {_COPPER:g} S/m, mu_dc {_LOSS_SLAB_PERMEABILITY[0]:g}, mu_dc_loss '
+                     f'{_LOSS_SLAB_PERMEABILITY[1]:g}: A = A0 sinh(gamma (L - x)) / sinh(gamma (L - h)), gamma^2 = j '
+                     "omega sigma mu0 (mu' - j mu'') (|gamma| h = 0.14, as the copper slab); |A| at three probe nodes, "
+                     'eddy_loss, energy (Re(nu)) and magnetic_loss (Im(nu)) against the closed-form integrals (x 4: '
+                     f'the y mirror images), relative {_LOSS_SLAB_TOLERANCE:g} (P2 discretisation error). error = '
+                     'the largest error over its tolerance; tolerance 1.'),
+        specs=_magnetic_loss_specs, check=_check_magnetic_loss),
 )
