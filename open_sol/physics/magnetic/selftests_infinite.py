@@ -3,7 +3,8 @@ permeable cylinder (planar triangles, magnetostatics and magnetic_fields_ac), a 
 triangles, full and half model on a mirror plane; tetrahedra, gmsh) in a uniform applied field against the closed
 forms, and the energy of a bifilar line in open space (round wires on triangles; squares on rectangular cells in a
 cartesian frame); each against the same window truncated without the layer (the external field held on its faces, or
-A = 0), which must be clearly worse. magnetic_fields_transient (P1): a
+A = 0), which must be clearly worse. An anisotropic cylinder (mu_dc_xx != mu_dc_yy) in an oblique field
+(magnetostatics and magnetic_fields_ac, layer only). magnetic_fields_transient (P1): a
 conducting permeable cylinder (planar) and half sphere (axisymmetric, on a mirror plane) in a stepped field, a few
 long backward-Euler steps to the DC limit = the open-space closed forms, and the exact energy balance. The edge-element
 types (magnetic_fields_ac_3d, magnetic_fields_transient_3d): an air coil and a permeable block in a field with a
@@ -74,6 +75,20 @@ _FIELD_TOLERANCE_3D = 3e-2         # |B_abs - B_exact| / B0: faceted sphere, thr
 _CYLINDER_K = (_PERMEABILITY - 1.0) / (_PERMEABILITY + 1.0)   # 2D: exterior A = B0 (r + K a^2 / r) sin(theta)
 _SPHERE_K = (_PERMEABILITY - 1.0) / (_PERMEABILITY + 2.0)     # 3D: exterior dipole moment K a^3 B0
 
+# Anisotropic cylinder (principal axes x, y) in an oblique B0, cylindrical layer: the cos / sin parts of the interface
+# conditions decouple, so each axis is the isotropic solution with its own K_i = (mu_ii - 1) / (mu_ii + 1): B_in,i =
+# (1 + K_i) B0_i = 2 mu_ii / (mu_ii + 1) B0_i (uniform), the exterior B0 plus one dipole per axis. Here B_in = (1.386,
+# 0.952) B0 at 34.5 degrees; mu_dc_xx / mu_dc_yy swapped (in the A_z form nu_yy multiplies dA / dx) gives (1.650,
+# 0.800) B0 at 25.9 degrees: 0.26 / 0.15 B0 and 0.15 rad off, 15 - 26x the tolerances; one axis read for both is >=
+# 0.15 B0 off.
+_ANISOTROPIC_PERMEABILITY = (4.0, 20.0)   # mu_dc_xx, mu_dc_yy of the cylinder
+_ANISOTROPIC_ANGLE = 30.0                 # degrees, applied B0 from x
+_ANISOTROPIC_APPLIED = (_FIELD * math.cos(math.radians(_ANISOTROPIC_ANGLE)),
+                        _FIELD * math.sin(math.radians(_ANISOTROPIC_ANGLE)))   # T, (B0_x, B0_y)
+_ANISOTROPIC_K = tuple((mu - 1.0) / (mu + 1.0) for mu in _ANISOTROPIC_PERMEABILITY)
+_ANISOTROPIC_INSIDE = tuple((1.0 + k) * b for k, b in zip(_ANISOTROPIC_K, _ANISOTROPIC_APPLIED))   # T, B_in
+_ANGLE_TOLERANCE = 1e-2   # rad, direction of B_in: the 1e-2 B0 component tolerance over |B_in| = 1.68 B0, x sqrt(2)
+
 # probe offsets from the centre: planar (x, y), axisymmetric (r, z) (z >= 0: the half model holds them too)
 _PLANAR_PROBES = {'centre': (0.0, 0.0), 'inside': (0.5 * _RADIUS, 0.2 * _RADIUS),
                   **{f'out{angle}': (_PROBE_RADIUS * math.cos(math.radians(angle)),
@@ -96,6 +111,22 @@ def _cylinder_field(offset):
     rho = _RADIUS ** 2 / r_squared
     cos2, sin2 = (x * x - y * y) / r_squared, 2.0 * x * y / r_squared
     return _FIELD * (1.0 + _CYLINDER_K * rho * cos2), _FIELD * _CYLINDER_K * rho * sin2
+
+
+def _anisotropic_cylinder_field(offset):
+    """(B_x, B_y) [T] of the cylinder of mu_dc_xx, mu_dc_yy (principal axes x, y) in the oblique B0: (1 + K_x) B0_x,
+    (1 + K_y) B0_y inside; outside B0 + (a^2 / r^2) sum_i K_i B0_i (2 n_i n - e_i) (n = r / |r|), the isotropic
+    dipole of each axis."""
+    x, y = offset
+    r_squared = x * x + y * y
+    if r_squared <= _RADIUS ** 2:
+        return _ANISOTROPIC_INSIDE
+    rho = _RADIUS ** 2 / r_squared
+    r = math.sqrt(r_squared)
+    nx, ny = x / r, y / r
+    (bx, by), (kx, ky) = _ANISOTROPIC_APPLIED, _ANISOTROPIC_K
+    return (bx + rho * (kx * bx * (2.0 * nx * nx - 1.0) + ky * by * 2.0 * ny * nx),
+            by + rho * (kx * bx * 2.0 * nx * ny + ky * by * (2.0 * ny * ny - 1.0)))
 
 
 def _sphere_field(offset):
@@ -196,6 +227,26 @@ def _cylinder_runs():
 
 def _cylinder_ac_runs():
     return {'cylindrical': _cylinder_model('cylindrical', MAGNETIC_AC_TYPE_NAME)}
+
+
+def _anisotropic_cylinder_runs(type_name=MAGNETOSTATICS_TYPE_NAME):
+    """'cylindrical': the cylinder of mu_dc_xx, mu_dc_yy = _ANISOTROPIC_PERMEABILITY (no mu_dc) in the oblique B0
+    (external_field B_x, B_y), cylindrical layer; B_x, B_y (AC: _re) at the planar probes."""
+    size = (2.0 * _HALF, 2.0 * _HALF)
+    centre = (_HALF, _HALF)
+    ac = type_name == MAGNETIC_AC_TYPE_NAME
+    mu_xx, mu_yy = _ANISOTROPIC_PERMEABILITY
+    components = ('B_x_re', 'B_y_re') if ac else ('B_x', 'B_y')
+    return {'cylindrical': _model_2d(
+        f'Self-test: anisotropic permeable cylinder in an oblique uniform field, cylindrical layer ({type_name})',
+        type_name, size,
+        [FeatureSpec('applied', 'external_field', ['all'],
+                     {'B_x': _ANISOTROPIC_APPLIED[0], 'B_y': _ANISOTROPIC_APPLIED[1]}),
+         _layer_feature('cylindrical', centre)],
+        [MaterialSpec('air', properties={'mu_dc': 1.0}, selection=['all']),
+         MaterialSpec('core', properties={'mu_dc_xx': mu_xx, 'mu_dc_yy': mu_yy}, selection=['cylinder'])],
+        [_circle('cylinder', centre, _RADIUS), *_points(_PLANAR_PROBES, centre), *_ring(centre)],
+        _field_values(_PLANAR_PROBES, components), {'frequency': _AC_FREQUENCY} if ac else {})}
 
 
 def _axial_sphere_model(run):
@@ -361,6 +412,29 @@ def _check_cylinder_ac(results_by_name):
     return _compared(errors, None, {'B_inside_expected': (1.0 + _CYLINDER_K) * _FIELD})
 
 
+def _check_anisotropic_cylinder(results_by_name, components=('B_x', 'B_y')):
+    """Probe components against _anisotropic_cylinder_field (_FIELD_TOLERANCE of B0) and the direction of B at the two
+    interior probes against atan2(B_in,y, B_in,x) (_ANGLE_TOLERANCE rad)."""
+    results = results_by_name['cylindrical']
+    errors = _field_errors(results, _PLANAR_PROBES, _anisotropic_cylinder_field, components)
+    tolerances = dict.fromkeys(errors, _FIELD_TOLERANCE)
+    expected_angle = math.atan2(_ANISOTROPIC_INSIDE[1], _ANISOTROPIC_INSIDE[0])
+    angles = {}
+    for name in ('centre', 'inside'):
+        angles[name] = math.atan2(_derived_value(results, f'{components[1]}_{name}'),
+                                  _derived_value(results, f'{components[0]}_{name}'))
+        errors[f'{name}_angle'] = abs(angles[name] - expected_angle)
+        tolerances[f'{name}_angle'] = _ANGLE_TOLERANCE
+    return scaled_worst_result(errors, tolerances, B_inside_expected=_ANISOTROPIC_INSIDE,
+                               angle_expected_deg=math.degrees(expected_angle),
+                               angle_measured_deg={name: math.degrees(angle) for name, angle in angles.items()},
+                               applied_angle_deg=_ANISOTROPIC_ANGLE)
+
+
+def _check_anisotropic_cylinder_ac(results_by_name):
+    return _check_anisotropic_cylinder(results_by_name, ('B_x_re', 'B_y_re'))
+
+
 def _check_axial_sphere(results_by_name):
     components = ('B_x', 'B_y')
     errors = {run: _field_errors(results_by_name[run], _AXIAL_PROBES, _axial_offset, components)
@@ -423,6 +497,21 @@ INFINITE_2D_CASES = (
                      f'1); |B - B_exact| / B0 <= {_FIELD_TOLERANCE:g}. {_COMPARISON}'),
         specs=_cylinder_runs, check=_check_cylinder),
     SelfTestCase(
+        name='magnet_fem_infinite_anisotropic_cylinder',
+        label='Magnetostatics on triangles: anisotropic permeable cylinder in an oblique field',
+        description=('The cylindrical-layer run of magnet_fem_infinite_cylinder with an anisotropic cylinder, '
+                     f'mu_dc_xx {_ANISOTROPIC_PERMEABILITY[0]:g}, mu_dc_yy {_ANISOTROPIC_PERMEABILITY[1]:g} '
+                     f'(principal axes x, y), in B0 = {_FIELD:g} T at {_ANISOTROPIC_ANGLE:g} degrees from x: per axis '
+                     'the isotropic solution with K_i = (mu_ii - 1) / (mu_ii + 1), so B_in,i = 2 mu_ii / (mu_ii + 1) '
+                     'B0_i (uniform: the interior field turns to 34.5 degrees) and the exterior B0 + (a^2 / r^2) sum_i '
+                     'K_i B0_i (2 n_i n - e_i). B_x, B_y at the centre, inside and the three exterior points, |B - '
+                     f'B_exact| / B0 <= {_FIELD_TOLERANCE:g} (the isotropic case\'s discretisation error), and the '
+                     f'direction of B at the two interior points, {_ANGLE_TOLERANCE:g} rad. Swapped mu_dc_xx / '
+                     'mu_dc_yy would read (1.650, 0.800) B0 at 25.9 degrees inside (0.26 B0, 0.15 rad off: >= 15x the '
+                     'tolerances); equal-component cases cannot see it. error = the largest error over its tolerance; '
+                     'tolerance 1.'),
+        specs=_anisotropic_cylinder_runs, check=_check_anisotropic_cylinder),
+    SelfTestCase(
         name='magnet_fem_infinite_sphere_axisymmetric',
         label='Magnetostatics on triangles: infinite elements, permeable sphere (axisymmetric)',
         description=(f'Axisymmetric, P2 on uniform {_ELEMENT / _RADIUS:g} a triangles: {_LAYOUT} along z, spherical '
@@ -468,6 +557,17 @@ INFINITE_AC_CASES = (
                      f'the same closed forms, |B - B_exact| / B0 <= {_FIELD_TOLERANCE:g}. error = the largest error '
                      'over its tolerance; tolerance 1.'),
         specs=_cylinder_ac_runs, check=_check_cylinder_ac),
+    SelfTestCase(
+        name='magnet_ac_fem_infinite_anisotropic_cylinder',
+        label='Magnetic fields AC on triangles: anisotropic permeable cylinder in an oblique field',
+        description=(f'magnetic_fields_ac at {_AC_FREQUENCY:g} Hz without conductors: the layout of '
+                     'magnet_fem_infinite_anisotropic_cylinder (mu_dc_xx '
+                     f'{_ANISOTROPIC_PERMEABILITY[0]:g}, mu_dc_yy {_ANISOTROPIC_PERMEABILITY[1]:g}, B0 at '
+                     f'{_ANISOTROPIC_ANGLE:g} degrees), which pins the per-axis complex reluctivities of this type\'s '
+                     'own curl assembly (_complex_reluctivities, not the magnetostatics system_fem path); B_x_re, '
+                     f'B_y_re against the same closed forms ({_FIELD_TOLERANCE:g} B0) and the interior direction '
+                     f'({_ANGLE_TOLERANCE:g} rad). error = the largest error over its tolerance; tolerance 1.'),
+        specs=lambda: _anisotropic_cylinder_runs(MAGNETIC_AC_TYPE_NAME), check=_check_anisotropic_cylinder_ac),
 )
 
 INFINITE_3D_CASES = (

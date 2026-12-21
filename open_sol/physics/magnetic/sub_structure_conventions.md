@@ -1792,6 +1792,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   not the time step), `selftests_transient3d_motion.py` (a square bar spinning in a transverse field: the low-Rm drag
   torque -sigma omega B0^2 L w^4 / 12; Rm 6e-4, so the reaction field's error stays below the 1e-4 tolerance; and the
   streamline term at the function level, no run).
+- Anisotropic mu_dc / sigma_dc at field level (equal components cannot see an axis swap; in the 2D A_z form nu_yy
+  multiplies dA / dx): `magnet_fem_infinite_anisotropic_cylinder` and its magnetic_fields_ac twin (selftests_infinite:
+  mu_dc_xx 4, mu_dc_yy 20 in an oblique B0; the axes decouple, B_in,i = 2 mu_ii / (mu_ii + 1) B0_i; the AC twin is
+  its own path, `_complex_reluctivities`, not system_fem), `magnet3d_fem_anisotropic_slab` (the layered slab normal
+  to z driven along each axis: one component per run, exact) and `magnetic_ac_3d_anisotropic_slab` (the skin slab
+  under H_x and H_y: the 1D loss of sigma_yy resp. sigma_xx; the three losses differ >= 2.7x, so a permutation fails).
+  Not checked with distinct components: the 2D and 3D tensor grids, magnetic_fields_transient (2D / 3D: the 3D one
+  shares `_conductivities` but assembles its own mass) and both H types (own rho tensor).
 - Displacement current: one ferrite (constants in `selftests_ac.py`, shared by every 2D case) for the tensor
   `magnet_ac_displacement_slab` (exact discrete tridiagonal with the admittivity on the diagonal, 1e-6), the triangle
   `magnet_ac_fem_displacement_slab` and the 2D transient slab. `selftests_transient_displacement.py`: the rate-state
