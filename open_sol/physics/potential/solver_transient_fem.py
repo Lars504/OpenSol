@@ -149,7 +149,7 @@ from .fields_transient import (CURRENTS_TRANSIENT_3D_FIELD_INFOS, CURRENTS_TRANS
                                EXTERIOR_CURRENT_SCALAR, INITIAL_STATES, TRANSIENT_NODAL_FIELDS,
                                TRANSIENT_PROBE_COMPONENTS, TRANSIENT_TERMINAL_DRIVES, TRANSIENT_TERMINAL_KEYS,
                                TRANSIENT_TOTALS, transient_field_names)
-from .solver_ac_fem import (ORDERS, POST_CHUNK, DispersionHost, ElementRuleCache, OpenBoundaryHost,
+from .solver_ac_fem import (ORDERS, POST_CHUNK, DispersionHost, ElementRuleCache, MirrorHost, OpenBoundaryHost,
                             add_periodic_pairs, boundary_dofs, claim_boundary, finalize_checks, held_reduction,
                             host_material, locate_window_point, prepare_window, propagated_held, rule_cache_bytes,
                             tie_constraints, window_materials)
@@ -201,7 +201,9 @@ class TransientTerminal:
     (held at level(t) [V]), 'current' (level(t) [A] injected into the domain, a floating equipotential), 'floating' (an
     equipotential with net current 0) or 'circuit' (an external circuit sets circuit_current). level(t) = value x
     waveform.at(t) (value alone without a waveform). The last accepted sub-step's potential [V] and currents into the
-    domain [A] (whole device) are kept: current = conduction + displacement (minus a volume source's share)."""
+    domain [A] (whole device) are kept: current = conduction + displacement (minus a volume source's share). Whole
+    device includes mirror_factor (2 per model mirror plane it reaches: its image in parallel, MirrorHost); a current
+    drive's level and a circuit's current are of that unfolded terminal too."""
     name: str
     dofs: np.ndarray
     drive: str
@@ -212,6 +214,7 @@ class TransientTerminal:
     current: float = _NAN
     conduction_current: float = _NAN
     displacement_current: float = _NAN
+    mirror_factor: float = 1.0
 
     def level(self, time) -> float:
         if self.waveform is None:
@@ -226,19 +229,21 @@ class TransientTerminal:
 
 @dataclass(eq=False)
 class TransientGround:
-    """V = 0 on boundary dofs; the last accepted sub-step's currents into the domain there [A]."""
+    """V = 0 on boundary dofs; the last accepted sub-step's currents into the domain there [A] (x mirror_factor, as
+    TransientTerminal)."""
     name: str
     dofs: np.ndarray
     current: float = _NAN
     conduction_current: float = _NAN
     displacement_current: float = _NAN
+    mirror_factor: float = 1.0
 
 
 @dataclass(eq=False)
 class VolumeSource:
     """A volume current source q(t) = value x waveform.at(t) [A/m^3] on window elements (mask (n_elements,) bool):
     load = int phi_i dV per unit density (n_dofs; x r axisymmetric, per radian), total = its whole-device current per
-    unit density [A m^3 / A]."""
+    unit density [A m^3 / A] (x the mirror factor of its elements' nodes: the unfolded source)."""
     name: str
     load: np.ndarray
     value: float
@@ -308,10 +313,11 @@ class _Operator:
     revision: int
 
 
-class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHost, ShellHost, DispersionHost,
-                                   PhysicsSolver):
+class PotentialTransientFEMPhysics(SubStepLoop, MirrorHost, OpenBoundaryHost, ContactLayerHost, ShellHost,
+                                   DispersionHost, PhysicsSolver):
     """Time-domain electric currents (conduction + displacement) on a fem.domain.TriangleDomain (planar per
-    `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (straight tetrahedra): module header."""
+    `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (straight tetrahedra): module header.
+    Model mirror planes: solver_ac_fem.MirrorHost."""
 
     name = 'currents_transient'
     type_label = 'electric_currents_transient'
@@ -606,7 +612,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
         per terminal
         <terminal>_<TRANSIENT_TERMINAL_KEYS>,
         per ground <ground>_current, with infinite elements exterior_current [A] (the current to infinity, > 0 out);
-        whole device (2D planar x thickness, axisymmetric whole ring); {} before the initial state."""
+        whole device (2D planar x thickness, axisymmetric whole ring, the images over the model mirror planes:
+        MirrorHost); {} before the initial state."""
         if not self._started:
             return {}
         values = dict(self._totals)
@@ -618,19 +625,19 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
             values.update({f'{layer.name}_{key}': value for key, value in
                            zip(TRANSIENT_FILM_SCALAR_KEYS, self.contact_layer_values(layer, self.values, self._rate))})
         values.update(self._shell_scalars(self.values))   # <shell>_loss [W], _energy [J]
-        if self._infinite is not None:   # the current to infinity, > 0 out (_infinity_current flows in)
-            values[EXTERIOR_CURRENT_SCALAR] = -self._infinity_current
+        if self._infinite is not None:   # the current to infinity, > 0 out (_infinity_current: drawn, flows in)
+            values[EXTERIOR_CURRENT_SCALAR] = -self.window_mirror_factor * self._infinity_current
         return values
 
     def contact_layer_values(self, layer, values, rate) -> tuple:
         """(current [A] through the film from its inner to its outer side, int G dphi + C d(dphi)/dt dS; loss [W], int
         G dphi^2 dS; stored energy [J], int C dphi^2 / 2 dS) of a film at the potential `values` and its rate `rate`
-        (dphi = phi_in - phi_out); whole device (2D planar x thickness, axisymmetric the whole ring). Part of the
-        totals (the film terms are in G and C)."""
+        (dphi = phi_in - phi_out); whole device (2D planar x thickness, axisymmetric the whole ring, x the mirror factor
+        of its nodes: the unfolded film). Part of the totals (the film terms are in G and C)."""
         first, second, (conductance, capacitance) = self._film_terms(layer)
         jump = film_jump(values, first, second)
         current = film_flux(jump, conductance) + film_flux(film_jump(rate, first, second), capacitance)
-        scale = self.scale
+        scale = self.scale * self._facet_mirror_factor(layer.facets)
         return (scale * float(current), scale * film_quadratic(jump, conductance),
                 0.5 * scale * film_quadratic(jump, capacitance))
 
@@ -720,7 +727,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
     def conservation_records(self):
         """ConservationSolver: terminal_current_sum of the last accepted step, |sum of the terminal, ground, volume
         source currents and the current to infinity (infinite-element layer)| / the largest of their gross over the
-        accepted steps (every other boundary is insulating: the solve's residual); [] before a step."""
+        accepted steps (every other boundary is insulating: the solve's residual), on the drawn window (_balance_currents);
+        [] before a step."""
         if not self._started or self.n_steps == 0:
             return []
         currents = self._balance_currents()
@@ -734,14 +742,16 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
         total = float(sum(currents))
         return [{'check': check, 'residual': abs(total) / scale, 'label': f't = {self.time:.6g} s',
                  'terms': {'sum': total, 'gross': gross, 'peak_gross': self._peak_gross_current},
-                 'note': 'currents into the domain (conduction + displacement) [A] (whole device) at the latest '
+                 'note': 'currents into the domain (conduction + displacement) [A] (whole depth / ring of the drawn '
+                         'window) at the latest '
                          'accepted step; residual = |sum| / the largest sum |I| of the accepted steps (a quiet last '
                          'step, e.g. after a pulse, holds round-off currents only)'}]
 
     def _balance_currents(self) -> list:
         """The terminal, ground and volume source currents and the current to infinity (infinite-element layer) of the
-        last _finish: they sum to 0."""
-        return ([terminal.current for terminal in self.terminals] + [ground.current for ground in self.grounds]
+        last _finish on the drawn window (a boundary's current / its mirror factor; the source and infinity currents are
+        drawn): they sum to 0."""
+        return ([boundary.current / boundary.mirror_factor for boundary in (*self.terminals, *self.grounds)]
                 + ([self._source_current] if self.sources else [])
                 + ([self._infinity_current] if self._infinite is not None else []))
 
@@ -753,8 +763,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
     def add_ground(self, name: str, entities) -> TransientGround:
         """V = 0 on boundary entities (triangle edges / tetrahedron faces); none on a contact layer."""
         self._refuse_film_entities(name, entities)
-        ground = TransientGround(name, claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities),
-                                                      name, self._label()))
+        dofs = claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities), name, self._label())
+        ground = TransientGround(name, dofs, mirror_factor=self._boundary_mirror_factor(dofs))
         self.grounds.append(ground)
         self._host_dirty = True
         return ground
@@ -765,16 +775,17 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
         into the domain, whole device; a floating equipotential), 'floating' (net current 0, its potential solved;
         value / waveform ignored) or 'circuit' (set by an external circuit). waveform: None (constant value), a
         core.circuit_sources.SourceSpec or SPICE source text ('PULSE(0 1 0 1u 1u 1m 2m)'): its transient value
-        (DC without a waveform) scales value; the steps land on its breakpoints."""
+        (DC without a waveform) scales value; the steps land on its breakpoints. Reaching model mirror planes, the
+        current (given and solved) is the unfolded terminal's (TransientTerminal)."""
         if drive not in TRANSIENT_TERMINAL_DRIVES:
             raise ValueError(f"terminal '{name}': drive must be one of {TRANSIENT_TERMINAL_DRIVES}, got {drive!r}")
         if not math.isfinite(value):
             raise ValueError(f"terminal '{name}': value must be finite, got {value}")
         source = as_source(waveform, f"{self._label()} terminal '{name}'") if drive in ('voltage', 'current') else None
         self._refuse_film_entities(name, entities)
-        terminal = TransientTerminal(name, claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities),
-                                                          name, self._label()),
-                                     drive, float(value) if drive in ('voltage', 'current') else 0.0, source)
+        dofs = claim_boundary(self._owner, self._boundaries, self.boundary_dofs(entities), name, self._label())
+        terminal = TransientTerminal(name, dofs, drive, float(value) if drive in ('voltage', 'current') else 0.0,
+                                     source, mirror_factor=self._boundary_mirror_factor(dofs))
         self.terminals.append(terminal)
         if drive != 'voltage':
             self._constraints = None   # a new electrode class
@@ -810,7 +821,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
             load = assemble_load(self.dofs, density, axisymmetric=self.axisymmetric, elements=mask)
         source = VolumeSource(name, np.asarray(load, dtype=np.float64), float(value),
                               as_source(waveform, f"{self._label()} current source '{name}'"),
-                              self.scale * float(np.sum(load)), mask)
+                              self.scale * self._element_mirror_factor(mask) * float(np.sum(load)), mask)
         self.sources.append(source)
         return source
 
@@ -943,14 +954,16 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
     # --- external circuit port protocol (core.circuit) ----------------------------
     def circuit_ports(self, host) -> list:
         """[(terminal, column (n_unknowns,), voltage_scale, series, offset)] of the circuit terminals: the field rhs
-        gains column x I (I / scale on the terminal's class row), the port voltage is scale (column . x) = the
-        terminal potential (no scheme factor: voltage_scale = scale, series 0, offset 0)."""
+        gains column x I (I / u on the terminal's class row, u = scale x mirror_factor: I is the unfolded terminal's
+        current), the port voltage is u (column . x) = the terminal potential (no scheme factor: voltage_scale = u,
+        series 0, offset 0)."""
         ports = []
         for terminal, index in zip(host.tied, host.columns.tolist()):
             if terminal.drive == 'circuit':
                 column = np.zeros(host.n_unknowns)
-                column[index] = 1.0 / self.scale
-                ports.append((terminal, column, self.scale, 0.0, 0.0))
+                scale = self._unfolded_scale(terminal)
+                column[index] = 1.0 / scale
+                ports.append((terminal, column, scale, 0.0, 0.0))
         return ports
 
     def circuit_solve(self, rhs) -> np.ndarray:
@@ -1187,11 +1200,12 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
         return load
 
     def _reduced_rhs(self, host, full, time) -> np.ndarray:
-        """P^T full[free] plus the current terminals' injected level(time) / scale on their class rows."""
+        """P^T full[free] plus the current terminals' injected level(time) / (scale x mirror_factor: the drawn share of
+        the unfolded terminal's current) on their class rows."""
         rhs = host.reduction.restrict(full[host.free])
         for terminal, column in zip(host.tied, host.columns.tolist()):
             if terminal.drive == 'current':
-                rhs[column] += terminal.level(time) / self.scale
+                rhs[column] += terminal.level(time) / self._unfolded_scale(terminal)
         return rhs
 
     def _breakpoints(self, t0, t1) -> np.ndarray:
@@ -1280,7 +1294,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
                                       self.time_step, self.adaptive_time_step, self._label())
         if circuit is not None and not circuit.history and not circuit.system.pending:
             terminals = {terminal.name: terminal for terminal in self.terminals if terminal.drive == 'circuit'}
-            circuit.set_port_start([float(self.values[terminals[name].dofs[0]]) / self.scale
+            circuit.set_port_start([float(self.values[terminals[name].dofs[0]]) / self._unfolded_scale(terminals[name])
                                     for name in circuit.system.port_names])
         self._controller = controller
         return controller
@@ -1527,7 +1541,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
         (weights time_tolerance |P| + FERRO_ERROR_FRACTION ferro_ps per material point), each from the points after
         the restart point (bdf_local_error of the step's order; phi weights time_tolerance |phi| +
         ERROR_VOLTAGE_ATOL), with an external circuit also FieldCircuit.step_error (rtol = time_tolerance; the ports'
-        'flux linkages' are the terminal potentials: flux_scales = scale, flux_atol = ERROR_VOLTAGE_ATOL)."""
+        'flux linkages' are the terminal potentials: flux_scales = the ports' voltage_scale, flux_atol =
+        ERROR_VOLTAGE_ATOL)."""
         host = self._host
         free = host.free
         kept = self._past[:self._since_restart]
@@ -1553,8 +1568,9 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
             norm = max(norm, error_norm(error, polarisations[0], polarisations[1], rtol=self.time_tolerance,
                                         atol=FERRO_ERROR_FRACTION * host.ferro.model.ps))
         if self.circuit is not None:
-            ports = len(self.circuit.system.port_names)
-            norm = max(norm, self.circuit.step_error(rtol=self.time_tolerance, flux_scales=np.full(ports, self.scale),
+            terminals = {terminal.name: terminal for terminal in self.terminals if terminal.drive == 'circuit'}
+            flux_scales = np.array([self._unfolded_scale(terminals[name]) for name in self.circuit.system.port_names])
+            norm = max(norm, self.circuit.step_error(rtol=self.time_tolerance, flux_scales=flux_scales,
                                                      flux_atol=ERROR_VOLTAGE_ATOL))
         return norm
 
@@ -1573,7 +1589,7 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
             trial, self._ferro_rate = step.ferro
             work = self._host.ferro.work(self._ferro_state, trial)
             self._ferro_state = trial
-            self._totals['hysteresis_energy'] += self.scale * work[0]
+            self._totals['hysteresis_energy'] += self.total_scale * work[0]
         self._seebeck_state = step.seebeck
         self._finish(step.time, step.values, rate, step.load, step.dt, step.poles, self._ferro_rate, step.seebeck)
         if self._loss_energy is not None or self._peltier_flux is not None:
@@ -1600,7 +1616,9 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
         kinetic_energy of the Drude carriers; hysteresis_energy is added by _accept) and the energies (dt None: the
         initial state, no step), one series point; fields marked for _publish. poles: the PoleState at `time` (None
         without dispersion); ferro_rate: the rows' dP/dt (None without hysteresis); seebeck: the step's _Seebeck (None
-        without)."""
+        without). Model mirror planes (MirrorHost): a boundary's currents x its mirror_factor, the totals and the input
+        power x window_mirror_factor (the input power from the drawn currents, so the energy balance is that of the
+        drawn window times its images); the source and infinity currents stay drawn (scalars scale the latter)."""
         host = self._host
         scale = self.scale
         static = host.conduction @ values
@@ -1615,16 +1633,17 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
             pole_displacement, pole_conduction, pole_totals = host.poles.reactions(poles)
             conduction = static + pole_conduction
             displacement = displacement + pole_displacement
-        input_power = 0.0
+        input_power = 0.0   # drawn window
         for boundary in (*self.terminals, *self.grounds):
             dofs = boundary.dofs
-            boundary.conduction_current = scale * float(conduction[dofs].sum())
-            boundary.displacement_current = scale * float(displacement[dofs].sum())
-            share = 0.0 if load is None else scale * float(load[dofs].sum())
+            unfolded = scale * boundary.mirror_factor
+            boundary.conduction_current = unfolded * float(conduction[dofs].sum())
+            boundary.displacement_current = unfolded * float(displacement[dofs].sum())
+            share = 0.0 if load is None else unfolded * float(load[dofs].sum())
             boundary.current = boundary.conduction_current + boundary.displacement_current - share
         for terminal in self.terminals:
             terminal.voltage = float(values[terminal.dofs[0]])
-            input_power += terminal.voltage * terminal.current
+            input_power += terminal.voltage * terminal.current / terminal.mirror_factor
         self._source_current = 0.0 if load is None else scale * float(load.sum())
         if self._infinite is not None:   # through the layer's held outer surface
             infinity = self._infinite_dofs
@@ -1634,12 +1653,15 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
                                        float(sum(abs(current) for current in self._balance_currents())))
         if load is not None:
             input_power += scale * float(values @ load)
+        window = self.window_mirror_factor
+        input_power *= window
         totals = self._totals
         pole_joule, dielectric, polarisation, kinetic = pole_totals
-        totals['joule_loss'] = scale * (float(values @ static) + pole_joule)
-        totals['dielectric_loss'] = scale * dielectric
-        totals['electric_energy'] = scale * (0.5 * float(values @ (host.capacitance @ values)) + polarisation)
-        totals['kinetic_energy'] = scale * kinetic
+        whole = scale * window
+        totals['joule_loss'] = whole * (float(values @ static) + pole_joule)
+        totals['dielectric_loss'] = whole * dielectric
+        totals['electric_energy'] = whole * (0.5 * float(values @ (host.capacitance @ values)) + polarisation)
+        totals['kinetic_energy'] = whole * kinetic
         if dt is not None:
             totals['dissipated_energy'] += dt * (totals['joule_loss'] + totals['dielectric_loss'])
             totals['input_energy'] += dt * input_power

@@ -13,8 +13,9 @@ a lossy capacitor behind an R-L divider of an external circuit started from the 
 and vector model) driven by a sine voltage against the scalar model replayed on the run's own steps (exact: uniform
 field), its loop (remanence, coercive field) and energy balance (the vector model at the point level:
 selftests_ferroelectric); a lossy capacitor charged through a diode (a nonlinear external circuit) against
-core.circuit_transient.simulate_transient with the plates as a lumped C || G on the same steps. Specs built fresh;
-registered by definition_transient."""
+core.circuit_transient.simulate_transient with the plates as a lumped C || G on the same steps; the capacitor and the
+diode-charged plates also as halves under a symmetry plane (the unfolded results). Specs built fresh; registered by
+definition_transient."""
 import math
 
 from ...core.constants import EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -235,21 +236,28 @@ _CAP_RUNS = {   # run -> (mesh kind, cross-section (y[, z]) [m], current [A], sc
     'triangles_bdf2': (TRIANGLE_MESH, (0.5e-3,), 1e-6, 'bdf2', 'quadratic', 'cpu'),
     'triangles_bdf2_gpu': (TRIANGLE_MESH, (0.5e-3,), 1e-6, 'bdf2', 'quadratic', 'gpu'),
     'tetrahedra_backward_euler': (TETRAHEDRON_MESH, (0.5e-3, 0.5e-3), 1e-9, 'backward_euler', 'linear', 'cpu'),
+    'triangles_backward_euler_half': (TRIANGLE_MESH, (0.5e-3,), 1e-6, 'backward_euler', 'linear', 'cpu'),
 }
+# runs drawn as the y < W / 2 half with a symmetry feature on y_lo (the section and the current are the whole device's:
+# the terminal and the ground reach the plane, so the drive and every result are the unfolded ones)
+_CAP_HALF_RUNS = frozenset({'triangles_backward_euler_half'})
 _CAP_THICKNESS = 0.5                              # m out of plane (triangles)
 _CAP_CELL = 0.25e-3                               # m (triangles and Kuhn cubes)
 
 
 def _cap_spec(run):
     kind, section, current, scheme, order, backend = _CAP_RUNS[run]
-    size = (_CAP_LENGTH, *section)
+    half = run in _CAP_HALF_RUNS
+    size = (_CAP_LENGTH, section[0] * (0.5 if half else 1.0), *section[1:])
     mesh = (MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_CAP_CELL, mesher='builtin')
             if kind == TETRAHEDRON_MESH
             else MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CAP_CELL))
     geometry, features = [], [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'current', 'current': current}),
                               FeatureSpec('ground', 'ground', ['x_hi'])]
+    if half:
+        features.append(FeatureSpec('mirror', 'symmetry', ['y_lo'], {}))
     if kind == TRIANGLE_MESH:
-        geometry.append(GeometrySpec('middle', 'point', {'x': 0.5 * _CAP_LENGTH, 'y': 0.5 * section[0]}))
+        geometry.append(GeometrySpec('middle', 'point', {'x': 0.5 * _CAP_LENGTH, 'y': 0.5 * size[1]}))
         features.append(FeatureSpec('middle', 'probe', ['middle'], {'component': 'V'}))
     return _spec(f'Transient currents: capacitor charged by a current ({run})', size, features, mesh,
                  [MaterialSpec('insulator', properties={'eps_dc': _CAP_EPS}, selection=['all'])], geometry,
@@ -261,7 +269,8 @@ def _check_cap(results_by_name):
     """V(t) = I t / C, C = eps0 eps A / d (A: width x thickness, or the y-z section), exact in both schemes (a linear
     ramp, backward-Euler start); the terminal's displacement current = I and conduction current 0; electric_energy C
     V^2 / 2; the probe midway V / 2; backward Euler's numerical_dissipation I^2 / C (sum dt_n t_n - T^2 / 2) (the
-    input sum_n V_n I dt_n minus the stored energy; no joule loss)."""
+    input sum_n V_n I dt_n minus the stored energy; no joule loss). A half run (_CAP_HALF_RUNS) is checked against the
+    whole capacitor: its current drive, terminal currents, energy and numerical dissipation are the unfolded ones."""
     checks = SubChecks()
     for run, results in results_by_name.items():
         kind, section, current, scheme, _, _ = _CAP_RUNS[run]
@@ -442,6 +451,7 @@ _DIODE_CIRCUIT = ('.model dmod D(IS=1e-14 N=1)\n'
 # differently (an extra Newton step: ~ the quadratic remainder) separates them
 _DIODE_TOLERANCE = 1e-5                     # of the pulse level / the peak current
 _DIODE_TIMES = 1e-9                         # x time_step: the two time grids
+_DIODE_HALF = 'half'                        # run: the plates' lower half under a y_lo symmetry feature
 
 
 def _diode_parts():
@@ -451,14 +461,18 @@ def _diode_parts():
             float32_value(_DIODE_MATERIAL['sigma_dc']) * area / _DIODE_SIZE[0])
 
 
-def _diode_spec():
+def _diode_spec(half=False):
     """The plates (terminal x_lo driven by the circuit as X1 t 0 drive, ground x_hi) on linear planar triangles,
-    backward Euler, fixed steps, from rest."""
+    backward Euler, fixed steps, from rest; half: their lower half (height / 2) with a symmetry feature on y_lo, which
+    the terminal and the ground reach (the circuit port carries the whole terminal's current)."""
     features = [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'circuit'}),
                 FeatureSpec('ground', 'ground', ['x_hi']),
                 FeatureSpec('circuit', 'external_circuit', [], {'netlist': _DIODE_CIRCUIT + 'X1 t 0 drive'})]
-    return _spec('Transient currents: lossy capacitor charged through a diode (external circuit)', _DIODE_SIZE,
-                 features, MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CAP_CELL),
+    if half:
+        features.append(FeatureSpec('mirror', 'symmetry', ['y_lo'], {}))
+    return _spec('Transient currents: lossy capacitor charged through a diode (external circuit'
+                 + (', half: y_lo symmetry)' if half else ')'),
+                 (_DIODE_SIZE[0], _DIODE_SIZE[1] * (0.5 if half else 1.0)), features, MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CAP_CELL),
                  [MaterialSpec('dielectric', properties=dict(_DIODE_MATERIAL), selection=['all'])], [],
                  {'time_step': _DIODE_STEP, 'time_scheme': 'backward_euler', 'discretization': 'linear',
                   'thickness': _DIODE_THICKNESS, 'adaptive_time_step': False}, _DIODE_STEPS * _DIODE_STEP)
@@ -468,9 +482,9 @@ def _check_diode(results_by_name):
     """The field run's circuit series (times, V(t), V(a)), its terminal voltage and current series against
     core.circuit_transient.simulate_transient of the same netlist with the plates as C1 || R2 (C, 1 / G of
     _diode_parts), backward Euler, fixed steps of time_step, from rest; the diode both conducts (forward voltage >
-    0.5 V on the pulse) and blocks (reverse at the end) in that reference."""
+    0.5 V on the pulse) and blocks (reverse at the end) in that reference. The half run (_DIODE_HALF, checks prefixed
+    half_) against the same reference: its port and terminal results are the whole plates'."""
     from ...core.circuit_transient import simulate_transient   # lazy: selftests import no numerics at module level
-    results = results_by_name['run']
     capacitance, conductance = _diode_parts()
     lumped = simulate_transient(_DIODE_CIRCUIT + f'C1 t 0 {capacitance:.17g}\nR2 t 0 {1.0 / conductance:.17g}\n',
                                 _DIODE_STEPS * _DIODE_STEP, scheme='backward_euler', max_step=_DIODE_STEP,
@@ -483,23 +497,26 @@ def _check_diode(results_by_name):
     forward = max(a - t for a, t in zip(node_a, node_t))
     checks.add_bound('reference_diode_conducts', forward, 0.5, at_least=True)
     checks.add_bound('reference_diode_blocks', node_a[-1] - node_t[-1], 0.0)
-    circuit = results.result(_PHYSICS, 'circuit')
-    times = [float(time) for time in circuit['times']]
-    _, table = _table(results, 'drive')
-    terminal_voltage, terminal_current = table['voltage'][1:], table['current'][1:]
-    lengths = {len(reference_times), len(times), len(terminal_voltage)}
-    checks.add('steps', lengths == {_DIODE_STEPS}, value=sorted(lengths), expected=_DIODE_STEPS)
-    if lengths != {_DIODE_STEPS}:
-        return checks.result()
-    checks.add_error('times', max(abs(a - b) for a, b in zip(times, reference_times)) / _DIODE_STEP, _DIODE_TIMES)
-    for name, measured, expected in (('capacitor_voltage', circuit['voltage_t'], node_t),
-                                     ('anode_voltage', circuit['voltage_a'], node_a),
-                                     ('terminal_voltage', terminal_voltage, node_t)):
-        checks.add_error(name, max(abs(float(a) - b) for a, b in zip(measured, expected)) / _DIODE_VOLTAGE,
-                         _DIODE_TOLERANCE)
     scale = max(abs(value) for value in diode)
-    checks.add_error('terminal_current', max(abs(a - b) for a, b in zip(terminal_current, diode)) / scale,
-                     _DIODE_TOLERANCE, peak_current=scale)
+    for run, prefix in (('run', ''), (_DIODE_HALF, 'half_')):
+        results = results_by_name[run]
+        circuit = results.result(_PHYSICS, 'circuit')
+        times = [float(time) for time in circuit['times']]
+        _, table = _table(results, 'drive')
+        terminal_voltage, terminal_current = table['voltage'][1:], table['current'][1:]
+        lengths = {len(reference_times), len(times), len(terminal_voltage)}
+        checks.add(prefix + 'steps', lengths == {_DIODE_STEPS}, value=sorted(lengths), expected=_DIODE_STEPS)
+        if lengths != {_DIODE_STEPS}:
+            continue
+        checks.add_error(prefix + 'times', max(abs(a - b) for a, b in zip(times, reference_times)) / _DIODE_STEP,
+                         _DIODE_TIMES)
+        for name, measured, expected in (('capacitor_voltage', circuit['voltage_t'], node_t),
+                                         ('anode_voltage', circuit['voltage_a'], node_a),
+                                         ('terminal_voltage', terminal_voltage, node_t)):
+            checks.add_error(prefix + name, max(abs(float(a) - b) for a, b in zip(measured, expected))
+                             / _DIODE_VOLTAGE, _DIODE_TOLERANCE)
+        checks.add_error(prefix + 'terminal_current', max(abs(a - b) for a, b in zip(terminal_current, diode)) / scale,
+                         _DIODE_TOLERANCE, peak_current=scale)
     return checks.result(capacitance=capacitance, conductance=conductance, peak_voltage=max(node_t),
                          final_voltage=node_t[-1], forward_voltage=forward)
 
@@ -757,10 +774,12 @@ CURRENTS_TRANSIENT_SELFTEST_CASES = (
             'between a current-driven terminal (x_lo, a floating equipotential) and a ground (x_hi), from rest, '
             f'time step {_CAP_STEP:g} s for {_CAP_DURATION:g} s: quadratic planar triangles (thickness '
             f'{_CAP_THICKNESS:g} m) with BDF2 and a probe midway (also on the gpu backend: Automatic cuDSS with '
-            'nvmath-python, skipped without a GPU) and linear Kuhn tetrahedra with backward Euler. The terminal '
+            'nvmath-python, skipped without a GPU), linear Kuhn tetrahedra with backward Euler and linear triangles '
+            'with backward Euler drawn as the lower half under a y_lo symmetry feature (the current and every result '
+            'those of the whole capacitor: the unfolded terminal and totals). The terminal '
             'voltage ramp I t / C (C = eps0 eps A / d; exact in both schemes: a linear ramp), its displacement current '
             '= I and conduction current 0, electric_energy C V^2 / 2, the probe V / 2, and on tetrahedra the backward '
-            'Euler numerical_dissipation I^2 / C (sum dt_n t_n - T^2 / 2); tolerance '
+            'Euler runs the numerical_dissipation I^2 / C (sum dt_n t_n - T^2 / 2); tolerance '
             f'{_EXACT:g} (the float32 probe {_PROBE_EXACT:g}).'),
         specs=lambda: {run: _cap_spec(run) for run in _CAP_RUNS}, check=_check_cap, backends=('cpu', 'gpu')),
     SelfTestCase(
@@ -795,8 +814,10 @@ CURRENTS_TRANSIENT_SELFTEST_CASES = (
             'reverse at the end). The circuit result\'s step times (within 1e-9 time_step), its V(t) and V(a) '
             'series and the terminal voltage series (of the pulse level) and the terminal current series against '
             f'the reference diode current (of its peak), each within {_DIODE_TOLERANCE:g} (both engines run the '
-            'same Newton of core.circuit_mna).'),
-        specs=lambda: {'run': _diode_spec()}, check=_check_diode),
+            f'same Newton of core.circuit_mna). Run {_DIODE_HALF}: the plates\' lower half with a symmetry feature on '
+            'y_lo, which the terminal and the ground reach: the circuit port carries the unfolded terminal\'s '
+            'current, so every check above holds against the same reference.'),
+        specs=lambda: {'run': _diode_spec(), _DIODE_HALF: _diode_spec(half=True)}, check=_check_diode),
     SelfTestCase(
         name='currents_transient_dc_start_circuit',
         label='Electric currents in time: DC start of a lossy capacitor in an external R-L-C circuit',

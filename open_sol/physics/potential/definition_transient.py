@@ -45,7 +45,7 @@ from .contact_layers import TRANSIENT_FILM_SCALAR_KEYS, TRANSIENT_FILM_UNITS
 from .definition import (MATERIAL_PROPERTIES as DC_MATERIAL_PROPERTIES, PIEZORESISTIVE_HOST_VALUES,
                          PIEZORESISTIVE_TRANSFORM_VALUES, piezoresistive_memory)
 from .definition_ac import (ELECTRIC_CURRENTS_AC, PIEZORESISTIVE_SLOT_TEXT, apply_pole_tables, dispersion_issues,
-                            dispersion_items)
+                            dispersion_items, mirror_issues, symmetry_feature)
 from .piezoresistive import piezoresistive_coupled
 from .definition_ferroelectric import (FERRO_MATERIAL_PROPERTIES, FERRO_MODEL_PARAM, FERRO_MODEL_SETTING,
                                        ferro_substep_values, ferroelectric_element_count, ferroelectric_issues)
@@ -366,19 +366,16 @@ def _circuit_ic_issues(physics_spec) -> list:
 
 
 def _validate_transient(vctx, physics_spec, settings_values):
-    """Mirror planes (error), axisymmetric on tetrahedra (error) and the axis rules, a reference (ground, voltage
+    """Axisymmetric on tetrahedra (error) and the axis rules, a reference (ground, voltage
     terminal, infinite elements or an antiperiodic cut; error without), initial 'stationary' beside an external
     circuit with IC= values or without any conducting material (errors), boundary conflicts, scipy, a cusolver_qr
     node (error), the host direct size limits, the materials' dielectric dispersion (definition_ac.dispersion_issues
     with time_domain: eps_dc_loss and Cole-Cole / Havriliak-Negami relaxations are errors, element- / state-varying
-    relaxation_tau / drude_tau warnings), the ferroelectric parameters (definition_ferroelectric.ferroelectric_issues)
-    and E_z / P_z probes in 2D (errors)."""
+    relaxation_tau / drude_tau warnings), the ferroelectric parameters (definition_ferroelectric.ferroelectric_issues),
+    E_z / P_z probes in 2D (errors) and mirror faces (definition_ac.mirror_issues)."""
     path = ('physics', physics_spec.name)
     issues = list(dispersion_issues(vctx, time_domain=True))
     issues.extend(ferroelectric_issues(vctx))
-    if mirror_faces(vctx.spec, physics_spec.name):
-        issues.append(Issue('error', path, f'{CURRENTS_TRANSIENT_TYPE_NAME} does not unfold over model mirror planes '
-                                           '(a symmetry face of another physics): draw the whole model'))
     mesh = vctx.mesh
     axisymmetric = is_axisymmetric(settings_values)
     if mesh is not None and mesh.kind == TETRAHEDRON_MESH and axisymmetric:
@@ -395,6 +392,7 @@ def _validate_transient(vctx, physics_spec, settings_values):
                                                'sigma_dc (0 everywhere: the potential is undetermined); use '
                                                "'rest' or give the materials a conductivity"))
     issues.extend(face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, path))
+    issues.extend(mirror_issues(vctx, physics_spec, _BOUNDARY_FEATURES))
     if not vctx.spec.is_3d:
         for feature in _enabled(physics_spec, 'probe'):
             if str(_params(feature).get('component', 'V')).endswith('_z'):
@@ -450,12 +448,9 @@ def _validate_terminal(vctx, physics_spec, feature_spec, values):
 
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
-    """PotentialTransientFEMPhysics with the build's 'linear' runtime, its periodic conditions and contact layers
-    (before the grounds / terminals: the films split the dofs) and the materials' pole tables; model mirror planes are
-    refused."""
-    if mirror_faces(ctx.spec, physics_spec.name):
-        raise ValueError(f"{CURRENTS_TRANSIENT_TYPE_NAME} '{physics_spec.name}' does not unfold over model mirror "
-                         'planes')
+    """PotentialTransientFEMPhysics with the build's 'linear' runtime, the model mirror planes (first: every later
+    feature reads them), its periodic conditions and contact layers (before the grounds / terminals: the films split
+    the dofs) and the materials' pole tables."""
     from .solver_transient_fem import PotentialTransientFEMPhysics   # lazy: the solver imports cupy
     solver = PotentialTransientFEMPhysics(
         ctx.domain, values['time_step'], discretization=values[DISCRETIZATION_SETTING],
@@ -464,6 +459,7 @@ def _create(ctx, physics_spec, values):
         initial=values['initial'], host_solver=ctx.solvers(physics_spec.name)['linear'],
         nonlinear_tolerance=values['nonlinear_tolerance'],
         nonlinear_max_iterations=values['nonlinear_max_iterations'], ferroelectric_model=values[FERRO_MODEL_SETTING])
+    solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     apply_periodic_conditions(ctx, physics_spec, solver)
     apply_contact_layers(ctx, physics_spec, solver, 'transient')
     apply_pole_tables(ctx, solver)
@@ -836,8 +832,8 @@ _WAVEFORM_HELP = (
     'sweepable.')
 _GROUND_DESCRIPTION = (
     'V = 0 on the selected boundaries (outer faces or object outlines / interfaces). Result \'table\': a row [time, '
-    'current] per accepted sub-step (the current into the domain there [A], conduction + displacement, whole device); '
-    'also the scalar <feature>_current.')
+    'current] per accepted sub-step (the current into the domain there [A], conduction + displacement, whole device, '
+    'x 2 per symmetry plane it reaches); also the scalar <feature>_current.')
 _TERMINAL_DESCRIPTION = (
     'An electrode on the selected boundaries. drive voltage: V = voltage x waveform(t) held on every node; drive '
     'current: the boundary is one floating equipotential carrying I = current x waveform(t) into the domain; drive '
@@ -845,13 +841,14 @@ _TERMINAL_DESCRIPTION = (
     'external_circuit feature of this physics sets its current. Grounds and terminals must not touch (a shared mesh '
     "node is a build error). Result 'table': a row [time, " + ', '.join(TRANSIENT_TERMINAL_KEYS) + '] per accepted '
     'sub-step and the initial state (the potential [V] and the current into the domain [A] = conduction + '
-    'displacement, whole device: 2D planar x thickness, axisymmetric whole ring); also scalars <feature>_<key> of the '
-    'latest step.')
+    'displacement, whole device: 2D planar x thickness, axisymmetric whole ring; reaching a symmetry plane the unfolded '
+    'terminal, its image in parallel, x 2 per plane, the current drive value too); also scalars <feature>_<key> of '
+    'the latest step.')
 _SOURCE_DESCRIPTION = (
     'Volume current source q(t) = current_density x waveform(t) [A/m^3] on the selected domains (-div J = q: current '
     'appears there and leaves through the grounds and terminals). Its share on terminal / ground nodes is taken out of '
     "their currents, so terminals + grounds + sources sum to zero. Result 'table': its whole-device current [A] at the "
-    'latest step.')
+    'latest step (x 2 per symmetry plane its elements reach).')
 _PROBE_DESCRIPTION = ('V (point value), |E|, |J|, |J_cond|, |J_disp|, E per axis or the ferroelectric polarisation P '
                       '(|P|, per axis) (element means; J = J_cond + J_disp, J_disp = eps0 eps dE/dt of the time scheme '
                       '+ dP/dt) at the point at the end of every study step.')
@@ -869,8 +866,10 @@ _SCALARS_HELP = (
     'terminal <terminal>_'
     + ', <terminal>_'.join(TRANSIENT_TERMINAL_KEYS) + ' [V, A]; per ground <ground>_current [A]; with '
     'infinite_elements exterior_current [A]: the current to infinity (conduction + displacement out of the window '
-    'through the layer, > 0 out). Whole device: 2D planar x thickness, axisymmetric whole rings. Terminal and ground '
-    'currents are into the domain.')
+    'through the layer, > 0 out). Whole device: 2D planar x thickness, axisymmetric whole rings, symmetry planes '
+    'unfolded (totals and energies x 2 per plane, a terminal / ground x 2 per plane it reaches; input_energy counts '
+    'the images of terminals off a plane too, so the energy balance holds). Terminal and ground currents are into the '
+    'domain.')
 _PHYSICS_DESCRIPTION = (
     'Electric currents in the time domain: -div(sigma_dc grad V) - div(eps0 eps_dc d/dt grad V) = q, conduction and '
     'displacement currents in every material (insulators carry displacement current only; charge relaxation, '
@@ -884,7 +883,8 @@ _PHYSICS_DESCRIPTION = (
     '(Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU), a few kept. Fields are '
     'element means; V is nodal in the display. Needs a ground or a voltage terminal (or infinite_elements: open space '
     'grounded at infinity; or an antiperiodic periodic_condition); periodic_condition ties periodic / antiperiodic / '
-    'sector cuts. Mirror planes are refused. Same material properties as electric_currents_ac, its dielectric '
+    'sector cuts. Symmetry faces (and mirror planes of other physics) unfold the results to the whole device. Same '
+    'material properties as electric_currents_ac, its dielectric '
     'dispersion included (Debye relaxation_* with alpha 0 / beta 1, debye_poles, lorentz_poles, drude_tau: auxiliary '
     'polarisation / carrier ODEs stepped with the same scheme, eps_dc the static permittivity; eps_dc_loss and '
     'Cole-Cole / Havriliak-Negami relaxations are refused). Ferroelectric hysteresis (ferro_ps, ferro_a, ferro_k, '
@@ -970,6 +970,7 @@ _FEATURES = (
     infinite_elements_feature('transient'),   # open space, ground at infinity (open_boundaries.py)
     periodic_feature('transient'),   # periodic / antiperiodic / sector ties (open_boundaries.py)
     TRANSIENT_FORCE_FEATURE,   # force_calculation per step (forces.py)
+    symmetry_feature(_SETTINGS, ', volume current sources reaching it x 2 per plane'),   # mirror planes (MirrorHost)
 )
 
 ELECTRIC_CURRENTS_TRANSIENT = PhysicsType(

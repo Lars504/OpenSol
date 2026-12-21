@@ -58,7 +58,8 @@ MIRROR_FEATURES = {'membrane': {'symmetry': 1, 'antisymmetry': -1},
                    **{type_name: {'symmetry': 1, 'antisymmetry': -1}
                       for type_name in ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d')},
                    **{type_name: {'symmetry': 1} for type_name in (
-                       'heat', 'electric_currents', 'electrostatics', 'drift_diffusion', 'magnetostatics',
+                       'heat', 'electric_currents', 'electrostatics', 'electric_currents_ac',
+                       'electric_currents_transient', 'drift_diffusion', 'magnetostatics',
                        'magnetic_fields_ac', 'magnetic_fields_transient', 'magnetic_fields_h_transient',
                        'magnetic_fields_h_transient_3d', 'solid_mechanics', 'solid_mechanics_3d', 'laminar_flow')},
                    'pressure_acoustics': {'symmetry': 1, 'antisymmetry': -1},   # sound hard / sound soft

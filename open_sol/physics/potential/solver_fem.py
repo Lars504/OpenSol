@@ -14,14 +14,13 @@ import numpy as np
 from ...core.backend import to_host, write_host_into
 from ...core.constants import DTYPE
 from ...core.fv_diffusion import BCSide, host_copies, write_host_copies
-from ...core.mirror import touch_factor
 from ...core.solver_base import quasi_static_step
 from ...fem.diffusion import FEMDiffusionPhysicsBase, coefficient_tensor, element_means
 from ...fem.indicators import diffusion_indicator
 from ...fem.mesher import MERGE_TOLERANCE
 from ...fem.renderer import FEMFieldRenderer
 from .contact_layers import (DC_FILM_SCALAR_PREFIXES, check_dc_contact_layers, checked_coefficient,
-                             contact_layer_notes, contact_layer_warnings, facet_nodes, film_element_power,
+                             contact_layer_notes, contact_layer_warnings, film_element_power,
                              film_facet_power, film_flux, film_heat_density, film_jump, film_quadratic,
                              film_trace_terms, make_contact_layer)
 from .electrodes import ElectrodeTies, check_drive_region, has_voltage_reference
@@ -31,12 +30,12 @@ from .piezoresistive import RESISTIVITY_CHANGE_SLOT, piezoresistive_tensor
 from .renderer import MHD_FIELD_INFOS, THREE_D_FIELD_INFOS
 from .shells import DCShellMixin
 from .solver import (DRIVE_VOLTAGE_PREFIX, EXTERIOR_SCALAR_NAMES, HELD_SCALAR_PREFIXES, KINDS, REMEDY_TEXT,
-                     RENDERERS, SEEBECK_ARRAY, SEEBECK_SLOT, IonicMedium, _face_held_by, electrolyte_scalars,
-                     faces_touch_mirror, held_face_bc, ionic_medium)
+                     RENDERERS, SEEBECK_ARRAY, SEEBECK_SLOT, ElementMirrorPlanes, IonicMedium, _face_held_by,
+                     electrolyte_scalars, held_face_bc, ionic_medium)
 from .terminal_matrix import fem_terminal_matrix, kind_matrix
 
 
-class FEMPotentialMixin(DCShellMixin):
+class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin):
     """Potential physics over a FEMDiffusionPhysicsBase[3D] (FEMPotentialPhysics, FEMPotentialPhysics3D): kind, fields,
     steps, sources, held regions and their reactions, tied (floating / charge / current) electrodes; a subclass gives
     _axes, _operator_arrays (after _init_potential), _held_dofs(region), _electrode_dofs(region), the open-boundary
@@ -50,7 +49,6 @@ class FEMPotentialMixin(DCShellMixin):
     _probe_field = 'V'
     _axes = 'xy'   # E / flux components of the per-element fields
     _plane_tolerance = MERGE_TOLERANCE   # x the longest window side: a node this close to a window plane lies on it
-    mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held fluxes join images
     motional = None   # mhd.MotionalCurrentsFEM2D / _FEM3D of enable_motional_emf (MHD couplings), None without
 
     def _init_potential(self, kind) -> None:
@@ -623,33 +621,11 @@ class FEMPotentialMixin(DCShellMixin):
                              'only reference beside the terminals (no electrolyte or Robin / Stern condition)')
         return holders[0]
 
-    def set_mirror_faces(self, faces) -> None:
-        """Mirror planes of the model on the window edge (core.mirror.mirror_faces: EM mirror faces, symmetry feature
-        faces; this physics' face there is the even, insulated mirror): held fluxes join their images (x 2 per touched
-        face)."""
-        self.mirror_faces = frozenset(faces)
-
     def mirror_factor(self, region) -> float:
         """core.mirror.touch_factor of the mirror faces `region` touches: a held outer face on the plane or meeting it
-        (any face but the opposite one), held outline / interface / element nodes (_held_points) on the window plane."""
+        (any face but the opposite one), held outline / interface / element nodes (_held_points) on the window plane
+        (solver.ElementMirrorPlanes)."""
         return self._mirror_factor_of(self._held_points(region), region.faces)
-
-    def _mirror_factor_of(self, points, faces=()) -> float:
-        """touch_factor of the mirror faces met by outer faces `faces` (faces_touch_mirror) or points (n, d) on their
-        window plane."""
-        if not self.mirror_faces:
-            return 1.0
-        window = self.domain.mesh.window   # (lo..., hi...) per axis of _axes
-        dimensions = len(self._axes)
-        low, high = window[:dimensions], window[dimensions:]
-        tolerance = self._plane_tolerance * max(hi - lo for lo, hi in zip(low, high))
-        touched = set()
-        for mirror in self.mirror_faces:
-            axis = self._axes.index(mirror[0])
-            plane = low[axis] if mirror.endswith('lo') else high[axis]
-            if faces_touch_mirror(mirror, faces) or bool((np.abs(points[:, axis] - plane) <= tolerance).any()):
-                touched.add(mirror)
-        return touch_factor(self.mirror_faces, touched)
 
     # --- contact layers (contact_layers.py) -----------------------------------
     def add_contact_layer(self, name, facets, inner, conductance=0.0, capacitance=0.0):
@@ -707,8 +683,7 @@ class FEMPotentialMixin(DCShellMixin):
         first, second, (mass,) = film_trace_terms(dofs, layer, (self._film_coefficient(layer),),
                                                   self.axisymmetric)
         jump = film_jump(values, first, second)
-        mesh = self.domain.mesh
-        factor = self._ring_scale() * self._mirror_factor_of(mesh.points[facet_nodes(mesh, layer.facets).ravel()])
+        factor = self._ring_scale() * self._facet_mirror_factor(layer.facets)
         quadratic = film_quadratic(jump, mass) * (1.0 if self.kind == 'currents' else 0.5)
         return factor * float(film_flux(jump, mass)), factor * quadratic
 
@@ -762,8 +737,7 @@ class FEMPotentialMixin(DCShellMixin):
             flux = -self.system.infinity_reaction()
         else:
             return {}
-        mirror = touch_factor(self.mirror_faces, self.mirror_faces) if self.mirror_faces else 1.0
-        return {EXTERIOR_SCALAR_NAMES[self.kind]: flux * self._ring_scale() * mirror}
+        return {EXTERIOR_SCALAR_NAMES[self.kind]: flux * self._ring_scale() * self.window_mirror_factor}
 
     def _ring_scale(self) -> float:
         """ring_angle on (r, z) (system loads and reactions are per radian), else 1."""
