@@ -147,8 +147,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   `drive_solve_text`.
 - Validation: drive rules in `drive_issues` (waveform / Stern / nonlinear electrolyte / periodic cuts errors, contact
   warnings by bounding boxes: element meshes refuse a shared node at build), matrix rules in `_validate_matrix`,
-  optimization refusals through `design_refusal` (reported at the design features). Self-test:
-  `selftests_terminals.py` (the three-electrode chain on cells, triangles, tetrahedra).
+  optimization refusals through `design_refusal` (reported at the design features). Self-tests:
+  `selftests_terminals.py` (the three-electrode chain on cells, triangles, tetrahedra; `potential_matrix_reciprocity`:
+  three unequal conductors on P2 triangles, C, G and Y against runs driving one conductor at a time).
 
 ## Forces (`forces.py`, the shared force_calculation of `model.definition_force`)
 - electrostatics (every mesh kind), electric_currents_ac and electric_currents_transient (per step, a ForceSeries
@@ -643,6 +644,13 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   and an AC strip cell whose second current path exists only through the cut); on rectangular cells two square
   terminals in a cartesian frame (`potential_tensor_infinite_square_pair`, tolerance uncalibrated). Breakdown (`selftests_breakdown.py`):
   plates (tensor), coax (planar P2), concentric spheres (axisymmetric P2, erf closed form); none on tetrahedra.
+- Reciprocity (`potential_matrix_reciprocity`): the matrix features build every column by their own solve and never
+  symmetrise, but the matrix's own symmetry cannot catch a transposed or relabelled matrix, so the reference is runs driving one conductor at a time through plain voltage features (another code path: the ordinary
+  solve and its held reactions). Every held flux on element meshes is a reaction K u of the symmetric Galerkin
+  operator, so reciprocity, flux balance and matrix-vs-run agreement are round-off identities (1e-9); a flux taken
+  as a boundary integral of the field would make them discretisation-limited. Re Y = G and Im Y = omega C hold
+  exactly only when every medium has the same relaxation time eps0 eps_dc / sigma_dc (otherwise the Schur complement
+  of the complex operator mixes them: Maxwell-Wagner).
 - Element-mesh features with an analytic example each (cpu, listed in examples/README.md): capacitance /
   conductance / admittance matrices, force_calculation, infinite_elements, periodic_condition, contact_layer,
   current_shell, breakdown_integral, an external_circuit `.subckt`, 3D tetrahedra with symmetry planes. Matrix
