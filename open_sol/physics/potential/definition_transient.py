@@ -150,13 +150,18 @@ _INITIAL_PARAM = Param(
     'initial', 'choice', 'rest', label='Initial state', choices=INITIAL_STATES,
     choice_labels=(('rest', 'At rest (zero potential)'), ('stationary', 'Direct-current state at the start')),
     help="'rest': V = 0 everywhere at the study start; the drives switch on with the first step (a voltage "
-         "terminal is an ideal step from 0, its displacement current a large first-step spike). 'stationary': the "
+         "terminal is an ideal step from 0, its displacement current a large first-step spike); an external circuit "
+         "starts from its IC= values (0 without). 'stationary': the "
          'DC conduction solution -div(sigma_dc grad V) = q at the drives\' start values (no displacement current '
          'before t0): needs sigma_dc > 0 in every window element (a run error otherwise; an insulator leaves its '
-         'potential undetermined) and refused with an external circuit (its transient starts from its own IC '
-         'values).',
-    tip='Where the run starts: everything at zero volts, or the steady direct-current state of the drives at the '
-        'start time.')
+         'potential undetermined). With an external circuit the circuit is closed through its terminals at its DC '
+         'operating point at the sources\' start (transient) values: inductors shorted, capacitors open, diodes / '
+         'switches / transistors by Newton; that state (capacitor charges, inductor currents, switch states) is '
+         'where its transient starts, so a DC-biased network stays flat until a source changes. IC= values in the '
+         "netlist are refused then (they would be ignored; with 'rest' the circuit starts from them). A circuit "
+         'without a DC operating point (a floating node, a loop of voltage sources and inductors) fails at the start.',
+    tip='Where the run starts: everything at zero volts, or the steady direct-current state of the drives (and of '
+        'an attached circuit) at the start time.')
 _THICKNESS_PARAM = Param(
     'thickness', 'float', 1.0, label='Out-of-plane thickness', unit='m', min=0.0, min_exclusive=True,
     visible_if=(('geometry', ('planar',)),),
@@ -342,14 +347,32 @@ def _has_circuit(physics_spec) -> bool:
     return bool(_enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE))
 
 
+def _circuit_ic_issues(physics_spec) -> list:
+    """initial 'stationary': an external circuit starts from its coupled DC operating point, so C / L IC= values
+    (which it would ignore) are errors (core.circuit_transient's rule for 'operating_point'); a netlist that does not
+    parse is the feature's own issue."""
+    from ...core.circuit import ic_elements, parse_netlist
+    issues = []
+    for feature in _enabled(physics_spec, EXTERNAL_CIRCUIT_FEATURE):
+        try:
+            ic = ic_elements(parse_netlist(_params(feature).get('netlist'), feature.name))
+        except (ValueError, TypeError):
+            continue
+        if ic:
+            issues.append(Issue('error', feature_path(physics_spec, feature),
+                                f"{', '.join(ic)} set IC=, but initial 'stationary' starts the circuit from its DC "
+                                "operating point (IC= would be ignored): drop IC= or use initial 'rest'"))
+    return issues
+
+
 def _validate_transient(vctx, physics_spec, settings_values):
     """Mirror planes (error), axisymmetric on tetrahedra (error) and the axis rules, a reference (ground, voltage
     terminal, infinite elements or an antiperiodic cut; error without), initial 'stationary' beside an external
-    circuit or without any conducting material (errors), boundary conflicts, scipy, a cusolver_qr node (error), the
-    host direct size limits, the materials' dielectric dispersion (definition_ac.dispersion_issues with time_domain:
-    eps_dc_loss and Cole-Cole / Havriliak-Negami relaxations are errors, element- / state-varying relaxation_tau /
-    drude_tau warnings), the ferroelectric parameters (definition_ferroelectric.ferroelectric_issues) and E_z / P_z
-    probes in 2D (errors)."""
+    circuit with IC= values or without any conducting material (errors), boundary conflicts, scipy, a cusolver_qr
+    node (error), the host direct size limits, the materials' dielectric dispersion (definition_ac.dispersion_issues
+    with time_domain: eps_dc_loss and Cole-Cole / Havriliak-Negami relaxations are errors, element- / state-varying
+    relaxation_tau / drude_tau warnings), the ferroelectric parameters (definition_ferroelectric.ferroelectric_issues)
+    and E_z / P_z probes in 2D (errors)."""
     path = ('physics', physics_spec.name)
     issues = list(dispersion_issues(vctx, time_domain=True))
     issues.extend(ferroelectric_issues(vctx))
@@ -366,10 +389,7 @@ def _validate_transient(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, 'no ground, voltage-driven terminal, infinite elements or antiperiodic '
                                            'condition: the potential has no reference; add a ground feature'))
     if (settings_values or {}).get('initial') == 'stationary':
-        if _has_circuit(physics_spec):
-            issues.append(Issue('error', path, "initial 'stationary' beside an external_circuit: the circuit's "
-                                               'transient starts from its own IC values, not a coupled operating '
-                                               "point; use 'rest'"))
+        issues.extend(_circuit_ic_issues(physics_spec))
         if not selected_material_sets(vctx, _CONDUCTIVITY_NAMES):
             issues.append(Issue('error', path, "initial 'stationary' is the DC conduction state, but no material sets "
                                                'sigma_dc (0 everywhere: the potential is undetermined); use '

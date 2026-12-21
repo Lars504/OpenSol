@@ -77,7 +77,9 @@ _NETLIST_HELP = (
     'from chattering. Analyses: frequency-domain physics use the AC phasors of a linear netlist '
     '(no AC = 0, as a SPICE AC analysis; D / S / M / Q are refused there); stationary (0 Hz / DC) solves the DC '
     'operating point with inductors shorted and capacitors open (D / S / M / Q by Newton); transient physics use the '
-    'SIN / PWL / PULSE / PWM waveforms, else DC, from the IC= values (0 without), as SPICE UIC.')
+    'SIN / PWL / PULSE / PWM waveforms, else DC, from the IC= values (0 without), as SPICE UIC, or, where the '
+    "physics starts from a DC state (electric_currents_transient initial 'stationary'), from the operating point of "
+    "the circuit closed through the field at the sources' start values (IC= refused there).")
 
 
 def _apply_circuit(ctx, solver, feature_spec, values, selection):

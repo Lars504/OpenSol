@@ -430,8 +430,14 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   J_disp uses the scheme's rate of the last accepted sub-step. Totals are the discrete quadratic forms (joule_loss =
   scale phi.G phi, electric_energy = scale phi.C phi / 2; plus the poles' terms); numerical_dissipation is the
   remainder of the energy balance (the scheme's loss), not a check. Conservation: terminals + grounds + volume sources sum to 0.
-- initial 'stationary' (DC conduction at t0) needs sigma_dc > 0 in every window element and is refused beside an
-  external circuit (FieldCircuit has no coupled operating-point start yet: open item).
+- initial 'stationary' (DC conduction at t0) needs sigma_dc > 0 in every window element. Beside an external circuit
+  `_start` solves on the G operator through `FieldCircuit.start_operating_point` (the operating point at the sources'
+  TRANSIENT values at t0, as the field drives' level(t0), never solve_stationary's DC values), which resets the
+  circuit and commits that point (charges, fluxes, switch states, port projections; `operating_start` stops `_anchor`
+  from moving it). Every path back to 'not started' (reset_records, a restore of an unstarted state, `_dofs_resized`)
+  re-enters `_start`, which redoes it: a new rerun path must too, or the circuit steps from its IC= state. IC= in the
+  netlist is refused there (validation, `_check_initial`, start_operating_point), as circuit_transient's
+  'operating_point'.
 - Estimates: `kept_factor_count`, `transient_memory_items` (host / device items besides the factors) and
   `transient_solve_counts` (solves / factorisations) live beside the solver (the definition imports them lazily: the
   solver module imports cupy-backed modules); a change of the solver's allocations, LRU or restart rules changes them
@@ -445,7 +451,7 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   values as top-level keys. The adaptive_time_step / time_tolerance Params are circuit_step_params with this type's
   help (adaptive also without a circuit). Waveforms are SPICE source text (`core.circuit_sources.parse_source`;
   validation parses it, an empty text is the constant value). Open boundaries: section above. Not yet: mirror
-  planes, a coupled operating-point start beside a circuit.
+  planes.
 - Dielectric dispersion (`dispersion_transient.py`, module docstring = the representation): eps_dc is the STATIC
   permittivity (C uses eps_inf = eps_dc - sum delta > 0). Each relaxation / Debye row / Lorentz row / Drude set is a
   pole term with its own Lagrange dofs: one copy of the field dofs per group of term elements sharing the time
@@ -527,7 +533,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   own copy of the ferro parameter names; one run with ferroelectric_model 'vector'); a lossy capacitor behind a diode
   and resistor (nonlinear external circuit, PULSE corners on the step grid) against `core.circuit_transient.
   simulate_transient` with the plates as lumped C || G (fixed backward-Euler steps: the two time grids agree only while
-  no corner splits a step and neither engine retakes a Newton failure); the point-level models in
+  no corner splits a step and neither engine retakes a Newton failure); the same plates in an R-L-C divider started
+  from the coupled operating point (initial 'stationary', adaptive BDF2: every row at the divider; V1 holds 5 V over
+  the run but has DC value 0, which pins the start to the sources' t0 values); the point-level models in
   `selftests_ferroelectric.py` (vector = component along fixed axes, |P| constant in a rotating field, the numba
   twins); example `potential/maxwell_wagner_two_layer_transient`. Open
   boundaries: `selftests_open_boundaries.py` (a current-charged sphere in an infinite-element layer: phi_n = a_n

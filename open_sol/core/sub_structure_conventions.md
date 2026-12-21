@@ -619,7 +619,11 @@ A new accepted sync joins this list.
 - FieldCircuit (`circuit`) is a thin coupling on `circuit_mna.CircuitSystem` (its `system`): stationary = operating
   point (DC values, L shorted / C open / K ignored, D / S / M / Q by Newton + continuation), harmonic = AC phasors of a
   LINEAR netlist (D / S / M / Q raise in solve_harmonic: no operating point to linearise at), transient = stage solves.
-  IC= of C / L seeds only the transient state (SPICE UIC, `CircuitSystem.reset`), never stationary / harmonic. K
+  IC= of C / L seeds only the transient state (SPICE UIC, `CircuitSystem.reset`), never stationary / harmonic. A
+  field starting from DC calls `start_operating_point(physics, host, rhs, time)` instead (CircuitSystem.start: the
+  operating point at the sources' transient values at `time`, committed with the port projections of the returned
+  field solution; IC= raises); it resets first, and `reset()` / a reset snapshot clear it (`operating_start`, which
+  also stops `_anchor` from moving the start), so the field calls it again wherever it restarts. K
   elements live in `Netlist.couplings`, not in `elements` (no result row); F / H name a branch element (V L X E H),
   resolved case-insensitively at parse time. The field devices enter as V = Z I + V0 from a Schur complement on the
   field's own factor (one extra field solve per device and operator), never as bordered rows: the field factor and its

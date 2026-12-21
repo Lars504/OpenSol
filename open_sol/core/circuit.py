@@ -9,7 +9,8 @@ harmonic = the AC phasors at physics.omega (a source without AC is 0, as in a SP
 D / S / M / Q raise there (a field-coupled harmonic solve has no operating point to linearise at); transient = one
 implicit stage per solve_transient from the committed state, the sources' transient waveforms (DC without one). The
 transient starts from the IC= values of C / L (SPICE UIC: capacitor voltage / inductor current, 0 without one, node
-voltages 0); IC= does not enter stationary or harmonic solves.
+voltages 0; reset), or from the coupled operating point at the sources' transient values at the start time
+(start_operating_point: a field's DC start; IC= raises there); IC= does not enter stationary or harmonic solves.
 
 Field coupling (Schur complement on the field factor): a field physics provides circuit_ports(host) -> [(target,
 column, voltage_scale, series, offset)] for its circuit-driven devices (target.name = the X element's feature; the
@@ -45,7 +46,7 @@ their stage rates (the stage formula of the circuit charges applied to p); port_
 with flux_scale_k = voltage_scale_k / c (the flux linkage per projection when the port voltage is the stage derivative
 of scale / c (column . x), as in the magnetic coils) or the caller's scales. The projections of the reset state are
 the field's business: set_port_start(column . x_start) once after reset() before the first port_flux_error (it raises
-without them).
+without them); start_operating_point sets them from its own field solution.
 
 History: one CircuitRecord per committed step (time, element currents in netlist order, node voltages in
 netlist.nodes order, circuit Newton iterations and coupled solves of the step); result_table returns them as series
@@ -131,6 +132,11 @@ def circuit_quantity(netlist, text, label='circuit') -> CircuitQuantity:
     return CircuitQuantity(canonical, 'voltage', nodes[0], nodes[1], -1, 'V')
 
 
+def ic_elements(netlist) -> list:
+    """Names of the C / L elements of a flat Netlist that set IC= (their SPICE UIC start values)."""
+    return [element.name for element in netlist.elements if element.kind in 'CL' and not math.isnan(element.ic)]
+
+
 @dataclass(eq=False)
 class _Port:
     target: object
@@ -185,7 +191,8 @@ class FieldCircuit:
 
     def reset(self, time=0.0) -> None:
         """Back to the initial state at `time` (a rerun: the IC= values, switch states from 0 V, no history, no pending
-        step, port projections unknown, counters and the stationary warm start cleared); the response cache stays."""
+        step, port projections unknown, counters, the stationary warm start and an operating-point start cleared: a
+        field starting from one calls start_operating_point again); the response cache stays."""
         time = float(time)
         system = self.system
         system.reset(time)
@@ -194,6 +201,7 @@ class FieldCircuit:
         for name in system.counters:
             system.counters[name] = 0
         self.history = []
+        self.operating_start = False   # the committed state is start_operating_point's (never moved by _anchor)
         self.last_kind = ''          # 'stationary' | 'harmonic' | 'transient'
         self._solution = None        # Solution / HarmonicResult of the last solve
         self._last_values = None     # its {element: (voltage, current)} (lazy)
@@ -210,6 +218,29 @@ class FieldCircuit:
         at the sources' DC values (inductors shorted, capacitors open; the physics' ports give its DC device
         relations). RuntimeError when no operating point is found (every continuation's diagnosis)."""
         return self._coupled_solve(physics, host, rhs, 'stationary')
+
+    def start_operating_point(self, physics, host, rhs, time):
+        """Field solution of a coupled DC start at `time` that becomes the committed transient state: reset(time),
+        then the operating point of the circuit closed through the devices at the sources' TRANSIENT values at `time`
+        (CircuitSystem.start: inductors shorted, capacitors open, K ignored, D / S / M / Q by Newton with gmin / source
+        stepping, switches iterated to a consistent state; not solve_stationary's DC values). The committed point holds
+        its capacitor charges, inductor fluxes, device charges and switch states, no history (the first step is
+        backward Euler from it: a linear circuit at rest in that state stays there), and the port projections column
+        . x of the returned field solution start the port flux local error. The physics' circuit_solve must be its DC
+        operator (no capacitive term) and rhs its DC right-hand side at `time`. ValueError when C / L set IC= (the
+        operating point would ignore them: start from the IC= state instead); RuntimeError when no operating point
+        is found. No history row (the field records its own initial state)."""
+        ic = ic_elements(self.netlist)
+        if ic:
+            raise ValueError(f"{self.label}: {', '.join(ic)} set IC=, which a start from the coupled operating point "
+                             'would ignore: drop IC= or start from the IC= state (rest)')
+        time = float(time)
+        if not math.isfinite(time):
+            raise ValueError(f'{self.label}: the operating-point start needs a finite time, got {time}')
+        self.reset(time)
+        solution = self._coupled_solve(physics, host, rhs, 'start', time=time)
+        self.operating_start = True
+        return solution
 
     def solve_harmonic(self, physics, host, rhs):
         """Field solution of the harmonic solve at physics.omega with the circuit closed through the devices (linear
@@ -269,7 +300,7 @@ class FieldCircuit:
             self._responses.popitem(last=False)
         return entry
 
-    def _coupled_solve(self, physics, host, rhs, analysis, *, omega=None, coefficients=None):
+    def _coupled_solve(self, physics, host, rhs, analysis, *, omega=None, coefficients=None, time=None):
         system = self.system
         ports = self._ports(physics, host)
         base = to_host(physics.circuit_solve(rhs))
@@ -284,6 +315,8 @@ class FieldCircuit:
         if analysis == 'stationary':
             warm = system.operating
             solution = system.operating_point(None, impedance, open_voltage, x0=None if warm is None else warm.x)
+        elif analysis == 'start':   # the operating point at the transient values at `time`, committed
+            solution = system.start(time, impedance, open_voltage)
         elif analysis == 'harmonic':
             solution = system.harmonic(omega, impedance, open_voltage)
         else:
@@ -295,7 +328,7 @@ class FieldCircuit:
                 raise CircuitNotConverged(solution.message)
         self._solution = solution
         self._last_values = None
-        self.last_kind = analysis
+        self.last_kind = 'stationary' if analysis == 'start' else analysis
         self.n_solves += 1
         if not ports:
             if analysis == 'transient':
@@ -307,23 +340,26 @@ class FieldCircuit:
         if analysis == 'transient':
             self._record_ports(coefficients, np.real(base_projection + projected @ currents),
                                np.real(scales) / coefficients.c)
+        elif analysis == 'start':   # the committed field state's projections (set_port_start)
+            self._port_points = [_PortPoint(time, np.real(base_projection + projected @ currents))]
         return base + responses @ currents
 
     # --- transient state ----------------------------------------------------------
     def _anchor(self, start, dt) -> None:
         """Check that a step starts at the committed time; before the first committed step the reset state moves to
-        `start` (the field's start time)."""
+        `start` (the field's start time), an operating-point start never (it was solved at its own time)."""
         committed = self.system.time
         if abs(committed - start) <= TIME_MATCH * max(abs(start), dt):
             return
-        if self._steps == 0 and not self.system.pending:
+        if self._steps == 0 and not self.system.pending and not self.operating_start:
             values = self._port_points[0].values
             self.system.reset(start)
             self._port_points = [_PortPoint(start, values)]
             return
         raise RuntimeError(f'{self.label}: the field steps from t = {start:.12g} s but the circuit is committed at '
                            f't = {committed:.12g} s (commit() every accepted step, discard() a rejected one, restore() '
-                           'the snapshot() of a restored field state, or reset())')
+                           'the snapshot() of a restored field state, or reset(); an operating-point start is solved '
+                           "at the field's start time)")
 
     def stage_coefficients(self, scheme, dt, dt_previous=None, stage=0, *, start=None) -> StageCoefficients:
         """CircuitSystem.stage_coefficients from the committed time (dt_previous None: restart, backward Euler);
@@ -411,6 +447,7 @@ class FieldCircuit:
         last solve) for restore(): what a field solver's solution_state keeps beside its own state (time continuity).
         RuntimeError with a pending step."""
         return {'system': self.system.snapshot(), 'history': list(self.history), 'steps': self._steps,
+                'operating_start': self.operating_start,
                 'port_points': list(self._port_points), 'port_rate': self._port_rate, 'last_kind': self.last_kind,
                 'solution': self._solution,
                 'last_values': self._last_values if self.last_kind == 'periodic' else None}
@@ -420,6 +457,7 @@ class FieldCircuit:
         self.system.restore(snapshot['system'])
         self.history = list(snapshot['history'])
         self._steps = snapshot['steps']
+        self.operating_start = snapshot.get('operating_start', False)
         self._port_points = list(snapshot['port_points'])
         self._port_rate = snapshot['port_rate']
         self._port_pending = []

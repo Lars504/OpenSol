@@ -8,11 +8,13 @@ current terminal (dV/dt = I / C, exact in both schemes) on quadratic triangles (
 backend) and on Kuhn tetrahedra (backward Euler: its numerical dissipation in closed form); a dispersive dielectric
 (Debye relaxation, a Debye and a Lorentz pole, Drude carriers) charged by a current against its lumped network stepped
 by the same scheme (exact: uniform field), on linear and quadratic triangles and on Kuhn tetrahedra with adaptive BDF2;
-a ferroelectric capacitor (electric Jiles-Atherton hysteresis, component-wise and vector model) driven by a sine voltage
-against the scalar model replayed on the run's own steps (exact: uniform field), its loop (remanence, coercive field)
-and energy balance (the vector model at the point level: selftests_ferroelectric); a lossy capacitor charged through a
-diode (a nonlinear external circuit) against core.circuit_transient.simulate_transient with the plates as a lumped C ||
-G on the same steps. Specs built fresh; registered by definition_transient."""
+a lossy capacitor behind an R-L divider of an external circuit started from the coupled DC operating point (initial
+'stationary': flat at the divider values); a ferroelectric capacitor (electric Jiles-Atherton hysteresis, component-wise
+and vector model) driven by a sine voltage against the scalar model replayed on the run's own steps (exact: uniform
+field), its loop (remanence, coercive field) and energy balance (the vector model at the point level:
+selftests_ferroelectric); a lossy capacitor charged through a diode (a nonlinear external circuit) against
+core.circuit_transient.simulate_transient with the plates as a lumped C || G on the same steps. Specs built fresh;
+registered by definition_transient."""
 import math
 
 from ...core.constants import EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -502,6 +504,76 @@ def _check_diode(results_by_name):
                          final_voltage=node_t[-1], forward_voltage=forward)
 
 
+# ---- currents_transient_dc_start_circuit ----
+# initial 'stationary' with an external circuit: V1 - R1 - L1 - node t - (the field's lossy plates || C2) - ground. The
+# coupled operating point (L1 shorted, C2 and the plates' capacitance open) is the divider V(t) = V R / (R1 + R), I =
+# V / (R1 + R), R = 1 / G of the plates (uniform field: exact on linear triangles); started there, the linear network
+# stays there (no first-step spike). V1 is a PULSE whose first edge lies far beyond the run: its value is 5 V over the
+# run but its DC value 0, so the start must take the sources' t0 values (a DC-value start would begin at 0 V).
+_DC_VOLTAGE = 5.0                                  # V, V1 over the run
+_DC_RESISTOR, _DC_RESISTOR_TEXT = 1e3, '1k'        # Ohm, R1
+_DC_CIRCUIT = (f'V1 in 0 PULSE({_DC_VOLTAGE:g} 0 1 0 0 1 2)\n'
+               f'R1 in a {_DC_RESISTOR_TEXT}\n'
+               'L1 a t 1m\n'
+               'C2 t 0 1n\n'
+               'X1 t 0 drive')
+_DC_STEP, _DC_STEPS = 1e-7, 8                     # s, time_step steps (tau of R1 || R with C + C2 ~ 1.7 us)
+_DC_TOLERANCE = 1e-9                               # of the DC values: float64 solves of a network in equilibrium
+
+
+def _dc_start_spec():
+    """The diode case's plates (terminal x_lo driven by the circuit as X1 t 0 drive, ground x_hi) on linear planar
+    triangles, adaptive BDF2, initial 'stationary'."""
+    features = [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'circuit'}),
+                FeatureSpec('ground', 'ground', ['x_hi']),
+                FeatureSpec('circuit', 'external_circuit', [], {'netlist': _DC_CIRCUIT})]
+    return _spec('Transient currents: DC start of a lossy capacitor behind an R-L divider (external circuit)',
+                 _DIODE_SIZE, features, MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CAP_CELL),
+                 [MaterialSpec('dielectric', properties=dict(_DIODE_MATERIAL), selection=['all'])], [],
+                 {'time_step': _DC_STEP, 'time_scheme': 'bdf2', 'discretization': 'linear',
+                  'thickness': _DIODE_THICKNESS, 'adaptive_time_step': True, 'initial': 'stationary'},
+                 _DC_STEPS * _DC_STEP)
+
+
+def _check_dc_start(results_by_name):
+    """Every terminal row (the initial state at t = 0 and each accepted sub-step) at the divider: voltage V R / (R1 +
+    R), current and conduction current V / (R1 + R), displacement current 0; the ground current -I; the circuit's
+    committed steps: V(t), V(in) = 5 V, I(L1) = I, I(C2) = 0; joule_loss V(t)^2 G at the end; the run reaches the
+    duration."""
+    results = results_by_name['run']
+    _, conductance = _diode_parts()
+    resistance = 1.0 / conductance
+    voltage = _DC_VOLTAGE * resistance / (_DC_RESISTOR + resistance)
+    current = _DC_VOLTAGE / (_DC_RESISTOR + resistance)
+    checks = SubChecks()
+    times, table = _table(results, 'drive')
+    _, ground = _table(results, 'ground')
+    checks.add('initial_row', len(times) >= 2 and times[0] == 0.0, value=times[:2], expected=0.0)
+    if len(times) < 2:
+        return checks.result()
+    checks.add_error('duration', abs(times[-1] - _DC_STEPS * _DC_STEP) / _DC_STEP, 1e-9, steps=len(times) - 1)
+
+    def spread(values, expected, scale):
+        return max(abs(float(value) - expected) for value in values) / scale
+
+    checks.add_error('terminal_voltage', spread(table['voltage'], voltage, voltage), _DC_TOLERANCE, expected=voltage)
+    for key in ('current', 'conduction_current'):
+        checks.add_error(f'terminal_{key}', spread(table[key], current, current), _DC_TOLERANCE, expected=current)
+    checks.add_error('terminal_displacement_current', spread(table['displacement_current'], 0.0, current),
+                     _DC_TOLERANCE)
+    checks.add_error('ground_current', spread(ground['current'], -current, current), _DC_TOLERANCE)
+    circuit = results.result(_PHYSICS, 'circuit')
+    checks.add('circuit_steps', len(circuit['times']) == len(times) - 1, value=len(circuit['times']),
+               expected=len(times) - 1)
+    for name, values, expected, scale in (('circuit_node_voltage', circuit['voltage_t'], voltage, voltage),
+                                          ('circuit_source_voltage', circuit['voltage_in'], _DC_VOLTAGE, _DC_VOLTAGE),
+                                          ('inductor_current', circuit['current_L1'], current, current),
+                                          ('capacitor_current', circuit['current_C2'], 0.0, current)):
+        checks.add_error(name, spread(values, expected, scale), _DC_TOLERANCE)
+    checks.add_relative('joule_loss', _derived(results, 'joule_loss'), voltage * voltage * conductance, _DC_TOLERANCE)
+    return checks.result(voltage=voltage, current=current, resistance=resistance)
+
+
 # ---- currents_transient_ferroelectric ----
 _FERRO_LENGTH = 1e-3                                # m between the terminal (x_lo) and the ground (x_hi)
 _FERRO_MATERIAL = {'eps_dc': 50.0, 'ferro_ps': 0.3, 'ferro_a': 1e6, 'ferro_k': 1e6, 'ferro_c': 0.1,
@@ -725,6 +797,21 @@ CURRENTS_TRANSIENT_SELFTEST_CASES = (
             f'the reference diode current (of its peak), each within {_DIODE_TOLERANCE:g} (both engines run the '
             'same Newton of core.circuit_mna).'),
         specs=lambda: {'run': _diode_spec()}, check=_check_diode),
+    SelfTestCase(
+        name='currents_transient_dc_start_circuit',
+        label='Electric currents in time: DC start of a lossy capacitor in an external R-L-C circuit',
+        description=(
+            "electric_currents_transient with initial 'stationary' beside an external_circuit, on linear planar "
+            f'triangles (thickness {_DIODE_THICKNESS:g} m): the diode case\'s plates ({_DIODE_MATERIAL}, G = sigma A / '
+            f'd = 1e-4 S) as X1 t 0 drive in {_DC_CIRCUIT!r} (x_hi grounded): V1 holds {_DC_VOLTAGE:g} V over the run '
+            'while its DC value is 0 (its first edge at 1 s), so the coupled operating point must take the sources\' '
+            f't0 values. Adaptive BDF2, time_step {_DC_STEP:g} s for {_DC_STEPS} steps. The DC divider (L1 shorted, '
+            'C2 and the plates\' capacitance open): V(t) = V R / (R1 + R), I = V / (R1 + R), R = 1 / G (float32 '
+            'material values); started there, the network stays there. Every terminal row (initial state and each '
+            'sub-step): voltage, current and conduction current at the divider, displacement current 0; the ground '
+            'current -I; the circuit series V(t), V(in), I(L1) = I, I(C2) = 0; joule_loss = V(t)^2 G; each within '
+            f'{_DC_TOLERANCE:g} of its scale; the run reaches the duration.'),
+        specs=lambda: {'run': _dc_start_spec()}, check=_check_dc_start),
     SelfTestCase(
         name='currents_transient_ferroelectric',
         label='Electric currents in time: ferroelectric capacitor hysteresis loop (electric Jiles-Atherton)',

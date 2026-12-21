@@ -30,10 +30,13 @@ read after an accepted sub-step (state, fem_field, displacement_fields, element 
 reads them every N steps pays the post-processing every N steps; the element geometry and rule weights are kept in an
 ElementRuleCache per dof map), terminal values, totals and series per accepted sub-step.
 
-Initial state (initial): 'rest' phi = 0 at t0 (the drives switch on with the first step: an ideal step from 0);
-'stationary' the DC conduction solution G phi = q at the drives' t0 values (sigma_dc > 0 needed in every window
-element: an insulator leaves its potential undetermined; refused beside an external circuit, whose transient starts
-from its own IC state).
+Initial state (initial): 'rest' phi = 0 at t0 (the drives switch on with the first step: an ideal step from 0; an
+external circuit from its IC= state); 'stationary' the DC conduction solution G phi = q at the drives' t0 values
+(sigma_dc > 0 needed in every window element: an insulator leaves its potential undetermined), with an external
+circuit closed through its terminals at its operating point at the sources' t0 values (FieldCircuit.
+start_operating_point on the G operator: inductors shorted, capacitors open, nonlinear devices by Newton), which
+becomes the circuit's committed transient state (charges, fluxes, switch states, port projections), so a DC-biased
+network stays at rest from the first step; IC= of the netlist is refused there.
 
 Contact layers (add_contact_layer, contact_layers.ContactLayerHost): a film's conductance G per area joins the
 conduction operator and its capacitance C per area the capacitance operator on dofs doubled along it (at create), so
@@ -110,7 +113,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.circuit import RESPONSE_CACHE_SIZE, TIME_MATCH, response_cache_bytes
+from ...core.circuit import RESPONSE_CACHE_SIZE, TIME_MATCH, ic_elements, response_cache_bytes
 from ...core.circuit_mna import ABSTOL as CIRCUIT_CURRENT_ATOL
 from ...core.circuit_mna import ERROR_VOLTAGE_ATOL
 from ...core.circuit_sources import SourceSpec, parse_source
@@ -466,7 +469,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
     def finalize(self) -> None:
         """Build the host system early (bad materials, oversized systems fail before the first step). Errors: no
         ground, voltage terminal, infinite-element layer or antiperiodic condition (no reference potential), a circuit
-        terminal no external circuit names (finalize_checks), initial 'stationary' beside an external circuit."""
+        terminal no external circuit names (finalize_checks), initial 'stationary' beside an external circuit whose
+        netlist sets IC=."""
         finalize_checks(self)
         self._check_initial()
         self._build_host()
@@ -481,7 +485,8 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
 
     def reset_records(self) -> None:
         """RerunSolver (reused sweep build): back to the initial state at the next step (phi, history, energies,
-        series, circuit) and clear the probe series."""
+        series, circuit: its IC= state, which _start replaces by the coupled operating point again for initial
+        'stationary') and clear the probe series."""
         for probe, _element, _reference in self.probes:
             probe.clear()
         for recorder in self.step_recorders:
@@ -1004,9 +1009,14 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
         return conduction, np.where(window[:, None], EPS0 * eps, 0.0), sigma, poles, tensor, drude
 
     def _check_initial(self) -> None:
+        """initial 'stationary' starts an external circuit from its coupled operating point, which IC= values would
+        contradict (core.circuit_transient's rule for 'operating_point')."""
         if self.initial == 'stationary' and self.circuit is not None:
-            raise ValueError(f"{self._label()}: initial 'stationary' beside an external circuit (the circuit's "
-                             "transient starts from its own IC state, not a coupled operating point): use 'rest'")
+            ic = ic_elements(self.circuit.netlist)
+            if ic:
+                raise ValueError(f"{self._label()}: initial 'stationary' starts the external circuit from its DC "
+                                 f"operating point, but {', '.join(ic)} set IC=, which it would ignore: drop IC= "
+                                 "or use initial 'rest' (the circuit then starts from its IC= values)")
 
     def _check_layer_boundaries(self) -> None:
         """OpenBoundaryHost's ground / terminal check plus volume sources with elements in the infinite-element layer
@@ -1219,7 +1229,11 @@ class PotentialTransientFEMPhysics(SubStepLoop, OpenBoundaryHost, ContactLayerHo
             if seebeck is not None and seebeck.load is not None:
                 full += seebeck.load
             self._select_operator(0.0)
-            solution = self.circuit_solve(self._reduced_rhs(host, full, t0))
+            rhs = self._reduced_rhs(host, full, t0)
+            if self.circuit is None:
+                solution = self.circuit_solve(rhs)
+            else:   # the coupled operating point becomes the circuit's committed state at t0 (sets circuit_current)
+                solution = self.circuit.start_operating_point(self, host, rhs, t0)
             self._n_solves += 1
             values = held
             values[host.free] = host.reduction.prolong(np.asarray(solution)[:host.n_unknowns])
@@ -1941,7 +1955,8 @@ def transient_solve_counts(n_steps, *, time_scheme='backward_euler', breakpoints
                            circuit_ports=0) -> dict:
     """Machine-independent work of a non-adaptive run of n_steps time_step steps with `breakpoints` drive / circuit
     breakpoints inside it: 'solves' (one per step, + 1 per breakpoint for the even split before it, + 1 for a
-    stationary start, + circuit_ports port-column solves per operator), 'factorizations' (one per distinct operator:
+    stationary start, + circuit_ports port-column solves per operator, the stationary start's G included: its coupled
+    operating point), 'factorizations' (one per distinct operator:
     the time_step ones (backward Euler; BDF2 adds its ratio-1 operator), 2 per breakpoint (the split and landing steps'
     unequal dt), 1 for a stationary start). Adaptive runs take as many steps as the error allows: n_steps is then a
     guess (time_step steps)."""
