@@ -2,13 +2,17 @@
 across a uniform air gap, F = B^2 A / (2 mu0), on triangles (magnetostatics; magnetic_fields_ac: the time average, half
 the static pull at the peak field) and on Kuhn tetrahedra (magnetostatics_3d, the gap between two ideal-iron poles),
 and the torque on a tilted permeable elliptic cylinder in a uniform field (magnetostatics, triangles, infinite
-elements) against the demagnetisation-factor closed form. magnetic_fields_transient / magnetic_fields_transient_3d
-take the same reader and surface totals per step (ForceSeries), so the static cases cover their stress path. The H
-formulation types (magnetic_fields_h_transient / _3d, their element means through host_stress_fields) run the gap stack
-with the field along the plates (the H types hold H_t, not B_n) at the DC limit of a field step: the tangential-field
-interface pull, the per-step series and (2D) the half model on a symmetry plane. Specs built fresh; registered by
-definition_magnetostatics (BODY_FORCE_SELFTEST_CASES), definition_ac (BODY_FORCE_AC_SELFTEST_CASES), definition3d
-(BODY_FORCE_3D_SELFTEST_CASES), definition_h (BODY_FORCE_H_SELFTEST_CASES) and definition_h3d
+elements) against the demagnetisation-factor closed form. The A types beyond: magnetic_fields_ac_3d on the gap
+stack along z in a held B_z (the time average), the per-step series (ForceSeries) of magnetic_fields_transient and
+magnetic_fields_transient_3d in a held sine field (every row against the pull at B(t_k)), and virtual work at constant
+current (three magnetic_fields_transient runs of a flux-tight slot: the central difference of the stored energy against
+the stress force). The H formulation types (magnetic_fields_h_transient / _3d, their element means through
+host_stress_fields) run the gap stack with the field along the plates (the H types hold H_t, not B_n) at the DC limit of
+a field step: the tangential-field interface pull, the per-step series and (2D) the half model on a symmetry plane.
+Specs built fresh; registered by definition_magnetostatics (BODY_FORCE_SELFTEST_CASES), definition_ac
+(BODY_FORCE_AC_SELFTEST_CASES), definition3d (BODY_FORCE_3D_SELFTEST_CASES), definition_ac3d
+(BODY_FORCE_AC3D_SELFTEST_CASES), definition_transient (BODY_FORCE_TRANSIENT_SELFTEST_CASES), definition_transient3d
+(BODY_FORCE_TRANSIENT3D_SELFTEST_CASES), definition_h (BODY_FORCE_H_SELFTEST_CASES) and definition_h3d
 (BODY_FORCE_H3D_SELFTEST_CASES)."""
 import math
 
@@ -57,13 +61,18 @@ _TOLERANCE = 1e-5                  # relative; float32 (complex64) field storage
 _FORCE = -_FIELD ** 2 * _WIDTH / (2.0 * MU0) * (1.0 - 1.0 / _PERMEABILITY)   # N/m along y (toward the bottom plate)
 
 
+def _gap_geometry(width):
+    """The bottom and top plates spanning a window of the given width (height 2 a + d)."""
+    height = 2.0 * _PLATE + _GAP
+    return [GeometrySpec('bottom', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': width, 'y1': _PLATE}),
+            GeometrySpec('top', 'rectangle', {'x0': 0.0, 'y0': height - _PLATE, 'x1': width, 'y1': height})]
+
+
 def _gap_spec(type_name=MAGNETOSTATICS_TYPE_NAME, settings=None):
     height = 2.0 * _PLATE + _GAP
     return ModelSpec(
         title=f'Self-test: magnetic pull across an air gap ({type_name}, triangles)',
-        domain=DomainSpec(size_x=_WIDTH, size_y=height),
-        geometry=[GeometrySpec('bottom', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': _WIDTH, 'y1': _PLATE}),
-                  GeometrySpec('top', 'rectangle', {'x0': 0.0, 'y0': height - _PLATE, 'x1': _WIDTH, 'y1': height})],
+        domain=DomainSpec(size_x=_WIDTH, size_y=height), geometry=_gap_geometry(_WIDTH),
         materials=[MaterialSpec('iron', properties={'mu_dc': _PERMEABILITY}, selection=['bottom', 'top'])],
         physics=[PhysicsSpec(_MAGNETIC, type_name, settings={'discretization': 'quadratic', **(settings or {})},
                              features=[FeatureSpec('applied', 'external_field', ['all'], {'B_x': 0.0, 'B_y': _FIELD}),
@@ -149,16 +158,21 @@ def _gap_3d_spec():
         derived_values=_force_values('pull', _SUFFIXES_3D))
 
 
+def _gap_3d_errors(values, expected, side):
+    """{suffix: error} of the 3D column totals {pull_<suffix>: value}: force_z against expected, force_x / _y against
+    0 (/ F_z), the torques against 0 (/ (F_z W))."""
+    return {'force_z': abs(values['pull_force_z'] / expected - 1.0),
+            **{suffix: abs(values[f'pull_{suffix}'] / expected) for suffix in ('force_x', 'force_y')},
+            **{suffix: abs(values[f'pull_{suffix}'] / (expected * side))
+               for suffix in ('torque_x', 'torque_y', 'torque_z')}}
+
+
 def _check_gap_3d(results_by_name):
     """force_z against the closed form; force_x / _y against 0 (/ F_z), the torques against 0 (/ (F_z W))."""
     expected = _gap_3d_expected()
-    side = _SIDE_CELLS * _CELL_3D
     values = _derived(results_by_name, [f'pull_{suffix}' for suffix in _SUFFIXES_3D])
-    errors = {'force_z': abs(values['pull_force_z'] / expected - 1.0),
-              **{suffix: abs(values[f'pull_{suffix}'] / expected) for suffix in ('force_x', 'force_y')},
-              **{suffix: abs(values[f'pull_{suffix}'] / (expected * side))
-                 for suffix in ('torque_x', 'torque_y', 'torque_z')}}
-    return worst_result(errors, _TOLERANCE, expected_force_z=expected, **values)
+    return worst_result(_gap_3d_errors(values, expected, _SIDE_CELLS * _CELL_3D), _TOLERANCE,
+                        expected_force_z=expected, **values)
 
 
 # magnet_torque_ellipse: an elliptic cylinder (semi-axes a > b, mu_r) with its long axis tilted _TILT counter-clockwise
@@ -238,7 +252,8 @@ BODY_FORCE_SELFTEST_CASES = (
                      'Reference F_y = -(B^2 W / (2 mu0)) (1 - 1 / mu_r) per unit depth: the gap stress B^2 / (2 '
                      "mu0) on the plate's lower face less its own stress on the window face y_hi (a face on the "
                      "window edge takes the body's stress), force_x 0, torque_z 0 about the plate centre line. "
-                     'magnetic_fields_transient (2D / 3D) report per step through the same reader and surface totals. '
+                     'magnetic_fields_transient (2D / 3D) report per step through the same reader (their series: '
+                     'magnetic_transient_force_series, magnetic_transient_3d_force_series). '
                      f'error = the largest relative deviation (force_x / F_y, torque_z / (F_y W)), tolerance '
                      f'{_TOLERANCE:g}.'),
         specs=lambda: {_RUN: _gap_spec()},
@@ -349,9 +364,7 @@ def _h_gap_spec(half):
     return ModelSpec(
         title=f"Self-test: tangential-field pull on a conducting iron plate (H formulation, {'half' if half else 'full'} "
               'model)',
-        domain=DomainSpec(size_x=width, size_y=height),
-        geometry=[GeometrySpec('bottom', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': width, 'y1': _PLATE}),
-                  GeometrySpec('top', 'rectangle', {'x0': 0.0, 'y0': height - _PLATE, 'x1': width, 'y1': height})],
+        domain=DomainSpec(size_x=width, size_y=height), geometry=_gap_geometry(width),
         materials=[_h_material()],
         physics=[PhysicsSpec(_MAGNETIC, _H_TYPE_NAME, settings={**_h_settings(), 'thickness': 1.0},
                              features=features)],
@@ -381,11 +394,17 @@ def _check_h_gap(results_by_name):
     return checks.result(expected_force_y=expected)
 
 
+def _stack_edges(counts):
+    """z edges [m] of a column of layers counts[i] cells thick (_CELL_3D cubes), from z = 0."""
+    edges = [0.0]
+    for count in counts:
+        edges.append(edges[-1] + count * _CELL_3D)
+    return edges
+
+
 def _h3d_gap_spec():
     side = _SIDE_CELLS * _CELL_3D
-    edges = [0.0]
-    for count in _H_LAYER_CELLS:
-        edges.append(edges[-1] + count * _CELL_3D)
+    edges = _stack_edges(_H_LAYER_CELLS)
     return ModelSpec(
         title='Self-test: tangential-field pull on a conducting iron plate (3D H formulation, tetrahedra)',
         domain=DomainSpec(size_x=side, size_y=side, size_z=edges[-1]),
@@ -410,10 +429,7 @@ def _check_h3d_gap(results_by_name):
     side = _SIDE_CELLS * _CELL_3D
     expected = _h_force(side ** 2)
     values = _derived(results_by_name, [f'pull_{suffix}' for suffix in _SUFFIXES_3D])
-    errors = {'force_z': abs(values['pull_force_z'] / expected - 1.0),
-              **{suffix: abs(values[f'pull_{suffix}'] / expected) for suffix in ('force_x', 'force_y')},
-              **{suffix: abs(values[f'pull_{suffix}'] / (expected * side))
-                 for suffix in ('torque_x', 'torque_y', 'torque_z')}}
+    errors = _gap_3d_errors(values, expected, side)
     rows = len(results_by_name[_RUN].result(_MAGNETIC, 'pull')['x'])
     errors['series_rows'] = 0.0 if rows == _H_STEPS else float('inf')
     return worst_result(errors, _H_TOLERANCE, expected_force_z=expected, series_rows=rows, **values)
@@ -456,4 +472,305 @@ BODY_FORCE_H3D_SELFTEST_CASES = (
                      f'{_H_TOLERANCE:g}.'),
         specs=lambda: {_RUN: _h3d_gap_spec()},
         check=_check_h3d_gap),
+)
+
+
+# ---- the A vector-potential types: the 3D AC pull and the per-step series of both transient types ----
+# magnetic_ac_3d_force_gap / magnetic_transient_force_series / magnetic_transient_3d_force_series: the normal-field
+# stack of magnet_force_gap. 2D: that layout (P1 in the transient type: A = -B x is linear). 3D: a column of _CELL_3D
+# Kuhn cubes (W = _SIDE_CELLS cells square) holding the bottom plate, the gap and the top plate (the body) along z, the
+# external_field B_z held on every face as n x A0 (A0 = B x (r - c) / 2 lies in Nedelec degree 1): B = B_z uniform
+# everywhere exactly (normal B continuous, tangential H 0), F_z = -(B^2 W^2 / (2 mu0)) (1 - 1 / mu_r) (the gap below
+# the plate less its own stress on z_hi), every other total 0 about (W / 2, W / 2, 0); AC: the time average, half of it
+# at the peak phasor. Gauge: AC 3D adds alpha = gauge nu0 / L^2 on every element, ~gauge x mu_r of the iron's curl term;
+# transient 3D scales it by 1 / mu_r per element. Series: no conductor, so every step is the static field of B(t_k) = B0
+# sin(2 pi f t_k) at the step end, F(t_k) the pull at B(t_k); each row against it (t_k the row's own time), the other
+# totals against 0, all relative to the peak pull; six steps of T / 8 pass the peak, the zero at T / 2 and a negative
+# field (the pull is quadratic in B: still toward the gap).
+_AC_3D_TYPE_NAME = 'magnetic_fields_ac_3d'                   # = definition_ac3d.MAGNETIC_AC_3D_TYPE_NAME (not imported)
+_TRANSIENT_TYPE_NAME = 'magnetic_fields_transient'           # = definition_transient.MAGNETIC_TRANSIENT_TYPE_NAME
+_TRANSIENT_3D_TYPE_NAME = 'magnetic_fields_transient_3d'     # = definition_transient3d.MAGNETIC_TRANSIENT_3D_TYPE_NAME
+_STACK_CELLS_3D = (2, 4, 2)        # bottom plate, gap, top plate (cells along z)
+# gauge_regularization of both 3D types: AC 3D ~1e-6 of the mu 1000 iron's curl term (the held rim keeps the flux
+# through every cross-section exact, so the pull moves less), transient 3D (alpha / mu_r per element) ~1e-9 of each
+_A3D_GAUGE = 1e-9
+_SERIES_FREQUENCY = 50.0           # Hz, sine waveform of the held field (phase 0)
+_SERIES_STEP, _SERIES_STEPS = 2.5e-3, 6   # s (T / 8), backward-Euler steps
+_SERIES_TIME_TOLERANCE = 1e-9      # row times against k dt, relative to dt
+
+
+def _normal_pull(field, area) -> float:
+    """F [N] (2D: per unit depth, area = W) of the top plate in a uniform normal field B: -(B^2 area / (2 mu0)) (1 - 1 /
+    mu_r)."""
+    return -field ** 2 * area / (2.0 * MU0) * (1.0 - 1.0 / _PERMEABILITY)
+
+
+def _series_waveform():
+    return {'waveform': 'sine', 'frequency': _SERIES_FREQUENCY, 'phase': 0.0}
+
+
+def _series_study():
+    return StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _SERIES_STEP * _SERIES_STEPS})
+
+
+def _gap_series_spec():
+    """The magnet_force_gap stack in magnetic_fields_transient, the held B_y a sine, the pull recorded every step."""
+    height = 2.0 * _PLATE + _GAP
+    return ModelSpec(
+        title='Self-test: per-step pull across an air gap in a sine field (magnetic_fields_transient, triangles)',
+        domain=DomainSpec(size_x=_WIDTH, size_y=height), geometry=_gap_geometry(_WIDTH),
+        materials=[MaterialSpec('iron', properties={'mu_dc': _PERMEABILITY}, selection=['bottom', 'top'])],
+        physics=[PhysicsSpec(_MAGNETIC, _TRANSIENT_TYPE_NAME,
+                             settings={'time_step': _SERIES_STEP, 'time_scheme': 'backward_euler'},
+                             features=[FeatureSpec('applied', 'external_field', ['all'],
+                                                   {'B_x': 0.0, 'B_y': _FIELD, **_series_waveform()}),
+                                       FeatureSpec('pull', 'force_calculation', ['top'],
+                                                   {'reference_x': 0.5 * _WIDTH, 'reference_y': 0.0,
+                                                    'every_n_steps': 1})])],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=_series_study(),
+        derived_values=_force_values('pull', _SUFFIXES_2D))
+
+
+def _a3d_gap_spec(transient):
+    """The 3D column (bottom plate, gap, top plate) in an external B_z: magnetic_fields_ac_3d (stationary, peak phasor)
+    or magnetic_fields_transient_3d (the sine, the pull recorded every step); degree 1."""
+    side = _SIDE_CELLS * _CELL_3D
+    edges = _stack_edges(_STACK_CELLS_3D)
+    field = {'B_x': 0.0, 'B_y': 0.0, 'B_z': _FIELD}
+    pull = {'reference_x': 0.5 * side, 'reference_y': 0.5 * side, 'reference_z': 0.0}
+    if transient:
+        type_name, study = _TRANSIENT_3D_TYPE_NAME, _series_study()
+        settings = {'time_step': _SERIES_STEP, 'time_scheme': 'backward_euler', 'discretization': 'linear',
+                    'gauge_regularization': _A3D_GAUGE}
+        field.update(_series_waveform())
+        pull['every_n_steps'] = 1
+    else:
+        type_name, study = _AC_3D_TYPE_NAME, StudySpec(type=STATIONARY_STUDY)
+        settings = {'frequency': _AC_FREQUENCY, 'discretization': 'linear', 'gauge_regularization': _A3D_GAUGE}
+    return ModelSpec(
+        title=f'Self-test: magnetic pull across an air gap in a held normal field ({type_name}, tetrahedra)',
+        domain=DomainSpec(size_x=side, size_y=side, size_z=edges[-1]),
+        geometry=[_box('bottom', (0.0, 0.0, edges[0]), (side, side, edges[1])),
+                  _box('top', (0.0, 0.0, edges[2]), (side, side, edges[3]))],
+        materials=[MaterialSpec('iron', properties={'mu_dc': _PERMEABILITY}, selection=['bottom', 'top'])],
+        physics=[PhysicsSpec(_MAGNETIC, type_name, settings=settings,
+                             features=[FeatureSpec('applied', 'external_field', ['all'], field),
+                                       FeatureSpec('pull', 'force_calculation', ['top'], pull)])],
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_CELL_3D, mesher='builtin')],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=study,
+        derived_values=_force_values('pull', _SUFFIXES_3D))
+
+
+def _check_ac_gap_3d(results_by_name):
+    """The time average: force_z against half the static pull at the peak field; force_x / _y against 0 (/ F_z), the
+    torques against 0 (/ (F_z W))."""
+    side = _SIDE_CELLS * _CELL_3D
+    expected = 0.5 * _normal_pull(_FIELD, side ** 2)
+    values = _derived(results_by_name, [f'pull_{suffix}' for suffix in _SUFFIXES_3D])
+    return worst_result(_gap_3d_errors(values, expected, side), _TOLERANCE, expected_force_z=expected, **values)
+
+
+def _series_result(results, normal, area, lever, suffixes):
+    """Case record of a force series: one row per step at t_k = k dt; per row the `normal` component against
+    _normal_pull(B0 sin(2 pi f t_k), area) (t_k the row's time), the other forces against 0 and the torques against 0
+    (/ lever), each as the largest deviation over the rows relative to the peak pull |_normal_pull(B0, area)|; the last
+    row's `normal` equals the scalar."""
+    checks = SubChecks()
+    peak = abs(_normal_pull(_FIELD, area))
+    series = results.result(_MAGNETIC, 'pull')
+    times = [float(time) for time in series['x']]
+    checks.add('series_rows', len(times) == _SERIES_STEPS, len(times), expected=_SERIES_STEPS)
+    drift = max((abs(time - (index + 1) * _SERIES_STEP) for index, time in enumerate(times)), default=math.inf)
+    checks.add_error('series_times', drift / _SERIES_STEP, _SERIES_TIME_TOLERANCE, value=times)
+    pulls = [_normal_pull(_FIELD * math.sin(2.0 * math.pi * _SERIES_FREQUENCY * time), area) for time in times]
+    for suffix in suffixes:
+        values = [float(value) for value in series['series'][suffix]]
+        expected = pulls if suffix == normal else [0.0] * len(times)
+        scale = peak * (lever if suffix.startswith('torque') else 1.0)
+        deviation = (max((abs(value - target) for value, target in zip(values, expected)), default=math.inf)
+                     if len(values) == len(expected) else math.inf)
+        checks.add_error(f'series_{suffix}', deviation / scale, _TOLERANCE, value=values, expected=expected)
+    scalar = float(results.summary()['derived'][f'pull_{normal}'])
+    last = float(series['series'][normal][-1]) if times else math.nan
+    checks.add_error('series_last_is_scalar', abs(last - scalar) / peak, 1e-12, value=last, scalar=scalar)
+    return checks.result(peak_pull=-peak)
+
+
+def _check_series_2d(results_by_name):
+    return _series_result(results_by_name[_RUN], 'force_y', _WIDTH, _WIDTH, _SUFFIXES_2D)
+
+
+def _check_series_3d(results_by_name):
+    side = _SIDE_CELLS * _CELL_3D
+    return _series_result(results_by_name[_RUN], 'force_z', side ** 2, side, _SUFFIXES_3D)
+
+
+# magnetic_transient_virtual_work: virtual work at constant current against the Maxwell stress. A flux-tight 1D slot
+# (A = 0 on both x faces) between perfect_magnetic_conductor y faces; magnetostatics cannot host it (its only natural
+# face is the symmetry plane, and force_calculation refuses a body reaching both y mirror planes), so
+# magnetic_fields_transient carries it (no conductor: its one step is the static field). A coil side (N turns, I, x in
+# [c0, c1], air from x_lo) and an iron plate (mu_r) from its face x = b to x_hi: the body (its window faces take its own
+# stress). With the permeance coordinate R(x) = int_0^x mu dx, Rt = R(X) = mu0 b + mu (X - b), Ampere and the zero net
+# flux between the held faces give H = (N I / W) R(c) / Rt right of the coil (c its centre), so per unit depth the
+# co-energy is W'(b) = L(b) I^2 / 2 = const - S / Rt(b), S = (N^2 I^2 / (2 W)) R(c)^2, and F_x = dW'/db (a displacement
+# +x moves the face to b + h) = S (mu0 - mu) / Rt^2 = -(mu - mu0) H^2 W / 2: the tangential-field force pulling the
+# plate toward the coil. Three runs with the face at b - h, b, b + h on ONE mesh (the three face positions are geometry
+# lines in every run, the plate moved by its material and body selection): the central difference of magnetic_energy
+# times the secant factor Rt(b - h) Rt(b + h) / Rt(b)^2 is dW'/db exactly (W' affine in 1 / Rt, Rt linear in b),
+# compared with force_x of the centre run. P1: A is linear outside the coil, and its line integrals along every
+# geometry line are exact (the x-only hats of those lines are test functions), so the coil's P1 error (A quadratic in
+# it) reaches the plate only as zero-mean y modes decaying ~exp(-pi D / W) (D = 4 W: ~3e-6 of itself) and, the same
+# function in the three runs, cancels in the energy difference.
+_VW_LENGTH, _VW_HEIGHT = 1e-3, 1e-4      # m: slot X along x, window height W (two element rows)
+_VW_ELEMENT = 5e-5                       # m, uniform triangles
+_VW_COIL = (0.05e-3, 0.15e-3)            # m, coil side x range
+_VW_TURNS, _VW_CURRENT = 10, 1.0         # -, A (constant from t = 0+)
+_VW_FACE, _VW_SHIFT = 0.6e-3, 5e-5       # m: the plate face b of the centre run, the displacement h (one element)
+_VW_PERMEABILITY = 4.0                   # mu_dc of the plate: (mu - mu0) h / Rt ~ 0.07, the secant factor ~1.005
+_VW_STEP = 1e-3                          # s, the one backward-Euler step
+_VW_RUNS = {'minus': -1, 'centre': 0, 'plus': 1}            # face at b + k h
+_VW_PIECES = (('step_lo', -1, 0), ('step_hi', 0, 1))        # plate pieces x in [b + lo h, b + hi h]; 'rest' b + h .. X
+
+
+def _vw_permeance(face) -> float:
+    """Rt [H] of the slot with the plate face at `face`: mu0 face + mu0 mu_r (X - face)."""
+    return MU0 * (face + _VW_PERMEABILITY * (_VW_LENGTH - face))
+
+
+def _vw_scale() -> float:
+    """S = (N^2 I^2 / (2 W)) R(c)^2, R(c) = mu0 c: the co-energy per unit depth is const - S / Rt."""
+    return (_VW_TURNS * _VW_CURRENT) ** 2 / (2.0 * _VW_HEIGHT) * (MU0 * 0.5 * (_VW_COIL[0] + _VW_COIL[1])) ** 2
+
+
+def _vw_force(face) -> float:
+    """F_x [N/m] on the plate with its face at `face`: S (mu0 - mu) / Rt^2."""
+    return _vw_scale() * MU0 * (1.0 - _VW_PERMEABILITY) / _vw_permeance(face) ** 2
+
+
+def _vw_rectangle(name, x0, x1):
+    return GeometrySpec(name, 'rectangle', {'x0': x0, 'y0': 0.0, 'x1': x1, 'y1': _VW_HEIGHT})
+
+
+def _vw_spec(shift):
+    """The slot with the plate face at b + shift h: every piece drawn, the plate (material and body) the pieces from
+    the face to x_hi."""
+    face = _VW_FACE + shift * _VW_SHIFT
+    pieces = [(name, _VW_FACE + lo * _VW_SHIFT, _VW_FACE + hi * _VW_SHIFT) for name, lo, hi in _VW_PIECES]
+    pieces.append(('rest', _VW_FACE + _VW_SHIFT, _VW_LENGTH))
+    plate = [name for name, x0, _ in pieces if x0 >= face - 0.5 * _VW_SHIFT]
+    return ModelSpec(
+        title=f'Self-test: virtual work on an iron plate in a flux-tight slot (magnetic_fields_transient, face at '
+              f'{face * 1e3:g} mm)',
+        domain=DomainSpec(size_x=_VW_LENGTH, size_y=_VW_HEIGHT),
+        geometry=[_vw_rectangle('coil', *_VW_COIL), *(_vw_rectangle(name, x0, x1) for name, x0, x1 in pieces)],
+        materials=[MaterialSpec('iron', properties={'mu_dc': _VW_PERMEABILITY}, selection=plate)],
+        physics=[PhysicsSpec(_MAGNETIC, _TRANSIENT_TYPE_NAME,
+                             settings={'time_step': _VW_STEP, 'time_scheme': 'backward_euler', 'thickness': 1.0},
+                             features=[FeatureSpec('sides', 'perfect_magnetic_conductor', ['y_lo', 'y_hi']),
+                                       FeatureSpec('winding', 'coil', ['coil'],
+                                                   {'current': _VW_CURRENT, 'turns': _VW_TURNS,
+                                                    'waveform': 'constant'}),
+                                       FeatureSpec('pull', 'force_calculation', plate,
+                                                   {'reference_x': 0.0, 'reference_y': 0.5 * _VW_HEIGHT,
+                                                    'every_n_steps': 1})])],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_VW_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _VW_STEP}),
+        derived_values=[*_force_values('pull', _SUFFIXES_2D),
+                        DerivedValueSpec('W', f'{_MAGNETIC}_magnetic_energy', [], 'expression')])
+
+
+def _check_virtual_work(results_by_name):
+    """Per run force_x against S (mu0 - mu) / Rt^2, force_y against 0 (/ F) and torque_z about (0, W / 2) against 0
+    (/ (F X)); the energy difference W(b + h) - W(b - h) against S (1 / Rt(b - h) - 1 / Rt(b + h)); the virtual work
+    (the central difference x the secant factor) against force_x of the centre run (no closed form in it but Rt)."""
+    checks = SubChecks()
+    totals = {}
+    for run, shift in _VW_RUNS.items():
+        derived = results_by_name[run].summary()['derived']
+        values = {name: float(derived[name]) for name in ('pull_force_x', 'pull_force_y', 'pull_torque_z', 'W')}
+        totals[run] = values
+        expected = _vw_force(_VW_FACE + shift * _VW_SHIFT)
+        checks.add_relative(f'{run}_force_x', values['pull_force_x'], expected, _TOLERANCE)
+        checks.add_error(f'{run}_force_y', abs(values['pull_force_y'] / expected), _TOLERANCE,
+                         value=values['pull_force_y'])
+        checks.add_error(f'{run}_torque_z', abs(values['pull_torque_z'] / (expected * _VW_LENGTH)), _TOLERANCE,
+                         value=values['pull_torque_z'])
+    lower, centre, upper = (_vw_permeance(_VW_FACE + shift * _VW_SHIFT) for shift in (-1, 0, 1))
+    difference = totals['plus']['W'] - totals['minus']['W']
+    checks.add_relative('energy_difference', difference, _vw_scale() * (1.0 / lower - 1.0 / upper), _TOLERANCE)
+    central = difference / (2.0 * _VW_SHIFT)
+    stress = totals['centre']['pull_force_x']
+    checks.add_relative('virtual_work', central * lower * upper / centre ** 2, stress, _TOLERANCE,
+                        central_difference=central, central_difference_error=central / stress - 1.0)
+    return checks.result(expected_force_x=_vw_force(_VW_FACE), totals=totals)
+
+
+_A3D_TEXT = (f'a {_SIDE_CELLS * _CELL_3D * 1e3:g} mm square column along z on Kuhn tetrahedra (builtin mesher, '
+             f'{_CELL_3D * 1e3:g} mm cubes, degree 1, host SuperLU) of a {_STACK_CELLS_3D[0] * _CELL_3D * 1e3:g} mm '
+             f'iron plate (mu_dc {_PERMEABILITY:g}), a {_STACK_CELLS_3D[1] * _CELL_3D * 1e3:g} mm air gap and the top '
+             f'plate (the body), external_field B_z held on every face (n x A0: B uniform everywhere, exact in degree '
+             '1)')
+_SERIES_TEXT = (f'the held field B0 sin(2 pi f t) (B0 = {_FIELD:g} T, f = {_SERIES_FREQUENCY:g} Hz), {_SERIES_STEPS} '
+                f'backward-Euler steps of T / 8 (past the peak, the zero at T / 2 and a negative field); no conductor, '
+                'so each step is the static field at its end time. Per recorded row (one per step, times k dt to '
+                f'{_SERIES_TIME_TOLERANCE:g}) the pull against -(B(t_k)^2 A / (2 mu0)) (1 - 1 / mu_r) and the other '
+                'totals against 0, the largest deviation relative to the peak pull (torques / (peak W)), tolerance '
+                f'{_TOLERANCE:g} (float32 stress fields); the last row equals the scalar.')
+
+BODY_FORCE_AC3D_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnetic_ac_3d_force_gap',
+        label='Magnetic fields AC 3D: time-averaged pull of an iron plate across an air gap on tetrahedra',
+        description=(f'magnetic_fields_ac_3d force_calculation on {_A3D_TEXT}, peak {_FIELD:g} T at '
+                     f'{_AC_FREQUENCY:g} Hz (no conductor: the static solve), gauge_regularization {_A3D_GAUGE:g} '
+                     '(its term ~1e-6 of the iron curl term). The time average 1/2 Re(H B*) is half the static pull at '
+                     'the peak: reference F_z = -(B^2 W^2 / (4 mu0)) (1 - 1 / mu_r) (the gap stress on the lower face '
+                     "less the plate's own on z_hi; its side faces cancel), force_x / _y 0, every torque 0 about the "
+                     'column axis. error = the largest relative deviation (forces / F_z, torques / (F_z W)), '
+                     f'tolerance {_TOLERANCE:g}.'),
+        specs=lambda: {_RUN: _a3d_gap_spec(False)},
+        check=_check_ac_gap_3d),
+)
+
+BODY_FORCE_TRANSIENT_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_force_series',
+        label='Magnetic fields transient: per-step pull of an iron plate in a sine field (force series)',
+        description=('magnetic_fields_transient force_calculation series (every_n_steps 1) on the magnet_force_gap '
+                     f'layout (iron plates mu_dc {_PERMEABILITY:g}, {_ELEMENT * 1e3:g} mm triangles, P1: A = -B x is '
+                     'linear, exact), ' + _SERIES_TEXT),
+        specs=lambda: {_RUN: _gap_series_spec()},
+        check=_check_series_2d),
+    SelfTestCase(
+        name='magnetic_transient_virtual_work',
+        label='Magnetic fields transient: virtual work against the Maxwell stress on an iron plate in a slot',
+        description=(f'magnetic_fields_transient (P1, {_VW_ELEMENT * 1e3:g} mm triangles, one backward-Euler step, '
+                     f'no conductor: the static field) in a flux-tight {_VW_LENGTH * 1e3:g} x {_VW_HEIGHT * 1e3:g} mm '
+                     'slot (insulation x faces, perfect_magnetic_conductor y faces: no mirror plane, which '
+                     'force_calculation would refuse for a body reaching both): a coil side x in '
+                     f'[{_VW_COIL[0] * 1e3:g}, {_VW_COIL[1] * 1e3:g}] mm ({_VW_TURNS} turns, {_VW_CURRENT:g} A) and an '
+                     f'iron plate (mu_dc {_VW_PERMEABILITY:g}, the body) from its face b to x_hi, b = '
+                     f'{_VW_FACE * 1e3:g} mm and +- {_VW_SHIFT * 1e3:g} mm in three runs on one mesh. Closed form per '
+                     'unit depth (permeance Rt = mu0 b + mu (X - b)): co-energy const - S / Rt, F_x = S (mu0 - mu) / '
+                     'Rt^2 (S = (N I)^2 R(c)^2 / (2 W)), the tangential-field pull toward the coil. Checks: force_x of '
+                     'each run against it, force_y and torque_z (about (0, W / 2)) against 0; the energy difference '
+                     'of magnetic_energy between the outer runs against S (1 / Rt(b - h) - 1 / Rt(b + h)); the virtual '
+                     'work, the central difference of magnetic_energy x Rt(b - h) Rt(b + h) / Rt(b)^2 (exact for W\' '
+                     'affine in 1 / Rt), against the stress force_x of the centre run (the uncorrected difference is '
+                     f'recorded). Relative {_TOLERANCE:g} each (float32 stress fields; the coil\'s P1 error is the '
+                     'same in the three runs and reaches the plate as y modes ~exp(-pi D / W) ~ 3e-6 of itself).'),
+        specs=lambda: {run: _vw_spec(shift) for run, shift in _VW_RUNS.items()},
+        check=_check_virtual_work),
+)
+
+BODY_FORCE_TRANSIENT3D_SELFTEST_CASES = (
+    SelfTestCase(
+        name='magnetic_transient_3d_force_series',
+        label='Magnetic fields transient 3D: per-step pull of an iron plate in a sine field on tetrahedra',
+        description=(f'magnetic_fields_transient_3d force_calculation series (every_n_steps 1) on {_A3D_TEXT}, '
+                     f'gauge_regularization {_A3D_GAUGE:g}, ' + _SERIES_TEXT),
+        specs=lambda: {_RUN: _a3d_gap_spec(True)},
+        check=_check_series_3d),
 )

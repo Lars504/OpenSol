@@ -250,8 +250,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   full-circle integral is frame-free. Not in the 2D periodic steady-state study (validation; no steps).
 - Beside a periodic cut only the torque about the rotation axis (and the axial force) survive the sector join; a
   translation cut is refused.
-- Self-tests `selftests_body_force.py` (five tuples: definition_magnetostatics, definition_ac, definition3d,
-  definition_h, definition_h3d): the iron
+- Self-tests `selftests_body_force.py` (eight tuples: definition_magnetostatics, definition_ac, definition3d,
+  definition_ac3d, definition_transient, definition_transient3d, definition_h, definition_h3d): the iron
   plate across a uniform gap on triangles, magnetostatics (`magnet_force_gap`) and magnetic_fields_ac without a
   conductor (`magnet_ac_force_gap`: the time average = half the static pull at the peak external field), and on Kuhn
   tetrahedra between two ideal-iron poles (`magnet3d_force_gap`, P1: the plate touches the Omega = 0 pole, whose held
@@ -265,9 +265,20 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   on every interface) and give the plates sigma_dc, read at the DC limit of a field step: F = -(mu0 H0^2 A / 2) (mu_r -
   1) (the plate's own stress on the window face less the gap's), 1e-6; air_resistivity 1e-4 keeps rho_air dt / (mu0
   h^2) ~ 1e6 (at the default 1 Ohm m and 0.1 mm cells the curl-free round-off would reach ~1e-6). The 2D case adds the
-  half model on a symmetry plane and both check one series row per step. The A transient series and the
-  magnetic_fields_ac_3d reader are not checked. Types without force_calculation (magnetostrictive_vibration) are
-  refused by validation (unknown feature type), never read as zero.
+  half model on a symmetry plane and both check one series row per step. The 3D A types carry the normal-field stack
+  the scalar potential cannot (`magnetic_ac_3d_force_gap`, `magnetic_transient_3d_force_series`: external_field B_z
+  held as n x A0 on every face, side faces of the spanning plates too, degree 1 exact); gauge 1e-9 (AC 3D: its term
+  is ~gauge x mu_r of the iron's curl term, 1e-3 at the default 1e-6 and mu 1000). The A transient series
+  (`magnetic_transient_force_series`, `magnetic_transient_3d_force_series`): no conductor, so each step is the static
+  field at its end time; every row against the pull at B0 sin(2 pi f t_k) of the row's own time (a lag of one step
+  would fail), deviations relative to the peak (a row sits on the zero of the sine). Virtual work
+  (`magnetic_transient_virtual_work`): a current-driven flux-tight 1D slot (nonlinear L(b)) needs natural y faces that
+  are no mirror plane (a body reaching both y mirror planes is refused), which only magnetic_fields_transient
+  (perfect_magnetic_conductor) offers, P1: its three plate positions are geometry lines in all runs (the plate moved by
+  material and body selection) so the coil's P1 error is one function and cancels in the energy difference; the
+  central difference times Rt(b - h) Rt(b + h) / Rt(b)^2 is dW'/db exactly (W' affine in 1 / Rt). Types without
+  force_calculation (magnetostrictive_vibration) are refused by validation (unknown feature type), never read as
+  zero.
 
 ## Triangle meshes (MagneticFEMPhysics, MagneticACFEMPhysics)
 - Unknown A itself (planar A_z, axisymmetric A_phi), NOT psi: P1 cannot hold psi = B r^2 / 2 and int (nu / r) |grad
@@ -1792,6 +1803,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   not the time step), `selftests_transient3d_motion.py` (a square bar spinning in a transverse field: the low-Rm drag
   torque -sigma omega B0^2 L w^4 / 12; Rm 6e-4, so the reaction field's error stays below the 1e-4 tolerance; and the
   streamline term at the function level, no run).
+- mu_dc_loss on triangles (`magnet_ac_fem_magnetic_loss`): a non-conducting lossy strip across the width in a held
+  B_y (uniform B on any mesh: energy with Re(nu), magnetic_loss with Im(nu), 1e-8) and the skin slab with complex mu
+  (gamma^2 = j omega sigma mu0 (mu' - j mu''); the frequency keeps |gamma| h at the copper slab's 0.14, 1e-3). The 3D
+  busbar is the other mu_dc_loss check (its Poynting identity).
 - Displacement current: one ferrite (constants in `selftests_ac.py`, shared by every 2D case) for the tensor
   `magnet_ac_displacement_slab` (exact discrete tridiagonal with the admittivity on the diagonal, 1e-6), the triangle
   `magnet_ac_fem_displacement_slab` and the 2D transient slab. `selftests_transient_displacement.py`: the rate-state

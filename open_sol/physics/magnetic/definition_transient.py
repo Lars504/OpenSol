@@ -1772,6 +1772,7 @@ MAGNETIC_FIELDS_TRANSIENT = PhysicsType(
 def _selftest_cases():
     """The magnetic_fields_transient SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_transient import TRANSIENT_SELFTEST_CASES
+    from .selftests_body_force import BODY_FORCE_TRANSIENT_SELFTEST_CASES
     from .selftests_magnet_materials import TRANSIENT_MAGNET_CASES
     from .selftests_transient_motion import TRANSIENT_MOTION_SELFTEST_CASES
     from .selftests_periodic import PERIODIC_SELFTEST_CASES
@@ -1782,7 +1783,8 @@ def _selftest_cases():
     from .selftests_motion2d import MOTION2D_SELFTEST_CASES
     return (TRANSIENT_SELFTEST_CASES + TRANSIENT_MOTION_SELFTEST_CASES + PERIODIC_SELFTEST_CASES
             + TRANSIENT_MAGNET_CASES + THIN_LAYER_TRANSIENT_CASES + TRANSIENT_HOMOGENIZATION_CASES
-            + INFINITE_TRANSIENT_CASES + TRANSIENT_DISPLACEMENT_CASES + MOTION2D_SELFTEST_CASES)
+            + INFINITE_TRANSIENT_CASES + TRANSIENT_DISPLACEMENT_CASES + MOTION2D_SELFTEST_CASES
+            + BODY_FORCE_TRANSIENT_SELFTEST_CASES)
 
 
 def register(registry):
