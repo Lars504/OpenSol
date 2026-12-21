@@ -103,12 +103,12 @@ def _check_slab(results_by_name):
 # The skin-effect slab with sigma_dc_xx / _yy / _zz all different (no sigma_dc). An applied H_x drives the eddy
 # current along y, H_y along x; J_z = 0 in both, so each run's loss and centre field follow ONE component (field_x:
 # sigma_yy, field_y: sigma_xx). The 1D losses of the three values are 0.58, 1.57 and 0.15 uW: any permutation of the
-# components hands at least one run another value, its loss off by >= 2.7x (the tolerance is 1e-2). sigma_yy is the
+# components hands at least one run another value, its loss off by >= 2.7x (the tolerance is 1e-4). sigma_yy is the
 # copper of magnetic_ac_3d_slab_skin_effect (the field_x run is that run's layout); the others have larger skin depths,
 # so the same cubes resolve them better.
 _ANISOTROPIC_SIGMA = {'x': _SLAB_SIGMA / 4.0, 'y': _SLAB_SIGMA, 'z': _SLAB_SIGMA / 16.0}   # S/m: delta 4.2, 2.1, 8.4 mm
 _ANISOTROPIC_RUNS = {'field_x': ('x', 'y'), 'field_y': ('y', 'x')}   # run: (applied H axis, eddy current axis)
-_ANISOTROPIC_TOLERANCE = _SLAB_TOLERANCES['quadratic']
+_ANISOTROPIC_TOLERANCE = 1e-4      # relative: measured <= 3e-6 (P2 on these cubes; the 1D losses differ >= 2.7x)
 
 
 def _anisotropic_slab_runs():
@@ -507,7 +507,7 @@ AC_FEM_3D_SELFTEST_CASES = (
                      'each run is the 1D phasor solution of the one component along its current: eddy_loss against '
                      'H0^2 Re(k tanh(k d / 2)) / sigma x the cross-section and the B_abs probe at the slab centre '
                      'against mu0 H0 / |cosh(k d / 2)|, k = (1 + j) / delta(sigma_yy) resp. delta(sigma_xx); relative '
-                     f'tolerance {_ANISOTROPIC_TOLERANCE:g} (the isotropic slab\'s). The three 1D losses differ by >= '
+                     f'tolerance {_ANISOTROPIC_TOLERANCE:g} (measured <= 3e-6). The three 1D losses differ by >= '
                      '2.7x, so any permutation of the tensor components (or one component read for all) fails the '
                      'loss of at least one run by far.'),
         specs=_anisotropic_slab_runs, check=_check_anisotropic_slab),

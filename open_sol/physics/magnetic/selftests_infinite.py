@@ -79,7 +79,7 @@ _SPHERE_K = (_PERMEABILITY - 1.0) / (_PERMEABILITY + 2.0)     # 3D: exterior dip
 # conditions decouple, so each axis is the isotropic solution with its own K_i = (mu_ii - 1) / (mu_ii + 1): B_in,i =
 # (1 + K_i) B0_i = 2 mu_ii / (mu_ii + 1) B0_i (uniform), the exterior B0 plus one dipole per axis. Here B_in = (1.386,
 # 0.952) B0 at 34.5 degrees; mu_dc_xx / mu_dc_yy swapped (in the A_z form nu_yy multiplies dA / dx) gives (1.650,
-# 0.800) B0 at 25.9 degrees: 0.26 / 0.15 B0 and 0.15 rad off, 15 - 26x the tolerances; one axis read for both is >=
+# 0.800) B0 at 25.9 degrees: 0.26 / 0.15 B0 and 0.15 rad off, >= 150x the tolerances; one axis read for both is >=
 # 0.15 B0 off.
 _ANISOTROPIC_PERMEABILITY = (4.0, 20.0)   # mu_dc_xx, mu_dc_yy of the cylinder
 _ANISOTROPIC_ANGLE = 30.0                 # degrees, applied B0 from x
@@ -87,7 +87,8 @@ _ANISOTROPIC_APPLIED = (_FIELD * math.cos(math.radians(_ANISOTROPIC_ANGLE)),
                         _FIELD * math.sin(math.radians(_ANISOTROPIC_ANGLE)))   # T, (B0_x, B0_y)
 _ANISOTROPIC_K = tuple((mu - 1.0) / (mu + 1.0) for mu in _ANISOTROPIC_PERMEABILITY)
 _ANISOTROPIC_INSIDE = tuple((1.0 + k) * b for k, b in zip(_ANISOTROPIC_K, _ANISOTROPIC_APPLIED))   # T, B_in
-_ANGLE_TOLERANCE = 1e-2   # rad, direction of B_in: the 1e-2 B0 component tolerance over |B_in| = 1.68 B0, x sqrt(2)
+_ANISOTROPIC_TOLERANCE = 1e-3   # |B - B_exact| / B0: measured <= 1.2e-4 (the exterior probes; interior ~1.5e-5)
+_ANGLE_TOLERANCE = 1e-3         # rad, direction of B_in: measured ~3e-6
 
 # probe offsets from the centre: planar (x, y), axisymmetric (r, z) (z >= 0: the half model holds them too)
 _PLANAR_PROBES = {'centre': (0.0, 0.0), 'inside': (0.5 * _RADIUS, 0.2 * _RADIUS),
@@ -413,11 +414,11 @@ def _check_cylinder_ac(results_by_name):
 
 
 def _check_anisotropic_cylinder(results_by_name, components=('B_x', 'B_y')):
-    """Probe components against _anisotropic_cylinder_field (_FIELD_TOLERANCE of B0) and the direction of B at the two
+    """Probe components against _anisotropic_cylinder_field (_ANISOTROPIC_TOLERANCE of B0) and the direction of B at the two
     interior probes against atan2(B_in,y, B_in,x) (_ANGLE_TOLERANCE rad)."""
     results = results_by_name['cylindrical']
     errors = _field_errors(results, _PLANAR_PROBES, _anisotropic_cylinder_field, components)
-    tolerances = dict.fromkeys(errors, _FIELD_TOLERANCE)
+    tolerances = dict.fromkeys(errors, _ANISOTROPIC_TOLERANCE)
     expected_angle = math.atan2(_ANISOTROPIC_INSIDE[1], _ANISOTROPIC_INSIDE[0])
     angles = {}
     for name in ('centre', 'inside'):
@@ -505,9 +506,9 @@ INFINITE_2D_CASES = (
                      'the isotropic solution with K_i = (mu_ii - 1) / (mu_ii + 1), so B_in,i = 2 mu_ii / (mu_ii + 1) '
                      'B0_i (uniform: the interior field turns to 34.5 degrees) and the exterior B0 + (a^2 / r^2) sum_i '
                      'K_i B0_i (2 n_i n - e_i). B_x, B_y at the centre, inside and the three exterior points, |B - '
-                     f'B_exact| / B0 <= {_FIELD_TOLERANCE:g} (the isotropic case\'s discretisation error), and the '
+                     f'B_exact| / B0 <= {_ANISOTROPIC_TOLERANCE:g} (measured <= 1.2e-4 at the exterior points), and the '
                      f'direction of B at the two interior points, {_ANGLE_TOLERANCE:g} rad. Swapped mu_dc_xx / '
-                     'mu_dc_yy would read (1.650, 0.800) B0 at 25.9 degrees inside (0.26 B0, 0.15 rad off: >= 15x the '
+                     'mu_dc_yy would read (1.650, 0.800) B0 at 25.9 degrees inside (0.26 B0, 0.15 rad off: >= 150x the '
                      'tolerances); equal-component cases cannot see it. error = the largest error over its tolerance; '
                      'tolerance 1.'),
         specs=_anisotropic_cylinder_runs, check=_check_anisotropic_cylinder),
@@ -565,7 +566,7 @@ INFINITE_AC_CASES = (
                      f'{_ANISOTROPIC_PERMEABILITY[0]:g}, mu_dc_yy {_ANISOTROPIC_PERMEABILITY[1]:g}, B0 at '
                      f'{_ANISOTROPIC_ANGLE:g} degrees), which pins the per-axis complex reluctivities of this type\'s '
                      'own curl assembly (_complex_reluctivities, not the magnetostatics system_fem path); B_x_re, '
-                     f'B_y_re against the same closed forms ({_FIELD_TOLERANCE:g} B0) and the interior direction '
+                     f'B_y_re against the same closed forms ({_ANISOTROPIC_TOLERANCE:g} B0) and the interior direction '
                      f'({_ANGLE_TOLERANCE:g} rad). error = the largest error over its tolerance; tolerance 1.'),
         specs=lambda: _anisotropic_cylinder_runs(MAGNETIC_AC_TYPE_NAME), check=_check_anisotropic_cylinder_ac),
 )

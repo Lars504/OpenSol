@@ -171,8 +171,8 @@ _STATIC_KINDS = {'electrostatics': (ELECTROSTATICS_TYPE_NAME, 'C', 'capacitance_
 _MATRIX_RUN = 'matrix'
 # identities of one symmetric Galerkin operator whose fluxes are reactions K u (float64 host direct solves)
 _ROUND_OFF = 1e-9
-# Re Y = G and Im Y / omega = C across the physics: the float32 product eps0 eps_dc of the static kind (~3e-8)
-_ACROSS_PHYSICS = 1e-6
+# Re Y = G and Im Y / omega = C across the physics: both kinds read the same float32 material values (measured ~1e-14)
+_ACROSS_PHYSICS = _ROUND_OFF
 
 
 def _drive_run(name) -> str:
@@ -389,7 +389,7 @@ TERMINAL_SELFTEST_CASES = (
             'Re Y, Im Y / omega): positive diagonal, negative couplings (every pair sees the other), positive row '
             'sums (the coupling to the box: diagonal dominance), positive eigenvalues; the box couplings of C and G '
             'negative. Across the physics with one tau: Re Y = G and Im Y / omega = C (tolerance '
-            f'{_ACROSS_PHYSICS:g}: the float32 product eps0 eps_dc of the static kind). error = number of failed '
+            f'{_ACROSS_PHYSICS:g}: the same float32 material values). error = number of failed '
             'sub-checks, tolerance 0.'),
         specs=_reciprocity_runs, check=_check_reciprocity),
 )
