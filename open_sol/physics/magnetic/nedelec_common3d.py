@@ -1,15 +1,16 @@
 """NedelecMagnetics3D: the shared space and helpers of the tetrahedron vector-potential solvers (Nedelec first kind
-degree 1 / 2 on the window elements): dof maps and outer faces, face kinds, the gauge-consistent coil load int T .
-curl W, coil resistance and current density, conductivities, constraints, probes and the P0 display map, the
-solid-conductor terminal potentials (phi0 of two terminal faces) and the model mirror planes (MirrorTotals: face kinds
-on the planes, coil and conductor image factors) and the infinite-element layer (set_infinite_elements: the mapped
-curl / mass coefficients, the held outer surface, the layer's own matrices and the shared build refusals) and the
-surface terms (SurfaceTerm3D: impedance boundaries and thin layers on outer faces and interior sheets; their geometry,
-refusals and the one-time Nedelec dof split along interior sheets: _surface_parts, _split_sheets; each subclass turns
-the SurfacePart3D face masses into its own operator). Subclasses set type_label, material_schema, value_dtype (float64
-time domain, complex128 harmonic), probe_components and keep self._element_values (name -> host per-element values),
-self._host_dirty and self.conductors. Used by magnetic_fields_ac_3d (solver_ac_fem3d) and
-magnetic_fields_transient_3d (solver_transient_fem3d)."""
+degree 1 / 2 on the window elements): dof maps and outer faces, face kinds, the gauge-consistent coil load int T . curl
+W, coil resistance and current density, conductivities, constraints, probes and the P0 display map, the solid-conductor
+terminal potentials (phi0 of two terminal faces) and the model mirror planes (MirrorTotals: face kinds on the planes,
+coil and conductor image factors) and the infinite-element layer (set_infinite_elements: the mapped curl / mass
+coefficients, the held outer surface, the layer's own matrices and the shared build refusals) and the surface terms
+(SurfaceTerm3D: impedance boundaries and thin layers on outer faces and interior sheets; their geometry, refusals and
+the one-time Nedelec dof split along interior sheets: _surface_parts, _split_sheets; each subclass turns the
+SurfacePart3D face masses into its own operator) and the thin gaps on interior faces (thin_layers.ThinGap3D:
+add_thin_gap, _gap_dofs; a real face stiffness each subclass adds to its curl part). Subclasses set type_label,
+material_schema, value_dtype (float64 time domain, complex128 harmonic), probe_components and keep self._element_values
+(name -> host per-element values), self._host_dirty and self.conductors. Used by magnetic_fields_ac_3d (solver_ac_fem3d)
+and magnetic_fields_transient_3d (solver_transient_fem3d)."""
 import math
 from dataclasses import dataclass
 
@@ -33,7 +34,7 @@ from ...fem.quadrature3d import tetrahedron_rule
 from .displacement import permittivity_columns
 from .materials import PERMITTIVITY_3D_ARRAYS
 from .mirror_totals import MirrorTotals, element_touched_faces
-from .thin_layers import LAYER_BACKINGS
+from .thin_layers import LAYER_BACKINGS, thin_gap_3d
 
 ORDERS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Nedelec degree
 POST_CHUNK = 20_000        # elements per post-processing / load block (bounds the (m, q, n, 3) rule temporaries)
@@ -142,6 +143,8 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         self._surface_terms = []     # SurfaceTerm3D in apply order
         self._sheet_split = None     # fem InterfaceSplit of the interior sheets (self.dofs is its split map), None
         self._split_done = False     # the first build fixed the dof map (_split_sheets)
+        self.gaps = []               # thin_layers.ThinGap3D (add_thin_gap), in apply order
+        self._gap_local = []         # their face-local dofs (k, n) on the dof map of the last build (_gap_dofs)
 
     def add_periodic_condition(self, condition) -> None:
         """Periodic / sector condition (periodic.PeriodicCondition) on Nedelec degree 1: every edge dof of the source
@@ -606,6 +609,73 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
                              'face between two window elements')
         return self._add_surface_term(SurfaceTerm3D(name, 'thin_layer', faces, None, float(sigma), float(mu_r),
                                                     float(thickness), backing, interior if interior.size else None))
+
+    def add_thin_gap(self, name, faces, thickness, mu_r=1.0):
+        """Thin low-permeability gap (thickness [m], relative permeability mu_r) on interior window faces (mesh faces,
+        e.g. a sheet object's): its face stiffness d nu int (n . curl W_i)(n . curl W_j) dS joins the curl part of the
+        operator (A, so B_n, single-valued; the gap's magnetic potential drop H_n d stores d nu B_n^2 / 2 per area).
+        ValueError for no face, a duplicate name or a face without a window element on both sides (an outer face: a
+        gap there is its face condition); the builds refuse the rest (_gap_dofs)."""
+        if any(gap.name == name for gap in self.gaps):
+            raise ValueError(f"{self._label()}: duplicate thin gap name '{name}'")
+        mesh = self.domain.mesh
+        faces = np.unique(np.asarray(faces, dtype=np.int64))
+        if faces.size == 0:
+            raise ValueError(f"{self._label()}: thin gap '{name}' selects no mesh face")
+        if faces[0] < 0 or faces[-1] >= mesh.n_faces:
+            raise ValueError(f"{self._label()}: thin gap '{name}': mesh face index out of range")
+        first, second = side_members(mesh.face_elements[faces], self.window)
+        if not (first & second).all():
+            raise ValueError(f"{self._label()}: thin gap '{name}': {int((~(first & second)).sum())} of its "
+                             f'{faces.size} faces lie on the window surface; a thin gap needs interior faces with a '
+                             'window element on both sides (on an outer face set the face condition it stands for)')
+        gap = thin_gap_3d(name, mesh, faces, thickness, mu_r, self.order)
+        self.gaps.append(gap)
+        self._host_dirty = True
+        return gap
+
+    def _gap_dofs(self) -> list:
+        """At each build, after the surface layout (self.elements = the solved elements, the dof map final): the
+        face-local dofs (k, n) of every thin gap on the current map (self._gap_local, returned). ValueError for a gap
+        face beside an element left out of the solve (an impedance conductor, beyond an infinite-element layer), in
+        or beside the infinite-element layer (stretched coordinates), on an interior thin layer or a sliding surface
+        (its two elements on different sides of a dof split)."""
+        mesh, label = self.domain.mesh, self._label()
+        solved = np.zeros(self.window.size, dtype=bool)
+        solved[self.elements] = True
+        layer = None if self._infinite is None else self._infinite.layer | self._infinite.outside
+        sheets = [term.interior for term in self._surface_terms if term.interior is not None]
+        sheets = np.concatenate(sheets) if sheets else np.zeros(0, dtype=np.int64)
+        self._gap_local = []
+        for gap in self.gaps:
+            faces = gap.faces.faces
+            pairs = mesh.face_elements[faces].astype(np.int64)
+            if not solved[pairs].all():
+                raise ValueError(f"{label}: thin gap '{gap.name}' lies beside elements left out of the solve (an "
+                                 'impedance-boundary conductor, or beyond an infinite-element layer): a gap needs '
+                                 'solved elements on both sides')
+            if layer is not None and layer[pairs].any():
+                raise ValueError(f"{label}: thin gap '{gap.name}' touches the infinite-element layer (stretched "
+                                 'coordinates): keep it inside')
+            if np.isin(faces, sheets).any():
+                raise ValueError(f"{label}: thin gap '{gap.name}' lies on an interior thin layer: give the sheet its "
+                                 'own faces')
+            local = face_local_dofs(gap.faces, self.dofs)
+            if self.dofs.copy_origin is not None and not np.array_equal(
+                    local, face_local_dofs(face_set(mesh, faces, pairs[:, 1]), self.dofs)):
+                raise ValueError(f"{label}: thin gap '{gap.name}' lies on a dof split (an interior thin layer or a "
+                                 'sliding surface): its two sides carry different traces')
+            self._gap_local.append(local)
+        return self._gap_local
+
+    def _refuse_gap_faces(self, member, what) -> None:
+        """ValueError when a thin gap has a face with both elements in `member` (host bool per element; `what` names
+        them and why)."""
+        mesh = self.domain.mesh
+        for gap in self.gaps:
+            inside = member[mesh.face_elements[gap.faces.faces]].all(axis=1)
+            if inside.any():
+                raise ValueError(f"{self._label()}: thin gap '{gap.name}' has {int(inside.sum())} faces inside {what}")
 
     def _claim_surface_faces(self, name, faces) -> np.ndarray:
         """Sorted outer mesh faces of a surface term, made natural (perfect_magnetic_conductor numerics; the build

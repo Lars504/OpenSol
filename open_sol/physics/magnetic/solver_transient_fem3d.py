@@ -19,7 +19,9 @@ error-controlled); solid conductors with two
 terminal faces (E = -dA/dt - V grad phi0, phi0 the DC potential: 1 on the plus face, 0 on the minus face) driven by a
 voltage, a net current (bordered unknown V dt / c0) or an external circuit. Outer faces: insulation (n x A = 0, the
 default), perfect magnetic conductor or an applied tangential H(t) (natural load); model mirror planes (MirrorTotals:
-energies, coils and conductors unfolded, the drives belong to the unfolded devices). Element fields at the latest step;
+energies, coils and conductors unfolded, the drives belong to the unfolded devices); thin gaps on interior faces
+(add_thin_gap: a constant face stiffness in the linear curl data, its stored energy and right-point work in the
+bookkeeping). Element fields at the latest step;
 heat-coupling port take_loss_power (ohmic loss + hysteretic work). Constitutive seam: constitutive_points (single-valued
 B -> H, the tangent, w) and hysteresis3d.HysteresisPoints3D (Jiles-Atherton where ja_ms > 0, component-wise, state per
 element at degree 1 / per Newton rule point at degree 2; Newton then globalises by a residual-norm line search, the
@@ -847,24 +849,24 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         return self._core_losses
 
     def scalars(self) -> dict:
-        """energy [J] (int w dV of the single-valued materials at the latest step), eddy_loss [W] (ohmic loss int sigma
-        |E|^2 dV of eddy currents and solid conductors at the latest step), eddy_energy [J] (cumulative, eddy_loss x dt
-        per step), hysteresis_energy [J] (cumulative trapezoid int H . dB over the hysteretic elements), the
-        mechanical_power [W] (int v . (J x B) dV over the moving conductors at the latest step: the field's work rate
-        on them) and mechanical_energy [J] (its cumulative dt sum), the bookkeeping input_energy, numerical_dissipation
-        and energy_balance_error = input - energy - hysteresis - eddy - mechanical - numerical [J] (_bookkeeping), the
-        _energies entries x the window mirror factor (2 per model mirror plane; 1 without), per coil <coil>_current /
-        _voltage / _flux_linkage, per solid conductor <conductor>_current / _voltage (the unfolded terminal values),
-        per moving conductor <region>_power [W] (with its joined mirror images) and, for a rotation,
-        <region>_axis_torque [N m] (about its axis); with a harmonic analysis <feature>_steady (1 / 0),
-        <feature>_steady_time [s] (NaN before) and <feature>_change (NaN before two windows); per thin layer /
-        impedance boundary <feature>_loss [W] (its loss rate at the latest step, unfolded) and with them
-        surface_loss_energy [J] (their cumulative loss, a term of the balance; their stored energy joins energy); per
-        laminated core <feature>_loss [W] (sheet eddy currents) and per litz coil <coil>_proximity_loss and
-        <coil>_ohmic_loss [W] (R_dc and skin effect: its strand ladder, the unfolded winding) of the latest step, with
-        homogenized_loss_energy [J] (the cores' and proximity losses summed over time, a term of the balance); with
-        displacement_current electric_energy [J] (the stored (1/2) int eps |dA/dt|^2 dV, a term of the balance); per
-        core_loss <feature>_loss [W] (its latest closed window, unfolded; 0 before the first); {} before a step."""
+        """energy [J] (int w dV of the single-valued materials plus the thin gaps' (1/2) a^T K a at the latest step),
+        eddy_loss [W] (ohmic loss int sigma |E|^2 dV of eddy currents and solid conductors at the latest step),
+        eddy_energy [J] (cumulative, eddy_loss x dt per step), hysteresis_energy [J] (cumulative trapezoid int H . dB
+        over the hysteretic elements), the mechanical_power [W] (int v . (J x B) dV over the moving conductors at the
+        latest step: the field's work rate on them) and mechanical_energy [J] (its cumulative dt sum), the bookkeeping
+        input_energy, numerical_dissipation and energy_balance_error = input - energy - hysteresis - eddy - mechanical -
+        numerical [J] (_bookkeeping), the _energies entries x the window mirror factor (2 per model mirror plane; 1
+        without), per coil <coil>_current / _voltage / _flux_linkage, per solid conductor <conductor>_current / _voltage
+        (the unfolded terminal values), per moving conductor <region>_power [W] (with its joined mirror images) and, for
+        a rotation, <region>_axis_torque [N m] (about its axis); with a harmonic analysis <feature>_steady (1 / 0),
+        <feature>_steady_time [s] (NaN before) and <feature>_change (NaN before two windows); per thin layer / impedance
+        boundary <feature>_loss [W] (its loss rate at the latest step, unfolded) and with them surface_loss_energy [J]
+        (their cumulative loss, a term of the balance; their stored energy joins energy); per laminated core
+        <feature>_loss [W] (sheet eddy currents) and per litz coil <coil>_proximity_loss and <coil>_ohmic_loss [W] (R_dc
+        and skin effect: its strand ladder, the unfolded winding) of the latest step, with homogenized_loss_energy [J]
+        (the cores' and proximity losses summed over time, a term of the balance); with displacement_current
+        electric_energy [J] (the stored (1/2) int eps |dA/dt|^2 dV, a term of the balance); per core_loss <feature>_loss
+        [W] (its latest closed window, unfolded; 0 before the first); {} before a step."""
         if self.n_steps == 0:
             return {}
         factor = self.window_mirror_factor
@@ -919,6 +921,15 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
 
     def field_energy(self) -> float:
         return self.window_mirror_factor * self._energies['energy']
+
+    def gap_results(self, gap) -> dict:
+        """energy [J] ((1/2) a^T K a of the gap term at the latest step, unfolded: x window_mirror_factor; part of the
+        energy scalar) and mean_B_n [T] (area mean of |B_n| over the gap faces) of a thin gap."""
+        if self.n_steps == 0:
+            raise RuntimeError(f"{self._label()}: thin gap '{gap.name}' needs a time step first")
+        local = self._gap_local[next(index for index, item in enumerate(self.gaps) if item is gap)]
+        return {'energy': self.window_mirror_factor * 0.5 * gap.quadratic(local, self.values),
+                'mean_B_n': gap.mean_normal_flux(self.dofs, self.values)}
 
     def lorentz_force_density(self) -> tuple:
         """(f_x, f_y, f_z) [N/m^3] (n_elements,) float32 on the backend: element means of J x B at the latest step (J
@@ -2040,6 +2051,10 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             _, curl_blocks, gauge_blocks = nedelec_blocks_3d(dofs, curl_coefficient, gauge_coefficient, chunk)
             pattern.add_elements(curl_data, dofs.element_dofs[chunk], curl_blocks)
             pattern.add_elements(gauge_data, dofs.element_dofs[chunk], gauge_blocks)
+        # thin gaps: a constant face stiffness inside the element pattern, so every operator path through curl_data
+        # (the constant operator, the Newton tangent, the external-field lift rows, the sliding rows) carries it
+        for gap, local in zip(self.gaps, self._gap_dofs() if self.gaps else ()):
+            pattern.add_elements(curl_data, local, gap.blocks)
         conducting = self.elements[sigma_eddy[self.elements].any(axis=1)]
         for start in range(0, conducting.size, ASSEMBLY_CHUNK):
             chunk = conducting[start:start + ASSEMBLY_CHUNK]
@@ -2098,6 +2113,9 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         self._conductor_gradients = np.array([conductor.gradient for conductor in self.conductors],
                                              dtype=np.float64).reshape(len(self.conductors), dofs.n_dofs)
         self._bind_motion(sigma_eddy, winding, curve_index, initial, permeability)
+        if self.gaps and self.moving:
+            self._refuse_gap_faces(self._moving_of >= 0, 'a moving conductor (the Eulerian motion term moves the '
+                                   'material, not the gap; a gap on its surface is allowed)')
         self._bind_remanence(curve_index)
         self._bind_external()
         if self._dispersive and self._lift_rows is not None:
@@ -3591,9 +3609,9 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         (_layer_curl). Laminated cores and litz windings: their B, H, w_mag, energy, right-point work and loss at their
         own rule points (_publish_dispersive: branch states committed; their loss in q_eddy, the loss window and
         homogenized_loss_energy, taken off the returned work). Returns the step's (right-point work int H_n+1 . (B_n+1 -
-        B_n) dV, hysteretic trapezoid work) for _bookkeeping (old_hysteresis: the JA state before the step).
-        step_acceleration (displacement current): the J means gain -eps d2A/dt2 (q_eddy and the Lorentz density stay
-        on the conduction current)."""
+        B_n) dV plus the thin gaps' (a - a_old)^T K a, hysteretic trapezoid work) for _bookkeeping (old_hysteresis:
+        the JA state before the step). step_acceleration (displacement current): the J means gain -eps d2A/dt2 (q_eddy
+        and the Lorentz density stay on the conduction current)."""
         count = self.window.size
         values = {name: np.zeros(count) for name in TRANSIENT_3D_FIELD_NAMES}
         values['w_hyst'] = self._element_values['w_hyst'].copy()
@@ -3719,6 +3737,9 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             layer_force = self._layer_curl @ reduced   # A the reduced potential beside external fields)
             energy += 0.5 * float(reduced @ layer_force)
             right_work += float((reduced - self._layer_values(self._previous, previous_lift)) @ layer_force)
+        for gap, local in zip(self.gaps, self._gap_local):   # (1/2) a^T K a (not in w_mag), (a - a_old)^T K a
+            energy += 0.5 * gap.quadratic(local, self.values)
+            right_work += gap.change_work(local, self.values, self._previous)
         if self._dispersive:   # their stored energy joins energy, dt x their loss rate homogenized_loss_energy
             stored, region_work, region_loss = self._publish_dispersive(values, mean_field, dt)
             energy += stored

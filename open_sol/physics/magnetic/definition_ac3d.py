@@ -23,6 +23,7 @@ from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIREC
                                          optional_material_param, reports_model_checks, selected_material_data,
                                          validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
+from ...model.geometry import SHEET_KIND
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
@@ -416,6 +417,91 @@ def _surface_result(session, solver, term, feature_spec, options):
     result = solver.layer_results(term)
     return {'kind': 'table', 'columns': ['feature', 'loss', 'energy'], 'units': ['', 'W', 'J'],
             'rows': [[term.name, result['loss'], result['energy']]], **result}
+
+
+# ---- thin gap (both 3D vector-potential types) ----
+_SHEET_EDGE_RTOL = 1e-9   # x the largest model size: a sheet plane this close to a model face lies on it
+_GAP_FACE_BYTES = 1500    # host bytes per gap face: degree-2 block (float64 8 x 8), its dofs, the FaceSet rows, the CSR
+                          # and its eliminated slice (uncalibrated)
+_THIN_GAP_3D_DESCRIPTION = (
+    'A thin low-permeability gap (thickness d, relative_permeability mu_r; e.g. the air gap between two core halves) '
+    'on the faces of a sheet object inside the model, not meshed: the face term d nu int B_n(A) B_n(W) dS (nu = 1 / '
+    '(mu0 mu_r)) joins the curl part of the operator; A and so B_n stay continuous through it while the magnetic '
+    'potential drops by H_n d. It stores d nu B_n^2 / 2 per area, part of the energy scalar (not of the w_mag field); '
+    'no loss. Valid while d is small against the gap faces and the elements beside them (the fringing of the gap '
+    'itself is not resolved); the material drawn on either side runs through the sheet (its d / mu_side share is not '
+    'removed: draw the parts touching). The sheet: a sheet geometry object of any sheet_kind (these types read only '
+    'its faces) inside the model, with solved elements on both sides: not on an outer face or a mirror plane, not on '
+    'or beside an impedance-boundary conductor, not in the infinite-element layer, not on an interior thin_layer or a '
+    'sliding interface. Mirror planes and periodic cuts may cut it (the images carry their share). Result table '
+    '[feature, energy, mean_B_n] of the latest solution: energy [J] of the gap (unfolded over mirror planes), mean_B_n '
+    '[T] the area mean of |B_n| over the sheet.')
+
+
+def _apply_thin_gap(ctx, solver, feature_spec, values, selection):
+    mesh = solver.domain.mesh
+    sheets = getattr(mesh, 'sheets', None) or {}
+    entry = sheets.get(values['sheet'])
+    if entry is None:
+        raise ValueError(f"thin gap '{feature_spec.name}': the mesh has no sheet {values['sheet']!r} (sheets on it: "
+                         f'{sorted(sheets)})')
+    return solver.add_thin_gap(feature_spec.name, entry.faces, values['thickness'], values['relative_permeability'])
+
+
+def _gap_result(session, solver, gap, feature_spec, options):
+    """One table row [feature, energy, mean_B_n] (J unfolded, T) of the latest solve / step."""
+    result = solver.gap_results(gap)
+    return {'kind': 'table', 'columns': ['feature', 'energy', 'mean_B_n'], 'units': ['', 'J', 'T'],
+            'rows': [[gap.name, result['energy'], result['mean_B_n']]], **result}
+
+
+def _validate_thin_gap(vctx, physics_spec, feature_spec, values):
+    """The referenced object must be a sheet lying inside the model (not on an outer face)."""
+    path = feature_path(physics_spec, feature_spec)
+    shape = vctx.shapes.get(values['sheet']) if isinstance(values['sheet'], str) else None
+    if shape is None:
+        return []   # unknown / failed objects: reported by the ref and geometry checks
+    if shape.kind != SHEET_KIND:
+        return [Issue('error', path, f"'{values['sheet']}' is a {shape.kind}; a thin gap needs a sheet object")]
+    if vctx.domain_size is None or vctx.size_z is None:
+        return []
+    sizes = (*vctx.domain_size, vctx.size_z)
+    axis = 'xyz'.index(shape.values['normal'])
+    position = float(shape.values['position'])
+    tolerance = _SHEET_EDGE_RTOL * max(sizes)
+    if abs(position) <= tolerance or abs(position - sizes[axis]) <= tolerance:
+        return [Issue('error', path, f"sheet '{values['sheet']}' lies on an outer face; a thin gap needs interior "
+                                     'faces (set the face condition the gap stands for, or mesh it)')]
+    return []
+
+
+def _gap_memory(values, n_selected_cells, mesh):
+    """Host: the gap face blocks, their dofs and face rows (a plane through the mesh: ~2 n_faces^(2/3) faces)."""
+    if mesh is None or getattr(mesh, 'kind', None) != TETRAHEDRON_MESH:
+        return MemoryEstimate()
+    faces = 2.0 * float(getattr(mesh, 'n_faces', 0)) ** (2.0 / 3.0)
+    return MemoryEstimate.from_items(host_items=(('thin gap: face blocks, dofs and face sets (one sheet plane)',
+                                                  int(faces * _GAP_FACE_BYTES)),))
+
+
+def thin_gap_feature_3d(extra_description) -> FeatureType:
+    """The 'thin_gap' FeatureType of the 3D vector-potential types (a sheet object ref, no selection);
+    extra_description: the type's own rules, appended to the shared text."""
+    return FeatureType(
+        'thin_gap', 'Thin air gap', 'boundary_condition', None, result_kind='table',
+        params=(Param('sheet', 'ref', None, label='Sheet', ref_kind='geometry',
+                      tip='The sheet object where the gap lies.',
+                      help='Name of a sheet geometry object inside the model (its sheet_kind is not read).'),
+                Param('thickness', 'float', 1e-4, label='Gap thickness', unit='m', min=0.0, min_exclusive=True,
+                      help='Gap thickness d, small against the gap faces.',
+                      tip='Thickness of the gap; it is not meshed.'),
+                Param('relative_permeability', 'float', 1.0, label='Relative permeability', unit='1', min=0.0,
+                      min_exclusive=True, help='mu_r of the gap filling (real).',
+                      tip='Relative permeability of the gap material; 1 for air.')),
+        summary='An air gap too thin to mesh, on a sheet object between two iron parts: adds its magnetic reluctance '
+                'and reports its stored energy.',
+        description=_THIN_GAP_3D_DESCRIPTION + ' ' + extra_description, apply=_apply_thin_gap, result=_gap_result,
+        validate=_validate_thin_gap, memory_estimate=_gap_memory, grids=_GRIDS)
 
 
 def _apply_probe(ctx, solver, feature_spec, values, selection):
@@ -892,11 +978,11 @@ _THIN_LAYER_DESCRIPTION = (
 _PROBE_DESCRIPTION = ('|B| or |J| (amplitudes of the complex vectors) evaluated at the point, one sample per solve '
                       'plus one at the end of the run.')
 _SCALARS_HELP = (
-    'energy [J]: time-averaged magnetic energy (1/4) Re int B* . nu B dV; eddy_loss [W]: time-averaged ohmic loss int '
-    'sigma_dc |E|^2 / 2 dV of the eddy currents and solid conductors (windings excluded); magnetic_loss [W]: (omega / '
-    '2) Im int B* . nu B dV (mu_dc_loss); with displacement_current electric_energy [J]: (1/4) int eps0 eps_dc |E|^2 '
-    'dV over the conducting elements (not in energy); each over the unfolded model (x 2 per mirror plane); per '
-    'enabled coil <coil>_'
+    'energy [J]: time-averaged magnetic energy (1/4) Re int B* . nu B dV plus that of the thin_gap features; '
+    'eddy_loss [W]: time-averaged ohmic loss int sigma_dc |E|^2 / 2 dV of the eddy currents and solid conductors '
+    '(windings excluded); magnetic_loss [W]: (omega / 2) Im int B* . nu B dV (mu_dc_loss); with '
+    'displacement_current electric_energy [J]: (1/4) int eps0 eps_dc |E|^2 dV over the conducting elements (not in '
+    'energy); each over the unfolded model (x 2 per mirror plane); per enabled coil <coil>_'
     + ', <coil>_'.join(COIL_RESULT_KEYS) + ' as its table result; per enabled solid_conductor <conductor>_'
     + ', <conductor>_'.join(_CONDUCTOR_COLUMNS) + ' as its table result; per enabled impedance_boundary / thin_layer '
     '<feature>_loss [W] (not in eddy_loss, but in the heat of magnetic_3d_heat_induction; its energy is in energy); '
@@ -1037,6 +1123,8 @@ _FEATURES = (
                 description=_THIN_LAYER_DESCRIPTION, apply=_apply_thin_layer, result=_surface_result,
                 validate=_validate_thin_layer, memory_estimate=_thin_layer_memory, memory_estimate_context=True,
                 grids=_GRIDS),
+    thin_gap_feature_3d('Harmonic: energy is the time average d nu int |B_n|^2 dS / 4 (peak phasors), mean_B_n '
+                        'averages the peak |B_n|.'),
     FeatureType('probe', 'Magnetic probe', 'probe', 'point', object_kinds=('point',), max_entities=1,
                 params=(Param('component', 'choice', 'B_abs', label='Quantity', choices=AC_3D_PROBE_COMPONENTS,
                               choice_labels=tuple((name, MAGNETIC_AC_3D_FIELD_INFOS[name].label)

@@ -174,8 +174,9 @@ _THIN_LAYER_DESCRIPTION = (
     'potential is continuous through the sheet; B_n jumps by the divergence of the sheet flux). Valid while the sheet '
     'is thin against its radius of curvature (a spherical shell: centre field 1 / (1 + 2 mu_r d / (3 R)) of the '
     'applied one) and mu_r d is large against the drawn material times d; the material drawn on either side is not '
-    'reduced. Its energy joins the energy scalar. A coil winding may not touch it. No thin air gap in 3D (it needs a '
-    'potential jump): mesh it.')
+    'reduced. Its energy joins the energy scalar. A coil winding may not touch it. This type has no thin air gap (the '
+    'scalar potential would have to jump there): mesh the gap, or use the thin_gap feature of magnetic_fields_ac_3d '
+    '(at a low frequency for a static field) or magnetic_fields_transient_3d, whose vector potential carries one.')
 _PROBE_DESCRIPTION = ('Value in the cell containing the point (z unset: mid-height; tetrahedra: at the point), one '
                       'sample per re-solve plus one at the end of the run (stationary: all at t = 0).')
 _SCALARS_HELP = (
