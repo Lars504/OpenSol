@@ -290,8 +290,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - The Session refuses max / min over mirror images on triangles: triangle self-tests read scalars with operation
   'expression' (`selftests._scalar_value`) and fields 'at' points.
 - Open: a same-mesh Lorentz-force self-test, an axisymmetric remanence self-test
-  (A_phi of an axial magnet shell has a 1 / r part, not in P2: needs a convergence tolerance), held regions in any
-  triangle self-test.
+  (A_phi of an axial magnet shell has a 1 / r part, not in P2: needs a convergence tolerance), axisymmetric held
+  regions. Planar held regions (fixed_potential) are checked only by the example
+  `multiphysics/analytic_tem_line_lc_product` (a held wire in a shield against electrostatics on the same mesh: the
+  same Dirichlet nodes make V / V0 = A / A0 discretely, so L' C' = mu0 eps0 eps_r to round-off).
 
 ## Periodic / sector conditions (`periodic.py`; magnetostatics, magnetic_fields_ac, magnetic_fields_transient, magnetic_fields_h_transient on triangles, magnetostatics_3d, magnetic_fields_ac_3d, magnetic_fields_transient_3d and magnetic_fields_h_transient_3d on tetrahedra)
 - `periodic.py` holds only the magnetic texts and rules (Nedelec degree, moving band, external field) as hooks of
@@ -1269,7 +1271,10 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   impedance conductors (one side held only), gaps may not lie on a sheet.
 - Impedance conductors (objects) leave the solve: zero stiffness / sigma_eddy, in `host.held`, dofs only they touch
   held at 0 (`_SurfaceLayout.inactive`); coils on them raise. Outer-face terms make the face natural (`_claim_faces`)
-  and refuse insulation / external_field there at build.
+  and refuse insulation / external_field there at build. An impedance conductor cannot be driven (no coil or terminal on
+  it: its surface current is induced only), so a line whose go and return are both impedance walls (a coax) has no
+  drive: its external L' is the held-A
+  magnetostatics of `multiphysics/analytic_tem_line_lc_product`.
 - Sheet / impedance losses are NOT in eddy_loss (scalars `<feature>_loss`, table result); their energies are in
   energy. Heat: `surface_loss_density()` (both AC types; None on the tensor grid and without such a feature) is the
   per-edge (per-face in 3D) loss (omega / 2) Im(a^H K_e a) of the term's own blocks (`thin_layers.SurfaceBlocks`, 3D
