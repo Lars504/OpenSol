@@ -280,8 +280,9 @@ def _description(kind) -> str:
         '(2D planar per unit depth like the bulk, axisymmetric x r). V is continuous across it (a contact_layer on the '
         'same boundary adds a jump: the shell then reads both sides, its potential linear across it). Its edges are '
         'insulated; a terminal / voltage on a boundary it touches feeds it.' + insulator + _HEAT_TEXT[kind]
-        + ' Shells add where they overlap. Infinite elements touching it and (DC) a shell in a model mirror plane are '
-        f'errors. {_RESULT_TEXT[kind]} Rectangular cells: not available.')
+        + ' Shells add where they overlap. Infinite elements touching it and a shell in a model mirror plane are '
+        f'errors (one reaching a plane counts its image: x 2 per plane). {_RESULT_TEXT[kind]} Rectangular cells: not '
+        'available.')
 
 
 def current_shell_feature(kind, result=None) -> FeatureType:

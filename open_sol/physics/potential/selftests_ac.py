@@ -3,7 +3,8 @@
 electrode between them the 2 x 2 admittance / impedance matrices) and a radial resistor-capacitor on axisymmetric
 triangles, each against its closed form; the terminal and ground currents sum to zero and the terminal power equals
 joule_loss; the admittance_matrix results (also of a circuit-driven terminal and at 0 Hz) and their SPICE subcircuit
-branches against the closed-form Maxwell matrices. Specs built fresh; registered by definition_ac."""
+branches against the closed-form Maxwell matrices; the circuit-driven bar also as its half under a symmetry plane
+(the unfolded results). Specs built fresh; registered by definition_ac."""
 import cmath
 import math
 
@@ -312,13 +313,20 @@ _RLC_THICKNESS = 5e-3                 # m
 _RLC_PARTS = {'L1': 1e-2, 'R1': 1e4, 'C1': 1e-10}   # H, Ohm, F
 _RLC_NETLIST = ('* source, series L and R, C across the bar\nV1 in 0 AC 1\nL1 in m 10m\nR1 m t 10k\nC1 t 0 100p\n'
                 'X1 t 0 drive')
+_RLC_HALF = 'rlc_half'   # the bar's y < W / 2 half, a symmetry feature on y_lo: every result is the whole bar's
 
 
-def _rlc_spec():
-    return _spec('AC currents: bar driven through an RLC circuit (planar triangles)', _RLC_SIZE,
-                 [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'circuit'}),
-                  FeatureSpec('ground', 'ground', ['x_hi']),
-                  FeatureSpec('circuit', 'external_circuit', [], {'netlist': _RLC_NETLIST}), _matrix_feature()],
+def _rlc_spec(half=False):
+    """The bar on linear planar triangles; half: its lower half (W / 2 wide) with a symmetry feature on y_lo, which
+    the terminal and the ground reach (mirror factor 2: the circuit port carries the whole terminal's current)."""
+    features = [FeatureSpec('drive', 'terminal', ['x_lo'], {'drive': 'circuit'}),
+                FeatureSpec('ground', 'ground', ['x_hi']),
+                FeatureSpec('circuit', 'external_circuit', [], {'netlist': _RLC_NETLIST}), _matrix_feature()]
+    if half:
+        features.append(FeatureSpec('mirror', 'symmetry', ['y_lo'], {}))
+    title = 'AC currents: bar driven through an RLC circuit (planar triangles' + (', half: y_lo symmetry)' if half
+                                                                                  else ')')
+    return _spec(title, (_RLC_SIZE[0], _RLC_SIZE[1] * (0.5 if half else 1.0)), features,
                  MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_LAYER_ELEMENT),
                  [MaterialSpec('bar', properties={'sigma_dc': _RLC_SIGMA, 'eps_dc': _RLC_EPS}, selection=['all'])],
                  settings={'frequency': _RLC_FREQUENCY, 'discretization': 'linear', 'thickness': _RLC_THICKNESS})
@@ -334,22 +342,28 @@ def _circuit_current(results, element):
 def _check_rlc(results_by_name):
     """Bar admittance Y = (sigma + j omega eps0 eps) W t / L (exact); I_R1 = 1 V / (j omega L1 + R1 + 1 / (Y + j omega
     C1)), the terminal voltage I_R1 / (Y + j omega C1) and its current Y V_t; the admittance_matrix of the circuit
-    terminal (the circuit open) = Y, its impedance 1 / Y."""
-    results = results_by_name['rlc']
+    terminal (the circuit open) = Y, its impedance 1 / Y. The half run (_RLC_HALF) against the same whole-bar values,
+    plus its joule_loss (x 2 of the drawn half) against the terminal power."""
     omega = 2.0 * math.pi * _RLC_FREQUENCY
     bar = _admittivity(_RLC_SIGMA, _RLC_EPS, _RLC_FREQUENCY) * _RLC_SIZE[1] * _RLC_THICKNESS / _RLC_SIZE[0]
     shunt = bar + 1j * omega * _RLC_PARTS['C1']
     series = 1.0 / (1j * omega * _RLC_PARTS['L1'] + _RLC_PARTS['R1'] + 1.0 / shunt)
     voltage_expected = series / shunt
-    voltage, current, _ = _terminal(results, 'drive')
     checks = SubChecks()
-    for name, value, expected in (('R1_current', _circuit_current(results, 'R1'), series),
-                                  ('terminal_voltage', voltage, voltage_expected),
-                                  ('terminal_current', current, bar * voltage_expected)):
-        checks.add_error(name, abs(value - expected) / abs(expected), _EXACT, measured=[value.real, value.imag],
-                         expected=[expected.real, expected.imag])
-    checks.add_error('current_balance', abs(current + _ground_current(results, 'ground')) / abs(current), _EXACT)
-    _add_matrix_checks(checks, 'rlc', results, _RLC_FREQUENCY, ['drive'], [[bar]], [[1.0 / bar]])
+    for run, prefix in (('rlc', ''), (_RLC_HALF, 'half_')):
+        results = results_by_name[run]
+        voltage, current, power = _terminal(results, 'drive')
+        for name, value, expected in (('R1_current', _circuit_current(results, 'R1'), series),
+                                      ('terminal_voltage', voltage, voltage_expected),
+                                      ('terminal_current', current, bar * voltage_expected)):
+            checks.add_error(prefix + name, abs(value - expected) / abs(expected), _EXACT,
+                             measured=[value.real, value.imag], expected=[expected.real, expected.imag])
+        checks.add_error(prefix + 'current_balance', abs(current + _ground_current(results, 'ground')) / abs(current),
+                         _EXACT)
+        _add_matrix_checks(checks, run, results, _RLC_FREQUENCY, ['drive'], [[bar]], [[1.0 / bar]])
+        if prefix:
+            joule = _derived(results, 'joule_loss')
+            checks.add_error(prefix + 'power_identity', abs(power - joule) / abs(joule), _EXACT)
     _check_dc(checks, results_by_name['dc'])
     for name, error in _netlist_identity_errors().items():
         checks.add_error(name, error, _EXACT)
@@ -444,8 +458,13 @@ CURRENTS_AC_SELFTEST_CASES = (
                      'C1 open, I = 1 V / (R1 + R_bar), the terminal voltage, the DC power V I = joule_loss and the 0 '
                      'Hz admittance_matrix (conductance 1 / R_bar and resistance only, a resistor subcircuit). '
                      'Netlist identities without a field (core circuit): a K-coupled transformer (harmonic) and E / '
-                     'F / G / H controlled sources (stationary) against hand solutions.'),
-        specs=lambda: {'rlc': _rlc_spec(), 'dc': _dc_spec()}, check=_check_rlc),
+                     'F / G / H controlled sources (stationary) against hand solutions. Run '
+                     f'{_RLC_HALF}: the lower half of the bar (W / 2) with a symmetry feature on y_lo, which the '
+                     'terminal and the ground reach: the circuit port carries the unfolded terminal\'s current and '
+                     'every check above (R1 current, terminal voltage and current, current balance, admittance_matrix '
+                     'and subcircuit) holds with the whole-bar values, plus terminal power = joule_loss (both x 2 of '
+                     'the drawn half).'),
+        specs=lambda: {'rlc': _rlc_spec(), _RLC_HALF: _rlc_spec(half=True), 'dc': _dc_spec()}, check=_check_rlc),
     SelfTestCase(
         name='currents_ac_fem3d_lossy_bar',
         label='Electric currents AC 3D: lossy dielectric bar',

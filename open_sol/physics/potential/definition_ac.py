@@ -11,12 +11,13 @@ from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.dielectric_dispersion import DEBYE_POLE_COLUMNS, LORENTZ_POLE_COLUMNS
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      INT64_BYTES, MemoryEstimate, combine, host_lu_bytes)
-from ...core.mirror import mirror_faces
+from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_DIRECT_BACK_ENDS, coupling_target, element_order, face_conflicts,
                                          geometry_param, is_axisymmetric, linear_solver_cudss, material_follows_state,
-                                         merged_materials, optional_material_param, plain_number,
+                                         merged_materials, mirror_face_issues, mirror_feature_issues,
+                                         optional_material_param, own_mirror_face_conflicts, plain_number,
                                          spec_merged_materials, validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
@@ -52,6 +53,13 @@ _BOUNDARY_FEATURES = frozenset({'ground', 'terminal'})
 CURRENTS_AC_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                                      setting_choices={'back_end': MAGNETIC_AC_DIRECT_BACK_ENDS},
                                      auto_back_ends={TRIANGLE_MESH: 'cudss', TETRAHEDRON_MESH: 'cudss'})
+SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES of electric_currents_ac / _transient: mirror planes
+# a ground / terminal on a mirror plane another physics makes (mirror_face_issues; the type's own symmetry faces refuse
+# it: own_mirror_face_conflicts)
+_MIRROR_FACE_CONSEQUENCE = (
+    'the unfolded model then holds a sheet electrode in the plane with the domain on both sides (its current x 2 per '
+    'plane counts both); an antisymmetric bias about the plane (the odd mirror of V - V_face) is not unfolded: '
+    'unfolded fields and doubled totals of this physics then do not hold')
 _OPERATOR_PROPERTY_NAMES = ('sigma_dc', 'sigma_dc_xx', 'sigma_dc_yy', 'sigma_dc_zz', 'eps_dc', 'eps_dc_xx',
                             'eps_dc_yy', 'eps_dc_zz', *DISPERSION_ARRAYS)
 
@@ -271,16 +279,38 @@ def _has_reference(vctx, physics_spec) -> bool:
     return False
 
 
+def mirror_issues(vctx, physics_spec, boundary_features) -> list:
+    """Model mirror planes of electric_currents_ac / _transient: a ground / terminal on one of the physics' own
+    symmetry faces (error: own_mirror_face_conflicts) or on a mirror plane another physics makes (warning, as the DC
+    types: mirror_face_issues)."""
+    own = feature_mirror_faces(vctx.spec, physics_spec)
+    issues = own_mirror_face_conflicts(vctx, physics_spec, boundary_features, own)
+    issues.extend(mirror_face_issues(vctx, physics_spec, boundary_features, ('physics', physics_spec.name),
+                                     _MIRROR_FACE_CONSEQUENCE,
+                                     faces=[face for face in mirror_faces(vctx.spec) if face not in own]))
+    return issues
+
+
+def symmetry_feature(settings, source_text='') -> FeatureType:
+    """The 'symmetry' face feature of electric_currents_ac / _transient (settings: the type's settings Params, for the
+    axisymmetric axis rule; source_text: the volume sources' sentence, transient only); no apply: create passes the
+    model mirror faces to the solver (MirrorHost)."""
+    def validate_symmetry(vctx, physics_spec, feature_spec, values):
+        return mirror_feature_issues(vctx, physics_spec, feature_spec, settings)
+    return FeatureType(
+        SYMMETRY_FEATURE, 'Symmetry', 'boundary_condition', 'boundary', allow_interior=False,
+        summary='Makes the selected domain edges mirror planes, so only half (or a quarter) of a structure that is '
+                'the same on both sides of them needs to be drawn.',
+        description=_SYMMETRY_DESCRIPTION.format(sources=source_text), validate=validate_symmetry, grids=_GRIDS)
+
+
 def _validate_ac(vctx, physics_spec, settings_values):
-    """Mirror planes (error), axisymmetric on tetrahedra (error), a reference (ground, voltage terminal, infinite
-    elements or an antiperiodic cut; error without), boundary conflicts, scipy, a cusolver_qr node (error), the host
-    direct size limits, the materials' dispersion values (dispersion_issues), ferroelectric materials (error:
+    """Axisymmetric on tetrahedra (error), a reference (ground, voltage terminal, infinite elements or an antiperiodic
+    cut; error without), boundary conflicts and mirror faces (mirror_issues), scipy, a cusolver_qr node (error), the
+    host direct size limits, the materials' dispersion values (dispersion_issues), ferroelectric materials (error:
     electric_currents_transient only)."""
     path = ('physics', physics_spec.name)
     issues = []
-    if mirror_faces(vctx.spec, physics_spec.name):
-        issues.append(Issue('error', path, f'{CURRENTS_AC_TYPE_NAME} does not unfold over model mirror planes (a '
-                                           'symmetry face of another physics): draw the whole model'))
     mesh = vctx.mesh
     if mesh is not None and mesh.kind == TETRAHEDRON_MESH and is_axisymmetric(settings_values):
         issues.append(Issue('error', path, "geometry 'axisymmetric' needs a 2D model; use 'planar' in 3D"))
@@ -288,6 +318,7 @@ def _validate_ac(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, 'no ground, voltage-driven terminal, infinite elements or antiperiodic '
                                            'condition: the potential has no reference; add a ground feature'))
     issues.extend(face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, path))
+    issues.extend(mirror_issues(vctx, physics_spec, _BOUNDARY_FEATURES))
     if not scipy_available():
         issues.append(Issue('error', path, f'{CURRENTS_AC_TYPE_NAME} assembles on the host with scipy: pip install '
                                            'scipy'))
@@ -434,15 +465,14 @@ def dispersion_material_names(spec) -> list:
 
 # ---- physics factory, estimates ----
 def _create(ctx, physics_spec, values):
-    """PotentialACFEMPhysics with the build's 'linear' runtime, its periodic conditions and contact layers (before the
-    grounds / terminals: the films split the dofs) and the materials' pole tables; model mirror planes are
-    refused."""
-    if mirror_faces(ctx.spec, physics_spec.name):
-        raise ValueError(f"{CURRENTS_AC_TYPE_NAME} '{physics_spec.name}' does not unfold over model mirror planes")
+    """PotentialACFEMPhysics with the build's 'linear' runtime, the model mirror planes (first: every later feature
+    reads them), its periodic conditions and contact layers (before the grounds / terminals: the films split the dofs)
+    and the materials' pole tables."""
     from .solver_ac_fem import PotentialACFEMPhysics   # lazy: the solver imports cupy
     solver = PotentialACFEMPhysics(ctx.domain, values['frequency'], discretization=values[DISCRETIZATION_SETTING],
                                    axisymmetric=is_axisymmetric(values), thickness=values['thickness'],
                                    host_solver=ctx.solvers(physics_spec.name)['linear'])
+    solver.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
     apply_periodic_conditions(ctx, physics_spec, solver)
     apply_contact_layers(ctx, physics_spec, solver, 'ac')
     apply_pole_tables(ctx, solver)
@@ -595,7 +625,23 @@ _TERMINAL_DESCRIPTION = (
     'current ~0, impedance NaN); drive circuit: an external_circuit feature of this physics sets its current. Grounds '
     'and terminals must not touch (a shared mesh node is a build error). Result \'table\': one row [feature, '
     + ', '.join(TERMINAL_RESULT_KEYS) + '] (also scalars <feature>_<key>): V and I (> 0 into the domain) as '
-    'phasors, Z = V / I, power Re(V I*) / 2; whole device (2D planar x thickness, axisymmetric whole ring).')
+    'phasors, Z = V / I, power Re(V I*) / 2; whole device (2D planar x thickness, axisymmetric whole ring; reaching '
+    'a symmetry plane: the unfolded terminal, its image in parallel, x 2 per plane, the current drive value too).')
+_SYMMETRY_DESCRIPTION = (
+    'Even mirror plane on outer faces (x_lo ... z_hi): the face stays insulated (n . J = 0, as a face without a '
+    'feature, so the solve is unchanged) and becomes a model mirror plane (core.mirror): fields unfold V even across '
+    'it (the normal E / J components odd, the tangential ones even; Unfold mirror planes, '
+    'Results.field(unfold=True)), field derived values reaching it add the image, and the results are those of the '
+    'unfolded device: a ground / terminal with a node on the plane joins its image in parallel, x 2 per such plane '
+    '(its currents in the table, scalars and series, its admittance_matrix row; a current drive and an external '
+    "circuit's current are the unfolded terminal's; a terminal off the plane keeps its own value, its image is "
+    'another terminal, and mixed factors make the admittance matrix nonsymmetric: no subcircuit), the window totals '
+    '(losses, energies, the current to infinity) x 2 per plane, contact layers and current shells reaching it x 2 '
+    'per plane{sources}. Errors: a ground or terminal on the same face, a circuit terminal that misses a mirror plane '
+    '(its image there is an electrode the netlist cannot connect), a current shell lying in the plane, a '
+    'periodic_condition on it or a rotational sector beside it, the x_lo axis and x_hi cylinder of geometry '
+    'axisymmetric, polar / spherical domains, another physics with mirror bc settings (EM) that does not set the '
+    'face symmetric / antisymmetric, parity_sectors (no odd potential mirror feature).')
 _PROBE_DESCRIPTION = ('|V|, arg V [deg], |E| or |J| (J = (sigma(omega) + j omega eps0 eps(omega)) E) at the point, '
                       'one sample per solve plus one at the end of the run.')
 _SCALARS_HELP = (
@@ -606,8 +652,10 @@ _SCALARS_HELP = (
     'not the Brillouin energy of the polarisation; Drude kinetic energy excluded); per enabled terminal <terminal>_'
     + ', <terminal>_'.join(TERMINAL_RESULT_KEYS) + '; per ground '
     '<ground>_current_re / _im; with infinite_elements exterior_current_re / _im [A]: the current to infinity '
-    '(out of the window through the layer, > 0 out). Whole device: 2D planar x thickness, axisymmetric whole rings. '
-    'The terminal powers sum to joule_loss (contact layers included).')
+    '(out of the window through the layer, > 0 out). Whole device: 2D planar x thickness, axisymmetric whole rings, '
+    'symmetry planes unfolded (totals x 2 per plane, a terminal / ground x 2 per plane it reaches). The terminal '
+    'powers sum to joule_loss (contact layers included; with symmetry planes when every terminal reaches every '
+    'plane: an image off a plane is another terminal of the unfolded device, not reported).')
 _PHYSICS_DESCRIPTION = (
     'Frequency-domain electric currents: -div((sigma(omega) + j omega eps0 eps(omega)) grad V) = 0 with phasors '
     'exp(+j omega t) of peak amplitude, conduction and displacement currents in every material (insulators carry '
@@ -625,7 +673,8 @@ _PHYSICS_DESCRIPTION = (
     'voltage terminal (or infinite_elements: open space grounded at infinity; or an antiperiodic periodic_condition); '
     'periodic_condition ties periodic / antiperiodic / sector cuts. Fields are element means; V is nodal in the '
     'display. One complex symmetric LDL^T per operator through the linear solver (Automatic: double cuDSS on the gpu backend with nvmath-python, else host SuperLU); '
-    'a material change recycles the old factor by GMRES. Mirror planes are refused.')
+    'a material change recycles the old factor by GMRES. Symmetry faces (and mirror planes of other physics) unfold '
+    'the results to the whole device.')
 _PHYSICS_SUMMARY = ('Alternating currents in conductors and lossy dielectrics: impedances, admittances, Joule and '
                     'dielectric losses and displacement currents in 2D and 3D, with frequency-dependent materials.')
 
@@ -679,6 +728,7 @@ _FEATURES = (
     periodic_feature('ac'),   # periodic / antiperiodic / sector ties (open_boundaries.py)
     contact_layer_feature('ac'),   # thin films / contact resistances (definition_contact_layers)
     current_shell_feature('ac'),   # thin conducting / dielectric shells (definition_shells)
+    symmetry_feature(_SETTINGS),   # model mirror planes (solver_ac_fem.MirrorHost)
 )
 
 ELECTRIC_CURRENTS_AC = PhysicsType(

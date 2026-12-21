@@ -18,6 +18,7 @@ from ...core.fv_diffusion import (BCSide, DiffusionPhysicsBase, DiffusionSystem,
 from ...core.kernels import twin
 from ...core.solver_base import quasi_static_step
 from ...core.sources import ContinuousWave, GaussianPulse, RickerWavelet
+from .contact_layers import facet_nodes
 from .electrolyte import (ELECTROLYTE_MODELS, MAX_BOLTZMANN_EXPONENT, boltzmann_terms, number_densities,
                           screening_coefficient, species_concentration, thermal_voltage)
 from .fields import PotentialFields2D
@@ -288,6 +289,74 @@ def faces_touch_mirror(mirror, faces) -> bool:
     opposite one); mirror_factor of both mesh kinds."""
     opposite = mirror[0] + ('_hi' if mirror.endswith('lo') else '_lo')
     return any(face != opposite for face in faces)
+
+
+class ElementMirrorPlanes:
+    """Model mirror planes of the potential solvers on element meshes: FEMPotentialMixin (electric_currents /
+    electrostatics on triangles and tetrahedra) and, through solver_ac_fem.MirrorHost, the electric_currents_ac /
+    _transient solvers. One implementation of the plane tests, never a copy. The host gives domain (mesh.window: lo...,
+    hi... per axis), _axes ('xy' / 'xyz') and _plane_tolerance (x the longest window side: a node this close to a window
+    plane lies on it); faces are set once at create, before any feature (set_mirror_faces)."""
+
+    mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): totals join their images
+
+    def set_mirror_faces(self, faces) -> None:
+        """Mirror planes of the model on the window edge (core.mirror.mirror_faces: EM mirror faces, symmetry feature
+        faces; this physics' face there is the even, insulated mirror): totals join their images (x 2 per touched
+        face)."""
+        self.mirror_faces = frozenset(faces)
+
+    @property
+    def window_mirror_factor(self) -> float:
+        """2 per model mirror plane: the window reaches every plane, so a total over the whole window (energies,
+        losses, the current to infinity) counts every image."""
+        return touch_factor(self.mirror_faces, self.mirror_faces) if self.mirror_faces else 1.0
+
+    def _window_planes(self):
+        """(face, axis index, plane coordinate) per mirror face, and the plane tolerance [m]."""
+        window = self.domain.mesh.window   # (lo..., hi...) per axis of _axes
+        dimensions = len(self._axes)
+        low, high = window[:dimensions], window[dimensions:]
+        tolerance = self._plane_tolerance * max(hi - lo for lo, hi in zip(low, high))
+        planes = []
+        for mirror in sorted(self.mirror_faces):
+            axis = self._axes.index(mirror[0])
+            planes.append((mirror, axis, low[axis] if mirror.endswith('lo') else high[axis]))
+        return planes, tolerance
+
+    def _mirror_factor_of(self, points, faces=()) -> float:
+        """touch_factor of the mirror faces met by outer faces `faces` (faces_touch_mirror) or points (n, d) on their
+        window plane."""
+        if not self.mirror_faces:
+            return 1.0
+        planes, tolerance = self._window_planes()
+        points = np.asarray(points)
+        touched = set()
+        for mirror, axis, plane in planes:
+            if faces_touch_mirror(mirror, faces) or bool((np.abs(points[:, axis] - plane) <= tolerance).any()):
+                touched.add(mirror)
+        return touch_factor(self.mirror_faces, touched)
+
+    def _facet_mirror_factor(self, facets) -> float:
+        """_mirror_factor_of the corner nodes of mesh facets (2D edges, 3D faces): a contact layer / current shell
+        reaching a plane joins its image."""
+        if not self.mirror_faces:
+            return 1.0
+        mesh = self.domain.mesh
+        return self._mirror_factor_of(mesh.points[facet_nodes(mesh, facets).ravel()])
+
+    def _refuse_mirror_shell(self, shell, label) -> None:
+        """ValueError when a shell facet (a current_shell's CurrentShell) lies in a model mirror plane (its image would
+        be itself)."""
+        if not self.mirror_faces:
+            return
+        mesh = self.domain.mesh
+        points = mesh.points[facet_nodes(mesh, shell.facets)]   # (k, corners, d)
+        planes, tolerance = self._window_planes()
+        for mirror, axis, plane in planes:
+            if (np.abs(points[..., axis] - plane) <= tolerance).all(axis=1).any():
+                raise ValueError(f"{label}: lies in the model mirror plane '{mirror}' (its image is itself): model the "
+                                 'full shell without the mirror, or move it off the plane')
 
 
 class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBase):

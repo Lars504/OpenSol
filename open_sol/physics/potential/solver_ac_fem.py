@@ -41,7 +41,8 @@ from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.elements import element_geometry, lagrange_basis
 from ...fem.elements3d import lagrange_basis_3d, tetrahedron_geometry
 from ...fem.indicators import lagrange_at
-from ...fem.mesh3d import sliver_warnings, window_faces
+from ...fem.mesh3d import PLANE_TOLERANCE, sliver_warnings, window_faces
+from ...fem.mesher import MERGE_TOLERANCE
 from ...fem.periodic_constraints import PeriodicConstraints, electrode_pairs
 from ...fem.quadrature import triangle_rule
 from ...fem.quadrature3d import TETRAHEDRON_MAX_DEGREE, tetrahedron_rule
@@ -58,6 +59,7 @@ from .piezoresistive import RESISTIVITY_CHANGE_SLOT, strained_conductivity
 from .fields_ac import (AC_OPERATOR_ARRAYS, CONDUCTIVITY_ARRAYS, CURRENTS_AC_3D_FIELD_INFOS, CURRENTS_AC_FIELD_INFOS,
                         CURRENTS_AC_SCHEMA, DISPERSION_ARRAYS, EXTERIOR_CURRENT_KEYS, NODAL_FIELDS, PERMITTIVITY_ARRAYS,
                         PROBE_COMPONENTS, RELAXATION_ARRAYS, TERMINAL_DRIVES, TERMINAL_RESULT_KEYS, element_field_names)
+from .solver import ElementMirrorPlanes
 from .terminal_network import maxwell_from_hybrid, principal_pivot
 
 ORDERS = {'quadratic': 2, 'linear': 1}   # setting discretization -> Lagrange order
@@ -171,13 +173,15 @@ def prepare_window(solver, domain) -> None:
 
 def finalize_checks(solver) -> None:
     """finalize's shared refusals before the host build: a terminal with drive 'circuit' that no external circuit
-    names, a potential without reference (no ground, voltage terminal, infinite-element layer or antiperiodic
-    condition); sets finalize_warnings (3D slivers, contact layers) and finalize_notes."""
+    names or that misses a model mirror plane (MirrorHost._check_circuit_mirrors), a potential without reference (no
+    ground, voltage terminal, infinite-element layer or antiperiodic condition); sets finalize_warnings (3D slivers,
+    contact layers) and finalize_notes."""
     unbound = [terminal.name for terminal in solver.terminals
                if terminal.drive == 'circuit' and (solver.circuit is None or not solver.circuit.drives(terminal))]
     if unbound:
         raise ValueError(f"{solver._label()}: terminal(s) {', '.join(unbound)} have drive 'circuit' but no "
                          'external_circuit feature names them')
+    solver._check_circuit_mirrors()
     if (not solver.grounds and not any(terminal.drive == 'voltage' for terminal in solver.terminals)
             and not solver._open_reference()):
         raise ValueError(f'{solver._label()} needs a ground, a voltage-driven terminal, infinite elements or an '
@@ -366,6 +370,81 @@ def locate_window_point(domain, window, dimensions, point, label) -> tuple:
     return element, np.array(reference[0], dtype=np.float64)
 
 
+class MirrorHost(ElementMirrorPlanes):
+    """Model mirror planes of PotentialACFEMPhysics and PotentialTransientFEMPhysics on solver.ElementMirrorPlanes
+    (the plane tests of every potential solver on elements). The potential is even across every plane: its face there
+    is the insulated default, no ground / terminal acts on it (validation), so the drawn window is half (a quarter, ...)
+    of the unfolded device. Totals count the unfolded device as the DC types do: a ground / terminal reaching a plane
+    joins its image in parallel (`mirror_factor` 2 per reached plane: its current, a current drive's value and a
+    circuit port's current are the unfolded terminal's; its image off a plane is another terminal), window totals x
+    window_mirror_factor, films, shells and volume sources x the factor of their nodes; the current balance is checked
+    on the drawn values. Set once at create before any feature. The host gives domain, dimensions, axisymmetric,
+    scale, dofs, terminals, _boundaries, contact_layers, current_shells, _periodic and _label()."""
+
+    @property
+    def _axes(self) -> str:
+        return 'xyz'[:self.dimensions]
+
+    @property
+    def _plane_tolerance(self) -> float:
+        return PLANE_TOLERANCE if self.dimensions == 3 else MERGE_TOLERANCE
+
+    def set_mirror_faces(self, faces) -> None:
+        """Model mirror planes on the window edge (core.mirror.mirror_faces(spec, physics): every plane is even for this
+        type). RuntimeError after a ground, terminal, source, contact layer, shell or periodic condition (their factors
+        and checks read the planes); ValueError for a face of an axis the mesh lacks and for x_lo / x_hi of an
+        axisymmetric model (the rotation axis and the r_max cylinder are no mirror planes)."""
+        faces = frozenset(str(face) for face in faces)
+        if (self._boundaries or self.contact_layers or self.current_shells or self._periodic
+                or getattr(self, 'sources', ())):
+            raise RuntimeError(f'{self._label()}: set the mirror faces before any ground, terminal, source, contact '
+                               'layer, current shell or periodic condition')
+        bad = sorted(face for face in faces if face[:1] not in self._axes or face[1:] not in ('_lo', '_hi'))
+        if bad:
+            raise ValueError(f"{self._label()}: mirror faces {', '.join(bad)} are no outer faces of this "
+                             f'{self.dimensions}D mesh')
+        if self.axisymmetric and faces & {'x_lo', 'x_hi'}:
+            raise ValueError(f"{self._label()}: x_lo (the rotation axis) and x_hi (the r_max cylinder) of an "
+                             'axisymmetric model are no mirror planes')
+        super().set_mirror_faces(faces)
+
+    def _boundary_mirror_factor(self, dofs) -> float:
+        """Mirror factor of a ground / terminal on full-numbering dofs: 2 per plane one of its dof points lies on."""
+        if not self.mirror_faces:
+            return 1.0
+        return self._mirror_factor_of(self.dofs.dof_points()[np.asarray(dofs, dtype=np.int64)])
+
+    def _element_mirror_factor(self, mask) -> float:
+        """Mirror factor of a set of elements ((n_elements,) bool): 2 per plane one of their nodes lies on."""
+        if not self.mirror_faces:
+            return 1.0
+        mesh = self.domain.mesh
+        nodes = (mesh.tets if self.dimensions == 3 else mesh.triangles)[np.asarray(mask, dtype=bool)]
+        return self._mirror_factor_of(mesh.points[np.unique(nodes)])
+
+    def _unfolded_scale(self, boundary) -> float:
+        """scale x the mirror factor of a ground / terminal: its unfolded current per unit drawn reaction (a current
+        drive / circuit port loads its class row with I / this; the port voltage scale is this)."""
+        return self.scale * boundary.mirror_factor
+
+    @property
+    def total_scale(self) -> float:
+        """scale x window_mirror_factor: the unfolded device's share of a quadratic form over the whole window."""
+        return self.scale * self.window_mirror_factor
+
+    def _check_circuit_mirrors(self) -> None:
+        """ValueError for a circuit terminal that misses a model mirror plane: its image across that plane is a
+        separate electrode of the unfolded device, which the netlist (one X device per terminal) cannot connect."""
+        window = self.window_mirror_factor
+        partial = [terminal.name for terminal in self.terminals
+                   if terminal.drive == 'circuit' and terminal.mirror_factor != window]
+        if partial:
+            raise ValueError(f"{self._label()}: circuit terminal(s) {', '.join(partial)} do not reach every model "
+                             f"mirror plane ({', '.join(sorted(self.mirror_faces))}): an image across a plane it "
+                             'misses is a separate electrode the external circuit cannot connect (one port per '
+                             'terminal); let the terminal reach every plane, or draw the whole model')
+
+
 class OpenBoundaryHost:
     """Periodic conditions and the infinite-element layer (open_boundaries.py) of PotentialACFEMPhysics and
     PotentialTransientFEMPhysics: one implementation, never a copy. The host gives domain, dimensions, order,
@@ -403,9 +482,15 @@ class OpenBoundaryHost:
         window edge / faces ties to the dof at its image on the destination face, V_dst = sign V_src
         (add_periodic_pairs: the same tie classes as the electrodes; open_boundaries.periodic_face_pairs, unmatched
         points raise); results stay those of the drawn window. Axisymmetric: a translation along z only; beside an
-        infinite-element layer its stretch must repeat across the cut."""
+        infinite-element layer its stretch must repeat across the cut; not on a model mirror plane, no rotation beside
+        one (ValueError)."""
         from .open_boundaries import check_stretch_periodic, periodic_face_pairs
         faces = tuple(condition.faces)
+        clash = sorted(set(faces) & set(self.mirror_faces))
+        if clash or (condition.symmetry.kind == 'rotation' and self.mirror_faces):
+            raise ValueError(f'{self._label()}: periodic condition {condition.name!r} '
+                             + (f"sits on the model mirror plane(s) {', '.join(clash)}" if clash else
+                                'is a rotational sector beside model mirror planes (the images would not tile)'))
         if self.axisymmetric and (condition.symmetry.kind == 'rotation' or {'x_lo', 'x_hi'} & set(faces)):
             raise ValueError(f'{self._label()}: an axisymmetric model takes a periodic condition only as a translation '
                              f'along z (y_lo -> y_hi); {condition.name!r} is a {condition.symmetry.kind} on '
@@ -548,7 +633,8 @@ class ACTerminal:
     (value = I [A] injected into the domain, a floating equipotential), 'floating' (an equipotential with net current 0,
     value 0; its potential is solved) or 'circuit' (an external circuit sets circuit_current); voltage / current hold
     the last solved phasors (current > 0 into the domain; whole device: 2D planar x thickness, axisymmetric the whole
-    ring)."""
+    ring, x mirror_factor: 2 per model mirror plane it reaches, its image joining it in parallel; a current drive's
+    value and a circuit's current are of that unfolded terminal too)."""
     name: str
     dofs: np.ndarray
     drive: str
@@ -556,14 +642,17 @@ class ACTerminal:
     circuit_current: complex = 0j
     voltage: complex = _NAN
     current: complex = _NAN
+    mirror_factor: float = 1.0
 
 
 @dataclass(eq=False)
 class ACGround:
-    """V = 0 on boundary dofs; current holds the last solved current into the domain there [A]."""
+    """V = 0 on boundary dofs; current holds the last solved current into the domain there [A] (x mirror_factor, as
+    ACTerminal)."""
     name: str
     dofs: np.ndarray
     current: complex = _NAN
+    mirror_factor: float = 1.0
 
 
 def _tensor_admittivity(conductivity, diagonal, window) -> np.ndarray:
@@ -604,11 +693,12 @@ class _HostSystem:
         return self.reduction.n_reduced
 
 
-class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, DispersionHost, PhysicsSolver):
+class PotentialACFEMPhysics(MirrorHost, OpenBoundaryHost, ContactLayerHost, ShellHost, DispersionHost,
+                            PhysicsSolver):
     """-div(Y grad V) = 0, Y = sigma + j omega eps0 eps, at one frequency on a fem.domain.TriangleDomain (planar per
     `thickness` of depth, or axisymmetric) or fem.domain3d.TetrahedronDomain (window elements; dofs no window element
     touches are held at 0): host complex factor of the reduced system, GMRES on the old factor after an operator
-    change; a frequency change rebuilds."""
+    change; a frequency change rebuilds. Model mirror planes: MirrorHost."""
 
     name = 'currents_ac'
     type_label = 'electric_currents_ac'
@@ -753,7 +843,8 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         (-Im eps(omega))), dielectric_loss [W] (its dielectric part), electric_energy [J] (time average int eps0
         Re eps(omega) |E|^2 / 4), per terminal <terminal>_<TERMINAL_RESULT_KEYS>, per ground <ground>_current_re /
         _im, with infinite elements exterior_current_re / _im [A] (the current to infinity, > 0 out); whole device (2D
-        planar x thickness, axisymmetric whole ring); {} before a solve."""
+        planar x thickness, axisymmetric whole ring, the images over the model mirror planes: MirrorHost); {} before a
+        solve."""
         if self._n_harmonic_solves == 0:
             return {}
         values = dict(self._totals)
@@ -767,25 +858,27 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
             result = self.contact_layer_results(layer)
             values.update({f'{layer.name}_{key}': result[key] for key in AC_FILM_SCALAR_KEYS})
         values.update(self._shell_scalars(self.values, self._mean_square()))   # <shell>_loss [W], _energy [J]
-        if self._infinite is not None:   # the current to infinity, > 0 out (_infinity_current flows in)
-            values.update(zip(EXTERIOR_CURRENT_KEYS, (-self._infinity_current.real, -self._infinity_current.imag)))
+        if self._infinite is not None:   # the current to infinity, > 0 out (_infinity_current: drawn, flows in)
+            exterior = -self.window_mirror_factor * self._infinity_current
+            values.update(zip(EXTERIOR_CURRENT_KEYS, (exterior.real, exterior.imag)))
         return values
 
     def contact_layer_results(self, layer) -> dict:
         """current_re / current_im [A]: the phasor through the film from its inner to its outer side, int (G + j omega
         C) (V_in - V_out) dS; loss [W]: time average int G |V_in - V_out|^2 / 2 dS; energy [J]: time average int C
         |V_in - V_out|^2 / 4 dS (0 Hz: DC values, G dV^2 and C dV^2 / 2) of the last solve; whole device (2D planar x
-        thickness, axisymmetric the whole ring). Part of joule_loss / electric_energy; the loss also in q_joule (half to
-        each element beside a film facet)."""
+        thickness, axisymmetric the whole ring, x the mirror factor of its nodes: the unfolded film). Part of
+        joule_loss / electric_energy; the loss also in q_joule (half to each element beside a film facet)."""
         if self._n_harmonic_solves == 0:
             raise RuntimeError(f"{self._label()}: contact layer '{layer.name}' needs a solve first")
         first, second, (conductance, capacitance) = self._film_terms(layer)
         jump = film_jump(self.values, first, second)
-        current = self.scale * (film_flux(jump, conductance) + 1j * self.omega * film_flux(jump, capacitance))
+        scale = self.scale * self._facet_mirror_factor(layer.facets)
+        current = scale * (film_flux(jump, conductance) + 1j * self.omega * film_flux(jump, capacitance))
         mean_square = self._mean_square()
         return {'current_re': float(np.real(current)), 'current_im': float(np.imag(current)),
-                'loss': self.scale * mean_square * film_quadratic(jump, conductance),
-                'energy': 0.5 * self.scale * mean_square * film_quadratic(jump, capacitance)}
+                'loss': scale * mean_square * film_quadratic(jump, conductance),
+                'energy': 0.5 * scale * mean_square * film_quadratic(jump, capacitance)}
 
     def work_counters(self) -> dict:
         """Solves; factorisations / recycled GMRES are the 'linear' role's record, or added here for a private
@@ -809,10 +902,11 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
 
     def conservation_records(self):
         """ConservationSolver: terminal_current_sum of the last solve, |sum of the terminal and ground currents| /
-        their gross (every other boundary is insulating, so it is the solve's residual); [] before a solve."""
+        their gross (every other boundary is insulating, so it is the solve's residual), on the drawn window (each
+        current / its mirror factor: the unfolded sums are that times the window's images); [] before a solve."""
         if self._n_harmonic_solves == 0:
             return []
-        currents = [terminal.current for terminal in self.terminals] + [ground.current for ground in self.grounds]
+        currents = [boundary.current / boundary.mirror_factor for boundary in (*self.terminals, *self.grounds)]
         if self._infinite is not None:   # the current to infinity (the layer's held outer surface)
             currents.append(self._infinity_current)
         check = 'terminal_current_sum'
@@ -824,7 +918,8 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         total = complex(sum(currents))
         return [{'check': check, 'residual': abs(total) / gross, 'label': f'{self.frequency:.6g} Hz',
                  'terms': {'sum_re': total.real, 'sum_im': total.imag, 'gross': gross},
-                 'note': 'complex phasor currents into the domain [A] (whole device); residual = |sum| / sum |I|'}]
+                 'note': 'complex phasor currents into the domain [A] (whole depth / ring of the drawn window); '
+                         'residual = |sum| / sum |I|'}]
 
     # --- potential API (the definition callbacks) ---------------------------------
     def boundary_dofs(self, entities) -> np.ndarray:
@@ -833,7 +928,8 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
 
     def add_ground(self, name: str, entities) -> ACGround:
         """V = 0 on boundary entities (triangle edges / tetrahedron faces)."""
-        ground = ACGround(name, self._claim(name, entities))
+        dofs = self._claim(name, entities)
+        ground = ACGround(name, dofs, mirror_factor=self._boundary_mirror_factor(dofs))
         self.grounds.append(ground)
         self._host_dirty = True
         return ground
@@ -843,12 +939,13 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         """Terminal on boundary entities: drive 'voltage' (V = voltage e^(j phase deg)), 'current' (I = current e^(j
         phase deg) into the domain, whole device; a floating equipotential), 'floating' (an equipotential with net
         current 0, its potential solved; voltage / current / phase ignored) or 'circuit' (set by an external
-        circuit)."""
+        circuit). Reaching model mirror planes, the current (given and solved) is the unfolded terminal's."""
         if drive not in TERMINAL_DRIVES:
             raise ValueError(f"terminal '{name}': drive must be one of {TERMINAL_DRIVES}, got {drive!r}")
         amplitude = {'voltage': voltage, 'current': current}.get(drive, 0.0)
         value = float(amplitude) * np.exp(1j * math.radians(float(phase)))
-        terminal = ACTerminal(name, self._claim(name, entities), drive, complex(value))
+        dofs = self._claim(name, entities)
+        terminal = ACTerminal(name, dofs, drive, complex(value), mirror_factor=self._boundary_mirror_factor(dofs))
         self.terminals.append(terminal)
         if drive != 'voltage':
             self._constraints = None   # a new electrode class
@@ -882,15 +979,17 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
                 'current_im': current.imag, 'impedance_re': impedance.real, 'impedance_im': impedance.imag,
                 'power': self._mean_square() * (voltage * np.conj(current)).real, 'drive': terminal.drive}
 
-    def admittance_matrix(self, mirror_factors=None) -> tuple:
+    def admittance_matrix(self) -> tuple:
         """(names, Y): the complex Maxwell admittance matrix [S] of every terminal in add order (voltage, current,
         floating and circuit drives alike; grounds are the reference at 0 V), I = Y V with I the currents into the
-        domain (whole device: 2D planar x thickness, axisymmetric the whole ring) at the operator of the last solve
+        domain (whole device: 2D planar x thickness, axisymmetric the whole ring; each row x its terminal's
+        mirror_factor, the unfolded terminal's current with every image at its potential: mixed factors make Y
+        nonsymmetric, terminal_network) at the operator of the last solve
         (0 Hz: the real conductance matrix in complex dtype). Re Y: conductance [S], Im Y / omega: capacitance [F].
         Built on the kept factor without refactorising: one hybrid column per terminal (a voltage terminal at 1 V, a
         tied terminal fed 1 A, every other terminal input 0, an external circuit open), all solved as one block, then
-        terminal_network.maxwell_from_hybrid with the tied terminals flipped; mirror_factors (one per terminal, >= 1)
-        scale its rows to unfolded totals (None: as solved). The columns are the operator's own responses (this solver
+        terminal_network.maxwell_from_hybrid with the tied terminals flipped on the drawn values, rows scaled by the
+        mirror factors. The columns are the operator's own responses (this solver
         has no other sources), so the solved fields, terminal phasors and solve count stay as they are. Without a
         ground the rows sum to 0 (Y singular). RuntimeError before a solve or after an unsolved operator change;
         ValueError without terminals or when a tied terminal couples to nothing."""
@@ -900,16 +999,17 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
             raise ValueError(f'{self._label()}: admittance_matrix needs at least one terminal')
         flip = np.array([terminal.drive != 'voltage' for terminal in terminals], dtype=bool)
         return ([terminal.name for terminal in terminals],
-                maxwell_from_hybrid(self._hybrid_matrix(host, terminals), flip, mirror_factors))
+                maxwell_from_hybrid(self._hybrid_matrix(host, terminals), flip,
+                                    [terminal.mirror_factor for terminal in terminals]))
 
-    def impedance_matrix(self, mirror_factors=None) -> tuple:
+    def impedance_matrix(self) -> tuple:
         """(names, Z = Y^-1) [Ohm] of admittance_matrix: open-circuit impedances, V = Z I (terminal potentials for
         currents fed into the domain, every terminal current-driven). Needs a ground (without one Y is singular);
         ValueError when Y is singular all the same."""
         if not self.grounds:
             raise ValueError(f'{self._label()}: impedance_matrix needs a ground (the reference): with terminals only '
                              'the admittance matrix is singular')
-        names, admittance = self.admittance_matrix(mirror_factors)
+        names, admittance = self.admittance_matrix()
         return names, principal_pivot(admittance, np.ones(len(names), dtype=bool))
 
     def add_probe_at(self, point, component: str = 'V_abs') -> FieldProbe:
@@ -969,13 +1069,16 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
     def circuit_ports(self, host) -> list:
         """[(terminal, column (n_unknowns,), voltage_scale, series, offset)] of the circuit terminals: the field rhs
         gains column x I, the port voltage is voltage_scale (column . x) + series I + offset (the floating unknown: the
-        reduced column of the terminal's class root)."""
+        reduced column of the terminal's class root). I is the unfolded terminal's current (its images in parallel:
+        the class row takes I / (scale x mirror_factor), voltage_scale = that product, so the port voltage is the
+        terminal potential)."""
         ports = []
         for terminal, index in zip(host.floating, host.columns.tolist()):
             if terminal.drive == 'circuit':
                 column = np.zeros(host.n_unknowns, dtype=np.complex128)
-                column[index] = 1.0 / self.scale
-                ports.append((terminal, column, self.scale, 0.0, 0.0))
+                scale = self._unfolded_scale(terminal)
+                column[index] = 1.0 / scale
+                ports.append((terminal, column, scale, 0.0, 0.0))
         return ports
 
     def circuit_solve(self, rhs) -> np.ndarray:
@@ -1107,13 +1210,13 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
 
     def _solve(self):
         """Solve the reduced system (through the external circuit when one drives terminals), then the terminal and
-        ground phasors from the reactions K V."""
+        ground phasors from the reactions K V (x scale x mirror_factor: unfolded)."""
         host = self._host
         held_values = self._held_values(host)
         rhs = -host.reduction.restrict(host.coupling @ held_values[host.fixed])
         for terminal, column in zip(host.floating, host.columns.tolist()):
-            if terminal.drive == 'current':
-                rhs[column] += terminal.value / self.scale
+            if terminal.drive == 'current':   # the unfolded terminal's current: its drawn share
+                rhs[column] += terminal.value / self._unfolded_scale(terminal)
         if self.circuit is None:
             solution = self._factor.solve(host.matrix, rhs, self._operator_revision)
         else:
@@ -1126,10 +1229,10 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         reactions = host.operator @ values
         for terminal in self.terminals:
             terminal.voltage = complex(values[terminal.dofs[0]])
-            terminal.current = complex(self.scale * reactions[terminal.dofs].sum())
+            terminal.current = complex(self._unfolded_scale(terminal) * reactions[terminal.dofs].sum())
         for ground in self.grounds:
-            ground.current = complex(self.scale * reactions[ground.dofs].sum())
-        if self._infinite is not None:
+            ground.current = complex(self._unfolded_scale(ground) * reactions[ground.dofs].sum())
+        if self._infinite is not None:   # drawn (scalars: x window_mirror_factor)
             self._infinity_current = complex(self.scale * reactions[self._infinite_dofs].sum())
         self._n_harmonic_solves += 1
 
@@ -1197,7 +1300,7 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
         of their jump terms (their G loss also into q_joule, half to each element beside a film facet:
         contact_layers.ContactLayerHost._film_heat), the current shells V^H K V of theirs (their loss also into q_joule
         of the elements beside them: shells.ShellHost._shell_heat), so q_joule integrates to joule_loss (less the
-        infinite-element layer's share)."""
+        infinite-element layer's share). Totals x total_scale (the images over the model mirror planes)."""
         admittivity = self._host.admittivity
         off = self._layer_elements()
         mean_square = self._mean_square()
@@ -1261,8 +1364,9 @@ class PotentialACFEMPhysics(OpenBoundaryHost, ContactLayerHost, ShellHost, Dispe
             if shell_heat is not None:
                 values['q_joule'] += shell_heat
         self._element_values = values
-        self._totals = {'joule_loss': self.scale * joule, 'dielectric_loss': self.scale * dielectric,
-                        'electric_energy': self.scale * energy}
+        scale = self.total_scale
+        self._totals = {'joule_loss': scale * joule, 'dielectric_loss': scale * dielectric,
+                        'electric_energy': scale * energy}
         xp = self.xp
         for name in self._field_names:
             self._state[name][...] = xp.asarray(values[name], dtype=DTYPE)

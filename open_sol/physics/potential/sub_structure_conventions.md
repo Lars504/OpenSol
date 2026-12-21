@@ -23,11 +23,24 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   terminals path samples every call): sampling every finite-dt tick would store one copy per EM step.
 - Mirror planes: every solver gets `set_mirror_faces(mirror_faces(spec))` at create (EM mirror faces and every
   MIRROR_FEATURES face, its own `symmetry` included); `held_flux` alone scales by `mirror_factor(region)`, the region
-  fluxes and driven basis fluxes stay drawn-half values. `FEMPotentialMixin.mirror_factor` serves triangles and
-  tetrahedra (`_held_points`, `_plane_tolerance`: MERGE_TOLERANCE / fem.mesh3d PLANE_TOLERANCE). The `symmetry` feature
-  has no apply (the unset face is already the insulated even mirror); a voltage / current_density / surface_charge on
-  the type's own symmetry face errors (`own_mirror_face_conflicts`), `mirror_face_issues` warns only on other
-  physics' planes.
+  fluxes and driven basis fluxes stay drawn-half values. The plane tests on element meshes are one class,
+  `solver.ElementMirrorPlanes` (`_mirror_factor_of`, `_facet_mirror_factor` of films / shells, `window_mirror_factor`
+  of window totals, `_refuse_mirror_shell`), used by `FEMPotentialMixin` (`mirror_factor`: `_held_points`) and by
+  `solver_ac_fem.MirrorHost` (AC / transient); `_plane_tolerance`: MERGE_TOLERANCE / fem.mesh3d PLANE_TOLERANCE. The
+  `symmetry` feature has no apply (the unset face is already the insulated even mirror); a voltage / current_density
+  / surface_charge / ground / terminal on the type's own symmetry face errors (`own_mirror_face_conflicts`),
+  `mirror_face_issues` warns only on other physics' planes.
+- AC / transient mirror planes (`MirrorHost`, set before any feature: RuntimeError after): a ground / terminal
+  reaching a plane (a dof point on it) gets `mirror_factor` (2 per plane) and every current of it is the unfolded
+  one, `_unfolded_scale` = scale x factor: reactions, a current drive's load (I / that), a circuit port (column 1 /
+  that, voltage_scale that: the port voltage stays the terminal potential, the transient port flux scales and
+  `set_port_start` use the same). Window quadratics x `total_scale`, the infinity current stays drawn (x
+  `window_mirror_factor` in the scalars), volume sources x their element factor. The current balance runs on drawn
+  values (each current / its factor) and the transient input power is the drawn one x window factor, so
+  `numerical_dissipation` stays exact. A circuit terminal missing a plane raises at finalize (its image is another
+  electrode); periodic conditions on a plane / a rotation beside one raise in `add_periodic_condition`. Summed
+  terminal powers equal joule_loss only when every terminal reaches every plane (an off-plane image is not
+  reported).
 - Held-region reactions on element meshes (`FEMPotentialMixin._held_reaction`) sum only the held dofs that region's
   own condition owns (`system._dof_owner` against the outline / hold handles): a dof two regions share (a corner)
   counts once, for the later condition, so the terminal currents keep KCL. A new held region passes its handle.
@@ -324,8 +337,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   couplings need no change and the q_joule integral stays joule_loss. Contact-layer film losses are in q_joule the
   same way (section "Contact layers").
 - DC 2D over an insulator: carriers join the active map (fem gotcha); their centroid V mixes shell values with held
-  orphan values (cosmetic). A shell lying in a model mirror plane is refused (DC); AC / transient have no mirror
-  factors (as films). Scalars: DC shell_loss_ / shell_energy_<feature>, AC / transient <feature>_loss / _energy.
+  orphan values (cosmetic). A shell lying in a model mirror plane is refused (`_refuse_mirror_shell`, every type);
+  shells and films reaching one count x 2 per plane (`_facet_mirror_factor`). Scalars: DC shell_loss_ / shell_energy_<feature>, AC / transient <feature>_loss / _energy.
 - Shell + contact layer on one facet = one film whose potential is linear across d (h = sigma / d normal, G_s =
   sigma d tangential, cross blocks K / 6): the exact energy of that profile, consistent to the thin-layer order, so
   not refused. Pinned only as a sum (`selftests_shells.py` stack cases: equal tangential fields on both traces); no
@@ -392,7 +405,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   so the terminal powers still equal joule_loss; `dielectric_loss` is the dielectric part alone (`_dielectric_loss`
   per element, plus the infinite-element layer's own matrix: `layer_terms` is a 3-tuple). w_e / electric_energy use
   eps0 Re eps(omega) (`_permittivity`), as does the force feature's D. Im sigma (Drude) is reactive: in neither.
-- Stationary study only (one frequency per build, a parameter sweep follows `frequency`); no mirror planes. Its
+- Stationary study only (one frequency per build, a parameter sweep follows `frequency`). Mirror planes: section
+  "Solvers" (`MirrorHost`); `admittance_matrix` pivots drawn values and scales rows by the terminal factors. Its
   couplings: currents_ac_heat_joule (`coupling/definitions_acdc.py`: q_joule into heat, a 'value' term right after
   each solve) and solid_currents_piezoresistive (static strain: the admittivity tensor, refactorised per
   transfer); a sigma_dc expression of heat_T closes the loop (no coupling).
@@ -444,8 +458,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   results are 'table's of the `terminal_series()` rows (one per accepted sub-step and the initial state), the latest
   values as top-level keys. The adaptive_time_step / time_tolerance Params are circuit_step_params with this type's
   help (adaptive also without a circuit). Waveforms are SPICE source text (`core.circuit_sources.parse_source`;
-  validation parses it, an empty text is the constant value). Open boundaries: section above. Not yet: mirror
-  planes, a coupled operating-point start beside a circuit.
+  validation parses it, an empty text is the constant value). Open boundaries: section above. Mirror planes: section
+  "Solvers" (`MirrorHost`). Not yet: a coupled operating-point start beside a circuit.
 - Dielectric dispersion (`dispersion_transient.py`, module docstring = the representation): eps_dc is the STATIC
   permittivity (C uses eps_inf = eps_dc - sum delta > 0). Each relaxation / Debye row / Lorentz row / Drude set is a
   pole term with its own Lagrange dofs: one copy of the field dofs per group of term elements sharing the time

@@ -10,20 +10,19 @@ runtime CurrentShell, coefficient and facet checks, the DC mixin (FEMPotentialMi
 of PotentialACFEMPhysics and PotentialTransientFEMPhysics). Host numpy; imports no model layer."""
 # Conventions:
 # - Loss / energy: the shell's quadratic form u^H K u per facet (fem.surface_stiffness.shell_facet_power), whole device
-#   (DC: per metre planar, whole rings axisymmetric, x the mirror factor of its nodes; AC / transient: x scale).
+#   (DC: per metre planar, whole rings axisymmetric; AC / transient: x scale), x the mirror factor of its nodes.
 # - Heat: the conductance part of the loss is put into q_joule of the elements beside the shell (half to each side of
 #   an interior facet; density = facet power / element measure), so every heat coupling reading q_joule (or the
 #   transient loss window) carries it and the integral of q_joule stays the joule_loss total. DC 2D: the elements
 #   under a shell on an insulator are carriers (fem.diffusion: in the map, no term of their own), their measure kept.
-# - A shell on a model mirror plane (DC) or touching an infinite-element layer: refused (its image is itself / the
-#   stretch does not map it).
+# - A shell in a model mirror plane or touching an infinite-element layer: refused (its image is itself / the stretch
+#   does not map it).
 from dataclasses import dataclass
 
 import numpy as np
 
 from ...fem.surface_stiffness import (facet_sides, facet_stiffness_blocks, shell_element_power, shell_facet_power,
                                       shell_matrix, shell_traces)
-from .contact_layers import facet_nodes
 
 # scalar prefixes of the DC types: <prefix><feature>
 DC_SHELL_SCALAR_PREFIXES = {'currents': 'shell_loss_', 'electrostatics': 'shell_energy_'}
@@ -94,8 +93,8 @@ def refuse_shell_layer(shells, mesh, mapping, label) -> None:
 # ---- DC (FEMPotentialMixin) ----
 class DCShellMixin:
     """Current shells of FEMPotentialMixin (fem.diffusion add_shell on its system). The host gives kind, spec, name,
-    domain, system, axisymmetric, mirror_faces, _axes, _plane_tolerance, _film_map(), _ring_scale(),
-    _mirror_factor_of(points) and initialises current_shells = [] (_init_potential)."""
+    domain, system, axisymmetric, _film_map(), _ring_scale(), the solver.ElementMirrorPlanes methods
+    (_refuse_mirror_shell, _facet_mirror_factor) and initialises current_shells = [] (_init_potential)."""
 
     def add_current_shell(self, name, facets, conductance=0.0, capacitance=0.0) -> CurrentShell:
         """A thin shell on mesh facets (2D edges, 3D faces; outer or interior): the tangential term h grad_t V .
@@ -132,23 +131,6 @@ class DCShellMixin:
     def _shell_coefficient(self, shell):
         return shell.conductance if self.kind == 'currents' else shell.capacitance
 
-    def _refuse_mirror_shell(self, shell, label) -> None:
-        """ValueError when a shell facet lies in a model mirror plane (its image would be itself)."""
-        if not self.mirror_faces:
-            return
-        mesh = self.domain.mesh
-        points = mesh.points[facet_nodes(mesh, shell.facets)]   # (k, corners, d)
-        window = mesh.window
-        dimensions = len(self._axes)
-        low, high = window[:dimensions], window[dimensions:]
-        tolerance = self._plane_tolerance * max(hi - lo for lo, hi in zip(low, high))
-        for mirror in self.mirror_faces:
-            axis = self._axes.index(mirror[0])
-            plane = low[axis] if mirror.endswith('lo') else high[axis]
-            if (np.abs(points[..., axis] - plane) <= tolerance).all(axis=1).any():
-                raise ValueError(f"{label}: lies in the model mirror plane '{mirror}' (its image is itself): model the "
-                                 'full shell without the mirror, or move it off the plane')
-
     def _shell_facet_powers(self, shell) -> tuple:
         """(ShellTraces, (k,) float64 V^T K V per facet) of a shell at the last solve (fem.surface_stiffness.
         shell_facet_power)."""
@@ -163,8 +145,7 @@ class DCShellMixin:
         if self.system.n_solves == 0:
             raise RuntimeError(f"{self.spec.label} '{self.name}': current shell '{shell.name}' needs a solve first")
         _, power = self._shell_facet_powers(shell)
-        mesh = self.domain.mesh
-        factor = self._ring_scale() * self._mirror_factor_of(mesh.points[facet_nodes(mesh, shell.facets).ravel()])
+        factor = self._ring_scale() * self._facet_mirror_factor(shell.facets)
         return factor * float(power.sum()) * (1.0 if self.kind == 'currents' else 0.5)
 
     def _shell_scalars(self) -> dict:
@@ -196,9 +177,10 @@ class DCShellMixin:
 # ---- AC / transient (ShellHost) ----
 class ShellHost:
     """Current shells of PotentialACFEMPhysics / PotentialTransientFEMPhysics. The host gives domain, dofs (the
-    full, possibly film-split map), window, dimensions, axisymmetric, _post_degree, _host_dirty, _label() and
-    _infinite (OpenBoundaryHost); it calls _init_shells in prepare and _shell_matrices in its host build. Shells do not
-    renumber: they may be added any time (the host is rebuilt)."""
+    full, possibly film-split map), window, dimensions, axisymmetric, scale, _post_degree, _host_dirty, _label(),
+    _infinite (OpenBoundaryHost) and the solver.ElementMirrorPlanes methods (solver_ac_fem.MirrorHost); it calls
+    _init_shells in prepare and _shell_matrices in its host build. Shells do not renumber: they may be added any time
+    (the host is rebuilt)."""
 
     def _init_shells(self) -> None:
         self.current_shells = []
@@ -207,11 +189,13 @@ class ShellHost:
     def add_current_shell(self, name, facets, conductance=0.0, capacitance=0.0) -> CurrentShell:
         """A thin shell on mesh facets (2D edges, 3D faces; outer or interior) with the sheet conductance G_s [S] and
         capacitance C_s [F] (numbers or one per mesh facet, real >= 0, not both 0): the tangential term (G_s + j omega
-        C_s) (AC) / G_s and C_s (transient). Returns the CurrentShell."""
+        C_s) (AC) / G_s and C_s (transient). A shell lying in a model mirror plane: ValueError. Returns the
+        CurrentShell."""
         label = f"{self._label()} current shell '{name}'"
         if any(shell.name == name for shell in self.current_shells):
             raise ValueError(f'{label}: a current shell of that name exists')
         shell = make_current_shell(self.domain.mesh, name, facets, self.window, conductance, capacitance, label)
+        self._refuse_mirror_shell(shell, label)
         self.current_shells.append(shell)
         self._shells_kept = None
         self._host_dirty = True
@@ -269,9 +253,10 @@ class ShellHost:
 
     def current_shell_values(self, shell, values, mean_square=1.0) -> tuple:
         """(loss [W] int G_s |grad_t V|^2 dS, stored energy [J] int C_s |grad_t V|^2 / 2 dS) x mean_square (AC: the
-        time average of peak phasors 1 / 2) of a shell at the dof values `values`; whole device (x scale)."""
+        time average of peak phasors 1 / 2) of a shell at the dof values `values`; whole device (x scale, x the mirror
+        factor of its nodes: the unfolded shell)."""
         _, conduction, capacitance = self._shell_powers(self.current_shells.index(shell), values)
-        factor = self.scale * mean_square
+        factor = self.scale * mean_square * self._facet_mirror_factor(shell.facets)
         return (0.0 if conduction is None else factor * float(conduction.sum()),
                 0.0 if capacitance is None else 0.5 * factor * float(capacitance.sum()))
 
