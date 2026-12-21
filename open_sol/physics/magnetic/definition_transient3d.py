@@ -45,7 +45,7 @@ from .definition_ac3d import (_FEATURES as _AC_3D_FEATURES, _SHEET_TRACE_DOFS, M
                               _outer_faces, _validate_thin_layer, bordered_conductor_rows, coil_memory_3d,
                               conductor_memory_3d, conductor_potential_step, free_unknowns, mirror_feature_types,
                               nedelec_coil_terminal_issues, nedelec_mirror_issues, sheet_copy_dofs, sheet_faces_guess,
-                              validate_external_field_3d, validate_solid_conductor)
+                              thin_gap_feature_3d, validate_external_field_3d, validate_solid_conductor)
 from .definition_ac import EPS_DC_TIP
 from .definition_transient import (TRANSIENT_DISPLACEMENT_PARAM, TRANSIENT_EPS_DC_VALUES, _ja_increments, _sets_ja,
                                    jiles_atherton_ops, load_torque_issues, transient_displacement_issues,
@@ -1491,7 +1491,8 @@ _HARMONIC_DESCRIPTION = (
     '<feature>_change (largest relative change, NaN before two windows); stop_at_steady_state ends the study there. '
     'One per physics. A ramp_time on the drives shortens the start-up transient.')
 _SCALARS_HELP = (
-    'energy [J]: magnetic energy int w dV (w = int_0^B H dB) of the single-valued materials at the latest step; '
+    'energy [J]: magnetic energy int w dV (w = int_0^B H dB) of the single-valued materials plus that of the thin_gap '
+    'features at the latest step; '
     'eddy_loss [W]: ohmic loss int sigma |E|^2 dV of eddy currents and solid conductors at the latest step; '
     'eddy_energy [J]: cumulative eddy_loss x dt; hysteresis_energy [J]: cumulative magnetic work int H . dB on the '
     'hysteretic (ja_ms) elements (trapezoids per step: the loop losses plus their reversible stored part); '
@@ -1769,6 +1770,9 @@ _FEATURES = (
     machine_feature(_GRIDS, SLIDING_FEATURE, False),
     machine_series_feature(_GRIDS, False),
     *SURFACE_FEATURES_3D,
+    thin_gap_feature_3d('Time domain: energy is d nu int B_n^2 dS / 2 at the latest step; its work joins the energy '
+                        'bookkeeping (energy_balance_error stays at the solver tolerance). The gap stays in place: '
+                        'refused inside a moving_conductor (a gap on its surface is allowed).'),
     transient_laminated_core_feature(_GRIDS, three_d=True),
     core_loss_feature(_GRIDS, True, 'W', 'mean over the latest closed window of each region, in W with the mirror '
                                          'images and periodic copies', three_d=True),

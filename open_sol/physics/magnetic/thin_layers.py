@@ -1,9 +1,9 @@
 """Thin layers and surface impedances of the magnetic solvers on element meshes, so thin regions need no mesh: the
 exact 1D through-thickness two-port of a conducting / magnetic sheet (gamma coth / csch of gamma d on doubled trace
 dofs), the tangential reluctance of a thin low-permeability gap (single-valued A), the Leontovich surface impedance
-of an unmeshed good conductor (Robin nu gamma), the triangle dof split along sheet edges, and the tangential stiffness
-of a thin magnetic sheet on tetrahedron faces (magnetostatics_3d, scalar potential). Host numpy, scipy inside
-functions."""
+of an unmeshed good conductor (Robin nu gamma), the triangle dof split along sheet edges, the tangential stiffness
+of a thin magnetic sheet on tetrahedron faces (magnetostatics_3d, scalar potential) and the thin gap on interior
+tetrahedron faces of the Nedelec A types (ThinGap3D). Host numpy, scipy inside functions."""
 # Conventions (exp(+j omega t), peak phasors; 2D A formulation, B-space; per unit length planar, per radian axisym):
 # - Sheet of thickness d, conductivity sigma, permeability mu0 mu_r: inside, A depends on the normal coordinate only,
 #   nu A'' = j omega sigma A, gamma = sqrt(j omega mu0 mu_r sigma) = (1 + j) / delta. Galerkin with the exact shape
@@ -18,6 +18,9 @@ functions."""
 # - Thin gap of thickness d and mu_r: B_n continuous (A single-valued), the scalar potential jumps by H_n d, so its
 #   energy is d nu int B_n^2 dS: the term d nu int b(A) b(v) ds with b(A) = dA/ds (+ t_r A / r axisymmetric, B_n =
 #   (1 / r) d(r A)/ds). The drawn material runs through the gap line (its d / mu_side share is not removed).
+# - 3D thin gap (Nedelec A, tetrahedra): the same term on interior faces, d nu int (n . curl A)(n . curl W) dS, on the
+#   face-local dofs only (fem.nedelec_faces3d.normal_curl_blocks: flat faces, exact, face data only); real
+#   symmetric, no loss; energy (1/4) Re a^H K a (harmonic, peak phasors) or (1/2) a^T K a (time domain).
 # - Leontovich: E_t = Z_s n x H, Z_s = (1 + j) / (sigma delta) = gamma / sigma: the conductor side has A ~ exp(-gamma
 #   x), so its natural term is the Robin nu_c gamma int A v ds; loss (omega / 2) Im(a^H R a) = int |H_t|^2 / (2 sigma
 #   delta) ds, exact for the discrete traces. Valid for delta << the conductor's size and radius of curvature.
@@ -117,6 +120,51 @@ class ThinGap:
     edges: np.ndarray
     thickness: float
     mu_r: float
+
+
+@dataclass(frozen=True, eq=False)
+class ThinGap3D:
+    """Thin low-permeability gap on interior tetrahedron faces (Nedelec A types): faces the fem.nedelec_faces3d.FaceSet
+    (owner: face_elements[:, 0], a window element), blocks (k, n, n) float64 d nu int (n . curl W_i)(n . curl W_j) dS
+    (face data only: any dof map of the degree), thickness [m], mu_r. Build with thin_gap_3d; the solver keeps the
+    face-local dofs `local` (k, n) of its current dof map."""
+    name: str
+    faces: object
+    blocks: np.ndarray
+    thickness: float
+    mu_r: float
+
+    def quadratic(self, local, values) -> float:
+        """Re(a^H K a) of the gap term for a full-numbering potential (real or complex) on local (k, n) dofs."""
+        face_values = values[local]
+        return float(np.real(np.einsum('ki,kij,kj->', np.conj(face_values), self.blocks, face_values)))
+
+    def change_work(self, local, values, previous) -> float:
+        """(a - a_old)^T K a [J] of a real potential step on local (k, n) dofs (the gap's right-point work)."""
+        face_values = values[local]
+        return float(np.einsum('ki,kij,kj->', face_values - previous[local], self.blocks, face_values))
+
+    def mean_normal_flux(self, dofs, values) -> float:
+        """Area mean of |B_n| [T] over the gap faces (|.| of the complex amplitude for phasors)."""
+        from ...fem.nedelec_faces3d import normal_curl_values
+        flux, weights = normal_curl_values(self.faces, dofs, values)
+        return float(np.einsum('kq,kq->', np.abs(flux), weights) / weights.sum())
+
+
+def thin_gap_3d(name, mesh, faces, thickness, mu_r, degree) -> ThinGap3D:
+    """ThinGap3D of interior mesh faces (k,) (owners face_elements[:, 0]) for Nedelec degree 1 / 2; ValueError for
+    thickness or mu_r not finite and > 0, a face without two elements, or curved faces."""
+    from ...fem.nedelec_faces3d import face_set, normal_curl_blocks
+    thickness, mu_r = float(thickness), float(mu_r)
+    if not (math.isfinite(thickness) and thickness > 0.0 and math.isfinite(mu_r) and mu_r > 0.0):
+        raise ValueError(f"thin gap '{name}': thickness > 0 and mu_r > 0 needed, got d = {thickness!r}, mu_r = "
+                         f'{mu_r!r}')
+    owners = mesh.face_elements[faces].astype(np.int64)
+    if (owners < 0).any():
+        raise ValueError(f"thin gap '{name}': {int((owners[:, 1] < 0).sum())} faces lie on the mesh boundary")
+    face_rows = face_set(mesh, faces, owners[:, 0])
+    return ThinGap3D(name, face_rows, normal_curl_blocks(face_rows, degree, thickness / (MU0 * mu_r)), thickness,
+                     mu_r)
 
 
 @dataclass(frozen=True, eq=False)

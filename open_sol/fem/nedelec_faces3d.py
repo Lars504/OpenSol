@@ -1,8 +1,8 @@
 """Surface terms of the tetrahedral Nedelec spaces: face sets (planar port rectangles, region surfaces) with
 owner elements and outward normals, tangential traces of the degree 1 / 2 basis, the tangential face mass and load on
-the full 3D dof numbering, trace values and overlaps, and the port face as a 2D TriangleMesh with the exact map
-between its fem.dofs Nedelec dofs (the fem_modes numbering) and the 3D trace dofs. Host numpy, scipy inside
-functions."""
+the full 3D dof numbering, trace values and overlaps, the normal-curl (B_n) face blocks and values (flat faces), and
+the port face as a 2D TriangleMesh with the exact map between its fem.dofs Nedelec dofs (the fem_modes numbering) and
+the 3D trace dofs. Host numpy, scipy inside functions."""
 # Traces (no owner element needed): on a face with ascending nodes (a, b, c) only the face's own functions have a
 # tangential trace (every other one carries L_d of the opposite node, whose tangential gradient vanishes there), and
 # grad L_i restricted tangentially is the surface gradient g_i of the face barycentric lambda_i. So every trace is
@@ -511,6 +511,90 @@ def face_overlap(faces, dofs, coefficients, field, degree=None, kind='tangential
     elif kind != 'tangential':
         raise ValueError(f'trace kind must be one of {TRACE_KINDS}, got {kind!r}')
     return complex(np.einsum('kqc,kqc,kq->', traces, values, weights))
+
+
+# ---- normal curl (flat faces) ----
+# n . curl W on a face is the surface curl of the trace, so only the face-local functions carry it (the others hold
+# L_d of the opposite node, and grad L_d x anything is tangential there). With g_r x g_p . N / |N| = eps_rp / (2
+# area) (eps +1 for (a, b), (b, c), (c, a), -1 reversed, 0 equal): curl(L_k W_ij) . n = (L_i eps_kj - L_j eps_ki + 2
+# L_k eps_ij) / (2 area), curl W_ij . n = eps_ij / area; so n . curl W_I = c[q, I] / area with a face-only table c
+# (degree 1: (+1, -1, +1) for W_ab, W_ac, W_bc). N = (b - a) x (c - a) of the ascending nodes; the values below turn
+# it to FaceSet.normals. Exact rule degree 2 (p - 1) for the products (clamped to >= 1).
+_NORMAL_SIGNS = np.array([[0.0, 1.0, -1.0], [-1.0, 0.0, 1.0], [1.0, -1.0, 0.0]])   # eps_rp of the face nodes
+
+
+@functools.lru_cache(maxsize=None)
+def _normal_curl_coefficients(degree, rule_degree) -> np.ndarray:
+    """Read-only (q, n) c with n . curl W_I = c[q, I] / area at triangle_face_rule(rule_degree) (n = N / |N|)."""
+    bary, _ = triangle_face_rule(rule_degree)
+    values = np.zeros((len(bary), TRACE_COUNTS[degree]))
+
+    def whitney(row, weight_node, i, j):   # c of L_k W_ij (k = weight_node), or of W_ij (None)
+        if weight_node is None:
+            values[:, row] += _NORMAL_SIGNS[i, j]
+        else:
+            k = weight_node
+            values[:, row] += (0.5 * (bary[:, i] * _NORMAL_SIGNS[k, j] - bary[:, j] * _NORMAL_SIGNS[k, i])
+                               + bary[:, k] * _NORMAL_SIGNS[i, j])
+
+    for edge, (i, j) in enumerate(_FACE_EDGE_NODES):
+        if degree == 1:
+            whitney(edge, None, i, j)
+        else:
+            whitney(2 * edge, i, i, j)
+            whitney(2 * edge + 1, j, i, j)
+    if degree == 2:
+        for slot, (weight_node, i, j) in enumerate(_FACE_FUNCTIONS):
+            whitney(6 + slot, weight_node, i, j)
+    values.flags.writeable = False
+    return values
+
+
+@functools.lru_cache(maxsize=None)
+def _normal_curl_products(degree) -> np.ndarray:
+    """Read-only (n, n) sum_q w_q c_qi c_qj (rule weights summing to 1): area x int (n . curl W_i)(n . curl W_j) dS."""
+    rule_degree = max(2 * (int(degree) - 1), 1)
+    _, weights = triangle_face_rule(rule_degree)
+    table = _normal_curl_coefficients(int(degree), rule_degree)
+    products = np.einsum('q,qi,qj->ij', np.asarray(weights), table, table)
+    products.flags.writeable = False
+    return products
+
+
+def _require_flat(faces, what) -> None:
+    if faces.curved is not None and faces.curved.any():
+        raise ValueError(f'{what}: {int(faces.curved.sum())} curved faces; the normal-curl terms take flat faces only')
+
+
+def normal_curl_blocks(faces, degree, coefficient=1.0) -> np.ndarray:
+    """(k, n, n) float64 blocks int_face coefficient (n . curl W_i)(n . curl W_j) dS of the Nedelec `degree` (1 / 2)
+    over face_local_dofs of any dof map of that degree (face data only; exact; coefficient a number or (k,) per row,
+    real); flat faces only (ValueError on curved rows). The thin-gap stiffness d nu int B_n(W_i) B_n(W_j) dS."""
+    if int(degree) not in TRACE_COUNTS:
+        raise ValueError(f'normal_curl_blocks: Nedelec degree 1 or 2, got {degree!r}')
+    _require_flat(faces, 'normal_curl_blocks')
+    scale = np.asarray(coefficient, dtype=np.float64)
+    if not (scale.ndim == 0 or scale.shape == (len(faces),)):
+        raise ValueError(f'face coefficient of shape {scale.shape}: expected a number or ({len(faces)},) per face row')
+    return (np.broadcast_to(scale, (len(faces),)) / faces.areas)[:, None, None] * _normal_curl_products(int(degree))
+
+
+def normal_curl_values(faces, dofs, coefficients, degree=None) -> tuple:
+    """((k, q) n . curl A of a 3D Nedelec field (coefficients (n_dofs,)), n = FaceSet.normals, at the face rule points
+    of `degree` (default 2 x the Nedelec degree), (k, q) weights [m^2]); flat faces only."""
+    _require_nedelec(faces, dofs)
+    _require_flat(faces, 'normal_curl_values')
+    rule_degree = 2 * dofs.order if degree is None else int(degree)
+    coefficients = np.asarray(coefficients)
+    if coefficients.shape != (dofs.n_dofs,):
+        raise ValueError(f'normal_curl_values: {coefficients.shape} coefficients for {dofs.n_dofs} dofs')
+    corners = faces.mesh.points[faces.nodes]
+    turned = np.sign(np.einsum('kc,kc->k', np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]),
+                               faces.normals))   # +1 where FaceSet.normals = N / |N|
+    local = coefficients[face_local_dofs(faces, dofs)]                                   # (k, n)
+    values = np.einsum('qn,kn->kq', _normal_curl_coefficients(dofs.order, rule_degree), local)
+    _, weights = faces.rule_points(rule_degree)
+    return values * (turned / faces.areas)[:, None], weights
 
 
 # ---- the port face as a 2D mesh ----

@@ -4,13 +4,14 @@ against the thin-shell formula and the exact Bessel shell over d / delta, the Le
 closed form, |H_t|^2 / (2 sigma delta) and a resolved conductor; thin_gap across a flux-held iron slab against the
 series-reluctance energy and the thin-gap C-core against magnetostatics), magnetostatics on triangles (thin_gap against
 a meshed gap in a linear C-core), magnetic_fields_ac_3d (impedance and one-sided sheet on an outer face against the 1D
-phasor solution; an interior sheet on doubled edge dofs shielding a closed gap against the closed-form slab transfer),
+phasor solution; an interior sheet on doubled edge dofs shielding a closed gap against the closed-form slab transfer;
+thin_gap in a held uniform field, exact, and in a closed iron core against its reluctance d / (mu0 A)),
 magnetostatics_3d (thin magnetic spherical shell on gmsh tetrahedra, heavy) and magnetic_fields_transient (a sheet and a
 fitted impedance half-space under a field step against their replayed recursions, tau = mu0 sigma d L and 2 sqrt(t /
 pi); the thin_gap slab and C-core as for magnetic_fields_ac) and magnetic_fields_transient_3d (the same two references
-on a tiny Kuhn box: an interior sheet on doubled edge dofs and an outer-face impedance boundary). cpu backend.
-Registered by definition_ac, definition_magnetostatics, definition_ac3d, definition3d, definition_transient and
-definition_transient3d."""
+on a tiny Kuhn box: an interior sheet on doubled edge dofs and an outer-face impedance boundary; thin_gap: the held
+field and the gapped core against magnetic_fields_ac_3d). cpu backend. Registered by definition_ac,
+definition_magnetostatics, definition_ac3d, definition3d, definition_transient and definition_transient3d."""
 import cmath
 import math
 
@@ -24,6 +25,7 @@ from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySp
 from .selftests import (_LENGTH, _MAGNETIC, _Y_MIRROR_FACTOR, MAGNETOSTATICS_TYPE_NAME, _band_rectangle,
                         _derived_value, _mirror_y, _scalar_value)
 from .selftests_ac import _COPPER, _DRIVE_POTENTIAL, _SKIN_FREQUENCY, MAGNETIC_AC_TYPE_NAME, _skin_depth
+from .selftests_3d import _box
 from .selftests_ac_fem3d import _ac_spec
 from .selftests_fem3d import _fem_spec
 
@@ -943,6 +945,215 @@ def _check_surface_3d(results_by_name):
     return checks.result(tau=tau, kappa=kappa)
 
 
+# ---- magnetic_ac_3d_thin_gap_flux / _core, magnetic_transient_3d_thin_gap: thin_gap of the Nedelec A types ----
+# flux-held box: the _INNER air box, every face insulation holding the external B_z, the gap sheet across the whole
+# cross-section at z = _INNER_GAP
+_GAP3D_FIELD = 1e-3              # T, the external B_z
+_GAP3D_THICKNESS = 2e-5          # m
+_GAP3D_MU = 2.0                  # gap relative_permeability
+_GAP3D_EXACT_TOLERANCE = 1e-4    # A = A0 exactly (uniform B_z) up to the gauge term
+# gapped core: a closed iron magnetic circuit around a square coil (axis z), on cubes of _GAP3D_CELL; boxes in cells
+_GAP3D_CELL = 1e-3               # m
+_GAP3D_CELLS = (8, 8, 6)
+_GAP3D_BOXES = {'block': ((0, 0, 0), (8, 8, 6)), 'coil_outer': ((2, 2, 2), (6, 6, 4)),
+                'coil_inner': ((3, 3, 2), (5, 5, 4)), 'core': ((3, 3, 2), (5, 5, 4))}
+_GAP3D_PLANE = 3                 # cells: the gap sheet z = 3 cells over the core section (3 .. 5 cells in x and y)
+_GAP3D_IRON_MU = 1e4
+_GAP3D_CORE_THICKNESS = 1e-5     # m: R_gap = d / (mu0 A_c) ~ 10 x the iron path's
+_GAP3D_TURNS, _GAP3D_CURRENT = 100, 1.0   # -, A
+_GAP3D_CORE_TOLERANCE = 5e-2     # the gap's bypass through the winding air (~1 %), the winding leakage, B_n spread
+_GAP3D_IDENTITY_TOLERANCE = 1e-4   # W = L I^2 / 4 (AC) or lambda I / 2 (transient): the gauge term
+_GAP3D_AC_TOLERANCE = 1e-4       # transient against AC on one mesh (another gauge scaling)
+_GAP3D_BALANCE_TOLERANCE = 1e-6  # |energy_balance_error| / input_energy (one linear solve per step)
+_GAP3D_DT, _GAP3D_STEPS = 1e-3, 4   # s (no conductor: every step is the static field), steps; drives ramp over 3 dt
+# quiet gauge (all runs): ~1e-9 of the air curl term, ~1e-5 of the mu 1e4 iron's (the default 1e-6 would bring the
+# iron's share of W = L I^2 / 4 to about the identity tolerance)
+_GAP3D_GAUGE = 1e-9
+
+
+def _gap3d_ac_settings(order):
+    return {'frequency': _GAP_FREQUENCY, 'discretization': order, 'gauge_regularization': _GAP3D_GAUGE}
+
+
+def _gap3d_transient_settings(order):
+    return {'time_step': _GAP3D_DT, 'time_scheme': 'backward_euler', 'discretization': order,
+            'gauge_regularization': _GAP3D_GAUGE}
+
+
+def _gap3d_ramp():
+    return {'waveform': 'constant', 'ramp_time': (_GAP3D_STEPS - 1) * _GAP3D_DT}
+
+
+def _gap3d_balance_values():
+    return [_scalar_value('E_balance', f'{_MAGNETIC}_energy_balance_error'),
+            _scalar_value('E_input', f'{_MAGNETIC}_input_energy')]
+
+
+def _gap3d_flux_spec(order, transient=False):
+    """The _INNER air box, every face insulation holding the external B_z (A0 = B x (r - c) / 2), a thin_gap on the
+    full-section sheet z = _INNER_GAP; AC at _GAP_FREQUENCY, or a transient run with the field ramped on."""
+    geometry = [GeometrySpec('gap_sheet', 'sheet', {'normal': 'z', 'position': _INNER_GAP, 'shape': 'rectangle',
+                                                    'x0': 0.0, 'y0': 0.0, 'x1': _INNER_SIZE[0],
+                                                    'y1': _INNER_SIZE[1]})]
+    field = {'B_x': 0.0, 'B_y': 0.0, 'B_z': _GAP3D_FIELD}
+    gap = FeatureSpec('gap', 'thin_gap', [], {'sheet': 'gap_sheet', 'thickness': _GAP3D_THICKNESS,
+                                              'relative_permeability': _GAP3D_MU})
+    energy = _scalar_value('W', f'{_MAGNETIC}_energy')
+    if not transient:
+        spec = _ac_spec(f'3D thin gap in a held uniform field ({order})', _INNER_SIZE,
+                        [FeatureSpec('applied', 'external_field', ['all'], field), gap], _INNER_CELL,
+                        geometry=geometry, settings=_gap3d_ac_settings(order))
+        spec.derived_values = [energy]
+        return spec
+    from .selftests_transient3d import _spec as _transient_3d_spec
+    return _transient_3d_spec(
+        f'3D transient thin gap in a held uniform field ({order})', _INNER_SIZE,
+        [FeatureSpec('applied', 'external_field', ['all'], {**field, **_gap3d_ramp()}), gap], _INNER_CELL, [],
+        geometry, _gap3d_transient_settings(order), _GAP3D_STEPS * _GAP3D_DT,
+        derived_values=[energy, *_gap3d_balance_values()])
+
+
+def _gap3d_flux_expected(factor):
+    """(gap energy, total energy) [J] of the held uniform field: factor d nu B0^2 A and factor B0^2 V / mu0 + the gap
+    (factor 1/4: AC peak phasors, 1/2: static)."""
+    area = _INNER_SIZE[0] * _INNER_SIZE[1]
+    gap = factor * _GAP3D_THICKNESS * _GAP3D_FIELD ** 2 * area / (MU0 * _GAP3D_MU)
+    return gap, factor * _GAP3D_FIELD ** 2 * area * _INNER_SIZE[2] / MU0 + gap
+
+
+def _gap3d_core_spec(order, gap=True, transient=False):
+    """The gapped core: iron (mu_dc _GAP3D_IRON_MU) everywhere but the winding (box coil_outer minus coil_inner, axis
+    z, _GAP3D_TURNS turns of _GAP3D_CURRENT), every face insulation; gap: a thin_gap on the core section at z =
+    _GAP3D_PLANE cells. AC at _GAP_FREQUENCY, or a transient run with the current ramped on."""
+    def cells(corner):
+        return tuple(index * _GAP3D_CELL for index in corner)
+
+    geometry = [_box(name, cells(low), cells(high)) for name, (low, high) in _GAP3D_BOXES.items()]
+    geometry += [GeometrySpec('winding', 'difference', {'base': 'coil_outer', 'subtract': ['coil_inner']}),
+                 GeometrySpec('shell', 'difference', {'base': 'block', 'subtract': ['coil_outer']})]
+    low, high = _GAP3D_BOXES['core']
+    coil = {'axis': 'z', 'turns': _GAP3D_TURNS, 'current': _GAP3D_CURRENT}
+    features = [FeatureSpec('coil', 'coil', ['winding'], {**coil, 'drive': 'current', **_gap3d_ramp()}
+                            if transient else coil)]
+    if gap:
+        geometry.append(GeometrySpec('gap_sheet', 'sheet', {
+            'normal': 'z', 'position': _GAP3D_PLANE * _GAP3D_CELL, 'shape': 'rectangle',
+            'x0': low[0] * _GAP3D_CELL, 'y0': low[1] * _GAP3D_CELL, 'x1': high[0] * _GAP3D_CELL,
+            'y1': high[1] * _GAP3D_CELL}))
+        features.append(FeatureSpec('gap', 'thin_gap', [], {'sheet': 'gap_sheet', 'thickness': _GAP3D_CORE_THICKNESS,
+                                                            'relative_permeability': 1.0}))
+    materials = [MaterialSpec('iron', properties={'mu_dc': _GAP3D_IRON_MU}, selection=['shell', 'core'])]
+    size = cells(_GAP3D_CELLS)
+    title = f"3D {'gapped' if gap else 'closed'} core ({order})"
+    if not transient:
+        return _ac_spec(title, size, features, _GAP3D_CELL, materials=materials, geometry=geometry,
+                        settings=_gap3d_ac_settings(order))
+    from .selftests_transient3d import _spec as _transient_3d_spec
+    return _transient_3d_spec(f'{title}, transient', size, features, _GAP3D_CELL, materials, geometry,
+                              _gap3d_transient_settings(order), _GAP3D_STEPS * _GAP3D_DT,
+                              derived_values=[_scalar_value('W', f'{_MAGNETIC}_energy'), *_gap3d_balance_values()])
+
+
+def _gap3d_core_reluctance():
+    """R_gap = d / (mu0 A_c) [1/H] of the core gap."""
+    low, high = _GAP3D_BOXES['core']
+    area = (high[0] - low[0]) * (high[1] - low[1]) * _GAP3D_CELL ** 2
+    return _GAP3D_CORE_THICKNESS / (MU0 * area), area
+
+
+def _ac_gap3d_flux_specs():
+    return {order: _gap3d_flux_spec(order) for order in ('linear', 'quadratic')}
+
+
+def _check_ac_gap3d_flux(results_by_name):
+    """Gap energy, mean |B_n| and the energy scalar against the held uniform field (exact)."""
+    gap_energy, energy = _gap3d_flux_expected(0.25)
+    checks = SubChecks()
+    for order, results in results_by_name.items():
+        gap = results.result(_MAGNETIC, 'gap')
+        checks.add_relative(f'{order}_gap_energy', float(gap['energy']), gap_energy, _GAP3D_EXACT_TOLERANCE)
+        checks.add_relative(f'{order}_mean_B_n', float(gap['mean_B_n']), _GAP3D_FIELD, _GAP3D_EXACT_TOLERANCE)
+        checks.add_relative(f'{order}_energy', _derived_value(results, 'W'), energy, _GAP3D_EXACT_TOLERANCE)
+    return checks.result(gap_energy=gap_energy, energy=energy)
+
+
+def _ac_gap3d_core_specs():
+    return {f'{order}_{kind}': _gap3d_core_spec(order, gap=kind == 'gap')
+            for order in ('linear', 'quadratic') for kind in ('gap', 'closed')}
+
+
+def _check_gap3d_core_run(checks, name, results, closed_inductance=None):
+    """AC gapped-core checks of one run; returns its inductance [H]."""
+    coil = results.result(_MAGNETIC, 'coil')
+    inductance = float(coil['inductance'])
+    energy = float(coil['energy'])
+    checks.add_error(f'{name}_energy_identity', abs(energy - 0.25 * inductance * _GAP3D_CURRENT ** 2) / energy,
+                     _GAP3D_IDENTITY_TOLERANCE)
+    reluctance, area = _gap3d_core_reluctance()
+    if closed_inductance is not None:
+        checks.add_relative(f'{name}_gap_reluctance', _GAP3D_TURNS ** 2 * (1.0 / inductance - 1.0 / closed_inductance),
+                            reluctance, _GAP3D_CORE_TOLERANCE)
+    gap = results.result(_MAGNETIC, 'gap')
+    mean = float(gap['mean_B_n'])
+    checks.add_relative(f'{name}_gap_flux', mean * area, inductance * _GAP3D_CURRENT / _GAP3D_TURNS,
+                        _GAP3D_CORE_TOLERANCE)
+    checks.add_relative(f'{name}_gap_energy', float(gap['energy']), 0.25 * reluctance * (mean * area) ** 2,
+                        _GAP3D_CORE_TOLERANCE)
+    return inductance
+
+
+def _check_ac_gap3d_core(results_by_name):
+    """Per degree: W = L I^2 / 4 (the gap term in the operator and the energy alike), N^2 (1 / L_gap - 1 / L_closed)
+    against R_gap (the iron path drops out), the gap flux mean_B_n A_c against L I / N, the gap energy against
+    R_gap (mean_B_n A_c)^2 / 4."""
+    checks = SubChecks()
+    inductances = {}
+    for order in ('linear', 'quadratic'):
+        closed = float(results_by_name[f'{order}_closed'].result(_MAGNETIC, 'coil')['inductance'])
+        inductances[f'{order}_closed'] = closed
+        inductances[f'{order}_gap'] = _check_gap3d_core_run(checks, order, results_by_name[f'{order}_gap'], closed)
+    return checks.result(inductances=inductances, gap_reluctance=_gap3d_core_reluctance()[0])
+
+
+def _transient_gap3d_specs():
+    return {'core': _gap3d_core_spec('linear', transient=True), 'core_ac': _gap3d_core_spec('linear'),
+            'flux': _gap3d_flux_spec('linear', transient=True)}
+
+
+def _gap3d_balance(checks, name, results):
+    supplied = _derived_value(results, 'E_input')
+    checks.add_error(f'{name}_energy_balance', abs(_derived_value(results, 'E_balance')) / abs(supplied),
+                     _GAP3D_BALANCE_TOLERANCE, input_energy=supplied)
+
+
+def _check_transient_gap3d(results_by_name):
+    """core (the drive at full current after the ramp): lambda / I against the AC inductance of the same mesh, W =
+    lambda I / 2, the gap energy against twice the AC one (peak phasors), the energy balance; flux: the held uniform
+    field's gap energy, mean |B_n| and energy (exact), the energy balance."""
+    checks = SubChecks()
+    reference = results_by_name['core_ac']
+    ac_coil, ac_gap = reference.result(_MAGNETIC, 'coil'), reference.result(_MAGNETIC, 'gap')
+    results = results_by_name['core']
+    coil = results.result(_MAGNETIC, 'coil')
+    current, linkage = float(coil['current']), float(coil['flux_linkage'])
+    checks.add_relative('core_current', current, _GAP3D_CURRENT, _GAP3D_EXACT_TOLERANCE)
+    checks.add_relative('core_inductance_vs_ac', linkage / current, float(ac_coil['inductance']), _GAP3D_AC_TOLERANCE)
+    energy = _derived_value(results, 'W')
+    checks.add_error('core_energy_identity', abs(energy - 0.5 * linkage * current) / energy,
+                     _GAP3D_IDENTITY_TOLERANCE)
+    checks.add_relative('core_gap_energy_vs_ac', float(results.result(_MAGNETIC, 'gap')['energy']),
+                        2.0 * float(ac_gap['energy']), _GAP3D_AC_TOLERANCE)
+    _gap3d_balance(checks, 'core', results)
+    results = results_by_name['flux']
+    gap_energy, energy = _gap3d_flux_expected(0.5)
+    gap = results.result(_MAGNETIC, 'gap')
+    checks.add_relative('flux_gap_energy', float(gap['energy']), gap_energy, _GAP3D_EXACT_TOLERANCE)
+    checks.add_relative('flux_mean_B_n', float(gap['mean_B_n']), _GAP3D_FIELD, _GAP3D_EXACT_TOLERANCE)
+    checks.add_relative('flux_energy', _derived_value(results, 'W'), energy, _GAP3D_EXACT_TOLERANCE)
+    _gap3d_balance(checks, 'flux', results)
+    return checks.result(inductance=linkage / current, ac_inductance=float(ac_coil['inductance']))
+
+
 # ---- cases ----
 THIN_LAYER_AC_CASES = (
     SelfTestCase(
@@ -1042,6 +1253,34 @@ THIN_LAYER_AC_3D_CASES = (
                      'loss against the Poynting flux into it, the energy against air plus sheet, eddy_loss 0; '
                      f'relative {_INNER_TOLERANCE:g} (gauge term).'),
         specs=_inner_specs, check=_check_inner),
+    SelfTestCase(
+        name='magnetic_ac_3d_thin_gap_flux',
+        label='Magnetic fields AC 3D: thin gap in a held uniform field',
+        description=(f'The air box {_INNER_SIZE[0] * 1e3:g} x {_INNER_SIZE[1] * 1e3:g} x {_INNER_SIZE[2] * 1e3:g} mm '
+                     '(builtin Kuhn tetrahedra, degree 1 and 2), every face insulation holding the external_field '
+                     f'B_z = {_GAP3D_FIELD:g} T, f = {_GAP_FREQUENCY:g} Hz; a thin_gap (d = '
+                     f'{_GAP3D_THICKNESS * 1e6:g} um, mu_r {_GAP3D_MU:g}) on a sheet object across the whole '
+                     f'cross-section at z = {_INNER_GAP * 1e3:g} mm. The held flux keeps B_z uniform (the gap term is '
+                     'stationary on A0: its variation is d nu B0 times the circulation of the variation round the held '
+                     'rim): the gap table energy against d B0^2 A / (4 mu0 mu_r), mean_B_n against B0, the energy '
+                     f'scalar against B0^2 V / (4 mu0) plus the gap; relative {_GAP3D_EXACT_TOLERANCE:g} (gauge '
+                     'term).'),
+        specs=_ac_gap3d_flux_specs, check=_check_ac_gap3d_flux),
+    SelfTestCase(
+        name='magnetic_ac_3d_thin_gap_core',
+        label='Magnetic fields AC 3D: thin gap in a closed iron core',
+        description=(f'A {" x ".join(f"{count * _GAP3D_CELL * 1e3:g}" for count in _GAP3D_CELLS)} mm window of '
+                     f'{_GAP3D_CELL * 1e3:g} mm Kuhn cubes (degree 1 and 2), iron (mu_dc {_GAP3D_IRON_MU:g}) '
+                     f'everywhere but a square coil winding round z ({_GAP3D_TURNS} turns, {_GAP3D_CURRENT:g} A, f = '
+                     f'{_GAP_FREQUENCY:g} Hz), every face insulation; a thin_gap (air, d = '
+                     f'{_GAP3D_CORE_THICKNESS * 1e6:g} um) on a sheet over the core section inside the winding, and '
+                     'the same core closed. Per degree: the energy identity W = L I^2 / 4 of the gapped run (the gap '
+                     f'term in the operator and in the energy alike; relative {_GAP3D_IDENTITY_TOLERANCE:g}), N^2 (1 / '
+                     'L_gap - 1 / L_closed) against R_gap = d / (mu0 A_c) (the iron path drops out), the gap flux '
+                     'mean_B_n A_c against L I / N and the gap table energy against R_gap (mean_B_n A_c)^2 / 4; '
+                     f'relative {_GAP3D_CORE_TOLERANCE:g} (the bypass through the winding air, the winding leakage, '
+                     'the spread of B_n).'),
+        specs=_ac_gap3d_core_specs, check=_check_ac_gap3d_core),
 )
 
 THIN_LAYER_3D_CASES = (
@@ -1127,4 +1366,17 @@ THIN_LAYER_TRANSIENT_3D_CASES = (
                      f'{_IMPEDANCE_EXACT_TOLERANCE:g}; wall_loss >= 0. Both: |energy_balance_error| / input_energy '
                      f'{_SURFACE_3D_BALANCE_TOLERANCE:g}.'),
         specs=_surface_3d_specs, check=_check_surface_3d),
+    SelfTestCase(
+        name='magnetic_transient_3d_thin_gap',
+        label='Transient magnetics 3D: thin gap in a held field and in a closed iron core',
+        description=('The two layouts of magnetic_ac_3d_thin_gap_flux and magnetic_ac_3d_thin_gap_core (degree 1, '
+                     f'gauge {_GAP3D_GAUGE:g}), the drive (external field, coil current) ramped on over '
+                     f'{_GAP3D_STEPS - 1} of {_GAP3D_STEPS} backward-Euler steps of {_GAP3D_DT * 1e3:g} ms (no '
+                     'conductor: each step is the static field). Gapped core at full current: flux_linkage / current '
+                     'against the magnetic_fields_ac_3d inductance of the same mesh and the gap energy against twice '
+                     f'its time average, relative {_GAP3D_AC_TOLERANCE:g}; W = lambda I / 2, relative '
+                     f'{_GAP3D_IDENTITY_TOLERANCE:g}. Held field: gap energy d B0^2 A / (2 mu0 mu_r), mean_B_n B0 and '
+                     f'the energy scalar exact, relative {_GAP3D_EXACT_TOLERANCE:g}. Both: |energy_balance_error| / '
+                     f'input_energy {_GAP3D_BALANCE_TOLERANCE:g} (the gap work (a - a_old)^T K a in the bookkeeping).'),
+        specs=_transient_gap3d_specs, check=_check_transient_gap3d),
 )

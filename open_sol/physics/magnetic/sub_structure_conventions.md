@@ -1286,7 +1286,24 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   magnetic_fields_ac with sigma 0).
 - magnetostatics_3d tetrahedra: thin_layer = single-valued tangential stiffness mu_r d int grad_s u . grad_s v dA on
   interface faces (`sheet_stiffness_3d`, flat faces) through `FEMDiffusionSystem3D.extra_terms`; a coil T on the
-  sheet's elements raises (the sheet's own T drive is not assembled). No 3D thin gap (needs a potential jump).
+  sheet's elements raises (the sheet's own T drive is not assembled). magnetostatics_3d has no thin gap (its scalar
+  potential would have to jump); the 3D thin gap is the thin_gap feature of the Nedelec A types (below).
+- thin_gap on tetrahedra (magnetic_fields_ac_3d and magnetic_fields_transient_3d; `thin_layers.ThinGap3D`,
+  `fem.nedelec_faces3d.normal_curl_blocks / normal_curl_values`): K_gap = d nu int (n . curl W_i)(n . curl W_j) dS
+  on the faces of a sheet OBJECT (feature param `sheet`, `mesh.sheets[name].faces`, any sheet_kind: an object
+  interface would also take iron / air faces). A stays single-valued (no dof split); the blocks are face data only
+  (one FaceSet per gap, owner = element side 0), so they hold on any dof map; the face-local dofs are taken at each
+  build (`_gap_dofs`, the owner's side on a split map). Only face-local functions have a normal curl, so the block is
+  (trace_count)^2 per face. AC: `_gap_matrix` joins the surface matrices in `_combined` (eliminate + pattern_sum, no
+  loss); transient: `pattern.add_elements(curl_data, ...)` in `_build`, so every operator path through curl_data
+  (constant operator, Newton constant, lift / reaction rows, slide matrix) carries it. Energy: AC (1/4) Re a^H K a,
+  transient (1/2) a^T K a in `energy` (not w_mag), its right-point work (a - a_old)^T K a in `_publish` (so
+  energy_balance_error closes). Refused (base `_gap_dofs`, `add_thin_gap`): faces not interior to the window,
+  beside an unsolved element (impedance conductor, beyond the infinite layer), on the infinite layer, on an interior
+  thin_layer, on a dof split (sliding surface, interior sheet edges); transient: inside a moving conductor (a gap on
+  its surface is allowed); curved faces (fem helper). Validation refuses a sheet on an outer face (mirror planes
+  included). Mirror planes and periodic cuts may cut the gap (the operator reductions include it; energies x
+  window_mirror_factor).
 - Tetrahedra (both Nedelec types): the surface terms live in `nedelec_common3d` (`SurfaceTerm3D`, `add_thin_layer`,
   `_impedance_term`, `_surface_parts` -> `SurfacePart3D` per face set: sides, face-local dofs, the REAL tangential
   trace mass, heated elements; `_split_sheets`, `_interior_sheet_part`, `_check_infinite_surfaces`). Geometry and
@@ -1840,7 +1857,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `replay_step_response`), so their 1e-5 is exact; the continuous references (tau, 2 sqrt(t / pi)) are loose. The 3D
   transient case reuses both replays on the 96-tetrahedron Kuhn box (degree 1, A_y linear in z: exact); 3D probes
   have no A, so the impedance wall potential comes from input_energy = area H0 (mu0 H0 Lz - a_lo) (the face load
-  telescopes over the steps).
+  telescopes over the steps). 3D thin_gap (`magnetic_ac_3d_thin_gap_flux` / `_core`,
+  `magnetic_transient_3d_thin_gap`): a held uniform B_z through a full-section gap sheet keeps A = A0 (the gap term is
+  stationary on it), so its energies and mean_B_n are exact (1e-4, gauge); the gapped iron core checks N^2 (1 / L_gap
+  - 1 / L_closed) against d / (mu0 A_c) (the iron path drops out; 5 %: bypass through the winding air) and the energy
+  identity (the gap in operator and energy alike); all runs use gauge 1e-9 (the default 1e-6 reaches ~1e-4 of the mu
+  1e4 iron's energy). The transient case compares with the AC inductance of the same mesh and checks the balance.
 - `selftests_magnet_materials.py` (definition_magnetostatics, definition_transient, definition_transient3d): the
   magnet law against an independent scalar reference (no run); exact layouts so the magnets meet closed forms: a
   magnet layer under an applied tangential H between PMC sides (uniform H: demagnetisation and recoil, 2D and 3D), a

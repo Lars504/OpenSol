@@ -5,7 +5,8 @@ T) with the gauge-consistent load int T . curl W; solid conductors between two t
 phi0, phi0 the DC terminal potential; driven by a voltage, a current or an external circuit: one border row per
 current / circuit conductor); outer faces magnetic insulation (n x A = 0, or the applied field's n x A0), perfect
 magnetic conductor or an applied tangential H; model mirror planes (symmetry / antisymmetry features or another
-physics' planes: MirrorTotals factors on every total). One complex symmetric host factor per operator through the
+physics' planes: MirrorTotals factors on every total); thin gaps on interior faces (add_thin_gap: a real face stiffness
+in the operator, its energy in the energy total). One complex symmetric host factor per operator through the
 'linear' sparse_direct role (circuit.RecycledFactor). Fields per element (D12), display by lagrange_field. Saturating
 materials (ac_nonlinear): 'effective_curve' (fixed point on ln nu_eff of the J_s / bh_curve elements) or
 'small_signal' (the full differential reluctivity tensor of a magnetostatics_3d bias on the same tetrahedra, assembled
@@ -327,6 +328,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         self.laminations = []        # homogenization.LaminationRegion (laminated_core features)
         self._laminated = np.zeros(mesh.n_elements, dtype=bool)   # of the last _reluctivities
         self._layer_curl = None      # infinite-element layer: its mapped curl matrix (CSR) of the last host build
+        self._gap_matrix = None      # thin gaps: their face stiffness (real CSR, full map) of the last host build
         self._infinite_lift = None   # its applied-field lift g (n_dofs,) complex of that build, None without a field
 
     def finalize(self) -> None:
@@ -508,7 +510,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         displacement_current: electric_energy [J] ((1/4) int eps0 eps_dc |E|^2 over the conducting axes), each x
         window_mirror_factor (its images on the model mirror planes); per coil and solid conductor COIL_RESULT_KEYS
         (unfolded), per conductor <name>_loss; per core_loss region and per impedance_boundary / thin_layer <name>_loss
-        (the surface energies join energy); {} before a solve."""
+        (the surface energies and the thin gaps' (1/4) Re a^H K a join energy); {} before a solve."""
         if self._n_harmonic_solves == 0:
             return {}
         factor = self.window_mirror_factor
@@ -671,6 +673,16 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         faces: the conductor beyond the window; they become perfect_magnetic_conductor numerics) and on the surface of
         the masked conductor elements, which leave the solve (no field inside; dofs only they touch held at 0)."""
         return self._impedance_term(name, conductor_mask, faces, sigma, mu_r)
+
+    def gap_results(self, gap) -> dict:
+        """energy [J] (time average (1/4) Re a^H K a of the gap term, unfolded: x window_mirror_factor; part of the
+        energy scalar) and mean_B_n [T] (area mean of the peak |B_n| over the gap faces) of a thin gap in the last
+        solve."""
+        if self._n_harmonic_solves == 0:
+            raise RuntimeError(f"{self._label()}: thin gap '{gap.name}' needs a solve first")
+        local = self._gap_local[next(index for index, item in enumerate(self.gaps) if item is gap)]
+        return {'energy': self.window_mirror_factor * 0.25 * gap.quadratic(local, self.values),
+                'mean_B_n': gap.mean_normal_flux(self.dofs, self.values)}
 
     def layer_results(self, term: SurfaceTerm3D) -> dict:
         """loss [W] and energy [J] (time averages, unfolded: x window_mirror_factor) of an impedance boundary or thin
@@ -1159,8 +1171,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
 
     def _combined(self, parts):
         """(eliminated operator S + j omega M(sigma_eddy) - omega^2 M(eps0 eps_dc) + the surface terms at this
-        frequency, its lift): a data sum on the parts' shared pattern (the index arrays of S shared, never modified
-        in place), the surface terms (their own pattern, frequency dependent) by pattern_sum."""
+        frequency + the thin gaps, its lift): a data sum on the parts' shared pattern (the index arrays of S shared,
+        never modified in place), the surface terms and gaps (their own pattern) by pattern_sum."""
         import scipy.sparse   # lazy (module rule)
         pattern = parts.stiffness
         data = pattern.data.astype(np.complex128)
@@ -1171,8 +1183,10 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             lift += coefficient * block_lift
         matrix = scipy.sparse.csr_matrix((data, pattern.indices, pattern.indptr), shape=pattern.shape)
         matrix.has_canonical_format = True
-        if self._surface_matrices:
-            surfaces = list(self._surface_matrices.values())
+        surfaces = list(self._surface_matrices.values())
+        if self._gap_matrix is not None:
+            surfaces.append(self._gap_matrix)
+        if surfaces:
             surface, surface_lift = self._eliminate(surfaces[0] if len(surfaces) == 1 else pattern_sum(surfaces),
                                                     parts.free, parts.fixed, parts.fixed_values)
             matrix = pattern_sum([matrix, surface])
@@ -1254,6 +1268,11 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         if self._surface_terms:   # impedance conductors leave the solve: no element blocks, their own dofs held
             self.elements, self._surface_matrices, self._surface_faces = self._surface_layout()
             self._surface_density_solve = -1
+        self._gap_matrix = None   # thin gaps: one real CSR of their face stiffness (frequency independent, lossless)
+        if self.gaps:
+            local = self._gap_dofs()
+            self._gap_matrix = element_blocks_csr(self.dofs.n_dofs, np.concatenate(local),
+                                                  (np.concatenate([gap.blocks for gap in self.gaps]),))[0]
         nu, tensors = self._reluctivities()
         sigma = self._conductivities()
         winding = np.zeros(self.window.size, dtype=bool)
@@ -1498,6 +1517,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
             eddy += float(eddy_loss.sum())
         if self._layer_curl is not None:   # (1/4) Re(a^H K_layer a), a the (reduced) potential; lossless air
             energy += 0.25 * float(np.real(np.vdot(reduced, self._layer_curl @ reduced)))
+        for gap, local in zip(self.gaps, self._gap_local):   # thin gaps (1/4) Re a^H K a: in energy, not in w_mag
+            energy += 0.25 * gap.quadratic(local, self.values)
         self._element_values = values
         self._surface_values = {name: surface_loss_and_energy(matrix, self.values, self.omega)
                                 for name, matrix in self._surface_matrices.items()}

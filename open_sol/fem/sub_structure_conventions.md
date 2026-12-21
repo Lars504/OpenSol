@@ -343,6 +343,11 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   face's dofs belong to its owner element): add it to K - k0^2 M with `pattern_sum`, never `+`.
 - `plane_faces` refuses a rectangle whose outline cuts faces (port outlines must be meshed) and an interior plane
   without `inside`; `active` masks elements out as owners (PEC / excluded regions).
+- Normal curl (`normal_curl_blocks` / `normal_curl_values`; the magnetic thin gap): n . curl W_I = c[q, I] / area
+  with n = N / |N| of the ascending face nodes (`_NORMAL_SIGNS` = eps of (a, b, c)); `normal_curl_values` turns it to
+  `FaceSet.normals` per row. Only face-local functions have a normal curl, so the blocks are face data only and fit
+  any dof map of the degree (split maps: the caller picks the side's `face_local_dofs`). Flat faces only (curved rows
+  raise: the 1 / area form needs an affine face).
 
 ## Curved tetrahedra (`curved3d.py`; P2 isoparametric geometry of the Nedelec path)
 - A mesh is curved when `TetrahedronMesh.edge_midpoints` is set and some midpoint leaves its chord
