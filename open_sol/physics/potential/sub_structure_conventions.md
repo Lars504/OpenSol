@@ -645,8 +645,9 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   terminals in a cartesian frame (`potential_tensor_infinite_square_pair`, tolerance uncalibrated). Breakdown (`selftests_breakdown.py`):
   plates (tensor), coax (planar P2), concentric spheres (axisymmetric P2, erf closed form); none on tetrahedra.
 - Reciprocity (`potential_matrix_reciprocity`): the matrix features build every column by their own solve and never
-  symmetrise, but the matrix's own symmetry cannot catch a transposed or relabelled matrix, so the reference is runs driving one conductor at a time through plain voltage features (another code path: the ordinary
-  solve and its held reactions). Every held flux on element meshes is a reaction K u of the symmetric Galerkin
+  symmetrise, but the matrix's own symmetry cannot catch a transposed or relabelled matrix, so the reference is
+  runs driving one conductor at a time through plain voltage features (another code path: the ordinary solve and its
+  held reactions). Every held flux on element meshes is a reaction K u of the symmetric Galerkin
   operator, so reciprocity, flux balance and matrix-vs-run agreement are round-off identities (1e-9); a flux taken
   as a boundary integral of the field would make them discretisation-limited. Re Y = G and Im Y = omega C hold
   exactly only when every medium has the same relaxation time eps0 eps_dc / sigma_dc (otherwise the Schur complement
