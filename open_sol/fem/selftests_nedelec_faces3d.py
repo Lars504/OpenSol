@@ -1,7 +1,7 @@
 """Self-tests of the Nedelec surface terms on tetrahedra (fem.nedelec_faces3d; CPU, specs() empty, check({}) on a
 graded Kuhn box, no gmsh): face selections and normals, the tangential mass / load of a constant field, traces against
-the volume basis from both neighbours, and the exact 2D port-face dof map (fem_modes numbering) for degree 1 and 2.
-error = number of failed sub-checks (tolerance 0), values in details."""
+the volume basis from both neighbours, normal curls (thin-gap blocks) likewise, and the exact 2D port-face dof map
+(fem_modes numbering) for degree 1 and 2. error = number of failed sub-checks (tolerance 0), values in details."""
 import numpy as np
 
 from ..model.schema import SelfTestCase
@@ -56,6 +56,20 @@ def _volume_traces(faces, dofs, coefficients, degree):
     field = np.einsum('kn,kqni->kqi', coefficients[dofs.element_dofs[faces.elements]], physical)
     normals = faces.normals[:, None, :]
     return field - np.einsum('kqi,kqi->kq', field, np.broadcast_to(normals, field.shape))[..., None] * normals
+
+
+def _volume_normal_curls(faces, dofs, coefficients, degree):
+    """(k, q) n . curl of a 3D Nedelec field from the owner element's volume curls (contravariant Piola) at the face
+    rule points: the route independent of nedelec_faces3d's normal-curl table."""
+    from .elements3d import LOCAL_FACES, REFERENCE_VERTICES_3D, nedelec_basis_3d, tetrahedron_geometry
+    from .quadrature3d import triangle_face_rule
+    bary, _ = triangle_face_rule(degree)
+    corners = REFERENCE_VERTICES_3D[np.array(LOCAL_FACES)[faces.local_faces]]   # (k, 3, 3): owner-local a, b, c
+    _, curls = nedelec_basis_3d(dofs.order, np.einsum('qi,kic->kqc', bary, corners))   # (k, q, n, 3)
+    geometry = tetrahedron_geometry(faces.mesh, faces.elements)
+    physical = np.einsum('kij,kqnj->kqni', geometry.jacobian, curls) / geometry.determinant[:, None, None, None]
+    field = np.einsum('kn,kqni->kqi', coefficients[dofs.element_dofs[faces.elements]], physical)
+    return np.einsum('kqi,ki->kq', field, faces.normals)
 
 
 def _plane_traces(port, nedelec2d, coefficients, degree):
@@ -133,10 +147,11 @@ def _check_selection(_):
 
 def _check_terms(_):
     """Tangential mass / load / overlap of a constant field (degree 1, 2) on the box surface and a side, every
-    coefficient form; traces against the volume basis from both owners of interior faces."""
+    coefficient form; traces and normal curls against the volume basis from both owners of interior faces; the
+    normal-curl blocks against the squared values."""
     from .dofs3d import nedelec_dofs_3d
-    from .nedelec_faces3d import (assemble_tangential_load, assemble_tangential_mass, face_overlap, plane_faces,
-                                  region_faces, trace_values)
+    from .nedelec_faces3d import (assemble_tangential_load, assemble_tangential_mass, face_local_dofs, face_overlap,
+                                  normal_curl_blocks, normal_curl_values, plane_faces, region_faces, trace_values)
 
     checks = SubChecks()
     add = checks.add_bound
@@ -188,6 +203,19 @@ def _check_terms(_):
         add(f'volume_trace_surface_p{degree}',
             max_relative_error(trace_values(surface, dofs, coefficients, _TRACE_DEGREE),
                                _volume_traces(surface, dofs, coefficients, _TRACE_DEGREE)), _TRACE_RTOL)
+        # normal curl (the thin-gap B_n): values against the owners' volume curls, blocks against the values squared
+        for name, faces in (('inside_+1', plane_faces(mesh, 1, inner, inside=1)),
+                            ('inside_-1', plane_faces(mesh, 1, inner, inside=-1)), ('surface', surface)):
+            values, _ = normal_curl_values(faces, dofs, coefficients, _TRACE_DEGREE)
+            add(f'normal_curl_{name}_p{degree}',
+                max_relative_error(values, _volume_normal_curls(faces, dofs, coefficients, _TRACE_DEGREE)),
+                _TRACE_RTOL)
+        weights = 0.5 + rng.random(len(surface))
+        local = coefficients[face_local_dofs(surface, dofs)]
+        values, rule_weights = normal_curl_values(surface, dofs, coefficients)
+        add(f'normal_curl_blocks_p{degree}',
+            abs(float(np.einsum('ki,kij,kj->', local, normal_curl_blocks(surface, degree, weights), local))
+                / float(np.einsum('k,kq,kq->', weights, rule_weights, values ** 2)) - 1.0), _INTEGRAL_RTOL)
     return checks.result(elements=mesh.n_elements, faces=len(surface))
 
 
@@ -255,7 +283,9 @@ NEDELEC_FACES_3D_SELFTEST_CASES = (
                     'match the exact integrals (cross terms as absolute errors over sum A |E| |g|: zero on the '
                     'closed surface), its traces the tangential part (1e-12); traces of a random field '
                     'equal the volume basis evaluated in the owner element, for both owners of an interior plane and '
-                    'on the box surface (1e-12: face functions and orientation). error = number of failed '
+                    'on the box surface (1e-12: face functions and orientation), and so do their normal curls n . '
+                    'curl A against the volume curls (the thin-gap B_n table), whose face blocks with per-face '
+                    'weights give the weighted int B_n^2 dS of the same field (1e-12). error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_terms,

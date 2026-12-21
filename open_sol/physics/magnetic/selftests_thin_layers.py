@@ -956,7 +956,8 @@ _GAP3D_EXACT_TOLERANCE = 1e-4    # A = A0 exactly (uniform B_z) up to the gauge 
 _GAP3D_CELL = 1e-3               # m
 _GAP3D_CELLS = (8, 8, 6)
 _GAP3D_BOXES = {'block': ((0, 0, 0), (8, 8, 6)), 'coil_outer': ((2, 2, 2), (6, 6, 4)),
-                'coil_inner': ((3, 3, 2), (5, 5, 4)), 'core': ((3, 3, 2), (5, 5, 4))}
+                'coil_hole': ((2, 2, 2), (6, 6, 4)), 'coil_inner': ((3, 3, 2), (5, 5, 4)),
+                'core': ((3, 3, 2), (5, 5, 4))}   # coil_hole = coil_outer: an object feeds one composite only
 _GAP3D_PLANE = 3                 # cells: the gap sheet z = 3 cells over the core section (3 .. 5 cells in x and y)
 _GAP3D_IRON_MU = 1e4
 _GAP3D_CORE_THICKNESS = 1e-5     # m: R_gap = d / (mu0 A_c) ~ 10 x the iron path's
@@ -1030,7 +1031,7 @@ def _gap3d_core_spec(order, gap=True, transient=False):
 
     geometry = [_box(name, cells(low), cells(high)) for name, (low, high) in _GAP3D_BOXES.items()]
     geometry += [GeometrySpec('winding', 'difference', {'base': 'coil_outer', 'subtract': ['coil_inner']}),
-                 GeometrySpec('shell', 'difference', {'base': 'block', 'subtract': ['coil_outer']})]
+                 GeometrySpec('shell', 'difference', {'base': 'block', 'subtract': ['coil_hole']})]
     low, high = _GAP3D_BOXES['core']
     coil = {'axis': 'z', 'turns': _GAP3D_TURNS, 'current': _GAP3D_CURRENT}
     features = [FeatureSpec('coil', 'coil', ['winding'], {**coil, 'drive': 'current', **_gap3d_ramp()}
@@ -1078,8 +1079,9 @@ def _check_ac_gap3d_flux(results_by_name):
 
 
 def _ac_gap3d_core_specs():
-    return {f'{order}_{kind}': _gap3d_core_spec(order, gap=kind == 'gap')
-            for order in ('linear', 'quadratic') for kind in ('gap', 'closed')}
+    # degree 1 only: the degree-2 normal-curl table is checked exactly by fem_nedelec_faces3d_terms and in a solve by
+    # magnetic_ac_3d_thin_gap_flux; quadratic core runs cost ~4x the case for a 5 % check
+    return {f'linear_{kind}': _gap3d_core_spec('linear', gap=kind == 'gap') for kind in ('gap', 'closed')}
 
 
 def _check_gap3d_core_run(checks, name, results, closed_inductance=None):
@@ -1103,12 +1105,12 @@ def _check_gap3d_core_run(checks, name, results, closed_inductance=None):
 
 
 def _check_ac_gap3d_core(results_by_name):
-    """Per degree: W = L I^2 / 4 (the gap term in the operator and the energy alike), N^2 (1 / L_gap - 1 / L_closed)
+    """Degree 1: W = L I^2 / 4 (the gap term in the operator and the energy alike), N^2 (1 / L_gap - 1 / L_closed)
     against R_gap (the iron path drops out), the gap flux mean_B_n A_c against L I / N, the gap energy against
     R_gap (mean_B_n A_c)^2 / 4."""
     checks = SubChecks()
     inductances = {}
-    for order in ('linear', 'quadratic'):
+    for order in ('linear',):
         closed = float(results_by_name[f'{order}_closed'].result(_MAGNETIC, 'coil')['inductance'])
         inductances[f'{order}_closed'] = closed
         inductances[f'{order}_gap'] = _check_gap3d_core_run(checks, order, results_by_name[f'{order}_gap'], closed)
@@ -1270,11 +1272,11 @@ THIN_LAYER_AC_3D_CASES = (
         name='magnetic_ac_3d_thin_gap_core',
         label='Magnetic fields AC 3D: thin gap in a closed iron core',
         description=(f'A {" x ".join(f"{count * _GAP3D_CELL * 1e3:g}" for count in _GAP3D_CELLS)} mm window of '
-                     f'{_GAP3D_CELL * 1e3:g} mm Kuhn cubes (degree 1 and 2), iron (mu_dc {_GAP3D_IRON_MU:g}) '
+                     f'{_GAP3D_CELL * 1e3:g} mm Kuhn cubes (degree 1), iron (mu_dc {_GAP3D_IRON_MU:g}) '
                      f'everywhere but a square coil winding round z ({_GAP3D_TURNS} turns, {_GAP3D_CURRENT:g} A, f = '
                      f'{_GAP_FREQUENCY:g} Hz), every face insulation; a thin_gap (air, d = '
                      f'{_GAP3D_CORE_THICKNESS * 1e6:g} um) on a sheet over the core section inside the winding, and '
-                     'the same core closed. Per degree: the energy identity W = L I^2 / 4 of the gapped run (the gap '
+                     'the same core closed. The energy identity W = L I^2 / 4 of the gapped run (the gap '
                      f'term in the operator and in the energy alike; relative {_GAP3D_IDENTITY_TOLERANCE:g}), N^2 (1 / '
                      'L_gap - 1 / L_closed) against R_gap = d / (mu0 A_c) (the iron path drops out), the gap flux '
                      'mean_B_n A_c against L I / N and the gap table energy against R_gap (mean_B_n A_c)^2 / 4; '

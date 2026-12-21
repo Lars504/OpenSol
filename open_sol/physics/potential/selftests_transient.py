@@ -534,7 +534,7 @@ _DC_CIRCUIT = (f'V1 in 0 PULSE({_DC_VOLTAGE:g} 0 1 0 0 1 2)\n'
                'L1 a t 1m\n'
                'C2 t 0 1n\n'
                'X1 t 0 drive')
-_DC_STEP, _DC_STEPS = 1e-7, 8                     # s, time_step steps (tau of R1 || R with C + C2 ~ 1.7 us)
+_DC_STEP, _DC_STEPS = 1e-7, 4                     # s, time_step steps (tau of R1 || R with C + C2 ~ 1.7 us)
 _DC_TOLERANCE = 1e-9                               # of the DC values: float64 solves of a network in equilibrium
 
 

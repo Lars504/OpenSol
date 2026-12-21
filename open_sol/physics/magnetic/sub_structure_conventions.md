@@ -1863,6 +1863,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   - 1 / L_closed) against d / (mu0 A_c) (the iron path drops out; 5 %: bypass through the winding air) and the energy
   identity (the gap in operator and energy alike); all runs use gauge 1e-9 (the default 1e-6 reaches ~1e-4 of the mu
   1e4 iron's energy). The transient case compares with the AC inductance of the same mesh and checks the balance.
+  The core runs are degree 1 only: the degree-2 normal-curl table is pinned exactly by fem_nedelec_faces3d_terms
+  (against the owners' volume curls), which a uniform held field cannot do (its A0 has no degree-2 part).
 - `selftests_magnet_materials.py` (definition_magnetostatics, definition_transient, definition_transient3d): the
   magnet law against an independent scalar reference (no run); exact layouts so the magnets meet closed forms: a
   magnet layer under an applied tangential H between PMC sides (uniform H: demagnetisation and recoil, 2D and 3D), a
